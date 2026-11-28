@@ -56,6 +56,7 @@ int main()
             pace::http::client http(std::move(client));
 #endif
 #ifdef PACE_HAS_WEBSOCKET
+            static_assert(pace::byte_stream<pace::websocket::message_stream<pace::tcp::stream>>);
             pace::websocket::stream websocket(std::move(accepted), pace::websocket::role::server);
 #endif
 #ifdef PACE_HAS_TLS

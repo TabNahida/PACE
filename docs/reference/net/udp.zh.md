@@ -1,4 +1,4 @@
-<!-- source-hash: 754f7935feca -->
+<!-- source-hash: c8090f26ddbc -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -19,6 +19,8 @@
 ## 接管、数据报元信息与批量收发
 
 `udp::socket::adopt(io, fd)` 接管空闲的原生 IPv4 或 IPv6 数据报套接字，保留绑定地址和双栈模式。仅在成功后转移所有权。
+
+用 `udp::bind_options{.dont_fragment = true}` 在绑定前启用 DF，也可对已有套接字调用 `socket.set_dont_fragment(true)`。传入 `false` 可关闭 DF。省略绑定选项时保留内核设置。自动选择 IPv4/IPv6 后会沿用显式配置。双栈套接字须同时支持 IPv4 和 IPv6 策略。如果系统拒绝在 IPv6 描述符上设置 IPv4 选项，可分别使用两个套接字。选项不受支持或数据报超过路径 MTU 时，由原生协议栈报告错误。
 
 通配地址监听器可设置 `bind_options{.packet_info = true}`，然后使用 `receive_from(buffer, info)`。每次成功接收都会用本地目的地址以及内核提供的接口索引和 ECN 替换 `udp::packet_info`。接口索引不可用时为零。FreeBSD IPv4 用 `IP_RECVDSTADDR` 获取地址，再用 `IP_SENDSRCADDR` 将它设为回包源地址。用 `send_to(bytes, peer, info)` 指定回复源地址及 ECN。Linux 上 `.transparent = true` 还会在 `original_destination` 中返回原始目的地址和端口。
 
@@ -78,6 +80,7 @@ struct bind_options
     bool packet_info = false;
     bool transparent = false;
     bool coalesce = false;
+    std::optional<bool> dont_fragment{};
 };
 ```
 
@@ -131,6 +134,7 @@ public:
     void bind(endpoint local, bind_options options = {});
     endpoint local_endpoint() const;
     void set_broadcast(bool enabled = true);
+    void set_dont_fragment(bool enabled = true);
     task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
     task<datagram> receive_from(std::span<std::byte> buffer);
     task<std::size_t> send(std::string bytes, endpoint destination);

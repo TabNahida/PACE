@@ -1,5 +1,8 @@
+#include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/websocket/stream.hpp>
+#include "net/socket_ops.hpp"
+#include "runtime/reactor_signal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -481,7 +484,8 @@ struct basic_stream<Transport>::implementation
         }
     };
 
-    task<void> exact(std::span<char> bytes)
+    template <class Input>
+    task<void> exact(Input& source, std::span<char> bytes)
     {
         if (pending_begin < pending.size())
         {
@@ -506,7 +510,7 @@ struct basic_stream<Transport>::implementation
             }
             else if (bytes.size() >= input.size())
             {
-                const auto count = co_await transport.read_some(as_writable_bytes(bytes));
+                const auto count = co_await source.read_some(as_writable_bytes(bytes));
                 if (!count)
                 {
                     invalid("WebSocket EOF without a complete closing frame");
@@ -516,7 +520,7 @@ struct basic_stream<Transport>::implementation
             else
             {
                 input_begin = 0;
-                input_end = co_await transport.read_some(as_writable_bytes(std::span<char>(input)));
+                input_end = co_await source.read_some(as_writable_bytes(std::span<char>(input)));
                 if (!input_end)
                 {
                     invalid("WebSocket EOF without a complete closing frame");
@@ -558,6 +562,17 @@ struct basic_stream<Transport>::implementation
 
     task<void> frame(unsigned opcode, std::string_view data, bool final = true)
     {
+        return write_frame(transport, opcode, data, final);
+    }
+
+    task<void> finish_close()
+    {
+        return transport.close_gracefully();
+    }
+
+    template <class Output>
+    task<void> write_frame(Output& sink, unsigned opcode, std::string_view data, bool final)
+    {
         output.clear();
         output.reserve(data.size() + 14);
         output += static_cast<char>((final ? 0x80 : 0) | opcode);
@@ -592,10 +607,11 @@ struct basic_stream<Transport>::implementation
         {
             apply_mask(std::span<char>(output.data() + start, data.size()), reinterpret_cast<const char*>(key.data()));
         }
-        co_await transport.write_all(as_bytes(output));
+        co_await sink.write_all(as_bytes(output));
     }
 
-    task<std::optional<message>> receive_message()
+    template <class Wire>
+    task<std::optional<message>> receive_message(Wire& wire)
     {
         message result;
         bool fragmented = false;
@@ -605,7 +621,7 @@ struct basic_stream<Transport>::implementation
         {
             check();
             std::array<char, 2> prefix{};
-            co_await exact(prefix);
+            co_await exact(wire.transport, prefix);
             const auto first = static_cast<unsigned char>(prefix[0]);
             const auto second = static_cast<unsigned char>(prefix[1]);
             const unsigned opcode = first & 15;
@@ -634,7 +650,7 @@ struct basic_stream<Transport>::implementation
             {
                 const auto extended = length == 126 ? 2U : 8U;
                 std::array<char, 8> bytes{};
-                co_await exact(std::span<char>(bytes).first(extended));
+                co_await exact(wire.transport, std::span<char>(bytes).first(extended));
                 if (extended == 8 && (static_cast<unsigned char>(bytes[0]) & 0x80))
                 {
                     invalid("invalid WebSocket 64-bit length");
@@ -675,13 +691,13 @@ struct basic_stream<Transport>::implementation
             std::array<char, 4> key{};
             if (masked)
             {
-                co_await exact(key);
+                co_await exact(wire.transport, key);
             }
             std::string control_data;
             auto& data = control ? control_data : result.data;
             const auto start = data.size();
             data.resize(start + static_cast<std::size_t>(length));
-            co_await exact(std::span<char>(data.data() + start, static_cast<std::size_t>(length)));
+            co_await exact(wire.transport, std::span<char>(data.data() + start, static_cast<std::size_t>(length)));
             if (masked)
             {
                 apply_mask(std::span<char>(data.data() + start, static_cast<std::size_t>(length)), key.data());
@@ -711,15 +727,15 @@ struct basic_stream<Transport>::implementation
                 close_received = true;
                 if (!close_sent)
                 {
-                    co_await frame(8, data);
+                    co_await wire.frame(8, data);
                     close_sent = true;
                 }
-                co_await transport.close_gracefully();
+                co_await wire.finish_close();
                 co_return std::nullopt;
             }
             if (opcode == 9)
             {
-                co_await frame(10, data);
+                co_await wire.frame(10, data);
                 continue;
             }
             if (opcode == 10)
@@ -736,6 +752,46 @@ struct basic_stream<Transport>::implementation
             }
             fragmented = true;
         }
+    }
+
+    template <class Wire>
+    task<std::optional<message>> receive(Wire& wire)
+    {
+        if (close_received)
+        {
+            co_return std::nullopt;
+        }
+        std::exception_ptr failure;
+        std::uint16_t code = 0;
+        try
+        {
+            co_return co_await receive_message(wire);
+        }
+        catch (const protocol_error& error)
+        {
+            failure = std::current_exception();
+            code = error.close_code();
+        }
+        catch (...)
+        {
+            transport.close();
+            throw;
+        }
+        if (code && upgraded && !close_sent)
+        {
+            try
+            {
+                const auto payload = close_payload(code, {});
+                co_await wire.frame(8, payload);
+                close_sent = true;
+            }
+            catch (...) // NOLINT(bugprone-empty-catch): best-effort close frame; the protocol error is rethrown
+            {
+                // The close frame is best effort; the protocol error is rethrown below.
+            }
+        }
+        transport.close();
+        std::rethrow_exception(failure);
     }
 };
 
@@ -1002,41 +1058,7 @@ task<std::optional<message>> basic_stream<T>::receive()
     }
     auto& p = *impl_;
     typename implementation::operation operation(p);
-    if (p.close_received)
-    {
-        co_return std::nullopt;
-    }
-    std::exception_ptr failure;
-    std::uint16_t code = 0;
-    try
-    {
-        co_return co_await p.receive_message();
-    }
-    catch (const protocol_error& error)
-    {
-        failure = std::current_exception();
-        code = error.close_code();
-    }
-    catch (...)
-    {
-        close();
-        throw;
-    }
-    if (code && p.upgraded && !p.close_sent)
-    {
-        try
-        {
-            const auto payload = close_payload(code, {});
-            co_await p.frame(8, payload);
-            p.close_sent = true;
-        }
-        catch (...) // NOLINT(bugprone-empty-catch): best-effort close frame; the protocol error is rethrown
-        {
-            // The close frame is best effort; the protocol error is rethrown below.
-        }
-    }
-    close();
-    std::rethrow_exception(failure);
+    co_return co_await p.receive(p);
 }
 
 template <class T>
@@ -1204,7 +1226,7 @@ task<bool> basic_stream<T>::close_gracefully(std::uint16_t code, std::string rea
         }
         while (!p.close_received)
         {
-            (void)co_await p.receive_message();
+            (void)co_await p.receive_message(p);
         }
     }
     catch (...)
@@ -1219,6 +1241,203 @@ task<bool> basic_stream<T>::close_gracefully(std::uint16_t code, std::string rea
     co_return p.close_received;
 }
 
+// The upgraded parser keeps its read-ahead and negotiated limits. Only the adapter uses the
+// duplex transport view and serializes frame output (the reader can also write a pong or close).
+template <class T>
+struct message_stream<T>::state
+{
+    basic_stream<T> socket;
+    typename basic_stream<T>::implementation& ws;
+    decltype(relay_access::endpoint(std::declval<T&>())) transport;
+    reactor_signal writable;
+    bool reading = false, writing = false, frame_busy = false;
+    bool read_fin = false, write_fin = false;
+    std::string pending;
+    std::size_t offset = 0;
+
+    explicit state(basic_stream<T>&& stream)
+        : socket(std::move(stream))
+        , ws(*socket.impl_)
+        , transport(relay_access::endpoint(ws.transport))
+        , writable(socket.context())
+    {
+    }
+
+    void close() noexcept
+    {
+        transport.close();
+        writable.notify();
+    }
+
+    task<void> finish_close()
+    {
+        close();
+        co_return;
+    }
+
+    task<void> frame(unsigned opcode, std::string_view payload)
+    {
+        while (frame_busy)
+        {
+            ws.check();
+            co_await writable.wait();
+        }
+        ws.check();
+        if (opcode == 8 && ws.close_sent)
+        {
+            co_return;
+        }
+        if (ws.close_sent || (ws.close_received && opcode != 8))
+        {
+            throw std::system_error(std::make_error_code(std::errc::broken_pipe));
+        }
+        frame_busy = true;
+        try
+        {
+            co_await ws.write_frame(transport, opcode, payload, true);
+            ws.close_sent |= opcode == 8;
+        }
+        catch (...)
+        {
+            frame_busy = false;
+            close();
+            throw;
+        }
+        frame_busy = false;
+        writable.notify();
+    }
+
+    // Both logical directions finished. Send the RFC close after all data and EOF frames.
+    task<void> finish_if_duplex_eof()
+    {
+        if (read_fin && write_fin && !ws.close_sent)
+        {
+            co_await frame(8, close_payload(1000, {}));
+        }
+    }
+};
+
+template <class T>
+message_stream<T>::message_stream(basic_stream<T>&& socket)
+{
+    if (!socket.impl_ || socket.impl_->busy || socket.impl_->close_sent || socket.impl_->close_received)
+    {
+        throw std::logic_error("message_stream requires an idle open WebSocket");
+    }
+    socket.impl_->check();
+    context_ = &socket.context();
+    state_ = std::make_unique<state>(std::move(socket));
+}
+
+template <class T>
+message_stream<T>::~message_stream() = default;
+template <class T>
+message_stream<T>::message_stream(message_stream&&) noexcept = default;
+template <class T>
+message_stream<T>& message_stream<T>::operator=(message_stream&&) noexcept = default;
+
+template <class T>
+io_context& message_stream<T>::context() const noexcept
+{
+    return *context_;
+}
+
+template <class T>
+void message_stream<T>::close() noexcept
+{
+    if (state_)
+    {
+        state_->close();
+    }
+}
+
+template <class T>
+typename message_stream<T>::state& message_stream<T>::checked_state() const
+{
+    if (!state_ || io_context::current() != context_)
+    {
+        throw std::logic_error("WebSocket message stream must run on its owning context");
+    }
+    return *state_;
+}
+
+template <class T>
+task<std::size_t> message_stream<T>::read_some(std::span<std::byte> bytes)
+{
+    auto& s = checked_state();
+    if (bytes.empty())
+    {
+        throw std::invalid_argument("WebSocket read requires a nonempty buffer");
+    }
+    net::pending_operation guard(s.reading, "another WebSocket read is pending");
+    if (s.read_fin)
+    {
+        co_return 0;
+    }
+    s.ws.check();
+    try
+    {
+        while (s.offset == s.pending.size())
+        {
+            auto value = co_await s.ws.receive(s);
+            if (!value || (value->type == message_type::text && value->data.empty()))
+            {
+                s.read_fin = true;
+                co_await s.finish_if_duplex_eof();
+                co_return 0;
+            }
+            s.pending = std::move(value->data);
+            s.offset = 0;
+        }
+        const auto part = as_bytes(std::string_view(s.pending).substr(s.offset))
+                              .first(std::min(bytes.size(), s.pending.size() - s.offset));
+        std::copy(part.begin(), part.end(), bytes.begin());
+        s.offset += part.size();
+        co_return part.size();
+    }
+    catch (...)
+    {
+        close();
+        throw;
+    }
+}
+
+template <class T>
+task<void> message_stream<T>::write_all(std::span<const std::byte> bytes)
+{
+    auto& s = checked_state();
+    net::pending_operation guard(s.writing, "another WebSocket write is pending");
+    s.ws.check();
+    if (s.write_fin)
+    {
+        throw std::system_error(std::make_error_code(std::errc::broken_pipe));
+    }
+    // A complete single-frame message fits both limits; arbitrary writes can span many messages.
+    while (!bytes.empty())
+    {
+        const auto part = bytes.first(std::min(bytes.size(), s.ws.bounds.max_frame_bytes));
+        co_await s.frame(2, as_text(part));
+        bytes = bytes.subspan(part.size());
+    }
+}
+
+template <class T>
+task<void> message_stream<T>::shutdown_write()
+{
+    auto& s = checked_state();
+    net::pending_operation guard(s.writing, "another WebSocket write is pending");
+    if (!s.write_fin && !s.ws.close_received)
+    {
+        co_await s.frame(1, {});
+        s.write_fin = true;
+        co_await s.finish_if_duplex_eof();
+    }
+}
+
+template class message_stream<tcp::stream>;
+#ifdef PACE_HAS_TLS
+template class message_stream<tls::stream>;
+#endif
 template class basic_stream<tcp::stream>;
 #ifdef PACE_HAS_TLS
 template class basic_stream<tls::stream>;

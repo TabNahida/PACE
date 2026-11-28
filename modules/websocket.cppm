@@ -18,6 +18,7 @@ using ::pace::websocket::basic_stream;
 using ::pace::websocket::connect;
 using ::pace::websocket::limits;
 using ::pace::websocket::message;
+using ::pace::websocket::message_stream;
 using ::pace::websocket::message_type;
 using ::pace::websocket::protocol_error;
 using ::pace::websocket::role;

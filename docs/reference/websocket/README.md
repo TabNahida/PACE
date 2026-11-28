@@ -16,6 +16,13 @@ The module defines `PACE_HAS_WEBSOCKET`. Plain `ws` has no OpenSSL dependency an
 a WebSocket stream parses its own Upgrade request or response. Nonces and masking keys come from the operating
 system's cryptographic random generator. The C++ named module is `pace.websocket`.
 
+After Upgrade, construct `websocket::message_stream adapter(std::move(ws))` on the owning context to use
+`pace::relay` over ws or wss. Both peers must agree on the framing convention. An empty **text** message
+signals EOF in one direction. All other text and binary payloads form one byte stream, including across
+fragment boundaries. Empty binary messages contribute no bytes. Writes use binary messages within the
+configured frame limit. After `shutdown_write()` the peer can still reply. Once both directions signal EOF,
+the adapter sends a normal WebSocket Close. An ordinary peer Close ends the entire connection.
+
 ## Synopsis
 
 ```cpp

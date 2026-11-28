@@ -1,4 +1,4 @@
-<!-- source-hash: b95e61b62ce0 -->
+<!-- source-hash: 9cac61c64482 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -14,6 +14,12 @@ TLS（`wss`）之上：HTTP/1.1 Upgrade 握手、文本与二进制消息、分�
 
 本模块定义 `PACE_HAS_WEBSOCKET`。普通 `ws` 不依赖 OpenSSL，也不使用 HTTP/1 模块：WebSocket 流自行解析 Upgrade 请求
 或响应。nonce 和掩码密钥来自操作系统的密码学安全随机数生成器。对应的 C++ 命名模块是 `pace.websocket`。
+
+Upgrade 完成后，在所属 context 上构造 `websocket::message_stream adapter(std::move(ws))`，即可让
+`pace::relay` 通过 ws 或 wss 转发。两端须事先约定消息格式。空**文本**消息表示单向 EOF，其余文本与二进制
+消息的载荷依次组成一个字节流，可跨分片读取。空二进制消息不产生字节。写入会按帧上限拆成二进制消息。
+调用 `shutdown_write()` 后仍可读取对方的回复。双方均发出 EOF 后，适配器发送正常的 WebSocket Close。
+对端直接发送标准 Close 会结束整个连接。
 
 ## 概要
 

@@ -808,6 +808,10 @@
           "requires": null
         },
         {
+          "name": "pace::websocket::message_stream",
+          "requires": null
+        },
+        {
           "name": "pace::websocket::message_type",
           "requires": null
         },

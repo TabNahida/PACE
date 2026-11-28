@@ -1673,6 +1673,15 @@ struct stream::relay_view::state
         tls.bio_state.relay_buffered = false;
     }
 
+    void notify_closed() noexcept
+    {
+        changed.notify();
+        if (nested)
+        {
+            nested->notify_closed();
+        }
+    }
+
     // A waiter always retries its SSL operation after the in-flight read completes. It must not
     // start another read first: the first read may already have supplied the record it needs.
     task<void> fill()
@@ -1681,6 +1690,7 @@ struct stream::relay_view::state
         {
             while (receiving)
             {
+                tls.check(true);
                 co_await changed.wait();
             }
             co_return;
@@ -1716,6 +1726,7 @@ struct stream::relay_view::state
     {
         while (sending)
         {
+            tls.check(true);
             co_await changed.wait();
         }
         auto& output = tls.bio_state.buffers->output;
@@ -1750,6 +1761,7 @@ struct stream::relay_view::state
         {
             while (retry && *retry != op)
             {
+                tls.check(true);
                 co_await changed.wait();
             }
             tls.check(true);
@@ -1857,6 +1869,7 @@ io_context& stream::relay_view::context() const noexcept
 void stream::relay_view::close() noexcept
 {
     state_->tls.close();
+    state_->notify_closed();
 }
 
 bool context::implementation::client_hello_overrides_sni(SSL* ssl) noexcept

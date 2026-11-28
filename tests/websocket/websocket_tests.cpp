@@ -1,5 +1,6 @@
 #include <pace/websocket/stream.hpp>
 #include "support/pace_test.hpp"
+#include "support/relay_exchange.hpp"
 
 #include <array>
 #include <chrono>
@@ -584,6 +585,104 @@ void close_deadline_lifetime()
     require(done.count == 2, "close deadline lifetime incomplete");
 }
 } // namespace
+
+static_assert(pace::byte_stream<ws::message_stream<pace::tcp::stream>>);
+
+template <class T>
+pace::task<void> adapter_relay(T incoming, T outgoing, pace::tcp::listener& listener)
+{
+    ws::basic_stream<T> ws_left(std::move(incoming), ws::role::server, {.max_frame_bytes = 4096});
+    ws::basic_stream<T> ws_client(std::move(outgoing), ws::role::client, {.max_frame_bytes = 4096});
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn(ws_client.handshake("localhost"));
+            (void)co_await ws_left.accept();
+        }
+    );
+    ws::message_stream left(std::move(ws_left));
+    ws::message_stream client(std::move(ws_client));
+    auto right = co_await pace::tcp::connect(listener.local_endpoint());
+    auto server = co_await listener.accept();
+    co_await pace::test::relay_exchange(left, right, client, server);
+}
+
+TEST_CASE("WebSocket message streams relay binary data in both directions across EOF")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            co_await adapter_relay(co_await listener.accept(), std::move(client), listener);
+        }
+    );
+}
+
+TEST_CASE("WebSocket adapter keeps fragment tails, skips empty binary messages and sends directional EOF")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            ws::stream peer(co_await pace::tcp::connect(listener.local_endpoint()), ws::role::client);
+            ws::stream upgraded(co_await listener.accept(), ws::role::server);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(peer.handshake("localhost"));
+                    (void)co_await upgraded.accept();
+                }
+            );
+            ws::message_stream adapter(std::move(upgraded));
+            co_await peer.ping("probe");
+            co_await peer.send_binary("");
+            co_await peer.send_text("hello", 2);
+            co_await peer.send_text("");
+            require((co_await pace::read_exact(adapter, 2)) == "he", "first partial read");
+            require((co_await pace::read_exact(adapter, 3)) == "llo", "buffered suffix");
+            std::array<std::byte, 1> byte{};
+            require((co_await adapter.read_some(byte)) == 0, "directional EOF");
+            co_await adapter.write_all({});
+            co_await pace::write(adapter, "reply");
+            co_await adapter.shutdown_write();
+            co_await adapter.shutdown_write();
+            const auto reply = co_await peer.receive();
+            const auto fin = co_await peer.receive();
+            require(reply && reply->type == ws::message_type::binary && reply->data == "reply", "reply after EOF");
+            require(fin && fin->type == ws::message_type::text && fin->data.empty(), "wire EOF");
+            require(!(co_await peer.receive()) && peer.peer_close_code() == 1000, "normal close after both EOFs");
+        }
+    );
+}
+
+#ifdef PACE_HAS_TLS
+static_assert(pace::byte_stream<ws::message_stream<pace::tls::stream>>);
+
+TEST_CASE("secure WebSocket message streams relay binary data in both directions across EOF")
+{
+    const auto certs = pace::test::certificates();
+    pace::tls::context server(pace::tls::role::server), trust;
+    server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+    trust.load_verify_file((certs / "ca.pem").string());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            pace::tls::stream client(co_await pace::tcp::connect(listener.local_endpoint()), trust);
+            pace::tls::stream left(co_await listener.accept(), server);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(client.handshake("localhost"));
+                    co_await left.handshake();
+                }
+            );
+            co_await adapter_relay(std::move(left), std::move(client), listener);
+        }
+    );
+}
+#endif
 
 TEST_CASE("WebSocket echo roundtrip over TCP with subprotocol, fragments and close")
 {

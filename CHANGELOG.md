@@ -12,6 +12,8 @@
 - Bidirectional relay for full-duplex byte streams, directional counts, half-close and inactivity deadlines,
   awaitable write throttling and optional Linux TCP splice. Handshaken TLS streams forward `close_notify` and
   bidirectional QUIC streams forward FIN while keeping the reverse direction open (#30).
+- Upgraded ws/wss connections can use `websocket::message_stream` for duplex relay with an agreed empty-text EOF marker.
+- UDP sockets support an explicit IPv4/IPv6 fragmentation policy at bind time or via `set_dont_fragment()`.
 - TCP connect, accept, read and write and UDP datagram send/receive accept `pace::as_result` and return
   `task<pace::result<T>>` with the native error code, including cancellation and deadline expiry.
 - Posts, timers and cancellation handlers accept move-only captures through `pace::unique_function`.

@@ -45,6 +45,8 @@ struct bind_options
     bool transparent = false;
     /// Enable Linux GRO or Windows URO. Read via the packet_info overload to obtain segment_size.
     bool coalesce = false;
+    /// Configure DF/PMTU before binding. Unset preserves the current kernel policy.
+    std::optional<bool> dont_fragment{};
 };
 
 /// Per-datagram control information. A missing address, zero interface or absent ECN lets the OS choose on send.
@@ -124,6 +126,8 @@ public:
     endpoint local_endpoint() const;
     /// Sets or clears SO_BROADCAST. IPv4 only: IPv6 throws std::system_error(operation_not_supported).
     void set_broadcast(bool enabled = true);
+    /// Set the fragmentation policy, retaining it across automatic address-family selection.
+    void set_dont_fragment(bool enabled = true);
     /// Sends one datagram and returns its size; `bytes` stay borrowed until completion. More than 65,507 bytes,
     /// or a partial send, throws std::system_error(message_size).
     task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
@@ -214,6 +218,7 @@ private:
     native_socket_type fd_ = invalid_socket;
     bool sending_ = false, receiving_ = false;
     bool coalescing_ = false;
+    std::optional<bool> dont_fragment_;
     address_family family_ = address_family::ipv4;
     bool automatic_family_ = true, family_selected_ = false, ipv6_only_ = true;
 };

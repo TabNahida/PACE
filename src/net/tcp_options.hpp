@@ -1,8 +1,7 @@
 #pragma once
 
 #include <pace/net/socket_options.hpp>
-#include "net/socket_address.hpp"
-#include "net/socket_ops.hpp"
+#include "net/ip_options.hpp"
 
 #if !defined(_WIN32)
 #include <net/if.h>
@@ -11,20 +10,6 @@
 
 namespace pace::net
 {
-template <typename T>
-void set_native_option(native_socket_type fd, int level, int name, T value, const char* label)
-{
-    if (::setsockopt(fd, level, name, reinterpret_cast<const char*>(&value), sizeof(value)) != 0)
-    {
-        throw_socket_error(label);
-    }
-}
-
-[[noreturn]] inline void unsupported_option(const char* name)
-{
-    throw std::system_error(std::make_error_code(std::errc::operation_not_supported), name);
-}
-
 inline void bind_interface(native_socket_type fd, address_family family, unsigned index)
 {
 #if defined(SO_BINDTODEVICE)
@@ -161,61 +146,7 @@ inline void apply_tcp_options(native_socket_type fd, address_family family, cons
     }
     if (opts.dont_fragment)
     {
-        const int df = *opts.dont_fragment ? 1 : 0;
-        if (family == address_family::ipv4)
-        {
-#if defined(IP_MTU_DISCOVER) && (defined(IP_PMTUDISC_DO) || defined(_WIN32))
-            set_native_option(
-                fd,
-                IPPROTO_IP,
-                IP_MTU_DISCOVER,
-                df ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT,
-                "IP_MTU_DISCOVER"
-            );
-#elif defined(IP_DONTFRAG)
-            set_native_option(fd, IPPROTO_IP, IP_DONTFRAG, df, "IP_DONTFRAG");
-#elif defined(IP_DONTFRAGMENT)
-            set_native_option(fd, IPPROTO_IP, IP_DONTFRAGMENT, df, "IP_DONTFRAGMENT");
-#else
-            (void)df;
-            unsupported_option("IPv4 DF");
-#endif
-        }
-        else
-        {
-#if defined(IPV6_MTU_DISCOVER) && defined(IPV6_PMTUDISC_DO)
-            set_native_option(
-                fd,
-                IPPROTO_IPV6,
-                IPV6_MTU_DISCOVER,
-                df ? IPV6_PMTUDISC_DO : IPV6_PMTUDISC_DONT,
-                "IPV6_MTU_DISCOVER"
-            );
-#elif defined(_WIN32) && defined(IPV6_MTU_DISCOVER)
-            set_native_option(
-                fd,
-                IPPROTO_IPV6,
-                IPV6_MTU_DISCOVER,
-                df ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT,
-                "IPV6_MTU_DISCOVER"
-            );
-#elif defined(IPV6_DONTFRAG)
-            set_native_option(fd, IPPROTO_IPV6, IPV6_DONTFRAG, df, "IPV6_DONTFRAG");
-            // BSD kernels can accept this datagram option on TCP but leave it disabled.
-            int applied = 0;
-            socket_length size = sizeof(applied);
-            if (::getsockopt(fd, IPPROTO_IPV6, IPV6_DONTFRAG, reinterpret_cast<char*>(&applied), &size) != 0)
-            {
-                throw_socket_error("getsockopt(IPV6_DONTFRAG)");
-            }
-            if (df && !applied)
-            {
-                unsupported_option("IPv6 DF on TCP");
-            }
-#else
-            unsupported_option("IPv6 DF");
-#endif
-        }
+        set_dont_fragment(fd, family, *opts.dont_fragment);
     }
     if (opts.transparent)
     {

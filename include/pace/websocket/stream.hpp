@@ -87,6 +87,9 @@ private:
     std::uint16_t code_;
 };
 
+template <class Transport>
+class message_stream;
+
 /// An RFC 6455 WebSocket over an owned, connected `tcp::stream` or handshaken `tls::stream`.
 /// Only one operation may be active at a time, sends and receive included; an overlap throws std::logic_error and
 /// leaves the active operation running. Every member runs on the transport's io_context. Move only while idle.
@@ -166,8 +169,38 @@ public:
     [[nodiscard]] std::string peer_close_reason() const;
 
 private:
+    friend class message_stream<Transport>;
     struct implementation;
     std::unique_ptr<implementation> impl_;
+};
+
+/// Adapts an idle, upgraded WebSocket on its owning context. Both peers must agree that an empty
+/// text message marks directional EOF. All other message payloads are concatenated; writes use binary
+/// messages. One read and one write may overlap. Move or destroy only after pending operations finish.
+template <class Transport>
+class message_stream
+{
+public:
+    explicit message_stream(basic_stream<Transport>&& socket);
+    ~message_stream();
+    message_stream(message_stream&&) noexcept;
+    message_stream& operator=(message_stream&&) noexcept;
+
+    /// Reads into a nonempty buffer, returning zero at peer EOF.
+    task<std::size_t> read_some(std::span<std::byte> bytes);
+    /// Writes all bytes in bounded binary messages. Empty writes send nothing.
+    task<void> write_all(std::span<const std::byte> bytes);
+    /// Signals EOF to the peer while leaving the reverse direction readable.
+    task<void> shutdown_write();
+    /// Aborts the transport and wakes pending operations.
+    void close() noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
+
+private:
+    struct state;
+    std::unique_ptr<state> state_;
+    io_context* context_;
+    state& checked_state() const;
 };
 
 /// WebSocket over plain TCP (`ws`).

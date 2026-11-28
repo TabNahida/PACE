@@ -4,6 +4,7 @@
 #include <pace/net/udp.hpp>
 #include "net/adopt_socket.hpp"
 #include "net/client_operation.hpp"
+#include "net/ip_options.hpp"
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
@@ -48,7 +49,7 @@ void check(io_context& context, native_socket_type fd, bool asynchronous = false
     }
 }
 
-native_socket_type create_socket(address_family family)
+native_socket_type create_socket(address_family family, std::optional<bool> dont_fragment = {})
 {
     initialize_sockets();
 #if defined(_WIN32)
@@ -68,6 +69,10 @@ native_socket_type create_socket(address_family family)
 #if !defined(__linux__)
         net::configure_socket(fd);
 #endif
+        if (dont_fragment)
+        {
+            net::set_dont_fragment(fd, family, *dont_fragment);
+        }
         if (family == address_family::ipv6)
         {
             const int yes = 1;
@@ -166,6 +171,7 @@ socket::socket(socket&& other) noexcept
     : context_(other.context_)
     , fd_(std::exchange(other.fd_, invalid_socket))
     , coalescing_(other.coalescing_)
+    , dont_fragment_(other.dont_fragment_)
     , family_(other.family_)
     , automatic_family_(other.automatic_family_)
     , family_selected_(other.family_selected_)
@@ -181,6 +187,7 @@ socket& socket::operator=(socket&& other) noexcept
         context_ = other.context_;
         fd_ = std::exchange(other.fd_, invalid_socket);
         coalescing_ = other.coalescing_;
+        dont_fragment_ = other.dont_fragment_;
         family_ = other.family_;
         automatic_family_ = other.automatic_family_;
         family_selected_ = other.family_selected_;
@@ -199,7 +206,7 @@ void socket::select_family(address_family family)
     {
         throw std::system_error(std::make_error_code(std::errc::address_family_not_supported), "UDP socket family");
     }
-    const auto replacement = create_socket(family);
+    const auto replacement = create_socket(family, dont_fragment_);
     context_->release_socket(fd_);
     close_socket(std::exchange(fd_, replacement));
     family_ = family;
@@ -227,6 +234,11 @@ void socket::bind(endpoint local, bind_options options)
             fail("UDP IPV6_V6ONLY");
         }
         ipv6_only_ = options.ipv6_only;
+    }
+    const auto policy = options.dont_fragment ? options.dont_fragment : dont_fragment_;
+    if (policy)
+    {
+        set_dont_fragment(*policy);
     }
     if (options.packet_info)
     {
@@ -257,6 +269,32 @@ endpoint socket::local_endpoint() const
         fail("UDP getsockname");
     }
     return net::socket_endpoint<endpoint>(local.data(), local.length);
+}
+
+void socket::set_dont_fragment(bool enabled)
+{
+    check(*context_, fd_);
+    if (family_ == address_family::ipv6 && !ipv6_only_)
+    {
+        // IPv4-mapped traffic can have a separate kernel policy on the same descriptor.
+        const auto v4 = net::ipv4_fragmentation(enabled);
+        const auto previous = net::socket_option(fd_, IPPROTO_IP, v4.name);
+        net::set_native_option(fd_, IPPROTO_IP, v4.name, v4.value, v4.label);
+        try
+        {
+            net::set_dont_fragment(fd_, address_family::ipv6, enabled);
+        }
+        catch (...)
+        {
+            net::set_native_option(fd_, IPPROTO_IP, v4.name, previous, v4.label);
+            throw;
+        }
+    }
+    else
+    {
+        net::set_dont_fragment(fd_, family_, enabled);
+    }
+    dont_fragment_ = enabled;
 }
 
 void socket::set_broadcast(bool enabled)

@@ -250,6 +250,54 @@ native_option df_option(bool v6)
 #endif
 }
 
+TEST_CASE("UDP DF policy applies on bind, mutation and automatic family selection")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            for (const bool ipv6 : {false, true})
+            {
+                const auto option = df_option(ipv6);
+                auto socket = pace::udp::bind(io, {ipv6 ? "::1" : "127.0.0.1", 0}, {.dont_fragment = true});
+                require(
+                    read_socket_option(socket.native_handle(), option.level, option.name) == option.value,
+                    "UDP DF on bound socket"
+                );
+                socket.set_dont_fragment(false);
+#if defined(IP_MTU_DISCOVER) && (defined(IP_PMTUDISC_DO) || defined(_WIN32))
+                const int disabled = IP_PMTUDISC_DONT;
+#else
+                const int disabled = 0;
+#endif
+                require(
+                    read_socket_option(socket.native_handle(), option.level, option.name) == disabled,
+                    "UDP DF disabled"
+                );
+                pace::udp::socket automatic(io);
+                automatic.set_dont_fragment();
+                auto sender = std::move(automatic);
+                co_await sender.send("x", socket.local_endpoint());
+                require(
+                    read_socket_option(sender.native_handle(), option.level, option.name) == option.value,
+                    "UDP DF survives move and family selection"
+                );
+                require((co_await socket.receive()).data == "x", "UDP DF loopback data");
+            }
+#ifdef __linux__
+            auto dual = pace::udp::bind(io, {"::", 0}, {.ipv6_only = false, .dont_fragment = true});
+            for (bool ipv6 : {false, true})
+            {
+                const auto option = df_option(ipv6);
+                require(
+                    read_socket_option(dual.native_handle(), option.level, option.name) == option.value,
+                    "dual-stack UDP DF covers mapped IPv4 and IPv6"
+                );
+            }
+#endif
+        }
+    );
+}
+
 pace::task<void> verify_routing_options(pace::io_context& io)
 {
     for (bool v6 : {false, true})
@@ -554,7 +602,10 @@ pace::task<void> relay_pacing(pace::io_context& io)
     auto left = co_await listener.accept();
     auto right = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
     auto server = co_await listener.accept();
-    std::string payload(32 * 1024, 'r');
+    // A longer sample amortizes loopback and timer jitter, including on CI VMs.
+    constexpr auto target = 256ms;
+    constexpr auto tolerance = 64ms;
+    std::string payload(256 * 1024, 'r');
     co_await server.shutdown_write();
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
@@ -569,10 +620,10 @@ pace::task<void> relay_pacing(pace::io_context& io)
                 }
             );
             require((co_await server.read_exact(payload.size())) == payload, "paced relay data");
-            require(
-                std::chrono::steady_clock::now() >= start + 32ms,
-                "relay wrote before the observer released its budget"
-            );
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            CAPTURE(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+            require(elapsed >= target, "relay wrote before the observer released its budget");
+            require(elapsed <= target + tolerance, "relay missed the cumulative rate target");
             require((co_await pump).a_to_b == payload.size(), "paced relay byte count");
             co_await writer;
         }
