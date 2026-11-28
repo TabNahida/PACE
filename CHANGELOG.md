@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.0.0-alpha.2 — unreleased
+## 1.0.0-alpha.2 — 2026-11-28
+
+Second pre-release: the runtime and networking layer for 1.0 (P3). Byte streams share one interface in bytes,
+direct clients take `client_options`, I/O can return `pace::result<T>`, and contexts gain channels, snapshots and
+`pace::on`. GCC 13, Clang 16, Apple Clang 16 and MSVC 19.38 are the minimum compilers. See
+[migrating from 0.6 to 1.0](docs/migration/0.6-to-1.0.md).
 
 - Breaking: TCP, UDP and TLS direct clients now take a trailing `pace::client_options`. Pass
   `{.tls = &trust}` for a TLS configuration, `{.max_reply_size = n}` for a reply bound, or `{.context = &io}` to
