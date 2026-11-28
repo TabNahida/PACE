@@ -91,12 +91,13 @@ public:
         {
             if constexpr (result_access::is_result<T>)
             {
-                value.emplace(T::failure(result_access::current_error()));
+                if (auto code = result_access::current_error())
+                {
+                    value.emplace(T::failure(*code));
+                    return;
+                }
             }
-            else
-            {
-                promise_base::unhandled_exception();
-            }
+            promise_base::unhandled_exception();
         }
 
         /// Stores the operand of co_return.
@@ -211,13 +212,18 @@ public:
             return handle;
         }
 
-        /// Moves out the value. A result task reports failure and cancellation through its error code.
-        /// Other tasks propagate exceptions and cancellation. Awaiting an empty task throws std::logic_error.
+        /// Moves out the value. A result task reports run-time failures and cancellation through its error code
+        /// and rethrows state misuse (std::logic_error) and unknown exceptions. Other tasks propagate exceptions
+        /// and cancellation. Awaiting an empty task throws std::logic_error.
         T await_resume()
         {
             if (!handle)
             {
                 throw std::logic_error("cannot await an empty task");
+            }
+            if (handle.promise().exception)
+            {
+                std::rethrow_exception(handle.promise().exception);
             }
             if constexpr (result_access::is_result<T>)
             {
@@ -228,10 +234,6 @@ public:
             }
             else
             {
-                if (handle.promise().exception)
-                {
-                    std::rethrow_exception(handle.promise().exception);
-                }
                 handle.promise().cancellation.throw_if_cancelled();
             }
             // A task<T> that finished without an exception ran return_value. Checking again

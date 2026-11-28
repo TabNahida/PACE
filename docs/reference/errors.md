@@ -59,10 +59,12 @@ Deadlines report `timed_out`. An overlapping TCP read/write/accept or UDP send/r
 reports `operation_in_progress`.
 
 Existing tasks, including TLS and QUIC operations, can be awaited as `co_await pace::as_result(task)`.
-This form converts exceptions from the underlying task. A `task<result<T>>` keeps the original
+This form converts run-time failures from the underlying task. A `task<result<T>>` keeps the original
 `std::system_error` code and category. It maps invalid arguments to `invalid_argument`, length errors to
-`message_size`, other logic errors to `operation_not_permitted`, allocation failures in the task body to
-`not_enough_memory`, and other exceptions to `io_error`. Task creation and argument evaluation follow ordinary
+`message_size`, allocation failures in the task body to `not_enough_memory`, and other `std::runtime_error`s
+(such as HTTP and WebSocket protocol errors) to `io_error`. Any other `std::logic_error` (a call the object's
+state does not allow) and exceptions outside these types are rethrown from `co_await`: misuse is not reported as
+a network failure. Task creation and argument evaluation follow ordinary
 C++ allocation and exception rules.
 
 ## Error codes

@@ -400,8 +400,7 @@ int send_message(
         control.used ? reinterpret_cast<char*>(control.bytes.data()) : nullptr
     };
     DWORD count = 0;
-    const auto send = message_extension<LPFN_WSASENDMSG>(fd, WSAID_WSASENDMSG);
-    return send(fd, &msg, 0, &count, nullptr, nullptr) == 0 ? static_cast<int>(count) : -1;
+    return ::WSASendMsg(fd, &msg, 0, &count, nullptr, nullptr) == 0 ? static_cast<int>(count) : -1;
 #else
     iovec vector{data, bytes.size()};
     msg.msg_name = target.data();
@@ -432,7 +431,9 @@ int receive_message(
     msg.dwBufferCount = 1;
     msg.Control = {static_cast<ULONG>(control.bytes.size()), reinterpret_cast<char*>(control.bytes.data())};
     DWORD size = 0;
-    const auto receive = message_extension<LPFN_WSARECVMSG>(fd, WSAID_WSARECVMSG);
+    // WSARecvMsg is only reachable through the extension table. Every PACE UDP socket uses the base IP provider,
+    // so the first lookup serves the whole process; a failed lookup throws and is retried by the next call.
+    static const auto receive = message_extension<LPFN_WSARECVMSG>(fd, WSAID_WSARECVMSG);
     if (receive(fd, &msg, &size, nullptr, nullptr) != 0)
     {
         if (WSAGetLastError() != WSAEMSGSIZE)

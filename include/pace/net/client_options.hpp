@@ -32,7 +32,8 @@ struct connect_options
 /// Options owned by a single direct client operation. Move a named options object to transfer its TCP hook.
 struct client_options
 {
-    /// Async calls run on this context (the running context by default). Blocking calls own a fresh context.
+    /// Async calls never switch contexts: when set, it must be the running context (std::logic_error otherwise).
+    /// udp::open registers its socket here. Blocking calls own a fresh context and reject it.
     io_context* context = nullptr;
     /// Positive total duration from the start of execution. Default: inherited for async, 30 s for blocking.
     std::optional<std::chrono::milliseconds> timeout{};

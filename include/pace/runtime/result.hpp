@@ -1,6 +1,7 @@
 #pragma once
 
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <type_traits>
@@ -172,7 +173,10 @@ struct result_access
         }
     }
 
-    static std::error_code current_error() noexcept
+    /// The code for the exception being handled when it describes the input or the run (std::system_error,
+    /// std::bad_alloc, std::length_error, std::invalid_argument, std::runtime_error). Misuse of an object's state
+    /// (any other std::logic_error) and exceptions of other types return nothing and keep propagating.
+    static std::optional<std::error_code> current_error() noexcept
     {
         try
         {
@@ -196,11 +200,15 @@ struct result_access
         }
         catch (const std::logic_error&)
         {
-            return std::make_error_code(std::errc::operation_not_permitted);
+            return std::nullopt;
+        }
+        catch (const std::runtime_error&)
+        {
+            return std::make_error_code(std::errc::io_error);
         }
         catch (...)
         {
-            return std::make_error_code(std::errc::io_error);
+            return std::nullopt;
         }
     }
 };

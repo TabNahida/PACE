@@ -332,7 +332,7 @@ TEST_CASE("direct HTTPS client verifies the server certificate")
 }
 #endif
 #endif
-TEST_CASE("async client options apply the selected context, cancellation and earliest deadline")
+TEST_CASE("async client options check the context, cancellation and earliest deadline")
 {
     pace::io_context other;
     auto before_run = pace::udp::open({.context = &other});
@@ -341,9 +341,16 @@ TEST_CASE("async client options apply the selected context, cancellation and ear
         [&](pace::io_context& io) -> pace::task<void>
         {
             auto reserved = pace::tcp::listen({"127.0.0.1", 0});
-            auto mismatch =
-                co_await pace::tcp::connect(pace::as_result, reserved.local_endpoint(), {.context = &other});
-            require(mismatch.error() == std::errc::operation_not_permitted, "foreign context accepted");
+            bool rejected = false;
+            try
+            {
+                (void)co_await pace::tcp::connect(pace::as_result, reserved.local_endpoint(), {.context = &other});
+            }
+            catch (const std::logic_error&)
+            {
+                rejected = true; // A misused context is a programming error, not a result.
+            }
+            require(rejected, "foreign context accepted");
             pace::cancellation_source source;
             source.request_cancellation();
             bool attempted = false;

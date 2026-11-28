@@ -3,9 +3,10 @@
 ## 1.0.0-alpha.2 — unreleased
 
 - Breaking: TCP, UDP and TLS direct clients now take a trailing `pace::client_options`. Pass
-  `{.context = &io}` for an explicit reactor, `{.tls = &trust}` for a TLS configuration, or
-  `{.max_reply_size = n}` for a reply bound. TLS gains blocking and async exact-length exchanges.
-
+  `{.tls = &trust}` for a TLS configuration, `{.max_reply_size = n}` for a reply bound, or `{.context = &io}` to
+  check that an async call runs on the expected reactor (`pace::on` moves work between contexts). The
+  `io_context&` overloads of `tcp::connect`, `tcp::async_exchange` and `tls::connect` are gone. TLS gains blocking
+  and async exact-length exchanges.
 - Added `pace::file_watch` for awaitable file updates, including atomic replacement and recreation (#32).
 - TCP connect/listen socket options, pre-connect hooks, TCP/UDP native socket adoption, NAT destination lookup,
   UDP packet information, batch I/O and optional UDP segmentation/coalescing (#29).
@@ -15,9 +16,9 @@
 - Upgraded ws/wss connections can use `websocket::message_stream` for duplex relay with an agreed empty-text EOF marker.
 - UDP sockets support an explicit IPv4/IPv6 fragmentation policy at bind time or via `set_dont_fragment()`.
 - TCP connect, accept, read and write and UDP datagram send/receive accept `pace::as_result` and return
-  `task<pace::result<T>>` with the native error code, including cancellation and deadline expiry.
+  `task<pace::result<T>>` with the native error code, including cancellation and deadline expiry. A result task
+  rethrows state misuse (`std::logic_error` other than length and argument errors) and unknown exceptions.
 - Posts, timers and cancellation handlers accept move-only captures through `pace::unique_function`.
-
 - Add cross-context communication (issue #31, `<pace/runtime/channel.hpp>`, `snapshot.hpp`, `on.hpp`):
   - `pace::channel<T>`, a bounded multi-producer, single-consumer queue owned by one context: non-blocking
     `try_send` from any thread with an `overflow_policy` (`reject` or `drop_oldest`), `co_await send()` with

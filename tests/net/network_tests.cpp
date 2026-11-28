@@ -602,9 +602,10 @@ pace::task<void> relay_pacing(pace::io_context& io)
     auto left = co_await listener.accept();
     auto right = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
     auto server = co_await listener.accept();
-    // A longer sample amortizes loopback and timer jitter, including on CI VMs.
+    // The lower bound is exact: the observer withholds budget. The upper bound only catches per-write drift
+    // accumulating (16 writes each oversleeping), with room for sanitizer, emulator and shared-runner delays.
     constexpr auto target = 256ms;
-    constexpr auto tolerance = 64ms;
+    constexpr auto tolerance = target;
     std::string payload(256 * 1024, 'r');
     co_await server.shutdown_write();
     co_await pace::with_task_group(

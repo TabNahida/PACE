@@ -1,4 +1,4 @@
-<!-- source-hash: 7fa9ee5c318a -->
+<!-- source-hash: 7199e331ab19 -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -55,10 +55,11 @@ if (!read) {
 `bad_file_descriptor`，等待中关闭则得到 `operation_canceled`，截止时间到期得到 `timed_out`。
 同方向重复发起 TCP 读、写、接受，或 UDP 发送、接收，会得到 `operation_in_progress`。
 
-已有任务（包括 TLS、QUIC 操作）可通过 `co_await pace::as_result(task)` 适配，底层任务抛出的异常会转换为结果。
+已有任务（包括 TLS、QUIC 操作）可通过 `co_await pace::as_result(task)` 适配，底层任务的运行时失败会转换为结果。
 `task<result<T>>` 保留 `std::system_error` 的错误码和类别。无效参数映射为 `invalid_argument`，长度错误映射为
-`message_size`，其他逻辑错误映射为 `operation_not_permitted`，任务体内的内存分配失败映射为 `not_enough_memory`，
-其余异常映射为 `io_error`。求值参数及创建任务时遵循 C++ 常规的分配和异常规则。
+`message_size`，任务体内的内存分配失败映射为 `not_enough_memory`，其他 `std::runtime_error`（例如 HTTP、WebSocket
+协议错误）映射为 `io_error`。其余 `std::logic_error`（对象当前状态不允许的调用）以及上述类型之外的异常，都会在
+`co_await` 处重新抛出：误用不会被报告成网络故障。求值参数及创建任务时遵循 C++ 常规的分配和异常规则。
 
 ## 错误码
 
