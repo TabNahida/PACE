@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Dual-stack DNS lookups now refresh a slow address family after returning the available addresses. Cache hits
+  report the remaining lifetime, and randomized wire queries preserve the application's name casing.
+- The resolver replaces stalled TCP pipelines, ignores unrelated UDP headers, accepts compressed SRV targets
+  and escaped label characters, and ignores SVCB AliasMode parameters and malformed unrelated record data.
+  DoT rejects trailing dots in authentication names at configuration time.
+- Windows DNS discovery uses the global search list and primary DNS suffix, filters legacy site-local
+  placeholders and deduplicates servers. Linux falls back to `/dev/urandom` when `getrandom` is unavailable.
+
 - The [native DNS resolver](docs/reference/dns/README.md) replaces c-ares, supports concurrent record queries,
   caches positive and negative answers across runtime workers, and reuses TCP connections for truncated replies.
   Concurrent cache misses share one upstream query across workers with independent caller deadlines.

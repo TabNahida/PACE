@@ -1,4 +1,4 @@
-<!-- source-hash: 036318c129a4 -->
+<!-- source-hash: e25e5968cfcc -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -22,17 +22,17 @@ pace::task<void> lookup(pace::io_context& io)
 
 ### `resolve`
 
-`dns::resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。默认的 `family::any` 会并发查询同一搜索候选名称的 IPv4 和 IPv6。一个地址族成功后，最多再等另一个地址族 50 ms，且不超过剩余查询时间的一半。成功返回的 `dns::result` 包含规范名 `canonical_name` 和至少一个去重后的数字地址。
+`dns::resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。默认的 `family::any` 会并发查询同一搜索候选名称的 IPv4 和 IPv6。一个地址族成功后，最多再等另一个地址族 50 ms，且不超过剩余查询时间的一半。等待期结束后，尚未完成且可缓存的查询继续在后台运行。成功返回的 `dns::result` 包含规范名 `canonical_name` 和至少一个去重后的数字地址。
 
 要建立连接，可直接调用 `tcp::connect(hostname, port, client_options)`。它并发解析两个地址族。如果 IPv4 先回答，最多等待 IPv6 50 ms；之后交替使用两个族的可用地址，前一连接仍在等待时，间隔 250 ms 启动下一次尝试。首个连接成功后取消其余尝试并返回套接字。
 
 ### `resolver`
 
-一个解析器可以在所属上下文并发执行多个 `resolve` 和 `query`。`cancel()` 或析构会取消当前所有查询。单个任务可通过继承的取消令牌取消。`context()` 返回所属上下文，该上下文须比查询任务长寿。
+一个解析器可以在所属上下文并发执行多个 `resolve` 和 `query`。`cancel()` 或析构会取消当前所有查询。单个任务可通过继承的取消令牌取消。已脱离调用方的缓存刷新可在解析器析构后完成。`context()` 返回所属上下文，该上下文须比查询任务长寿。
 
 ### `query`
 
-`resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、以秒计的 TTL 和数据。
+`resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、以秒计的 TTL 和数据。命中缓存时，返回的 TTL 受应答链的剩余寿命和读取方的缓存上限约束。
 
 | 类型 | 访问器 | `record::data` 的值 |
 |:--|:--|:--|
@@ -43,11 +43,9 @@ pace::task<void> lookup(pace::io_context& io)
 | SRV | `as_srv()` | `service_location`，包含优先级、权重、端口和目标 |
 | HTTPS、SVCB | `as_service_binding()` | `service_binding`，包含优先级、目标和按键排序的原始二进制参数 |
 
-访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。解码后的名称保留报文中的大小写，标签内部的点等字节
-使用 `\046` 这样的十进制转义。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
+访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。解码后的名称用 `\046` 等十进制转义表示标签内部的点。输入也接受反斜杠后跟非数字字符，例如 `www\.test.example` 有两个标签。开启大小写随机化后，解析器先校验报文中回显的拼写，再为应答恢复原问题的大小写。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
 `ipv6hint()` 返回数字地址字符串。参数缺失时返回空列表。`port()` 返回可选端口，`ech()` 返回可选的二进制
-ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数据。未知键可通过 `parameters` 读取。已识别参数的
-长度或值格式无效时，查询会报告 DNS 应答格式错误。[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)、
+ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数据。ServiceMode 中的未知键可通过 `parameters` 读取。所查 ServiceMode 应答的参数格式无效时，查询报告格式错误。AliasMode 忽略参数列表。解码器接受压缩的 SRV 目标，SVCB 和 HTTPS 目标必须使用非压缩形式。[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)、
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 地址和指定类型的查询会跟随 CNAME 链。直接查询 CNAME 会返回别名记录。末标签为 `localhost` 的地址查询在本地返回 `127.0.0.1` 或 `::1`，末标签为 `onion` 的名称在本地返回 NXDOMAIN。这些规则也适用于 CNAME 目标。以点结尾的名称按绝对名称处理。查询 PTR 时请传入反向 DNS 名称。
@@ -69,15 +67,15 @@ ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数
 
 Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `ndots`、`timeout`、`attempts`、
 `rotate` 和 `no-rotate` 选项。其他选项会被忽略。macOS 在可用时用 SystemConfiguration 的全局服务器及搜索配置
-覆盖相应设置。Windows 通过 `GetAdaptersAddresses` 获取活动网卡的 DNS 服务器地址及连接后缀。地址查询在展开搜索域之前先用原名检查平台的 hosts 文件。搜索域列表中的根后缀（`.`）表示在该位置尝试原名。TCP 和 HTTP/3 只对首个解析成功的候选名称的地址发起连接竞速。
+覆盖相应设置。Windows 按地址及接口作用域对活动网卡的 DNS 服务器去重，并跳过三个旧式站点本地占位地址。搜索时依次使用全局搜索列表、主 DNS 后缀及网卡连接后缀。地址查询在展开搜索域之前先用原名检查平台的 hosts 文件。搜索域列表中的根后缀（`.`）表示在该位置尝试原名。TCP 和 HTTP/3 只对首个解析成功的候选名称的地址发起连接竞速。
 
-默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。若明文服务器返回不带 OPT 记录的 FORMERR，解析器会在该次尝试的截止时间内用不含 EDNS 的问题重试一次。UDP 应答被截断时，会向同一服务器发起 TCP 查询；同一解析器向该服务器并发回退时复用同一条连接，可按不同于请求的顺序接收应答。空闲达到 `tcp_idle_timeout` 后关闭连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。NXDOMAIN 适用于不存在名称的所有记录类型，NODATA 仅适用于所查类型。
-不同 worker 对同一问题使用相同上游和重试设置时共享进行中的查询，TTL 上限为零时也可合并请求。各调用方独立计时，最后一个等待者退出时取消上游请求。
+默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。若明文服务器返回不带 OPT 记录的 FORMERR，解析器会在该次尝试的截止时间内用不含 EDNS 的问题重试一次。UDP 应答被截断时，会向同一服务器发起 TCP 查询；同一解析器向该服务器并发回退时复用同一条连接，可按不同于请求的顺序接收应答。空闲达到 `tcp_idle_timeout` 后关闭连接。若连续两个已发送的查询超时，或有 64 个已发送的查询被放弃且仍未收到应答，解析器会更换连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。NXDOMAIN 适用于不存在名称的所有记录类型，NODATA 仅适用于所查类型。
+不同 worker 对同一问题使用相同上游和重试设置时共享进行中的查询，TTL 上限为零时也可合并请求。各调用方独立计时，最后一个等待者取消时也会取消上游请求，但因双栈等待期结束而留在后台刷新缓存的请求除外。
 
 ## DNS over TLS
 
 启用 `--dns=y --native_tls=y` 并链接 `pace_dns_encrypted`。在 `options.servers` 中填写上游的数字地址，
-多个地址用逗号分隔。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
+多个地址用逗号分隔。TLS 认证名省略末尾的点，例如 `resolver.example`。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
 见 [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)。
 
 - **严格模式（默认）**。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`。

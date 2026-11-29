@@ -26,7 +26,8 @@ pace::task<void> lookup(pace::io_context& io)
 Use `dns::resolve(hostname, family, options)` for a single lookup on the running context. An overload takes an
 explicit context as its first argument. The task owns its inputs. The default family is `family::any`, which
 queries IPv4 and IPv6 concurrently for the same search candidate. Once one family succeeds, the resolver
-waits up to 50 ms for the other, shortened to half the remaining lookup budget. A successful `dns::result` has a `canonical_name` and at least one deduplicated
+waits up to 50 ms for the other, shortened to half the remaining lookup budget. If the grace period expires, a cacheable sibling query continues in the background.
+A successful `dns::result` has a `canonical_name` and at least one deduplicated
 numeric address. To connect, use `tcp::connect(hostname, port, client_options)`. It starts both DNS queries, gives
 IPv6 up to 50 ms to answer when IPv4 arrives first, then alternates available families and staggers pending TCP
 attempts by 250 ms. The first successful socket is returned after the losing attempts unwind.
@@ -34,13 +35,14 @@ attempts by 250 ms. The first successful socket is returned after the losing att
 ### `resolver`
 
 An explicit resolver accepts concurrent `resolve` and `query` calls on its owning context. Call `cancel()` to cancel
-all active queries, or cancel an individual task through its inherited token. Destruction also cancels outstanding
-work. The context must outlive the tasks. Use `context()` to get the owner.
+all active calls, or cancel an individual task through its inherited token. Destruction also cancels active calls.
+A detached cache refresh can finish after its resolver is destroyed. The context must outlive the tasks. Use `context()` to get the owner.
 
 ### `query`
 
 `resolver.query(name, record_type)` returns an `answer` with its canonical name and a vector of matching IN records.
-Each record includes its owner, type, TTL in seconds and typed data.
+Each record includes its owner, type, TTL in seconds and typed data. On a cache hit, the TTL is bounded by the
+remaining lifetime of the chain and the reader's cache cap.
 
 | Record type | Accessor | Value in `record::data` |
 |:--|:--|:--|
@@ -52,12 +54,15 @@ Each record includes its owner, type, TTL in seconds and typed data.
 | HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered key/value parameters in wire format |
 
 The accessors borrow the value from the record and return `nullptr` for another record type. Decoded names
-preserve their wire case and use decimal escapes such as `\046` for dots inside a label.
+use decimal escapes such as `\046` for dots inside a label. Input also accepts a backslash followed by a
+non-digit, so `www\.test.example` has two labels. With case randomization enabled, the resolver verifies the
+wire spelling and restores the original question case in the answer.
 On `service_binding`, `alpn()` returns the advertised protocol IDs and `ipv4hint()` and `ipv6hint()` return
 numeric address strings. These lists are empty when the parameter is absent. `port()` returns an optional
 port, and `ech()` returns an optional view of the binary ECHConfigList including its length prefix. The view
-borrows from the record. Unknown keys remain available in `parameters`. Invalid lengths or malformed values
-for recognized keys cause a malformed-response error. [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460),
+borrows from the record. In ServiceMode, unknown keys remain available in `parameters`. A malformed parameter in a
+requested ServiceMode answer causes a malformed-response error. AliasMode ignores the parameter list. The
+decoder accepts compressed SRV targets and requires uncompressed SVCB and HTTPS targets. [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460),
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 The resolver follows CNAME chains for address and typed queries. Asking for CNAME itself returns the alias record.
@@ -82,25 +87,29 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 
 On Unix the resolver reads `nameserver`, `search`/`domain` and the `ndots`, `timeout`, `attempts`, `rotate`
 and `no-rotate` options from `/etc/resolv.conf`. Other options are ignored. macOS overlays global server and
-search settings from SystemConfiguration when available. Windows reads active adapters' DNS server addresses
-and connection suffixes from `GetAdaptersAddresses`. Address lookups check the supplied name in the platform hosts file before expanding search domains.
+search settings from SystemConfiguration when available. Windows deduplicates active adapters' DNS servers by address and interface scope
+and skips the three legacy site-local placeholders. It checks the global search list, primary DNS suffix and
+connection suffixes in that order. Address lookups check the supplied name in the platform hosts file before expanding search domains.
 A root suffix (`.`) places the bare name at that position in the search list. TCP and HTTP/3 race addresses
 from the first candidate that resolves.
 
 The default transport sends EDNS0 queries with a random ID and source port. It verifies the responding endpoint
 and echoed question. If a plaintext server returns FORMERR without an OPT record, the resolver retries once
 without EDNS within the same attempt deadline. A truncated UDP reply is retried over TCP. Concurrent TCP fallbacks to the same server share a connection and can receive replies out of order.
-The resolver closes the connection after `tcp_idle_timeout` of inactivity. Both one-shot and persistent resolvers use the runtime cache (context-local for a
+The resolver closes an idle connection after `tcp_idle_timeout`. It also replaces a pipeline after two consecutive
+sent queries time out or 64 sent queries have been abandoned with their replies still outstanding. Both one-shot and persistent resolvers use the runtime cache (context-local for a
 standalone reactor). Entries are scoped to the upstream configuration. Positive entries expire at the shortest
 TTL in the answer chain. Negative entries use the smaller of the enclosing SOA's TTL and MINIMUM. NXDOMAIN
 covers all record types for the missing name. NODATA covers only the requested type. Concurrent misses for
 the same question, upstream and retry settings share a request across workers, including with a zero
-TTL cap. Each subscriber keeps its own deadline. When the last subscriber leaves, the upstream query is canceled.
+TTL cap. Each subscriber keeps its own deadline. When the last subscriber cancels, the upstream query is canceled unless a dual-stack grace
+period has already left the fetch running to refresh the cache.
 
 ## DNS over TLS
 
 Enable `--dns=y --native_tls=y` and link `pace_dns_encrypted`. Set `options.servers` to the upstream's numeric
-address or comma-separated addresses. The default DoT port is 853. Custom DoT ports must be distinct from the
+address or comma-separated addresses. Specify the TLS authentication name without a trailing dot, for example
+`resolver.example`. The default DoT port is 853. Custom DoT ports must be distinct from the
 plaintext port and port 53. See [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858).
 
 - **Strict (default)**. Set `options.upstream = dns::dns_over_tls("resolver.example", tls_config)`.
