@@ -2,7 +2,24 @@
 
 ## Unreleased
 
-- P4 adds an opt-in native TLS 1.2/1.3 engine, build-time OpenSSL and AWS-LC providers, hybrid key exchange, ECH, session tickets, and early data over HTTP/1 and QUIC. The [TLS reference](docs/reference/tls/README.md#native-tls) covers configuration and the transport interfaces.
+- P4 adds an opt-in native TLS 1.2/1.3 engine (`--native_tls=y`) with build-time OpenSSL and AWS-LC providers
+  (`--crypto=openssl|aws-lc`). The [TLS reference](docs/reference/tls/README.md#native-tls) covers configuration
+  and the transport interfaces.
+  - X25519MLKEM768 plus X25519 key shares by default, HelloRetryRequest with a retry cookie, KeyUpdate (TLS 1.3
+    AES-GCM writers rekey automatically before the record limit), RFC 8701 GREASE in every ClientHello list and
+    RFC 7685 padding.
+  - Session tickets for both versions with key rotation; opt-in 0-RTT with single-use tickets and a replay hook.
+    HTTP/1 and HTTP/3 servers answer unsafe methods sent early with 425 and mark the rest with
+    `request.early_data`, which the gateway forwards as `Early-Data: 1`.
+  - ECH (RFC 9849) for TCP and QUIC, including GREASE ECH, retry configurations, key rotation and a split-mode
+    frontend, `tls::serve_ech_frontend`, that routes by the inner server name without terminating TLS.
+  - `tls::config` configures TCP streams, QUIC listeners and connections, and HTTP/3 URL clients.
+  - `pace::crypto` exposes the provider: AEAD, QUIC header protection, HKDF and the TLS 1.2 PRF, key exchange,
+    HPKE, signatures, X.509 with OCSP staples, and credentials from PEM/DER keys (encrypted PEM with a password)
+    or an external signing callback. Wycheproof vectors cover both providers.
+- Both TLS stacks load platform roots from where each system keeps them: Linux distribution bundles and
+  directories (or `SSL_CERT_FILE` / `SSL_CERT_DIR`), macOS anchors with admin and user trust settings, and the
+  Windows ROOT store. Before, the packaged OpenSSL looked only in its own install prefix, which holds no roots.
 
 ## 1.0.0-alpha.2 — 2026-11-28
 
