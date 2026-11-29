@@ -1,4 +1,5 @@
 #include <pace/net/tcp.hpp>
+#include <pace/tls/ech_split.hpp>
 #include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>
 #include "support/pace_test.hpp"
@@ -579,6 +580,84 @@ TEST_CASE("native TLS stream handles a pre-read prefix, multiple records and clo
     }
 }
 } // namespace
+
+TEST_CASE("a split-mode ECH frontend routes by the inner name and relays an authenticated connection")
+{
+    std::array<std::uint8_t, 32> sk{};
+    random_bytes(sk);
+    ech_keys keys{std::make_shared<ech_key>(7, "public.example", 64, sk)};
+    for (bool retry : {false, true})
+    {
+        for (bool use_ech : {true, false})
+        {
+            CAPTURE(retry);
+            CAPTURE(use_ech);
+            pace::io_context io;
+            pace::tcp::listener front(io, {"127.0.0.1", 0});
+            pace::tcp::listener back(io, {"127.0.0.1", 0});
+            auto sc = server_config();
+            sc.ech_backend = use_ech; // Trust ClientHelloInner only from the frontend connection.
+            if (retry)
+            {
+                sc.key_exchange_group = group::p256; // Forces a HelloRetryRequest for the client's key shares.
+            }
+            auto cc = client_config();
+            if (use_ech)
+            {
+                cc.ech_configs = ech_config_list(keys);
+            }
+            const std::string message = "split ECH";
+            std::vector<ech_route> routes;
+            bool accepted = false;
+            auto frontend = [&]() -> pace::task<void>
+            {
+                auto connection = co_await front.accept();
+                co_await serve_ech_frontend(
+                    std::move(connection),
+                    keys,
+                    [&](const ech_route& route) -> pace::task<pace::tcp::stream>
+                    {
+                        routes.push_back(route);
+                        co_return co_await pace::tcp::connect(back.local_endpoint(), {.context = &io});
+                    }
+                );
+            };
+            auto backend = [&]() -> pace::task<void>
+            {
+                auto secure = native_tcp::server(co_await back.accept(), sc);
+                co_await secure.handshake();
+                auto received = co_await pace::read_exact(secure, message.size());
+                pace::test::require(received == message, "split ECH request");
+                co_await pace::write(secure, received);
+                co_await secure.shutdown_write();
+            };
+            auto client = [&]() -> pace::task<void>
+            {
+                auto secure = native_tcp::client(
+                    co_await pace::tcp::connect(front.local_endpoint(), {.context = &io}),
+                    cc,
+                    "localhost"
+                );
+                co_await secure.handshake();
+                accepted = secure.ech_accepted();
+                co_await pace::write(secure, message);
+                pace::test::require(co_await pace::read_exact(secure, message.size()) == message, "split ECH reply");
+                std::array<std::byte, 1> last{};
+                pace::test::require((co_await secure.read_some(last)) == 0, "split ECH close_notify");
+                co_await secure.shutdown_write();
+                io.stop();
+            };
+            io.spawn(frontend());
+            io.spawn(backend());
+            io.spawn(client());
+            io.run();
+            CHECK(accepted == use_ech);
+            REQUIRE(routes.size() == 1);
+            CHECK(routes.front().server_name == "localhost");
+            CHECK(routes.front().ech_accepted == use_ech);
+        }
+    }
+}
 
 TEST_CASE("TLS 1.3 PSK, key rotation, opt-in early data, and single-use replay protection")
 {

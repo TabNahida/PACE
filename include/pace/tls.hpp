@@ -6,6 +6,7 @@
 #endif
 
 #ifdef PACE_HAS_NATIVE_TLS
+#include <pace/tls/ech_split.hpp>
 #include <pace/tls/handshake.hpp>
 #include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>

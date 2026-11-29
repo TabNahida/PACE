@@ -630,7 +630,19 @@
           "requires": "PACE_HAS_NATIVE_TLS"
         },
         {
+          "name": "pace::tls::ech_route",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ech_split_access",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
           "name": "pace::tls::encryption_level",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::forward_tls_record",
           "requires": "PACE_HAS_NATIVE_TLS"
         },
         {
@@ -655,6 +667,10 @@
         },
         {
           "name": "pace::tls::protocol_version",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::serve_ech_frontend",
           "requires": "PACE_HAS_NATIVE_TLS"
         },
         {
