@@ -13,7 +13,7 @@ struct ech_parameters
     crypto::buffer info;
 };
 
-std::optional<ech_parameters> select_ech(crypto::bytes list);
+std::optional<ech_parameters> select_ech(crypto::bytes encoded);
 crypto::buffer retry_outer_hello(crypto::bytes first, crypto::bytes key_shares, crypto::bytes cookie);
 crypto::buffer grease_ech(std::size_t inner_length);
 

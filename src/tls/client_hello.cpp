@@ -106,6 +106,8 @@ void parse_extension(client_hello& hello, std::uint16_t type, hello_fields value
             }
             break;
         }
+        default: // Other extensions are not reported.
+            break;
     }
 }
 } // namespace

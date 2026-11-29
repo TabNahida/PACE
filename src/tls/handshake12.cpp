@@ -76,7 +76,7 @@ struct handshake12::implementation
     step state;
     std::array<std::uint8_t, 32> client_random{}, server_random{};
     const suite12* suite{};
-    signature scheme{};
+    signature scheme = signature::ecdsa_p256_sha256; // Chosen during negotiation.
     std::optional<key_exchange> key;
     certificate_chain chain;
     crypto::detail::parsed_certificate peer_leaf{nullptr, X509_free};
@@ -133,7 +133,7 @@ struct handshake12::implementation
 
     void record(bytes message)
     {
-        if (message.size() > 2 * 1024 * 1024 - transcript.size())
+        if (message.size() > std::size_t{2} * 1024 * 1024 - transcript.size())
         {
             reject("TLS handshake exceeds local size limit");
         }
@@ -142,7 +142,15 @@ struct handshake12::implementation
 
     buffer encode(content_type type, bytes data)
     {
-        return write_encrypted ? write->seal(type, data) : clear_record(type, data);
+        if (!write_encrypted)
+        {
+            return clear_record(type, data);
+        }
+        if (!write)
+        {
+            throw std::logic_error("TLS 1.2 write keys not derived");
+        }
+        return write->seal(type, data);
     }
 
     void emit(buffer& out, std::uint8_t type, bytes body)
@@ -181,8 +189,10 @@ struct handshake12::implementation
         auto block = tls12_prf(algorithm(), master, "key expansion", seed, 2 * (k + iv));
         cleanse clean(block);
         bytes keys = block;
-        auto ck = keys.first(k), sk = keys.subspan(k, k);
-        auto civ = keys.subspan(2 * k, iv), siv = keys.last(iv);
+        auto ck = keys.first(k);
+        auto sk = keys.subspan(k, k);
+        auto civ = keys.subspan(2 * k, iv);
+        auto siv = keys.last(iv);
         read.emplace(record_protection::tls12(suite->aead, direction::decrypt, client ? sk : ck, client ? siv : civ));
         write.emplace(record_protection::tls12(suite->aead, direction::encrypt, client ? ck : sk, client ? civ : siv));
     }
@@ -294,7 +304,8 @@ struct handshake12::implementation
         extension(ext, 11, buffer{1, 0});
         if (!ip_address(peer_name))
         {
-            buffer name{0}, names;
+            buffer name{0};
+            buffer names;
             vector(name, 2, text(peer_name));
             vector(names, 2, name);
             extension(ext, 0, names);
@@ -334,8 +345,11 @@ struct handshake12::implementation
         }
         bytes offered_ticket;
         std::string sni;
-        bool ems = false, secure_renegotiation = contains(suites, 0x00ff), point_formats = false;
-        std::vector<std::uint16_t> supported, algorithms;
+        bool ems = false;
+        bool secure_renegotiation = contains(suites, 0x00ff);
+        bool point_formats = false;
+        std::vector<std::uint16_t> supported;
+        std::vector<std::uint16_t> algorithms;
         std::vector<std::string> names;
         extensions(
             in,
@@ -405,7 +419,7 @@ struct handshake12::implementation
         {
             reject("TLS 1.2 requires EMS and secure renegotiation indication");
         }
-        auto g = std::ranges::find_if(
+        const auto* g = std::ranges::find_if(
             groups12,
             [&](group value)
             {
@@ -431,7 +445,7 @@ struct handshake12::implementation
             {
                 continue;
             }
-            auto selected = std::ranges::find_if(
+            const auto* selected = std::ranges::find_if(
                 sigs12,
                 [&](signature s)
                 {
@@ -563,13 +577,14 @@ struct handshake12::implementation
             reject("invalid TLS session ID");
         }
         auto id = in.integer(2);
-        auto it = std::ranges::find_if(suites12, [id](const auto& s) { return s.id == id; });
+        const auto* it = std::ranges::find_if(suites12, [id](const auto& s) { return s.id == id; });
         if (it == suites12.end() || in.integer(1) != 0)
         {
             reject("invalid TLS 1.2 suite or compression");
         }
         suite = &*it;
-        bool ems = false, reneg = false;
+        bool ems = false;
+        bool reneg = false;
         extensions(
             in,
             [&](std::uint16_t t, bytes value)
@@ -826,6 +841,10 @@ struct handshake12::implementation
         }
         else if (state == step::client_key && type == 16)
         {
+            if (!key)
+            {
+                throw std::logic_error("TLS 1.2 server key share missing");
+            }
             agreed = key->finish(in.vector(1));
             in.end();
             key.reset();
@@ -902,7 +921,11 @@ void handshake12::change_cipher_spec()
 
 plaintext_record handshake12::decode(bytes record)
 {
-    return impl_->read.value().open(record);
+    if (!impl_->read)
+    {
+        throw std::logic_error("TLS 1.2 read keys not derived");
+    }
+    return impl_->read->open(record);
 }
 
 buffer handshake12::encode(content_type type, bytes payload)

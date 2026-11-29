@@ -15,7 +15,7 @@ class ech_key
 public:
     ech_key(
         std::uint8_t id,
-        std::string public_name,
+        const std::string& public_name,
         std::uint8_t maximum_name_length,
         std::span<const std::uint8_t, 32> private_key
     );

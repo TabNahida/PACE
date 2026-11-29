@@ -26,17 +26,16 @@ bool public_name_ok(std::string_view name)
         auto dot = name.find('.');
         auto label = name.substr(0, dot);
         if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-'
-            || label.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != label.npos)
+            || label.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+                   != std::string_view::npos)
         {
             return false;
         }
-        if (dot == name.npos)
+        if (dot == std::string_view::npos)
         {
-            return label.find_first_not_of("0123456789") != label.npos
-                   && !(
-                       (label.starts_with("0x") || label.starts_with("0X"))
-                       && label.substr(2).find_first_not_of("0123456789abcdefABCDEF") == label.npos
-                   );
+            return label.find_first_not_of("0123456789") != std::string_view::npos
+                   && ((!label.starts_with("0x") && !label.starts_with("0X"))
+                       || label.substr(2).find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos);
         }
         name.remove_prefix(dot + 1);
     }
@@ -249,7 +248,7 @@ std::optional<ech_parameters> select_ech(bytes encoded)
 
 ech_key::ech_key(
     std::uint8_t id,
-    std::string public_name,
+    const std::string& public_name,
     std::uint8_t maximum_name_length,
     std::span<const std::uint8_t, 32> private_key
 )
@@ -292,7 +291,8 @@ ech_key::ech_key(bytes encoded, std::span<const std::uint8_t, 32> private_key)
     suites_ = 0;
     while (!suites.empty())
     {
-        const auto kdf = suites.integer(2), aead = suites.integer(2);
+        const auto kdf = suites.integer(2);
+        const auto aead = suites.integer(2);
         if (kdf == 1 && (aead == 1 || aead == 3))
         {
             suites_ |= 1 << aead;
@@ -342,7 +342,8 @@ buffer grease_psk(bytes inner)
     reader identities(value.vector(2));
     reader binders(value.vector(2));
     value.end();
-    buffer fake_identities, fake_binders;
+    buffer fake_identities;
+    buffer fake_binders;
     while (!identities.empty())
     {
         buffer identity(identities.vector(2).size());
@@ -376,7 +377,8 @@ ech_client::ech_client(ech_parameters config)
 buffer ech_client::seal(bytes inner_body, std::size_t name_length)
 {
     hello inner(inner_body);
-    buffer outer_ext, inner_ext;
+    buffer outer_ext;
+    buffer inner_ext;
     // Keep the application protocol and private SNI exclusively in the encrypted hello.
     buffer hostname{0};
     vector(hostname, 2, text(config_.name));

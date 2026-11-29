@@ -4,6 +4,7 @@
 #include "tls/record.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
 #include <ngtcp2/ngtcp2_crypto.h>
@@ -41,9 +42,10 @@ ngtcp2_encryption_level wire_level(encryption_level level)
 
 ngtcp2_crypto_ctx packet_context(cipher c)
 {
-    const bool large = c == cipher::aes_256_gcm, chacha = c == cipher::chacha20_poly1305;
-    auto* aead = chacha ? EVP_chacha20_poly1305() : (large ? EVP_aes_256_gcm() : EVP_aes_128_gcm());
-    auto* hp = chacha ? EVP_chacha20() : (large ? EVP_aes_256_ecb() : EVP_aes_128_ecb());
+    const bool large = c == cipher::aes_256_gcm;
+    const bool chacha = c == cipher::chacha20_poly1305;
+    const auto* aead = chacha ? EVP_chacha20_poly1305() : (large ? EVP_aes_256_gcm() : EVP_aes_128_gcm());
+    const auto* hp = chacha ? EVP_chacha20() : (large ? EVP_aes_256_ecb() : EVP_aes_128_ecb());
     return {
         {const_cast<EVP_CIPHER*>(aead), 16},
         {const_cast<EVP_MD*>(large ? EVP_sha384() : EVP_sha256())},
@@ -111,7 +113,7 @@ tls::handshake13 make_engine(
 
 native_handshake::native_handshake(
     ngtcp2_conn* conn,
-    tls::config cfg,
+    const tls::config& cfg,
     bool server,
     const std::string& name,
     const ngtcp2_cid& scid
@@ -190,7 +192,7 @@ void native_handshake::install(encryption_level level, direction mode)
         ngtcp2_crypto_aead_ctx_free(&ac);
         check(rc);
     }
-    header.release(); // ngtcp2 owns both contexts after successful installation.
+    std::ignore = header.release(); // ngtcp2 owns both contexts after successful installation.
 }
 
 void native_handshake::submit(const tls::handshake_message& msg)
@@ -264,7 +266,7 @@ void native_handshake::receive(ngtcp2_encryption_level level, bytes data)
         {
             target += (std::size_t{buf[1]} << 16) + (std::size_t{buf[2]} << 8) + buf[3];
         }
-        if (target > 2 * 1024 * 1024)
+        if (target > std::size_t{2} * 1024 * 1024)
         {
             throw std::runtime_error("oversized QUIC handshake frame");
         }

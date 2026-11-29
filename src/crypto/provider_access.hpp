@@ -11,7 +11,7 @@ namespace pace::crypto::detail
 using parsed_certificate = std::unique_ptr<X509, decltype(&X509_free)>;
 parsed_certificate parse_leaf(const certificate_chain& chain);
 void recycle_leaf(parsed_certificate leaf, const buffer& der) noexcept;
-bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, bytes proof, bool tls12);
+bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, bytes signature_bytes, bool tls12);
 
 // Test support for Wycheproof vectors: verification with a DER SubjectPublicKeyInfo, and ECDH with a given
 // private scalar through the same peer-point validation as a TLS key share.

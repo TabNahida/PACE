@@ -1176,6 +1176,8 @@ struct native_http_server : tls::native_stream<tcp::stream>
 
     bool read_application = false;
 
+    // Hides the base read deliberately: the first call marks the end of the early-data prefix.
+    // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
     task<std::size_t> read_some(std::span<std::byte> destination)
     {
         read_application = true;
@@ -1578,7 +1580,7 @@ task<response> async_fetch(
             }
         }
         retry_ordinary = true;
-        if (!(accepted && result.status == 425 && outgoing.header("Early-Data").empty()))
+        if (!accepted || result.status != 425 || !outgoing.header("Early-Data").empty())
         {
             result.close = true;
             co_return result;

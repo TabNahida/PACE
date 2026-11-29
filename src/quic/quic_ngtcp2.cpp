@@ -616,7 +616,9 @@ ngtcp2_callbacks connection_state::callbacks()
                         if (self.native)
                         {
                             if (size > self.native->engine.early_data_limit() - self.received_early_bytes)
+                            {
                                 throw std::runtime_error("QUIC early data allowance exceeded");
+                            }
                             self.received_early_bytes += size;
                         }
 #endif
@@ -735,12 +737,12 @@ void connection_state::init(
                 // Close with CRYPTO_ERROR carrying the TLS alert (RFC 9001 section 4.8).
                 self.failure = std::current_exception();
                 ngtcp2_conn_set_tls_alert(conn, static_cast<uint8_t>(error.description));
-                return static_cast<int>(NGTCP2_ERR_CRYPTO);
+                return (NGTCP2_ERR_CRYPTO);
             }
             catch (...)
             {
                 self.failure = std::current_exception();
-                return static_cast<int>(NGTCP2_ERR_CALLBACK_FAILURE);
+                return (NGTCP2_ERR_CALLBACK_FAILURE);
             }
         };
     }
@@ -789,14 +791,15 @@ void connection_state::init(
             if (native->early_keys && early_request && !early_request->empty()
                 && early_request->size() <= native->engine.early_data_limit())
             {
+                const auto& request = *early_request; // Checked above; later calls do not reset it.
                 int64_t id;
                 auto rv = ngtcp2_conn_open_bidi_stream(conn, &id, nullptr);
                 if (rv == 0)
                 {
                     early_stream = id;
                     auto& stream = get_stream(id);
-                    stream.total = early_request->size();
-                    stream.sending.push_back({*early_request, stream.total});
+                    stream.total = request.size();
+                    stream.sending.push_back({request, stream.total});
                     pending_bytes += stream.total;
                 }
                 else if (rv != NGTCP2_ERR_STREAM_ID_BLOCKED)

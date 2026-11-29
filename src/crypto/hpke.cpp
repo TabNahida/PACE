@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -52,7 +53,7 @@ buffer extract(bytes suite, bytes salt, std::string_view label, bytes input)
 
 buffer expand(bytes suite, bytes secret, std::string_view label, bytes info, std::size_t size)
 {
-    if (size > 255 * 32)
+    if (size > std::size_t{255} * 32)
     {
         throw std::length_error("HPKE output exceeds HKDF limit");
     }
@@ -124,9 +125,9 @@ struct hpke::implementation
 
     void advance()
     {
-        for (auto i = sequence.rbegin(); i != sequence.rend(); ++i)
+        for (unsigned char& i : std::views::reverse(sequence))
         {
-            if (++*i != 0)
+            if (++i != 0)
             {
                 return;
             }

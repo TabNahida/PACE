@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 #include <openssl/crypto.h>
@@ -33,14 +34,14 @@ namespace pace::crypto
 {
 namespace
 {
-template <auto Free, typename T>
+template <auto release, typename T>
 auto own(T* ptr)
 {
     if (!ptr)
     {
         throw std::runtime_error("invalid certificate, key or provider context");
     }
-    return std::unique_ptr<T, decltype(Free)>(ptr, Free);
+    return std::unique_ptr<T, decltype(release)>(ptr, release);
 }
 
 void check(bool ok)
@@ -51,15 +52,15 @@ void check(bool ok)
     }
 }
 
-template <auto Decode, auto Free>
+template <auto parse, auto release>
 auto decode(bytes input)
 {
     if (input.empty() || input.size() > LONG_MAX)
     {
         throw std::invalid_argument("invalid DER size");
     }
-    auto ptr = input.data();
-    auto result = own<Free>(Decode(nullptr, &ptr, static_cast<long>(input.size())));
+    const auto* ptr = input.data();
+    auto result = own<release>(parse(nullptr, &ptr, static_cast<long>(input.size())));
     check(ptr == input.data() + input.size());
     return result;
 }
@@ -94,7 +95,7 @@ auto load_private(bytes input, const std::string* password = nullptr)
             {
                 return 0;
             }
-            std::memcpy(output, secret->data(), secret->size());
+            std::copy_n(secret->data(), secret->size(), output); // A length-delimited password, not a C string.
             return static_cast<int>(secret->size());
         };
         return own<EVP_PKEY_free>(
@@ -190,7 +191,7 @@ void keep_root(root_list& roots, const unsigned char* data, std::size_t size)
     {
         return;
     }
-    auto ptr = data;
+    const auto* ptr = data;
     if (auto* parsed = d2i_X509(nullptr, &ptr, static_cast<long>(size)); parsed && ptr == data + size)
     {
         roots.emplace_back(parsed, X509_free);
@@ -253,20 +254,20 @@ std::optional<bool> trusted_as_root(SecCertificateRef certificate, SecTrustSetti
     std::optional<bool> verdict;
     for (CFIndex i = 0; i < CFArrayGetCount(settings); ++i)
     {
-        auto entry = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(settings, i));
-        auto policy =
+        const auto* entry = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(settings, i));
+        auto* policy =
             static_cast<SecPolicyRef>(const_cast<void*>(CFDictionaryGetValue(entry, kSecTrustSettingsPolicy)));
         if (policy)
         {
             auto properties = own<CFRelease>(SecPolicyCopyProperties(policy));
-            auto oid = static_cast<CFStringRef>(CFDictionaryGetValue(properties.get(), kSecPolicyOid));
+            const auto* oid = static_cast<CFStringRef>(CFDictionaryGetValue(properties.get(), kSecPolicyOid));
             if (!oid || CFStringCompare(oid, kSecPolicyAppleSSL, 0) != kCFCompareEqualTo)
             {
                 continue; // Settings for other uses (code signing, S/MIME) do not apply to TLS.
             }
         }
         SInt32 result = kSecTrustSettingsResultTrustRoot;
-        if (auto number = static_cast<CFNumberRef>(CFDictionaryGetValue(entry, kSecTrustSettingsResult)))
+        if (const auto* number = static_cast<CFNumberRef>(CFDictionaryGetValue(entry, kSecTrustSettingsResult)))
         {
             CFNumberGetValue(number, kCFNumberSInt32Type, &result);
         }
@@ -286,7 +287,7 @@ buffer certificate_bytes(SecCertificateRef certificate)
 {
     auto data = own<CFRelease>(SecCertificateCopyData(certificate));
     const auto* begin = CFDataGetBytePtr(data.get());
-    return buffer(begin, begin + CFDataGetLength(data.get()));
+    return {begin, begin + CFDataGetLength(data.get())};
 }
 #endif
 
@@ -307,7 +308,7 @@ root_list system_roots()
         auto release = own<CFRelease>(certificates);
         for (CFIndex i = 0; i < CFArrayGetCount(certificates); ++i)
         {
-            auto certificate =
+            auto* certificate =
                 static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(certificates, i)));
             if (auto verdict = trusted_as_root(certificate, domain))
             {
@@ -436,7 +437,7 @@ void verify_ocsp(X509_STORE* store, STACK_OF(X509) * chain, bytes encoded)
     auto basic = own<OCSP_BASICRESP_free>(OCSP_response_get1_basic(response.get()));
     check(sk_X509_num(chain) >= 2 && OCSP_basic_verify(basic.get(), chain, store, 0) == 1);
     // Responders generally identify certificates with SHA-1, independently of the response signature.
-    for (auto* md : {EVP_sha1(), EVP_sha256(), EVP_sha384(), EVP_sha512()})
+    for (const auto* md : {EVP_sha1(), EVP_sha256(), EVP_sha384(), EVP_sha512()})
     {
         auto id = own<OCSP_CERTID_free>(OCSP_cert_to_id(md, sk_X509_value(chain, 0), sk_X509_value(chain, 1)));
         int status{};
@@ -455,7 +456,8 @@ void verify_ocsp(X509_STORE* store, STACK_OF(X509) * chain, bytes encoded)
 certificate_chain certificates_from_pem(std::string_view pem)
 {
     certificate_chain result;
-    constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----", end = "-----END CERTIFICATE-----";
+    constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----";
+    constexpr std::string_view end = "-----END CERTIFICATE-----";
     while (true)
     {
         auto first = pem.find_first_not_of(" \r\n\t");
@@ -802,7 +804,7 @@ void detail::provider_access::verify_server(
     {
         auto intermediate = cert(chain[i]);
         check(sk_X509_push(untrusted.get(), intermediate.get()) > 0);
-        intermediate.release();
+        std::ignore = intermediate.release(); // The stack owns it now.
     }
     auto ctx = own<X509_STORE_CTX_free>(X509_STORE_CTX_new());
     check(X509_STORE_CTX_init(ctx.get(), trust.impl_->store.get(), leaf, untrusted.get()) == 1);

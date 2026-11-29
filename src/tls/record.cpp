@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -30,9 +31,9 @@ std::array<std::uint8_t, 5> header(content_type type, std::size_t size)
 std::array<std::uint8_t, 8> sequence_bytes(std::uint64_t value)
 {
     std::array<std::uint8_t, 8> result{};
-    for (auto i = result.rbegin(); i != result.rend(); ++i)
+    for (unsigned char& i : std::views::reverse(result))
     {
-        *i = static_cast<std::uint8_t>(value);
+        i = static_cast<std::uint8_t>(value);
         value >>= 8;
     }
     return result;
@@ -181,7 +182,7 @@ crypto::buffer record_protection::seal(content_type type, crypto::bytes plaintex
     {
         std::ranges::copy(counter, result.begin() + 5);
     }
-    std::ranges::copy(plaintext, result.begin() + offset);
+    std::ranges::copy(plaintext, result.begin() + static_cast<std::ptrdiff_t>(offset));
     if (tls13)
     {
         result[offset + plaintext.size()] = static_cast<std::uint8_t>(type);

@@ -55,8 +55,9 @@ inline void read_certificate_message(
 
 inline void prepare_verification(config& cfg)
 {
-    const int policies = int(cfg.insecure_skip_verify) + int(cfg.certificate_pin.has_value())
-                         + int(cfg.spki_pin.has_value()) + int(static_cast<bool>(cfg.verify_peer));
+    const int policies = static_cast<int>(cfg.insecure_skip_verify) + static_cast<int>(cfg.certificate_pin.has_value())
+                         + static_cast<int>(cfg.spki_pin.has_value())
+                         + static_cast<int>(static_cast<bool>(cfg.verify_peer));
     if (policies > 1)
     {
         throw std::invalid_argument("conflicting TLS verification policies");
@@ -168,8 +169,8 @@ inline void log_secret(const config& cfg, std::string_view label, crypto::bytes 
     {
         cfg.key_log(line);
     }
-    catch (...)
-    { /* Diagnostic callbacks do not affect the handshake. */
+    catch (...) // NOLINT(bugprone-empty-catch): diagnostic callbacks do not affect the handshake.
+    {
     }
     crypto::erase({reinterpret_cast<std::uint8_t*>(line.data()), line.size()});
 }

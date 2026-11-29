@@ -76,7 +76,7 @@ struct handshake13::implementation
     std::span<const cipher> suites;
     std::map<group, std::unique_ptr<key_exchange>> shares;
     std::optional<cipher> suite;
-    signature selected_signature{};
+    signature selected_signature = signature::ecdsa_p256_sha256; // Chosen during negotiation.
     std::string selected_alpn;
     std::optional<buffer> remote_parameters;
     bool offer_tls12 = false;
@@ -197,9 +197,19 @@ struct handshake13::implementation
         }
     }
 
+    // The negotiated cipher suite: set by the first ServerHello (client) or ClientHello (server).
+    cipher negotiated() const
+    {
+        if (!suite)
+        {
+            throw std::logic_error("TLS cipher suite not negotiated");
+        }
+        return *suite;
+    }
+
     hash algorithm() const
     {
-        return suite_hash(suite.value());
+        return suite_hash(negotiated());
     }
 
     static void check_digest(bool ok)
@@ -239,7 +249,7 @@ struct handshake13::implementation
     void record(bytes message)
     {
         // Bound unauthenticated certificate and handshake buffering per connection.
-        if (message.size() > 2 * 1024 * 1024 - (running_hash ? hashed_bytes : transcript.size()))
+        if (message.size() > std::size_t{2} * 1024 * 1024 - (running_hash ? hashed_bytes : transcript.size()))
         {
             reject("TLS handshake exceeds local size limit");
         }
@@ -325,7 +335,7 @@ struct handshake13::implementation
 
     void resumption_keys()
     {
-        if (client_side ? bool(configuration.on_ticket) : (configuration.tickets && ticket_requested))
+        if (client_side ? static_cast<bool>(configuration.on_ticket) : (configuration.tickets && ticket_requested))
         {
             res_master = derive(master, "res master", transcript_hash());
         }
@@ -489,7 +499,7 @@ struct handshake13::implementation
         }
         cleanse clean(*contents);
         reader t(*contents);
-        if (t.integer(1) != 13 || !equal(t.take(32), scope) || t.integer(2) != suite_id(*suite))
+        if (t.integer(1) != 13 || !equal(t.take(32), scope) || t.integer(2) != suite_id(negotiated()))
         {
             return;
         }
@@ -524,7 +534,7 @@ struct handshake13::implementation
             if (early_accepted)
             {
                 early_limit = std::min(limit, configuration.max_early_data);
-                early_keys(*suite, secret, message);
+                early_keys(negotiated(), secret, message);
             }
         }
     }
@@ -537,7 +547,7 @@ struct handshake13::implementation
         random_bytes({reinterpret_cast<std::uint8_t*>(&age_add), sizeof(age_add)});
         buffer claims{13};
         append(claims, scope);
-        integer(claims, 2, suite_id(*suite));
+        integer(claims, 2, suite_id(negotiated()));
         auto now = ticket_time();
         integer(claims, 4, now >> 32);
         integer(claims, 4, static_cast<std::uint32_t>(now));
@@ -548,7 +558,8 @@ struct handshake13::implementation
         vector(claims, 1, secret);
         cleanse clean_claims(claims);
         auto ticket = configuration.tickets->seal(claims);
-        buffer body, exts;
+        buffer body;
+        buffer exts;
         integer(body, 4, configuration.tickets->lifetime().count());
         integer(body, 4, age_add);
         vector(body, 1, nonce);
@@ -599,7 +610,7 @@ struct handshake13::implementation
         }
         ++tickets_delivered;
         t->secret = derive(res_master, "resumption", nonce);
-        t->cipher_suite = *suite;
+        t->cipher_suite = negotiated();
         t->received = std::chrono::steady_clock::now();
         t->peer_name = peer_name;
         t->alpn = selected_alpn;
@@ -764,8 +775,9 @@ struct handshake13::implementation
         if (ech)
         {
             extension(extensions, 0xfe0d, buffer{1});
+            auto& sealer = *ech;
             auto inner = finish_offer(std::move(body), std::move(extensions), false);
-            outer_hello = framed(1, ech->seal(bytes(inner).subspan(4), ip_address(peer_name) ? 0 : peer_name.size()));
+            outer_hello = framed(1, sealer.seal(bytes(inner).subspan(4), ip_address(peer_name) ? 0 : peer_name.size()));
             return {encryption_level::initial, outer_hello};
         }
         if (!retried)
@@ -802,7 +814,8 @@ struct handshake13::implementation
             }
         }
         std::map<group, bytes> keys;
-        std::vector<std::uint16_t> supported, sigs;
+        std::vector<std::uint16_t> supported;
+        std::vector<std::uint16_t> sigs;
         std::vector<std::string> names;
         bool tls13 = false;
         buffer stable;
@@ -1008,9 +1021,10 @@ struct handshake13::implementation
             buffer hrr{3, 3};
             append(hrr, retry_random);
             vector(hrr, 1, session_id);
-            integer(hrr, 2, suite_id(*suite));
+            integer(hrr, 2, suite_id(negotiated()));
             hrr.push_back(0);
-            buffer exts, selected;
+            buffer exts;
+            buffer selected;
             extension(exts, 43, buffer{3, 4});
             integer(selected, 2, static_cast<std::uint16_t>(*requested));
             extension(exts, 51, selected);
@@ -1039,7 +1053,7 @@ struct handshake13::implementation
                 reject("TLS identity selection rejected ClientHello");
             }
         }
-        auto scheme = std::ranges::find_if(
+        const auto* scheme = std::ranges::find_if(
             signatures,
             [&](signature s)
             { return contains(sigs, static_cast<std::uint16_t>(s)) && configuration.identity->supports(s); }
@@ -1074,9 +1088,10 @@ struct handshake13::implementation
         random_bytes(random);
         append(body, random);
         vector(body, 1, session_id);
-        integer(body, 2, suite_id(*suite));
+        integer(body, 2, suite_id(negotiated()));
         body.push_back(0);
-        buffer ext, key;
+        buffer ext;
+        buffer key;
         extension(ext, 43, buffer{3, 4});
         integer(key, 2, static_cast<std::uint16_t>(*g));
         vector(key, 2, agreement.share);
@@ -1188,7 +1203,7 @@ struct handshake13::implementation
         }
         suite = *selected;
         std::optional<std::size_t> hrr_signal;
-        group selected_group{};
+        group selected_group = group::x25519; // Replaced by the ServerHello key share.
         bytes remote;
         bool tls13 = false;
         extensions(
@@ -1342,7 +1357,7 @@ struct handshake13::implementation
                     }
                     case 42:
                         if (!early_offered || !resumed || retried || !value.empty()
-                            || *suite != configuration.resume->cipher_suite)
+                            || negotiated() != configuration.resume->cipher_suite)
                         {
                             reject(
                                 "unsolicited TLS early data acknowledgement",
@@ -1402,7 +1417,7 @@ struct handshake13::implementation
                 *configuration.trust,
                 peer_leaf.get(),
                 peer_chain,
-                ech->public_name(),
+                ech ? ech->public_name() : throw std::logic_error("ECH retry without an ECH offer"),
                 peer_ocsp
             );
         }
@@ -1431,7 +1446,7 @@ struct handshake13::implementation
         }
         const bool initial = state == phase::client_hello || state == phase::server_hello;
         if (level != (initial ? encryption_level::initial : encryption_level::handshake)
-            || message.size() > 2 * 1024 * 1024)
+            || message.size() > std::size_t{2} * 1024 * 1024)
         {
             reject("invalid TLS handshake level or message size");
         }
@@ -1712,6 +1727,10 @@ crypto::bytes handshake13::peer_quic_parameters() const
     {
         throw std::logic_error("TLS handshake incomplete");
     }
-    return impl_->remote_parameters.value();
+    if (!impl_->remote_parameters)
+    {
+        throw std::logic_error("peer sent no QUIC transport parameters");
+    }
+    return *impl_->remote_parameters;
 }
 } // namespace pace::tls

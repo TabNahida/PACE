@@ -19,7 +19,8 @@ namespace pace::quic_ng
 using quic::role;
 using quic::stream_type;
 struct quic_driver;
-#include <pace/quic/detail/handles.inc>
+// The same declarations again, for the second backend namespace.
+#include <pace/quic/detail/handles.inc> // NOLINT(readability-duplicate-include)
 
 struct quic_driver
 {

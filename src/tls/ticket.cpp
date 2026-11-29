@@ -25,6 +25,11 @@ struct generation
         random_bytes(prefix);
     }
 
+    generation(const generation&) = delete;
+    generation& operator=(const generation&) = delete;
+    generation(generation&&) = delete;
+    generation& operator=(generation&&) = delete;
+
     ~generation()
     {
         erase(key);
@@ -70,7 +75,7 @@ ticket_keys::~ticket_keys() = default;
 
 void ticket_keys::rotate()
 {
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     impl_->rotate();
 }
 
@@ -85,7 +90,7 @@ buffer ticket_keys::seal(bytes contents)
     {
         throw std::length_error("TLS ticket too large");
     }
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     if (clock::now() - impl_->current->created >= impl_->lifetime
         || impl_->current->counter >= (std::uint64_t{1} << 24))
     {
@@ -112,7 +117,7 @@ std::optional<buffer> ticket_keys::open(bytes ticket) const
     {
         return {};
     }
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     for (const auto* gen : {impl_->current.get(), impl_->previous.get()})
     {
         if (gen && std::ranges::equal(gen->prefix, ticket.first(4)))
@@ -132,7 +137,7 @@ std::optional<buffer> ticket_keys::open(bytes ticket) const
 bool ticket_keys::use_once(bytes ticket, clock::time_point expires)
 {
     auto id = digest(hash::sha256, ticket);
-    std::lock_guard lock(impl_->mutex);
+    std::scoped_lock lock(impl_->mutex);
     auto now = clock::now();
     while (!impl_->expiry.empty() && impl_->expiry.begin()->first <= now)
     {

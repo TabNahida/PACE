@@ -9,7 +9,13 @@ namespace pace::quic
 class native_handshake
 {
 public:
-    native_handshake(ngtcp2_conn*, tls::config, bool server, const std::string& name, const ngtcp2_cid& scid);
+    native_handshake(
+        ngtcp2_conn*,
+        const tls::config& cfg,
+        bool server,
+        const std::string& name,
+        const ngtcp2_cid& scid
+    );
     void start();
     void receive(ngtcp2_encryption_level, crypto::bytes);
     tls::handshake13 engine;

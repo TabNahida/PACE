@@ -46,7 +46,11 @@ public:
 
     record_protection& protection()
     {
-        return protection_.value();
+        if (!protection_)
+        {
+            throw std::logic_error("TLS record epoch not installed");
+        }
+        return *protection_;
     }
 
     bool installed() const noexcept
@@ -124,6 +128,26 @@ struct session::implementation
 {
     std::optional<handshake13> engine;
     std::unique_ptr<handshake12> tls12;
+
+    // The TLS 1.3 engine exists until a TLS 1.2 ServerHello replaces it, and every caller runs on the 1.3 path.
+    handshake13& tls13()
+    {
+        if (!engine)
+        {
+            throw std::logic_error("TLS 1.3 handshake unavailable");
+        }
+        return *engine;
+    }
+
+    const handshake13& tls13() const
+    {
+        if (!engine)
+        {
+            throw std::logic_error("TLS 1.3 handshake unavailable");
+        }
+        return *engine;
+    }
+
     std::optional<config> fallback;
     std::string fallback_name;
     buffer first_hello;
@@ -139,7 +163,7 @@ struct session::implementation
             auto n = tls12->peer_record_limit();
             return n ? n : 16384;
         }
-        auto n = engine->peer_record_limit();
+        auto n = tls13().peer_record_limit();
         return n ? n - 1 : 16384;
     }
 
@@ -189,7 +213,7 @@ struct session::implementation
 
     bool connected() const noexcept
     {
-        return tls12 ? tls12->connected() : engine->connected();
+        return tls12 ? tls12->connected() : tls13().connected();
     }
 
     bool protected_input() const noexcept
@@ -224,7 +248,11 @@ struct session::implementation
             }
             else if (message.level == encryption_level::early_data)
             {
-                append(output, early_write.value().seal(content_type::handshake, piece));
+                if (!early_write)
+                {
+                    throw std::logic_error("TLS early data epoch unavailable");
+                }
+                append(output, early_write->seal(content_type::handshake, piece));
             }
             else
             {
@@ -249,7 +277,7 @@ struct session::implementation
         while (pending.size() >= 4)
         {
             const std::size_t size = 4 + (std::size_t{pending[1]} << 16) + (std::size_t{pending[2]} << 8) + pending[3];
-            if (size > 2 * 1024 * 1024)
+            if (size > std::size_t{2} * 1024 * 1024)
             {
                 reject("TLS handshake message too large");
             }
@@ -276,7 +304,7 @@ struct session::implementation
                 }
                 if (!tls13)
                 {
-                    if (client_side && engine->early_data_offered())
+                    if (client_side && this->tls13().early_data_offered())
                     {
                         reject("TLS 1.2 fallback after early data offer");
                     }
@@ -304,7 +332,7 @@ struct session::implementation
             {
                 if (type == 4 && client_side)
                 {
-                    engine->receive(encryption_level::application, message);
+                    tls13().receive(encryption_level::application, message);
                 }
                 else if (type == 24)
                 {
@@ -333,33 +361,33 @@ struct session::implementation
             {
                 level = encryption_level::early_data;
             }
-            auto flight = engine->receive(level, message);
+            auto flight = tls13().receive(level, message);
             if (early_read && type == 5)
             {
                 early_read.reset();
             }
-            if (type == 1 && !client_side && engine->early_data_offered())
+            if (type == 1 && !client_side && tls13().early_data_offered())
             {
-                if (engine->early_data_accepted())
+                if (tls13().early_data_accepted())
                 {
                     early_read.emplace(
                         record_protection::tls13(
-                            engine->cipher_suite(),
+                            tls13().cipher_suite(),
                             direction::decrypt,
-                            engine->traffic_secret(encryption_level::early_data, direction::decrypt)
+                            tls13().traffic_secret(encryption_level::early_data, direction::decrypt)
                         )
                     );
-                    early_remaining = engine->early_data_limit();
+                    early_remaining = tls13().early_data_limit();
                 }
                 else
                 {
                     // Bound rejected early ciphertext (including record overhead) before the first handshake-key
                     // record.
                     trial = true;
-                    discard_remaining = 256 * 1024;
+                    discard_remaining = std::size_t{256} * 1024;
                 }
             }
-            if (!read.installed() && (type == 1 || type == 2) && engine->has_handshake_keys())
+            if (!read.installed() && (type == 1 || type == 2) && tls13().has_handshake_keys())
             {
                 read.install(*engine, encryption_level::handshake);
                 write.install(*engine, encryption_level::handshake);
@@ -399,7 +427,7 @@ struct session::implementation
 
     void enforce_limit(std::size_t size, bool early) const
     {
-        const bool negotiated = tls12 ? tls12->peer_record_limit() != 0 : engine->peer_record_limit() != 0;
+        const bool negotiated = tls12 ? tls12->peer_record_limit() != 0 : tls13().peer_record_limit() != 0;
         if (local_limit && (negotiated || early) && size > local_limit)
         {
             reject("TLS record exceeds negotiated limit", wire::alert_description::record_overflow);
@@ -429,16 +457,17 @@ struct session::implementation
             {
                 // A discarded early record must not consume a handshake-key sequence number.
                 auto probe = record_protection::tls13(
-                    engine->cipher_suite(),
+                    tls13().cipher_suite(),
                     direction::decrypt,
-                    engine->traffic_secret(encryption_level::handshake, direction::decrypt)
+                    tls13().traffic_secret(encryption_level::handshake, direction::decrypt)
                 );
                 try
                 {
                     probe.open(record);
                     trial = false;
                 }
-                catch (const std::system_error&)
+                // Not an early record: it belongs to the next epoch.
+                catch (const std::system_error&) // NOLINT(bugprone-empty-catch)
                 {
                 }
             }
@@ -455,8 +484,8 @@ struct session::implementation
         const bool encrypted = protected_input();
         if (encrypted)
         {
-            auto inner =
-                early ? early_read->open(record) : (tls12 ? tls12->decode(record) : read.protection().open(record));
+            auto inner = early && early_read ? early_read->open(record)
+                                             : (tls12 ? tls12->decode(record) : read.protection().open(record));
             decoded = std::move(inner.payload);
             type = inner.type;
             payload = decoded;
@@ -551,8 +580,8 @@ struct session::implementation
             }
             pending_alert = std::move(prefix);
         }
-        catch (...)
-        { /* The original protocol error takes precedence. */
+        catch (...) // NOLINT(bugprone-empty-catch): the original protocol error takes precedence.
+        {
         }
     }
 
@@ -626,25 +655,25 @@ buffer session::start()
     {
         if (impl_->fallback)
         {
-            impl_->engine->offer_tls12_fallback();
+            impl_->tls13().offer_tls12_fallback();
         }
-        auto hello = impl_->engine->start();
+        auto hello = impl_->tls13().start();
         if (impl_->fallback)
         {
             impl_->first_hello = hello.data;
         }
         impl_->emit(result, hello);
-        if (impl_->engine->early_data_offered())
+        if (impl_->tls13().early_data_offered())
         {
             impl_->compatibility_ccs(result);
             impl_->early_write.emplace(
                 record_protection::tls13(
-                    impl_->engine->cipher_suite(),
+                    impl_->tls13().cipher_suite(),
                     direction::encrypt,
-                    impl_->engine->traffic_secret(encryption_level::early_data, direction::encrypt)
+                    impl_->tls13().traffic_secret(encryption_level::early_data, direction::encrypt)
                 )
             );
-            impl_->early_remaining = impl_->engine->early_data_limit();
+            impl_->early_remaining = impl_->tls13().early_data_limit();
         }
     }
     impl_->saw_hello = true;
@@ -742,7 +771,7 @@ buffer session::write_early_response(bytes plaintext)
 buffer session::write_early(bytes plaintext)
 {
     impl_->usable();
-    if (!impl_->engine || !impl_->early_write || impl_->read.installed() || !impl_->engine->early_data_offered())
+    if (!impl_->engine || !impl_->early_write || impl_->read.installed() || !impl_->tls13().early_data_offered())
     {
         throw std::logic_error("TLS early write epoch unavailable");
     }
@@ -762,6 +791,10 @@ buffer session::write_early(bytes plaintext)
                     impl_->remembered_limit >= 64 ? impl_->remembered_limit - 1 : 16384
                 )
             );
+            if (!impl_->early_write)
+            {
+                throw std::logic_error("TLS early data epoch unavailable");
+            }
             append(result, impl_->early_write->seal(content_type::application, part));
             plaintext = plaintext.subspan(part.size());
         }
@@ -781,22 +814,22 @@ std::uint32_t session::early_write_capacity() const noexcept
 
 bool session::ech_accepted() const noexcept
 {
-    return connected() && impl_->engine && impl_->engine->ech_accepted();
+    return connected() && impl_->engine && impl_->tls13().ech_accepted();
 }
 
 bool session::hello_retried() const noexcept
 {
-    return impl_->engine && impl_->engine->hello_retried();
+    return impl_->engine && impl_->tls13().hello_retried();
 }
 
 bool session::early_data_accepted() const noexcept
 {
-    return impl_->engine && impl_->engine->early_data_accepted();
+    return impl_->engine && impl_->tls13().early_data_accepted();
 }
 
 bool session::resumed() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->resumed() : impl_->engine->resumed();
+    return impl_->tls12 ? impl_->tls12->resumed() : impl_->tls13().resumed();
 }
 
 buffer session::key_update(bool request)
@@ -856,6 +889,6 @@ bool session::peer_closed() const noexcept
 
 std::string_view session::alpn() const noexcept
 {
-    return (impl_->tls12 ? impl_->tls12->alpn() : impl_->engine->alpn());
+    return (impl_->tls12 ? impl_->tls12->alpn() : impl_->tls13().alpn());
 }
 } // namespace pace::tls

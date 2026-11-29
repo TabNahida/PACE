@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -355,7 +356,7 @@ struct header_protection::implementation
         else
         {
             ctx = new_cipher();
-            auto* ecb = selected == cipher::aes_128_gcm ? EVP_aes_128_ecb() : EVP_aes_256_ecb();
+            const auto* ecb = selected == cipher::aes_128_gcm ? EVP_aes_128_ecb() : EVP_aes_256_ecb();
             check(EVP_EncryptInit_ex(ctx.get(), ecb, nullptr, key.data(), nullptr));
             check(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
         }
@@ -394,13 +395,13 @@ std::array<std::uint8_t, 5> header_protection::mask(std::span<const std::uint8_t
         // The sample is the 16-byte counter and nonce; the key stays set from construction.
         check(EVP_EncryptInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, sample.data()));
         check(EVP_EncryptUpdate(impl_->ctx.get(), block.data(), &written, block.data(), block.size()));
-        check(written == static_cast<int>(block.size()));
+        check(std::cmp_equal(written, block.size()));
 #endif
     }
     else
     {
         check(EVP_EncryptUpdate(impl_->ctx.get(), block.data(), &written, sample.data(), sample.size()));
-        check(written == static_cast<int>(block.size()));
+        check(std::cmp_equal(written, block.size()));
     }
     std::array<std::uint8_t, 5> result{};
     std::copy_n(block.begin(), result.size(), result.begin());

@@ -160,7 +160,7 @@ task<stream> connection::connect_early(
     std::chrono::milliseconds timeout
 )
 {
-    if (auto native = std::get_if<quic_ng::connection>(&state_->value))
+    if (auto* native = std::get_if<quic_ng::connection>(&state_->value))
     {
         co_return stream(
             boxed<stream_state>(
@@ -260,7 +260,7 @@ void stream::close() noexcept
     {
         return;
     }
-    return state_->visit([&](auto& impl) -> void { return impl.close(); });
+    state_->visit([&](auto& impl) -> void { return impl.close(); });
 }
 
 task<void> stream::wait_events()
@@ -285,7 +285,7 @@ std::uint64_t stream::pending_write_bytes() const
 
 void stream::finish_write()
 {
-    return state_->visit([&](auto& impl) -> void { return impl.finish_write(); });
+    state_->visit([&](auto& impl) -> void { return impl.finish_write(); });
 }
 
 void stream::reset(std::uint64_t error) noexcept
@@ -294,7 +294,7 @@ void stream::reset(std::uint64_t error) noexcept
     {
         return;
     }
-    return state_->visit([&](auto& impl) -> void { return impl.reset(error); });
+    state_->visit([&](auto& impl) -> void { return impl.reset(error); });
 }
 
 std::string connection::selected_protocol() const
@@ -327,7 +327,7 @@ void connection::close(std::uint64_t error) noexcept
     {
         return;
     }
-    return state_->visit([&](auto& impl) -> void { return impl.close(error); });
+    state_->visit([&](auto& impl) -> void { return impl.close(error); });
 }
 
 io_context& listener::context() const noexcept
@@ -355,7 +355,7 @@ void listener::close() noexcept
     {
         return;
     }
-    return state_->visit([&](auto& impl) -> void { return impl.close(); });
+    state_->visit([&](auto& impl) -> void { return impl.close(); });
 }
 
 bool connection::resumed() const noexcept
@@ -364,7 +364,7 @@ bool connection::resumed() const noexcept
     {
         return false;
     }
-    auto impl = std::get_if<quic_ng::connection>(&state_->value);
+    auto* impl = std::get_if<quic_ng::connection>(&state_->value);
     return impl && impl->resumed();
 }
 
@@ -374,7 +374,7 @@ bool connection::ech_accepted() const noexcept
     {
         return false;
     }
-    auto impl = std::get_if<quic_ng::connection>(&state_->value);
+    auto* impl = std::get_if<quic_ng::connection>(&state_->value);
     return impl && impl->ech_accepted();
 }
 
@@ -384,7 +384,7 @@ bool connection::early_data_accepted() const noexcept
     {
         return false;
     }
-    auto impl = std::get_if<quic_ng::connection>(&state_->value);
+    auto* impl = std::get_if<quic_ng::connection>(&state_->value);
     return impl && impl->early_data_accepted();
 }
 
@@ -394,7 +394,7 @@ bool stream::received_early_data() const noexcept
     {
         return false;
     }
-    auto impl = std::get_if<quic_ng::stream>(&state_->value);
+    auto* impl = std::get_if<quic_ng::stream>(&state_->value);
     return impl && impl->received_early_data();
 }
 } // namespace pace::quic

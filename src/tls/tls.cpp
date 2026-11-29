@@ -866,6 +866,7 @@ void context::use_certificate_chain(const std::string& certificate_chain_file, c
         tls_error("load TLS certificate/private key");
     }
     STACK_OF(X509)* chain = nullptr;
+    // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion): the libssl macro takes a STACK_OF(X509)**
     SSL_CTX_get0_chain_certs(staged.get(), &chain);
     if (SSL_CTX_use_cert_and_key(
             impl_->handle.get(),
