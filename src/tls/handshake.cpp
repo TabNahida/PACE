@@ -140,9 +140,9 @@ struct handshake13::implementation
         {
             throw std::invalid_argument("TLS server requires credentials");
         }
-        for (const auto& name : configuration.alpn)
+        for (const auto& protocol : configuration.alpn)
         {
-            if (name.empty() || name.size() > 255)
+            if (protocol.empty() || protocol.size() > 255)
             {
                 throw std::invalid_argument("invalid ALPN name");
             }
@@ -1053,7 +1053,9 @@ struct handshake13::implementation
                 reject("TLS identity selection rejected ClientHello");
             }
         }
-        const auto* scheme = std::ranges::find_if(
+        // An iterator: MSVC's array iterators are not pointers.
+        // NOLINTNEXTLINE(readability-qualified-auto)
+        auto scheme = std::ranges::find_if(
             signatures,
             [&](signature s)
             { return contains(sigs, static_cast<std::uint16_t>(s)) && configuration.identity->supports(s); }

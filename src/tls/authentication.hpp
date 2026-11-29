@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/tls/handshake.hpp>
+#ifdef PACE_HAS_NATIVE_TLS
 #include "crypto/provider_access.hpp"
 #include "tls/handshake_fields.hpp"
 
@@ -175,3 +176,4 @@ inline void log_secret(const config& cfg, std::string_view label, crypto::bytes 
     crypto::erase({reinterpret_cast<std::uint8_t*>(line.data()), line.size()});
 }
 } // namespace pace::tls
+#endif

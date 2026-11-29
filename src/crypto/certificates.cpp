@@ -184,6 +184,7 @@ void insert_root(X509_STORE* store, X509* certificate)
 
 using root_list = std::vector<std::unique_ptr<X509, decltype(&X509_free)>>;
 
+#if defined(__APPLE__) || defined(_WIN32)
 // One unparsable or unusual platform root must not take every other root with it.
 void keep_root(root_list& roots, const unsigned char* data, std::size_t size)
 {
@@ -202,6 +203,7 @@ void keep_root(root_list& roots, const unsigned char* data, std::size_t size)
     }
     ERR_clear_error();
 }
+#endif
 
 #if !defined(__APPLE__) && !defined(_WIN32)
 void keep_pem_file(root_list& roots, const std::filesystem::path& file)

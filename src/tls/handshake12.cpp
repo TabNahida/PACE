@@ -419,7 +419,9 @@ struct handshake12::implementation
         {
             reject("TLS 1.2 requires EMS and secure renegotiation indication");
         }
-        const auto* g = std::ranges::find_if(
+        // An iterator: MSVC's array iterators are not pointers.
+        // NOLINTNEXTLINE(readability-qualified-auto)
+        auto g = std::ranges::find_if(
             groups12,
             [&](group value)
             {
@@ -445,7 +447,9 @@ struct handshake12::implementation
             {
                 continue;
             }
-            const auto* selected = std::ranges::find_if(
+            // An iterator: MSVC's array iterators are not pointers.
+            // NOLINTNEXTLINE(readability-qualified-auto)
+            auto selected = std::ranges::find_if(
                 sigs12,
                 [&](signature s)
                 {
@@ -577,7 +581,9 @@ struct handshake12::implementation
             reject("invalid TLS session ID");
         }
         auto id = in.integer(2);
-        const auto* it = std::ranges::find_if(suites12, [id](const auto& s) { return s.id == id; });
+        // An iterator: MSVC's array iterators are not pointers.
+        // NOLINTNEXTLINE(readability-qualified-auto)
+        auto it = std::ranges::find_if(suites12, [id](const auto& s) { return s.id == id; });
         if (it == suites12.end() || in.integer(1) != 0)
         {
             reject("invalid TLS 1.2 suite or compression");
