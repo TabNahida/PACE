@@ -305,8 +305,16 @@ struct session::implementation
                 {
                     engine->receive(encryption_level::application, message);
                 }
-                else if (type == 24 && message.size() == 5 && message[4] <= 1)
+                else if (type == 24)
                 {
+                    if (message.size() != 5)
+                    {
+                        reject("malformed TLS KeyUpdate");
+                    }
+                    if (message[4] > 1)
+                    {
+                        reject("invalid TLS KeyUpdate request", wire::alert_description::illegal_parameter);
+                    }
                     read.update();
                     if (message[4] && !local_close)
                     {
@@ -688,6 +696,10 @@ buffer session::write(bytes plaintext)
         }
         while (!plaintext.empty())
         {
+            if (!impl_->tls12 && impl_->write.protection().needs_rekey())
+            {
+                append(result, impl_->update(false)); // Rekey long before the AES-GCM record limit.
+            }
             auto part = plaintext.first(std::min<std::size_t>(impl_->send_limit(), plaintext.size()));
             append(result, impl_->protect(content_type::application, part));
             plaintext = plaintext.subspan(part.size());

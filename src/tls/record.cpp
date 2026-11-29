@@ -101,6 +101,15 @@ record_protection::record_protection(
     , direction_(direction)
     , aead_(algorithm, direction, key)
     , explicit_nonce_(version == record_version::tls12 && algorithm != crypto::cipher::chacha20_poly1305)
+    // RFC 8446 section 5.5 limits AES-GCM to 2^24.5 full records per key. It binds the sender, which rekeys
+    // with KeyUpdate; a receiver cannot rekey a peer and TLS 1.2 cannot rekey at all, so both only stop at
+    // sequence exhaustion. ChaCha20-Poly1305 needs no lower limit.
+    , limit_(
+          version == record_version::tls13 && direction == crypto::direction::encrypt
+                  && algorithm != crypto::cipher::chacha20_poly1305
+              ? std::uint64_t{1} << 24
+              : ~std::uint64_t{0}
+      )
 {
     if (iv.size() != (explicit_nonce_ ? 4 : 12))
     {
@@ -140,11 +149,15 @@ record_protection record_protection::tls13(crypto::cipher algorithm, crypto::dir
 
 void record_protection::check_epoch(crypto::direction direction) const
 {
-    // Conservative per-key AEAD confidentiality limit (RFC 8446 section 5.5).
-    if (direction != direction_ || failed_ || sequence_ >= (std::uint64_t{1} << 24))
+    if (direction != direction_ || failed_ || sequence_ >= limit_)
     {
         throw std::logic_error("TLS record epoch unavailable");
     }
+}
+
+bool record_protection::needs_rekey() const noexcept
+{
+    return limit_ != ~std::uint64_t{0} && sequence_ >= limit_ / 2;
 }
 
 crypto::buffer record_protection::seal(content_type type, crypto::bytes plaintext, std::size_t padding)

@@ -49,6 +49,8 @@ public:
 
     crypto::buffer seal(content_type type, crypto::bytes plaintext, std::size_t padding = 0);
     plaintext_record open(crypto::bytes record);
+    /// True once a TLS 1.3 AES-GCM write epoch is halfway to its confidentiality limit: send KeyUpdate.
+    [[nodiscard]] bool needs_rekey() const noexcept;
 
 private:
     record_protection(
@@ -59,6 +61,7 @@ private:
         crypto::bytes iv
     );
     void check_epoch(crypto::direction direction) const;
+    friend struct record_test_access;
     record_version version_;
     crypto::direction direction_;
     crypto::aead aead_;
@@ -66,5 +69,6 @@ private:
     bool explicit_nonce_;
     bool failed_ = false;
     std::uint64_t sequence_ = 0;
+    std::uint64_t limit_ = 0;
 };
 } // namespace pace::tls

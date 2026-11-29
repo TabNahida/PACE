@@ -123,6 +123,50 @@ TEST_CASE("RFC 9001 initial key and AES and ChaCha header protection masks")
     );
 }
 
+} // namespace
+
+namespace pace::tls
+{
+struct record_test_access
+{
+    static void advance(record_protection& epoch, std::uint64_t records)
+    {
+        epoch.sequence_ += records;
+    }
+};
+} // namespace pace::tls
+
+namespace
+{
+TEST_CASE("only a TLS 1.3 AES-GCM writer is bounded, and it asks for a rekey halfway")
+{
+    using namespace pace::tls;
+    constexpr std::uint64_t limit = std::uint64_t{1} << 24;
+    for (auto algorithm : {cipher::aes_128_gcm, cipher::chacha20_poly1305})
+    {
+        const buffer secret(32, 1);
+        auto writer = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto reader = record_protection::tls13(algorithm, direction::decrypt, secret);
+        CHECK_FALSE(writer.needs_rekey());
+        record_test_access::advance(writer, limit / 2);
+        record_test_access::advance(reader, limit / 2);
+        CHECK(writer.needs_rekey() == (algorithm == cipher::aes_128_gcm));
+        record_test_access::advance(writer, limit / 2 - 1);
+        record_test_access::advance(reader, limit / 2 - 1);
+        auto record = writer.seal(content_type::application, buffer{1});
+        // A receiver keeps reading past 2^24 records from a peer that never sends KeyUpdate.
+        CHECK(reader.open(record).payload == buffer{1});
+        if (algorithm == cipher::aes_128_gcm)
+        {
+            CHECK_THROWS_AS(writer.seal(content_type::application, buffer{1}), std::logic_error);
+        }
+    }
+    auto tls12 = record_protection::tls12(cipher::aes_128_gcm, direction::encrypt, buffer(16, 2), buffer(4, 3));
+    record_test_access::advance(tls12, limit);
+    CHECK_FALSE(tls12.needs_rekey());
+    CHECK_NOTHROW(tls12.seal(content_type::application, buffer{1}));
+}
+
 TEST_CASE("TLS 1.2 and 1.3 traffic epochs authenticate record boundaries, content and sequence")
 {
     using namespace pace::tls;
