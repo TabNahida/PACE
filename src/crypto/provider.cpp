@@ -162,6 +162,7 @@ buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size)
     {
         throw std::runtime_error("OpenSSL HKDF context allocation failed");
     }
+
     int mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY;
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
@@ -296,7 +297,7 @@ aead::aead(aead&&) noexcept = default;
 
 void aead::seal(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet)
 {
-    if (impl_->mode != direction::encrypt)
+    if (!impl_ || impl_->mode != direction::encrypt)
     {
         throw std::logic_error("cannot seal with a decryption context");
     }
@@ -305,7 +306,7 @@ void aead::seal(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<st
 
 bool aead::open(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet)
 {
-    if (impl_->mode != direction::decrypt)
+    if (!impl_ || impl_->mode != direction::decrypt)
     {
         throw std::logic_error("cannot open with an encryption context");
     }
@@ -329,37 +330,85 @@ bool aead::open(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<st
     return false;
 }
 
-std::array<std::uint8_t, 5> header_mask(cipher algorithm, bytes key, std::span<const std::uint8_t, 16> sample)
+struct header_protection::implementation
 {
-    if (key.size() != key_size(algorithm))
+    cipher algorithm;
+    cipher_ptr ctx{nullptr, EVP_CIPHER_CTX_free};
+    std::array<std::uint8_t, 32> key{};
+
+    implementation(cipher selected, bytes secret)
+        : algorithm(selected)
     {
-        throw std::invalid_argument("invalid QUIC header protection key size");
+        if (secret.size() != key_size(selected))
+        {
+            throw std::invalid_argument("invalid QUIC header protection key size");
+        }
+        std::ranges::copy(secret, key.begin());
+        if (selected == cipher::chacha20_poly1305)
+        {
+#ifndef OPENSSL_IS_AWSLC
+            ctx = new_cipher();
+            check(EVP_EncryptInit_ex(ctx.get(), EVP_chacha20(), nullptr, key.data(), nullptr));
+#endif
+            // AWS-LC's CRYPTO_chacha_20 takes the key on every call and keeps no state.
+        }
+        else
+        {
+            ctx = new_cipher();
+            auto* ecb = selected == cipher::aes_128_gcm ? EVP_aes_128_ecb() : EVP_aes_256_ecb();
+            check(EVP_EncryptInit_ex(ctx.get(), ecb, nullptr, key.data(), nullptr));
+            check(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
+        }
+    }
+
+    ~implementation()
+    {
+        erase(key);
+    }
+};
+
+header_protection::header_protection(cipher algorithm, bytes key)
+    : impl_(std::make_unique<implementation>(algorithm, key))
+{
+}
+
+header_protection::~header_protection() = default;
+header_protection::header_protection(header_protection&&) noexcept = default;
+header_protection& header_protection::operator=(header_protection&&) noexcept = default;
+
+std::array<std::uint8_t, 5> header_protection::mask(std::span<const std::uint8_t, 16> sample)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from QUIC header protection");
     }
     std::array<std::uint8_t, 16> block{};
-    if (algorithm == cipher::chacha20_poly1305)
+    int written{};
+    if (impl_->algorithm == cipher::chacha20_poly1305)
     {
 #ifdef OPENSSL_IS_AWSLC
         const auto counter = std::uint32_t{sample[0]} | (std::uint32_t{sample[1]} << 8)
                              | (std::uint32_t{sample[2]} << 16) | (std::uint32_t{sample[3]} << 24);
-        CRYPTO_chacha_20(block.data(), block.data(), block.size(), key.data(), sample.data() + 4, counter);
+        CRYPTO_chacha_20(block.data(), block.data(), block.size(), impl_->key.data(), sample.data() + 4, counter);
 #else
-        auto ctx = new_cipher();
-        int written{};
-        check(EVP_EncryptInit_ex(ctx.get(), EVP_chacha20(), nullptr, key.data(), sample.data()));
-        check(EVP_EncryptUpdate(ctx.get(), block.data(), &written, block.data(), block.size()));
+        // The sample is the 16-byte counter and nonce; the key stays set from construction.
+        check(EVP_EncryptInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, sample.data()));
+        check(EVP_EncryptUpdate(impl_->ctx.get(), block.data(), &written, block.data(), block.size()));
+        check(written == static_cast<int>(block.size()));
 #endif
     }
     else
     {
-        auto ctx = new_cipher();
-        auto* ecb = algorithm == cipher::aes_128_gcm ? EVP_aes_128_ecb() : EVP_aes_256_ecb();
-        check(EVP_EncryptInit_ex(ctx.get(), ecb, nullptr, key.data(), nullptr));
-        check(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
-        int written{};
-        check(EVP_EncryptUpdate(ctx.get(), block.data(), &written, sample.data(), sample.size()));
+        check(EVP_EncryptUpdate(impl_->ctx.get(), block.data(), &written, sample.data(), sample.size()));
+        check(written == static_cast<int>(block.size()));
     }
     std::array<std::uint8_t, 5> result{};
     std::copy_n(block.begin(), result.size(), result.begin());
     return result;
+}
+
+std::array<std::uint8_t, 5> header_mask(cipher algorithm, bytes key, std::span<const std::uint8_t, 16> sample)
+{
+    return header_protection(algorithm, key).mask(sample);
 }
 } // namespace pace::crypto

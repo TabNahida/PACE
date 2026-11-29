@@ -58,7 +58,23 @@ private:
     std::unique_ptr<implementation> impl_;
 };
 
-// RFC 9001 section 5.4. Sample starts four bytes after the start of the packet number.
+// RFC 9001 section 5.4 header protection with the key set once; mask() costs one block operation per packet.
+class header_protection
+{
+public:
+    header_protection(cipher algorithm, bytes key);
+    ~header_protection();
+    header_protection(header_protection&&) noexcept;
+    header_protection& operator=(header_protection&&) noexcept;
+    // The sample starts four bytes after the start of the packet number.
+    std::array<std::uint8_t, 5> mask(std::span<const std::uint8_t, 16> sample);
+
+private:
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+
+// One-off form of header_protection::mask.
 std::array<std::uint8_t, 5> header_mask(cipher algorithm, bytes key, std::span<const std::uint8_t, 16> sample);
 } // namespace pace::crypto
 #endif

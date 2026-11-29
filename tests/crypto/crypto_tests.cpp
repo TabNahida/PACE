@@ -123,6 +123,18 @@ TEST_CASE("RFC 9001 initial key and AES and ChaCha header protection masks")
     CHECK(
         std::ranges::equal(header_mask(cipher::chacha20_poly1305, hp, std::span(sample).first<16>()), hex("aefefe7d03"))
     );
+    // A reused protector gives every packet the same mask as a fresh one, whatever came before.
+    for (auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
+    {
+        const buffer key(key_size(algorithm), 0x5a);
+        header_protection reused(algorithm, key);
+        for (std::uint8_t i = 0; i < 4; ++i)
+        {
+            const buffer packet_sample(16, static_cast<std::uint8_t>(i * 37 + 1));
+            const auto view = std::span(packet_sample).first<16>();
+            CHECK(reused.mask(view) == header_mask(algorithm, key, view));
+        }
+    }
 }
 
 } // namespace
