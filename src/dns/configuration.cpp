@@ -114,7 +114,7 @@ void add_search(system_config& config, std::string domain)
     {
         return;
     }
-    if (domain.ends_with('.'))
+    if (domain.size() > 1 && domain.ends_with('.'))
     {
         domain.pop_back();
     }
@@ -485,13 +485,22 @@ std::vector<std::string> candidates(std::string name, const system_config& confi
         return {std::move(name)};
     }
     std::vector<std::string> names;
-    bool absolute_first = std::count(name.begin(), name.end(), '.') >= config.ndots;
-    if (absolute_first)
+    bool bare_added = std::count(name.begin(), name.end(), '.') >= config.ndots;
+    if (bare_added)
     {
         names.push_back(name);
     }
     for (const auto& suffix : config.search)
     {
+        if (suffix == ".")
+        {
+            if (!bare_added)
+            {
+                names.push_back(name);
+                bare_added = true;
+            }
+            continue;
+        }
         auto qualified = name;
         qualified += '.';
         qualified += suffix;
@@ -506,7 +515,7 @@ std::vector<std::string> candidates(std::string name, const system_config& confi
             continue;
         }
     }
-    if (!absolute_first)
+    if (!bare_added)
     {
         names.push_back(std::move(name));
     }

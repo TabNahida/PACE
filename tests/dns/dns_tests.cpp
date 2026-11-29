@@ -1686,6 +1686,18 @@ TEST_CASE("Braced endpoints preserve the client options overloads")
     );
 }
 
+TEST_CASE("The root suffix preserves bare-name search order")
+{
+    using namespace pace::dns;
+    system_config config;
+    std::istringstream input("search lab.test . corp.test .\n");
+    read_resolv_conf(input, config);
+    CHECK(candidates("db", config) == std::vector<std::string>{"db.lab.test", "db", "db.corp.test"});
+    CHECK(
+        candidates("db.test", config) == std::vector<std::string>{"db.test", "db.test.lab.test", "db.test.corp.test"}
+    );
+}
+
 TEST_CASE("EDNS FORMERR gets one plain retry on the same server")
 {
     pace::io_context io;
