@@ -1,4 +1,4 @@
-<!-- source-hash: 7d5a0b189fe4 -->
+<!-- source-hash: 4437deb78bbc -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)

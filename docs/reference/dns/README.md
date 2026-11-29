@@ -41,14 +41,23 @@ work. The context must outlive the tasks. Use `context()` to get the owner.
 `resolver.query(name, record_type)` returns an `answer` with its canonical name and a vector of matching IN records.
 Each record includes its owner, type, TTL in seconds and typed data.
 
-| Record type | Value in `record::data` |
-|:--|:--|
-| A, AAAA | Numeric address string |
-| CNAME, PTR | Target name string |
-| TXT | Vector of binary strings, preserving the segment boundaries |
-| MX | `mail_exchange` with preference and exchange |
-| SRV | `service_location` with priority, weight, port and target |
-| HTTPS, SVCB | `service_binding` with priority, target and ordered key/value parameters in wire format |
+| Record type | Accessor | Value in `record::data` |
+|:--|:--|:--|
+| A, AAAA | `as_address()` | Numeric address string |
+| CNAME, PTR | `as_name()` | Target name string |
+| TXT | `as_txt()` | Vector of binary strings, preserving the segment boundaries |
+| MX | `as_mx()` | `mail_exchange` with preference and exchange |
+| SRV | `as_srv()` | `service_location` with priority, weight, port and target |
+| HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered key/value parameters in wire format |
+
+The accessors borrow the value from the record and return `nullptr` for another record type. Decoded names
+preserve their wire case and use decimal escapes such as `\046` for dots inside a label.
+On `service_binding`, `alpn()` returns the advertised protocol IDs and `ipv4hint()` and `ipv6hint()` return
+numeric address strings. These lists are empty when the parameter is absent. `port()` returns an optional
+port, and `ech()` returns an optional view of the binary ECHConfigList including its length prefix. The view
+borrows from the record. Unknown keys remain available in `parameters`. Invalid lengths or malformed values
+for recognized keys cause a malformed-response error. [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460),
+[RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 The resolver follows CNAME chains for address and typed queries. Asking for CNAME itself returns the alias record.
 A trailing dot makes a name absolute. Use an address's reverse DNS owner name for PTR queries.
@@ -59,15 +68,17 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 |:--|:--|
 | `servers` | Empty uses system configuration. A comma-separated list of numeric endpoints, e.g. `127.0.0.1:5353,[::1]:5353`, overrides it and selects exact-name lookups |
 | `timeout` | Total lookup budget including retries, 5 s by default, in (0, 24 h] |
-| `tries` | Optional attempts per server, 1–10. Empty inherits system attempts (fallback 2) |
+| `tries` | Unsigned attempts per server, 1–10. Defaults to 2 |
+| `use_system_attempts` | With system servers and `tries == 2`, inherit system attempts when true (default). Set false to explicitly use two attempts |
 | `randomize_case` | Randomizes ASCII letter case in questions and requires a case-exact echo. Default false |
 | `max_ttl` | Positive and negative cache lifetime cap, default 1 h. Zero bypasses the cache |
 | `shared_cache` | Optional explicit `dns::cache` constructed with an `io_context` or `runtime` |
 | `upstream` | Optional encrypted transport, with explicit numeric bootstrap servers |
 
-On Unix the resolver reads nameserver, search/domain, ndots, timeout, attempts and rotate from `/etc/resolv.conf`.
-macOS also reads global DNS settings through SystemConfiguration. Windows uses active adapters' DNS servers and
-suffixes from GetAdaptersAddresses. The hosts file is consulted on all three platforms.
+On Unix the resolver reads `nameserver`, `search`/`domain` and the `ndots`, `timeout`, `attempts`, `rotate`
+and `no-rotate` options from `/etc/resolv.conf`. Other options are ignored. macOS overlays global server and
+search settings from SystemConfiguration when available. Windows reads active adapters' DNS server addresses
+and connection suffixes from `GetAdaptersAddresses`. Address lookups also read the platform hosts file.
 
 The default transport sends EDNS0 queries with a random ID and source port. It verifies the responding endpoint
 and echoed question. A truncated UDP reply is retried over TCP. A resolver retains an idle TCP connection per

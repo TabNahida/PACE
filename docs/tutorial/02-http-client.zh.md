@@ -1,4 +1,4 @@
-<!-- source-hash: 6b0313141bd2 -->
+<!-- source-hash: fe9eb8ed4842 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)

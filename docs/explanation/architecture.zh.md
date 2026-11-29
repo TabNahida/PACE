@@ -1,4 +1,4 @@
-<!-- source-hash: 3c60c85671a7 -->
+<!-- source-hash: 494f0866fca5 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)

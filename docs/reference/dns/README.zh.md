@@ -1,3 +1,4 @@
+<!-- source-hash: 70b49d729b26 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -33,14 +34,21 @@ pace::task<void> lookup(pace::io_context& io)
 
 `resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、以秒计的 TTL 和数据。
 
-| 类型 | `record::data` 的值 |
-|:--|:--|
-| A、AAAA | 数字地址字符串 |
-| CNAME、PTR | 目标名称字符串 |
-| TXT | 二进制字符串数组，保留各段边界 |
-| MX | `mail_exchange`，包含优先级和邮件交换主机 |
-| SRV | `service_location`，包含优先级、权重、端口和目标 |
-| HTTPS、SVCB | `service_binding`，包含优先级、目标和按键排序的原始二进制参数 |
+| 类型 | 访问器 | `record::data` 的值 |
+|:--|:--|:--|
+| A、AAAA | `as_address()` | 数字地址字符串 |
+| CNAME、PTR | `as_name()` | 目标名称字符串 |
+| TXT | `as_txt()` | 二进制字符串数组，保留各段边界 |
+| MX | `as_mx()` | `mail_exchange`，包含优先级和邮件交换主机 |
+| SRV | `as_srv()` | `service_location`，包含优先级、权重、端口和目标 |
+| HTTPS、SVCB | `as_service_binding()` | `service_binding`，包含优先级、目标和按键排序的原始二进制参数 |
+
+访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。解码后的名称保留报文中的大小写，标签内部的点等字节
+使用 `\046` 这样的十进制转义。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
+`ipv6hint()` 返回数字地址字符串。参数缺失时返回空列表。`port()` 返回可选端口，`ech()` 返回可选的二进制
+ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数据。未知键可通过 `parameters` 读取。已识别参数的
+长度或值格式无效时，查询会报告 DNS 应答格式错误。[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)、
+[RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 地址和指定类型的查询会跟随 CNAME 链。直接查询 CNAME 会返回别名记录。以点结尾的名称按绝对名称处理。查询 PTR 时请传入反向 DNS 名称。
 
@@ -50,13 +58,16 @@ pace::task<void> lookup(pace::io_context& io)
 |:--|:--|
 | `servers` | 空值使用系统配置。显式传入逗号分隔的数字端点（如 `127.0.0.1:5353,[::1]:5353`）会覆盖系统配置并按原名查询 |
 | `timeout` | 包含重试的总期限，默认 5 秒，允许 (0, 24 小时] |
-| `tries` | 可选的每服务器尝试次数，范围 1–10。缺省取系统配置，回退值为 2 |
+| `tries` | 每服务器尝试次数，类型为 `unsigned`，范围为 1–10，默认 2 |
+| `use_system_attempts` | 使用系统服务器且 `tries == 2` 时，默认继承系统尝试次数。设为 false 可显式尝试两次 |
 | `randomize_case` | 随机化问题中 ASCII 字母的大小写，并要求应答原样回显；默认关闭 |
 | `max_ttl` | 正负缓存的生存时间上限，默认 1 小时；设为零可绕过缓存 |
 | `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
 | `upstream` | 可选的加密传输，须同时指定数字服务器端点 |
 
-Unix 读取 `/etc/resolv.conf` 中的 nameserver、search/domain、ndots、timeout、attempts、rotate。macOS 还会通过 SystemConfiguration 获取全局 DNS 设置，Windows 通过 GetAdaptersAddresses 获取活动网卡的 DNS 服务器和后缀。各平台均支持 hosts 文件。
+Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `ndots`、`timeout`、`attempts`、
+`rotate` 和 `no-rotate` 选项。其他选项会被忽略。macOS 在可用时用 SystemConfiguration 的全局服务器及搜索配置
+覆盖相应设置。Windows 通过 `GetAdaptersAddresses` 获取活动网卡的 DNS 服务器地址及连接后缀。地址查询也会读取各平台的 hosts 文件。
 
 默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。UDP 应答被截断时，会向同一服务器发起 TCP 查询；后续回退可复用该连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。
 

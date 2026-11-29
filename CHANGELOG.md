@@ -5,6 +5,13 @@
 - The [native DNS resolver](docs/reference/dns/README.md) replaces c-ares, supports concurrent record queries,
   caches positive and negative answers across runtime workers, and reuses TCP connections for truncated replies.
   Hostname TCP connects race IPv6 and IPv4. Builds with native TLS can use authenticated DNS over TLS.
+- DNS queries expose typed A, AAAA, CNAME, PTR, TXT, MX, SRV, HTTPS and SVCB records. HTTPS and SVCB expose
+  ALPN, port, IP hints and the ECH configuration list. The decoder validates compression and record lengths.
+- **DNS behavior change:** lookups using system servers now honor the search list and `ndots`. Use a trailing dot
+  for an exact name. The default retry count can inherit the system setting.
+- **DNS source compatibility:** use named fields in code that previously unpacked `dns::options` with a
+  three-member structured binding.
+  [Migration guide](docs/migration/0.6-to-1.0.md)
 
 ## 1.0.0-alpha.3 — 2026-11-29
 

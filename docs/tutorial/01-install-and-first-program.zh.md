@@ -1,4 +1,4 @@
-<!-- source-hash: 780d1d2f548b -->
+<!-- source-hash: aab3e3b30b9d -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
