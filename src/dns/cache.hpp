@@ -1,16 +1,25 @@
 #pragma once
 #include <pace/dns/resolver.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/snapshot.hpp>
 
+#include <chrono>
+#include <compare>
+#include <cstdint>
+#include <exception>
 #include <map>
-#include <tuple>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace pace::dns
 {
 struct cache_key
 {
     std::string servers, name;
-    record_type type;
+    std::optional<record_type> type; // Empty only for a name-wide NXDOMAIN entry.
     std::shared_ptr<const transport> upstream;
     bool strict_case;
     auto operator<=>(const cache_key&) const = default;
@@ -22,6 +31,27 @@ struct cache_entry
     int error = 0;
     std::uint32_t ttl = 0;
     std::chrono::steady_clock::time_point inserted{};
+    std::string absent_name; // Terminal QNAME for an NXDOMAIN, including after a CNAME chain.
+};
+
+struct flight_key
+{
+    cache_key question;
+    bool rotate;
+    unsigned attempts;
+    std::chrono::milliseconds attempt_timeout;
+    auto operator<=>(const flight_key&) const = default;
+};
+
+/// Subscribers own their waits. The upstream operation owns its resolver and has an independent token.
+struct flight
+{
+    flight_key key;
+    cancellation_source stop;
+    std::chrono::seconds retention{}; // Longest cap requested by a subscriber. Each reader also applies its own.
+    std::map<const channel<bool>*, channel<bool>> subscribers;
+    cache_entry result;
+    std::exception_ptr error;
 };
 
 struct cache::implementation
@@ -29,6 +59,7 @@ struct cache::implementation
     using table = std::map<cache_key, std::shared_ptr<const cache_entry>>;
     snapshot<table> entries;
     std::mutex writer;
+    std::map<flight_key, std::shared_ptr<flight>> inflight;
 
     explicit implementation(runtime& workers)
         : entries(workers)
@@ -40,7 +71,21 @@ struct cache::implementation
     {
     }
 
-    std::optional<cache_entry> get(const cache_key& key, std::chrono::seconds cap) const;
+    static std::optional<cache_entry> get(
+        const std::shared_ptr<const table>& current,
+        const cache_key& key,
+        std::chrono::seconds cap
+    );
+    // Called under writer, including publication and removal of the corresponding in-flight query.
     void put(cache_key key, cache_entry entry);
+    std::shared_ptr<flight> join(
+        flight_key key,
+        std::chrono::seconds cap,
+        channel<bool>& waiter,
+        bool& leader,
+        std::optional<cache_entry>& hit
+    );
+    void leave(flight& work, channel<bool>& waiter);
+    void finish(flight& work);
 };
 } // namespace pace::dns

@@ -1,6 +1,7 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
+#include <pace/runtime/on.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "dns/configuration.hpp"
 #include "dns/tcp_pipeline.hpp"
@@ -635,6 +636,47 @@ TEST_CASE("DNS resolves A, AAAA and CNAME answers, falls back to TCP and rejects
     io.run();
 }
 
+TEST_CASE("Concurrent identical questions share a datagram and NXDOMAIN spans record types")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    io.spawn(nameserver(server, queries));
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(io, configuration(server));
+        auto query = [&]() { return resolver.query("address.pace.test.", pace::dns::record_type::a); };
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto first = group.spawn(query());
+                auto second = co_await query();
+                require(
+                    second.records.size() == 1 && (co_await first).records.size() == 1,
+                    "both subscribers get an answer"
+                );
+            }
+        );
+        require(queries == 1, "duplicate concurrent UDP question");
+        for (auto type : {pace::dns::record_type::a, pace::dns::record_type::aaaa})
+        {
+            try
+            {
+                (void)co_await resolver.query("missing.pace.test.", type);
+                throw std::runtime_error("unexpected positive answer");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::error_code(4, pace::dns::error_category()), "expected NXDOMAIN");
+            }
+        }
+        require(queries == 2, "NXDOMAIN was not shared across types");
+        io.stop();
+    };
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
 {
     pace::io_context io;
@@ -851,6 +893,281 @@ TEST_CASE("UDP retries and discards responses from a different port, ID, name, c
     io.spawn(peer());
     io.spawn(client());
     io.run();
+}
+
+TEST_CASE("A CNAME can lead into another packet but a cycle fails")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            auto packet = co_await server.receive(1232);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            if (name != "target.test")
+            {
+                reply.resize(12 + dns_name(name).size() + 4);
+                auto next = name == "start.test" ? "target.test" : name == "loop.test" ? "cycle.test" : "loop.test";
+                append_record(reply, std::string_view("\xc0\x0c", 2), 5, dns_name(next));
+            }
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(io, configuration(server));
+        auto answer = co_await resolver.query("start.test.", pace::dns::record_type::a);
+        require(answer.canonical_name == "target.test", "CNAME chain lost its terminal name");
+        try
+        {
+            (void)co_await resolver.query("loop.test.", pace::dns::record_type::a);
+            throw std::runtime_error("CNAME loop accepted");
+        }
+        catch (const std::system_error& e)
+        {
+            require(e.code() == std::error_code(10, pace::dns::error_category()), "CNAME cycle did not terminate");
+        }
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("The cache caps positive TTLs and scopes NODATA to its query type")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        try
+        {
+            for (;;)
+            {
+                auto packet = co_await server.receive(1232);
+                ++queries;
+                std::string name;
+                unsigned type = 0;
+                auto reply = make_reply(packet.data, name, type);
+                if (type == 28)
+                {
+                    reply.resize(12 + dns_name(name).size() + 4);
+                    reply[7] = 0;
+                    reply[9] = 1;
+                    std::string soa(22, '\0');
+                    soa.back() = 30;
+                    append_record(reply, dns_name("test"), 6, soa);
+                }
+                co_await server.send_to(pace::as_bytes(reply), packet.sender);
+            }
+        }
+        catch (const std::system_error& e)
+        {
+            if (e.code() != std::errc::operation_canceled)
+            {
+                throw;
+            }
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.max_ttl = 1s;
+        pace::dns::resolver resolver(io, options);
+        for (int i = 0; i < 2; ++i)
+        {
+            try
+            {
+                (void)co_await resolver.query("expiry.test.", pace::dns::record_type::aaaa);
+                throw std::runtime_error("unexpected AAAA record");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::error_code(1, pace::dns::error_category()), "expected NODATA");
+            }
+            (void)co_await resolver.query("expiry.test.", pace::dns::record_type::a);
+        }
+        require(queries == 2, "negative entry hid a positive type or missed the cache");
+        co_await io.sleep_for(1010ms);
+        (void)co_await resolver.query("expiry.test.", pace::dns::record_type::a);
+        require(queries == 3, "positive answer outlived the cap");
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("NXDOMAIN after a CNAME belongs to the terminal name")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            auto packet = co_await server.receive(1232);
+            ++queries;
+            const std::string name = "alias.test";
+            auto reply = packet.data.substr(0, 12 + dns_name(name).size() + 4);
+            reply[2] = static_cast<char>(0x81);
+            reply[3] = static_cast<char>(0x83);
+            reply[7] = reply[9] = 1;
+            reply[11] = 0;
+            append_record(reply, std::string_view("\xc0\x0c", 2), 5, dns_name("missing.test"));
+            std::string soa(22, '\0');
+            soa.back() = 30;
+            append_record(reply, dns_name("test"), 6, soa);
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(io, configuration(server));
+        for (const std::string name : {"alias.test", "missing.test"})
+        {
+            try
+            {
+                (void)co_await resolver.query(
+                    name,
+                    name == "alias.test" ? pace::dns::record_type::a : pace::dns::record_type::aaaa
+                );
+                throw std::runtime_error("unexpected positive answer");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::error_code(4, pace::dns::error_category()), "expected NXDOMAIN");
+            }
+        }
+        require(queries == 1, "missing CNAME target was not cached");
+        auto alias = co_await resolver.query("alias.test", pace::dns::record_type::cname);
+        require(
+            queries == 2 && alias.records.size() == 1 && alias.records.front().as_name(),
+            "alias hidden by terminal NXDOMAIN"
+        );
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("Canceling the first resolver leaves a joined lookup alive")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    auto bypass = configuration(server);
+    bypass.max_ttl = 0s;
+    pace::dns::resolver first(io, bypass), second(io, configuration(server));
+    unsigned queries = 0;
+    bool canceled = false;
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto packet = co_await server.receive(1232);
+        ++queries;
+        while (!canceled)
+        {
+            co_await io.sleep_for(1ms);
+        }
+        std::string name;
+        unsigned type = 0;
+        auto reply = make_reply(packet.data, name, type);
+        co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        co_await nameserver(server, queries);
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto leader =
+                    group.spawn(pending(first.resolve("shared.pace.test.", pace::dns::family::ipv4), canceled));
+                while (!queries)
+                {
+                    co_await io.sleep_for(1ms);
+                }
+                auto timer = io.call_after(15ms, [&] { first.cancel(); });
+                auto answer = co_await second.query("shared.pace.test.", pace::dns::record_type::a);
+                require(canceled && queries == 1 && answer.records.size() == 1, "leader canceled another subscriber");
+                co_await leader;
+            }
+        );
+        (void)co_await second.query("shared.pace.test.", pace::dns::record_type::a);
+        require(queries == 1, "first subscriber's zero TTL cap discarded the second subscriber's cache entry");
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("A subscriber deadline leaves a shared runtime query alive")
+{
+    pace::runtime workers(2);
+    auto& io = workers.context(0);
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    auto options = configuration(server);
+    options.timeout = 3s;
+    unsigned queries = 0;
+    bool expired = false;
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto packet = co_await server.receive(1232);
+        ++queries;
+        while (!expired)
+        {
+            co_await io.sleep_for(1ms);
+        }
+        std::string name;
+        unsigned type = 0;
+        auto reply = make_reply(packet.data, name, type);
+        co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        co_await nameserver(server, queries);
+    };
+    auto remote = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(workers.context(1), options);
+        auto result = co_await resolver.query("worker.pace.test.", pace::dns::record_type::a);
+        require(result.records.size() == 1, "worker lost the shared answer");
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(io, options);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto first = group.spawn(pace::on(workers.context(1), remote));
+                while (!queries)
+                {
+                    co_await io.sleep_for(1ms);
+                }
+                try
+                {
+                    (void)co_await pace::with_deadline(
+                        pace::deadline::after(25ms),
+                        resolver.query("WORKER.pace.test", pace::dns::record_type::a)
+                    );
+                }
+                catch (const std::system_error& e)
+                {
+                    expired = e.code() == std::errc::timed_out;
+                }
+                require(expired, "subscriber ignored its caller's deadline");
+                co_await first;
+            }
+        );
+        (void)co_await resolver.query("worker.pace.test.", pace::dns::record_type::a);
+        require(queries == 1, "runtime workers failed to share the request or cached result");
+        workers.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    workers.run();
 }
 
 TEST_CASE("DNS lookup is canceled by cancel, resolver destruction or context stop")

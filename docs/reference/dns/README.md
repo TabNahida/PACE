@@ -72,6 +72,7 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 | `use_system_attempts` | With system servers and `tries == 2`, inherit system attempts when true (default). Set false to explicitly use two attempts |
 | `randomize_case` | Randomizes ASCII letter case in questions and requires a case-exact echo. Default false |
 | `max_ttl` | Positive and negative cache lifetime cap, default 1 h. Zero bypasses the cache |
+| `tcp_idle_timeout` | Idle lifetime of a TCP fallback connection, default 10 s, in (0, 24 h] |
 | `shared_cache` | Optional explicit `dns::cache` constructed with an `io_context` or `runtime` |
 | `upstream` | Optional encrypted transport, with explicit numeric bootstrap servers |
 
@@ -81,10 +82,13 @@ search settings from SystemConfiguration when available. Windows reads active ad
 and connection suffixes from `GetAdaptersAddresses`. Address lookups also read the platform hosts file.
 
 The default transport sends EDNS0 queries with a random ID and source port. It verifies the responding endpoint
-and echoed question. A truncated UDP reply is retried over TCP. A resolver retains an idle TCP connection per
-server for later fallbacks. Both one-shot and persistent resolvers use the runtime cache (context-local for a
+and echoed question. A truncated UDP reply is retried over TCP. Concurrent TCP fallbacks to the same server share a connection and can receive replies out of order.
+The resolver closes the connection after `tcp_idle_timeout` of inactivity. Both one-shot and persistent resolvers use the runtime cache (context-local for a
 standalone reactor). Entries are scoped to the upstream configuration. Positive entries expire at the shortest
-TTL in the answer chain. Negative entries use the enclosing SOA's TTL and MINIMUM.
+TTL in the answer chain. Negative entries use the smaller of the enclosing SOA's TTL and MINIMUM. NXDOMAIN
+covers all record types for the missing name. NODATA covers only the requested type. Concurrent misses for
+the same question, upstream and retry settings share a request across workers, including with a zero
+TTL cap. Each subscriber keeps its own deadline. When the last subscriber leaves, the upstream query is canceled.
 
 ## DNS over TLS
 

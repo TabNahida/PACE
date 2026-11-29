@@ -1,5 +1,13 @@
 #include "dns/cache.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+
 namespace pace::dns
 {
 cache::cache(runtime& workers)
@@ -12,14 +20,23 @@ cache::cache(io_context& context)
 {
 }
 
-std::optional<cache_entry> cache::implementation::get(const cache_key& key, std::chrono::seconds cap) const
+std::optional<cache_entry> cache::implementation::get(
+    const std::shared_ptr<const table>& current,
+    const cache_key& key,
+    std::chrono::seconds cap
+)
 {
-    const auto& current = entries.get();
-    if (!current)
+    if (!current || cap.count() == 0)
     {
         return {};
     }
     auto it = current->find(key);
+    if (it == current->end())
+    {
+        auto wildcard = key;
+        wildcard.type.reset();
+        it = current->find(wildcard);
+    }
     if (it == current->end())
     {
         return {};
@@ -40,19 +57,37 @@ std::optional<cache_entry> cache::implementation::get(const cache_key& key, std:
 
 void cache::implementation::put(cache_key key, cache_entry entry)
 {
-    if (!entry.ttl)
-    {
-        return;
-    }
     auto now = std::chrono::steady_clock::now();
-    std::scoped_lock lock(writer);
     auto current = entries.load();
     auto next = current ? std::make_shared<table>(*current) : std::make_shared<table>();
     std::erase_if(
         *next,
-        [&](const auto& item) { return now - item.second->inserted >= std::chrono::seconds(item.second->ttl); }
+        [&](const auto& item)
+        {
+            const auto& existing = item.first;
+            if (now - item.second->inserted >= std::chrono::seconds(item.second->ttl))
+            {
+                return true;
+            }
+            return existing.servers == key.servers && existing.upstream == key.upstream
+                   && existing.strict_case == key.strict_case
+                   && ((!existing.type && existing.name == key.name) || existing.name == entry.absent_name);
+        }
     );
-    if (next->size() >= 512 && !next->contains(key))
+    entry.inserted = now;
+    auto value = std::make_shared<const cache_entry>(std::move(entry));
+    if (!value->absent_name.empty())
+    {
+        auto terminal = key;
+        terminal.name = value->absent_name;
+        terminal.type.reset();
+        next->insert_or_assign(std::move(terminal), value);
+    }
+    if (value->absent_name != key.name)
+    {
+        next->insert_or_assign(std::move(key), value);
+    }
+    while (next->size() > 512)
     {
         next->erase(
             std::min_element(
@@ -62,8 +97,83 @@ void cache::implementation::put(cache_key key, cache_entry entry)
             )
         );
     }
-    entry.inserted = now;
-    next->insert_or_assign(std::move(key), std::make_shared<const cache_entry>(std::move(entry)));
     entries.publish(std::move(next));
+}
+
+std::shared_ptr<flight> cache::implementation::join(
+    flight_key key,
+    std::chrono::seconds cap,
+    channel<bool>& waiter,
+    bool& leader,
+    std::optional<cache_entry>& hit
+)
+{
+    std::scoped_lock lock(writer);
+    // A different worker may have published after our local snapshot was refreshed.
+    hit = get(entries.load(), key.question, cap);
+    if (hit)
+    {
+        return {};
+    }
+    auto it = inflight.find(key);
+    if (it != inflight.end())
+    {
+        it->second->subscribers.emplace(&waiter, waiter);
+        it->second->retention = std::max(it->second->retention, cap);
+        return it->second;
+    }
+    auto work = std::make_shared<flight>();
+    work->key = std::move(key);
+    work->retention = cap;
+    work->subscribers.emplace(&waiter, waiter);
+    inflight.emplace(work->key, work);
+    leader = true;
+    return work;
+}
+
+void cache::implementation::leave(flight& work, channel<bool>& waiter)
+{
+    {
+        std::scoped_lock lock(writer);
+        if (!work.subscribers.erase(&waiter) || !work.subscribers.empty())
+        {
+            return;
+        }
+        inflight.erase(work.key);
+    }
+    work.stop.request_cancellation();
+}
+
+void cache::implementation::finish(flight& work)
+{
+    std::unique_lock lock(writer);
+    if (work.subscribers.empty())
+    {
+        return; // Everyone left. A new flight may already own this key.
+    }
+    if (!work.error)
+    {
+        try
+        {
+            work.result.ttl =
+                static_cast<std::uint32_t>(std::min<std::int64_t>(work.result.ttl, work.retention.count()));
+            if (work.result.ttl)
+            {
+                put(work.key.question, work.result);
+            }
+        }
+        catch (...)
+        {
+            work.error = std::current_exception();
+        }
+    }
+    inflight.erase(work.key);
+    decltype(work.subscribers) subscribers;
+    subscribers.swap(work.subscribers);
+    lock.unlock();
+    for (auto& [identity, waiter] : subscribers)
+    {
+        waiter.try_send(true);
+    }
 }
 } // namespace pace::dns

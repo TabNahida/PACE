@@ -1,4 +1,4 @@
-<!-- source-hash: 70b49d729b26 -->
+<!-- source-hash: 570ad1d016bf -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -62,6 +62,7 @@ ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数
 | `use_system_attempts` | 使用系统服务器且 `tries == 2` 时，默认继承系统尝试次数。设为 false 可显式尝试两次 |
 | `randomize_case` | 随机化问题中 ASCII 字母的大小写，并要求应答原样回显；默认关闭 |
 | `max_ttl` | 正负缓存的生存时间上限，默认 1 小时；设为零可绕过缓存 |
+| `tcp_idle_timeout` | TCP 回退连接的空闲期限，默认 10 秒，范围为 (0, 24 小时] |
 | `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
 | `upstream` | 可选的加密传输，须同时指定数字服务器端点 |
 
@@ -69,7 +70,8 @@ Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `nd
 `rotate` 和 `no-rotate` 选项。其他选项会被忽略。macOS 在可用时用 SystemConfiguration 的全局服务器及搜索配置
 覆盖相应设置。Windows 通过 `GetAdaptersAddresses` 获取活动网卡的 DNS 服务器地址及连接后缀。地址查询也会读取各平台的 hosts 文件。
 
-默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。UDP 应答被截断时，会向同一服务器发起 TCP 查询；后续回退可复用该连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。
+默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。UDP 应答被截断时，会向同一服务器发起 TCP 查询；同一解析器向该服务器并发回退时复用同一条连接，可按不同于请求的顺序接收应答。空闲达到 `tcp_idle_timeout` 后关闭连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。NXDOMAIN 适用于不存在名称的所有记录类型，NODATA 仅适用于所查类型。
+不同 worker 对同一问题使用相同上游和重试设置时共享进行中的查询，TTL 上限为零时也可合并请求。各调用方独立计时，最后一个等待者退出时取消上游请求。
 
 ## DNS over TLS
 

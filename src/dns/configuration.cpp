@@ -360,6 +360,10 @@ system_config configuration_for(const options& settings)
     {
         config.attempts = settings.tries;
     }
+    for (const auto& server : config.servers)
+    {
+        config.server_key += endpoint_key(server) + ",";
+    }
     return config;
 }
 

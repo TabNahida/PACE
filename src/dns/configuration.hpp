@@ -18,6 +18,7 @@ struct system_config
     unsigned ndots = 1, attempts = 2;
     std::chrono::milliseconds attempt_timeout{1000};
     bool rotate = false;
+    std::string server_key;
 };
 
 void read_resolv_conf(std::istream& input, system_config& config);

@@ -192,7 +192,7 @@ task<void> run_lookup(std::shared_ptr<completion<T>> op, Factory factory, operat
     op->wake();
 }
 
-std::uint32_t negative_ttl(const wire::message& msg, const std::string& name)
+std::optional<std::uint32_t> negative_ttl(const wire::message& msg, const std::string& name)
 {
     for (const auto& soa : msg.negative)
     {
@@ -202,7 +202,7 @@ std::uint32_t negative_ttl(const wire::message& msg, const std::string& name)
             return soa.ttl;
         }
     }
-    return 0;
+    return {};
 }
 } // namespace
 
@@ -212,10 +212,11 @@ const std::error_category& error_category() noexcept
     return instance;
 }
 
-struct resolver::implementation
+struct resolver::implementation : std::enable_shared_from_this<implementation>
 {
     io_context& io;
     options settings;
+    std::optional<system_config> explicit_config;
     std::list<std::shared_ptr<pending>> active;
     tcp_pipeline tcp_pool;
     transport::driver encrypted;
@@ -225,6 +226,15 @@ struct resolver::implementation
         : io(context)
         , settings(std::move(value))
     {
+    }
+
+    const system_config& configuration(std::optional<system_config>& system) const
+    {
+        if (explicit_config)
+        {
+            return *explicit_config;
+        }
+        return system.emplace(configuration_for(settings));
     }
 
     template <class T, class Factory>
@@ -342,7 +352,7 @@ struct resolver::implementation
                     {
                         continue;
                     }
-                    if (rr.type == type && !msg.rcode)
+                    if (rr.type == type && (!msg.rcode || type == record_type::cname))
                     {
                         out.ttl = std::min(out.ttl, rr.ttl);
                         out.value.records.push_back(rr);
@@ -372,18 +382,51 @@ struct resolver::implementation
             auto negative = negative_ttl(msg, ascii::to_lower(name));
             if (!followed || msg.rcode || negative)
             {
-                out.ttl = std::min(out.ttl, negative);
+                out.ttl = std::min(out.ttl, negative.value_or(0));
                 out.error = msg.rcode ? not_found : no_data;
+                if (msg.rcode == 3)
+                {
+                    out.absent_name = ascii::to_lower(name);
+                }
                 co_return out;
             }
         }
     }
 
+    static task<void> fetch(
+        std::shared_ptr<implementation> owner,
+        std::shared_ptr<cache> store,
+        std::shared_ptr<flight> work,
+        system_config config,
+        std::string name,
+        record_type type
+    )
+    {
+        try
+        {
+            static const auto rotation = std::make_shared<int>(0);
+            std::size_t start = 0;
+            if (config.rotate)
+            {
+                start = (*std::static_pointer_cast<std::size_t>(
+                    owner->io.local_state(rotation, [] { return std::make_shared<std::size_t>(0); })
+                ))++;
+            }
+            work->result =
+                co_await with_cancellation(work->stop.token(), owner->follow(config, std::move(name), type, start));
+        }
+        catch (...)
+        {
+            work->error = std::current_exception();
+        }
+        store->impl_->finish(*work);
+    }
+
     task<answer> query_name(const system_config& config, const std::string& name, record_type type)
     {
         static const auto key = std::make_shared<int>(0);
-        auto store = settings.shared_cache;
-        if (!store && settings.max_ttl.count())
+        auto& store = settings.shared_cache;
+        if (!store)
         {
             store = std::static_pointer_cast<cache>(io.local_state(
                 key,
@@ -397,29 +440,53 @@ struct resolver::implementation
                 }
             ));
         }
-        std::string servers;
-        for (const auto& server : config.servers)
-        {
-            servers += endpoint_key(server) + ",";
-        }
-        cache_key id{std::move(servers), ascii::to_lower(name), type, settings.upstream, settings.randomize_case};
-        auto entry = store && settings.max_ttl.count() ? store->impl_->get(id, settings.max_ttl) : std::nullopt;
+        cache_key id{config.server_key, ascii::to_lower(name), type, settings.upstream, settings.randomize_case};
+        auto& shared = *store->impl_;
+        auto entry = cache::implementation::get(shared.entries.get(), id, settings.max_ttl);
         if (!entry)
         {
-            static const auto rotation = std::make_shared<int>(0);
-            std::size_t start = 0;
-            if (config.rotate)
+            channel<bool> waiter(io, 1);
+            bool leader = false;
+            auto work = shared.join(
+                {std::move(id), config.rotate, config.attempts, config.attempt_timeout},
+                settings.max_ttl,
+                waiter,
+                leader,
+                entry
+            );
+            if (work)
             {
-                start = (*std::static_pointer_cast<std::size_t>(
-                    io.local_state(rotation, [] { return std::make_shared<std::size_t>(0); })
-                ))++;
+                if (leader)
+                {
+                    try
+                    {
+                        io.spawn(fetch(shared_from_this(), store, work, config, name, type));
+                    }
+                    catch (...)
+                    {
+                        work->error = std::current_exception();
+                        shared.finish(*work);
+                    }
+                }
+                try
+                {
+                    (void)co_await waiter.receive();
+                }
+                catch (...)
+                {
+                    shared.leave(*work, waiter);
+                    throw;
+                }
+                if (work->error)
+                {
+                    std::rethrow_exception(work->error);
+                }
+                entry = work->result;
             }
-            entry = co_await follow(config, name, type, start);
-            entry->ttl = static_cast<std::uint32_t>(std::min<std::int64_t>(entry->ttl, settings.max_ttl.count()));
-            if (entry->ttl && store)
-            {
-                store->impl_->put(std::move(id), *entry);
-            }
+        }
+        if (!entry)
+        {
+            throw std::logic_error("shared DNS lookup completed without a result");
         }
         if (entry->error)
         {
@@ -430,7 +497,8 @@ struct resolver::implementation
 
     task<answer> search(std::string name, record_type type)
     {
-        auto config = configuration_for(settings);
+        std::optional<system_config> system;
+        const auto& config = configuration(system);
         std::error_code error(no_data, error_category());
         for (const auto& candidate : candidates(std::move(name), config))
         {
@@ -465,7 +533,8 @@ struct resolver::implementation
             }
             co_return result{hostname, {*ip}};
         }
-        auto config = configuration_for(settings);
+        std::optional<system_config> system;
+        const auto& config = configuration(system);
         std::error_code last(no_data, error_category());
         for (const auto& name : candidates(std::move(hostname), config))
         {
@@ -551,7 +620,7 @@ resolver::resolver(io_context& io, options configuration)
     }
     if (!o.servers.empty())
     {
-        (void)configuration_for(o);
+        impl_->explicit_config.emplace(configuration_for(o));
     }
 }
 
