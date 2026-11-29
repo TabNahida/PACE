@@ -8,8 +8,18 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <fstream>
+#include <memory>
+#include <span>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -26,6 +36,42 @@ void put16(std::string& data, unsigned value)
 {
     data += static_cast<char>(value >> 8);
     data += static_cast<char>(value);
+}
+
+std::string response_question(
+    std::string_view name,
+    pace::dns::record_type type,
+    unsigned answers = 0,
+    unsigned authorities = 0,
+    unsigned additional = 0
+)
+{
+    auto q = pace::dns::wire::encode(name, type, false);
+    auto packet = q.packet.substr(0, 6);
+    packet[2] = static_cast<char>(0x81);
+    put16(packet, answers);
+    put16(packet, authorities);
+    put16(packet, additional);
+    packet.append(q.packet, 12, q.packet.size() - 23);
+    return packet;
+}
+
+void append_record(
+    std::string& packet,
+    std::string_view owner,
+    unsigned type,
+    std::string_view data,
+    unsigned klass = 1,
+    unsigned ttl_high = 0
+)
+{
+    packet += owner;
+    put16(packet, type);
+    put16(packet, klass);
+    put16(packet, ttl_high);
+    put16(packet, 60);
+    put16(packet, static_cast<unsigned>(data.size()));
+    packet += data;
 }
 
 std::string dns_name(std::string_view name)
@@ -633,43 +679,254 @@ TEST_CASE("DNS search configuration honors ndots, limits and absolute names")
 TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
 {
     using namespace pace::dns;
-    auto decode = [](record_type type, std::string rdata)
+    auto decode = [](record_type type, std::string_view rdata)
     {
-        auto q = wire::encode("pace.test", type, false);
-        auto packet = q.packet.substr(0, q.packet.size() - 11);
-        packet[2] = static_cast<char>(0x81);
-        packet[7] = 1;
-        packet[11] = 0;
-        put16(packet, 0xc00c);
-        put16(packet, static_cast<unsigned>(type));
-        put16(packet, 1);
-        packet.append("\0\0\0\x3c", 4);
-        put16(packet, rdata.size());
-        return wire::decode(packet + rdata).records.at(0);
+        auto packet = response_question("PaCe.Test", type, 1);
+        append_record(packet, "\xc0\x0c", static_cast<unsigned>(type), rdata);
+        return wire::decode(packet).records.at(0);
     };
-    CHECK(std::get<std::string>(decode(record_type::ptr, std::string("\xc0\x0c", 2)).data) == "pace.test");
-    auto mx = std::get<mail_exchange>(decode(record_type::mx, std::string("\0\x0a\xc0\x0c", 4)).data);
-    CHECK(mx.preference == 10);
-    CHECK(mx.exchange == "pace.test");
-    auto srv = std::get<service_location>(
-        decode(record_type::srv, std::string("\0\1\0\2\0\x50", 6) + dns_name("a.test")).data
-    );
-    CHECK(srv.port == 80);
-    CHECK(srv.target == "a.test");
-    auto text = std::get<std::vector<std::string>>(decode(record_type::txt, std::string("\x02hi\x01\0", 5)).data);
-    CHECK(text == std::vector<std::string>{"hi", std::string(1, '\0')});
-    for (auto type : {record_type::svcb, record_type::https})
+    auto a = decode(record_type::a, std::string_view("\xc0\0\x02\x01", 4));
+    REQUIRE(a.as_address());
+    CHECK(*a.as_address() == "192.0.2.1");
+    const auto ipv6 = std::string("\x20\x01\x0d\xb8", 4) + std::string(11, '\0') + '\1';
+    auto aaaa = decode(record_type::aaaa, ipv6);
+    REQUIRE(aaaa.as_address());
+    CHECK(*aaaa.as_address() == "2001:db8::1");
+    for (auto type : {record_type::ptr, record_type::cname})
     {
-        auto data = std::string("\0\1\0\0\1\0\3\2h3", 10);
-        auto binding = std::get<service_binding>(decode(type, data).data);
-        CHECK(binding.priority == 1);
-        CHECK(binding.target == ".");
-        CHECK(binding.parameters.at(0).value == std::string("\2h3", 3));
-        CHECK_THROWS_AS(decode(type, data + data.substr(3)), std::system_error);
+        auto target = decode(type, "\xc0\x0c");
+        REQUIRE(target.as_name());
+        CHECK(*target.as_name() == "PaCe.Test");
+        CHECK(target.as_address() == nullptr);
+        CHECK(target.owner == "PaCe.Test");
     }
+    auto mx = decode(record_type::mx, std::string_view("\0\x0a\xc0\x0c", 4));
+    REQUIRE(mx.as_mx());
+    CHECK(mx.as_mx()->preference == 10);
+    CHECK(mx.as_mx()->exchange == "PaCe.Test");
+    auto srv = decode(record_type::srv, std::string("\0\1\0\2\0\x50", 6) + dns_name("A.test"));
+    REQUIRE(srv.as_srv());
+    CHECK(srv.as_srv()->priority == 1);
+    CHECK(srv.as_srv()->weight == 2);
+    CHECK(srv.as_srv()->port == 80);
+    CHECK(srv.as_srv()->target == "A.test");
+    auto text = decode(record_type::txt, std::string_view("\x02hi\x01\0\0", 6));
+    REQUIRE(text.as_txt());
+    CHECK(*text.as_txt() == std::vector<std::string>{"hi", std::string(1, '\0'), ""});
+
     CHECK_THROWS_AS(decode(record_type::a, "abc"), std::system_error);
     CHECK_THROWS_AS(decode(record_type::aaaa, std::string(17, 'a')), std::system_error);
+    CHECK_THROWS_AS(decode(record_type::cname, "\xc0"), std::system_error);
+    CHECK_THROWS_AS(decode(record_type::ptr, std::string_view("\0extra", 6)), std::system_error);
+    CHECK_THROWS_AS(decode(record_type::srv, std::string_view("\0\1\0\2\0\x50\xc0\x0c", 8)), std::system_error);
     CHECK_THROWS_AS(decode(record_type::txt, "\x03hi"), std::system_error);
+    CHECK_THROWS_AS(decode(record_type::txt, ""), std::system_error);
+}
+
+TEST_CASE("DNS HTTPS and SVCB preserve unknown parameters and expose typed service parameters")
+{
+    using namespace pace::dns;
+    auto param = [](std::string& data, unsigned key, std::string_view bytes)
+    {
+        put16(data, key);
+        put16(data, static_cast<unsigned>(bytes.size()));
+        data += bytes;
+    };
+
+    for (auto type : {record_type::svcb, record_type::https})
+    {
+        auto decode = [type](std::string_view rdata)
+        {
+            auto packet = response_question("pace.test", type, 1);
+            append_record(packet, "\xc0\x0c", static_cast<unsigned>(type), rdata);
+            return wire::decode(packet).records.at(0);
+        };
+        const auto priority_target = std::string("\0\1", 2) + dns_name("Alt.Pace.Test");
+        auto data = priority_target;
+        const std::string ech("\0\5\xfe\x01\0\1\xaa", 7);
+        param(data, 0, std::string_view("\0\x03", 2));
+        param(data, 1, "\2h3\2h2");
+        param(data, 2, "");
+        param(data, 3, "\x20\xfb");
+        param(data, 4, std::string_view("\xc0\0\x02\x42", 4));
+        param(data, 5, ech);
+        param(data, 6, std::string("\x20\x01\x0d\xb8", 4) + std::string(11, '\0') + '\1');
+        param(data, 65280, "private");
+        const auto rr = decode(data);
+        const auto* binding = rr.as_service_binding();
+        REQUIRE(binding);
+        CHECK(binding->priority == 1);
+        CHECK(binding->target == "Alt.Pace.Test");
+        CHECK(binding->parameters.back().value == "private");
+        CHECK(binding->alpn() == std::vector<std::string>{"h3", "h2"});
+        CHECK(binding->port() == 8443);
+        CHECK(binding->ipv4hint() == std::vector<std::string>{"192.0.2.66"});
+        CHECK(binding->ipv6hint() == std::vector<std::string>{"2001:db8::1"});
+        CHECK(binding->ech() == ech);
+
+        const auto empty_record = decode(std::string_view("\0\1\0", 3));
+        const auto* empty = empty_record.as_service_binding();
+        REQUIRE(empty);
+        CHECK(empty->target == ".");
+        CHECK(empty->alpn().empty());
+        CHECK_FALSE(empty->port());
+        CHECK(empty->ipv4hint().empty());
+        CHECK(empty->ipv6hint().empty());
+        CHECK_FALSE(empty->ech());
+
+        const auto bad_params = std::vector<service_parameter>{
+            {0, std::string("\0\x03", 2)}, // mandatory key missing
+            {0, std::string("\0\0", 2)},   // mandatory cannot list itself
+            {1, ""},
+            {1, std::string(1, '\0')},
+            {1, "\x03h2"},
+            {2, ""}, // alpn required
+            {2, "unexpected"},
+            {3, "\x50"},
+            {4, "abc"},
+            {5, ech.substr(0, 6)},                 // truncated ECHConfigList
+            {5, std::string("\0\4\xfe\1\0\1", 6)}, // truncated ECHConfig payload
+            {6, std::string(15, 'x')},
+            {65535, ""}
+        };
+        for (const auto& [key, bytes] : bad_params)
+        {
+            CAPTURE(key);
+            auto bad = priority_target;
+            param(bad, key, bytes);
+            CHECK_THROWS_AS(decode(bad), std::system_error);
+        }
+        CHECK_THROWS_AS(decode(data + data.substr(priority_target.size())), std::system_error);
+        CHECK_THROWS_AS(decode(data.substr(0, data.size() - 1)), std::system_error);
+        CHECK_THROWS_AS(decode(std::string_view("\0\1\xc0\x0c", 4)), std::system_error);
+    }
+}
+
+TEST_CASE("DNS names validate compression boundaries and preserve case and escaped octets")
+{
+    using namespace pace::dns;
+    auto q = wire::encode("MiXeD.Embedded\\046Dot.\\000.", record_type::a, false);
+    CHECK(q.name == "MiXeD.Embedded\\046Dot.\\000");
+    CHECK(
+        q.packet.substr(12, 26)
+        == std::string_view(
+            "\5MiXeD\x0c"
+            "Embedded.Dot\1\0\0\0\1\0\1",
+            26
+        )
+    );
+    q.packet[2] = static_cast<char>(0x81);
+    auto decoded = wire::decode(q.packet);
+    CHECK(decoded.name == q.name);
+    CHECK(wire::matches(decoded, q, true));
+    auto lowercase = wire::encode("mixed.embedded\\046dot.\\000", record_type::a, false);
+    lowercase.id = q.id;
+    CHECK(wire::matches(decoded, lowercase, false));
+    CHECK_FALSE(wire::matches(decoded, lowercase, true));
+    auto randomized = wire::encode("MiXeD.Embedded\\046Dot.\\000", record_type::a, true);
+    randomized.packet[2] = q.packet[2];
+    CHECK(wire::matches(wire::decode(randomized.packet), randomized, true));
+
+    for (auto bad : {"", "..", "a..b", "a..", "a\\25", "a\\256", "a\\+01", "a b"})
+    {
+        CHECK_THROWS_AS(wire::encode(bad, record_type::a, false), std::invalid_argument);
+    }
+    CHECK_THROWS_AS(wire::encode(std::string(64, 'a'), record_type::a, false), std::invalid_argument);
+    const auto label = std::string(63, 'a');
+    const auto longest = label + "." + label + "." + label + "." + std::string(61, 'b');
+    CHECK(wire::decode(response_question(longest, record_type::a)).name == longest);
+    CHECK_THROWS_AS(wire::encode(longest + 'b', record_type::a, false), std::invalid_argument);
+
+    const auto header = response_question("MiXeD.Example", record_type::a, 1);
+    auto valid = header;
+    auto owner = std::string("\3www\xc0\x12", 6);
+    append_record(valid, owner, 1, std::string_view("\xc0\0\x02\x01", 4));
+    CHECK(wire::decode(valid).records.at(0).owner == "www.Example");
+    for (std::size_t i = 0; i < valid.size(); ++i)
+    {
+        CHECK_THROWS_AS(wire::decode(std::string_view(valid).substr(0, i)), std::system_error);
+    }
+    for (auto offset :
+         {0u, 13u, 20u, 0x3fffu, static_cast<unsigned>(header.size()), static_cast<unsigned>(header.size() + 2)})
+    {
+        auto packet = header;
+        owner.clear();
+        put16(owner, 0xc000 | offset);
+        append_record(packet, owner, 1, std::string_view("\xc0\0\x02\x01", 4));
+        CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+    }
+    auto loop = header;
+    owner = "\1x";
+    put16(owner, 0xc000 | static_cast<unsigned>(header.size()));
+    append_record(loop, owner, 1, std::string_view("\xc0\0\x02\x01", 4));
+    CHECK_THROWS_AS(wire::decode(loop), std::system_error);
+    auto overflow = response_question(longest, record_type::a, 1);
+    append_record(overflow, "\1x\xc0\x0c", 1, std::string_view("\xc0\0\x02\x01", 4));
+    CHECK_THROWS_AS(wire::decode(overflow), std::system_error);
+
+    // Each owner points to the previous one. A valid chain can exceed 128 pointers.
+    auto chain = response_question("MiXeD.Example", record_type::a, 160);
+    unsigned last = 12;
+    for (unsigned i = 0; i < 160; ++i)
+    {
+        owner.clear();
+        put16(owner, 0xc000 | last);
+        last = static_cast<unsigned>(chain.size());
+        append_record(chain, owner, 1, std::string_view("\xc0\0\x02\x01", 4));
+    }
+    CHECK(wire::decode(chain).records.back().owner == "MiXeD.Example");
+}
+
+TEST_CASE("DNS EDNS and record sections enforce type-specific boundaries")
+{
+    using namespace pace::dns;
+    auto packet = response_question(".", record_type::a, 0, 0, 1);
+    const auto header = packet;
+    const std::string_view root("\0", 1);
+    const std::string_view option("\xfd\xe8\0\x02\xab\xcd", 6);
+    append_record(packet, root, 41, option, 128, 0x0101);
+    auto message = wire::decode(packet);
+    REQUIRE(message.extension);
+    CHECK(message.rcode == 16);
+    CHECK(message.extension->udp_size == 512);
+    CHECK(message.extension->version == 1);
+    CHECK(message.extension->flags == 60);
+    CHECK_THROWS_AS(wire::decode(packet + '!'), std::system_error);
+    packet[11] = 2;
+    append_record(packet, root, 41, "", 1232);
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+
+    packet = header;
+    append_record(packet, "\xc0\x0c", 41, option, 1232);
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+    packet = header;
+    append_record(packet, root, 41, option.substr(0, 5), 1232);
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+    packet = header;
+    append_record(packet, root, 41, option.substr(0, 3), 1232);
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+
+    packet = response_question(".", record_type::a, 1);
+    append_record(packet, root, 41, "", 1232);
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+    packet = response_question(".", record_type::a, 0, 1, 1);
+    const auto ns = static_cast<unsigned>(packet.size() + 11);
+    append_record(packet, root, 2, dns_name("NS.example"));
+    std::string owner;
+    put16(owner, 0xc000 | ns);
+    append_record(packet, owner, 1, std::string_view("\xc0\0\x02\x01", 4));
+    CHECK_NOTHROW(wire::decode(packet));
+    packet.pop_back();
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+    packet = header;
+    append_record(packet, root, 1, "abc");
+    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+
+    // With TC set, the resolver only inspects the fully validated question before retrying.
+    packet[2] = static_cast<char>(0x83);
+    packet.pop_back();
+    CHECK((wire::decode(packet).flags & 0x0200) != 0);
+    CHECK_THROWS_AS(wire::decode(std::string_view(packet).substr(0, 15)), std::system_error);
 }
 
 TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")

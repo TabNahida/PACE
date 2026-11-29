@@ -7,8 +7,241 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
-namespace pace::dns::wire
+namespace pace::dns
+{
+namespace
+{
+enum svc_key : std::uint16_t
+{
+    mandatory = 0,
+    alpn = 1,
+    no_default_alpn = 2,
+    port = 3,
+    ipv4hint = 4,
+    ech = 5,
+    ipv6hint = 6,
+    invalid = 65535
+};
+
+const service_parameter* find_parameter(const service_binding& binding, std::uint16_t key)
+{
+    auto found = std::find_if(
+        binding.parameters.begin(),
+        binding.parameters.end(),
+        [key](const auto& param) { return param.key == key; }
+    );
+    return found == binding.parameters.end() ? nullptr : &*found;
+}
+
+std::uint16_t parameter_word(std::string_view bytes)
+{
+    if (bytes.size() < 2)
+    {
+        wire::malformed();
+    }
+    return static_cast<std::uint16_t>(
+        (static_cast<unsigned char>(bytes[0]) << 8) | static_cast<unsigned char>(bytes[1])
+    );
+}
+
+template <class Consume>
+void read_alpn(std::string_view bytes, Consume consume)
+{
+    if (bytes.empty())
+    {
+        wire::malformed();
+    }
+    while (!bytes.empty())
+    {
+        auto size = static_cast<unsigned char>(bytes.front());
+        bytes.remove_prefix(1);
+        if (size == 0 || size > bytes.size())
+        {
+            wire::malformed();
+        }
+        consume(bytes.substr(0, size));
+        bytes.remove_prefix(size);
+    }
+}
+
+void check_hint_size(std::string_view bytes, std::size_t width)
+{
+    if (bytes.empty() || bytes.size() % width != 0)
+    {
+        wire::malformed();
+    }
+}
+
+std::string address_text(std::string_view bytes, bool ipv4)
+{
+    // Copy into aligned storage for implementations that read the native address structure.
+    in6_addr native{};
+    std::memcpy(&native, bytes.data(), bytes.size());
+    char text[INET6_ADDRSTRLEN]{};
+    if (!inet_ntop(ipv4 ? AF_INET : AF_INET6, &native, text, sizeof(text)))
+    {
+        wire::malformed();
+    }
+    return text;
+}
+
+std::vector<std::string> address_hints(const service_binding& binding, bool ipv4)
+{
+    std::vector<std::string> result;
+    if (const auto* param = find_parameter(binding, ipv4 ? svc_key::ipv4hint : svc_key::ipv6hint))
+    {
+        std::string_view bytes(param->value);
+        const std::size_t width = ipv4 ? 4 : 16;
+        check_hint_size(bytes, width);
+        for (; !bytes.empty(); bytes.remove_prefix(width))
+        {
+            result.push_back(address_text(bytes.substr(0, width), ipv4));
+        }
+    }
+    return result;
+}
+
+void check_ech(std::string_view bytes)
+{
+    const auto size = parameter_word(bytes);
+    bytes.remove_prefix(2);
+    if (size < 4 || size != bytes.size())
+    {
+        wire::malformed();
+    }
+    for (; !bytes.empty();)
+    {
+        // TLS owns the contents of each ECHConfig. DNS validates its framing, including unknown versions.
+        if (bytes.size() < 4)
+        {
+            wire::malformed();
+        }
+        const auto length = parameter_word(bytes.substr(2));
+        bytes.remove_prefix(4);
+        if (length > bytes.size())
+        {
+            wire::malformed();
+        }
+        bytes.remove_prefix(length);
+    }
+}
+
+void validate_parameters(const service_binding& binding)
+{
+    for (const auto& [key, bytes] : binding.parameters)
+    {
+        switch (key)
+        {
+            case svc_key::mandatory:
+            {
+                check_hint_size(bytes, 2);
+                std::uint16_t previous = 0;
+                auto available = binding.parameters.begin();
+                for (std::string_view keys(bytes); !keys.empty(); keys.remove_prefix(2))
+                {
+                    const auto required = parameter_word(keys);
+                    while (available != binding.parameters.end() && available->key < required)
+                    {
+                        ++available;
+                    }
+                    if (required <= previous || available == binding.parameters.end() || available->key != required)
+                    {
+                        wire::malformed();
+                    }
+                    previous = required;
+                }
+                break;
+            }
+            case svc_key::alpn:
+                read_alpn(bytes, [](std::string_view) {});
+                break;
+            case svc_key::no_default_alpn:
+                if (!bytes.empty() || !find_parameter(binding, svc_key::alpn))
+                {
+                    wire::malformed();
+                }
+                break;
+            case svc_key::port:
+                if (bytes.size() != 2)
+                {
+                    wire::malformed();
+                }
+                break;
+            case svc_key::ipv4hint:
+                check_hint_size(bytes, 4);
+                break;
+            case svc_key::ech:
+                check_ech(bytes);
+                break;
+            case svc_key::ipv6hint:
+                check_hint_size(bytes, 16);
+                break;
+            case svc_key::invalid:
+                wire::malformed();
+            default:
+                break;
+        }
+    }
+}
+} // namespace
+
+std::vector<std::string> service_binding::alpn() const
+{
+    std::vector<std::string> ids;
+    if (const auto* param = find_parameter(*this, svc_key::alpn))
+    {
+        read_alpn(param->value, [&ids](std::string_view id) { ids.emplace_back(id); });
+    }
+    return ids;
+}
+
+std::optional<std::uint16_t> service_binding::port() const
+{
+    if (const auto* param = find_parameter(*this, svc_key::port))
+    {
+        if (param->value.size() != 2)
+        {
+            wire::malformed();
+        }
+        return parameter_word(param->value);
+    }
+    return {};
+}
+
+std::vector<std::string> service_binding::ipv4hint() const
+{
+    return address_hints(*this, true);
+}
+
+std::vector<std::string> service_binding::ipv6hint() const
+{
+    return address_hints(*this, false);
+}
+
+std::optional<std::string_view> service_binding::ech() const
+{
+    if (const auto* param = find_parameter(*this, svc_key::ech))
+    {
+        check_ech(param->value);
+        return param->value;
+    }
+    return {};
+}
+
+namespace wire
 {
 bool matches(const message& msg, const question& q, bool strict)
 {
@@ -26,57 +259,114 @@ void append16(std::string& data, std::uint16_t value)
     data.push_back(static_cast<char>(value));
 }
 
-void validate_name(std::string_view name)
+namespace
 {
+bool needs_escape(unsigned char ch)
+{
+    return ch == '.' || ch == '\\' || ch <= 32 || ch == 127;
+}
+
+void append_label(std::string& result, std::string_view label)
+{
+    if (!result.empty())
+    {
+        result += '.';
+    }
+    for (unsigned char ch : label)
+    {
+        if (needs_escape(ch))
+        {
+            result += '\\';
+            result += static_cast<char>('0' + ch / 100);
+            result += static_cast<char>('0' + ch / 10 % 10);
+            result += static_cast<char>('0' + ch % 10);
+        }
+        else
+        {
+            result += static_cast<char>(ch);
+        }
+    }
+}
+
+std::string encode_name(std::string_view name)
+{
+    std::string bytes(1, '\0');
     if (name == ".")
     {
-        return;
+        return bytes;
     }
     if (name.ends_with('.'))
     {
         name.remove_suffix(1);
     }
-    if (name.empty() || name.size() > 253 || name.ends_with('.'))
+    if (name.empty() || name.ends_with('.'))
     {
         throw std::invalid_argument("invalid DNS name");
     }
-    while (!name.empty())
+    std::size_t label = 0;
+    for (std::size_t i = 0; i < name.size(); ++i)
     {
-        auto dot = name.find('.');
-        auto label = name.substr(0, dot);
-        if (label.empty() || label.size() > 63
-            || std::any_of(
-                label.begin(),
-                label.end(),
-                [](unsigned char ch) { return ch <= 32 || ch == 127 || ch == '\\'; }
-            ))
+        auto ch = static_cast<unsigned char>(name[i]);
+        const auto length = bytes.size() - label - 1;
+        if (ch == '.')
+        {
+            if (length == 0)
+            {
+                throw std::invalid_argument("empty DNS label");
+            }
+            bytes[label] = static_cast<char>(length);
+            label = bytes.size();
+            bytes += '\0';
+            continue;
+        }
+        if (length == 63 || bytes.size() >= 254)
+        {
+            throw std::invalid_argument("DNS name or label exceeds the wire limit");
+        }
+        if (ch == '\\')
+        {
+            // Accept the same decimal escapes that the decoder emits.
+            const auto digits = name.substr(i + 1, 3);
+            unsigned value = 0;
+            auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+            if (digits.size() != 3 || error != std::errc{} || end != digits.data() + 3 || value > 255)
+            {
+                throw std::invalid_argument("invalid DNS name escape");
+            }
+            ch = static_cast<unsigned char>(value);
+            i += 3;
+        }
+        else if (needs_escape(ch))
         {
             throw std::invalid_argument("invalid DNS label");
         }
-        if (dot == name.npos)
-        {
-            break;
-        }
-        name.remove_prefix(dot + 1);
+        bytes += static_cast<char>(ch);
     }
+    bytes[label] = static_cast<char>(bytes.size() - label - 1);
+    bytes += '\0';
+    return bytes;
+}
+} // namespace
+
+void validate_name(std::string_view name)
+{
+    (void)encode_name(name);
 }
 
-question encode(std::string name, record_type type, bool randomize_case)
+question encode(std::string_view name, record_type type, bool randomize_case)
 {
-    validate_name(name);
-    if (name.size() > 1 && name.ends_with('.'))
-    {
-        name.pop_back();
-    }
+    auto labels = encode_name(name);
     std::array<unsigned char, 34> entropy{};
     random_bytes(std::span(entropy).first(randomize_case ? entropy.size() : 2));
-    question q{static_cast<std::uint16_t>(entropy[0] * 256 + entropy[1]), std::move(name), type, {}};
+    question q{static_cast<std::uint16_t>(entropy[0] * 256 + entropy[1]), {}, type, {}};
     if (randomize_case)
     {
         unsigned index = 0;
-        for (auto& ch : q.name)
+        for (auto& ch : labels)
         {
-            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
+            // Label length octets cannot be ASCII letters.
+            const auto lower = ascii::to_lower(ch);
+            if (lower < 'a' || lower > 'z')
             {
                 continue;
             }
@@ -87,22 +377,20 @@ question encode(std::string name, record_type type, bool randomize_case)
             ++index;
         }
     }
+    std::string_view remaining(labels);
+    while (remaining.front() != '\0')
+    {
+        const auto length = static_cast<unsigned char>(remaining.front());
+        append_label(q.name, remaining.substr(1, length));
+        remaining.remove_prefix(length + 1);
+    }
+    if (q.name.empty())
+    {
+        q.name = ".";
+    }
     append16(q.packet, q.id);
     q.packet.append("\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01", 10);
-    std::string_view remaining(q.name);
-    while (!remaining.empty() && remaining != ".")
-    {
-        auto dot = remaining.find('.');
-        auto label = remaining.substr(0, dot);
-        q.packet.push_back(static_cast<char>(label.size()));
-        q.packet += label;
-        if (dot == remaining.npos)
-        {
-            break;
-        }
-        remaining.remove_prefix(dot + 1);
-    }
-    q.packet.push_back(0);
+    q.packet += labels;
     append16(q.packet, static_cast<std::uint16_t>(type));
     append16(q.packet, 1);
     q.packet.append("\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00", 11); // EDNS0, UDP size 1232
@@ -114,6 +402,7 @@ namespace
 struct reader
 {
     std::string_view packet;
+    std::span<std::uint16_t> names;
     std::size_t pos, end;
 
     std::string_view take(std::size_t n)
@@ -148,7 +437,6 @@ struct reader
     {
         auto cursor = *this;
         bool indirect = false;
-        unsigned jumps = 0;
         std::string result;
         std::size_t expanded = 1;
         while (true)
@@ -158,23 +446,32 @@ struct reader
             if ((n & 0xc0) == 0xc0)
             {
                 auto target = ((n & 63) << 8) | cursor.byte();
-                if (++jumps > 128 || !compression || target < 12 || target >= start)
+                if (!compression || target >= start || target >= names.size() || names[target] == 0)
                 {
                     malformed();
                 }
                 if (!indirect)
                 {
                     pos = cursor.pos;
+                    if (start < names.size())
+                    {
+                        // Resolve chains of pointers once when visiting their physical offsets.
+                        names[start] = names[target];
+                    }
                 }
                 indirect = true;
                 // Each referenced suffix must finish before the pointer that refers to it.
                 cursor.end = start;
-                cursor.pos = target;
+                cursor.pos = names[target];
                 continue;
             }
             if (n > 63)
             {
                 malformed();
+            }
+            if (!indirect && start < names.size())
+            {
+                names[start] = static_cast<std::uint16_t>(start);
             }
             if (!n)
             {
@@ -185,24 +482,7 @@ struct reader
             {
                 malformed();
             }
-            if (!result.empty())
-            {
-                result += '.';
-            }
-            for (unsigned char ch : cursor.take(n))
-            {
-                if (ch == '.' || ch == '\\' || ch <= 32 || ch == 127)
-                {
-                    result += '\\';
-                    result += static_cast<char>('0' + ch / 100);
-                    result += static_cast<char>('0' + ch / 10 % 10);
-                    result += static_cast<char>('0' + ch % 10);
-                }
-                else
-                {
-                    result += static_cast<char>(ch);
-                }
-            }
+            append_label(result, cursor.take(n));
         }
         if (!indirect)
         {
@@ -220,13 +500,7 @@ void decode_data(reader& r, record& rr)
         case record_type::aaaa:
         {
             bool ipv4 = rr.type == record_type::a;
-            auto bytes = r.take(ipv4 ? 4 : 16);
-            char text[INET6_ADDRSTRLEN]{};
-            if (!inet_ntop(ipv4 ? AF_INET : AF_INET6, bytes.data(), text, sizeof(text)))
-            {
-                malformed();
-            }
-            rr.data = std::string(text);
+            rr.data = address_text(r.take(ipv4 ? 4 : 16), ipv4);
             break;
         }
         case record_type::ptr:
@@ -261,6 +535,7 @@ void decode_data(reader& r, record& rr)
                 }
                 binding.parameters.push_back({key, std::string(r.take(r.u16()))});
             }
+            validate_parameters(binding);
             rr.data = std::move(binding);
             break;
         }
@@ -281,7 +556,8 @@ message decode(std::string_view packet)
     {
         malformed();
     }
-    reader r{packet, 0, packet.size()};
+    std::vector<std::uint16_t> names(std::min<std::size_t>(packet.size(), 0x4000));
+    reader r{packet, names, 0, packet.size()};
     message m{};
     m.id = r.u16();
     m.flags = r.u16();
@@ -301,25 +577,29 @@ message decode(std::string_view packet)
     {
         return m; // A truncated RR may end mid-field.
     }
-    bool opt = false;
     for (unsigned section = 0; section < 3; ++section)
     {
         for (unsigned i = 0; i < counts[section]; ++i)
         {
+            const auto owner_start = r.pos;
             auto owner = r.name();
             auto type = r.u16();
             auto klass = r.u16();
             auto ttl = r.u32();
             auto size = r.u16();
-            reader data{packet, r.pos, r.pos + size};
+            reader data{packet, names, r.pos, r.pos + size};
             r.take(size);
             if (type == 41)
             {
-                if (opt || section != 2 || owner != "." || ((ttl >> 16) & 255))
+                if (m.extension || section != 2 || packet[owner_start] != '\0')
                 {
                     malformed();
                 }
-                opt = true;
+                m.extension = message::edns{
+                    std::max<std::uint16_t>(klass, 512),
+                    static_cast<std::uint8_t>(ttl >> 16),
+                    static_cast<std::uint16_t>(ttl)
+                };
                 m.rcode |= (ttl >> 24) << 4;
                 while (data.pos < data.end)
                 {
@@ -336,22 +616,42 @@ message decode(std::string_view packet)
             {
                 ttl = 0;
             }
-            if (type == 6 && section == 1)
+            if (type == 6) // SOA may appear outside the authority section as well.
             {
                 (void)data.name();
                 (void)data.name();
                 data.take(16);
-                m.negative.push_back({std::move(owner), std::min(ttl, data.u32())});
+                const auto minimum = data.u32();
+                if (data.pos != data.end)
+                {
+                    malformed();
+                }
+                if (section == 1)
+                {
+                    m.negative.push_back({std::move(owner), std::min(ttl, minimum)});
+                }
+            }
+            else if (type == 2 || (type >= 3 && type <= 4) || (type >= 7 && type <= 9) || type == 14)
+            {
+                // RFC 1035 permits compression in these legacy name records. Index their labels too.
+                (void)data.name();
+                if (type == 14) // MINFO stores two domain names.
+                {
+                    (void)data.name();
+                }
                 if (data.pos != data.end)
                 {
                     malformed();
                 }
             }
-            else if (section == 0)
+            else
             {
                 record rr{std::move(owner), static_cast<record_type>(type), ttl, {}};
                 decode_data(data, rr);
-                m.records.push_back(std::move(rr));
+                if (section == 0)
+                {
+                    m.records.push_back(std::move(rr));
+                }
             }
         }
     }
@@ -361,4 +661,5 @@ message decode(std::string_view packet)
     }
     return m;
 }
-} // namespace pace::dns::wire
+} // namespace wire
+} // namespace pace::dns

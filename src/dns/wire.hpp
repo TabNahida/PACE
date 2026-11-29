@@ -2,7 +2,9 @@
 #include <pace/dns/records.hpp>
 
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace pace::dns::wire
 {
@@ -19,8 +21,17 @@ struct message
     std::uint16_t id, flags;
     unsigned rcode;
     std::string name;
-    record_type type;
+    record_type type = record_type::a;
     std::vector<record> records;
+
+    struct edns
+    {
+        std::uint16_t udp_size;
+        std::uint8_t version;
+        std::uint16_t flags;
+    };
+
+    std::optional<edns> extension;
 
     struct authority
     {
@@ -32,7 +43,7 @@ struct message
 };
 
 void validate_name(std::string_view name);
-question encode(std::string name, record_type type, bool randomize_case);
+question encode(std::string_view name, record_type type, bool randomize_case);
 bool matches(const message& msg, const question& q, bool strict);
 message decode(std::string_view packet);
 void append16(std::string& data, std::uint16_t value);

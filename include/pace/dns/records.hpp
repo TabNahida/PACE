@@ -1,7 +1,9 @@
 #pragma once
 #ifdef PACE_HAS_DNS
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -43,6 +45,15 @@ struct service_binding
     std::uint16_t priority;
     std::string target;
     std::vector<service_parameter> parameters;
+
+    /// The advertised ALPN IDs, in preference order. Empty when absent.
+    std::vector<std::string> alpn() const;
+    std::optional<std::uint16_t> port() const;
+    /// Numeric IPv4 and IPv6 addresses in wire order. Empty when absent.
+    std::vector<std::string> ipv4hint() const;
+    std::vector<std::string> ipv6hint() const;
+    /// The binary ECHConfigList including its length prefix. Borrows from this record.
+    std::optional<std::string_view> ech() const;
 };
 
 /// Address and domain-name RDATA use presentation text. TXT retains individual binary strings.
@@ -52,6 +63,37 @@ struct record
     record_type type;
     std::uint32_t ttl;
     std::variant<std::string, std::vector<std::string>, mail_exchange, service_location, service_binding> data;
+
+    /// Accessors borrow the matching RDATA or return nullptr for another record type.
+    const std::string* as_address() const noexcept
+    {
+        return type == record_type::a || type == record_type::aaaa ? std::get_if<std::string>(&data) : nullptr;
+    }
+
+    const std::string* as_name() const noexcept
+    {
+        return type == record_type::cname || type == record_type::ptr ? std::get_if<std::string>(&data) : nullptr;
+    }
+
+    const std::vector<std::string>* as_txt() const noexcept
+    {
+        return type == record_type::txt ? std::get_if<std::vector<std::string>>(&data) : nullptr;
+    }
+
+    const mail_exchange* as_mx() const noexcept
+    {
+        return type == record_type::mx ? std::get_if<mail_exchange>(&data) : nullptr;
+    }
+
+    const service_location* as_srv() const noexcept
+    {
+        return type == record_type::srv ? std::get_if<service_location>(&data) : nullptr;
+    }
+
+    const service_binding* as_service_binding() const noexcept
+    {
+        return type == record_type::https || type == record_type::svcb ? std::get_if<service_binding>(&data) : nullptr;
+    }
 };
 
 struct answer
