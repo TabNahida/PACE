@@ -1,0 +1,11 @@
+{
+  "platform": "macOS 27.2.1 arm64",
+  "compiler": "Apple Clang 21.0.0, C++20, -O3, NDEBUG",
+  "benchmark": "benchmarks/dns_lookup.cpp",
+  "native_base": "3bd86013c5d4d85cc333f943fd145990382bd278",
+  "c_ares_resolver_revision": "3b62ae91f04353e168687df14442dec6ffe64786",
+  "c_ares_version": "1.34.8",
+  "dependencies": "Both executables link the same release pace_net and pace_runtime libraries.",
+  "method": "One warm-up then 10000 serial IPv4 resolve calls on a persistent resolver against a loopback UDP peer. Five trials per TTL, alternating executable order between trials. Timings exclude setup and warm-up.",
+  "upstream_queries": "Datagrams received during the timed interval. The historical PACE resolver creates a c-ares channel for each lookup."
+}
