@@ -354,10 +354,12 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
     {
         std::set<std::string> visited;
         cache_entry out;
-        out.ttl = UINT32_MAX;
         for (;;)
         {
             auto msg = co_await ask(config, name, type, first);
+            const auto received = std::chrono::steady_clock::now();
+            auto limit_ttl = [&](std::uint32_t ttl)
+            { out.expires = std::min(out.expires, received + std::chrono::seconds(ttl)); };
             name = msg.name;
             if (visited.empty())
             {
@@ -375,7 +377,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                     }
                     if (rr.type == type && (!msg.rcode || type == record_type::cname))
                     {
-                        out.ttl = std::min(out.ttl, rr.ttl);
+                        limit_ttl(rr.ttl);
                         out.value.records.push_back(rr);
                     }
                     else if (rr.type == record_type::cname)
@@ -397,13 +399,13 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 {
                     wire::malformed();
                 }
-                out.ttl = std::min(out.ttl, alias->ttl);
+                limit_ttl(alias->ttl);
                 followed = true;
             }
             auto negative = negative_ttl(msg, ascii::to_lower(name));
             if (!followed || msg.rcode || negative)
             {
-                out.ttl = std::min(out.ttl, negative.value_or(0));
+                limit_ttl(negative.value_or(0));
                 out.error = msg.rcode ? not_found : no_data;
                 if (msg.rcode == 3)
                 {

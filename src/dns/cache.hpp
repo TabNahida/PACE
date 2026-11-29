@@ -29,7 +29,7 @@ struct cache_entry
 {
     answer value;
     int error = 0;
-    std::uint32_t ttl = 0;
+    std::chrono::steady_clock::time_point expires = std::chrono::steady_clock::time_point::max();
     std::chrono::steady_clock::time_point inserted{};
     std::string absent_name; // Terminal QNAME for an NXDOMAIN, including after a CNAME chain.
 };

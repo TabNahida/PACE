@@ -1686,6 +1686,53 @@ TEST_CASE("Braced endpoints preserve the client options overloads")
     );
 }
 
+TEST_CASE("An alias TTL can expire before the terminal response arrives")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned aliases = 0, targets = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (;;)
+        {
+            auto packet = co_await server.receive(1232);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            if (name == "start.test")
+            {
+                ++aliases;
+                reply.resize(12 + dns_name(name).size() + 4);
+                auto offset = reply.size();
+                append_record(reply, std::string_view("\xc0\x0c", 2), 5, dns_name("target.test"));
+                reply[offset + 9] = 1;
+            }
+            else if (++targets == 1)
+            {
+                continue; // The next attempt arrives after the one-second alias TTL.
+            }
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.timeout = 3s;
+        options.tries = 2;
+        resolver lookup(io, options);
+        for (int i = 0; i < 2; ++i)
+        {
+            CHECK((co_await lookup.query("start.test.", record_type::a)).canonical_name == "target.test");
+        }
+        CHECK(aliases == 2);
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")
 {
     pace::run(

@@ -41,9 +41,9 @@ std::optional<cache_entry> cache::implementation::get(
     {
         return {};
     }
-    auto age =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - it->second->inserted);
-    if (age >= cap || age.count() >= it->second->ttl)
+    auto now = std::chrono::steady_clock::now();
+    auto age = std::chrono::duration_cast<std::chrono::seconds>(now - it->second->inserted);
+    if (age >= cap || now >= it->second->expires)
     {
         return {};
     }
@@ -65,7 +65,7 @@ void cache::implementation::put(cache_key key, cache_entry entry)
         [&](const auto& item)
         {
             const auto& existing = item.first;
-            if (now - item.second->inserted >= std::chrono::seconds(item.second->ttl))
+            if (now >= item.second->expires)
             {
                 return true;
             }
@@ -155,9 +155,8 @@ void cache::implementation::finish(flight& work)
     {
         try
         {
-            work.result.ttl =
-                static_cast<std::uint32_t>(std::min<std::int64_t>(work.result.ttl, work.retention.count()));
-            if (work.result.ttl)
+            work.result.expires = std::min(work.result.expires, deadline::after(work.retention).time());
+            if (work.result.expires > std::chrono::steady_clock::now())
             {
                 put(work.key.question, work.result);
             }
