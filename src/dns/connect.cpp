@@ -28,13 +28,9 @@ task<stream> connect_host(std::string hostname, std::uint16_t port, connect_opti
 }
 } // namespace
 
-task<stream> connect(std::string hostname, std::uint16_t port, client_options options)
+task<stream> hostname_access::connect(std::string hostname, std::uint16_t port, client_options options)
 {
     co_return co_await net::client_operation(options, connect_host(std::move(hostname), port, options.transport));
 }
 
-task<result<stream>> connect(as_result_t, std::string hostname, std::uint16_t port, client_options options)
-{
-    co_return co_await connect(std::move(hostname), port, std::move(options));
-}
 } // namespace pace::tcp

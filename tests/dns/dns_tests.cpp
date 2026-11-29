@@ -1668,6 +1668,24 @@ TEST_CASE("DNS EDNS and record sections enforce type-specific boundaries")
     CHECK_THROWS_AS(wire::decode(std::string_view(packet).substr(0, 15)), std::system_error);
 }
 
+TEST_CASE("Braced endpoints preserve the client options overloads")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener local(io, {"127.0.0.1", 0});
+            const auto port = local.local_endpoint().port;
+            // Padding keeps an accidental string(pointer, port) construction safe to test.
+            static constexpr char loopback[65536] = "127.0.0.1";
+            auto first = co_await pace::tcp::connect({loopback, port}, {});
+            CHECK(first.remote_endpoint().port == port);
+            auto second = co_await pace::tcp::connect(pace::as_result, {loopback, port}, {});
+            REQUIRE(second);
+            CHECK(second.value().remote_endpoint().port == port);
+        }
+    );
+}
+
 TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")
 {
     pace::run(

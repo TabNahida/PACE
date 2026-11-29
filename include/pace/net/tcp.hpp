@@ -13,11 +13,13 @@
 #include <pace/runtime/unique_function.hpp>
 
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace pace::tcp
 {
@@ -164,9 +166,23 @@ task<stream> connect(endpoint destination, client_options options = {});
 task<result<stream>> connect(as_result_t, endpoint destination, client_options options = {});
 
 #ifdef PACE_HAS_DNS
+struct hostname_access
+{
+    static task<stream> connect(std::string hostname, std::uint16_t port, client_options options);
+};
+
 /// Connect by hostname, resolving both families concurrently and staggering connection attempts.
-task<stream> connect(std::string hostname, std::uint16_t port, client_options options = {});
-task<result<stream>> connect(as_result_t, std::string hostname, std::uint16_t port, client_options options = {});
+template <std::convertible_to<std::string> Host>
+task<stream> connect(Host&& hostname, std::uint16_t port, client_options options = {})
+{
+    return hostname_access::connect(std::forward<Host>(hostname), port, std::move(options));
+}
+
+template <std::convertible_to<std::string> Host>
+task<result<stream>> connect(as_result_t, Host&& hostname, std::uint16_t port, client_options options = {})
+{
+    return as_result(connect(std::forward<Host>(hostname), port, std::move(options)));
+}
 #endif
 
 /// Move-only, context-affine listening socket. The context must outlive it; one accept() may be outstanding.
