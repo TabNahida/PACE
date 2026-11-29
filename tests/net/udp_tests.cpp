@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -316,7 +317,26 @@ pace::task<void> ipv6_roundtrip(pace::io_context& io)
 pace::task<void> ipv6_wildcards(pace::io_context& io)
 {
     using pace::address_family;
-    pace::udp::socket only_v6(io, {"::", 0});
+    // The port is free on IPv6 but may be in use on IPv4: try another one until both families can own it.
+    std::optional<pace::udp::socket> v6_socket, v4_socket;
+    for (int attempt = 0; attempt < 16 && !v4_socket; ++attempt)
+    {
+        v6_socket.emplace(io, pace::udp::endpoint{"::", 0});
+        try
+        {
+            v4_socket.emplace(io, pace::udp::endpoint{"0.0.0.0", v6_socket->local_endpoint().port});
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::address_in_use && error.code() != std::errc::permission_denied)
+            {
+                throw;
+            }
+        }
+    }
+    require(v4_socket.has_value(), "no UDP port free on both IPv4 and IPv6");
+    auto& only_v6 = *v6_socket;
+    auto& v4 = *v4_socket;
     const auto local = only_v6.local_endpoint();
     require(local.address == "::" && local.family == address_family::ipv6, "IPv6 UDP wildcard");
     int only = 0;
@@ -326,7 +346,7 @@ pace::task<void> ipv6_wildcards(pace::io_context& io)
             && only == 1,
         "UDP IPv6-only default"
     );
-    pace::udp::socket v4(io, {"0.0.0.0", local.port}), sender6(io, {"::1", 0}), sender4(io, {"127.0.0.1", 0});
+    pace::udp::socket sender6(io, {"::1", 0}), sender4(io, {"127.0.0.1", 0});
     co_await sender6.send_to(pace::as_bytes("v6"), {"::1", local.port});
     co_await sender4.send_to(pace::as_bytes("v4"), {"127.0.0.1", local.port});
     std::array<char, 16> bytes{};

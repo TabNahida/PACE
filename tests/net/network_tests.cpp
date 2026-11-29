@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -879,7 +880,26 @@ pace::task<void> ipv6_loopback(pace::io_context& io)
 
 pace::task<void> ipv6_wildcards(pace::io_context& io)
 {
-    pace::tcp::listener only_v6(io, {"::", 0});
+    // The port is free on IPv6 but may be in use on IPv4: try another one until both families can own it.
+    std::optional<pace::tcp::listener> v6_listener, v4_listener;
+    for (int attempt = 0; attempt < 16 && !v4_listener; ++attempt)
+    {
+        v6_listener.emplace(io, pace::tcp::endpoint{"::", 0});
+        try
+        {
+            v4_listener.emplace(io, pace::tcp::endpoint{"0.0.0.0", v6_listener->local_endpoint().port});
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::address_in_use && error.code() != std::errc::permission_denied)
+            {
+                throw;
+            }
+        }
+    }
+    require(v4_listener.has_value(), "no port free on both IPv4 and IPv6");
+    auto& only_v6 = *v6_listener;
+    auto& v4 = *v4_listener;
     auto local = only_v6.local_endpoint();
     require(local.address == "::" && local.family == pace::address_family::ipv6, "IPv6 wildcard inspection");
     int only = 0;
@@ -889,8 +909,7 @@ pace::task<void> ipv6_wildcards(pace::io_context& io)
             && only == 1,
         "IPv6 listeners must default to IPV6_V6ONLY"
     );
-    // A separate IPv4 listener must be able to own the same port.
-    pace::tcp::listener v4(io, {"0.0.0.0", local.port});
+    // A separate IPv4 listener owns the same port.
     co_await endpoint_exchange(io, only_v6, {"::1", local.port});
     co_await endpoint_exchange(io, v4, {"127.0.0.1", local.port});
 
