@@ -16,6 +16,7 @@
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1915,6 +1916,66 @@ TEST_CASE("An original hosts entry precedes every search domain")
     CHECK(search.names == std::vector<std::string>{"printer"});
     CHECK(candidates("service.onion", config) == std::vector<std::string>{"service.onion"});
     CHECK(candidates("service.localhost", config) == std::vector<std::string>{"service.localhost"});
+}
+
+TEST_CASE("Happy Eyeballs races only addresses of the first resolving search candidate")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    std::vector<std::string> questions;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (;;)
+        {
+            auto packet = co_await server.receive(1232);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            questions.push_back(name);
+            if (name == "db.empty.test" || (name == "db.corp.test" && type == 28))
+            {
+                reply.resize(12 + dns_name(name).size() + 4);
+                reply[7] = 0;
+            }
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    bool refuse = false;
+    auto dial = [&](std::string address) -> pace::task<std::string>
+    {
+        if (refuse)
+        {
+            throw std::system_error(std::make_error_code(std::errc::connection_refused));
+        }
+        co_return address;
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        resolver lookup(io, configuration(server));
+        system_config config;
+        config.search = {"empty.test", "corp.test", "lab.test"};
+        const std::string hostname = "db";
+        auto search = prepare_search(hostname, family::any, [&] { return candidates(hostname, config); });
+        auto connect = [&] { return detail::connect_candidates<std::string>(lookup, hostname, search, dial); };
+        CHECK((co_await connect()) == "192.0.2.42");
+        CHECK(questions == std::vector<std::string>{"db.empty.test", "db.empty.test", "db.corp.test", "db.corp.test"});
+        refuse = true;
+        try
+        {
+            (void)co_await connect();
+            FAIL("connection refusal was ignored");
+        }
+        catch (const std::system_error& e)
+        {
+            CHECK(e.code() == std::errc::connection_refused);
+        }
+        CHECK(std::count(questions.begin(), questions.end(), "db.lab.test") == 0);
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
 }
 
 TEST_CASE("A queued TCP cancellation skips the frame and releases its transaction ID")

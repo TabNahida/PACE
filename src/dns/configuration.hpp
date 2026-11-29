@@ -37,6 +37,7 @@ struct address_search
 {
     std::optional<result> local;
     std::vector<std::string> names;
+    deadline expires;
 };
 
 std::optional<result> candidate_hosts(const std::string& name, std::string_view original, family requested);
@@ -53,9 +54,13 @@ address_search prepare_search(
 {
     if (auto local = local_addresses(name, requested, hosts))
     {
-        return {std::move(local), {name}};
+        return {std::move(local), {name}, {}};
     }
-    return {{}, expand()};
+    return {{}, expand(), {}};
 }
 
+struct resolver_access
+{
+    static address_search connection_search(resolver& lookup, const std::string& hostname);
+};
 } // namespace pace::dns

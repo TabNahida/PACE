@@ -2,6 +2,7 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "dns/configuration.hpp"
 
 #include <chrono>
 #include <deque>
@@ -23,6 +24,7 @@ struct address_race
     const std::string& hostname;
     resolver& lookup;
     Connect& connect;
+    deadline expires;
     channel<int> changed{io, 1};
     std::deque<std::string> addresses[2]; // IPv6 then IPv4, preserving order within each family.
     bool resolved[2]{};
@@ -32,11 +34,12 @@ struct address_race
     clock_type::time_point first_v4{}, last_attempt{};
     unsigned preferred = 0;
 
-    address_race(resolver& source, const std::string& name, Connect& dial)
+    address_race(resolver& source, const std::string& name, Connect& dial, deadline budget)
         : io(source.context())
         , hostname(name)
         , lookup(source)
         , connect(dial)
+        , expires(budget)
     {
     }
 
@@ -44,7 +47,9 @@ struct address_race
     {
         try
         {
-            auto result = co_await lookup.resolve(hostname, index ? dns::family::ipv4 : dns::family::ipv6);
+            auto response =
+                co_await with_deadline(expires, lookup.query(hostname, index ? record_type::a : record_type::aaaa));
+            auto result = address_records(std::move(response), index ? family::ipv4 : family::ipv6);
             for (auto& address : result.addresses)
             {
                 addresses[index].push_back(std::move(address.text));
@@ -60,7 +65,10 @@ struct address_race
             {
                 throw;
             }
-            resolution_error = std::current_exception();
+            if (!resolution_error || !missing(error.code()))
+            {
+                resolution_error = std::current_exception();
+            }
         }
         resolved[index] = true;
         changed.try_send(1);
@@ -88,10 +96,21 @@ struct address_race
         changed.try_send(1);
     }
 
-    task<Stream> run(task_group& group)
+    task<Stream> run(task_group& group, const std::optional<result>& local)
     {
-        (void)group.spawn(resolve(0));
-        (void)group.spawn(resolve(1));
+        if (local)
+        {
+            for (const auto& address : local->addresses)
+            {
+                addresses[address.type == family::ipv4 ? 1 : 0].push_back(address.text);
+            }
+            resolved[0] = resolved[1] = true;
+        }
+        else
+        {
+            (void)group.spawn(resolve(0));
+            (void)group.spawn(resolve(1));
+        }
         for (;;)
         {
             if (winner)
@@ -135,9 +154,41 @@ struct address_race
 };
 
 template <class Stream, class Connect>
+task<Stream> connect_candidates(resolver& lookup, const std::string& hostname, address_search search, Connect& connect)
+{
+    std::error_code last = std::make_error_code(std::errc::host_unreachable);
+    for (const auto& name : search.names)
+    {
+        auto absolute = name.ends_with('.') ? name : name + ".";
+        address_race<Stream, Connect> state{lookup, absolute, connect, search.expires};
+        try
+        {
+            if (!search.local)
+            {
+                search.local = candidate_hosts(name, hostname, family::any);
+            }
+            co_return co_await with_task_group([&](task_group& group) { return state.run(group, search.local); });
+        }
+        catch (const std::system_error& e)
+        {
+            if (state.connect_error || !missing(e.code()))
+            {
+                throw;
+            }
+            last = e.code();
+        }
+    }
+    throw std::system_error(last);
+}
+
+template <class Stream, class Connect>
 task<Stream> connect_hostname(resolver& lookup, const std::string& hostname, Connect connect)
 {
-    address_race<Stream, Connect> state{lookup, hostname, connect};
-    co_return co_await with_task_group([&](task_group& group) { return state.run(group); });
+    co_return co_await connect_candidates<Stream>(
+        lookup,
+        hostname,
+        resolver_access::connection_search(lookup, hostname),
+        connect
+    );
 }
 } // namespace pace::dns::detail

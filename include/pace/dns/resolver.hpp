@@ -112,6 +112,7 @@ public:
     io_context& context() const noexcept;
 
 private:
+    friend struct resolver_access;
     struct implementation;
     std::shared_ptr<implementation> impl_;
     static task<answer> query_impl(std::shared_ptr<implementation> state, std::string name, record_type type);

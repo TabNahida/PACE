@@ -749,6 +749,15 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
     }
 };
 
+address_search resolver_access::connection_search(resolver& lookup, const std::string& hostname)
+{
+    std::optional<system_config> system;
+    auto expires = deadline::after(lookup.impl_->settings.timeout);
+    auto search = lookup.impl_->prepare(hostname, family::any, system);
+    search.expires = expires;
+    return search;
+}
+
 resolver::resolver(io_context& io, options configuration)
     : impl_(std::make_shared<implementation>(io, std::move(configuration)))
 {
