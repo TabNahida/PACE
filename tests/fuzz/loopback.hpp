@@ -104,6 +104,22 @@ inline void end()
 }
 } // namespace watch
 
+// A loopback address for one input. Every input opens a new connection; at thousands of inputs per second the
+// ephemeral ports wrap within the TIME_WAIT interval, a new SYN can meet an old connection's four-tuple and wait
+// for retransmission, and libFuzzer reports a timeout. Linux routes all of 127.0.0.0/8 to the loopback device, so
+// each input there uses its own listener address; other systems keep 127.0.0.1.
+inline std::string loopback_address()
+{
+#ifdef __linux__
+    static std::uint32_t next = 0;
+    const auto n = next++ % 0xfffffeU + 1; // 127.0.0.1 .. 127.255.255.254
+    return "127." + std::to_string((n >> 16) & 0xff) + "." + std::to_string((n >> 8) & 0xff) + "."
+           + std::to_string(n & 0xff);
+#else
+    return "127.0.0.1";
+#endif
+}
+
 // The spawned server coroutines below take everything they use by value. pace::run returns once the
 // entry coroutine finishes, but the reactor still resumes a server that is closing its connection, so a
 // server must never refer to the entry coroutine's locals.
@@ -117,7 +133,7 @@ void feed_server(std::string_view input, Serve serve)
     pace::run(
         [&](io_context& io) -> task<void>
         {
-            tcp::listener listener(io, {"127.0.0.1", 0});
+            tcp::listener listener(io, {loopback_address(), 0});
             const auto endpoint = listener.local_endpoint();
             auto server = [](tcp::listener listener, Serve serve) -> task<void>
             {
@@ -162,7 +178,7 @@ void feed_client(std::string_view input, Talk talk)
     pace::run(
         [&](io_context& io) -> task<void>
         {
-            tcp::listener listener(io, {"127.0.0.1", 0});
+            tcp::listener listener(io, {loopback_address(), 0});
             const auto endpoint = listener.local_endpoint();
             auto server = [](tcp::listener listener, std::string answer) -> task<void>
             {
