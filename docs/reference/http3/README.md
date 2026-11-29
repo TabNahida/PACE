@@ -174,11 +174,21 @@ task<http::response> async_get(io_context& io, const quic::context& trust, std::
 http::response fetch(const quic::context& trust, std::string url, http::request request,
                      blocking_options wait = {}, limits bounds = {});
 http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {});
+
+// A native TLS configuration (--native_tls=y); ALPN is set to {"h3"} and the configuration is copied.
+task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
+                                 limits bounds = {});
+task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});
+http::response fetch(const tls::config& settings, std::string url, http::request request,
+                     blocking_options wait = {}, limits bounds = {});
+http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {});
 ```
 
 Each call opens one QUIC connection, sends one request and returns its response. Only `https://` URLs are
 accepted. Without a `quic::context` the call uses the system trust store and ALPN `h3`; a caller-supplied context
-must set ALPN `{"h3"}` itself and outlive the call. The connection goes to the first resolved address only. These
+must set ALPN `{"h3"}` itself and outlive the call. A `tls::config` brings the native engine's trust, pins,
+verification callback, ECH, tickets and key log; its ALPN is replaced with `h3`. On the server side, pass a
+`tls::config` with ALPN `{"h3"}` to `quic::listen` and serve the listener as usual. The connection goes to the first resolved address only. These
 calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
 called inside a PACE context.

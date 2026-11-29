@@ -54,5 +54,22 @@ task<http::response> async_fetch(
 {
     return send_url(io, std::move(url), std::move(request), bounds, &trust);
 }
+
+#ifdef PACE_HAS_NATIVE_TLS
+task<http::response> async_fetch(
+    io_context& io,
+    const tls::config& settings,
+    std::string url,
+    http::request request,
+    limits bounds
+)
+{
+    auto h3 = settings;
+    h3.alpn = {"h3"};
+    // The QUIC configuration lives in this frame until the exchange completes.
+    const quic::context context(quic::role::client, h3);
+    co_return co_await send_url(io, std::move(url), std::move(request), bounds, &context);
+}
+#endif
 } // namespace pace::http3
 #endif

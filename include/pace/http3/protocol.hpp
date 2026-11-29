@@ -173,5 +173,49 @@ inline http::response get(const quic::context& trust, std::string url, blocking_
 {
     return blocking_call([&](io_context& io) { return async_get(io, trust, std::move(url), bounds); }, std::move(wait));
 }
+
+#ifdef PACE_HAS_NATIVE_TLS
+/// async_fetch() with a native TLS configuration: trust, pins, verification callback, ECH, tickets and key
+/// log all apply. ALPN is set to {"h3"}. The configuration is copied.
+task<http::response> async_fetch(
+    io_context&,
+    const tls::config& settings,
+    std::string url,
+    http::request,
+    limits bounds = {}
+);
+
+/// GET with a native TLS configuration; see async_fetch(io_context&, const tls::config&, ...).
+inline task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {})
+{
+    http::request request;
+    request.method = "GET";
+    return async_fetch(io, settings, std::move(url), std::move(request), bounds);
+}
+
+/// Blocking fetch with a native TLS configuration.
+inline http::response fetch(
+    const tls::config& settings,
+    std::string url,
+    http::request request,
+    blocking_options wait = {},
+    limits bounds = {}
+)
+{
+    return blocking_call(
+        [&](io_context& io) { return async_fetch(io, settings, std::move(url), std::move(request), bounds); },
+        std::move(wait)
+    );
+}
+
+/// Blocking GET with a native TLS configuration.
+inline http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {})
+{
+    return blocking_call(
+        [&](io_context& io) { return async_get(io, settings, std::move(url), bounds); },
+        std::move(wait)
+    );
+}
+#endif
 } // namespace pace::http3
 #endif

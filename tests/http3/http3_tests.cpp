@@ -930,3 +930,49 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
     CHECK(handled == std::vector<std::pair<std::string, bool>>{{"GET", false}, {"GET", true}});
 }
 #endif
+
+#ifdef PACE_HAS_NATIVE_TLS
+TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
+{
+    using namespace std::chrono_literals;
+    auto load = [](const char* name)
+    {
+        std::ifstream input(certificates() / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    pace::tls::config sc, cc;
+    const auto key = load("localhost-key.pem");
+    sc.identity = std::make_shared<pace::crypto::credentials>(
+        pace::crypto::certificates_from_pem(load("localhost.pem")),
+        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+    );
+    sc.alpn = {"h3"};
+    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
+    cc.trust = trust; // ALPN is supplied by the HTTP/3 client.
+    std::vector<std::string> lines;
+    cc.key_log = [&](std::string_view line) { lines.emplace_back(line); };
+    pace::io_context io;
+    auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, sc);
+    std::string body;
+    io.spawn(
+        pace::http3::serve(
+            listener,
+            [](pace::http::request request) -> pace::task<pace::http::response>
+            { co_return pace::http::response{.body = "native " + request.target}; }
+        )
+    );
+    // A named lambda: the coroutine refers to its captures for as long as it runs.
+    auto client = [&]() -> pace::task<void>
+    {
+        const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/path";
+        body = (co_await pace::http3::async_get(io, cc, url)).body;
+        listener.close();
+        io.stop();
+    };
+    io.spawn(client());
+    io.run();
+    CHECK(body == "native /path");
+    CHECK_FALSE(lines.empty()); // The caller's configuration, not a default one, made the connection.
+}
+#endif

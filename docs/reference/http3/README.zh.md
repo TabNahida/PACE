@@ -1,4 +1,4 @@
-<!-- source-hash: bdb2dc384315 -->
+<!-- source-hash: 0f83ccf3b700 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -170,10 +170,20 @@ task<http::response> async_get(io_context& io, const quic::context& trust, std::
 http::response fetch(const quic::context& trust, std::string url, http::request request,
                      blocking_options wait = {}, limits bounds = {});
 http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {});
+
+// A native TLS configuration (--native_tls=y); ALPN is set to {"h3"} and the configuration is copied.
+task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
+                                 limits bounds = {});
+task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});
+http::response fetch(const tls::config& settings, std::string url, http::request request,
+                     blocking_options wait = {}, limits bounds = {});
+http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {});
 ```
 
 每次调用打开一条 QUIC 连接，发送一个请求并返回其响应。只接受 `https://` URL。不提供 `quic::context` 时使用系统
-信任库和 ALPN `h3`；调用方提供的 context 必须自行设置 ALPN `{"h3"}`，并比调用活得更久。连接只发往第一个解析出的
+信任库和 ALPN `h3`；调用方提供的 context 必须自行设置 ALPN `{"h3"}`，并比调用活得更久。传入 `tls::config` 时使用原生引擎的信任库、证书固定、
+验证回调、ECH、票据和密钥日志，其 ALPN 会被替换为 `h3`。服务端把 ALPN 为 `{"h3"}` 的 `tls::config` 传给
+`quic::listen`，照常服务该监听器即可。连接只发往第一个解析出的
 地址。这些调用与其他 URL 客户端共用 URL、请求和截止时间规则，见 [URL 客户端](../http/clients.zh.md)。阻塞形式在
 私有 context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
 
