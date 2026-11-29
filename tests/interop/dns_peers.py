@@ -74,8 +74,12 @@ def main():
             check(client, [args.unbound, "-d", "-c", str(config)], root, port, tls)
         port = free_port()
         config = root / "kresd.conf"
-        config.write_text(f"net.listen('127.0.0.1', {port})\nmodules.load('hints')\n"
-                          "hints.set('peer.pace.test. 192.0.2.42')\n")
+        # Knot Resolver 5 blocks .test before consulting static hints.
+        config.write_text(
+            f"net.listen('127.0.0.1', {port})\n"
+            "local answer = policy.ANSWER({[kres.type.A] = {rdata = kres.str2ip('192.0.2.42'), ttl = 60}})\n"
+            "policy.add(policy.domains(answer, {todname('peer.pace.test.')}))\n"
+        )
         check(client, [args.kresd, "-n", "-c", str(config), str(root)], root, port)
         port = free_port()
         config = root / "Corefile"
