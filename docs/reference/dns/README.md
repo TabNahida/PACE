@@ -72,7 +72,8 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 | `use_system_attempts` | With system servers and `tries == 2`, inherit system attempts when true (default). Set false to explicitly use two attempts |
 | `randomize_case` | Randomizes ASCII letter case in questions and requires a case-exact echo. Default false |
 | `max_ttl` | Positive and negative cache lifetime cap, default 1 h. Zero bypasses the cache |
-| `tcp_idle_timeout` | Idle lifetime of a TCP fallback connection, default 10 s, in (0, 24 h] |
+| `tcp_idle_timeout` | Idle lifetime cap for TCP and DoT connections, default 10 s, in (0, 24 h] |
+| `tcp_only` | Use TCP directly for plaintext DNS. The default is UDP with TCP fallback |
 | `shared_cache` | Optional explicit `dns::cache` constructed with an `io_context` or `runtime` |
 | `upstream` | Optional encrypted transport, with explicit numeric bootstrap servers |
 
@@ -92,10 +93,30 @@ TTL cap. Each subscriber keeps its own deadline. When the last subscriber leaves
 
 ## DNS over TLS
 
-Enable both `--dns=y` and `--native_tls=y`, then depend on `pace_dns_encrypted`. Set
-`options.upstream = dns::dns_over_tls("resolver.example", tls_config)` and set `options.servers` to the resolver's
-numeric address. The default port is 853. Supply private CA roots through `tls::config::trust` when appropriate.
-TLS authentication and transport failures are returned to the caller.
+Enable `--dns=y --native_tls=y` and link `pace_dns_encrypted`. Set `options.servers` to the upstream's numeric
+address or comma-separated addresses. The default DoT port is 853. Custom DoT ports must be distinct from the
+plaintext port and port 53. See [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858).
+
+- **Strict (default)**. Set `options.upstream = dns::dns_over_tls("resolver.example", tls_config)`.
+  Every connection must authenticate the configured TLS name. The native engine uses system trust by default.
+  Use `tls::config::trust` for private CA roots or the native TLS pin or verification callback for a custom trust
+  policy. TLS authentication or connection failure can exhaust the lookup's retries and fails the lookup.
+- **Opportunistic (explicit opt-in)**. Pass `dns::dot_profile::opportunistic` as the third argument. With a
+  peer name and verification enabled, the resolver attempts authenticated TLS and retries without verification if
+  certificate authentication fails. Pass an empty name for TLS without authentication or SNI. If TLS cannot be
+  established, the resolver can send plaintext DNS to the same numeric address on port 53, or on the separate port passed as the
+  fourth argument. Plaintext uses the usual UDP/TCP policy. TLS connection setup gets half the upstream attempt
+  budget so plaintext has time to complete. A DNS error or malformed response on an established TLS connection
+  is handled as a DNS failure. Opportunistic lookups can expose queries and accept forged responses.
+  Choose the strict profile when the network must authenticate and encrypt DNS. See
+  [RFC 8310](https://www.rfc-editor.org/rfc/rfc8310).
+
+Each persistent `dns::resolver` keeps up to one idle DoT connection per upstream endpoint. Concurrent exchanges
+can open separate connections. DoT queries carry a zero-length EDNS0 Keepalive request and are padded to a
+multiple of 128 bytes before adding the two-byte TCP length prefix. A server's advertised timeout can shorten
+the local idle cap, and a zero timeout closes the connection after the reply. An absent Keepalive response uses
+`tcp_idle_timeout`. The resolver reconnects if the peer closed an idle connection. See
+[RFC 7828](https://www.rfc-editor.org/rfc/rfc7828) and [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467).
 
 ### `error_category`
 

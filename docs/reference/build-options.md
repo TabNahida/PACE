@@ -35,6 +35,7 @@ third-party library; each optional module adds only its own packages.
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
 | `--tls=y/n` | `n` | TLS and HTTPS with OpenSSL (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
+| `--native_tls=y/n` | `n` | Native TLS 1.2/1.3 (`pace_tls_native`). With `--dns=y`, also enables DNS over TLS |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
 | `--quic=y/n` | `n` | QUIC (`pace_quic`); POSIX only |
 | `--quic_backend=ngtcp2/openssl` | `ngtcp2` | QUIC implementation: ngtcp2 with OpenSSL's TLS, or OpenSSL's native QUIC |
@@ -51,7 +52,9 @@ third-party library; each optional module adds only its own packages.
 Each enabled module defines `PACE_HAS_<MODULE>` (`PACE_HAS_HTTP1`, `PACE_HAS_WEBSOCKET`, `PACE_HAS_TLS`,
 `PACE_HAS_DNS`, `PACE_HAS_QUIC`, `PACE_HAS_HTTP2`, `PACE_HAS_HTTP3`) for every target that depends on it; the
 ngtcp2 backend also defines `PACE_QUIC_NGTCP2`. Do not define these macros yourself: they must come from the
-build of the library.
+build of the library. Combining `--dns=y` and `--native_tls=y` enables `PACE_HAS_DNS_ENCRYPTED` for
+consumers of `pace_dns_encrypted` or `pace`. This combination supports both OpenSSL and AWS-LC crypto providers.
+[DNS over TLS reference](dns/README.md#dns-over-tls)
 
 Configuring `--quic=y` or `--http3=y` on Windows or MinGW stops with the error "QUIC/HTTP3 currently require a
 POSIX platform", before any package is fetched. See [platform support](platform-support.md).
@@ -95,6 +98,7 @@ Windows ARM64 and FreeBSD use repository-local package definitions for OpenSSL a
 | `pace_http` | header-only | HTTP messages and router | `pace_runtime` | — |
 | `pace_tls` | static | TLS streams | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS resolver | `pace_net` | — |
+| `pace_dns_encrypted` | static | DNS over TLS client | `pace_dns`, `pace_tls_native` | — |
 | `pace_quic` | static | QUIC (one backend) | `pace_net` | OpenSSL, ngtcp2 for that backend |
 | `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | nghttp2 |

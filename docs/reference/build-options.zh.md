@@ -1,4 +1,4 @@
-<!-- source-hash: c50c453515d7 -->
+<!-- source-hash: f47a15e3dc73 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -36,6 +36,7 @@ xmake test -v
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
 | `--tls=y/n` | `n` | 基于 OpenSSL 的 TLS 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
+| `--native_tls=y/n` | `n` | 原生 TLS 1.2/1.3（`pace_tls_native`）；与 `--dns=y` 同时启用时提供 DNS over TLS |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
 | `--quic=y/n` | `n` | QUIC（`pace_quic`）；仅限 POSIX |
 | `--quic_backend=ngtcp2/openssl` | `ngtcp2` | QUIC 实现：ngtcp2 配合 OpenSSL 的 TLS，或 OpenSSL 原生 QUIC |
@@ -51,7 +52,9 @@ xmake test -v
 
 每个启用的模块会为所有依赖它的目标定义 `PACE_HAS_<MODULE>`（`PACE_HAS_HTTP1`、`PACE_HAS_WEBSOCKET`、
 `PACE_HAS_TLS`、`PACE_HAS_DNS`、`PACE_HAS_QUIC`、`PACE_HAS_HTTP2`、`PACE_HAS_HTTP3`）；ngtcp2 后端还定义
-`PACE_QUIC_NGTCP2`。不要自己定义这些宏：它们必须来自库的构建。
+`PACE_QUIC_NGTCP2`。不要自己定义这些宏：它们必须来自库的构建。同时启用 `--dns=y` 和 `--native_tls=y` 时，依赖
+`pace_dns_encrypted` 或 `pace` 的目标可使用 `PACE_HAS_DNS_ENCRYPTED`。此组合支持 OpenSSL 与 AWS-LC 密码学后端。
+参见 [DNS over TLS 参考](dns/README.zh.md#dns-over-tls)。
 
 在 Windows 或 MinGW 上配置 `--quic=y` 或 `--http3=y` 会在获取任何包之前以错误“QUIC/HTTP3 currently require a
 POSIX platform”终止。见[平台支持](platform-support.zh.md)。
@@ -94,6 +97,7 @@ Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定�
 | `pace_http` | header-only | HTTP 消息与路由器 | `pace_runtime` | — |
 | `pace_tls` | static | TLS 流 | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS 解析器 | `pace_net` | — |
+| `pace_dns_encrypted` | static | DNS over TLS 客户端 | `pace_dns`、`pace_tls_native` | — |
 | `pace_quic` | static | QUIC（一个后端） | `pace_net` | OpenSSL，该后端需要时加 ngtcp2 |
 | `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | nghttp2 |

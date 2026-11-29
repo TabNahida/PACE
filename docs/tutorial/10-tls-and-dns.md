@@ -125,4 +125,24 @@ server is in
 [TLS reference](../reference/tls/README.md) describe timeouts, trust, SNI and ownership;
 [protocol tuning](../guides/protocol-tuning.md) covers reusing configurations and choosing ALPN.
 
+## Send DNS queries over TLS
+
+Configure with `--dns=y --native_tls=y` and add `add_deps("pace_dns_encrypted")` to your target. In a task running
+on an `io_context`, construct and reuse a resolver. Replace the example address and name with those provided by
+your DNS operator.
+
+```cpp
+pace::dns::resolver resolver(pace::this_context(), {
+    .servers = "192.0.2.53",
+    .upstream = pace::dns::dns_over_tls("resolver.example")
+});
+auto result = co_await resolver.resolve("service.example.", pace::dns::family::ipv4);
+```
+
+The resolver connects at the numeric address on port 853 and verifies the certificate for `resolver.example`
+with native TLS. For a private CA, pass a `pace::tls::config` with its `trust` field set as the second argument.
+Keep the same resolver for subsequent queries so they can reuse the TLS connection.
+The example uses strict privacy. The DNS reference also describes the explicit opportunistic profile.
+[DNS over TLS reference](../reference/dns/README.md#dns-over-tls)
+
 Next: [11. WebSocket](11-websocket.md)

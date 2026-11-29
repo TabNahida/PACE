@@ -1,4 +1,4 @@
-<!-- source-hash: 4437deb78bbc -->
+<!-- source-hash: 383b1e5cbddd -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -98,5 +98,23 @@ xmake run tutorial_dns
 对于证书受公开信任、又不需要自定义 ALPN 的服务，客户端无需任何配置：`co_await pace::tls::connect(endpoint, hostname)` 用 OpenSSL 的默认信任库校验（信任库为空时见[第 2 章](02-http-client.zh.md)）。把原始的 DNS 主机名作为要校验的名字。在没有运行上下文的地方做单次查询，可以用 `auto result = pace::run(pace::dns::resolve("127.0.0.1"));`。
 
 对于 HTTP，给 HTTPS 重载传入一个加载了你的 CA 的客户端 context，例如[第 2 章](02-http-client.zh.md)中的 `pace::http::get(trust, url)`；不要设置 `pace-demo` 这个 ALPN，它只是这两个对端之间的约定。HTTPS 服务器见 [HTTP 实用配方](../guides/http-recipes.zh.md)。[DNS 参考](../reference/dns/README.zh.md)和 [TLS 参考](../reference/tls/README.zh.md)描述超时、信任、SNI 和所有权；[协议调优](../guides/protocol-tuning.zh.md)介绍如何复用配置和选择 ALPN。
+
+## 通过 TLS 发送 DNS 查询
+
+使用 `--dns=y --native_tls=y` 配置，并在目标中添加 `add_deps("pace_dns_encrypted")`。
+在运行于 `io_context` 的任务中构造并复用一个解析器。用 DNS 运营方提供的地址和名称替换示例值。
+
+```cpp
+pace::dns::resolver resolver(pace::this_context(), {
+    .servers = "192.0.2.53",
+    .upstream = pace::dns::dns_over_tls("resolver.example")
+});
+auto result = co_await resolver.resolve("service.example.", pace::dns::family::ipv4);
+```
+
+解析器连接数字地址的 853 端口，并用原生 TLS 验证证书是否对应 `resolver.example`。
+使用私有 CA 时，将设置了 `trust` 字段的 `pace::tls::config` 作为第二个参数传入。
+后续查询可使用同一个解析器复用 TLS 连接。示例采用严格模式。显式启用机会模式的用法见
+[DNS over TLS 参考](../reference/dns/README.zh.md#dns-over-tls)。
 
 下一章：[11. WebSocket](11-websocket.zh.md)

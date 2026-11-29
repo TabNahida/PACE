@@ -1,4 +1,4 @@
-<!-- source-hash: 570ad1d016bf -->
+<!-- source-hash: f53eb6b9f02e -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -62,7 +62,8 @@ ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数
 | `use_system_attempts` | 使用系统服务器且 `tries == 2` 时，默认继承系统尝试次数。设为 false 可显式尝试两次 |
 | `randomize_case` | 随机化问题中 ASCII 字母的大小写，并要求应答原样回显；默认关闭 |
 | `max_ttl` | 正负缓存的生存时间上限，默认 1 小时；设为零可绕过缓存 |
-| `tcp_idle_timeout` | TCP 回退连接的空闲期限，默认 10 秒，范围为 (0, 24 小时] |
+| `tcp_idle_timeout` | TCP 与 DoT 连接的空闲期限上限，默认 10 秒，范围为 (0, 24 小时] |
+| `tcp_only` | 明文 DNS 直接使用 TCP；默认使用 UDP，并在截断时回退到 TCP |
 | `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
 | `upstream` | 可选的加密传输，须同时指定数字服务器端点 |
 
@@ -75,7 +76,25 @@ Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `nd
 
 ## DNS over TLS
 
-启用 `--dns=y --native_tls=y` 并依赖 `pace_dns_encrypted`。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`，同时在 `options.servers` 中填入服务器的数字地址。默认端口为 853。私有 CA 可通过 `tls::config::trust` 配置。证书验证或传输失败会返回给调用方。
+启用 `--dns=y --native_tls=y` 并链接 `pace_dns_encrypted`。在 `options.servers` 中填写上游的数字地址，
+多个地址用逗号分隔。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
+见 [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)。
+
+- **严格模式（默认）**。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`。
+  每条连接都必须验证配置的 TLS 对端名。原生 TLS 引擎默认使用系统信任根。私有 CA 通过 `tls::config::trust`
+  配置，自定义信任策略可使用原生 TLS 的证书固定值或验证回调。TLS 验证或连接失败且重试耗尽时，查询失败。
+- **机会模式（显式启用）**。将 `dns::dot_profile::opportunistic` 作为第三个参数。提供对端名且启用验证时，
+  解析器先尝试经过验证的 TLS；证书验证失败后，可重试未经验证的 TLS。传入空名称时，直接使用未经验证且省略 SNI 的 TLS。
+  若无法建立 TLS 连接，解析器可以向同一数字地址的 53 端口发送明文 DNS，也可以通过第四个参数指定单独的明文端口。
+  明文查询采用通常的 UDP/TCP 策略。建立 TLS 连接最多使用本次上游尝试的一半时间，为明文查询留出时间。
+  已建立的 TLS 连接上收到的 DNS 错误或畸形应答按 DNS 失败处理。机会模式可能暴露查询并接受伪造应答。
+  需要验证上游身份并加密 DNS 时，请使用严格模式。见 [RFC 8310](https://www.rfc-editor.org/rfc/rfc8310)。
+
+每个持久的 `dns::resolver` 为每个上游端点最多保留一条空闲 DoT 连接。并发查询可分别新建连接。
+DoT 查询携带零长度的 EDNS0 Keepalive 请求，并在添加两字节的 TCP 长度前缀之前填充到 128 字节的整数倍。
+服务端通告的空闲期限可缩短本地上限；期限为零时，在收到应答后关闭连接。没有 Keepalive 应答时使用
+`tcp_idle_timeout`。对端已关闭空闲连接时，解析器会重新连接。
+见 [RFC 7828](https://www.rfc-editor.org/rfc/rfc7828) 和 [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467)。
 
 ### `error_category`
 
