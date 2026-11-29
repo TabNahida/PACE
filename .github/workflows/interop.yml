@@ -1,5 +1,5 @@
 name: Interop
-# External peers against PACE servers; see tests/interop/run_interop.py and tests/interop/peers.json.
+# PACE clients and servers against external peers. See tests/interop/peers.json.
 on:
   push:
     branches: [main]
@@ -49,7 +49,7 @@ jobs:
           path: interop-results/
           if-no-files-found: warn
   dns:
-    name: DNS and DoT peers
+    name: DNS peers over UDP, TCP and TLS
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -59,21 +59,27 @@ jobs:
           xmake-version: '3.1.1'
       - name: Install DNS peers
         run: |
-          sudo apt-get update
-          sudo apt-get install -y unbound knot-resolver
-          curl -fsSL -o "$RUNNER_TEMP/coredns.tgz" https://github.com/coredns/coredns/releases/download/v1.15.0/coredns_1.15.0_linux_amd64.tgz
-          echo "2495c5b8f3fab6d0a336c397f1227b75406d86e6ec7125744a29df9e936ab8cd  $RUNNER_TEMP/coredns.tgz" | sha256sum -c -
+          manifest=tests/interop/peers.json
+          snapshot=$(jq -er '.dns_ubuntu_snapshot' "$manifest")
+          unbound=$(jq -er '.peers[] | select(.name == "Unbound") | .version' "$manifest")
+          knot=$(jq -er '.peers[] | select(.name == "Knot Resolver") | .version' "$manifest")
+          core=$(jq -er '.peers[] | select(.name == "CoreDNS") | .version' "$manifest")
+          checksum=$(jq -er '.peers[] | select(.name == "CoreDNS") | .linux_amd64_sha256' "$manifest")
+          sudo apt-get update -S "$snapshot"
+          sudo apt-get install -y -S "$snapshot" "unbound=$unbound" "knot-resolver=$knot"
+          curl -fsSL -o "$RUNNER_TEMP/coredns.tgz" "https://github.com/coredns/coredns/releases/download/v${core}/coredns_${core}_linux_amd64.tgz"
+          echo "$checksum  $RUNNER_TEMP/coredns.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/coredns.tgz" -C "$RUNNER_TEMP" coredns
-      - name: Verify local UDP and authenticated TLS resolution
+      - name: Verify UDP, TCP and authenticated DNS over TLS
         run: |
-          xmake f -c -m debug --dns=y --native_tls=y --tests=y --examples=n -y
+          xmake f -c -m debug --dns=y --native_tls=y --tests=y --examples=n -o build/dns-interop -y
           xmake build -y pace_dns_client
           # Ubuntu's Unbound AppArmor profile permits fixtures under /var/lib/unbound.
           dns_tmp=$(sudo mktemp -d /var/lib/unbound/pace-interop.XXXXXX)
           trap 'sudo rmdir "$dns_tmp"' EXIT
           sudo chown "$(id -u)" "$dns_tmp"
           TMPDIR="$dns_tmp" python3 tests/interop/dns_peers.py \
-            build/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns"
+            build/dns-interop/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns"
   native-tls:
     name: Native TLS / ${{ matrix.crypto }}
     runs-on: ubuntu-24.04

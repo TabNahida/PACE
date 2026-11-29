@@ -1,5 +1,6 @@
 {
   "comment": "Interop peers, pinned. 'phase' is the PACE 1.0 phase that first needs the peer; 'suite' is the run_interop.py suite that uses it today, if any.",
+  "dns_ubuntu_snapshot": "20261129T090000Z",
   "peers": [
     {"name": "curl", "version": "distribution", "source": "ubuntu-24.04 package", "suite": ["curl-http1", "curl-https1", "curl-h2c", "curl-h2", "curl-h3"], "phase": "P0"},
     {"name": "openssl s_client", "version": "distribution", "source": "ubuntu-24.04 package", "suite": ["openssl-tls"], "phase": "P0"},
@@ -10,8 +11,9 @@
     {"name": "rustls-ffi", "version": "0.15.7", "source": "https://github.com/rustls/rustls-ffi", "suite": ["native_library_peers.py --rustls-client --rustls-server"], "phase": "P4"},
     {"name": "tlsfuzzer", "version": "51aad6e9ae42f5b045fa9b76129fe0746631784d", "source": "https://github.com/tlsfuzzer/tlsfuzzer", "suite": ["native_tls.py --tlsfuzzer"], "phase": "P4"},
     {"name": "Go crypto/tls", "version": "1.27.4", "source": "https://go.dev/dl/", "suite": ["go_tls_peer.go"], "phase": "P4"},
-    {"name": "unbound / knot-resolver", "version": "distribution", "source": "ubuntu-24.04 packages", "suite": ["dns_peers.py"], "phase": "P5"},
-    {"name": "CoreDNS", "version": "1.15.0", "source": "https://github.com/coredns/coredns/releases/tag/v1.15.0", "suite": ["dns_peers.py"], "phase": "P5"},
+    {"name": "Unbound", "version": "1.19.2-1ubuntu3.12", "source": "ubuntu-24.04 packages", "suite": ["dns_peers.py"], "phase": "P5"},
+    {"name": "Knot Resolver", "version": "5.7.2-1", "source": "ubuntu-24.04 packages", "suite": ["dns_peers.py"], "phase": "P5"},
+    {"name": "CoreDNS", "version": "1.15.0", "linux_amd64_sha256": "2495c5b8f3fab6d0a336c397f1227b75406d86e6ec7125744a29df9e936ab8cd", "source": "https://github.com/coredns/coredns/releases/tag/v1.15.0", "suite": ["dns_peers.py"], "phase": "P5"},
     {"name": "quic-interop-runner", "version": "pin when the endpoint image lands", "source": "https://github.com/quic-interop/quic-interop-runner", "suite": [], "phase": "P6"},
     {"name": "quic-go, quiche, msquic, picoquic, ngtcp2", "version": "interop-runner images", "source": "quic-interop-runner", "suite": [], "phase": "P6"},
     {"name": "nginx / h2o", "version": "distribution", "source": "ubuntu-24.04 packages", "suite": [], "phase": "P7"},

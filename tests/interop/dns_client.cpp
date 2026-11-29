@@ -1,36 +1,136 @@
 #include <pace/dns.hpp>
 #include <pace/runtime/run.hpp>
 
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace
+{
+using pace::dns::record_type;
+
+void require(bool valid, const char* failure)
+{
+    if (!valid)
+    {
+        throw std::runtime_error(failure);
+    }
+}
+
+pace::task<void> expect_error(pace::dns::resolver& resolver, const char* name, int code)
+{
+    try
+    {
+        (void)co_await resolver.query(name, record_type::a);
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::error_code(code, pace::dns::error_category()))
+        {
+            co_return;
+        }
+        throw;
+    }
+    throw std::runtime_error(std::string("expected DNS failure for ") + name);
+}
+
+pace::task<void> check_answers(pace::dns::resolver& resolver)
+{
+    const auto answer = co_await resolver.resolve("peer.pace.test.", pace::dns::family::ipv4);
+    require(answer.addresses.size() == 1 && answer.addresses.front().text == "192.0.2.42", "unexpected A record");
+    const auto chain = co_await resolver.resolve("alias.pace.test.", pace::dns::family::ipv4);
+    require(
+        chain.canonical_name == "peer.pace.test" && chain.addresses.size() == 1
+            && chain.addresses.front().text == "192.0.2.42",
+        "unexpected CNAME chain result"
+    );
+    const auto bulk = co_await resolver.query("bulk.pace.test.", record_type::a);
+    require(bulk.records.size() == 100, "large A RRset is incomplete");
+    const auto https = co_await resolver.query("service.pace.test.", record_type::https);
+    require(https.records.size() == 1, "missing HTTPS record");
+    const auto* service = https.records.front().as_service_binding();
+    require(
+        service && service->priority == 1 && service->target == "." && service->port() == 8443
+            && service->alpn() == std::vector<std::string>{"h2", "h3"},
+        "unexpected HTTPS service binding"
+    );
+    co_await expect_error(resolver, "missing.pace.test.", 4);
+    co_await expect_error(resolver, "failure.pace.test.", 3);
+}
+
+pace::task<void> check_bad_name(pace::dns::resolver& resolver)
+{
+    try
+    {
+        (void)co_await resolver.query("peer.pace.test.", record_type::a);
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::errc::protocol_error)
+        {
+            co_return;
+        }
+        throw;
+    }
+    throw std::runtime_error("DoT accepted the wrong certificate name");
+}
+} // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 && argc != 4)
+    if (argc < 3)
+    {
+        return 2;
+    }
+    const std::string_view mode = argv[2];
+    const bool tls = mode == "dot" || mode == "dot-bad-name";
+    if (argc != (tls ? 4 : 3) || (!tls && mode != "udp" && mode != "tcp"))
     {
         return 2;
     }
     try
     {
-        pace::dns::options settings{.timeout = std::chrono::seconds(2), .servers = argv[1], .randomize_case = true};
-        if (argc == 4)
+        pace::dns::options
+            settings{.timeout = std::chrono::seconds(3), .tries = 2, .servers = argv[1], .tcp_only = mode == "tcp"};
+        if (tls)
         {
 #ifdef PACE_HAS_DNS_ENCRYPTED
             std::ifstream ca(argv[3], std::ios::binary);
-            std::string pem{std::istreambuf_iterator<char>(ca), {}};
+            require(ca.good(), "cannot open the DNS peer CA");
+            const std::string pem{std::istreambuf_iterator<char>(ca), {}};
             auto trust = std::make_shared<pace::crypto::trust_store>(false);
             for (const auto& root : pace::crypto::certificates_from_pem(pem))
             {
                 trust->add_root(root);
             }
-            settings.upstream = pace::dns::dns_over_tls(argv[2], {.trust = std::move(trust)});
+            settings.upstream =
+                pace::dns::dns_over_tls(mode == "dot" ? "localhost" : "wrong.pace.test", {.trust = std::move(trust)});
 #else
             return 2;
 #endif
         }
-        auto answer = pace::run(pace::dns::resolve("peer.pace.test.", pace::dns::family::ipv4, settings));
-        return answer.addresses.size() == 1 && answer.addresses.front().text == "192.0.2.42" ? 0 : 1;
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                pace::dns::resolver resolver(io, settings);
+                if (mode == "dot-bad-name")
+                {
+                    co_await check_bad_name(resolver);
+                }
+                else
+                {
+                    co_await check_answers(resolver);
+                }
+            }
+        );
+        return 0;
     }
     catch (const std::exception& error)
     {
