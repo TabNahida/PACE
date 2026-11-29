@@ -68,7 +68,12 @@ jobs:
         run: |
           xmake f -c -m debug --dns=y --native_tls=y --tests=y --examples=n -y
           xmake build -y pace_dns_client
-          python3 tests/interop/dns_peers.py build/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns"
+          # Ubuntu's Unbound AppArmor profile permits fixtures under /var/lib/unbound.
+          dns_tmp=$(sudo mktemp -d /var/lib/unbound/pace-interop.XXXXXX)
+          trap 'sudo rmdir "$dns_tmp"' EXIT
+          sudo chown "$(id -u)" "$dns_tmp"
+          TMPDIR="$dns_tmp" python3 tests/interop/dns_peers.py \
+            build/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns"
   native-tls:
     name: Native TLS / ${{ matrix.crypto }}
     runs-on: ubuntu-24.04

@@ -65,8 +65,11 @@ def main():
                      f'  directory: "{root}"', '  local-zone: "pace.test." static',
                      '  local-data: "peer.pace.test. 60 IN A 192.0.2.42"']
             if tls:
-                lines += [f"  tls-port: {port}", f'  tls-service-key: "{CERTS / "localhost-key.pem"}"',
-                          f'  tls-service-pem: "{CERTS / "localhost-chain.pem"}"']
+                key = root / "localhost-key.pem"
+                chain = root / "localhost-chain.pem"
+                shutil.copyfile(CERTS / key.name, key)
+                shutil.copyfile(CERTS / chain.name, chain)
+                lines += [f"  tls-port: {port}", f'  tls-service-key: "{key}"', f'  tls-service-pem: "{chain}"']
             config.write_text("\n".join(lines) + "\n")
             check(client, [args.unbound, "-d", "-c", str(config)], root, port, tls)
         port = free_port()
