@@ -108,7 +108,7 @@ void add_search(system_config& config, std::string domain)
 {
     try
     {
-        wire::validate_name(domain);
+        domain = wire::normalize_name(domain);
     }
     catch (const std::invalid_argument&)
     {
@@ -475,7 +475,7 @@ std::optional<result> hosts_lookup(std::string_view name, family requested)
 
 std::vector<std::string> candidates(std::string name, const system_config& config)
 {
-    wire::validate_name(name);
+    name = wire::normalize_name(name);
     if (wire::classify_name(name) != wire::special_domain::ordinary || name.ends_with('.'))
     {
         if (name.ends_with('.') && name.size() > 1)

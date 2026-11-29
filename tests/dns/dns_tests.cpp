@@ -1573,7 +1573,12 @@ TEST_CASE("DNS names validate compression boundaries and preserve case and escap
     randomized.packet[2] = q.packet[2];
     CHECK(wire::matches(wire::decode(randomized.packet), randomized, true));
 
-    for (auto bad : {"", "..", "a..b", "a..", "a\\25", "a\\256", "a\\+01", "a b"})
+    CHECK(wire::encode(R"(a\+01.escaped\.)", record_type::a, false).name == "a+01.escaped\\046");
+    CHECK(wire::encode(R"(a\\.)", record_type::a, false).name == "a\\092");
+    CHECK(wire::classify_name(R"(a\.onion)") == wire::special_domain::ordinary);
+    CHECK(candidates(R"(a\.)", {.search = {"test"}}) == std::vector<std::string>{"a\\046.test", "a\\046"});
+
+    for (auto bad : {"", "..", "a..b", "a..", "a\\25", "a\\256", "a\\", "a b"})
     {
         CHECK_THROWS_AS(wire::encode(bad, record_type::a, false), std::invalid_argument);
     }

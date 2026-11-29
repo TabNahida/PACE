@@ -52,6 +52,7 @@ enum class special_domain
 };
 
 special_domain classify_name(std::string_view name);
+std::string normalize_name(std::string_view name);
 void validate_name(std::string_view name);
 question encode(std::string_view name, record_type type, bool randomize_case, bool edns = true);
 std::string dot_packet(const question& q);

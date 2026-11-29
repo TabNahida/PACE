@@ -288,18 +288,15 @@ void append_label(std::string& result, std::string_view label)
     }
 }
 
-std::string encode_name(std::string_view name)
+std::string encode_name(std::string_view name, bool& absolute)
 {
     std::string bytes(1, '\0');
-    if (name == ".")
+    absolute = name == ".";
+    if (absolute)
     {
         return bytes;
     }
-    if (name.ends_with('.'))
-    {
-        name.remove_suffix(1);
-    }
-    if (name.empty() || name.ends_with('.'))
+    if (name.empty())
     {
         throw std::invalid_argument("invalid DNS name");
     }
@@ -314,6 +311,7 @@ std::string encode_name(std::string_view name)
             {
                 throw std::invalid_argument("empty DNS label");
             }
+            absolute = i + 1 == name.size();
             bytes[label] = static_cast<char>(length);
             label = bytes.size();
             bytes += '\0';
@@ -325,16 +323,23 @@ std::string encode_name(std::string_view name)
         }
         if (ch == '\\')
         {
-            // Accept the same decimal escapes that the decoder emits.
-            const auto digits = name.substr(i + 1, 3);
-            unsigned value = 0;
-            auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
-            if (digits.size() != 3 || error != std::errc{} || end != digits.data() + 3 || value > 255)
+            if (++i == name.size())
             {
-                throw std::invalid_argument("invalid DNS name escape");
+                throw std::invalid_argument("incomplete DNS name escape");
             }
-            ch = static_cast<unsigned char>(value);
-            i += 3;
+            ch = static_cast<unsigned char>(name[i]);
+            if (ch >= '0' && ch <= '9')
+            {
+                const auto digits = name.substr(i, 3);
+                unsigned value = 0;
+                auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+                if (digits.size() != 3 || error != std::errc{} || end != digits.data() + 3 || value > 255)
+                {
+                    throw std::invalid_argument("invalid DNS name escape");
+                }
+                ch = static_cast<unsigned char>(value);
+                i += 2;
+            }
         }
         else if (needs_escape(ch))
         {
@@ -342,26 +347,51 @@ std::string encode_name(std::string_view name)
         }
         bytes += static_cast<char>(ch);
     }
-    bytes[label] = static_cast<char>(bytes.size() - label - 1);
-    bytes += '\0';
+    if (!absolute)
+    {
+        bytes[label] = static_cast<char>(bytes.size() - label - 1);
+        bytes += '\0';
+    }
     return bytes;
+}
+
+std::string presentation(std::string_view labels)
+{
+    std::string result;
+    while (labels.front() != '\0')
+    {
+        const auto length = static_cast<unsigned char>(labels.front());
+        append_label(result, labels.substr(1, length));
+        labels.remove_prefix(length + 1);
+    }
+    return result.empty() ? "." : result;
 }
 } // namespace
 
+std::string normalize_name(std::string_view name)
+{
+    bool absolute = false;
+    auto result = presentation(encode_name(name, absolute));
+    if (absolute && result != ".")
+    {
+        result += '.';
+    }
+    return result;
+}
+
 special_domain classify_name(std::string_view name)
 {
+    std::string normalized;
+    if (name.find('\\') != std::string_view::npos)
+    {
+        normalized = normalize_name(name);
+        name = normalized;
+    }
     if (name.ends_with('.'))
     {
         name.remove_suffix(1);
     }
     auto last = name.substr(name.find_last_of('.') + 1);
-    std::string decoded;
-    if (last.find('\\') != std::string_view::npos)
-    {
-        decoded = encode_name(last);
-        // One length octet, followed by the decoded label and the root terminator.
-        last = std::string_view(decoded).substr(1, decoded.size() - 2);
-    }
     if (ascii::iequals(last, "localhost"))
     {
         return special_domain::localhost;
@@ -371,12 +401,14 @@ special_domain classify_name(std::string_view name)
 
 void validate_name(std::string_view name)
 {
-    (void)encode_name(name);
+    bool absolute = false;
+    (void)encode_name(name, absolute);
 }
 
 question encode(std::string_view name, record_type type, bool randomize_case, bool edns)
 {
-    auto labels = encode_name(name);
+    bool absolute = false;
+    auto labels = encode_name(name, absolute);
     std::array<unsigned char, 34> entropy{};
     random_bytes(std::span(entropy).first(randomize_case ? entropy.size() : 2));
     question q{static_cast<std::uint16_t>(entropy[0] * 256 + entropy[1]), {}, type, {}};
@@ -398,17 +430,7 @@ question encode(std::string_view name, record_type type, bool randomize_case, bo
             ++index;
         }
     }
-    std::string_view remaining(labels);
-    while (remaining.front() != '\0')
-    {
-        const auto length = static_cast<unsigned char>(remaining.front());
-        append_label(q.name, remaining.substr(1, length));
-        remaining.remove_prefix(length + 1);
-    }
-    if (q.name.empty())
-    {
-        q.name = ".";
-    }
+    q.name = presentation(labels);
     append16(q.packet, q.id);
     q.packet.append("\x01\x00\x00\x01\x00\x00\x00\x00", 8);
     append16(q.packet, edns ? 1 : 0);
