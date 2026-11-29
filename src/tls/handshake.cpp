@@ -88,6 +88,16 @@ struct handshake13::implementation
     buffer session_id;
     std::array<std::uint8_t, 32> client_random{};
     std::uint16_t peer_limit = 0, grease_id = 0;
+    // RFC 8701 values for one connection, kept for a second ClientHello: cipher suite, group, signature scheme,
+    // version and PSK mode. Peers must ignore them; a server that selects one is rejected because the lists
+    // used to validate its choices hold only real values.
+    std::uint16_t grease_suite = 0, grease_group = 0, grease_signature = 0, grease_version = 0;
+    std::uint8_t grease_psk_mode = 0;
+    bool cookie_echoed = false;
+    // A server may ask for a client certificate. PACE offers none and answers with an empty Certificate,
+    // leaving the decision to the server (RFC 8446 section 4.4.2.4).
+    bool certificate_requested = false;
+    buffer certificate_request_context;
     bool retried = false;
     std::optional<group> retry_group;
     buffer cookie, first_hello_identity;
@@ -397,7 +407,7 @@ struct handshake13::implementation
         log_secret(configuration, "CLIENT_EARLY_TRAFFIC_SECRET", client_random, early_traffic);
     }
 
-    buffer finish_offer(buffer body, buffer extensions)
+    buffer finish_offer(buffer body, buffer extensions, bool pad = true)
     {
         offered_psk = usable_ticket();
         if (offered_psk)
@@ -410,6 +420,26 @@ struct handshake13::implementation
             {
                 extension(extensions, 42, {});
             }
+        }
+        if (pad)
+        {
+            // RFC 7685: some middleboxes fail on a ClientHello of 256 to 511 bytes. Pad the finished message,
+            // including the pre_shared_key extension still to come, to at least 512 bytes.
+            std::size_t psk_size = 0;
+            if (offered_psk)
+            {
+                const auto& t = *configuration.resume;
+                psk_size = 4 + 2 + 2 + t.identity.size() + 4 + 2 + 1 + t.secret.size();
+            }
+            const auto total = 4 + body.size() + 2 + extensions.size() + psk_size;
+            if (total >= 256 && total < 512)
+            {
+                extension(extensions, 21, buffer(total + 4 >= 512 ? 0 : 512 - total - 4));
+            }
+        }
+        if (offered_psk)
+        {
+            const auto& t = *configuration.resume;
             buffer identity;
             vector(identity, 2, t.identity);
             auto age =
@@ -599,7 +629,25 @@ struct handshake13::implementation
         }
         append(body, client_random);
         vector(body, 1, session_id);
+        if (!retried)
+        {
+            std::array<std::uint8_t, 6> random{};
+            random_bytes(random);
+            auto value = [&](std::size_t i) { return static_cast<std::uint16_t>(0x0a0a + 0x1010 * (random[i] & 15)); };
+            grease_suite = value(0);
+            grease_group = value(1);
+            grease_signature = value(2);
+            grease_version = value(3);
+            grease_id = value(4);
+            // Distinct groups keep supported_groups and key_share free of duplicates.
+            if (grease_id == grease_group)
+            {
+                grease_id ^= 0x1010;
+            }
+            grease_psk_mode = static_cast<std::uint8_t>(0x0b + 0x1f * (random[5] & 7));
+        }
         buffer ciphers;
+        integer(ciphers, 2, grease_suite);
         for (auto c : suites)
         {
             integer(ciphers, 2, suite_id(c));
@@ -614,7 +662,18 @@ struct handshake13::implementation
         vector(body, 2, ciphers);
         append(body, buffer{1, 0});
         buffer extensions;
-        extension(extensions, 43, offer_tls12 ? buffer{4, 3, 4, 3, 3} : buffer{2, 3, 4});
+        {
+            buffer versions;
+            integer(versions, 2, grease_version);
+            integer(versions, 2, 0x0304);
+            if (offer_tls12)
+            {
+                integer(versions, 2, 0x0303);
+            }
+            buffer value;
+            vector(value, 1, versions);
+            extension(extensions, 43, value);
+        }
         if (offer_tls12)
         {
             if (configuration.on_ticket || !session_id.empty())
@@ -629,8 +688,8 @@ struct handshake13::implementation
         {
             extension(extensions, 5, buffer{1, 0, 0, 0, 0});
         }
-        algorithm_extension(extensions, 10, groups);
-        algorithm_extension(extensions, 13, signatures);
+        algorithm_extension(extensions, 10, groups, grease_group);
+        algorithm_extension(extensions, 13, signatures, grease_signature);
         // X.509 is the only negotiated certificate representation.
         // RFC 7250 omits server_certificate_type when X.509 is the only supported type.
         buffer cert_signatures;
@@ -649,16 +708,15 @@ struct handshake13::implementation
         extension(extensions, 27, buffer{2, 0, static_cast<std::uint8_t>(certificate_encoding)});
 #endif
         offer_record_limit(extensions, configuration.record_size_limit);
-        if (!retried)
-        {
-            std::array<std::uint8_t, 1> random{};
-            random_bytes(random);
-            grease_id = 0x0a0a + 0x1010 * (random[0] & 15);
-        }
         extension(extensions, grease_id, {});
-        extension(extensions, 21, buffer((32 - extensions.size() % 32) % 32));
-        extension(extensions, 45, buffer{1, 1});
+        extension(extensions, 45, buffer{2, grease_psk_mode, 1});
         buffer keys;
+        if (!retry_group)
+        {
+            // A GREASE key share with a one-byte value; a second ClientHello carries only the requested group.
+            integer(keys, 2, grease_group);
+            vector(keys, 2, buffer{0});
+        }
         for (auto g : groups)
         {
             if (retry_group ? g != *retry_group
@@ -706,7 +764,7 @@ struct handshake13::implementation
         if (ech)
         {
             extension(extensions, 0xfe0d, buffer{1});
-            auto inner = finish_offer(std::move(body), std::move(extensions));
+            auto inner = finish_offer(std::move(body), std::move(extensions), false);
             outer_hello = framed(1, ech->seal(bytes(inner).subspan(4), ip_address(peer_name) ? 0 : peer_name.size()));
             return {encryption_level::initial, outer_hello};
         }
@@ -772,7 +830,7 @@ struct handshake13::implementation
                     reject("pre_shared_key must be last");
                 }
                 psk_seen = type == 41;
-                if (type != 51 && type != 21 && type != 41 && type != 42)
+                if (type != 51 && type != 21 && type != 41 && type != 42 && type != 44)
                 {
                     extension(stable, type, value);
                 }
@@ -843,7 +901,16 @@ struct handshake13::implementation
                     case 0xfd00:
                         reject("unexpected compressed ECH extension", wire::alert_description::unexpected_message);
                     case 44:
-                        reject("unsolicited TLS retry cookie", wire::alert_description::unsupported_extension);
+                        if (!retried || cookie.empty())
+                        {
+                            reject("unsolicited TLS retry cookie", wire::alert_description::unsupported_extension);
+                        }
+                        if (!equal(ext.vector(2), cookie))
+                        {
+                            reject("TLS retry cookie mismatch", wire::alert_description::illegal_parameter);
+                        }
+                        cookie_echoed = true;
+                        break;
                     case 41:
                         offer.parse(message, value);
                         return;
@@ -918,6 +985,10 @@ struct handshake13::implementation
         {
             reject("inconsistent second ClientHello", wire::alert_description::illegal_parameter);
         }
+        if (retried && !cookie_echoed)
+        {
+            reject("second ClientHello without the retry cookie", wire::alert_description::missing_extension);
+        }
         if (g == groups.end())
         {
             auto requested = std::ranges::find_if(
@@ -943,6 +1014,12 @@ struct handshake13::implementation
             extension(exts, 43, buffer{3, 4});
             integer(selected, 2, static_cast<std::uint16_t>(*requested));
             extension(exts, 51, selected);
+            // The client must echo this cookie, which proves that the second ClientHello answers this one.
+            cookie.resize(32);
+            random_bytes(cookie);
+            buffer echoed;
+            vector(echoed, 2, cookie);
+            extension(exts, 44, echoed);
             if (ech_inner)
             {
                 extension(exts, 0xfe0d, buffer(8));
@@ -1389,6 +1466,29 @@ struct handshake13::implementation
             state = phase::certificate_verify;
         }
 #endif
+        else if (client_side && state == phase::certificate && type == 13 && !certificate_requested)
+        {
+            certificate_request_context = copy(in.vector(1));
+            bool signatures_listed = false;
+            extensions(
+                in,
+                [&](std::uint16_t extension_type, bytes value)
+                {
+                    if (extension_type == 13)
+                    {
+                        reader list(value);
+                        signatures_listed = !list16(list.vector(2)).empty();
+                        list.end();
+                    }
+                }
+            );
+            in.end();
+            if (!signatures_listed)
+            {
+                reject("CertificateRequest without signature_algorithms", wire::alert_description::missing_extension);
+            }
+            certificate_requested = true;
+        }
         else if (state == phase::certificate && type == 11)
         {
             accept_certificate(in);
@@ -1426,6 +1526,13 @@ struct handshake13::implementation
                 if (early_accepted && !configuration.quic_parameters)
                 {
                     output.push_back(emit(encryption_level::early_data, 5, {}));
+                }
+                if (certificate_requested)
+                {
+                    buffer empty;
+                    vector(empty, 1, certificate_request_context);
+                    vector(empty, 3, {});
+                    output.push_back(emit(encryption_level::handshake, 11, empty));
                 }
                 output.push_back(emit(encryption_level::handshake, 20, finished(client_hs)));
                 resumption_keys();

@@ -26,6 +26,7 @@ enum class alert_description : std::uint8_t
     decrypt_error = 51,
     protocol_version = 70,
     internal_error = 80,
+    missing_extension = 109,
     unsupported_extension = 110,
     no_application_protocol = 120,
     ech_required = 121

@@ -111,9 +111,14 @@ inline void alpn_extension(buffer& extensions, const std::vector<std::string>& p
     extension(extensions, 16, list);
 }
 
-void algorithm_extension(buffer& extensions, std::uint16_t type, const auto& algorithms)
+// `grease`, when nonzero, is sent first as an RFC 8701 value that peers must ignore.
+void algorithm_extension(buffer& extensions, std::uint16_t type, const auto& algorithms, std::uint16_t grease = 0)
 {
     buffer values;
+    if (grease)
+    {
+        integer(values, 2, grease);
+    }
     for (auto id : algorithms)
     {
         integer(values, 2, static_cast<std::uint16_t>(id));

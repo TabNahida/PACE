@@ -684,6 +684,7 @@ struct handshake12::implementation
     }
 
     buffer client_share;
+    bool certificate_requested = false;
 
     void server_key(reader& in, bytes body)
     {
@@ -798,9 +799,24 @@ struct handshake12::implementation
         {
             server_key(in, body);
         }
+        else if (client && state == step::server_done && type == 13 && !certificate_requested)
+        {
+            // CertificateRequest: types, signature algorithms and acceptable authorities (RFC 5246 7.4.4).
+            if (in.vector(1).empty() || in.vector(2).empty())
+            {
+                reject("invalid TLS CertificateRequest");
+            }
+            in.vector(2);
+            in.end();
+            certificate_requested = true;
+        }
         else if (state == step::server_done && type == 14)
         {
             in.end();
+            if (certificate_requested)
+            {
+                emit(out, 11, buffer{0, 0, 0}); // No client certificate; the server decides (RFC 5246 7.4.6).
+            }
             buffer ck;
             vector(ck, 1, client_share);
             emit(out, 16, ck);

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <map>
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -146,7 +147,8 @@ void interop(
     bool offer_ech = false,
     const char* tls12_cipher = nullptr,
     bool automatic = false,
-    std::optional<cipher> tls13_suite = {}
+    std::optional<cipher> tls13_suite = {},
+    bool request_client_certificate = false
 )
 {
     std::array<std::uint8_t, 32> sk{};
@@ -166,6 +168,11 @@ void interop(
     }
     cc.tls13_cipher = sc.tls13_cipher = tls13_suite;
     peer other(native_client, groups, keys, sk, tls12_cipher != nullptr, tls12_cipher);
+    if (request_client_certificate)
+    {
+        // Ask for an optional client certificate: the native client answers with an empty Certificate.
+        SSL_set_verify(other.ssl.get(), SSL_VERIFY_PEER, nullptr);
+    }
     auto native = native_client ? session::client(cc, "localhost") : session::server(sc);
     if (native_client)
     {
@@ -286,6 +293,12 @@ TEST_CASE("QUIC TLS authenticates transport parameters and exports both traffic 
             )
         );
     }
+}
+
+TEST_CASE("a native client answers an optional CertificateRequest with an empty Certificate")
+{
+    interop(true, "X25519", false, nullptr, false, {}, true);
+    interop(true, "X25519", false, "ECDHE-ECDSA-AES128-GCM-SHA256", false, {}, true);
 }
 
 TEST_CASE("a rejecting HelloRetryRequest authenticates the outer transcript before reporting ECH retry")
@@ -671,6 +684,145 @@ TEST_CASE("a server that rejects ECH skips the client's early data and asks it t
     CHECK(sh.early_data.empty());
     CHECK_FALSE(server.resumed());
     CHECK_THROWS_AS(client.receive(sh.outbound), ech_retry);
+}
+
+namespace
+{
+bool grease_value(std::uint16_t value)
+{
+    return (value & 0x0f0f) == 0x0a0a && (value >> 12) == ((value >> 4) & 15);
+}
+
+std::uint16_t u16(bytes data, std::size_t at)
+{
+    return static_cast<std::uint16_t>((data[at] << 8) | data[at + 1]);
+}
+
+// The extensions of a framed ClientHello, by type, and the first cipher suite.
+std::map<std::uint16_t, buffer> hello_extensions(bytes hello, std::uint16_t& first_suite)
+{
+    std::size_t at = 4 + 2 + 32;
+    at += 1 + hello[at];
+    first_suite = u16(hello, at + 2);
+    at += 2 + u16(hello, at);
+    at += 1 + hello[at];
+    const auto end = at + 2 + u16(hello, at);
+    REQUIRE(end == hello.size());
+    std::map<std::uint16_t, buffer> result;
+    for (at += 2; at < end;)
+    {
+        const auto type = u16(hello, at), size = u16(hello, at + 2);
+        result.emplace(
+            type,
+            buffer(
+                hello.begin() + static_cast<std::ptrdiff_t>(at + 4),
+                hello.begin() + static_cast<std::ptrdiff_t>(at + 4 + size)
+            )
+        );
+        at += 4 + size;
+    }
+    return result;
+}
+} // namespace
+
+TEST_CASE("a ClientHello carries RFC 8701 GREASE in every list and avoids the 256-511 byte range")
+{
+    for (bool hybrid : {true, false})
+    {
+        auto cc = client_config();
+        cc.hybrid = hybrid;
+        auto client = handshake13::client(cc, "localhost");
+        const auto hello = client.start();
+        CAPTURE(hybrid);
+        CAPTURE(hello.data.size());
+        CHECK((hello.data.size() < 256 || hello.data.size() >= 512));
+        std::uint16_t suite{};
+        auto ext = hello_extensions(hello.data, suite);
+        CHECK(grease_value(suite));
+        CHECK(std::ranges::count_if(ext, [](const auto& entry) { return grease_value(entry.first); }) == 1);
+        CHECK(grease_value(u16(ext.at(10), 2)));
+        CHECK(grease_value(u16(ext.at(13), 2)));
+        CHECK(grease_value(u16(ext.at(43), 1)));
+        const auto modes = ext.at(45);
+        REQUIRE(modes.size() == 3);
+        CHECK((modes[1] - 0x0b) % 0x1f == 0);
+        CHECK(modes[2] == 1);
+        const auto shares = ext.at(51);
+        CHECK(u16(shares, 2) == u16(ext.at(10), 2));
+        CHECK(u16(shares, 4) == 1);
+        // The real lists follow the GREASE entries, and a full handshake still succeeds.
+        auto server = handshake13::server(server_config());
+        auto flight = server.receive(hello.level, hello.data);
+        for (const auto& message : flight)
+        {
+            for (const auto& reply : client.receive(message.level, message.data))
+            {
+                server.receive(reply.level, reply.data);
+            }
+        }
+        CHECK(client.connected());
+        CHECK(server.connected());
+    }
+}
+
+TEST_CASE("a HelloRetryRequest carries a cookie that the second ClientHello must echo")
+{
+    for (bool tamper : {false, true})
+    {
+        CAPTURE(tamper);
+        auto cc = client_config();
+        auto sc = server_config();
+        sc.key_exchange_group = group::p256; // The client's first key shares are X25519 and the hybrid group.
+        auto client = handshake13::client(cc, "localhost");
+        auto server = handshake13::server(sc);
+        auto first = client.start();
+        auto retry = server.receive(first.level, first.data);
+        REQUIRE(retry.size() == 1);
+        std::uint16_t ignored{};
+        // A HelloRetryRequest has the ServerHello layout, which starts like a ClientHello up to the session ID.
+        std::size_t at = 4 + 2 + 32;
+        at += 1 + retry[0].data[at];
+        at += 2 + 1;
+        std::map<std::uint16_t, buffer> hrr;
+        for (at += 2; at < retry[0].data.size();)
+        {
+            const auto type = u16(retry[0].data, at), size = u16(retry[0].data, at + 2);
+            hrr.emplace(
+                type,
+                buffer(
+                    retry[0].data.begin() + static_cast<std::ptrdiff_t>(at + 4),
+                    retry[0].data.begin() + static_cast<std::ptrdiff_t>(at + 4 + size)
+                )
+            );
+            at += 4 + size;
+        }
+        REQUIRE(hrr.contains(44));
+        const buffer cookie(hrr.at(44).begin() + 2, hrr.at(44).end());
+        CHECK(cookie.size() == 32);
+        auto second = client.receive(retry[0].level, retry[0].data);
+        REQUIRE(second.size() == 1);
+        auto ext = hello_extensions(second[0].data, ignored);
+        REQUIRE(ext.contains(44));
+        CHECK(buffer(ext.at(44).begin() + 2, ext.at(44).end()) == cookie);
+        auto echoed = second[0].data;
+        if (tamper)
+        {
+            auto found = std::ranges::search(echoed, cookie);
+            REQUIRE_FALSE(found.empty());
+            found.front() ^= 1;
+            CHECK_THROWS(server.receive(second[0].level, echoed));
+            continue;
+        }
+        for (const auto& message : server.receive(second[0].level, echoed))
+        {
+            for (const auto& reply : client.receive(message.level, message.data))
+            {
+                server.receive(reply.level, reply.data);
+            }
+        }
+        CHECK(client.connected());
+        CHECK(server.connected());
+    }
 }
 
 TEST_CASE("TLS 1.2 tickets resume an EMS session and expire after key rotation")
