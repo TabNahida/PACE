@@ -676,6 +676,111 @@ TEST_CASE("DNS search configuration honors ndots, limits and absolute names")
     CHECK(candidates("api.us.", config) == std::vector<std::string>{"api.us"});
 }
 
+TEST_CASE("DNS resolver configuration ignores invalid fields and follows the last search directive")
+{
+    using namespace pace::dns;
+    static_assert(std::is_same_v<decltype(options::tries), unsigned>);
+    system_config config;
+    std::istringstream input(
+        "; comment\r\n"
+        "nameserver bad.test\r\n"
+        "nameserver 192.0.2.1 # primary\r\n"
+        "nameserver fe80::1%17\n"
+        "domain old.test ignored.test\n"
+        "search Corp.TEST. corp.test bad..test Lab.test ; comment\n"
+        "search # missing argument\n"
+        "options ndots:99 attempts:0 timeout:999 rotate unknown:1\n"
+        "options ndots:garbage attempts: timeout:1ms no-rotate\n"
+    );
+    read_resolv_conf(input, config);
+    REQUIRE(config.servers.size() == 2);
+    CHECK(config.servers[0].address == "192.0.2.1");
+    CHECK(config.servers[0].port == 53);
+    CHECK(config.servers[1].family == pace::address_family::ipv6);
+    CHECK(config.servers[1].scope_id == 17);
+    CHECK(config.search == std::vector<std::string>{"Corp.TEST", "Lab.test"});
+    CHECK(config.ndots == 15);
+    CHECK(config.attempts == 1);
+    CHECK(config.attempt_timeout == 30s);
+    CHECK_FALSE(config.rotate);
+
+    const auto label = std::string(63, 'x');
+    const auto longest = label + '.' + label + '.' + label + '.' + std::string(61, 'y');
+    CHECK(candidates(longest, config) == std::vector<std::string>{longest});
+    auto explicit_servers = configuration_for({.tries = 3, .servers = "192.0.2.53:5353,[::1]:5354"});
+    CHECK(explicit_servers.attempts == 3);
+    REQUIRE(explicit_servers.servers.size() == 2);
+    CHECK(explicit_servers.servers[0].port == 5353);
+    CHECK(explicit_servers.servers[1].port == 5354);
+    CHECK(explicit_servers.search.empty());
+    CHECK_THROWS_AS(configuration_for({.servers = "[::1]:"}), std::invalid_argument);
+}
+
+TEST_CASE("DNS hosts parser preserves aliases and deduplicates numeric addresses by family")
+{
+    using namespace pace::dns;
+    const std::string fixture = "\xef\xbb\xbf"
+                                "192.0.2.8 Primary.Test Alias.test # comment\r\n"
+                                "192.0.2.8 Duplicate.Test alias.test\r\n"
+                                "invalid-address Bad.Test alias.test\r\n"
+                                "192.0.2.9 Bad..Test filtered.test\r\n"
+                                "2001:0db8:0::1 V6.Test. Alias.test.\r\n"
+                                "2001:db8::1 V6.Test alias.test\r\n"
+                                "192.0.2.4 Other.test # alias.test\r\n";
+    auto lookup = [&](std::string_view name, family requested)
+    {
+        std::istringstream input(fixture);
+        return read_hosts(input, name, requested);
+    };
+    const auto both = lookup("ALIAS.test.", family::any);
+    REQUIRE(both);
+    CHECK(both->canonical_name == "Primary.Test");
+    REQUIRE(both->addresses.size() == 2);
+    CHECK(contains(*both, family::ipv4, "192.0.2.8"));
+    CHECK(contains(*both, family::ipv6, "2001:db8::1"));
+    const auto ipv6 = lookup("alias.test", family::ipv6);
+    REQUIRE(ipv6);
+    CHECK(ipv6->canonical_name == "V6.Test");
+    CHECK(ipv6->addresses.size() == 1);
+    CHECK_FALSE(lookup("primary.test", family::ipv6));
+    CHECK_FALSE(lookup("filtered.test", family::any));
+    CHECK_FALSE(lookup("comment", family::any));
+    CHECK_FALSE(numeric_address(std::string("127.0.0.1\0garbage", 17)));
+}
+
+TEST_CASE("DNS loads native system configuration and the system hosts file")
+{
+    using namespace pace::dns;
+    const auto config = configuration_for({});
+    REQUIRE_FALSE(config.servers.empty());
+    for (const auto& server : config.servers)
+    {
+        CHECK_FALSE(server.address.empty());
+        CHECK(server.port != 0);
+    }
+    CHECK(configuration_for({.tries = 10}).attempts == 10);
+    CHECK(configuration_for({.use_system_attempts = false}).attempts == 2);
+
+    const auto local = hosts_lookup("localhost", family::any);
+#if !defined(_WIN32)
+    std::ifstream input("/etc/hosts");
+    const auto expected = read_hosts(input, "localhost", family::any);
+    REQUIRE(local.has_value() == expected.has_value());
+    if (expected)
+    {
+        CHECK(local->canonical_name == expected->canonical_name);
+        CHECK(local->addresses.size() == expected->addresses.size());
+    }
+#else
+    // Windows can leave the built-in localhost lines commented out.
+    if (local)
+    {
+        CHECK_FALSE(local->canonical_name.empty());
+        CHECK_FALSE(local->addresses.empty());
+    }
+#endif
+}
+
 TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
 {
     using namespace pace::dns;

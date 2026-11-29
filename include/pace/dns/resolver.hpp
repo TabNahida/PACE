@@ -9,9 +9,9 @@
 
 #include <chrono>
 #include <memory>
-#include <optional>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace pace::dns
@@ -63,8 +63,8 @@ struct options
 {
     /// Whole lookup, including retries; (0, 24 h].
     std::chrono::milliseconds timeout{5000};
-    /// Attempts per server, 1..10. Empty inherits the system setting (fallback 2).
-    std::optional<unsigned> tries{};
+    /// Attempts per server, 1..10. The default (2) can inherit the system setting.
+    unsigned tries = 2;
     /// Empty uses system configuration. Numeric servers, e.g. "127.0.0.1:5353"
     /// or "[::1]:5353", separated by commas; never hostnames.
     std::string servers;
@@ -73,6 +73,8 @@ struct options
     /// Defaults to the cache owned by the worker runtime or standalone context.
     std::shared_ptr<cache> shared_cache{};
     std::shared_ptr<const transport> upstream{}; ///< Empty selects UDP with TCP fallback.
+    /// Inherit system attempts when using system servers and tries is 2. Disable to explicitly use 2.
+    bool use_system_attempts = true;
 };
 
 /// DNS failures retain their historical numeric codes in this error category. Cancellation

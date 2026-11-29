@@ -7,10 +7,26 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <cstdint>
 #include <fstream>
+#include <istream>
+#include <memory>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 #ifdef _WIN32
+#include <filesystem>
+
 #include <iphlpapi.h>
+#include <windows.h>
+
+#include <netioapi.h>
 #else
 #include <net/if.h>
 #endif
@@ -24,6 +40,10 @@ namespace
 {
 unsigned number(std::string_view text)
 {
+    if (text.empty())
+    {
+        throw std::invalid_argument("empty DNS number");
+    }
     unsigned value = 0;
     auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (error != std::errc{} || end != text.data() + text.size())
@@ -35,19 +55,23 @@ unsigned number(std::string_view text)
 
 tcp::endpoint server_address(std::string_view server, std::uint16_t port = 53)
 {
+    if (server.find('\0') != std::string_view::npos)
+    {
+        throw std::invalid_argument("invalid DNS server address");
+    }
     auto host = server;
     std::string_view suffix;
     if (server.starts_with('['))
     {
         auto end = server.find(']');
-        if (end == server.npos)
+        if (end == std::string_view::npos)
         {
             throw std::invalid_argument("missing DNS server closing bracket");
         }
         host = server.substr(1, end - 1);
         suffix = server.substr(end + 1);
     }
-    else if (auto colon = server.find(':'); colon != server.npos && colon == server.rfind(':'))
+    else if (auto colon = server.find(':'); colon != std::string_view::npos && colon == server.rfind(':'))
     {
         host = server.substr(0, colon);
         suffix = server.substr(colon);
@@ -66,7 +90,7 @@ tcp::endpoint server_address(std::string_view server, std::uint16_t port = 53)
         port = static_cast<std::uint16_t>(value);
     }
     unsigned scope = 0;
-    if (auto percent = host.find('%'); percent != host.npos)
+    if (auto percent = host.find('%'); percent != std::string_view::npos)
     {
         std::string zone(host.substr(percent + 1));
         host = host.substr(0, percent);
@@ -94,7 +118,12 @@ void add_search(system_config& config, std::string domain)
     {
         domain.pop_back();
     }
-    if (!domain.empty())
+    if (!domain.empty()
+        && std::none_of(
+            config.search.begin(),
+            config.search.end(),
+            [&](const auto& existing) { return ascii::iequals(domain, existing); }
+        ))
     {
         config.search.push_back(std::move(domain));
     }
@@ -103,36 +132,29 @@ void add_search(system_config& config, std::string domain)
 #ifdef __APPLE__
 void mac_configuration(system_config& config)
 {
-    auto store = SCDynamicStoreCreate(nullptr, CFSTR("PACE DNS"), nullptr, nullptr);
+    const auto* store = SCDynamicStoreCreate(nullptr, CFSTR("PACE DNS"), nullptr, nullptr);
     if (!store)
     {
         return;
     }
-    auto value = SCDynamicStoreCopyValue(store, CFSTR("State:/Network/Global/DNS"));
+    const std::unique_ptr<const void, decltype(&CFRelease)> value(
+        SCDynamicStoreCopyValue(store, CFSTR("State:/Network/Global/DNS")),
+        CFRelease
+    );
     CFRelease(store);
     if (!value)
     {
         return;
     }
 
-    struct release
-    {
-        CFTypeRef value;
-
-        ~release()
-        {
-            CFRelease(value);
-        }
-    } guard{value};
-
-    if (CFGetTypeID(value) != CFDictionaryGetTypeID())
+    if (CFGetTypeID(value.get()) != CFDictionaryGetTypeID())
     {
         return;
     }
-    auto dict = static_cast<CFDictionaryRef>(value);
-    for (auto key : {kSCPropNetDNSServerAddresses, kSCPropNetDNSSearchDomains})
+    const auto* dict = static_cast<CFDictionaryRef>(value.get());
+    for (const auto* key : {kSCPropNetDNSServerAddresses, kSCPropNetDNSSearchDomains})
     {
-        auto array = static_cast<CFArrayRef>(CFDictionaryGetValue(dict, key));
+        const auto* array = static_cast<CFArrayRef>(CFDictionaryGetValue(dict, key));
         if (!array || CFGetTypeID(array) != CFArrayGetTypeID())
         {
             continue;
@@ -140,7 +162,7 @@ void mac_configuration(system_config& config)
         system_config found;
         for (CFIndex i = 0; i < CFArrayGetCount(array); ++i)
         {
-            auto item = static_cast<CFStringRef>(CFArrayGetValueAtIndex(array, i));
+            const auto* item = static_cast<CFStringRef>(CFArrayGetValueAtIndex(array, i));
             char buffer[1024]{};
             if (CFGetTypeID(item) != CFStringGetTypeID()
                 || !CFStringGetCString(item, buffer, sizeof(buffer), kCFStringEncodingUTF8))
@@ -159,6 +181,7 @@ void mac_configuration(system_config& config)
                 }
                 catch (const std::invalid_argument&)
                 {
+                    continue;
                 }
             }
         }
@@ -176,20 +199,20 @@ void mac_configuration(system_config& config)
 void windows_configuration(system_config& config)
 {
     ULONG size = 15000;
-    std::vector<unsigned char> storage(size);
+    std::vector<unsigned char> storage;
     auto adapters = [&] { return reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()); };
     ULONG status;
-    while ((status = GetAdaptersAddresses(
-                AF_UNSPEC,
-                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
-                nullptr,
-                adapters(),
-                &size
-            ))
-           == ERROR_BUFFER_OVERFLOW)
+    do
     {
         storage.resize(size);
-    }
+        status = GetAdaptersAddresses(
+            AF_UNSPEC,
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
+            nullptr,
+            adapters(),
+            &size
+        );
+    } while (status == ERROR_BUFFER_OVERFLOW && size > storage.size());
     if (status != NO_ERROR)
     {
         return;
@@ -211,13 +234,16 @@ void windows_configuration(system_config& config)
         for (auto* dns = adapter->FirstDnsServerAddress; dns; dns = dns->Next)
         {
             auto& addr = dns->Address;
-            if (!addr.lpSockaddr || (addr.lpSockaddr->sa_family != AF_INET && addr.lpSockaddr->sa_family != AF_INET6))
+            try
+            {
+                auto server = net::socket_endpoint<tcp::endpoint>(addr.lpSockaddr, addr.iSockaddrLength);
+                server.port = 53;
+                config.servers.push_back(std::move(server));
+            }
+            catch (const std::invalid_argument&)
             {
                 continue;
             }
-            auto server = net::socket_endpoint<tcp::endpoint>(addr.lpSockaddr, addr.iSockaddrLength);
-            server.port = 53;
-            config.servers.push_back(std::move(server));
         }
     }
 }
@@ -229,7 +255,8 @@ void read_resolv_conf(std::istream& input, system_config& config)
     for (std::string line; std::getline(input, line);)
     {
         std::istringstream fields(line.substr(0, line.find_first_of("#;")));
-        std::string key, value;
+        std::string key;
+        std::string value;
         fields >> key;
         if (key == "nameserver" && fields >> value)
         {
@@ -239,19 +266,17 @@ void read_resolv_conf(std::istream& input, system_config& config)
             }
             catch (const std::invalid_argument&)
             {
+                continue;
             }
         }
-        else if (key == "domain" || key == "search")
+        else if ((key == "domain" || key == "search") && fields >> value)
         {
-            config.search.clear();
-            while (fields >> value)
+            system_config found;
+            do
             {
-                add_search(config, value);
-                if (key == "domain")
-                {
-                    break;
-                }
-            }
+                add_search(found, value);
+            } while (key == "search" && fields >> value);
+            config.search = std::move(found.search);
         }
         else if (key == "options")
         {
@@ -261,8 +286,12 @@ void read_resolv_conf(std::istream& input, system_config& config)
                 {
                     config.rotate = true;
                 }
+                else if (value == "no-rotate")
+                {
+                    config.rotate = false;
+                }
                 auto colon = value.find(':');
-                if (colon == value.npos)
+                if (colon == std::string::npos)
                 {
                     continue;
                 }
@@ -284,6 +313,7 @@ void read_resolv_conf(std::istream& input, system_config& config)
                 }
                 catch (const std::invalid_argument&)
                 {
+                    continue;
                 }
             }
         }
@@ -292,6 +322,7 @@ void read_resolv_conf(std::istream& input, system_config& config)
 
 system_config configuration_for(const options& settings)
 {
+    initialize_sockets();
     system_config config;
     if (settings.servers.empty())
     {
@@ -318,22 +349,26 @@ system_config configuration_for(const options& settings)
             config.servers.push_back(
                 server_address(list.substr(0, comma), settings.upstream ? settings.upstream->default_port : 53)
             );
-            if (comma == list.npos)
+            if (comma == std::string_view::npos)
             {
                 break;
             }
             list.remove_prefix(comma + 1);
         }
     }
-    if (settings.tries)
+    if (!settings.use_system_attempts || !settings.servers.empty() || settings.tries != 2)
     {
-        config.attempts = *settings.tries;
+        config.attempts = settings.tries;
     }
     return config;
 }
 
 std::optional<address> numeric_address(const std::string& text)
 {
+    if (text.find('\0') != std::string::npos)
+    {
+        return {};
+    }
     char buffer[INET6_ADDRSTRLEN]{};
     in6_addr bytes{};
     for (int af : {AF_INET, AF_INET6})
@@ -346,38 +381,54 @@ std::optional<address> numeric_address(const std::string& text)
     return {};
 }
 
-std::optional<result> hosts_lookup(std::string_view name, family requested)
+std::optional<result> read_hosts(std::istream& input, std::string_view name, family requested)
 {
-#ifdef _WIN32
-    wchar_t root[MAX_PATH]{};
-    if (!GetSystemDirectoryW(root, MAX_PATH))
+    auto without_dot = [](std::string_view value)
     {
-        return {};
-    }
-    std::ifstream input(std::filesystem::path(root) / L"drivers/etc/hosts");
-#else
-    std::ifstream input("/etc/hosts");
-#endif
+        if (value.size() > 1 && value.ends_with('.'))
+        {
+            value.remove_suffix(1);
+        }
+        return value;
+    };
+    name = without_dot(name);
     result found;
+    bool first = true;
     for (std::string line; std::getline(input, line);)
     {
-        std::istringstream fields(line.substr(0, line.find('#')));
-        std::string ip, canonical, alias;
+        auto text = std::string_view(line).substr(0, line.find('#'));
+        if (first && text.starts_with("\xef\xbb\xbf"))
+        {
+            text.remove_prefix(3);
+        }
+        first = false;
+        std::istringstream fields{std::string(text)};
+        std::string ip;
+        std::string canonical;
+        std::string alias;
         if (!(fields >> ip >> canonical))
         {
             continue;
         }
-        bool matched = ascii::iequals(name, canonical);
-        while (!matched && fields >> alias)
-        {
-            matched = ascii::iequals(name, alias);
-        }
-        if (!matched)
+        auto addr = numeric_address(ip);
+        if (!addr || (requested != family::any && requested != addr->type))
         {
             continue;
         }
-        auto addr = numeric_address(ip);
-        if (addr && (requested == family::any || requested == addr->type)
+        try
+        {
+            wire::validate_name(canonical);
+        }
+        catch (const std::invalid_argument&)
+        {
+            continue;
+        }
+        bool matched = ascii::iequals(name, without_dot(canonical));
+        while (!matched && fields >> alias)
+        {
+            matched = ascii::iequals(name, without_dot(alias));
+        }
+        if (matched
             && std::none_of(
                 found.addresses.begin(),
                 found.addresses.end(),
@@ -386,7 +437,7 @@ std::optional<result> hosts_lookup(std::string_view name, family requested)
         {
             if (found.canonical_name.empty())
             {
-                found.canonical_name = canonical;
+                found.canonical_name = without_dot(canonical);
             }
             found.addresses.push_back(std::move(*addr));
         }
@@ -396,6 +447,22 @@ std::optional<result> hosts_lookup(std::string_view name, family requested)
         return {};
     }
     return found;
+}
+
+std::optional<result> hosts_lookup(std::string_view name, family requested)
+{
+#ifdef _WIN32
+    wchar_t root[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(root, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH)
+    {
+        return {};
+    }
+    std::ifstream input(std::filesystem::path(root) / L"drivers/etc/hosts");
+#else
+    std::ifstream input("/etc/hosts");
+#endif
+    return read_hosts(input, name, requested);
 }
 
 std::vector<std::string> candidates(std::string name, const system_config& config)
@@ -417,9 +484,18 @@ std::vector<std::string> candidates(std::string name, const system_config& confi
     }
     for (const auto& suffix : config.search)
     {
-        if (name.size() + suffix.size() + 1 <= 253)
+        auto qualified = name;
+        qualified += '.';
+        qualified += suffix;
+        try
         {
-            names.push_back(name + "." + suffix);
+            wire::validate_name(qualified);
+            names.push_back(std::move(qualified));
+        }
+        catch (const std::invalid_argument&)
+        {
+            // The suffix can push a valid input past the wire name limit.
+            continue;
         }
     }
     if (!absolute_first)

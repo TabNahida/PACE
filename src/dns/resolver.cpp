@@ -9,6 +9,7 @@
 #include "runtime/random_bytes.hpp"
 
 #include <list>
+#include <optional>
 #include <set>
 
 namespace pace::dns
@@ -235,7 +236,11 @@ struct resolver::implementation
         {
             std::rethrow_exception(op->failure);
         }
-        co_return std::move(op->value.value());
+        if (!op->value)
+        {
+            throw std::logic_error("DNS operation completed without a result");
+        }
+        co_return std::move(*op->value);
     }
 
     task<wire::message> exchange(const tcp::endpoint& server, const wire::question& q)
@@ -291,12 +296,17 @@ struct resolver::implementation
 
     task<cache_entry> follow(const system_config& config, std::string name, record_type type, std::size_t first)
     {
-        std::set<std::string> visited{name};
+        std::set<std::string> visited;
         cache_entry out;
         out.ttl = UINT32_MAX;
         for (;;)
         {
             auto msg = co_await ask(config, name, type, first);
+            name = msg.name;
+            if (visited.empty())
+            {
+                visited.insert(ascii::to_lower(name));
+            }
             bool followed = false;
             for (;;)
             {
@@ -319,22 +329,22 @@ struct resolver::implementation
                 }
                 if (!out.value.records.empty())
                 {
-                    out.value.canonical_name = name;
+                    out.value.canonical_name = out.value.records.front().owner;
                     co_return out;
                 }
                 if (!alias || type == record_type::cname)
                 {
                     break;
                 }
-                name = ascii::to_lower(std::get<std::string>(alias->data));
-                if (visited.size() >= 32 || !visited.insert(name).second)
+                name = std::get<std::string>(alias->data);
+                if (visited.size() >= 32 || !visited.insert(ascii::to_lower(name)).second)
                 {
                     wire::malformed();
                 }
                 out.ttl = std::min(out.ttl, alias->ttl);
                 followed = true;
             }
-            auto negative = negative_ttl(msg, name);
+            auto negative = negative_ttl(msg, ascii::to_lower(name));
             if (!followed || msg.rcode || negative)
             {
                 out.ttl = std::min(out.ttl, negative);
@@ -379,7 +389,7 @@ struct resolver::implementation
                     io.local_state(rotation, [] { return std::make_shared<std::size_t>(0); })
                 ))++;
             }
-            entry = co_await follow(config, id.name, type, start);
+            entry = co_await follow(config, name, type, start);
             entry->ttl = static_cast<std::uint32_t>(std::min<std::int64_t>(entry->ttl, settings.max_ttl.count()));
             if (entry->ttl && store)
             {
@@ -503,7 +513,7 @@ resolver::resolver(io_context& io, options configuration)
     : impl_(std::make_shared<implementation>(io, std::move(configuration)))
 {
     const auto& o = impl_->settings;
-    if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || (o.tries && (!*o.tries || *o.tries > 10))
+    if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || o.tries == 0 || o.tries > 10
         || o.max_ttl.count() < 0 || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty()))
     {
         throw std::invalid_argument("invalid DNS resolver options");
