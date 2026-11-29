@@ -904,8 +904,22 @@ task<void> serve_connection(quic::connection transport, http::handler handle, li
                 }
                 auto request = std::move(found->second.request);
                 found->second.request.method = request.method;
-                dispatch->start(id, std::move(request));
                 progress = true;
+#ifdef PACE_HAS_NATIVE_TLS
+                // RFC 8470: 0-RTT can be replayed, so only safe methods may act on it. Handlers and
+                // gateways see early requests through request.early_data, as on HTTP/1.
+                if (auto transport = state.transports.find(id); transport != state.transports.end())
+                {
+                    request.early_data = transport->second.stream.received_early_data();
+                }
+#endif
+                const bool safe = request.method == "GET" || request.method == "HEAD" || request.method == "OPTIONS";
+                if ((request.early_data || request.header("Early-Data") == "1") && !safe)
+                {
+                    state.respond(id, http::response{.status = 425, .body = "Too Early\n"});
+                    continue;
+                }
+                dispatch->start(id, std::move(request));
             }
             progress = state.flush() || progress;
             state.acknowledge();

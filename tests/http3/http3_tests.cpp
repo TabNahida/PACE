@@ -843,3 +843,90 @@ TEST_CASE("HTTP/3 connection teardown cancels and joins a delayed handler")
 {
     delayed_streams(certificates());
 }
+
+#ifdef PACE_HAS_NATIVE_TLS
+#include <pace/crypto/certificates.hpp>
+#include <pace/tls/handshake.hpp>
+#include <pace/tls/ticket.hpp>
+
+#include <fstream>
+
+TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe early requests")
+{
+    using namespace std::chrono_literals;
+    auto load = [](const char* name)
+    {
+        std::ifstream input(certificates() / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    pace::tls::config sc, cc;
+    const auto key = load("localhost-key.pem");
+    sc.identity = std::make_shared<pace::crypto::credentials>(
+        pace::crypto::certificates_from_pem(load("localhost.pem")),
+        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+    );
+    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
+    cc.trust = trust;
+    sc.alpn = cc.alpn = {"h3"};
+    sc.tickets = std::make_shared<pace::tls::ticket_keys>();
+    sc.max_early_data = cc.max_early_data = 4096;
+    std::shared_ptr<const pace::tls::session_ticket> ticket;
+    cc.on_ticket = [&](auto next) { ticket = std::move(next); };
+    pace::io_context io;
+    auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, sc);
+    std::vector<std::pair<std::string, bool>> handled;
+    auto handler = [&](pace::http::request request) -> pace::task<pace::http::response>
+    {
+        handled.emplace_back(request.method, request.early_data);
+        co_return pace::http::response{.body = "ok"};
+    };
+    // Static QPACK references: :method (GET 0xd1, POST 0xd4), :scheme https, :path /, then :authority.
+    auto request = [](std::uint8_t method)
+    {
+        auto bytes = std::string({1, 16, 0, 0, static_cast<char>(method), char(0xd7), char(0xc1), 0x50, 9});
+        return bytes + "localhost";
+    };
+    std::vector<std::string> bodies;
+    auto server = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            io.spawn(pace::http3::serve_connection(co_await listener.accept(4s), std::ref(handler)));
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        for (std::uint8_t method : {0xd1, 0xd4, 0xd1})
+        {
+            cc.resume = ticket;
+            pace::quic::connection conn(io, cc);
+            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", request(method), 4s);
+            stream.finish_write();
+            auto controls = co_await raw_controls(conn);
+            const auto response = co_await read_all(stream);
+            std::size_t cursor = 0;
+            std::string body;
+            while (cursor < response.size())
+            {
+                const auto type = varint(response, cursor), length = varint(response, cursor);
+                if (type == 0)
+                {
+                    body.append(response, cursor, static_cast<std::size_t>(length));
+                }
+                cursor += static_cast<std::size_t>(length);
+            }
+            require(conn.early_data_accepted() == (ticket != nullptr && bodies.size() > 0), "HTTP/3 0-RTT state");
+            bodies.push_back(body);
+            conn.close();
+        }
+        io.stop();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    CHECK(bodies == std::vector<std::string>{"ok", "Too Early\n", "ok"});
+    // The 1-RTT GET and the early GET reach the handler; the early POST does not.
+    CHECK(handled == std::vector<std::pair<std::string, bool>>{{"GET", false}, {"GET", true}});
+}
+#endif
