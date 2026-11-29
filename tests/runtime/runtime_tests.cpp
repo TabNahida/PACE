@@ -2,17 +2,21 @@
 #include <pace/runtime/runtime.hpp>
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
+#include "runtime/random_bytes.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1867,6 +1871,50 @@ void entry_runner_contract()
 }
 
 } // namespace
+
+#ifndef _WIN32
+TEST_CASE("System entropy retries interruptions and fills the remainder when getrandom is unavailable")
+{
+    for (const auto unavailable : {ENOSYS, EPERM})
+    {
+        std::array<unsigned char, 64> bytes{};
+        int calls = 0;
+        auto get_random = [&](unsigned char* output, std::size_t, unsigned) -> ssize_t
+        {
+            ++calls;
+            if (calls == 2)
+            {
+                *output = 42;
+                return 1;
+            }
+            errno = calls == 1 ? EINTR : unavailable;
+            return -1;
+        };
+        pace::random_detail::system_bytes(bytes, get_random);
+        CHECK(calls == 3);
+        CHECK(bytes.front() == 42);
+        CHECK(std::any_of(bytes.begin() + 1, bytes.end(), [](auto byte) { return byte != 0; }));
+    }
+    std::array<unsigned char, 1> bytes{};
+    for (bool eof : {false, true})
+    {
+        auto fail = [eof](unsigned char*, std::size_t, unsigned)
+        {
+            errno = EINVAL;
+            return eof ? 0 : -1;
+        };
+        try
+        {
+            pace::random_detail::system_bytes(bytes, fail);
+            FAIL("accepted an entropy source failure");
+        }
+        catch (const std::system_error& error)
+        {
+            CHECK(error.code() == std::error_code(eof ? EIO : EINVAL, std::generic_category()));
+        }
+    }
+}
+#endif
 
 TEST_CASE("pace::run entry points drain background work and restore the current context")
 {
