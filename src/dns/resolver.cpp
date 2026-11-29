@@ -303,15 +303,26 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             fallback.emplace(server).port = port.value();
         }
         const auto& peer = fallback ? fallback.value() : server;
+        auto msg = co_await plaintext(peer, q);
+        if (msg.rcode == 1 && !msg.extension)
+        {
+            auto legacy = wire::encode(q.name, q.type, settings.randomize_case, false);
+            co_return co_await plaintext(peer, legacy);
+        }
+        co_return msg;
+    }
+
+    task<wire::message> plaintext(const tcp::endpoint& server, const wire::question& q)
+    {
         if (!settings.tcp_only)
         {
-            auto msg = co_await udp_query(peer, q, settings.randomize_case);
+            auto msg = co_await udp_query(server, q, settings.randomize_case);
             if (!(msg.flags & 0x0200))
             {
                 co_return msg;
             }
         }
-        co_return co_await tcp_pool.exchange(peer, q, settings.randomize_case, settings.tcp_idle_timeout);
+        co_return co_await tcp_pool.exchange(server, q, settings.randomize_case, settings.tcp_idle_timeout);
     }
 
     task<wire::message> ask(const system_config& config, const std::string& name, record_type type, std::size_t start)

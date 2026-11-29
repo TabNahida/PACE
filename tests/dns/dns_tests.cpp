@@ -1686,6 +1686,59 @@ TEST_CASE("Braced endpoints preserve the client options overloads")
     );
 }
 
+TEST_CASE("EDNS FORMERR gets one plain retry on the same server")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    std::vector<unsigned> extensions;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (;;)
+        {
+            auto packet = co_await server.receive(1232);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            auto count = get16(packet.data, 10);
+            extensions.push_back(count);
+            if (count || name == "reject.test")
+            {
+                reply.resize(12 + dns_name(name).size() + 4);
+                reply[7] = 0;
+                reply[3] = static_cast<char>(0x81);
+            }
+            else
+            {
+                CHECK(packet.data.size() == 12 + dns_name(name).size() + 4);
+            }
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver lookup(io, configuration(server));
+        CHECK(contains(
+            co_await lookup.resolve("legacy.test", pace::dns::family::ipv4),
+            pace::dns::family::ipv4,
+            "192.0.2.42"
+        ));
+        try
+        {
+            (void)co_await lookup.query("reject.test", pace::dns::record_type::a);
+            FAIL("FORMERR accepted");
+        }
+        catch (const std::system_error& e)
+        {
+            CHECK(e.code() == std::error_code(2, pace::dns::error_category()));
+        }
+        CHECK(extensions == std::vector<unsigned>{1, 0, 1, 0});
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("An alias TTL can expire before the terminal response arrives")
 {
     using namespace pace::dns;

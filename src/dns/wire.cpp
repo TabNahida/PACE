@@ -353,7 +353,7 @@ void validate_name(std::string_view name)
     (void)encode_name(name);
 }
 
-question encode(std::string_view name, record_type type, bool randomize_case)
+question encode(std::string_view name, record_type type, bool randomize_case, bool edns)
 {
     auto labels = encode_name(name);
     std::array<unsigned char, 34> entropy{};
@@ -389,11 +389,15 @@ question encode(std::string_view name, record_type type, bool randomize_case)
         q.name = ".";
     }
     append16(q.packet, q.id);
-    q.packet.append("\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01", 10);
+    q.packet.append("\x01\x00\x00\x01\x00\x00\x00\x00", 8);
+    append16(q.packet, edns ? 1 : 0);
     q.packet += labels;
     append16(q.packet, static_cast<std::uint16_t>(type));
     append16(q.packet, 1);
-    q.packet.append("\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00", 11); // EDNS0, UDP size 1232
+    if (edns)
+    {
+        q.packet.append("\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00", 11); // EDNS0, UDP size 1232
+    }
     return q;
 }
 
