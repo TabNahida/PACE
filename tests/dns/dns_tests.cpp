@@ -1464,7 +1464,9 @@ TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
     CHECK_THROWS_AS(decode(record_type::aaaa, std::string(17, 'a')), std::system_error);
     CHECK_THROWS_AS(decode(record_type::cname, "\xc0"), std::system_error);
     CHECK_THROWS_AS(decode(record_type::ptr, std::string_view("\0extra", 6)), std::system_error);
-    CHECK_THROWS_AS(decode(record_type::srv, std::string_view("\0\1\0\2\0\x50\xc0\x0c", 8)), std::system_error);
+    const auto compressed = decode(record_type::srv, std::string_view("\0\1\0\2\0\x50\xc0\x0c", 8));
+    REQUIRE(compressed.as_srv());
+    CHECK(compressed.as_srv()->target == "PaCe.Test");
     CHECK_THROWS_AS(decode(record_type::txt, "\x03hi"), std::system_error);
     CHECK_THROWS_AS(decode(record_type::txt, ""), std::system_error);
 }
@@ -1509,6 +1511,13 @@ TEST_CASE("DNS HTTPS and SVCB preserve unknown parameters and expose typed servi
         CHECK(binding->ipv4hint() == std::vector<std::string>{"192.0.2.66"});
         CHECK(binding->ipv6hint() == std::vector<std::string>{"2001:db8::1"});
         CHECK(binding->ech() == ech);
+
+        auto alias_data = std::string(2, '\0') + dns_name("alias.test");
+        alias_data += '\xff';
+        const auto alias = decode(alias_data);
+        REQUIRE(alias.as_service_binding());
+        CHECK(alias.as_service_binding()->target == "alias.test");
+        CHECK(alias.as_service_binding()->parameters.empty());
 
         const auto empty_record = decode(std::string_view("\0\1\0", 3));
         const auto* empty = empty_record.as_service_binding();
@@ -1671,7 +1680,25 @@ TEST_CASE("DNS EDNS and record sections enforce type-specific boundaries")
     CHECK_THROWS_AS(wire::decode(packet), std::system_error);
     packet = header;
     append_record(packet, root, 1, "abc");
-    CHECK_THROWS_AS(wire::decode(packet), std::system_error);
+    CHECK_NOTHROW(wire::decode(packet));
+    for (bool additional : {false, true})
+    {
+        auto mixed = response_question("pace.test", record_type::a, additional ? 1 : 2, 0, additional ? 1 : 0);
+        append_record(mixed, "\xc0\x0c", 1, std::string_view("\xc0\0\2\1", 4));
+        append_record(mixed, "\xc0\x0c", 65, std::string_view("\0\1\0\xff", 4));
+        const auto decoded = wire::decode(mixed);
+        REQUIRE(decoded.records.size() == 1);
+        CHECK(decoded.records.front().type == record_type::a);
+    }
+
+    // Later names cannot point into a record whose RDATA failed validation.
+    auto invalid_target = response_question(".", record_type::a, 2);
+    const auto offset = static_cast<unsigned>(invalid_target.size()) + 12;
+    append_record(invalid_target, "\xc0\x0c", 12, dns_name("target") + "extra");
+    std::string reference;
+    put16(reference, 0xc000 | offset);
+    append_record(invalid_target, reference, 1, std::string_view("\xc0\0\2\1", 4));
+    CHECK_THROWS_AS(wire::decode(invalid_target), std::system_error);
 
     // With TC set, the resolver only inspects the fully validated question before retrying.
     packet[2] = static_cast<char>(0x83);

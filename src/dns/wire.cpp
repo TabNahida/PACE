@@ -574,7 +574,7 @@ void decode_data(reader& r, record& rr)
             rr.data = mail_exchange{r.u16(), r.name()};
             break;
         case record_type::srv:
-            rr.data = service_location{r.u16(), r.u16(), r.u16(), r.name(false)};
+            rr.data = service_location{r.u16(), r.u16(), r.u16(), r.name()};
             break;
         case record_type::txt:
         {
@@ -589,6 +589,10 @@ void decode_data(reader& r, record& rr)
         case record_type::https:
         {
             service_binding binding{r.u16(), r.name(false), {}};
+            if (binding.priority == 0)
+            {
+                r.pos = r.end; // AliasMode recipients ignore all SvcParams.
+            }
             while (r.pos < r.end)
             {
                 auto key = r.u16();
@@ -695,41 +699,58 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
             {
                 ttl = 0;
             }
-            if (type == 6) // SOA may appear outside the authority section as well.
+            const auto data_start = data.pos;
+            try
             {
-                (void)data.name();
-                (void)data.name();
-                data.take(16);
-                const auto minimum = data.u32();
-                if (data.pos != data.end)
-                {
-                    malformed();
-                }
-                if (section == 1)
-                {
-                    m.negative.push_back({std::move(owner), std::min(ttl, minimum)});
-                }
-            }
-            else if (type == 2 || (type >= 3 && type <= 4) || (type >= 7 && type <= 9) || type == 14)
-            {
-                // RFC 1035 permits compression in these legacy name records. Index their labels too.
-                (void)data.name();
-                if (type == 14) // MINFO stores two domain names.
+                if (type == 6) // SOA may appear outside the authority section as well.
                 {
                     (void)data.name();
+                    (void)data.name();
+                    data.take(16);
+                    const auto minimum = data.u32();
+                    if (data.pos != data.end)
+                    {
+                        malformed();
+                    }
+                    if (section == 1)
+                    {
+                        m.negative.push_back({std::move(owner), std::min(ttl, minimum)});
+                    }
                 }
-                if (data.pos != data.end)
+                else if (type == 2 || (type >= 3 && type <= 4) || (type >= 7 && type <= 9) || type == 14)
                 {
-                    malformed();
+                    // RFC 1035 permits compression in these legacy name records. Index their labels too.
+                    (void)data.name();
+                    if (type == 14) // MINFO stores two domain names.
+                    {
+                        (void)data.name();
+                    }
+                    if (data.pos != data.end)
+                    {
+                        malformed();
+                    }
+                }
+                else
+                {
+                    record rr{std::move(owner), static_cast<record_type>(type), ttl, {}};
+                    decode_data(data, rr);
+                    if (section == 0)
+                    {
+                        m.records.push_back(std::move(rr));
+                    }
                 }
             }
-            else
+            catch (const std::system_error&)
             {
-                record rr{std::move(owner), static_cast<record_type>(type), ttl, {}};
-                decode_data(data, rr);
-                if (section == 0)
+                if (section == 0 && (type == static_cast<unsigned>(m.type) || type == 5))
                 {
-                    m.records.push_back(std::move(rr));
+                    throw;
+                }
+                // RDLENGTH was checked before decoding. Discard any labels tentatively indexed in this RDATA.
+                const auto indexed_end = std::min(names.size(), data.end);
+                if (data_start < indexed_end)
+                {
+                    std::fill_n(names.data() + data_start, indexed_end - data_start, 0);
                 }
             }
         }
