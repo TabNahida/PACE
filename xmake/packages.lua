@@ -27,5 +27,4 @@ if enable_quic and (get_config("quic_backend") == "ngtcp2" or has_config("native
     end
 end
 if has_config("http2") then add_requires("nghttp2 1.70.0") end
-if has_config("dns") then add_requires("c-ares 1.34.8") end
 if has_config("http3") then add_requires("nghttp3 v1.18.0") end

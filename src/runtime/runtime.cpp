@@ -14,10 +14,35 @@ runtime::runtime(std::size_t workers, io_backend backend)
     for (std::size_t i = 0; i < workers; ++i)
     {
         contexts_.push_back(std::make_unique<io_context>(backend));
+        contexts_.back()->runtime_ = this;
     }
 }
 
 runtime::~runtime() = default;
+
+std::shared_ptr<void> runtime::shared_state(
+    std::shared_ptr<const void> key,
+    const std::function<std::shared_ptr<void>()>& create
+)
+{
+    if (!key || !create)
+    {
+        throw std::invalid_argument("invalid runtime service");
+    }
+    std::scoped_lock lock(services_mutex_);
+    auto found = services_.find(key);
+    if (found != services_.end())
+    {
+        return found->second;
+    }
+    auto service = create();
+    if (!service)
+    {
+        throw std::invalid_argument("null runtime service");
+    }
+    services_.emplace(std::move(key), service);
+    return service;
+}
 
 void runtime::stop() noexcept
 {

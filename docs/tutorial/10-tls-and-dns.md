@@ -5,8 +5,7 @@
 A network address tells you where to connect. A TLS peer name tells you which identity to verify. Keep the two
 apart: a resolved IP address does not replace the original hostname.
 
-Both modules are optional. Configure the `hello` project with them before you start; xmake downloads c-ares and
-OpenSSL the first time:
+Both modules are optional. Configure the `hello` project with them before you start; xmake downloads OpenSSL the first time:
 
 ```sh
 xmake f -m release --tests=n --examples=n --dns=y --tls=y -y

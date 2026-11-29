@@ -1,208 +1,71 @@
-<!-- source-hash: 2e344c94c92a -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
 
-## 概述
+## 概览
 
-DNS 模块在 PACE 反应器上异步地把主机名解析为数字 IPv4 和 IPv6 地址，底层使用 [c-ares](https://c-ares.org/)，不需要
-解析线程。
+启用 `--dns=y` 并依赖 `pace_dns`，即可使用 PACE 的异步存根解析器。地址查询优先处理数字地址和 hosts 条目，再向配置的递归服务器发送请求。系统配置和 hosts 文件同步读取，网络 I/O、重试和截止时间由反应器驱动。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/dns.hpp>` | `pace_dns` | `--dns=y` |
-
-`<pace/dns.hpp>` 包含 `<pace/dns/resolver.hpp>`。该构建选项定义 `PACE_HAS_DNS` 并链接 c-ares；关闭时头文件不声明
-任何内容，TCP 和 UDP 模块也从不依赖解析器。启用 `--modules=y` 时，这些名字由 `import pace.dns;` 导出。仓库中的示例
-是 `examples/tutorial_dns.cpp`：`xmake run tutorial_dns` 解析 `127.0.0.1`，不需要网络；
-`xmake run tutorial_dns example.com` 使用系统配置的域名服务器。
-
-## 概要
+## 示例
 
 ```cpp
 #include <pace/dns.hpp>
-#include <pace/net.hpp>
-#include <pace/runtime.hpp>
-
-#include <iostream>
 
 pace::task<void> lookup(pace::io_context& io)
 {
-    const auto answer = co_await pace::dns::resolve(io, "localhost", pace::dns::family::any);
-    for (const auto& address : answer.addresses)
-    {
-        std::cout << (address.type == pace::dns::family::ipv4 ? "IPv4 " : "IPv6 ") << address.text << '\n';
-    }
-    if (!answer.addresses.empty())
-    {
-        pace::tcp::endpoint server{answer.addresses.front().text, 80};
-        std::cout << "would connect to " << server.address << '\n';
-    }
-}
-
-int main()
-{
-    pace::run(lookup);
+    pace::dns::resolver resolver(io);
+    auto addresses = co_await resolver.resolve("example.com.");
+    auto bindings = co_await resolver.query("example.com.", pace::dns::record_type::https);
 }
 ```
-
-## 类型
-
-### `family`
-
-```cpp
-enum class family
-{
-    any,
-    ipv4,
-    ipv6
-};
-```
-
-请求的地址族：`any` 查询 A 和 AAAA 记录，`ipv4` 只查 A，`ipv6` 只查 AAAA。结果中的每个地址是 `ipv4` 或 `ipv6`，
-从不为 `any`。
-
-### `address`
-
-```cpp
-struct address
-{
-    family type = family::ipv4;
-    std::string text;
-};
-```
-
-一个解析得到的地址：`type` 是它的地址族，`text` 是它的数字文本，可以直接用于
-[`tcp::endpoint`](../net/tcp.zh.md) 或 [`udp::endpoint`](../net/udp.zh.md)。
-
-### `result`
-
-```cpp
-struct result
-{
-    std::string canonical_name;
-    std::vector<address> addresses;
-};
-```
-
-`canonical_name` 是查询报告的规范名（经过 CNAME 之后），`addresses` 是去重后的地址，顺序与 c-ares 返回的相同（不做
-RFC 6724 排序）。成功的查询总是至少有一个地址。选择哪个地址、依次尝试多个地址、以及 IPv4 与 IPv6 的连接竞速，都由
-应用负责。
-
-### `options`
-
-```cpp
-struct options
-{
-    std::chrono::milliseconds timeout{5000};
-    unsigned tries = 2;
-    std::string servers;
-};
-```
-
-| 成员 | 含义 |
-|:--|:--|
-| `timeout` | 整个查询（包括重试）的时间上限。必须为正，且不超过 24 小时 |
-| `tries` | 每个域名服务器的尝试次数（c-ares 的 `tries`），1 到 10。每次尝试最多等待 1 s（`timeout` 更短时取 `timeout`） |
-| `servers` | 为空时使用系统配置。否则是以逗号分隔的数字服务器地址，可带端口，例如 `127.0.0.1:5353,[::1]:5353`；不能是主机名 |
-
-无效的选项由 `resolver` 构造函数抛出 `std::invalid_argument`。搜索域扩展已禁用：请传入要解析的完整名字。hosts 文件
-仍会被查询。
-
-### `resolver`
-
-```cpp
-class resolver
-{
-public:
-    explicit resolver(io_context& io, options configuration = {});
-    ~resolver();
-    resolver(const resolver&) = delete;
-    resolver& operator=(const resolver&) = delete;
-    task<result> resolve(std::string hostname, family requested = family::any);
-    void cancel() noexcept;
-    io_context& context() const noexcept;
-};
-```
-
-绑定到一个 `io_context`、同一时间只执行一个查询的解析器。不可复制，也不可移动。
-
-- `resolve(hostname, requested)` 查询 `hostname` 并返回其地址。任务拥有这个名字。数字地址和 hosts 文件中的条目
-  不发送 DNS 报文即可完成。开始查询时会同步读取系统解析器配置和 hosts 配置；之后的网络等待和重试都在反应器的就绪
-  通知和定时器上进行。DNS 报文解析、CNAME 链以及从 UDP 回退到 TCP 都由 c-ares 处理。主机名必须是 1 到 253 字节，
-  不含空格或控制字符（否则 `std::invalid_argument`）。
-- `cancel()` 取消正在进行的查询（如果有），该查询随后抛出 `operation_canceled`。尚未开始的查询不受影响。
-- `context()` 返回所属上下文。
-
-查询失败、超时或被取消之后，解析器仍可用于下一次查询。
-
-## 函数
 
 ### `resolve`
 
-```cpp
-task<result> resolve(io_context& io, std::string hostname, family requested = family::any, options configuration = {});
-task<result> resolve(std::string hostname, family requested = family::any, options configuration = {});
-```
+`dns::resolve(hostname, family, options)` 在当前上下文上做一次查询，也可用第一个参数显式指定上下文。任务持有查询参数。默认的 `family::any` 会并发查询 IPv4 和 IPv6。成功返回的 `dns::result` 包含规范名 `canonical_name` 和至少一个去重后的数字地址。
 
-一次性查询：任务在完成前拥有一个 `resolver`、名字和选项，因此可以与其他 `resolve` 调用并发执行。不带 `io` 的重载
-使用运行该任务的上下文，在任务开始时读取；在运行中的上下文之外，请把它交给 `pace::run`，例如
-`pace::run(pace::dns::resolve("127.0.0.1"))`。需要 `cancel()` 时请使用显式的 `resolver`。`resolve` 不选择端口、不
-建立连接，也不尝试多个地址。
+要建立连接，可直接调用 `tcp::connect(hostname, port, client_options)`。它并发解析两个地址族。如果 IPv4 先回答，最多等待 IPv6 50 ms；之后交替使用两个族的可用地址，前一连接仍在等待时，间隔 250 ms 启动下一次尝试。首个连接成功后取消其余尝试并返回套接字。
+
+### `resolver`
+
+一个解析器可以在所属上下文并发执行多个 `resolve` 和 `query`。`cancel()` 或析构会取消当前所有查询。单个任务可通过继承的取消令牌取消。`context()` 返回所属上下文，该上下文须比查询任务长寿。
+
+### `query`
+
+`resolver.query(name, record_type)` 返回 `answer`，包含规范名和匹配的 IN 记录。每条记录都带有所有者名称、类型、以秒计的 TTL 和数据。
+
+| 类型 | `record::data` 的值 |
+|:--|:--|
+| A、AAAA | 数字地址字符串 |
+| CNAME、PTR | 目标名称字符串 |
+| TXT | 二进制字符串数组，保留各段边界 |
+| MX | `mail_exchange`，包含优先级和邮件交换主机 |
+| SRV | `service_location`，包含优先级、权重、端口和目标 |
+| HTTPS、SVCB | `service_binding`，包含优先级、目标和按键排序的原始二进制参数 |
+
+地址和指定类型的查询会跟随 CNAME 链。直接查询 CNAME 会返回别名记录。以点结尾的名称按绝对名称处理。查询 PTR 时请传入反向 DNS 名称。
+
+### `options`
+
+| 成员 | 行为 |
+|:--|:--|
+| `servers` | 空值使用系统配置。显式传入逗号分隔的数字端点（如 `127.0.0.1:5353,[::1]:5353`）会覆盖系统配置并按原名查询 |
+| `timeout` | 包含重试的总期限，默认 5 秒，允许 (0, 24 小时] |
+| `tries` | 可选的每服务器尝试次数，范围 1–10。缺省取系统配置，回退值为 2 |
+| `randomize_case` | 随机化问题中 ASCII 字母的大小写，并要求应答原样回显；默认关闭 |
+| `max_ttl` | 正负缓存的生存时间上限，默认 1 小时；设为零可绕过缓存 |
+| `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
+| `upstream` | 可选的加密传输，须同时指定数字服务器端点 |
+
+Unix 读取 `/etc/resolv.conf` 中的 nameserver、search/domain、ndots、timeout、attempts、rotate。macOS 还会通过 SystemConfiguration 获取全局 DNS 设置，Windows 通过 GetAdaptersAddresses 获取活动网卡的 DNS 服务器和后缀。各平台均支持 hosts 文件。
+
+默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。UDP 应答被截断时，会向同一服务器发起 TCP 查询；后续回退可复用该连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。
+
+## DNS over TLS
+
+启用 `--dns=y --native_tls=y` 并依赖 `pace_dns_encrypted`。将 `options.upstream` 设为 `dns::dns_over_tls("resolver.example", tls_config)`，同时在 `options.servers` 中填入服务器的数字地址。默认端口为 853。私有 CA 可通过 `tls::config::trust` 配置。证书验证或传输失败会返回给调用方。
 
 ### `error_category`
 
-```cpp
-const std::error_category& error_category() noexcept;
-```
+DNS 错误抛出 `std::system_error`，类别为 `dns::error_category()`，名称为 `pace.dns`。常见数值为 1（无该类型数据）、3（SERVFAIL）、4（NXDOMAIN）、6（REFUSED）、10（应答格式错误）。取消和超时分别报告 `std::errc::operation_canceled` 和 `std::errc::timed_out`。无效的配置或名称抛出 `std::invalid_argument`，在错误的上下文执行查询会抛出 `std::logic_error`。
 
-DNS 失败所用的错误类别（`name()` 为 `"pace.dns"`）。其取值是 c-ares 状态码（`ARES_ENOTFOUND`、`ARES_ENODATA`、
-`ARES_ESERVFAIL`、`ARES_EREFUSED` 等），`message()` 返回 c-ares 的描述。
-
-## 错误
-
-| 情形 | 异常 |
-|:--|:--|
-| 无效的 `options` | `resolver` 构造函数抛出 `std::invalid_argument` |
-| 主机名为空、过长或格式错误，`family` 取值无效 | `std::invalid_argument` |
-| 同一解析器上已有查询时再次 `resolve` | `std::logic_error` |
-| 在解析器所属上下文之外执行 `resolve` | `std::logic_error` |
-| 名字不存在、没有所请求地址族的地址、服务器失败、拒绝、应答格式错误 | `dns::error_category()` 中带 c-ares 状态码的 `std::system_error` |
-| `cancel()`、解析器被销毁、上下文停止，或等待方任务被取消 | `std::system_error`（`std::errc::operation_canceled`） |
-| `options::timeout` 或等待方任务的截止时间到期 | `std::system_error`（`std::errc::timed_out`） |
-
-名字存在但没有所请求地址族的地址时，报告 `ARES_ENODATA`。
-
-## 线程与并发
-
-- `resolve` 必须在解析器所属的上下文上执行。`cancel()` 和析构函数必须在该上下文上执行，或在它未运行时执行。
-- 一个解析器同时只允许一个查询。并发查询请使用多个 `resolver` 对象，或者使用各自拥有解析器的自由函数 `resolve`。
-
-## 生命周期与所有权
-
-- `io_context` 的寿命必须长于所有查询任务，包括已销毁的解析器发起的任务。
-- `resolve` 拥有它的主机名和查询状态；该状态由任务共享，即使 `resolver` 被销毁也仍然有效。销毁解析器会取消正在进行
-  的查询。
-- 查询结束后，内部的定时器协程可能还会持有已完成的查询状态最多 100 ms。这段时间内它不持有任何 DNS 套接字。
-
-## 限制与默认值
-
-| 项目 | 默认值或上限 |
-|:--|:--|
-| `options::timeout` | 5 s；允许范围 (0, 24 h] |
-| `options::tries` | 2；允许 1–10 |
-| 每次尝试的等待时间 | min(1 s, `timeout`) |
-| `options::servers` | 空（使用系统配置） |
-| 主机名长度 | 1–253 字节 |
-| 每个 `resolver` 同时进行的查询 | 1 |
-| 搜索域扩展 | 禁用 |
-| 查询定时器保留已完成状态的时间 | 最多 100 ms |
-
-## 参见
-
-- 连接解析结果用 [TCP](../net/tcp.zh.md)、[UDP](../net/udp.zh.md)
-- [TLS](../tls/README.zh.md)：对端名字与数字地址分开传入
-- [HTTP 客户端](../http/clients.zh.md)，它们用本模块解析 URL 中的主机名
-- 截止时间见[结构化并发](../runtime/structured-concurrency.zh.md)
-- 教程：[TLS 与 DNS](../../tutorial/10-tls-and-dns.zh.md)
-- c-ares：[事件循环集成](https://c-ares.org/docs.html)、[`ares_getaddrinfo`](https://c-ares.org/docs/ares_getaddrinfo.html)
+参见 [DNS 与 TLS 教程](../../tutorial/10-tls-and-dns.zh.md)和 [TCP 参考](../net/tcp.zh.md)。

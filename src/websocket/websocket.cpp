@@ -12,13 +12,7 @@
 #include <limits>
 #include <type_traits>
 #include <utility>
-#if defined(_WIN32)
-#include <bcrypt.h>
-#elif defined(__linux__)
-#include <sys/random.h>
-#else
-#include <cstdlib>
-#endif
+#include "runtime/random_bytes.hpp"
 
 namespace pace::websocket
 {
@@ -50,32 +44,6 @@ void apply_mask(std::span<char> bytes, const char* key)
 [[noreturn]] void invalid(const char* text, std::uint16_t code = 1002)
 {
     throw protocol_error(code, text);
-}
-
-void random_bytes(std::span<unsigned char> bytes)
-{
-#if defined(_WIN32)
-    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
-    {
-        throw std::runtime_error("WebSocket secure random generation failed");
-    }
-#elif defined(__linux__)
-    while (!bytes.empty())
-    {
-        const auto count = ::getrandom(bytes.data(), bytes.size(), 0);
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (count <= 0)
-        {
-            throw std::system_error(errno, std::generic_category(), "WebSocket getrandom");
-        }
-        bytes = bytes.subspan(static_cast<std::size_t>(count));
-    }
-#else
-    ::arc4random_buf(bytes.data(), bytes.size());
-#endif
 }
 
 std::string base64(std::span<const unsigned char> bytes)
@@ -598,7 +566,7 @@ struct basic_stream<Transport>::implementation
         std::array<unsigned char, 4> key{};
         if (mask)
         {
-            random_bytes(key);
+            pace::random_bytes(key);
             output.append(reinterpret_cast<const char*>(key.data()), key.size());
         }
         const auto start = output.size();
@@ -869,7 +837,7 @@ task<void> basic_stream<T>::handshake(std::string host, std::string target, std:
         }
         validate_protocols(protocols);
         std::array<unsigned char, 16> nonce{};
-        random_bytes(nonce);
+        pace::random_bytes(nonce);
         const auto key = base64(nonce);
         std::string request =
             "GET " + target + " HTTP/1.1\r\nHost: " + host

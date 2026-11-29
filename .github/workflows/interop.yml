@@ -48,6 +48,27 @@ jobs:
           name: interop-results
           path: interop-results/
           if-no-files-found: warn
+  dns:
+    name: DNS and DoT peers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - name: Install DNS peers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unbound knot-resolver
+          curl -fsSL -o "$RUNNER_TEMP/coredns.tgz" https://github.com/coredns/coredns/releases/download/v1.15.0/coredns_1.15.0_linux_amd64.tgz
+          echo "2495c5b8f3fab6d0a336c397f1227b75406d86e6ec7125744a29df9e936ab8cd  $RUNNER_TEMP/coredns.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/coredns.tgz" -C "$RUNNER_TEMP" coredns
+      - name: Verify local UDP and authenticated TLS resolution
+        run: |
+          xmake f -c -m debug --dns=y --native_tls=y --tests=y --examples=n -y
+          xmake build -y pace_dns_client
+          python3 tests/interop/dns_peers.py build/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns"
   native-tls:
     name: Native TLS / ${{ matrix.crypto }}
     runs-on: ubuntu-24.04

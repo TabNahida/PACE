@@ -1,26 +1,33 @@
 #include <pace/dns/resolver.hpp>
-#ifdef PACE_HAS_DNS
-#include <ares.h>
-#if !defined(_WIN32)
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#endif
-#include <algorithm>
-#include <climits>
-#include <coroutine>
-#include <exception>
-#include <map>
-#include <stdexcept>
-#include <utility>
+#include <pace/net/udp.hpp>
+#include <pace/runtime/ascii.hpp>
+#include <pace/runtime/task_group.hpp>
+#include "dns/cache.hpp"
+#include "dns/configuration.hpp"
+#include "dns/stream_exchange.hpp"
+#include "dns/transport.hpp"
+#include "runtime/random_bytes.hpp"
+
+#include <list>
+#include <set>
 
 namespace pace::dns
 {
 namespace
 {
+enum status
+{
+    no_data = 1,
+    format_error = 2,
+    server_failure = 3,
+    not_found = 4,
+    not_implemented = 5,
+    refused = 6,
+    bad_response = 10
+};
+
 class category final : public std::error_category
 {
-public:
     const char* name() const noexcept override
     {
         return "pace.dns";
@@ -28,434 +35,114 @@ public:
 
     std::string message(int value) const override
     {
-        return ares_strerror(value);
+        switch (value)
+        {
+            case no_data:
+                return "no records of the requested type";
+            case format_error:
+                return "query format error";
+            case server_failure:
+                return "server failure";
+            case not_found:
+                return "name does not exist";
+            case not_implemented:
+                return "query not implemented";
+            case refused:
+                return "query refused";
+            default:
+                return "invalid DNS response";
+        }
     }
 };
 
-void check_status(int status)
+bool missing(std::error_code ec)
 {
-    if (status != ARES_SUCCESS)
-    {
-        throw std::system_error(status, error_category(), "DNS resolver");
-    }
+    return ec.category() == error_category() && (ec.value() == no_data || ec.value() == not_found);
 }
 
-void initialize()
+task<wire::message> udp_query(const tcp::endpoint& server, const wire::question& q, bool strict)
 {
-    initialize_sockets();
-
-    struct library
+    udp::socket socket(this_context(), server.family);
+    for (unsigned attempt = 0;; ++attempt)
     {
-        library()
-        {
-            check_status(ares_library_init(ARES_LIB_INIT_ALL));
-        }
-
-        library(const library&) = delete;
-        library& operator=(const library&) = delete;
-
-        ~library()
-        {
-            ares_library_cleanup();
-        }
-    };
-
-    static library instance;
-    (void)instance;
-}
-
-struct lookup : std::enable_shared_from_this<lookup>
-{
-    struct socket_state
-    {
-        ares_socket_t fd{};
-        bool alive = true, readable = false, writable = false;
-        bool reader = false, writer = false;
-    };
-
-    io_context& io;
-    ares_channel_t* channel = nullptr;
-    std::map<ares_socket_t, std::shared_ptr<socket_state>> sockets;
-    std::chrono::steady_clock::time_point deadline;
-    result value;
-    std::exception_ptr failure;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    bool done = false, cleaning = false;
-
-    explicit lookup(io_context& context)
-        : io(context)
-    {
-    }
-
-    lookup(const lookup&) = delete;
-    lookup& operator=(const lookup&) = delete;
-
-    ~lookup()
-    {
-        cleanup();
-    }
-
-    void cleanup() noexcept
-    {
-        if (cleaning)
-        {
-            return;
-        }
-        cleaning = true;
-        for (auto& [fd, state] : sockets)
-        {
-            state->alive = false;
-            io.release_socket(static_cast<native_socket_type>(fd));
-        }
-        if (channel)
-        {
-            auto* old = std::exchange(channel, nullptr);
-            ares_destroy(old);
-        }
-        sockets.clear();
-        cleaning = false;
-    }
-
-    void finish() noexcept
-    {
-        if (!done && !failure)
-        {
-            return;
-        }
-        done = true;
-        cleanup();
-        // Resume only after leaving c-ares: callbacks never resume user code.
-        if (auto waiting = std::exchange(continuation, {}))
-        {
-            waiting.resume();
-        }
-    }
-
-    void cancel(std::errc reason) noexcept
-    {
-        if (done)
-        {
-            return;
-        }
-        error = std::make_error_code(reason);
-        done = true;
-        finish();
-    }
-
-    static void socket_changed(void* pointer, ares_socket_t fd, int read, int write) noexcept
-    {
-        auto& self = *static_cast<lookup*>(pointer);
-        if (self.cleaning)
-        {
-            return;
-        }
+        std::array<unsigned char, 2> entropy{};
+        random_bytes(entropy);
+        auto port = static_cast<std::uint16_t>(49152 + ((entropy[0] & 63) << 8) + entropy[1]);
         try
         {
-            auto found = self.sockets.find(fd);
-            if (!read && !write)
-            {
-                if (found != self.sockets.end())
-                {
-                    found->second->alive = false;
-                    // c-ares emits NONE immediately before closing this socket.
-                    self.io.release_socket(static_cast<native_socket_type>(fd));
-                    self.sockets.erase(found);
-                }
-                return;
-            }
-            if (found == self.sockets.end())
-            {
-                auto state = std::make_shared<socket_state>();
-                state->fd = fd;
-                found = self.sockets.emplace(fd, std::move(state)).first;
-            }
-            auto& state = *found->second;
-            if ((state.readable && !read) || (state.writable && !write))
-            {
-                self.io.cancel(static_cast<native_socket_type>(fd));
-            }
-            state.readable = read != 0;
-            state.writable = write != 0;
-        }
-        catch (...)
-        {
-            self.failure = std::current_exception();
-        }
-    }
-
-    static void resolved(void* pointer, int status, int, ares_addrinfo* addresses) noexcept
-    {
-        auto& self = *static_cast<lookup*>(pointer);
-        if (!self.done)
-        {
-            try
-            {
-                if (status == ARES_ECANCELLED || status == ARES_EDESTRUCTION)
-                {
-                    self.error = std::make_error_code(std::errc::operation_canceled);
-                }
-                else if (status != ARES_SUCCESS)
-                {
-                    self.error = {status, error_category()};
-                }
-                else
-                {
-                    if (addresses && addresses->name)
-                    {
-                        self.value.canonical_name = addresses->name;
-                    }
-                    for (auto* node = addresses ? addresses->nodes : nullptr; node; node = node->ai_next)
-                    {
-                        char text[INET6_ADDRSTRLEN]{};
-                        const void* bytes = nullptr;
-                        family type;
-                        if (node->ai_family == AF_INET)
-                        {
-                            type = family::ipv4;
-                            bytes = &reinterpret_cast<const sockaddr_in*>(node->ai_addr)->sin_addr;
-                        }
-                        else if (node->ai_family == AF_INET6)
-                        {
-                            type = family::ipv6;
-                            bytes = &reinterpret_cast<const sockaddr_in6*>(node->ai_addr)->sin6_addr;
-                        }
-                        else
-                        {
-                            continue;
-                        }
-                        if (!ares_inet_ntop(node->ai_family, bytes, text, sizeof(text)))
-                        {
-                            throw std::runtime_error("DNS address conversion failed");
-                        }
-                        if (std::none_of(
-                                self.value.addresses.begin(),
-                                self.value.addresses.end(),
-                                [&](const address& item) { return item.type == type && item.text == text; }
-                            ))
-                        {
-                            self.value.addresses.push_back({type, text});
-                        }
-                    }
-                    if (self.value.addresses.empty())
-                    {
-                        self.error = {ARES_ENODATA, error_category()};
-                    }
-                }
-            }
-            catch (...)
-            {
-                self.failure = std::current_exception();
-            }
-            self.done = true;
-        }
-        if (addresses)
-        {
-            ares_freeaddrinfo(addresses);
-        }
-    }
-
-    void arm()
-    {
-        if (done || failure)
-        {
-            finish();
-            return;
-        }
-        for (auto& [fd, state] : sockets)
-        {
-            (void)fd;
-            if (state->readable && !state->reader)
-            {
-                state->reader = true;
-                try
-                {
-                    io.spawn(watch(shared_from_this(), state, false));
-                }
-                catch (...)
-                {
-                    state->reader = false;
-                    throw;
-                }
-            }
-            if (state->writable && !state->writer)
-            {
-                state->writer = true;
-                try
-                {
-                    io.spawn(watch(shared_from_this(), state, true));
-                }
-                catch (...)
-                {
-                    state->writer = false;
-                    throw;
-                }
-            }
-        }
-    }
-
-    void process(ares_socket_t read, ares_socket_t write) noexcept
-    {
-        if (done)
-        {
-            return;
-        }
-        try
-        {
-            ares_process_fd(channel, read, write);
-            if (!done && !failure)
-            {
-                arm();
-            }
-        }
-        catch (...)
-        {
-            failure = std::current_exception();
-        }
-        finish();
-    }
-
-    static task<void> watch(std::shared_ptr<lookup> self, std::shared_ptr<socket_state> socket, bool writable)
-    {
-        auto& active = writable ? socket->writer : socket->reader;
-
-        struct reset
-        {
-            bool& value;
-
-            explicit reset(bool& flag) noexcept
-                : value(flag)
-            {
-            }
-
-            reset(const reset&) = delete;
-            reset& operator=(const reset&) = delete;
-
-            ~reset()
-            {
-                value = false;
-            }
-        } guard{active};
-
-        try
-        {
-            while (!self->done && socket->alive && (writable ? socket->writable : socket->readable))
-            {
-                try
-                {
-                    if (writable)
-                    {
-                        co_await self->io.wait_writable(static_cast<native_socket_type>(socket->fd));
-                    }
-                    else
-                    {
-                        co_await self->io.wait_readable(static_cast<native_socket_type>(socket->fd));
-                    }
-                }
-                catch (const std::system_error& e)
-                {
-                    if (e.code() != std::errc::operation_canceled)
-                    {
-                        throw;
-                    }
-                    if (self->io.stopped())
-                    {
-                        self->cancel(std::errc::operation_canceled);
-                    }
-                    continue;
-                }
-                if (self->done || !socket->alive)
-                {
-                    break;
-                }
-                self->process(writable ? ARES_SOCKET_BAD : socket->fd, writable ? socket->fd : ARES_SOCKET_BAD);
-            }
-        }
-        catch (...)
-        {
-            self->failure = std::current_exception();
-            self->finish();
-        }
-    }
-
-    static task<void> timer(std::shared_ptr<lookup> self)
-    {
-        try
-        {
-            while (!self->done)
-            {
-                const auto now = std::chrono::steady_clock::now();
-                if (now >= self->deadline)
-                {
-                    self->cancel(std::errc::timed_out);
-                    break;
-                }
-                // This coroutine also propagates context shutdown to lookups.
-                // A short cap bounds retention of completed operation state.
-                timeval maximum{0, 100000};
-                timeval next{};
-                const auto* wait = ares_timeout(self->channel, &maximum, &next);
-                auto delay = std::chrono::microseconds(wait->tv_sec * 1000000LL + wait->tv_usec);
-                delay = std::min(delay, std::chrono::duration_cast<std::chrono::microseconds>(self->deadline - now));
-                co_await self->io.sleep_for(std::max(delay, std::chrono::microseconds(1)));
-                if (!self->done)
-                {
-                    if (std::chrono::steady_clock::now() >= self->deadline)
-                    {
-                        self->cancel(std::errc::timed_out);
-                    }
-                    else
-                    {
-                        self->process(ARES_SOCKET_BAD, ARES_SOCKET_BAD);
-                    }
-                }
-            }
+            socket.bind({server.family == address_family::ipv6 ? "::" : "0.0.0.0", port});
+            break;
         }
         catch (const std::system_error& e)
         {
-            if (e.code() == std::errc::operation_canceled)
+            if (attempt >= 15 || (e.code() != std::errc::address_in_use && e.code() != std::errc::permission_denied))
             {
-                self->cancel(std::errc::operation_canceled);
-            }
-            else
-            {
-                self->failure = std::current_exception();
-                self->finish();
+                throw;
             }
         }
-        catch (...)
+    }
+    co_await socket.send_to(as_bytes(q.packet), {server.address, server.port, server.family, server.scope_id});
+    auto token = co_await this_task::cancellation();
+    for (;;)
+    {
+        token.throw_if_cancelled();
+        auto packet = co_await socket.receive(65535);
+        if (packet.sender.address != server.address || packet.sender.port != server.port
+            || packet.sender.scope_id != server.scope_id || packet.data.size() < 2
+            || packet.data.compare(0, 2, q.packet, 0, 2) != 0)
         {
-            self->failure = std::current_exception();
-            self->finish();
+            continue;
+        }
+        auto msg = wire::decode(packet.data);
+        if (wire::matches(msg, q, strict))
+        {
+            co_return msg;
+        }
+    }
+}
+
+// A resolver can synchronously cancel its public tasks even while their I/O is unwinding on the reactor.
+// Every worker owns its inputs until completion and never writes into a caller's coroutine frame.
+struct pending
+{
+    cancellation_source source;
+    std::coroutine_handle<> waiter{};
+    bool canceled = false;
+
+    void wake()
+    {
+        if (auto handle = std::exchange(waiter, {}))
+        {
+            handle.resume();
         }
     }
 
-    struct completion
+    void cancel()
     {
-        lookup& state;
-        io_context::cancellation_handle registration{};
+        canceled = true;
+        source.request_cancellation();
+        wake();
+    }
+};
+
+template <class T>
+struct completion : pending
+{
+    std::optional<T> value;
+    std::exception_ptr failure;
+
+    struct wait
+    {
+        completion& owner;
 
         bool await_ready() const noexcept
         {
-            return state.done;
+            return owner.canceled || owner.value || owner.failure;
         }
 
-        template <class P>
-        void await_suspend(std::coroutine_handle<P> continuation)
+        void await_suspend(std::coroutine_handle<> h) const noexcept
         {
-            if constexpr (requires { continuation.promise().cancellation; })
-            {
-                registration = state.io.on_cancel(
-                    continuation.promise().cancellation,
-                    [owner = state.shared_from_this()](std::error_code error)
-                    {
-                        owner->cancel(
-                            error == std::errc::timed_out ? std::errc::timed_out : std::errc::operation_canceled
-                        );
-                    }
-                );
-            }
-            state.continuation = continuation;
+            owner.waiter = h;
         }
 
         void await_resume() const noexcept
@@ -463,6 +150,33 @@ struct lookup : std::enable_shared_from_this<lookup>
         }
     };
 };
+
+template <class T, class Factory>
+task<void> run_lookup(std::shared_ptr<completion<T>> op, Factory factory, operation_options budget)
+{
+    try
+    {
+        op->value.emplace(co_await with_options(std::move(factory), std::move(budget)));
+    }
+    catch (...)
+    {
+        op->failure = std::current_exception();
+    }
+    op->wake();
+}
+
+std::uint32_t negative_ttl(const wire::message& msg, const std::string& name)
+{
+    for (const auto& soa : msg.negative)
+    {
+        auto zone = ascii::to_lower(soa.zone);
+        if (zone == "." || name == zone || name.ends_with("." + zone))
+        {
+            return soa.ttl;
+        }
+    }
+    return 0;
+}
 } // namespace
 
 const std::error_category& error_category() noexcept
@@ -474,27 +188,335 @@ const std::error_category& error_category() noexcept
 struct resolver::implementation
 {
     io_context& io;
-    options configuration;
-    std::weak_ptr<lookup> active;
-    bool busy = false, closed = false;
+    options settings;
+    std::list<std::shared_ptr<pending>> active;
+    stream_pool<tcp::stream> tcp_pool;
+    transport::driver encrypted;
+    bool closed = false;
 
     implementation(io_context& context, options value)
         : io(context)
-        , configuration(std::move(value))
+        , settings(std::move(value))
     {
+    }
+
+    template <class T, class Factory>
+    task<T> submit(Factory factory)
+    {
+        if (io_context::current() != &io)
+        {
+            throw std::logic_error("DNS lookup must run on its owning io_context");
+        }
+        if (closed || io.stopped())
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        auto op = std::make_shared<completion<T>>();
+        auto parent = co_await this_task::cancellation();
+        op->source.link(parent);
+        operation_options budget{op->source.token(), earlier(parent.expires(), deadline::after(settings.timeout))};
+        auto pos = active.insert(active.end(), op);
+        try
+        {
+            io.spawn(run_lookup(op, std::move(factory), std::move(budget)));
+        }
+        catch (...)
+        {
+            active.erase(pos);
+            throw;
+        }
+        co_await typename completion<T>::wait{*op};
+        if (op->canceled)
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        active.erase(pos);
+        if (op->failure)
+        {
+            std::rethrow_exception(op->failure);
+        }
+        co_return std::move(op->value.value());
+    }
+
+    task<wire::message> exchange(const tcp::endpoint& server, const wire::question& q)
+    {
+        if (encrypted)
+        {
+            co_return co_await encrypted(server, q, settings.randomize_case);
+        }
+        auto msg = co_await udp_query(server, q, settings.randomize_case);
+        if (!(msg.flags & 0x0200))
+        {
+            co_return msg;
+        }
+        co_return co_await tcp_pool
+            .exchange(server, q, settings.randomize_case, [](const tcp::endpoint& peer) { return tcp::connect(peer); });
+    }
+
+    task<wire::message> ask(const system_config& config, const std::string& name, record_type type, std::size_t start)
+    {
+        auto parent = co_await this_task::cancellation();
+        std::exception_ptr failure;
+        for (unsigned attempt = 0; attempt < config.attempts; ++attempt)
+        {
+            for (std::size_t i = 0; i < config.servers.size(); ++i)
+            {
+                parent.throw_if_cancelled();
+                auto question = wire::encode(name, type, settings.randomize_case);
+                try
+                {
+                    auto msg = co_await with_deadline(
+                        deadline::after(config.attempt_timeout),
+                        exchange(config.servers[(start + i) % config.servers.size()], question)
+                    );
+                    if (msg.rcode == 0 || msg.rcode == 3)
+                    {
+                        co_return msg;
+                    }
+                    int code = msg.rcode <= 5 ? static_cast<int>(msg.rcode + 1) : bad_response;
+                    throw std::system_error(code, error_category());
+                }
+                catch (const std::system_error& e)
+                {
+                    if (io.stopped() || e.code() == std::errc::operation_canceled)
+                    {
+                        throw;
+                    }
+                    failure = std::current_exception();
+                }
+            }
+        }
+        std::rethrow_exception(failure);
+    }
+
+    task<cache_entry> follow(const system_config& config, std::string name, record_type type, std::size_t first)
+    {
+        std::set<std::string> visited{name};
+        cache_entry out;
+        out.ttl = UINT32_MAX;
+        for (;;)
+        {
+            auto msg = co_await ask(config, name, type, first);
+            bool followed = false;
+            for (;;)
+            {
+                const record* alias = nullptr;
+                for (const auto& rr : msg.records)
+                {
+                    if (!ascii::iequals(rr.owner, name))
+                    {
+                        continue;
+                    }
+                    if (rr.type == type && !msg.rcode)
+                    {
+                        out.ttl = std::min(out.ttl, rr.ttl);
+                        out.value.records.push_back(rr);
+                    }
+                    else if (rr.type == record_type::cname)
+                    {
+                        alias = &rr;
+                    }
+                }
+                if (!out.value.records.empty())
+                {
+                    out.value.canonical_name = name;
+                    co_return out;
+                }
+                if (!alias || type == record_type::cname)
+                {
+                    break;
+                }
+                name = ascii::to_lower(std::get<std::string>(alias->data));
+                if (visited.size() >= 32 || !visited.insert(name).second)
+                {
+                    wire::malformed();
+                }
+                out.ttl = std::min(out.ttl, alias->ttl);
+                followed = true;
+            }
+            auto negative = negative_ttl(msg, name);
+            if (!followed || msg.rcode || negative)
+            {
+                out.ttl = std::min(out.ttl, negative);
+                out.error = msg.rcode ? not_found : no_data;
+                co_return out;
+            }
+        }
+    }
+
+    task<answer> query_name(const system_config& config, const std::string& name, record_type type)
+    {
+        static const auto key = std::make_shared<int>(0);
+        auto store = settings.shared_cache;
+        if (!store && settings.max_ttl.count())
+        {
+            store = std::static_pointer_cast<cache>(io.local_state(
+                key,
+                [&]
+                {
+                    if (auto* workers = io.worker_runtime())
+                    {
+                        return workers->shared_state(key, [&] { return std::make_shared<cache>(*workers); });
+                    }
+                    return std::shared_ptr<void>(std::make_shared<cache>(io));
+                }
+            ));
+        }
+        std::string servers;
+        for (const auto& server : config.servers)
+        {
+            servers += endpoint_key(server) + ",";
+        }
+        cache_key id{std::move(servers), ascii::to_lower(name), type, settings.upstream, settings.randomize_case};
+        auto entry = store && settings.max_ttl.count() ? store->impl_->get(id, settings.max_ttl) : std::nullopt;
+        if (!entry)
+        {
+            static const auto rotation = std::make_shared<int>(0);
+            std::size_t start = 0;
+            if (config.rotate)
+            {
+                start = (*std::static_pointer_cast<std::size_t>(
+                    io.local_state(rotation, [] { return std::make_shared<std::size_t>(0); })
+                ))++;
+            }
+            entry = co_await follow(config, id.name, type, start);
+            entry->ttl = static_cast<std::uint32_t>(std::min<std::int64_t>(entry->ttl, settings.max_ttl.count()));
+            if (entry->ttl && store)
+            {
+                store->impl_->put(std::move(id), *entry);
+            }
+        }
+        if (entry->error)
+        {
+            throw std::system_error(entry->error, error_category(), name);
+        }
+        co_return std::move(entry->value);
+    }
+
+    task<answer> search(std::string name, record_type type)
+    {
+        auto config = configuration_for(settings);
+        std::error_code error(no_data, error_category());
+        for (const auto& candidate : candidates(std::move(name), config))
+        {
+            try
+            {
+                co_return co_await query_name(config, candidate, type);
+            }
+            catch (const std::system_error& e)
+            {
+                if (!missing(e.code()))
+                {
+                    throw;
+                }
+                error = e.code();
+            }
+        }
+        throw std::system_error(error);
+    }
+
+    task<result> addresses(std::string hostname, family requested)
+    {
+        if (requested != family::any && requested != family::ipv4 && requested != family::ipv6)
+        {
+            throw std::invalid_argument("invalid DNS address family");
+        }
+        wire::validate_name(hostname);
+        if (auto ip = numeric_address(hostname))
+        {
+            if (requested != family::any && requested != ip->type)
+            {
+                throw std::system_error(no_data, error_category());
+            }
+            co_return result{hostname, {*ip}};
+        }
+        auto config = configuration_for(settings);
+        std::error_code last(no_data, error_category());
+        for (const auto& name : candidates(std::move(hostname), config))
+        {
+            if (auto hosts = hosts_lookup(name, requested))
+            {
+                co_return std::move(*hosts);
+            }
+            result resolved;
+            auto one = [&](record_type type) -> task<void>
+            {
+                try
+                {
+                    auto response = co_await query_name(config, name, type);
+                    resolved.canonical_name = std::move(response.canonical_name);
+                    for (auto& rr : response.records)
+                    {
+                        auto& text = std::get<std::string>(rr.data);
+                        if (std::none_of(
+                                resolved.addresses.begin(),
+                                resolved.addresses.end(),
+                                [&](const auto& a) { return a.text == text; }
+                            ))
+                        {
+                            resolved.addresses.push_back(
+                                {type == record_type::a ? family::ipv4 : family::ipv6, std::move(text)}
+                            );
+                        }
+                    }
+                }
+                catch (const std::system_error& e)
+                {
+                    if (e.code() == std::errc::operation_canceled)
+                    {
+                        throw;
+                    }
+                    if (missing(last) || !missing(e.code()))
+                    {
+                        last = e.code();
+                    }
+                }
+            };
+            if (requested == family::any)
+            {
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        (void)group.spawn(one(record_type::aaaa));
+                        co_await one(record_type::a);
+                    }
+                );
+            }
+            else
+            {
+                co_await one(requested == family::ipv4 ? record_type::a : record_type::aaaa);
+            }
+            if (!resolved.addresses.empty())
+            {
+                co_return resolved;
+            }
+            if (!missing(last))
+            {
+                break;
+            }
+        }
+        throw std::system_error(last);
     }
 };
 
 resolver::resolver(io_context& io, options configuration)
     : impl_(std::make_shared<implementation>(io, std::move(configuration)))
 {
-    const auto& value = impl_->configuration;
-    if (value.timeout.count() <= 0 || value.timeout > std::chrono::hours(24) || value.tries == 0 || value.tries > 10
-        || value.servers.find('\0') != std::string::npos)
+    const auto& o = impl_->settings;
+    if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || (o.tries && (!*o.tries || *o.tries > 10))
+        || o.max_ttl.count() < 0 || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty()))
     {
         throw std::invalid_argument("invalid DNS resolver options");
     }
-    initialize();
+    initialize_sockets();
+    if (o.upstream)
+    {
+        impl_->encrypted = o.upstream->create();
+    }
+    if (!o.servers.empty())
+    {
+        (void)configuration_for(o);
+    }
 }
 
 resolver::~resolver()
@@ -510,9 +532,11 @@ io_context& resolver::context() const noexcept
 
 void resolver::cancel() noexcept
 {
-    if (auto active = impl_->active.lock())
+    std::list<std::shared_ptr<pending>> batch;
+    batch.swap(impl_->active);
+    for (const auto& op : batch)
     {
-        active->cancel(std::errc::operation_canceled);
+        op->cancel();
     }
 }
 
@@ -523,94 +547,18 @@ task<result> resolver::resolve(std::string hostname, family requested)
 
 task<result> resolver::resolve_impl(std::shared_ptr<implementation> state, std::string hostname, family requested)
 {
-    if (io_context::current() != &state->io)
-    {
-        throw std::logic_error("DNS lookup must run on its owning io_context");
-    }
-    if (state->closed || state->io.stopped())
-    {
-        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
-    }
-    if (state->busy)
-    {
-        throw std::logic_error("DNS resolver permits one active lookup");
-    }
-    if (hostname.empty() || hostname.size() > 253 || hostname.find('\0') != std::string::npos
-        || std::any_of(hostname.begin(), hostname.end(), [](unsigned char c) { return c <= 32 || c == 127; })
-        || (requested != family::any && requested != family::ipv4 && requested != family::ipv6))
-    {
-        throw std::invalid_argument("invalid DNS hostname/family");
-    }
-    state->busy = true;
+    co_return co_await state->submit<result>([state, name = std::move(hostname), requested]() mutable
+                                             { return state->addresses(std::move(name), requested); });
+}
 
-    struct reset
-    {
-        implementation& state;
+task<answer> resolver::query(std::string name, record_type type)
+{
+    return query_impl(impl_, std::move(name), type);
+}
 
-        explicit reset(implementation& owner) noexcept
-            : state(owner)
-        {
-        }
-
-        reset(const reset&) = delete;
-        reset& operator=(const reset&) = delete;
-
-        ~reset()
-        {
-            state.active.reset();
-            state.busy = false;
-        }
-    } guard{*state};
-
-    auto operation = std::make_shared<lookup>(state->io);
-    state->active = operation;
-    try
-    {
-        ares_options config{};
-        config.sock_state_cb = lookup::socket_changed;
-        config.sock_state_cb_data = operation.get();
-        config.timeout = static_cast<int>(std::min<long long>(1000, state->configuration.timeout.count()));
-        config.tries = static_cast<int>(state->configuration.tries);
-        // Exact names avoid implicit search-domain traffic; hosts-file lookup
-        // still follows the system configuration. Disable speculative sorting.
-        config.flags = ARES_FLAG_NOSEARCH;
-        check_status(ares_init_options(
-            &operation->channel,
-            &config,
-            ARES_OPT_SOCK_STATE_CB | ARES_OPT_TIMEOUTMS | ARES_OPT_TRIES | ARES_OPT_FLAGS
-        ));
-        if (!state->configuration.servers.empty())
-        {
-            check_status(ares_set_servers_ports_csv(operation->channel, state->configuration.servers.c_str()));
-        }
-        operation->deadline = std::chrono::steady_clock::now() + state->configuration.timeout;
-        ares_addrinfo_hints hints{};
-        hints.ai_family = requested == family::ipv4 ? AF_INET : requested == family::ipv6 ? AF_INET6 : AF_UNSPEC;
-        hints.ai_flags = ARES_AI_NOSORT | ARES_AI_CANONNAME;
-        ares_getaddrinfo(operation->channel, hostname.c_str(), nullptr, &hints, lookup::resolved, operation.get());
-        if (!operation->done && !operation->failure)
-        {
-            operation->arm();
-            state->io.spawn(lookup::timer(operation));
-        }
-        operation->finish();
-        co_await lookup::completion{*operation};
-        if (operation->failure)
-        {
-            std::rethrow_exception(operation->failure);
-        }
-        if (operation->error)
-        {
-            throw std::system_error(operation->error, "resolve " + hostname);
-        }
-        co_return std::move(operation->value);
-    }
-    catch (...)
-    {
-        operation->done = true;
-        operation->cleanup();
-        throw;
-    }
+task<answer> resolver::query_impl(std::shared_ptr<implementation> state, std::string name, record_type type)
+{
+    co_return co_await state->submit<answer>([state, name = std::move(name), type]() mutable
+                                             { return state->search(std::move(name), type); });
 }
 } // namespace pace::dns
-#endif

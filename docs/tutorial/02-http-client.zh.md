@@ -75,7 +75,7 @@ auto reply = pace::http::fetch("http://127.0.0.1:8080/health", std::move(request
 
 ## 访问主机名和 HTTPS
 
-前面的 URL 都使用数字地址，默认构建即可支持。主机名 URL 需要 DNS，`https://` URL 需要 TLS。启用两者后重新配置；xmake 第一次会下载 c-ares 和 OpenSSL：
+前面的 URL 都使用数字地址，默认构建即可支持。主机名 URL 需要 DNS，`https://` URL 需要 TLS。启用两者后重新配置；xmake 第一次会下载 OpenSSL：
 
 ```sh
 xmake f -m release --tests=n --examples=n --dns=y --tls=y -y

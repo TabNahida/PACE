@@ -166,24 +166,14 @@ inline task<std::vector<tcp::endpoint>> resolve_url(io_context& io, const destin
 
 inline task<tcp::stream> connect_url(io_context& io, const destination& url)
 {
-    const auto addresses = co_await resolve_url(io, url);
-    std::exception_ptr last;
-    for (const auto& address : addresses)
+#ifdef PACE_HAS_DNS
+    if (!url.numeric)
     {
-        try
-        {
-            co_return co_await tcp::connect(address, {.context = &io});
-        }
-        catch (const std::system_error& error)
-        {
-            if (error.code() == std::errc::operation_canceled || error.code() == std::errc::timed_out)
-            {
-                throw;
-            }
-            last = std::current_exception();
-        }
+        co_return co_await tcp::connect(url.host, url.port, {.context = &io});
     }
-    std::rethrow_exception(last);
+#endif
+    const auto addresses = co_await resolve_url(io, url);
+    co_return co_await tcp::connect(addresses.front(), {.context = &io});
 }
 
 inline void prepare_url_request(const destination& url, http::request& request)

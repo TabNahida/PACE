@@ -99,6 +99,13 @@ end
 -- External interop peers (curl, openssl s_client, h2spec...) run against this server; see
 -- tests/interop/run_interop.py. It is built with the tests but is not a test itself.
 if has_config("tests") then
+    if has_config("dns") then
+        target("pace_dns_client")
+            set_kind("binary")
+            add_files(path.join(pace_root, "tests/interop/dns_client.cpp"))
+            add_deps(has_config("native_tls") and "pace_dns_encrypted" or "pace_dns")
+        target_end()
+    end
     if has_config("native_tls") then
         target("pace_native_tls_client")
             set_kind("binary")

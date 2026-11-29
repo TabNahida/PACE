@@ -35,7 +35,7 @@ third-party library; each optional module adds only its own packages.
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
 | `--tls=y/n` | `n` | TLS and HTTPS with OpenSSL (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
-| `--dns=y/n` | `n` | Asynchronous DNS with c-ares (`pace_dns`); the URL clients then resolve host names |
+| `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
 | `--quic=y/n` | `n` | QUIC (`pace_quic`); POSIX only |
 | `--quic_backend=ngtcp2/openssl` | `ngtcp2` | QUIC implementation: ngtcp2 with OpenSSL's TLS, or OpenSSL's native QUIC |
 | `--http2=y/n` | `n` | HTTP/2 with nghttp2 (`pace_http2`); HTTPS needs `--tls=y` as well |
@@ -78,7 +78,6 @@ xmake fetches these pinned versions the first time an option needs them, which c
 | ngtcp2 | 1.26.0 | `--quic` / `--http3` with `--quic_backend=ngtcp2` |
 | nghttp2 | 1.70.0 | `--http2` |
 | nghttp3 | 1.18.0 | `--http3` |
-| c-ares | 1.34.8 | `--dns` |
 | liburing | 2.12 | `--uring` on Linux |
 | doctest | 2.5.3 | `--tests` (test executables only) |
 | Asio, libuv | 1.34.2, 1.52.1 | `--benchmarks` (comparison benchmarks only) |
@@ -95,7 +94,7 @@ Windows ARM64 and FreeBSD use repository-local package definitions for OpenSSL a
 | `pace_net` | static | TCP, UDP, addresses, stream helpers | `pace_runtime` | — |
 | `pace_http` | header-only | HTTP messages and router | `pace_runtime` | — |
 | `pace_tls` | static | TLS streams | `pace_net` | OpenSSL |
-| `pace_dns` | static | DNS resolver | `pace_net` | c-ares |
+| `pace_dns` | static | DNS resolver | `pace_net` | — |
 | `pace_quic` | static | QUIC (one backend) | `pace_net` | OpenSSL, ngtcp2 for that backend |
 | `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | nghttp2 |
@@ -106,7 +105,7 @@ Windows ARM64 and FreeBSD use repository-local package definitions for OpenSSL a
 
 A module target compiles only `src/<module>/`, installs only its own headers (`include/pace/<module>/` and the
 umbrella `<pace/<module>.hpp>`) and links only the modules and packages it needs. `xmake build pace_tls` builds the
-runtime, networking and TLS and nothing else. Selecting `pace_net` never links OpenSSL, c-ares or HTTP code, even
+runtime, networking and TLS and nothing else. Selecting `pace_net` never links OpenSSL or HTTP code, even
 when another target in the same project enables them. There is no single `libpace.a`: a manual link line must name
 each module it uses and their dependencies.
 

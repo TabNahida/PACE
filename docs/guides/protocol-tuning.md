@@ -33,13 +33,7 @@ use port zero and `local_endpoint()` in tests. Tune the backlog explicitly throu
 
 ## DNS and TLS
 
-The one-shot `dns::resolve` owns one lookup. Keep an explicit `dns::resolver` to retain
-its `cancel()` handle and reuse the object for sequential lookups; that reuse is not a
-persistent DNS cache or a pooled channel. One resolver supports one active lookup;
-independent resolver instances can wait at the same time. `dns::options` selects numeric
-nameservers, tries and the whole-lookup expiry (5 seconds and 2 tries by default), not a
-connect deadline. Reading the system resolver and hosts configuration can be synchronous;
-no helper thread makes every setup step asynchronous. [DNS reference](../reference/dns/README.md).
+Reuse a `dns::resolver` on its context for concurrent lookups and cancel the outstanding queries with `cancel()`. The default cache belongs to the runtime or standalone context. Use `dns::options` to select servers, retries, the total deadline and the TTL cap. [DNS reference](../reference/dns/README.md).
 
 Reuse a configured `tls::context` across connections rather than loading trust
 roots for every default `tls::connect`. Configuration freezes on first stream

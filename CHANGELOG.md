@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The [native DNS resolver](docs/reference/dns/README.md) replaces c-ares, supports concurrent record queries,
+  caches positive and negative answers across runtime workers, and reuses TCP connections for truncated replies.
+  Hostname TCP connects race IPv6 and IPv4. Builds with native TLS can use authenticated DNS over TLS.
+
 ## 1.0.0-alpha.3 — 2026-11-29
 
 Third pre-release: the crypto provider and the native TLS 1.2/1.3 engine with ECH (P4). Everything is opt-in;

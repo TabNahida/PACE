@@ -32,7 +32,7 @@
 
 | 章节 | 选项 | 下载 |
 |:--|:--|:--|
-| 10. TLS 与 DNS | `--tls=y --dns=y` | OpenSSL、c-ares |
+| 10. TLS 与 DNS | `--tls=y --dns=y` | OpenSSL |
 | 11. WebSocket | `--websocket=y`（默认开启） | |
 | 12. HTTP/2 | `--http2=y`，HTTPS 另加 `--tls=y` | nghttp2 |
 | 13. QUIC 与 HTTP/3 | 只用 QUIC 时 `--quic=y`，两者都用时 `--http3=y` | OpenSSL、ngtcp2、nghttp3 |

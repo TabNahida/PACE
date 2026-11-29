@@ -14,11 +14,33 @@ export module pace.dns;
 export namespace pace::dns
 {
 using ::pace::dns::address;
+using ::pace::dns::answer;
+using ::pace::dns::cache;
+} // namespace pace::dns
+#endif
+
+#if defined(PACE_HAS_DNS) && defined(PACE_HAS_DNS_ENCRYPTED)
+export namespace pace::dns
+{
+using ::pace::dns::dns_over_tls;
+} // namespace pace::dns
+#endif
+
+#if defined(PACE_HAS_DNS)
+export namespace pace::dns
+{
 using ::pace::dns::error_category;
 using ::pace::dns::family;
+using ::pace::dns::mail_exchange;
 using ::pace::dns::options;
+using ::pace::dns::record;
+using ::pace::dns::record_type;
 using ::pace::dns::resolve;
 using ::pace::dns::resolver;
 using ::pace::dns::result;
+using ::pace::dns::service_binding;
+using ::pace::dns::service_location;
+using ::pace::dns::service_parameter;
+using ::pace::dns::transport;
 } // namespace pace::dns
 #endif

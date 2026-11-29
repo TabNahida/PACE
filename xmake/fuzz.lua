@@ -9,6 +9,7 @@ local pace_root = path.directory(os.scriptdir())
 local mode = get_config("fuzz")
 if mode == "libfuzzer" or mode == "replay" then
     local fuzzers = {}
+    if has_config("dns") then fuzzers.dns_message = "pace_dns" end
     if has_config("http1") then
         fuzzers.http1_server = "pace_http1"
         fuzzers.http1_client = "pace_http1"

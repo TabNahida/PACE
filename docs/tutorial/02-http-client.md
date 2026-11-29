@@ -84,7 +84,7 @@ rejected. Set `request.headers` and `request.body` for anything else the request
 ## Reach hostnames and HTTPS
 
 The URLs so far use a numeric address, which works in the default build. A hostname URL needs DNS and an
-`https://` URL needs TLS. Enable both and configure again; xmake downloads c-ares and OpenSSL the first time:
+`https://` URL needs TLS. Enable both and configure again; xmake downloads OpenSSL the first time:
 
 ```sh
 xmake f -m release --tests=n --examples=n --dns=y --tls=y -y

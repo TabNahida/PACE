@@ -12,7 +12,7 @@ option("crypto", {default = "openssl", values = {"openssl", "aws-lc"}, showmenu 
 option("certificate_compression", {default = "none", values = {"none", "zlib", "brotli"}, showmenu = true, description = "Optional native TLS 1.3 certificate compression codec"})
 option("native_tls", {default = false, showmenu = true, description = "Build experimental PACE TLS 1.2/1.3 sessions, ECH and native byte streams"})
 option("tls", {default = false, showmenu = true, description = "Enable TLS/HTTPS streams"})
-option("dns", {default = false, showmenu = true, description = "Enable asynchronous DNS with c-ares"})
+option("dns", {default = false, showmenu = true, description = "Enable the native asynchronous DNS resolver"})
 option("quic", {default = false, showmenu = true, description = "Enable QUIC (also enabled by http3)"})
 option("quic_backend", {default = "ngtcp2", values = {"ngtcp2", "openssl"}, showmenu = true, description = "QUIC transport implementation"})
 option("http2", {default = false, showmenu = true, description = "Enable HTTP/2 with nghttp2 (enable tls for HTTPS)"})

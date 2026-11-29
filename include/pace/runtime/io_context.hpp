@@ -17,6 +17,7 @@ namespace pace
 {
 struct scheduler_access;
 struct remote_access;
+class runtime;
 
 /// One reactor run by one thread. spawn, post, stop and stopped are thread-safe; sockets, timers and waits are used
 /// only from the thread running the context. Single-use: it cannot be restarted.
@@ -29,6 +30,13 @@ public:
     /// Creates the poller. Throws std::system_error if it cannot be created or `selected` is unavailable, and
     /// std::invalid_argument for an unknown PACE_IO_BACKEND.
     explicit io_context(io_backend selected = io_backend::automatic);
+
+    /// Owning worker runtime, or nullptr for a standalone context.
+    runtime* worker_runtime() const noexcept
+    {
+        return runtime_;
+    }
+
     /// The backend in use; never automatic.
     [[nodiscard]] io_backend backend() const noexcept;
     /// Stops, cancels waits and destroys queued work, owned roots and services. run() must have returned.
@@ -329,6 +337,8 @@ public:
     }
 
 private:
+    friend class runtime;
+    runtime* runtime_ = nullptr;
     friend struct scheduler_access;
     friend struct remote_access;
     void cancel_wait(io_awaiter&, std::error_code);

@@ -91,7 +91,7 @@ int main()
 | [运行时](docs/reference/runtime/README.zh.md) | `<pace/runtime.hpp>` | `pace_runtime` | — | 始终 | PACE：任务、定时器、epoll / kqueue / IOCP / io_uring 反应器 |
 | [网络](docs/reference/net/README.zh.md) | `<pace/net.hpp>` | `pace_net` | runtime | 始终 | PACE：TCP、UDP |
 | [TLS](docs/reference/tls/README.zh.md) | `<pace/tls.hpp>` | `pace_tls` | net | `--tls=y` | OpenSSL 3 |
-| [DNS](docs/reference/dns/README.zh.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | c-ares |
+| [DNS](docs/reference/dns/README.zh.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | — |
 | [QUIC](docs/reference/quic/README.zh.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | ngtcp2 或 OpenSSL QUIC |
 | [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | `pace_http` | runtime | 启用任一 HTTP 时 | PACE：消息、路由 |
 | [HTTP/1.1](docs/reference/http1/README.zh.md) | `<pace/http1.hpp>` | `pace_http1` | net、http | 默认开启 | PACE |
@@ -121,7 +121,7 @@ target("app")
 
 ```sh
 xmake f -m release -y                                     # HTTP/1.1 与 WebSocket，无第三方依赖
-xmake f -m release --tls=y --dns=y --http2=y --http3=y -y # 全部协议；xmake 会获取 OpenSSL、c-ares 等
+xmake f -m release --tls=y --dns=y --http2=y --http3=y -y # 全部协议；xmake 会获取 OpenSSL 等
 xmake -y
 ```
 

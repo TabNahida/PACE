@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -63,6 +65,13 @@ public:
         return *contexts_[shard_index(key)];
     }
 
+    /// Thread-safe, runtime-wide counterpart to io_context::local_state. The factory runs once under the
+    /// service lock and must not recursively access this registry.
+    std::shared_ptr<void> shared_state(
+        std::shared_ptr<const void> key,
+        const std::function<std::shared_ptr<void>()>& create
+    );
+
     /// Runs every context on its own new thread; blocks until all have stopped and been joined, then rethrows the
     /// first context error. Throws std::logic_error if the runtime has already run.
     void run();
@@ -75,6 +84,8 @@ public:
 private:
     void run_impl(bool use_caller);
     std::vector<std::unique_ptr<io_context>> contexts_;
+    std::mutex services_mutex_;
+    std::map<std::shared_ptr<const void>, std::shared_ptr<void>> services_;
     std::atomic<bool> started_{false};
 };
 

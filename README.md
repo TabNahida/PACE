@@ -93,7 +93,7 @@ bring in every enabled module.
 | [Runtime](docs/reference/runtime/README.md) | `<pace/runtime.hpp>` | `pace_runtime` | — | always | PACE: tasks, timers, epoll / kqueue / IOCP / io_uring reactors |
 | [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | `pace_net` | runtime | always | PACE: TCP, UDP |
 | [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | `pace_tls` | net | `--tls=y` | OpenSSL 3 |
-| [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | c-ares |
+| [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | — |
 | [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | ngtcp2 or OpenSSL QUIC |
 | [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | `pace_http` | runtime | with any HTTP | PACE: messages, routing |
 | [HTTP/1.1](docs/reference/http1/README.md) | `<pace/http1.hpp>` | `pace_http1` | net, http | default on | PACE |
@@ -124,7 +124,7 @@ target("app")
 
 ```sh
 xmake f -m release -y                                     # HTTP/1.1 and WebSocket, no third-party dependencies
-xmake f -m release --tls=y --dns=y --http2=y --http3=y -y # every protocol; xmake fetches OpenSSL, c-ares, …
+xmake f -m release --tls=y --dns=y --http2=y --http3=y -y # every protocol; xmake fetches OpenSSL, …
 xmake -y
 ```
 

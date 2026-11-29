@@ -28,11 +28,7 @@ TCP 允许一读一写并行，但这条规则不适用于 TLS 和 WebSocket。
 
 ## DNS 与 TLS
 
-一次性的 `dns::resolve` 持有一次查询。需要保留 `cancel()` 句柄、或者顺序复用同一个对象做多次查询时，
-显式持有一个 `dns::resolver`；这种复用并不意味着有持久的 DNS 缓存或连接池化的 channel。
-一个 resolver 同一时间只支持一次查询，独立的 resolver 实例可以同时等待。`dns::options` 配置数字形式的
-nameserver、重试次数和整次查询的期限（默认 5 秒、2 次），它不是连接期限。读取系统 resolver 和 hosts
-配置可能是同步的；并没有辅助线程把每个初始化步骤都变成异步。[DNS 参考](../reference/dns/README.zh.md)。
+同一上下文可以复用一个 `dns::resolver` 并发查询，也可通过 `cancel()` 一次取消所有正在进行的查询。默认缓存属于 runtime，独立上下文持有自己的缓存。通过 `dns::options` 指定服务器、总期限、重试次数和 TTL 上限。[DNS 参考](../reference/dns/README.zh.md)。
 
 多条连接复用同一个已配置的 `tls::context`，而不是每次默认 `tls::connect` 都重新载入信任根。
 配置在首次构造 stream、注册为 SNI 目标或被 ClientHello 回调选中时冻结。stream 持有共享状态，

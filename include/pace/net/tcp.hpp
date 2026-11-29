@@ -163,6 +163,12 @@ private:
 task<stream> connect(endpoint destination, client_options options = {});
 task<result<stream>> connect(as_result_t, endpoint destination, client_options options = {});
 
+#ifdef PACE_HAS_DNS
+/// Connect by hostname, resolving both families concurrently and staggering connection attempts.
+task<stream> connect(std::string hostname, std::uint16_t port, client_options options = {});
+task<result<stream>> connect(as_result_t, std::string hostname, std::uint16_t port, client_options options = {});
+#endif
+
 /// Move-only, context-affine listening socket. The context must outlive it; one accept() may be outstanding.
 class listener
 {

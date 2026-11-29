@@ -44,7 +44,7 @@ HTTP/1 模块（`<pace/http1/protocol.hpp>`）包含 HTTP/1 的客户端和服�
 及其 `async_*` 形式，以及小巧的 `http::app`。网关服务（`<pace/gateway.hpp>`：静态文件、反向代理、响应缓存）
 目前编译在 `pace_http1` 中，因为 `http::app` 的 `mount()` 和 `proxy()` 会调用它们，而反向代理使用 HTTP/1 客户端。
 
-HTTP/1 和 WebSocket 默认开启，可以关闭；所有需要第三方库的模块默认关闭。TLS 使用 OpenSSL，DNS 使用 c-ares，
+HTTP/1 和 WebSocket 默认开启，可以关闭；所有需要第三方库的模块默认关闭。TLS 使用 OpenSSL，
 HTTP/2 使用 nghttp2，HTTP/3 在 QUIC 模块之上使用 nghttp3。QUIC 默认使用 ngtcp2 加 OpenSSL；
 `--quic_backend=openssl` 改用 OpenSSL 原生 QUIC。两种 QUIC 后端都不依赖 TCP 上的 TLS 模块，HTTP/3 也既不依赖
 HTTP/1，也不依赖 HTTP/2。QUIC 和 HTTP/3 需要 POSIX；Windows 构建会拒绝这些选项。参见
@@ -228,7 +228,7 @@ Windows 句柄宽度，并在支持的平台上抑制 SIGPIPE。
 并发数最多为 `max_concurrent_handlers`。[WebSocket](../reference/websocket/README.zh.md) 在自己持有的传输上处理
 HTTP 升级，然后验证掩码、分片、UTF-8 和控制帧。HTTP/1 解析器不会把自己已缓冲的传输转交给其他协议。
 
-[DNS](../reference/dns/README.zh.md) 把 c-ares 接入就绪通知和定时器。它解析 A/AAAA 和 CNAME 记录，
+[DNS](../reference/dns/README.zh.md) 使用反应器套接字和定时器。它解析 A/AAAA 和 CNAME 记录，
 不需要阻塞的网络查询线程。
 [QUIC](../reference/quic/README.zh.md) 在 UDP 上提供双向流和单向流。默认传输是 ngtcp2 加 OpenSSL 提供的 TLS 1.3，
 也可以使用 OpenSSL 原生 QUIC。[HTTP/3](../reference/http3/README.zh.md) 在这些流之上使用 nghttp3 处理 HTTP 分帧

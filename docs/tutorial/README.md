@@ -39,7 +39,7 @@ and in the PACE checkout for the companions; xmake downloads the third-party lib
 
 | Chapter | Options | Downloads |
 |:--|:--|:--|
-| 10. TLS and DNS | `--tls=y --dns=y` | OpenSSL, c-ares |
+| 10. TLS and DNS | `--tls=y --dns=y` | OpenSSL |
 | 11. WebSocket | `--websocket=y` (on by default) | |
 | 12. HTTP/2 | `--http2=y`, plus `--tls=y` for HTTPS | nghttp2 |
 | 13. QUIC and HTTP/3 | `--quic=y` for QUIC only, `--http3=y` for both | OpenSSL, ngtcp2, nghttp3 |

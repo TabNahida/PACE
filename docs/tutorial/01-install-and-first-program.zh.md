@@ -114,7 +114,7 @@ curl --data-binary hello http://127.0.0.1:8080/echo
 | HTTP/3 | `--http3=y`（同时启用 QUIC） | `pace_http3` |
 | 本次构建启用的全部模块 | | `pace` |
 
-修改 `add_deps` 后要重新配置再构建。启用某个模块的选项，在适用时也会把它接入 HTTP/1：`--dns=y` 后 URL 客户端可以使用主机名，`--tls=y` 后可以使用 `https://`。可选模块第一次配置时，xmake 会下载它们的第三方库（OpenSSL、c-ares、nghttp2、ngtcp2、nghttp3）。QUIC 和 HTTP/3 需要 POSIX 平台。`--http1=n --websocket=n` 得到只含运行时、TCP/UDP 和共享 HTTP 类型的构建，不依赖任何可选库。
+修改 `add_deps` 后要重新配置再构建。启用某个模块的选项，在适用时也会把它接入 HTTP/1：`--dns=y` 后 URL 客户端可以使用主机名，`--tls=y` 后可以使用 `https://`。可选模块第一次配置时，xmake 会下载它们的第三方库（OpenSSL、nghttp2、ngtcp2、nghttp3）。QUIC 和 HTTP/3 需要 POSIX 平台。`--http1=n --websocket=n` 得到只含运行时、TCP/UDP 和共享 HTTP 类型的构建，不依赖任何可选库。
 
 [构建选项](../reference/build-options.zh.md)列出了所有开关、C++ 标准、sanitizer、QUIC 后端和 I/O 后端。
 

@@ -131,7 +131,7 @@ Each module is its own library target. Depend on the one your program uses; its 
 
 Change `add_deps` and configure again before building. An option that enables a module also adds it to HTTP/1
 where it applies: with `--dns=y` the URL clients accept hostnames, and with `--tls=y` they accept `https://`.
-Optional modules download their third-party libraries (OpenSSL, c-ares, nghttp2, ngtcp2, nghttp3) through xmake
+Optional modules download their third-party libraries (OpenSSL, nghttp2, ngtcp2, nghttp3) through xmake
 the first time you configure them. QUIC and HTTP/3 need a POSIX platform. `--http1=n --websocket=n` gives a build
 with only the runtime, TCP/UDP and the shared HTTP types, without any optional dependency.
 

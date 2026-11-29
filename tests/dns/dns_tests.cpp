@@ -1,11 +1,14 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
+#include "dns/configuration.hpp"
+#include "dns/wire.hpp"
 #include "support/pace_test.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <sstream>
 #include <utility>
 
 namespace
@@ -71,13 +74,30 @@ std::string make_reply(std::string_view query, std::string& hostname, unsigned& 
     type = get16(query, offset);
     offset += 4;
     std::string response(query.substr(0, 2));
-    put16(response, hostname == "missing.pace.test" ? 0x8183 : hostname == "refused.pace.test" ? 0x8185 : 0x8180);
+    put16(
+        response,
+        hostname == "missing.pace.test"    ? 0x8183
+        : hostname == "refused.pace.test"  ? 0x8185
+        : hostname == "servfail.pace.test" ? 0x8182
+                                           : 0x8180
+    );
     put16(response, 1);
-    const bool no_answer = hostname == "missing.pace.test" || hostname == "refused.pace.test";
+    const bool no_answer =
+        hostname == "missing.pace.test" || hostname == "refused.pace.test" || hostname == "servfail.pace.test";
     put16(response, no_answer ? 0 : hostname == "alias.pace.test" ? 2 : 1);
-    put16(response, 0);
+    put16(response, hostname == "missing.pace.test" ? 1 : 0);
     put16(response, 0);
     response.append(query.substr(12, offset - 12));
+    if (hostname == "missing.pace.test")
+    {
+        response += dns_name("pace.test");
+        put16(response, 6);
+        put16(response, 1);
+        response.append("\0\0\0\x3c", 4);
+        put16(response, 22);
+        response.append(21, '\0'); // Two root names and five uint32s; MINIMUM = 1 s.
+        response += '\1';
+    }
     if (no_answer)
     {
         return response;
@@ -137,10 +157,9 @@ pace::task<void> nameserver(pace::udp::socket& socket, unsigned& queries)
             {
                 continue;
             }
-            if (hostname == "tcp.pace.test")
+            if (hostname == "tcp.pace.test" || hostname == "tcp2.pace.test")
             {
-                // A legitimate truncated UDP response forces a TCP connection
-                // and exercises c-ares socket-direction/descriptor transitions.
+                // The client must retry a truncated UDP response on the same server over TCP.
                 reply[2] = static_cast<char>(0x83);
                 reply[6] = 0;
                 reply[7] = 0;
@@ -161,28 +180,31 @@ pace::task<void> nameserver(pace::udp::socket& socket, unsigned& queries)
 pace::task<void> tcp_nameserver(pace::tcp::listener& listener, unsigned& queries)
 {
     auto socket = co_await listener.accept();
-    std::array<char, 2> prefix{};
-    for (std::size_t n = 0; n < prefix.size();)
+    for (unsigned exchange = 0; exchange < 2; ++exchange)
     {
-        const auto count = co_await socket.read_some(pace::as_writable_bytes(std::span<char>(prefix).subspan(n)));
-        require(count != 0, "truncated TCP DNS prefix");
-        n += count;
+        std::array<char, 2> prefix{};
+        for (std::size_t n = 0; n < prefix.size();)
+        {
+            const auto count = co_await socket.read_some(pace::as_writable_bytes(std::span<char>(prefix).subspan(n)));
+            require(count != 0, "truncated TCP DNS prefix");
+            n += count;
+        }
+        std::string query(get16(std::string_view(prefix.data(), prefix.size()), 0), '\0');
+        for (std::size_t n = 0; n < query.size();)
+        {
+            const auto count = co_await socket.read_some(pace::as_writable_bytes(std::span<char>(query).subspan(n)));
+            require(count != 0, "truncated TCP DNS question");
+            n += count;
+        }
+        ++queries;
+        std::string hostname;
+        unsigned type = 0;
+        const auto answer = make_reply(query, hostname, type);
+        std::string framed;
+        put16(framed, answer.size());
+        framed += answer;
+        co_await socket.write_all(pace::as_bytes(framed));
     }
-    std::string query(get16(std::string_view(prefix.data(), prefix.size()), 0), '\0');
-    for (std::size_t n = 0; n < query.size();)
-    {
-        const auto count = co_await socket.read_some(pace::as_writable_bytes(std::span<char>(query).subspan(n)));
-        require(count != 0, "truncated TCP DNS question");
-        n += count;
-    }
-    ++queries;
-    std::string hostname;
-    unsigned type = 0;
-    const auto answer = make_reply(query, hostname, type);
-    std::string framed;
-    put16(framed, answer.size());
-    framed += answer;
-    co_await socket.write_all(pace::as_bytes(framed));
 }
 
 // TCP and UDP have independent allocations/reservations. A UDP ephemeral port
@@ -266,11 +288,17 @@ pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsign
     require(alias.canonical_name == "address.pace.test", "CNAME canonical name");
     auto fallback = co_await resolver.resolve("tcp.pace.test", pace::dns::family::ipv4);
     require(tcp_queries == 1 && contains(fallback, pace::dns::family::ipv4, "192.0.2.42"), "UDP to TCP DNS fallback");
+    (void)co_await resolver.query("tcp2.pace.test", pace::dns::record_type::a);
+    require(tcp_queries == 2, "second truncated query did not reuse the TCP connection");
+    const auto cached = queries;
+    auto records = co_await resolver.query("ADDRESS.PACE.TEST.", pace::dns::record_type::a);
+    require(records.records.size() == 1 && queries == cached, "cached address shared across APIs");
     const auto before = queries;
     require(contains(co_await resolver.resolve("127.0.0.1"), pace::dns::family::ipv4, "127.0.0.1"), "numeric IPv4");
     require(contains(co_await resolver.resolve("::1"), pace::dns::family::ipv6, "::1"), "numeric IPv6");
     require(queries == before, "numeric lookups generated DNS traffic");
-    for (const auto* name : {"missing.pace.test", "refused.pace.test", "malformed.pace.test", "silent.pace.test"})
+    for (const auto* name :
+         {"missing.pace.test", "refused.pace.test", "servfail.pace.test", "malformed.pace.test", "silent.pace.test"})
     {
         bool failed = false;
         try
@@ -287,6 +315,31 @@ pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsign
         }
         require(failed, "malformed/error/timeout DNS answer was accepted");
     }
+    auto negative = [&]() -> pace::task<void>
+    {
+        try
+        {
+            (void)co_await resolver.query("missing.pace.test", pace::dns::record_type::a);
+        }
+        catch (const std::system_error& e)
+        {
+            require(e.code() == std::error_code(4, pace::dns::error_category()), "expected NXDOMAIN");
+            co_return;
+        }
+        throw std::runtime_error("missing name unexpectedly resolved");
+    };
+    auto sent = queries;
+    co_await negative();
+    require(queries == sent, "negative answer missed the runtime cache");
+    co_await io.sleep_for(1010ms);
+    co_await negative();
+    require(queries == sent + 1, "SOA minimum did not expire the negative answer");
+    options.max_ttl = 0s;
+    pace::dns::resolver uncached(io, options);
+    sent = queries;
+    (void)co_await uncached.query("address.pace.test", pace::dns::record_type::a);
+    (void)co_await uncached.query("address.pace.test", pace::dns::record_type::a);
+    require(queries == sent + 2, "zero cache limit did not bypass the cache");
     // Failed queries leave the resolver reusable.
     require(
         contains(
@@ -332,16 +385,10 @@ pace::task<void> cancel_lookup(
 )
 {
     co_await io.yield();
-    bool overlap = false;
-    try
-    {
-        (void)co_await resolver->resolve("127.0.0.1");
-    }
-    catch (const std::logic_error&)
-    {
-        overlap = true;
-    }
-    require(overlap, "overlapping DNS lookup was accepted");
+    require(
+        contains(co_await resolver->resolve("127.0.0.1"), pace::dns::family::ipv4, "127.0.0.1"),
+        "concurrent lookup on the same resolver"
+    );
     if (mode == 0)
     {
         resolver->cancel();
@@ -564,4 +611,78 @@ TEST_CASE("lazy DNS lookup is canceled when its resolver was destroyed first")
     io.spawn(expired_owner(io, std::move(work), canceled));
     io.run();
     require(canceled, "lazy destroyed resolver");
+}
+
+TEST_CASE("DNS search configuration honors ndots, limits and absolute names")
+{
+    using namespace pace::dns;
+    system_config config;
+    std::istringstream input(
+        "nameserver ::1\nsearch corp.test lab.test\noptions ndots:2 attempts:4 timeout:3 rotate\n"
+    );
+    read_resolv_conf(input, config);
+    CHECK(config.servers.at(0).address == "::1");
+    CHECK(config.attempts == 4);
+    CHECK(config.rotate);
+    CHECK(config.attempt_timeout == 3s);
+    CHECK(candidates("api.us", config) == std::vector<std::string>{"api.us.corp.test", "api.us.lab.test", "api.us"});
+    CHECK(candidates("api.us.test", config).front() == "api.us.test");
+    CHECK(candidates("api.us.", config) == std::vector<std::string>{"api.us"});
+}
+
+TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
+{
+    using namespace pace::dns;
+    auto decode = [](record_type type, std::string rdata)
+    {
+        auto q = wire::encode("pace.test", type, false);
+        auto packet = q.packet.substr(0, q.packet.size() - 11);
+        packet[2] = static_cast<char>(0x81);
+        packet[7] = 1;
+        packet[11] = 0;
+        put16(packet, 0xc00c);
+        put16(packet, static_cast<unsigned>(type));
+        put16(packet, 1);
+        packet.append("\0\0\0\x3c", 4);
+        put16(packet, rdata.size());
+        return wire::decode(packet + rdata).records.at(0);
+    };
+    CHECK(std::get<std::string>(decode(record_type::ptr, std::string("\xc0\x0c", 2)).data) == "pace.test");
+    auto mx = std::get<mail_exchange>(decode(record_type::mx, std::string("\0\x0a\xc0\x0c", 4)).data);
+    CHECK(mx.preference == 10);
+    CHECK(mx.exchange == "pace.test");
+    auto srv = std::get<service_location>(
+        decode(record_type::srv, std::string("\0\1\0\2\0\x50", 6) + dns_name("a.test")).data
+    );
+    CHECK(srv.port == 80);
+    CHECK(srv.target == "a.test");
+    auto text = std::get<std::vector<std::string>>(decode(record_type::txt, std::string("\x02hi\x01\0", 5)).data);
+    CHECK(text == std::vector<std::string>{"hi", std::string(1, '\0')});
+    for (auto type : {record_type::svcb, record_type::https})
+    {
+        auto data = std::string("\0\1\0\0\1\0\3\2h3", 10);
+        auto binding = std::get<service_binding>(decode(type, data).data);
+        CHECK(binding.priority == 1);
+        CHECK(binding.target == ".");
+        CHECK(binding.parameters.at(0).value == std::string("\2h3", 3));
+        CHECK_THROWS_AS(decode(type, data + data.substr(3)), std::system_error);
+    }
+    CHECK_THROWS_AS(decode(record_type::a, "abc"), std::system_error);
+    CHECK_THROWS_AS(decode(record_type::aaaa, std::string(17, 'a')), std::system_error);
+    CHECK_THROWS_AS(decode(record_type::txt, "\x03hi"), std::system_error);
+}
+
+TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener local(io, {"127.0.0.1", 0});
+            auto port = local.local_endpoint().port;
+            auto stream = co_await pace::tcp::connect("localhost", port, {.timeout = 2s});
+            CHECK(stream.remote_endpoint().port == port);
+            auto peer = co_await local.accept();
+            CHECK(peer.remote_endpoint().address == "127.0.0.1");
+        }
+    );
 }

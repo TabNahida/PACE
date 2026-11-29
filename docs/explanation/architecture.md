@@ -49,7 +49,7 @@ calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http::app`.
 because `http::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1 client.
 
 HTTP/1 and WebSocket are on by default and can be disabled; all modules that need third-party libraries are
-off by default. TLS uses OpenSSL, DNS uses c-ares, HTTP/2 uses nghttp2, and HTTP/3 uses nghttp3 over the QUIC
+off by default. TLS uses OpenSSL, HTTP/2 uses nghttp2, and HTTP/3 uses nghttp3 over the QUIC
 module. QUIC uses ngtcp2 with OpenSSL by default; `--quic_backend=openssl` selects OpenSSL's native QUIC
 instead. Both QUIC backends are independent of the TCP TLS module, and HTTP/3 depends on neither HTTP/1 nor
 HTTP/2. QUIC and HTTP/3 require POSIX; Windows builds reject these options. See the
@@ -187,7 +187,7 @@ The HTTP/1 module supports clients and servers, Content-Length and chunked frami
 
 [HTTP/2](../reference/http2/README.md) uses optional nghttp2 for framing, HPACK and flow control. The client owns one connection for a batch of multiplexed requests. The server buffers bounded stream bodies; one driver owns the session and transport, and completed requests are dispatched to handlers that run concurrently up to `max_concurrent_handlers`. [WebSocket](../reference/websocket/README.md) handles HTTP upgrades on its own owned transport, then validates masking, fragmentation, UTF-8 and control frames. The HTTP/1 parser does not transfer its buffered transport into another protocol.
 
-[DNS](../reference/dns/README.md) integrates c-ares with readiness and timers. It resolves
+[DNS](../reference/dns/README.md) uses reactor sockets and timers. It resolves
 A/AAAA and CNAME records without a blocking network lookup thread.
 [QUIC](../reference/quic/README.md) exposes bidirectional and unidirectional streams over UDP.
 Its default transport is ngtcp2 with OpenSSL for TLS 1.3. Native OpenSSL QUIC is also available. [HTTP/3](../reference/http3/README.md)

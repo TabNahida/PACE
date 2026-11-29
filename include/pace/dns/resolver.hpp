@@ -3,8 +3,13 @@
 #include <pace/runtime/task.hpp>
 #include <pace/runtime/this_context.hpp>
 #ifdef PACE_HAS_DNS
+#include <pace/dns/records.hpp>
+#include <pace/net/tcp.hpp>
+#include <pace/runtime/runtime.hpp>
+
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -28,7 +33,7 @@ struct address
     std::string text;
 };
 
-/// The result of a successful lookup: at least one address, deduplicated, in c-ares order.
+/// The result of a successful lookup: at least one address, deduplicated, in answer order.
 struct result
 {
     /// Canonical name after CNAMEs.
@@ -37,23 +42,44 @@ struct result
     std::vector<address> addresses;
 };
 
+/// Immutable upstream configuration supplied by the encrypted DNS module.
+struct transport;
+
+/// A cache shared by the workers of a runtime through immutable snapshots.
+class cache
+{
+public:
+    explicit cache(runtime& workers);
+    explicit cache(io_context& context);
+
+private:
+    friend class resolver;
+    struct implementation;
+    std::shared_ptr<implementation> impl_;
+};
+
 /// Resolver configuration; invalid values throw std::invalid_argument from the resolver constructor.
 struct options
 {
     /// Whole lookup, including retries; (0, 24 h].
     std::chrono::milliseconds timeout{5000};
-    /// Attempts per name server, 1..10; each waits at most min(1 s, timeout).
-    unsigned tries = 2;
+    /// Attempts per server, 1..10. Empty inherits the system setting (fallback 2).
+    std::optional<unsigned> tries{};
     /// Empty uses system configuration. Numeric servers, e.g. "127.0.0.1:5353"
     /// or "[::1]:5353", separated by commas; never hostnames.
     std::string servers;
+    bool randomize_case = false;        ///< Randomize question case and require the peer to echo it.
+    std::chrono::seconds max_ttl{3600}; ///< Limits positive and negative cache lifetime. Zero bypasses the cache.
+    /// Defaults to the cache owned by the worker runtime or standalone context.
+    std::shared_ptr<cache> shared_cache{};
+    std::shared_ptr<const transport> upstream{}; ///< Empty selects UDP with TCP fallback.
 };
 
-/// DNS failures retain c-ares status codes in this error category. Cancellation
+/// DNS failures retain their historical numeric codes in this error category. Cancellation
 /// and whole-lookup expiry use generic operation_canceled and timed_out instead.
 const std::error_category& error_category() noexcept;
 
-/// One active lookup per resolver; use independent instances for concurrency.
+/// A context-affine stub resolver supporting concurrent independent lookups.
 /// Starting a lookup reads system resolver/hosts configuration synchronously. Network
 /// DNS and retries use io_context readiness/timers, without a resolver thread.
 /// resolve() owns its hostname and shared operation state, including across
@@ -64,15 +90,17 @@ class resolver
 public:
     /// Binds the resolver to `io`. Throws std::invalid_argument for invalid options.
     explicit resolver(io_context& io, options configuration = {});
-    /// Cancels the active lookup, if any.
+    /// Cancels all active lookups.
     ~resolver();
     resolver(const resolver&) = delete;
     resolver& operator=(const resolver&) = delete;
-    /// Resolves `hostname` (1..253 bytes, exact name, no search domains) on the owning context.
+    /// Resolves `hostname` using the configured search policy on the owning context.
     /// Throws std::system_error in error_category() for DNS failures, operation_canceled or timed_out, and
-    /// std::logic_error for a second concurrent lookup or a call on another context.
+    /// std::logic_error for a call on another context.
     task<result> resolve(std::string hostname, family requested = family::any);
-    /// Cancels the active lookup, which then throws operation_canceled. Run on the owning context.
+    /// Queries IN records, following aliases. A terminal dot selects an absolute name.
+    task<answer> query(std::string name, record_type type);
+    /// Cancels all active lookups, which then throw operation_canceled. Run on the owning context.
     void cancel() noexcept;
     /// The owning context.
     io_context& context() const noexcept;
@@ -80,6 +108,7 @@ public:
 private:
     struct implementation;
     std::shared_ptr<implementation> impl_;
+    static task<answer> query_impl(std::shared_ptr<implementation> state, std::string name, record_type type);
     static task<result> resolve_impl(std::shared_ptr<implementation> state, std::string hostname, family requested);
 };
 

@@ -5,7 +5,7 @@
 
 网络地址告诉你连到哪里，TLS 对端名告诉你要校验哪个身份。两者要分开：解析出的 IP 地址并不能代替原来的主机名。
 
-这两个模块都是可选的。开始之前，用它们重新配置 `hello` 项目；xmake 第一次会下载 c-ares 和 OpenSSL：
+这两个模块都是可选的。开始之前，用它们重新配置 `hello` 项目；xmake 第一次会下载 OpenSSL：
 
 ```sh
 xmake f -m release --tests=n --examples=n --dns=y --tls=y -y

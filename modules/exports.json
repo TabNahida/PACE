@@ -703,6 +703,18 @@
           "requires": null
         },
         {
+          "name": "pace::dns::answer",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::cache",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::dns_over_tls",
+          "requires": "PACE_HAS_DNS_ENCRYPTED"
+        },
+        {
           "name": "pace::dns::error_category",
           "requires": null
         },
@@ -711,7 +723,19 @@
           "requires": null
         },
         {
+          "name": "pace::dns::mail_exchange",
+          "requires": null
+        },
+        {
           "name": "pace::dns::options",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::record",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::record_type",
           "requires": null
         },
         {
@@ -724,6 +748,22 @@
         },
         {
           "name": "pace::dns::result",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::service_binding",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::service_location",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::service_parameter",
+          "requires": null
+        },
+        {
+          "name": "pace::dns::transport",
           "requires": null
         }
       ]

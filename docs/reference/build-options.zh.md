@@ -36,7 +36,7 @@ xmake test -v
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
 | `--tls=y/n` | `n` | 基于 OpenSSL 的 TLS 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
-| `--dns=y/n` | `n` | 基于 c-ares 的异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
+| `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
 | `--quic=y/n` | `n` | QUIC（`pace_quic`）；仅限 POSIX |
 | `--quic_backend=ngtcp2/openssl` | `ngtcp2` | QUIC 实现：ngtcp2 配合 OpenSSL 的 TLS，或 OpenSSL 原生 QUIC |
 | `--http2=y/n` | `n` | 基于 nghttp2 的 HTTP/2（`pace_http2`）；HTTPS 还需要 `--tls=y` |
@@ -78,7 +78,6 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | ngtcp2 | 1.26.0 | `--quic_backend=ngtcp2` 时的 `--quic` / `--http3` |
 | nghttp2 | 1.70.0 | `--http2` |
 | nghttp3 | 1.18.0 | `--http3` |
-| c-ares | 1.34.8 | `--dns` |
 | liburing | 2.12 | Linux 上的 `--uring` |
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
@@ -94,7 +93,7 @@ Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定�
 | `pace_net` | static | TCP、UDP、地址、流辅助函数 | `pace_runtime` | — |
 | `pace_http` | header-only | HTTP 消息与路由器 | `pace_runtime` | — |
 | `pace_tls` | static | TLS 流 | `pace_net` | OpenSSL |
-| `pace_dns` | static | DNS 解析器 | `pace_net` | c-ares |
+| `pace_dns` | static | DNS 解析器 | `pace_net` | — |
 | `pace_quic` | static | QUIC（一个后端） | `pace_net` | OpenSSL，该后端需要时加 ngtcp2 |
 | `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | nghttp2 |
@@ -105,7 +104,7 @@ Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定�
 
 模块目标只编译 `src/<module>/`，只安装自己的头文件（`include/pace/<module>/` 和总头文件 `<pace/<module>.hpp>`），
 只链接它需要的模块和包。`xmake build pace_tls` 只构建运行时、网络和 TLS。选择 `pace_net` 永远不会链接 OpenSSL、
-c-ares 或 HTTP 代码，即使同一项目中的其他目标启用了它们。不存在单一的 `libpace.a`：手写的链接命令必须列出所用的
+DNS 或 HTTP 代码，即使同一项目中的其他目标启用了它们。不存在单一的 `libpace.a`：手写的链接命令必须列出所用的
 每个模块及其依赖。
 
 依赖是公开的：依赖某个模块的目标会继承它的包含路径、宏定义、包和系统库（POSIX 上为 `pthread`；Windows 上为
