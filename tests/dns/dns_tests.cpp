@@ -1672,3 +1672,35 @@ TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")
         }
     );
 }
+
+TEST_CASE("DoT EDNS options pad the DNS message and decode stream keepalive")
+{
+    using namespace pace::dns;
+    for (const auto& name : {std::string("a.test"), std::string(45, 'a') + '.' + std::string(45, 'b')})
+    {
+        const auto query = wire::encode(name, record_type::a, false);
+        const auto packet = wire::dot_packet(query);
+        const auto rdlength = query.packet.size() - 2;
+        REQUIRE(packet.size() >= rdlength + 10);
+        CHECK(get16(query.packet, rdlength) == 0);
+        CHECK(packet.size() == 128);
+        CHECK(packet.substr(0, rdlength) == query.packet.substr(0, rdlength));
+        CHECK(get16(packet, rdlength) == packet.size() - query.packet.size());
+        CHECK(get16(packet, rdlength + 2) == 11);
+        CHECK(get16(packet, rdlength + 4) == 0);
+        CHECK(get16(packet, rdlength + 6) == 12);
+        CHECK(get16(packet, rdlength + 8) == packet.size() - rdlength - 10);
+        CHECK(packet.find_first_not_of('\0', rdlength + 10) == std::string::npos);
+    }
+    auto decode = [](std::string_view option)
+    {
+        auto packet = response_question(".", record_type::a, 0, 0, 1);
+        append_record(packet, std::string_view("\0", 1), 41, option, 1232);
+        return wire::decode(packet);
+    };
+    CHECK(decode(std::string_view("\0\x0b\0\x02\x12\x34", 6)).extension.value().keepalive == 0x1234);
+    CHECK(decode(std::string_view("\0\x0b\0\x02\0\0", 6)).extension.value().keepalive == 0);
+    CHECK_FALSE(decode(std::string_view("\0\x0b\0\0", 4)).extension.value().keepalive);
+    CHECK_FALSE(decode(std::string_view("\0\x0b\0\x01\x12", 5)).extension.value().keepalive);
+    CHECK_THROWS_AS(decode(std::string_view("\0\x0b\0\x02\x12", 5)), std::system_error);
+}

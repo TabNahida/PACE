@@ -397,6 +397,22 @@ question encode(std::string_view name, record_type type, bool randomize_case)
     return q;
 }
 
+std::string dot_packet(const question& q)
+{
+    auto packet = q.packet;
+    // Replace the empty OPT RDLENGTH, then append Keepalive and Padding in that order.
+    packet.resize(packet.size() - 2);
+    constexpr std::size_t block_size = 128;
+    const auto padding = (block_size - (packet.size() + 10) % block_size) % block_size;
+    append16(packet, static_cast<std::uint16_t>(8 + padding));
+    append16(packet, 11);
+    append16(packet, 0);
+    append16(packet, 12);
+    append16(packet, static_cast<std::uint16_t>(padding));
+    packet.append(padding, '\0');
+    return packet;
+}
+
 namespace
 {
 struct reader
@@ -605,13 +621,22 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
                 m.extension = message::edns{
                     std::max<std::uint16_t>(klass, 512),
                     static_cast<std::uint8_t>(ttl >> 16),
-                    static_cast<std::uint16_t>(ttl)
+                    static_cast<std::uint16_t>(ttl),
+                    {}
                 };
                 m.rcode |= (ttl >> 24) << 4;
                 while (data.pos < data.end)
                 {
-                    (void)data.u16();
-                    data.take(data.u16());
+                    const auto code = data.u16();
+                    const auto length = data.u16();
+                    if (code == 11 && length == 2 && m.extension->version == 0)
+                    {
+                        m.extension->keepalive = data.u16();
+                    }
+                    else
+                    {
+                        data.take(length);
+                    }
                 }
                 continue;
             }
