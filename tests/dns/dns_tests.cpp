@@ -1198,7 +1198,11 @@ TEST_CASE("The cache caps positive TTLs and scopes NODATA to its query type")
             {
                 require(e.code() == std::error_code(1, pace::dns::error_category()), "expected NODATA");
             }
-            (void)co_await resolver.query("expiry.test.", pace::dns::record_type::a);
+            const auto answer = co_await resolver.query("expiry.test.", pace::dns::record_type::a);
+            if (i == 1)
+            {
+                CHECK(answer.records.at(0).ttl <= 1);
+            }
         }
         require(queries == 2, "negative entry hid a positive type or missed the cache");
         co_await io.sleep_for(1010ms);
@@ -1208,6 +1212,40 @@ TEST_CASE("The cache caps positive TTLs and scopes NODATA to its query type")
     };
     io.spawn(peer());
     io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("A cached address TTL is bounded by its alias and the reader's cap")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto packet = co_await server.receive(1232);
+        std::string name;
+        unsigned type = 0;
+        auto reply = make_reply(packet.data, name, type);
+        // The CNAME has 10 seconds and the inline A record has 60.
+        reply[12 + dns_name(name).size() + 4 + 9] = 10;
+        co_await server.send_to(pace::as_bytes(reply), packet.sender);
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.max_ttl = 60s;
+        resolver writer(io, options);
+        (void)co_await writer.query("alias.pace.test.", record_type::a);
+        const auto cached = co_await writer.query("alias.pace.test.", record_type::a);
+        CHECK(cached.records.at(0).ttl <= 10);
+        options.max_ttl = 3s;
+        resolver reader(io, options);
+        const auto limited = co_await reader.query("alias.pace.test.", record_type::a);
+        CHECK(limited.records.at(0).ttl <= 3);
+        io.stop();
+    };
+    io.spawn(client());
+    io.spawn(peer());
     io.run();
 }
 

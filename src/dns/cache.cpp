@@ -49,9 +49,14 @@ std::optional<cache_entry> cache::implementation::get(
         return {};
     }
     auto entry = *it->second;
+    // The entry can expire before any terminal RR because of a CNAME or a subscriber's retention limit.
+    const auto remaining = std::min(
+        std::chrono::duration_cast<std::chrono::seconds>(entry.expires - now),
+        cap - std::chrono::ceil<std::chrono::seconds>(now - entry.inserted)
+    );
     for (auto& rr : entry.value.records)
     {
-        rr.ttl -= static_cast<std::uint32_t>(age.count());
+        rr.ttl = static_cast<std::uint32_t>(std::min(std::chrono::seconds(rr.ttl), remaining).count());
     }
     return entry;
 }
