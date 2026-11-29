@@ -1481,7 +1481,9 @@ pace::task<void> deadline_scenarios(pace::io_context& io)
     require(
         fixture.state->destroyed == 1 && fixture.state->produced < stalled_response_bytes
             && fixture.state->largest_buffer <= 4096,
-        "write deadline did not cancel stalled response"
+        "write deadline did not cancel stalled response: destroyed " + std::to_string(fixture.state->destroyed)
+            + ", produced " + std::to_string(fixture.state->produced) + ", largest buffer "
+            + std::to_string(fixture.state->largest_buffer)
     );
     socket.close();
     // Completed phase timers must not close a later phase/request on this socket.

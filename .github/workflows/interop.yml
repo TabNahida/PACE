@@ -102,7 +102,7 @@ jobs:
         if: matrix.crypto == 'openssl'
         run: |
           for backend in ngtcp2 openssl; do
-            xmake f --quic=y --quic_backend="$backend" -y
+            xmake f -m debug --quic=y --quic_backend="$backend" -y
             xmake build -y pace_quic_tests
             build/linux/x86_64/debug/pace_quic_tests
           done
