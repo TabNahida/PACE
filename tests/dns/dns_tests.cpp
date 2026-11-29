@@ -1794,6 +1794,62 @@ TEST_CASE("A CNAME into onion is rejected before accepting an inline address or 
     io.run();
 }
 
+TEST_CASE("A usable address survives a stalled family while another subscriber keeps waiting")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned questions = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        std::optional<pace::udp::packet> delayed;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto packet = co_await server.receive(1232);
+            ++questions;
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            if (type == 1)
+            {
+                co_await server.send_to(pace::as_bytes(reply), packet.sender);
+            }
+            else
+            {
+                delayed.emplace(std::move(packet));
+            }
+        }
+        co_await io.sleep_for(350ms);
+        REQUIRE(delayed.has_value());
+        std::string name;
+        unsigned type = 0;
+        auto reply = make_reply(delayed.value().data, name, type);
+        co_await server.send_to(pace::as_bytes(reply), delayed.value().sender);
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.tries = 10;
+        resolver short_lookup(io, options);
+        options.timeout = 2s;
+        resolver long_lookup(io, options);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto sibling = group.spawn(long_lookup.resolve("family.test", family::ipv6));
+                auto ready = co_await short_lookup.resolve("family.test");
+                CHECK(contains(ready, family::ipv4, "192.0.2.42"));
+                CHECK(contains(co_await sibling, family::ipv6, "2001:db8::2a"));
+            }
+        );
+        CHECK(questions == 2);
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("EDNS FORMERR gets one plain retry on the same server")
 {
     pace::io_context io;

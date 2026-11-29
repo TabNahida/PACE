@@ -1,6 +1,7 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/net/udp.hpp>
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "dns/cache.hpp"
 #include "dns/configuration.hpp"
@@ -724,11 +725,31 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             };
             if (requested == family::any)
             {
+                channel<bool> finished(io, 2);
+                auto run_family = [&](record_type type) -> task<void>
+                {
+                    co_await one(type);
+                    finished.try_send(true);
+                };
                 co_await with_task_group(
                     [&](task_group& group) -> task<void>
                     {
-                        (void)group.spawn(one(record_type::aaaa));
-                        co_await one(record_type::a);
+                        (void)group.spawn(run_family(record_type::aaaa));
+                        (void)group.spawn(run_family(record_type::a));
+                        (void)co_await finished.receive();
+                        io_context::timer_handle grace;
+                        if (!resolved.addresses.empty())
+                        {
+                            // Reserve time to return the usable result within a short caller budget.
+                            auto now = std::chrono::steady_clock::now();
+                            auto remaining = group.token().expires().time() - now;
+                            auto delay = std::min<std::chrono::steady_clock::duration>(
+                                std::chrono::milliseconds(50),
+                                remaining / 2
+                            );
+                            grace = io.call_at(now + delay, [&group] { group.cancel(); });
+                        }
+                        co_await group.join();
                     }
                 );
             }
