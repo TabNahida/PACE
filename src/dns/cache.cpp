@@ -70,7 +70,7 @@ void cache::implementation::put(cache_key key, cache_entry entry)
                 return true;
             }
             return existing.servers == key.servers && existing.upstream == key.upstream
-                   && existing.strict_case == key.strict_case
+                   && existing.strict_case == key.strict_case && existing.tcp_only == key.tcp_only
                    && ((!existing.type && existing.name == key.name) || existing.name == entry.absent_name);
         }
     );

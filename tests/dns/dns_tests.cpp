@@ -1733,6 +1733,65 @@ TEST_CASE("An alias TTL can expire before the terminal response arrives")
     io.run();
 }
 
+TEST_CASE("A TCP negative and UDP positives for the same name coexist in the cache")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    auto [listener, server] = bind_nameservers(io);
+    unsigned tcp = 0, udp = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto stream = co_await listener.accept();
+        for (;;)
+        {
+            auto prefix = co_await stream.read_exact(2);
+            auto packet = co_await stream.read_exact(get16(prefix, 0));
+            ++tcp;
+            auto reply = packet.substr(0, 12 + dns_name("split.test").size() + 4);
+            reply[2] = static_cast<char>(0x81);
+            reply[3] = static_cast<char>(0x83);
+            reply[9] = 1;
+            reply[11] = 0;
+            std::string soa(22, '\0');
+            soa.back() = 30;
+            append_record(reply, dns_name("test"), 6, soa);
+            std::string frame;
+            put16(frame, reply.size());
+            frame += reply;
+            co_await stream.write_all(pace::as_bytes(frame));
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        resolver datagrams(io, options);
+        options.tcp_only = true;
+        resolver stream(io, options);
+        (void)co_await datagrams.query("split.test.", record_type::a);
+        for (int i = 0; i < 2; ++i)
+        {
+            try
+            {
+                (void)co_await stream.query("split.test.", record_type::a);
+                FAIL("TCP negative resolved");
+            }
+            catch (const std::system_error& e)
+            {
+                CHECK(e.code() == std::error_code(4, error_category()));
+            }
+            (void)co_await datagrams.query("split.test.", record_type::a);
+            (void)co_await datagrams.query("split.test.", record_type::aaaa);
+        }
+        CHECK(tcp == 1);
+        CHECK(udp == 2);
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(nameserver(server, udp));
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")
 {
     pace::run(
