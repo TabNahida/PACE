@@ -186,7 +186,7 @@ std::shared_ptr<const transport> dns_over_tls(
     {
         throw std::invalid_argument("invalid DNS over TLS profile");
     }
-    if (server_name.size() > 253 || server_name.find('\0') != std::string::npos
+    if (server_name.size() > 253 || server_name.ends_with('.') || server_name.find('\0') != std::string::npos
         || (profile == dot_profile::strict && (server_name.empty() || configuration.insecure_skip_verify)))
     {
         throw std::invalid_argument("invalid TLS peer authentication for DNS over TLS");

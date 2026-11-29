@@ -2845,6 +2845,8 @@ TEST_CASE("DoT rejects invalid authentication and overlapping plaintext ports")
 {
     using namespace pace::dns;
     CHECK_THROWS_AS(dns_over_tls(""), std::invalid_argument);
+    CHECK_THROWS_AS(dns_over_tls("localhost."), std::invalid_argument);
+    CHECK_THROWS_AS(dns_over_tls(".", {}, dot_profile::opportunistic), std::invalid_argument);
     CHECK_THROWS_AS(dns_over_tls("localhost", {.insecure_skip_verify = true}), std::invalid_argument);
     CHECK_THROWS_AS(dns_over_tls("localhost", {}, static_cast<dot_profile>(99)), std::invalid_argument);
     CHECK_THROWS_AS(dns_over_tls("", {}, dot_profile::opportunistic, 853), std::invalid_argument);
