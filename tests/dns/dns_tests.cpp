@@ -828,6 +828,149 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
     io.run();
 }
 
+TEST_CASE("A stalled TCP pipeline is replaced while another query is waiting")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    resolver lookup(
+        io,
+        {.timeout = 2s,
+         .tries = 1,
+         .servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port),
+         .tcp_only = true}
+    );
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto stalled = co_await listener.accept();
+        auto stream = co_await listener.accept();
+        auto prefix = co_await stream.read_exact(2);
+        auto packet = co_await stream.read_exact(get16(prefix, 0));
+        std::string name;
+        unsigned type = 0;
+        auto answer = make_reply(packet, name, type);
+        std::string frame;
+        put16(frame, answer.size());
+        frame += answer;
+        co_await stream.write_all(pace::as_bytes(frame));
+    };
+    auto timeout = [&](std::string name, std::chrono::milliseconds budget) -> pace::task<void>
+    {
+        try
+        {
+            (void)co_await pace::with_deadline(
+                pace::deadline::after(budget),
+                lookup.query(std::move(name), record_type::a)
+            );
+            FAIL("stalled peer returned a reply");
+        }
+        catch (const std::system_error& e)
+        {
+            CHECK(e.code() == std::errc::timed_out);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto waiting = group.spawn(timeout("waiting.test", 1500ms));
+                co_await timeout("first.test", 80ms);
+                co_await timeout("second.test", 80ms);
+                co_await io.sleep_for(10ms);
+                const auto reply = co_await pace::with_deadline(
+                    pace::deadline::after(400ms),
+                    lookup.query("fresh.test", record_type::a)
+                );
+                CHECK(reply.records.size() == 1);
+                co_await waiting;
+            }
+        );
+        io.stop();
+    };
+    io.spawn(client());
+    io.spawn(peer());
+    io.run();
+}
+
+TEST_CASE("TCP bounds sent IDs abandoned by cancellation while a waiter remains")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    const auto endpoint = listener.local_endpoint();
+    tcp_pipeline pool;
+    const auto question = wire::encode("cancel.test", record_type::a, false);
+    pace::cancellation_source cancel;
+    pace::channel<bool> first_sent(io, 1);
+    auto read_frame = [](pace::tcp::stream& stream) -> pace::task<std::string>
+    {
+        const auto length = get16(co_await stream.read_exact(2), 0);
+        co_return co_await stream.read_exact(length);
+    };
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto stalled = co_await listener.accept();
+        (void)co_await read_frame(stalled);
+        first_sent.try_send(true);
+        for (int i = 0; i < 64; ++i)
+        {
+            (void)co_await read_frame(stalled);
+            cancel.request_cancellation();
+        }
+        auto fresh = co_await listener.accept();
+        const auto packet = co_await read_frame(fresh);
+        std::string name;
+        unsigned type = 0;
+        const auto answer = make_reply(packet, name, type);
+        std::string frame;
+        put16(frame, answer.size());
+        frame += answer;
+        co_await fresh.write_all(pace::as_bytes(frame));
+    };
+    auto failure = [](pace::task<wire::message> query) -> pace::task<std::error_code>
+    {
+        try
+        {
+            (void)co_await std::move(query);
+            co_return std::error_code{};
+        }
+        catch (const std::system_error& e)
+        {
+            co_return e.code();
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto waiting = group.spawn(failure(pool.exchange(endpoint, question, false, 1s)));
+                (void)co_await first_sent.receive();
+                for (int i = 0; i < 64; ++i)
+                {
+                    cancel = pace::cancellation_source{};
+                    auto abandoned = co_await failure(
+                        pace::with_cancellation(cancel.token(), pool.exchange(endpoint, question, false, 1s))
+                    );
+                    CHECK(abandoned == std::errc::operation_canceled);
+                }
+                auto reply = co_await pace::with_deadline(
+                    pace::deadline::after(500ms),
+                    pool.exchange(endpoint, question, false, 1s)
+                );
+                CHECK(reply.records.size() == 1);
+                auto retired = co_await waiting;
+                CHECK(retired == std::errc::timed_out);
+            }
+        );
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("Uncached UDP queries refresh their ID, source port and question case")
 {
     pace::io_context io;

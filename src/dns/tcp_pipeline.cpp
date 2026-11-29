@@ -41,7 +41,8 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
     std::map<std::uint16_t, std::shared_ptr<transaction>> pending;
     std::deque<std::shared_ptr<transaction>> writes;
     io_context::timer_handle idle;
-    std::size_t waiting = 0;
+    std::size_t waiting = 0, abandoned = 0;
+    unsigned consecutive_timeouts = 0;
     bool connected = false, writing = false, closed = false;
 
     explicit session(tcp::endpoint endpoint)
@@ -80,8 +81,13 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
                 auto size = static_cast<unsigned char>(prefix[0]) * 256u + static_cast<unsigned char>(prefix[1]);
                 auto reply = wire::decode(co_await self->stream.read_exact(size));
                 auto node = self->pending.extract(reply.id);
-                if (!node || !node.mapped())
+                if (!node)
                 {
+                    continue;
+                }
+                if (!node.mapped())
+                {
+                    --self->abandoned;
                     continue;
                 }
                 auto& request = *node.mapped();
@@ -91,6 +97,7 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
                 }
                 else
                 {
+                    self->consecutive_timeouts = 0;
                     request.answer.emplace(std::move(reply));
                 }
                 request.ready.try_send(true);
@@ -175,6 +182,16 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
                 if (request->started)
                 {
                     it->second.reset();
+                    ++abandoned;
+                    if (request->token.error() == std::errc::timed_out)
+                    {
+                        ++consecutive_timeouts;
+                    }
+                    // Also bound IDs left behind by explicit cancellation, even if other queries still succeed.
+                    if (consecutive_timeouts >= 2 || abandoned >= 64)
+                    {
+                        close(std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::timed_out))));
+                    }
                 }
                 else
                 {

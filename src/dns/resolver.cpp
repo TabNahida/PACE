@@ -631,13 +631,14 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                         shared.finish(*work);
                     }
                 }
+                const auto subscriber = co_await this_task::cancellation();
                 try
                 {
                     (void)co_await waiter.receive();
                 }
                 catch (...)
                 {
-                    shared.leave(*work, waiter, grace_elapsed && *grace_elapsed);
+                    shared.leave(*work, waiter, grace_elapsed && *grace_elapsed, subscriber.error());
                     throw;
                 }
                 if (work->error)

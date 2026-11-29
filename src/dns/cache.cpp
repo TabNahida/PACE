@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <system_error>
 #include <utility>
 
 namespace pace::dns
@@ -131,7 +132,7 @@ std::shared_ptr<flight> cache::implementation::join(
     return work;
 }
 
-void cache::implementation::leave(flight& work, channel<bool>& waiter, bool refresh)
+void cache::implementation::leave(flight& work, channel<bool>& waiter, bool refresh, std::error_code reason)
 {
     {
         std::scoped_lock lock(writer);
@@ -146,7 +147,14 @@ void cache::implementation::leave(flight& work, channel<bool>& waiter, bool refr
         }
         inflight.erase(work.key);
     }
-    work.stop.request_cancellation();
+    if (reason == std::errc::timed_out)
+    {
+        work.stop.request_timeout();
+    }
+    else
+    {
+        work.stop.request_cancellation();
+    }
 }
 
 void cache::implementation::finish(flight& work)

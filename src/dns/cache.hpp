@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace pace::dns
@@ -86,7 +87,7 @@ struct cache::implementation
         bool& leader,
         std::optional<cache_entry>& hit
     );
-    void leave(flight& work, channel<bool>& waiter, bool refresh);
+    void leave(flight& work, channel<bool>& waiter, bool refresh, std::error_code reason);
     void finish(flight& work);
 };
 } // namespace pace::dns
