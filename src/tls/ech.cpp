@@ -466,13 +466,13 @@ ech_frontend::ech_frontend(ech_keys keys)
     }
 }
 
-std::optional<buffer> ech_frontend::open(bytes message)
+std::optional<buffer> ech_frontend::open(bytes client_hello)
 {
     if (++count_ > 2)
     {
         reject("unexpected extra ECH ClientHello");
     }
-    reader frame(message);
+    reader frame(client_hello);
     if (frame.integer(1) != 1)
     {
         reject("expected ECH ClientHello");

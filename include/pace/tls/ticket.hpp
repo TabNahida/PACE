@@ -23,6 +23,12 @@ struct session_ticket
     std::uint16_t tls12_suite = 0, peer_record_limit = 0;
     crypto::buffer peer_quic_parameters;
 
+    session_ticket() = default;
+    session_ticket(const session_ticket&) = default;
+    session_ticket(session_ticket&&) noexcept = default;
+    session_ticket& operator=(const session_ticket&) = default;
+    session_ticket& operator=(session_ticket&&) noexcept = default;
+
     ~session_ticket()
     {
         crypto::erase(secret);
@@ -34,7 +40,7 @@ struct session_ticket
 class ticket_keys
 {
 public:
-    explicit ticket_keys(std::chrono::seconds lifetime = std::chrono::hours(1));
+    explicit ticket_keys(std::chrono::seconds ttl = std::chrono::hours(1));
     ~ticket_keys();
     void rotate();
     std::chrono::seconds lifetime() const noexcept;

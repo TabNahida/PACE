@@ -258,6 +258,9 @@ private:
             s.busy_ = true;
         }
 
+        operation(const operation&) = delete;
+        operation& operator=(const operation&) = delete;
+
         ~operation()
         {
             owner.busy_ = false;
@@ -282,7 +285,7 @@ private:
 
     task<void> receive()
     {
-        std::array<std::byte, 16384> data;
+        std::array<std::byte, 16384> data; // NOLINT(cppcoreguidelines-pro-type-member-init): read_some fills it
         crypto::bytes input = prefix_;
         if (input.empty())
         {
@@ -310,7 +313,7 @@ private:
             {
                 co_await send(session_.take_pending_alert());
             }
-            catch (...)
+            catch (...) // NOLINT(bugprone-empty-catch): the alert is best effort; the original error follows.
             {
             }
             std::rethrow_exception(error);
@@ -367,7 +370,7 @@ task<inspected_hello> inspect_client_hello(Transport& transport, crypto::buffer 
         {
             continue;
         }
-        auto* h = reinterpret_cast<const unsigned char*>(result.message.data());
+        const auto* h = reinterpret_cast<const unsigned char*>(result.message.data());
         const auto length = 4 + (std::size_t{h[1]} << 16) + (std::size_t{h[2]} << 8) + h[3];
         if (h[0] != 1 || length > 131072 || result.message.size() > length)
         {

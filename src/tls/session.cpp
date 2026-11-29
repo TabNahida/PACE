@@ -651,13 +651,13 @@ buffer session::start()
     return result;
 }
 
-session_output session::receive(bytes input)
+session_output session::receive(bytes ciphertext)
 {
     impl_->usable();
     session_output result;
     try
     {
-        impl_->receive(input, result);
+        impl_->receive(ciphertext, result);
         return result;
     }
     catch (const protocol_error& error)
