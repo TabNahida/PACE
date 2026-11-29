@@ -620,6 +620,59 @@ TEST_CASE("TLS 1.3 PSK, key rotation, opt-in early data, and single-use replay p
     exchange(false, true, false);
 }
 
+TEST_CASE("a server that rejects ECH skips the client's early data and asks it to retry")
+{
+    auto cc = client_config();
+    auto sc = server_config();
+    sc.tickets = std::make_shared<ticket_keys>();
+    std::shared_ptr<const session_ticket> ticket;
+    cc.on_ticket = [&](auto next) { ticket = std::move(next); };
+    cc.alpn = sc.alpn = {"test"};
+    sc.max_early_data = 256;
+    std::array<std::uint8_t, 32> sk{};
+    random_bytes(sk);
+    sc.decryption_keys = {std::make_shared<ech_key>(1, "localhost", 64, sk)};
+    cc.ech_configs = ech_config_list(sc.decryption_keys);
+    {
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto sh = server.receive(client.start());
+        auto fin = client.receive(sh.outbound);
+        client.receive(server.receive(fin.outbound).outbound);
+        REQUIRE(client.ech_accepted());
+        REQUIRE(ticket);
+    }
+    cc.resume = ticket;
+    cc.max_early_data = 256;
+    {
+        // Accepted ECH: the inner hello's real PSK resumes and its early data is delivered.
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto ch = client.start();
+        auto early = client.write_early(buffer{0x41});
+        ch.insert(ch.end(), early.begin(), early.end());
+        auto sh = server.receive(ch);
+        CHECK(sh.early_data == buffer{0x41});
+        auto fin = client.receive(sh.outbound);
+        server.receive(fin.outbound);
+        CHECK(client.ech_accepted());
+        CHECK(server.resumed());
+    }
+    // The server rotates to a key the client has not seen yet.
+    random_bytes(sk);
+    sc.decryption_keys = {std::make_shared<ech_key>(2, "localhost", 64, sk)};
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    auto ch = client.start();
+    auto early = client.write_early(buffer{0x41, 0x42});
+    ch.insert(ch.end(), early.begin(), early.end());
+    // The outer hello offers early data with a GREASE PSK, so the server skips the early records.
+    auto sh = server.receive(ch);
+    CHECK(sh.early_data.empty());
+    CHECK_FALSE(server.resumed());
+    CHECK_THROWS_AS(client.receive(sh.outbound), ech_retry);
+}
+
 TEST_CASE("TLS 1.2 tickets resume an EMS session and expire after key rotation")
 {
     auto cc = client_config(), sc = server_config();

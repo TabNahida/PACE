@@ -326,6 +326,40 @@ buffer ech_config_list(const ech_keys& keys)
     return result;
 }
 
+namespace
+{
+// Random identities, ages and binders with the inner pre_shared_key's shape, so that the outer hello
+// does not reveal resumption by its length.
+buffer grease_psk(bytes inner)
+{
+    reader value(inner);
+    reader identities(value.vector(2));
+    reader binders(value.vector(2));
+    value.end();
+    buffer fake_identities, fake_binders;
+    while (!identities.empty())
+    {
+        buffer identity(identities.vector(2).size());
+        random_bytes(identity);
+        vector(fake_identities, 2, identity);
+        std::array<std::uint8_t, 4> age{};
+        random_bytes(age);
+        append(fake_identities, age);
+        (void)identities.integer(4);
+    }
+    while (!binders.empty())
+    {
+        buffer binder(binders.vector(1).size());
+        random_bytes(binder);
+        vector(fake_binders, 1, binder);
+    }
+    buffer result;
+    vector(result, 2, fake_identities);
+    vector(result, 2, fake_binders);
+    return result;
+}
+} // namespace
+
 ech_client::ech_client(ech_parameters config)
     : config_(std::move(config))
     , context_(hpke::sender(config_.suite, config_.key, config_.info))
@@ -343,12 +377,19 @@ buffer ech_client::seal(bytes inner_body, std::size_t name_length)
     buffer names;
     vector(names, 2, hostname);
     extension(outer_ext, 0, names);
+    bytes inner_psk;
     for (const auto& [id, value] : inner.exts)
     {
         extension(inner_ext, id, value);
-        if (id == 10 || id == 13 || id == 43 || id == 51 || id == 44)
+        // early_data lets a server that rejects ECH and continues with this hello skip the early records
+        // (RFC 9849 section 6.1); the PSK modes accompany the GREASE PSK below.
+        if (id == 10 || id == 13 || id == 43 || id == 51 || id == 44 || id == 42 || id == 45)
         {
             extension(outer_ext, id, value);
+        }
+        if (id == 41)
+        {
+            inner_psk = value;
         }
     }
     buffer padded = inner.encode({}, inner_ext);
@@ -362,10 +403,18 @@ buffer ech_client::seal(bytes inner_body, std::size_t name_length)
         ech_type,
         outer_value(config_.id, aead_id(config_.suite), first_ ? bytes(enc) : bytes{}, zeros)
     );
+    std::size_t trailer = 0; // Bytes after the ECH payload.
+    if (!inner_psk.empty())
+    {
+        // pre_shared_key stays last. Real identities never leave the encrypted hello (section 6.1.2).
+        const auto before = outer_ext.size();
+        extension(outer_ext, 41, grease_psk(inner_psk));
+        trailer = outer_ext.size() - before;
+    }
     auto outer = inner.encode(inner.sid, outer_ext);
     std::ranges::copy(outer_random_, outer.begin() + 2);
     auto ct = context_.seal(outer, padded);
-    std::ranges::copy(ct, outer.end() - static_cast<std::ptrdiff_t>(ct.size()));
+    std::ranges::copy(ct, outer.end() - static_cast<std::ptrdiff_t>(trailer + ct.size()));
     first_ = false;
     return outer;
 }
