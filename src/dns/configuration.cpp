@@ -476,9 +476,9 @@ std::optional<result> hosts_lookup(std::string_view name, family requested)
 std::vector<std::string> candidates(std::string name, const system_config& config)
 {
     wire::validate_name(name);
-    if (name.ends_with('.'))
+    if (wire::classify_name(name) != wire::special_domain::ordinary || name.ends_with('.'))
     {
-        if (name.size() > 1)
+        if (name.ends_with('.') && name.size() > 1)
         {
             name.pop_back();
         }

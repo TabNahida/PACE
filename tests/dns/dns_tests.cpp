@@ -1698,6 +1698,101 @@ TEST_CASE("The root suffix preserves bare-name search order")
     );
 }
 
+TEST_CASE("Localhost and onion resolution never reach the configured server")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    auto client = [&]() -> pace::task<void>
+    {
+        resolver lookup(io, configuration(server));
+        auto local = co_await lookup.resolve("app.LoCaLhOsT.");
+        CHECK(contains(local, family::ipv4, "127.0.0.1"));
+        CHECK(contains(local, family::ipv6, "::1"));
+        auto v6 = co_await lookup.resolve("app.localhost", family::ipv6);
+        CHECK(v6.addresses.size() == 1);
+        CHECK(contains(v6, family::ipv6, "::1"));
+        for (const std::string name : {"service.OnIoN.", "service.\\111nion"})
+        {
+            try
+            {
+                (void)co_await lookup.query(name, record_type::txt);
+                FAIL("onion query succeeded");
+            }
+            catch (const std::system_error& e)
+            {
+                CHECK(e.code() == std::error_code(4, error_category()));
+            }
+            try
+            {
+                (void)co_await lookup.resolve(name);
+                FAIL("onion address lookup succeeded");
+            }
+            catch (const std::system_error& e)
+            {
+                CHECK(e.code() == std::error_code(4, error_category()));
+            }
+        }
+        CHECK(queries == 0);
+        io.stop();
+    };
+    io.spawn(nameserver(server, queries));
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("A CNAME into onion is rejected before accepting an inline address or following it")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    std::vector<std::string> questions;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (;;)
+        {
+            auto packet = co_await server.receive(1232);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            questions.push_back(name);
+            if (name == "inline.test" || name == "follow.test")
+            {
+                reply.resize(12 + dns_name(name).size() + 4);
+                append_record(reply, std::string_view("\xc0\x0c", 2), 5, dns_name("service.onion"));
+                if (name == "inline.test")
+                {
+                    reply[7] = 2;
+                    append_record(reply, dns_name("service.onion"), 1, std::string(4, '\1'));
+                }
+            }
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        resolver lookup(io, configuration(server));
+        for (const std::string name : {"inline.test", "follow.test"})
+        {
+            try
+            {
+                (void)co_await lookup.query(name, record_type::a);
+                FAIL("onion alias resolved");
+            }
+            catch (const std::system_error& e)
+            {
+                CHECK(e.code() == std::error_code(4, error_category()));
+            }
+        }
+        CHECK(questions == std::vector<std::string>{"inline.test", "follow.test"});
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("EDNS FORMERR gets one plain retry on the same server")
 {
     pace::io_context io;
@@ -1796,6 +1891,30 @@ TEST_CASE("An alias TTL can expire before the terminal response arrives")
     io.spawn(peer());
     io.spawn(client());
     io.run();
+}
+
+TEST_CASE("An original hosts entry precedes every search domain")
+{
+    using namespace pace::dns;
+    system_config config;
+    std::istringstream resolv("search office.test\n");
+    read_resolv_conf(resolv, config);
+    auto hosts = [](std::string_view name, family requested)
+    {
+        std::istringstream input("192.0.2.3 printer\n");
+        return read_hosts(input, name, requested);
+    };
+    auto expand = [&]
+    {
+        FAIL_CHECK("hosts hit expanded the search list");
+        return candidates("printer", config);
+    };
+    auto search = prepare_search("printer", family::any, expand, *hosts);
+    REQUIRE(search.local.has_value());
+    CHECK(contains(search.local.value(), family::ipv4, "192.0.2.3"));
+    CHECK(search.names == std::vector<std::string>{"printer"});
+    CHECK(candidates("service.onion", config) == std::vector<std::string>{"service.onion"});
+    CHECK(candidates("service.localhost", config) == std::vector<std::string>{"service.localhost"});
 }
 
 TEST_CASE("A queued TCP cancellation skips the frame and releases its transaction ID")

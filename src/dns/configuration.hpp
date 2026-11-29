@@ -7,6 +7,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace pace::dns
@@ -27,4 +29,33 @@ system_config configuration_for(const options& settings);
 std::optional<result> hosts_lookup(std::string_view name, family requested);
 std::optional<address> numeric_address(const std::string& text);
 std::vector<std::string> candidates(std::string name, const system_config& config);
+
+bool missing(std::error_code ec);
+result address_records(answer response, family requested);
+
+struct address_search
+{
+    std::optional<result> local;
+    std::vector<std::string> names;
+};
+
+std::optional<result> candidate_hosts(const std::string& name, std::string_view original, family requested);
+std::optional<result> local_addresses(const std::string& name, family requested, decltype(hosts_lookup)& hosts);
+
+// Load the system search configuration only when the name needs DNS.
+template <class Expand>
+address_search prepare_search(
+    const std::string& name,
+    family requested,
+    Expand expand,
+    decltype(hosts_lookup)& hosts = hosts_lookup
+)
+{
+    if (auto local = local_addresses(name, requested, hosts))
+    {
+        return {std::move(local), {name}};
+    }
+    return {{}, expand()};
+}
+
 } // namespace pace::dns

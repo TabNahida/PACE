@@ -71,11 +71,6 @@ class category final : public std::error_category
     }
 };
 
-bool missing(std::error_code ec)
-{
-    return ec.category() == error_category() && (ec.value() == no_data || ec.value() == not_found);
-}
-
 bool port_unavailable(std::error_code error)
 {
 #ifdef _WIN32
@@ -212,6 +207,106 @@ const std::error_category& error_category() noexcept
     return instance;
 }
 
+bool missing(std::error_code ec)
+{
+    return ec.category() == error_category() && (ec.value() == no_data || ec.value() == not_found);
+}
+
+namespace
+{
+std::optional<cache_entry> special_answer(const std::string& name, record_type type)
+{
+    auto domain = wire::classify_name(name);
+    if (domain == wire::special_domain::ordinary)
+    {
+        return {};
+    }
+    cache_entry entry;
+    entry.expires = std::chrono::steady_clock::now();
+    if (domain == wire::special_domain::onion)
+    {
+        entry.error = not_found;
+    }
+    else if (type == record_type::a || type == record_type::aaaa)
+    {
+        entry.value.canonical_name = name;
+        entry.value.records.push_back({name, type, 0, std::string(type == record_type::a ? "127.0.0.1" : "::1")});
+    }
+    else
+    {
+        entry.error = no_data;
+    }
+    return entry;
+}
+
+} // namespace
+
+std::optional<result> local_addresses(const std::string& name, family requested, decltype(hosts_lookup)& hosts)
+{
+    wire::validate_name(name);
+    if (auto ip = numeric_address(name))
+    {
+        if (requested != family::any && requested != ip->type)
+        {
+            throw std::system_error(no_data, error_category());
+        }
+        return result{name, {std::move(*ip)}};
+    }
+    switch (wire::classify_name(name))
+    {
+        case wire::special_domain::onion:
+            throw std::system_error(not_found, error_category());
+        case wire::special_domain::localhost:
+        {
+            result local{name, {}};
+            if (requested != family::ipv4)
+            {
+                local.addresses.push_back({family::ipv6, "::1"});
+            }
+            if (requested != family::ipv6)
+            {
+                local.addresses.push_back({family::ipv4, "127.0.0.1"});
+            }
+            return local;
+        }
+        case wire::special_domain::ordinary:
+            return hosts(name, requested);
+    }
+    throw std::logic_error("invalid special domain");
+}
+
+std::optional<result> candidate_hosts(const std::string& name, std::string_view original, family requested)
+{
+    // The original hosts entry was checked before expanding the search list.
+    if (original.size() > 1 && original.ends_with('.'))
+    {
+        original.remove_suffix(1);
+    }
+    if (name == original || wire::classify_name(name) != wire::special_domain::ordinary)
+    {
+        return {};
+    }
+    return hosts_lookup(name, requested);
+}
+
+result address_records(answer response, family requested)
+{
+    result resolved{std::move(response.canonical_name), {}};
+    for (auto& rr : response.records)
+    {
+        auto& text = std::get<std::string>(rr.data);
+        if (std::none_of(
+                resolved.addresses.begin(),
+                resolved.addresses.end(),
+                [&](const auto& a) { return a.text == text; }
+            ))
+        {
+            resolved.addresses.push_back({requested, std::move(text)});
+        }
+    }
+    return resolved;
+}
+
 struct resolver::implementation : std::enable_shared_from_this<implementation>
 {
     io_context& io;
@@ -234,7 +329,16 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         {
             return *explicit_config;
         }
-        return system.emplace(configuration_for(settings));
+        if (!system)
+        {
+            system.emplace(configuration_for(settings));
+        }
+        return system.value();
+    }
+
+    address_search prepare(const std::string& hostname, family requested, std::optional<system_config>& system) const
+    {
+        return prepare_search(hostname, requested, [&] { return candidates(hostname, configuration(system)); });
     }
 
     template <class T, class Factory>
@@ -406,6 +510,10 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                     break;
                 }
                 name = std::get<std::string>(alias->data);
+                if (auto local = special_answer(name, type))
+                {
+                    co_return std::move(*local);
+                }
                 if (visited.size() >= 32 || !visited.insert(ascii::to_lower(name)).second)
                 {
                     wire::malformed();
@@ -458,6 +566,14 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
 
     task<answer> query_name(const system_config& config, const std::string& name, record_type type)
     {
+        if (auto local = special_answer(name, type))
+        {
+            if (local->error)
+            {
+                throw std::system_error(local->error, error_category(), name);
+            }
+            co_return std::move(local->value);
+        }
         static const auto key = std::make_shared<int>(0);
         auto& store = settings.shared_cache;
         if (!store)
@@ -565,44 +681,33 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         {
             throw std::invalid_argument("invalid DNS address family");
         }
-        wire::validate_name(hostname);
-        if (auto ip = numeric_address(hostname))
-        {
-            if (requested != family::any && requested != ip->type)
-            {
-                throw std::system_error(no_data, error_category());
-            }
-            co_return result{hostname, {*ip}};
-        }
         std::optional<system_config> system;
+        auto search = prepare(hostname, requested, system);
+        if (search.local)
+        {
+            co_return std::move(*search.local);
+        }
         const auto& config = configuration(system);
         std::error_code last(no_data, error_category());
-        for (const auto& name : candidates(std::move(hostname), config))
+        for (const auto& name : search.names)
         {
-            if (auto hosts = hosts_lookup(name, requested))
+            if (auto local = candidate_hosts(name, hostname, requested))
             {
-                co_return std::move(*hosts);
+                co_return std::move(*local);
             }
             result resolved;
             auto one = [&](record_type type) -> task<void>
             {
                 try
                 {
-                    auto response = co_await query_name(config, name, type);
+                    auto response = address_records(
+                        co_await query_name(config, name, type),
+                        type == record_type::a ? family::ipv4 : family::ipv6
+                    );
                     resolved.canonical_name = std::move(response.canonical_name);
-                    for (auto& rr : response.records)
+                    for (auto& addr : response.addresses)
                     {
-                        auto& text = std::get<std::string>(rr.data);
-                        if (std::none_of(
-                                resolved.addresses.begin(),
-                                resolved.addresses.end(),
-                                [&](const auto& a) { return a.text == text; }
-                            ))
-                        {
-                            resolved.addresses.push_back(
-                                {type == record_type::a ? family::ipv4 : family::ipv6, std::move(text)}
-                            );
-                        }
+                        resolved.addresses.push_back(std::move(addr));
                     }
                 }
                 catch (const std::system_error& e)

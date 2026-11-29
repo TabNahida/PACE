@@ -348,6 +348,27 @@ std::string encode_name(std::string_view name)
 }
 } // namespace
 
+special_domain classify_name(std::string_view name)
+{
+    if (name.ends_with('.'))
+    {
+        name.remove_suffix(1);
+    }
+    auto last = name.substr(name.find_last_of('.') + 1);
+    std::string decoded;
+    if (last.find('\\') != std::string_view::npos)
+    {
+        decoded = encode_name(last);
+        // One length octet, followed by the decoded label and the root terminator.
+        last = std::string_view(decoded).substr(1, decoded.size() - 2);
+    }
+    if (ascii::iequals(last, "localhost"))
+    {
+        return special_domain::localhost;
+    }
+    return ascii::iequals(last, "onion") ? special_domain::onion : special_domain::ordinary;
+}
+
 void validate_name(std::string_view name)
 {
     (void)encode_name(name);
