@@ -131,11 +131,16 @@ std::shared_ptr<flight> cache::implementation::join(
     return work;
 }
 
-void cache::implementation::leave(flight& work, channel<bool>& waiter)
+void cache::implementation::leave(flight& work, channel<bool>& waiter, bool refresh)
 {
     {
         std::scoped_lock lock(writer);
-        if (!work.subscribers.erase(&waiter) || !work.subscribers.empty())
+        if (!work.subscribers.erase(&waiter))
+        {
+            return;
+        }
+        work.refresh |= refresh && work.retention.count() > 0;
+        if (work.refresh || !work.subscribers.empty())
         {
             return;
         }
@@ -147,7 +152,7 @@ void cache::implementation::leave(flight& work, channel<bool>& waiter)
 void cache::implementation::finish(flight& work)
 {
     std::unique_lock lock(writer);
-    if (work.subscribers.empty())
+    if (work.subscribers.empty() && !work.refresh)
     {
         return; // Everyone left. A new flight may already own this key.
     }

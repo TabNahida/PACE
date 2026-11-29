@@ -565,7 +565,12 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         store->impl_->finish(*work);
     }
 
-    task<answer> query_name(const system_config& config, const std::string& name, record_type type)
+    task<answer> query_name(
+        const system_config& config,
+        const std::string& name,
+        record_type type,
+        const bool* grace_elapsed = nullptr
+    )
     {
         if (auto local = special_answer(name, type))
         {
@@ -632,7 +637,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 }
                 catch (...)
                 {
-                    shared.leave(*work, waiter);
+                    shared.leave(*work, waiter, grace_elapsed && *grace_elapsed);
                     throw;
                 }
                 if (work->error)
@@ -697,12 +702,13 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 co_return std::move(*local);
             }
             result resolved;
+            bool grace_elapsed = false;
             auto one = [&](record_type type) -> task<void>
             {
                 try
                 {
                     auto response = address_records(
-                        co_await query_name(config, name, type),
+                        co_await query_name(config, name, type, &grace_elapsed),
                         type == record_type::a ? family::ipv4 : family::ipv6
                     );
                     resolved.canonical_name = std::move(response.canonical_name);
@@ -747,7 +753,14 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                                 std::chrono::milliseconds(50),
                                 remaining / 2
                             );
-                            grace = io.call_at(now + delay, [&group] { group.cancel(); });
+                            grace = io.call_at(
+                                now + delay,
+                                [&]
+                                {
+                                    grace_elapsed = true;
+                                    group.cancel();
+                                }
+                            );
                         }
                         co_await group.join();
                     }

@@ -50,6 +50,7 @@ struct flight
     cancellation_source stop;
     std::chrono::seconds retention{}; // Longest cap requested by a subscriber. Each reader also applies its own.
     std::map<const channel<bool>*, channel<bool>> subscribers;
+    bool refresh = false; // The dual-stack grace expired while this cacheable fetch was outstanding.
     cache_entry result;
     std::exception_ptr error;
 };
@@ -85,7 +86,7 @@ struct cache::implementation
         bool& leader,
         std::optional<cache_entry>& hit
     );
-    void leave(flight& work, channel<bool>& waiter);
+    void leave(flight& work, channel<bool>& waiter, bool refresh);
     void finish(flight& work);
 };
 } // namespace pace::dns

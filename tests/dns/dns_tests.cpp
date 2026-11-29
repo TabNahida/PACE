@@ -1893,6 +1893,55 @@ TEST_CASE("A usable address survives a stalled family while another subscriber k
     io.run();
 }
 
+TEST_CASE("A cached IPv6 answer leaves a slow IPv4 cache refresh running after the grace")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    pace::channel<bool> release(io, 1);
+    unsigned questions = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            auto packet = co_await server.receive(1232);
+            ++questions;
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            if (type == 1)
+            {
+                // The first dual-stack lookup must return before IPv4 can answer.
+                (void)co_await release.receive();
+            }
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.timeout = 700ms;
+        resolver lookup(io, options);
+        (void)co_await lookup.resolve("refresh.test.", family::ipv6);
+        const auto start = std::chrono::steady_clock::now();
+        auto first = co_await lookup.resolve("refresh.test.");
+        CHECK(std::chrono::steady_clock::now() - start < 350ms);
+        CHECK(first.addresses.size() == 1);
+        release.try_send(true);
+        co_await io.sleep_for(100ms);
+        // Different retry settings preclude joining the first flight. Only a published cache entry can answer.
+        options.tries = 2;
+        resolver cached_reader(io, options);
+        CHECK(contains(co_await cached_reader.resolve("refresh.test.", family::ipv4), family::ipv4, "192.0.2.42"));
+        CHECK((co_await cached_reader.resolve("refresh.test.")).addresses.size() == 2);
+        CHECK(questions == 2);
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("EDNS FORMERR gets one plain retry on the same server")
 {
     pace::io_context io;
