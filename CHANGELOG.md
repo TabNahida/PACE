@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-alpha.3 — 2026-11-29
+
+Third pre-release: the crypto provider and the native TLS 1.2/1.3 engine with ECH (P4). Everything is opt-in;
+the libssl `tls::stream` is unchanged apart from how it finds platform roots. See the
+[TLS reference](docs/reference/tls/README.md#native-tls).
 
 - P4 adds an opt-in native TLS 1.2/1.3 engine (`--native_tls=y`) with build-time OpenSSL and AWS-LC providers
   (`--crypto=openssl|aws-lc`). The [TLS reference](docs/reference/tls/README.md#native-tls) covers configuration
