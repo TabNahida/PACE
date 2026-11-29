@@ -383,7 +383,10 @@ root_list system_roots()
 #endif
     if (roots.empty())
     {
-        throw std::runtime_error("no system trust roots found; install CA certificates or set SSL_CERT_FILE");
+        throw std::system_error(
+            std::make_error_code(std::errc::no_such_file_or_directory),
+            "no system trust roots found; install CA certificates or set SSL_CERT_FILE"
+        );
     }
     return roots;
 }

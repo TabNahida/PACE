@@ -1,9 +1,10 @@
-// Linux fault injection, linked with --wrap=SSL_CTX_set_default_verify_paths.
-// Exercises CA verification when OpenSSL's default trust paths are unavailable.
+// Linux: SSL_CERT_FILE names a bundle that does not exist, so the platform has no trust roots.
+// Exercises CA verification when only application roots are available.
 #include <pace/tls/stream.hpp>
 #include "support/pace_test.hpp"
 
 #include <array>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
@@ -11,7 +12,8 @@
 
 namespace
 {
-unsigned default_path_calls = 0;
+// Before any context loads the shared platform roots.
+const bool without_platform_roots = ::setenv("SSL_CERT_FILE", "/nonexistent/pace-trust-roots.pem", 1) == 0;
 
 using pace::test::require;
 
@@ -164,14 +166,9 @@ std::filesystem::path fixtures()
 }
 } // namespace
 
-extern "C" int __wrap_SSL_CTX_set_default_verify_paths(SSL_CTX*)
+TEST_CASE("system trust fails when the platform has no trust roots")
 {
-    ++default_path_calls;
-    return 0;
-}
-
-TEST_CASE("system trust fails when OpenSSL default verify paths are unavailable")
-{
+    require(without_platform_roots, "SSL_CERT_FILE override");
     bool failed = false;
     try
     {
@@ -181,12 +178,12 @@ TEST_CASE("system trust fails when OpenSSL default verify paths are unavailable"
     {
         failed = true;
     }
-    require(failed && default_path_calls == 1, "default-path fault injection was not exercised");
+    require(failed, "a system-trust context loaded roots from a missing bundle");
 }
 
-TEST_CASE("application trust still verifies chain and host name without default verify paths")
+TEST_CASE("application trust still verifies chain and host name without platform roots")
 {
-    const auto calls = default_path_calls;
+    // Consulting the platform roots would throw, so these handshakes prove that they were not used.
     for (bool starttls : {false, true})
     {
         CAPTURE(starttls);
@@ -195,5 +192,4 @@ TEST_CASE("application trust still verifies chain and host name without default 
         run_case(fixtures(), starttls, "sni-ca.pem", "localhost", false);
         run_case(fixtures(), starttls, "", "localhost", false);
     }
-    require(default_path_calls == calls, "application trust unexpectedly consulted default paths");
 }

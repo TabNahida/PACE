@@ -66,7 +66,7 @@ if has_config("tests") then
             add_tests("default")
         target_end()
     end
-    -- Force default trust loading to fail without a production test hook. The
+    -- SSL_CERT_FILE points at a missing bundle, so the platform has no roots. The
     -- application trust path must still perform real verified handshakes.
     if has_config("tls") and is_plat("linux") then
         target("pace_tls_trust_failure_tests")
@@ -74,7 +74,6 @@ if has_config("tests") then
             add_files(path.join(pace_root, "tests/tls/tls_trust_failure_tests.cpp"))
             use_doctest()
             add_deps("pace_tls")
-            add_ldflags("-Wl,--wrap=SSL_CTX_set_default_verify_paths", {force = true})
             set_rundir(pace_root)
             add_tests("default")
         target_end()
