@@ -34,6 +34,8 @@ class credentials
 {
 public:
     credentials(certificate_chain chain, bytes private_key);
+    // An encrypted PEM private key (for example PKCS#8 with PBES2). The password is erased after loading.
+    credentials(certificate_chain chain, bytes private_key, std::string password);
     // Delegate signing to an external key. The callback signs the supplied message with the selected TLS scheme.
     using signing_callback = std::function<buffer(signature, bytes)>;
     credentials(certificate_chain chain, signing_callback sign);

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -13,6 +14,7 @@
 #include <system_error>
 #include <utility>
 
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/ocsp.h>
 #include <openssl/pem.h>
@@ -77,15 +79,27 @@ buffer der(X509* certificate)
     return output;
 }
 
-auto load_private(bytes input)
+// An encrypted PEM key needs `password`; without one, loading fails instead of prompting on a terminal.
+auto load_private(bytes input, const std::string* password = nullptr)
 {
     constexpr std::string_view prefix = "-----BEGIN ";
     if (input.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), input.begin()))
     {
         check(input.size() <= INT_MAX);
         auto bio = own<BIO_free>(BIO_new_mem_buf(input.data(), static_cast<int>(input.size())));
-        auto password = [](char*, int, int, void*) { return 0; };
-        return own<EVP_PKEY_free>(PEM_read_bio_PrivateKey(bio.get(), nullptr, password, nullptr));
+        auto supply = [](char* output, int size, int, void* data) -> int
+        {
+            const auto* secret = static_cast<const std::string*>(data);
+            if (!secret || secret->size() > static_cast<std::size_t>(size))
+            {
+                return 0;
+            }
+            std::memcpy(output, secret->data(), secret->size());
+            return static_cast<int>(secret->size());
+        };
+        return own<EVP_PKEY_free>(
+            PEM_read_bio_PrivateKey(bio.get(), nullptr, supply, const_cast<std::string*>(password))
+        );
     }
     return decode<d2i_AutoPrivateKey, EVP_PKEY_free>(input);
 }
@@ -488,9 +502,9 @@ struct credentials::implementation
         }
     }
 
-    implementation(certificate_chain certificates, bytes private_key)
+    implementation(certificate_chain certificates, bytes private_key, const std::string* password = nullptr)
         : chain(std::move(certificates))
-        , key(load_private(private_key))
+        , key(load_private(private_key, password))
     {
         check(!chain.empty());
         for (const auto& entry : chain)
@@ -507,6 +521,20 @@ struct credentials::implementation
 credentials::credentials(certificate_chain chain, bytes private_key)
     : impl_(std::make_unique<implementation>(std::move(chain), private_key))
 {
+}
+
+credentials::credentials(certificate_chain chain, bytes private_key, std::string password)
+{
+    try
+    {
+        impl_ = std::make_unique<implementation>(std::move(chain), private_key, &password);
+    }
+    catch (...)
+    {
+        OPENSSL_cleanse(password.data(), password.size());
+        throw;
+    }
+    OPENSSL_cleanse(password.data(), password.size());
 }
 
 credentials::credentials(certificate_chain chain, signing_callback sign)
@@ -577,6 +605,29 @@ buffer public_key_digest(bytes certificate)
     return digest(hash::sha256, encoded);
 }
 
+namespace
+{
+bool verify_with_key(EVP_PKEY* key, signature scheme, bytes message, bytes signature_bytes, bool tls12)
+{
+    auto params = parameters(scheme);
+    // TLS 1.2 negotiates an ECDSA hash independently of the certificate curve (RFC 5246).
+    if (tls12 && params.key_type == EVP_PKEY_EC)
+    {
+        params.curve = 0;
+    }
+    if (!compatible(key, params))
+    {
+        return false;
+    }
+    auto ctx = signature_context(key, params, false);
+    const bool valid =
+        EVP_DigestVerify(ctx.get(), signature_bytes.data(), signature_bytes.size(), message.data(), message.size())
+        == 1;
+    ERR_clear_error();
+    return valid;
+}
+} // namespace
+
 bool detail::verify_handshake_signature(X509* leaf, signature scheme, bytes message, bytes signature_bytes, bool tls12)
 {
     if ((X509_get_key_usage(leaf) & KU_DIGITAL_SIGNATURE) == 0)
@@ -584,19 +635,13 @@ bool detail::verify_handshake_signature(X509* leaf, signature scheme, bytes mess
         return false;
     }
     auto key = own<EVP_PKEY_free>(X509_get_pubkey(leaf));
-    auto params = parameters(scheme);
-    // TLS 1.2 negotiates an ECDSA hash independently of the certificate curve (RFC 5246).
-    if (tls12 && params.key_type == EVP_PKEY_EC)
-    {
-        params.curve = 0;
-    }
-    if (!compatible(key.get(), params))
-    {
-        return false;
-    }
-    auto ctx = signature_context(key.get(), params, false);
-    return EVP_DigestVerify(ctx.get(), signature_bytes.data(), signature_bytes.size(), message.data(), message.size())
-           == 1;
+    return verify_with_key(key.get(), scheme, message, signature_bytes, tls12);
+}
+
+bool detail::verify_spki_signature(bytes spki, signature scheme, bytes message, bytes proof)
+{
+    auto key = decode<d2i_PUBKEY, EVP_PKEY_free>(spki);
+    return verify_with_key(key.get(), scheme, message, proof, false);
 }
 
 bool verify_signature(bytes certificate, signature scheme, bytes message, bytes signature_bytes)

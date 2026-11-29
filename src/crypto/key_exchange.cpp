@@ -1,10 +1,16 @@
 #include <pace/crypto/key_exchange.hpp>
+#include "crypto/provider_access.hpp"
 
 #include <stdexcept>
 #include <utility>
 
+#include <openssl/bn.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
+#ifndef OPENSSL_IS_AWSLC
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
+#endif
 
 namespace pace::crypto
 {
@@ -244,5 +250,43 @@ buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public
 {
     auto local = key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, private_key.data(), private_key.size()));
     return agree(local.get(), public_key);
+}
+
+buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point)
+{
+    if (named_group != group::p256 && named_group != group::p384)
+    {
+        throw std::invalid_argument("ECDH test vectors use P-256 or P-384");
+    }
+    const int curve = named_group == group::p256 ? NID_X9_62_prime256v1 : NID_secp384r1;
+    std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> scalar(
+        BN_bin2bn(private_scalar.data(), static_cast<int>(private_scalar.size()), nullptr),
+        BN_clear_free
+    );
+    need(scalar != nullptr);
+#ifdef OPENSSL_IS_AWSLC
+    std::unique_ptr<EC_KEY, decltype(&EC_KEY_free)> ec(EC_KEY_new_by_curve_name(curve), EC_KEY_free);
+    need(ec && EC_KEY_set_private_key(ec.get(), scalar.get()) == 1);
+    std::unique_ptr<EC_POINT, decltype(&EC_POINT_free)> point(EC_POINT_new(EC_KEY_get0_group(ec.get())), EC_POINT_free);
+    need(point && EC_POINT_mul(EC_KEY_get0_group(ec.get()), point.get(), scalar.get(), nullptr, nullptr, nullptr) == 1);
+    need(EC_KEY_set_public_key(ec.get(), point.get()) == 1);
+    auto local = key(EVP_PKEY_new());
+    need(EVP_PKEY_assign_EC_KEY(local.get(), ec.release()) == 1);
+#else
+    std::unique_ptr<OSSL_PARAM_BLD, decltype(&OSSL_PARAM_BLD_free)> builder(OSSL_PARAM_BLD_new(), OSSL_PARAM_BLD_free);
+    need(builder != nullptr);
+    need(OSSL_PARAM_BLD_push_utf8_string(builder.get(), OSSL_PKEY_PARAM_GROUP_NAME, OBJ_nid2sn(curve), 0) == 1);
+    need(OSSL_PARAM_BLD_push_BN(builder.get(), OSSL_PKEY_PARAM_PRIV_KEY, scalar.get()) == 1);
+    std::unique_ptr<OSSL_PARAM, decltype(&OSSL_PARAM_free)> params(
+        OSSL_PARAM_BLD_to_param(builder.get()),
+        OSSL_PARAM_free
+    );
+    auto context = ctx(EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr));
+    EVP_PKEY* raw = nullptr;
+    need(params && EVP_PKEY_fromdata_init(context.get()) == 1);
+    need(EVP_PKEY_fromdata(context.get(), &raw, EVP_PKEY_KEYPAIR, params.get()) == 1);
+    auto local = key(raw);
+#endif
+    return agree(local.get(), peer_point);
 }
 } // namespace pace::crypto

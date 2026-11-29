@@ -2,6 +2,7 @@
 #include <pace/crypto/hpke.hpp>
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/crypto/provider.hpp>
+#include "crypto/provider_access.hpp"
 #include "support/pace_test.hpp"
 #include "tls/record.hpp"
 
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <system_error>
 
@@ -343,4 +345,214 @@ TEST_CASE("platform trust roots load and SSL_CERT_FILE overrides the search")
         ::unsetenv("SSL_CERT_FILE");
     }
 #endif
+}
+
+TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
+{
+    using namespace pace::crypto;
+    std::ifstream cases(pace::test::test_root() / "crypto" / "wycheproof_vectors.txt");
+    REQUIRE(cases.good());
+    std::map<std::string, unsigned> counts;
+    buffer spki;
+    std::string line;
+    while (std::getline(cases, line))
+    {
+        if (line.empty() || line.starts_with('#'))
+        {
+            continue;
+        }
+        std::istringstream row(line);
+        std::string kind;
+        REQUIRE(static_cast<bool>(row >> kind));
+        auto field = [&]
+        {
+            std::string value;
+            REQUIRE(static_cast<bool>(row >> value));
+            return value == "-" ? buffer{} : hex(value);
+        };
+        if (kind == "spki")
+        {
+            spki = field();
+            continue;
+        }
+        std::string id, verdict;
+        REQUIRE(static_cast<bool>(row >> id >> verdict));
+        INFO(kind << " tcId " << id << " " << verdict);
+        const bool valid = verdict == "valid";
+        if (kind == "x25519")
+        {
+            auto secret = field();
+            auto peer = field();
+            auto shared = field();
+            REQUIRE(secret.size() == 32);
+            if (valid)
+            {
+                CHECK(x25519_shared(std::span(secret).first<32>(), peer) == shared);
+            }
+            else
+            {
+                CHECK_THROWS(x25519_shared(std::span(secret).first<32>(), peer));
+            }
+        }
+        else if (kind == "ecdh256" || kind == "ecdh384")
+        {
+            auto secret = field();
+            auto peer = field();
+            auto shared = field();
+            const auto curve = kind == "ecdh256" ? group::p256 : group::p384;
+            if (valid)
+            {
+                CHECK(detail::ecdh_with_private_key(curve, secret, peer) == shared);
+            }
+            else
+            {
+                CHECK_THROWS(detail::ecdh_with_private_key(curve, secret, peer));
+            }
+        }
+        else if (kind == "hmac256" || kind == "hmac384")
+        {
+            auto key = field();
+            auto message = field();
+            auto tag = field();
+            auto full = hmac(kind == "hmac256" ? hash::sha256 : hash::sha384, key, message);
+            REQUIRE(tag.size() <= full.size());
+            CHECK(std::ranges::equal(std::span(full).first(tag.size()), tag) == valid);
+        }
+        else if (kind == "hkdf256" || kind == "hkdf384")
+        {
+            auto input = field();
+            auto salt = field();
+            auto info = field();
+            std::size_t size{};
+            REQUIRE(static_cast<bool>(row >> size));
+            auto expected = field();
+            const auto algorithm = kind == "hkdf256" ? hash::sha256 : hash::sha384;
+            if (valid)
+            {
+                CHECK(hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size) == expected);
+            }
+            else
+            {
+                CHECK_THROWS(hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size));
+            }
+        }
+        else
+        {
+            auto message = field();
+            auto proof = field();
+            const auto scheme = kind == "ecdsa256"   ? signature::ecdsa_p256_sha256
+                                : kind == "ecdsa384" ? signature::ecdsa_p384_sha384
+                                : kind == "ed25519"  ? signature::ed25519
+                                : kind == "pss2048"  ? signature::rsa_pss_rsae_sha256
+                                : kind == "pkcs2048" ? signature::rsa_pkcs1_sha256
+                                                     : throw std::invalid_argument("unknown Wycheproof kind " + kind);
+            CHECK(detail::verify_spki_signature(spki, scheme, message, proof) == valid);
+        }
+        ++counts[kind];
+    }
+    for (const char* kind :
+         {"x25519",
+          "ecdh256",
+          "ecdh384",
+          "ecdsa256",
+          "ecdsa384",
+          "ed25519",
+          "pss2048",
+          "pkcs2048",
+          "hmac256",
+          "hmac384",
+          "hkdf256",
+          "hkdf384"})
+    {
+        CAPTURE(kind);
+        CHECK(counts[kind] > 0);
+    }
+}
+
+TEST_CASE("SHA-2 digests and the TLS 1.2 PRF match published vectors")
+{
+    using namespace pace::crypto;
+    const buffer abc{'a', 'b', 'c'};
+    CHECK(digest(hash::sha256, abc) == hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    CHECK(
+        digest(hash::sha384, abc)
+        == hex("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")
+    );
+    // The P_SHA256 and P_SHA384 vectors posted to the TLS working group list (2008), also derived independently.
+    CHECK(
+        tls12_prf(
+            hash::sha256,
+            hex("9bbe436ba940f017b17652849a71db35"),
+            "test label",
+            hex("a0ba9f936cda311827a6f796ffd5198c"),
+            100
+        )
+        == hex(
+            "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7"
+            "077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66"
+        )
+    );
+    CHECK(
+        tls12_prf(
+            hash::sha384,
+            hex("b80b733d6ceefcdc71566ea48e5567df"),
+            "test label",
+            hex("cd665cf6a8447dd6ff8b27555edb7465"),
+            148
+        )
+        == hex(
+            "7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cde9ca0faa60be9fe34f82b1233c9146a0e534cb40"
+            "0fed2700884f9dc236f80edd8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d9184259b5bf8cd4d90fa0d"
+            "31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee691c8f3a26854308d5eaa3be85e0990703d73e56f"
+        )
+    );
+}
+
+TEST_CASE("OCSP staples accept a good status and reject revoked or unrelated responses")
+{
+    using namespace pace::crypto;
+    auto read = [](const char* name)
+    {
+        std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+        REQUIRE(input.good());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    auto bytes_of = [&](const char* name)
+    {
+        auto text = read(name);
+        return buffer(text.begin(), text.end());
+    };
+    auto chain = certificates_from_pem(read("ocsp-localhost-chain.pem"));
+    REQUIRE(chain.size() == 2);
+    trust_store trust(false);
+    trust.add_root(certificates_from_pem(read("ocsp-ca.pem")).front());
+    CHECK_NOTHROW(trust.verify_server(chain, "localhost"));
+    CHECK_NOTHROW(trust.verify_server(chain, "localhost", bytes_of("ocsp-good.der")));
+    CHECK_THROWS(trust.verify_server(chain, "localhost", bytes_of("ocsp-revoked.der")));
+    CHECK_THROWS(trust.verify_server(chain, "localhost", bytes_of("ocsp-other.der")));
+}
+
+TEST_CASE("an encrypted PEM private key loads with its password only")
+{
+    using namespace pace::crypto;
+    auto read = [](const char* name)
+    {
+        std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+        REQUIRE(input.good());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    auto chain = certificates_from_pem(read("localhost-chain.pem"));
+    const auto key = read("localhost-key-encrypted.pem");
+    const buffer encrypted(key.begin(), key.end());
+    credentials unlocked(chain, encrypted, "pace-test-password");
+    CHECK(unlocked.supports(signature::ecdsa_p256_sha256));
+    const buffer message{1, 2, 3};
+    CHECK(verify_signature(
+        chain.front(),
+        signature::ecdsa_p256_sha256,
+        message,
+        unlocked.sign(signature::ecdsa_p256_sha256, message)
+    ));
+    CHECK_THROWS(credentials(chain, encrypted, "wrong password"));
+    CHECK_THROWS(credentials(chain, encrypted));
 }

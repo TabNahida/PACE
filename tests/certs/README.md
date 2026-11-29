@@ -19,3 +19,14 @@ SAN `::1` for transport-family and IP-identity verification tests. Both are
 serverAuth leaf certificates. The CA private key is not kept. These fixtures
 exercise independent SNI selection, application-supplied in-memory roots and
 failure isolation; they are never deployment credentials.
+
+`ocsp-ca.pem` is a third public test CA (valid 2026–2046). It signs the leaf in
+`ocsp-localhost-chain.pem` (serial 1001, `localhost-key.pem`, SANs `localhost` and
+`127.0.0.1`), which is followed by the CA in that file, and the three DER OCSP
+responses, valid until 2046: `ocsp-good.der` reports the leaf as good,
+`ocsp-revoked.der` reports it as revoked, and `ocsp-other.der` answers only for
+serial 1002. They were made with `openssl ocsp -index`; the CA private key is not
+kept.
+
+`localhost-key-encrypted.pem` is `localhost-key.pem` as encrypted PKCS#8 (PBES2,
+AES-256-CBC, HMAC-SHA256) with the published password `pace-test-password`.
