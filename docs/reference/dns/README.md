@@ -25,7 +25,8 @@ pace::task<void> lookup(pace::io_context& io)
 
 Use `dns::resolve(hostname, family, options)` for a single lookup on the running context. An overload takes an
 explicit context as its first argument. The task owns its inputs. The default family is `family::any`, which
-queries IPv4 and IPv6 concurrently. A successful `dns::result` has a `canonical_name` and at least one deduplicated
+queries IPv4 and IPv6 concurrently for the same search candidate. Once one family succeeds, the resolver
+waits up to 50 ms for the other, shortened to half the remaining lookup budget. A successful `dns::result` has a `canonical_name` and at least one deduplicated
 numeric address. To connect, use `tcp::connect(hostname, port, client_options)`. It starts both DNS queries, gives
 IPv6 up to 50 ms to answer when IPv4 arrives first, then alternates available families and staggers pending TCP
 attempts by 250 ms. The first successful socket is returned after the losing attempts unwind.
@@ -60,6 +61,8 @@ for recognized keys cause a malformed-response error. [RFC 9460](https://www.rfc
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 The resolver follows CNAME chains for address and typed queries. Asking for CNAME itself returns the alias record.
+Names ending in the label `localhost` resolve locally to `127.0.0.1` or `::1` for address queries.
+Names ending in the label `onion` return NXDOMAIN locally. These rules also apply to CNAME targets.
 A trailing dot makes a name absolute. Use an address's reverse DNS owner name for PTR queries.
 
 ### `options`
@@ -80,10 +83,13 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 On Unix the resolver reads `nameserver`, `search`/`domain` and the `ndots`, `timeout`, `attempts`, `rotate`
 and `no-rotate` options from `/etc/resolv.conf`. Other options are ignored. macOS overlays global server and
 search settings from SystemConfiguration when available. Windows reads active adapters' DNS server addresses
-and connection suffixes from `GetAdaptersAddresses`. Address lookups also read the platform hosts file.
+and connection suffixes from `GetAdaptersAddresses`. Address lookups check the supplied name in the platform hosts file before expanding search domains.
+A root suffix (`.`) places the bare name at that position in the search list. TCP and HTTP/3 race addresses
+from the first candidate that resolves.
 
 The default transport sends EDNS0 queries with a random ID and source port. It verifies the responding endpoint
-and echoed question. A truncated UDP reply is retried over TCP. Concurrent TCP fallbacks to the same server share a connection and can receive replies out of order.
+and echoed question. If a plaintext server returns FORMERR without an OPT record, the resolver retries once
+without EDNS within the same attempt deadline. A truncated UDP reply is retried over TCP. Concurrent TCP fallbacks to the same server share a connection and can receive replies out of order.
 The resolver closes the connection after `tcp_idle_timeout` of inactivity. Both one-shot and persistent resolvers use the runtime cache (context-local for a
 standalone reactor). Entries are scoped to the upstream configuration. Positive entries expire at the shortest
 TTL in the answer chain. Negative entries use the smaller of the enclosing SOA's TTL and MINIMUM. NXDOMAIN

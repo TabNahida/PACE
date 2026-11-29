@@ -13,7 +13,10 @@
 - DNS queries expose typed A, AAAA, CNAME, PTR, TXT, MX, SRV, HTTPS and SVCB records. HTTPS and SVCB expose
   ALPN, port, IP hints and the ECH configuration list. The decoder validates compression and record lengths.
 - **DNS behavior change:** lookups using system servers now honor the search list and `ndots`. Use a trailing dot
-  for an exact name. The default retry count can inherit the system setting.
+  for an exact name. The default retry count can inherit the system setting. Hosts entries take precedence over
+  search domains. Localhost names resolve to loopback and onion names return NXDOMAIN locally.
+  Dual-stack connects race addresses of the same search candidate. A successful address lookup can return
+  while the other family is retrying. Plaintext DNS retries without EDNS when a server rejects the extension.
 - **DNS source compatibility:** use named fields in code that previously unpacked `dns::options` with a
   three-member structured binding.
   [Migration guide](docs/migration/0.6-to-1.0.md)
