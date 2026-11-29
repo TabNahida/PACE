@@ -15,6 +15,7 @@ struct question
     std::string name;
     record_type type;
     std::string packet;
+    std::string original_labels; // Unrandomized wire labels for names compressed against the question.
 };
 
 struct message

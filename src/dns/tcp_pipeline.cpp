@@ -79,28 +79,38 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
             {
                 auto prefix = co_await self->stream.read_exact(2);
                 auto size = static_cast<unsigned char>(prefix[0]) * 256u + static_cast<unsigned char>(prefix[1]);
-                auto reply = wire::decode(co_await self->stream.read_exact(size));
-                auto node = self->pending.extract(reply.id);
-                if (!node)
+                auto packet = co_await self->stream.read_exact(size);
+                if (packet.size() < 2)
+                {
+                    wire::malformed();
+                }
+                const auto id = static_cast<std::uint16_t>(
+                    static_cast<unsigned char>(packet[0]) * 256u + static_cast<unsigned char>(packet[1])
+                );
+                const auto it = self->pending.find(id);
+                if (it == self->pending.end())
                 {
                     continue;
                 }
-                if (!node.mapped())
+                if (!it->second)
                 {
+                    self->pending.erase(it);
                     --self->abandoned;
                     continue;
                 }
-                auto& request = *node.mapped();
-                if (!wire::matches(reply, request.question, request.strict) || (reply.flags & 0x0200))
+                auto& request = *it->second;
+                auto reply = wire::decode_reply(packet, request.question, request.strict, false);
+                if (!reply || (reply->flags & 0x0200))
                 {
                     request.failure = std::make_exception_ptr(std::system_error(10, error_category()));
                 }
                 else
                 {
                     self->consecutive_timeouts = 0;
-                    request.answer.emplace(std::move(reply));
+                    request.answer = std::move(reply);
                 }
                 request.ready.try_send(true);
+                self->pending.erase(it);
             }
         }
         catch (...)

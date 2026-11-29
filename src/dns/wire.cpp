@@ -411,9 +411,10 @@ question encode(std::string_view name, record_type type, bool randomize_case, bo
     auto labels = encode_name(name, absolute);
     std::array<unsigned char, 34> entropy{};
     random_bytes(std::span(entropy).first(randomize_case ? entropy.size() : 2));
-    question q{static_cast<std::uint16_t>(entropy[0] * 256 + entropy[1]), {}, type, {}};
+    question q{static_cast<std::uint16_t>(entropy[0] * 256 + entropy[1]), {}, type, {}, {}};
     if (randomize_case)
     {
+        q.original_labels = labels;
         unsigned index = 0;
         for (auto& ch : labels)
         {
@@ -467,6 +468,7 @@ struct reader
     std::string_view packet;
     std::span<std::uint16_t> names;
     std::size_t pos, end;
+    std::string_view original_labels;
 
     std::string_view take(std::size_t n)
     {
@@ -545,7 +547,12 @@ struct reader
             {
                 malformed();
             }
-            append_label(result, cursor.take(n));
+            auto label = cursor.take(n);
+            if (indirect && start >= 12 && start - 12 < original_labels.size())
+            {
+                label = original_labels.substr(start - 12 + 1, n);
+            }
+            append_label(result, label);
         }
         if (!indirect)
         {
@@ -627,7 +634,7 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
         return false;
     }
     std::vector<std::uint16_t> names(std::min<std::size_t>(packet.size(), 0x4000));
-    reader r{packet, names, 0, packet.size()};
+    reader r{packet, names, 0, packet.size(), {}};
     m.id = r.u16();
     m.flags = r.u16();
     m.rcode = m.flags & 15;
@@ -649,6 +656,10 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
     {
         return false; // An incomplete echo cannot identify the pending question.
     }
+    if (expected)
+    {
+        r.original_labels = expected->original_labels;
+    }
     if (truncated)
     {
         m.flags |= 0x0200;
@@ -667,7 +678,7 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
             auto klass = r.u16();
             auto ttl = r.u32();
             auto size = r.u16();
-            reader data{packet, names, r.pos, r.pos + size};
+            reader data{packet, names, r.pos, r.pos + size, r.original_labels};
             r.take(size);
             if (type == 41)
             {

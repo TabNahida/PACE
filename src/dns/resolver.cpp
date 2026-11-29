@@ -412,6 +412,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         if (msg.rcode == 1 && !msg.extension)
         {
             auto legacy = wire::encode(q.name, q.type, settings.randomize_case, false);
+            legacy.original_labels = q.original_labels;
             co_return co_await plaintext(peer, legacy);
         }
         co_return msg;
@@ -476,7 +477,10 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             const auto received = std::chrono::steady_clock::now();
             auto limit_ttl = [&](std::uint32_t ttl)
             { out.expires = std::min(out.expires, received + std::chrono::seconds(ttl)); };
-            name = msg.name;
+            if (!settings.randomize_case)
+            {
+                name = msg.name;
+            }
             if (visited.empty())
             {
                 visited.insert(ascii::to_lower(name));
@@ -495,6 +499,10 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                     {
                         limit_ttl(rr.ttl);
                         out.value.records.push_back(rr);
+                        if (settings.randomize_case)
+                        {
+                            out.value.records.back().owner = name;
+                        }
                     }
                     else if (rr.type == record_type::cname)
                     {
@@ -655,6 +663,15 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         if (entry->error)
         {
             throw std::system_error(entry->error, error_category(), name);
+        }
+        // Coalesced callers and cache hits can supply different spellings of the same name.
+        if (settings.randomize_case && ascii::iequals(entry->value.canonical_name, name))
+        {
+            entry->value.canonical_name = name;
+            for (auto& rr : entry->value.records)
+            {
+                rr.owner = name;
+            }
         }
         co_return std::move(entry->value);
     }

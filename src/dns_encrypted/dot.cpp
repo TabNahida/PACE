@@ -148,15 +148,15 @@ struct dot_driver
             }
             packet = co_await framed_exchange(stream.value(), question);
         }
-        auto msg = wire::decode(packet);
-        if (!wire::matches(msg, q, strict_case) || (msg.flags & 0x0200))
+        auto msg = wire::decode_reply(packet, q, strict_case, false);
+        if (!msg || (msg->flags & 0x0200))
         {
             wire::malformed();
         }
-        if (msg.extension && msg.extension->keepalive)
+        if (msg->extension && msg->extension->keepalive)
         {
             // Start closing just before the server's advertised timeout. Zero forbids reuse.
-            const auto peer_timeout = std::chrono::milliseconds(msg.extension->keepalive.value() * 100);
+            const auto peer_timeout = std::chrono::milliseconds(msg->extension->keepalive.value() * 100);
             idle_timeout = std::min(idle_timeout, peer_timeout - std::chrono::milliseconds(1));
         }
         if (idle_timeout.count() > 0 && !slot.stream)

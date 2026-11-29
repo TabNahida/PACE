@@ -1009,6 +1009,49 @@ TEST_CASE("Uncached UDP queries refresh their ID, source port and question case"
     io.run();
 }
 
+TEST_CASE("Compressed alias targets inherit the original question suffix case")
+{
+    using namespace pace::dns;
+    auto q = wire::encode("MiXeD.Example", record_type::cname, true, false);
+    auto packet = q.packet;
+    packet[2] = static_cast<char>(0x81);
+    packet[7] = 1;
+    append_record(packet, "\xc0\x0c", 5, "\3Alt\xc0\x12");
+    const auto reply = wire::decode_reply(packet, q, true, false);
+    REQUIRE(reply.has_value());
+    REQUIRE(reply->records.size() == 1);
+    const auto& rr = reply->records.front();
+    CHECK(rr.owner == "MiXeD.Example");
+    REQUIRE(rr.as_name());
+    CHECK(*rr.as_name() == "Alt.Example");
+}
+
+TEST_CASE("Randomized questions preserve application name case for fresh and cached answers")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    io.spawn(nameserver(server, queries));
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.randomize_case = true;
+        resolver lookup(io, options);
+        for (const auto* spelling : {"MiXeD.Pace.Test", "mIxEd.PACE.test"})
+        {
+            const auto reply = co_await lookup.query(spelling, record_type::a);
+            require(reply.records.size() == 1, "expected a single address record");
+            CHECK(reply.records.front().owner == spelling);
+            CHECK(reply.canonical_name == spelling);
+        }
+        CHECK(queries == 1);
+        io.stop();
+    };
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("UDP retries and discards responses from a different port, ID, name, case, type or class")
 {
     pace::io_context io;
