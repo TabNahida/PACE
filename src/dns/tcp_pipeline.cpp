@@ -29,6 +29,8 @@ struct transaction
     channel<bool> ready;
     std::optional<wire::message> answer;
     std::exception_ptr failure;
+    cancellation_token token;
+    bool started = false;
 };
 } // namespace
 
@@ -114,9 +116,14 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
             {
                 auto request = std::move(self->writes.front());
                 self->writes.pop_front();
+                if (request->token.stop_requested())
+                {
+                    continue;
+                }
                 std::string frame;
                 wire::append16(frame, static_cast<std::uint16_t>(request->question.packet.size()));
                 frame += request->question.packet;
+                request->started = true;
                 co_await self->stream.write_all(as_bytes(frame));
             }
         }
@@ -130,9 +137,10 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
     task<wire::message> query(const wire::question& original, bool strict, std::chrono::milliseconds timeout)
     {
         auto& io = this_context();
-        auto request = std::make_shared<transaction>(transaction{original, strict, {io, 1}, {}, {}});
+        auto token = co_await this_task::cancellation();
+        auto request = std::make_shared<transaction>(transaction{original, strict, {io, 1}, {}, {}, std::move(token)});
         auto& q = request->question;
-        // An ID stays reserved until its reply arrives, even if the caller leaves the pipeline.
+        // Sent IDs stay reserved until the reply arrives, even if the caller leaves.
         while (pending.contains(q.id))
         {
             ++q.id;
@@ -164,7 +172,15 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
         {
             if (auto it = pending.find(q.id); it != pending.end() && it->second == request)
             {
-                it->second.reset();
+                if (request->started)
+                {
+                    it->second.reset();
+                }
+                else
+                {
+                    std::erase(writes, request);
+                    pending.erase(it);
+                }
             }
             if (--waiting == 0)
             {

@@ -1733,6 +1733,84 @@ TEST_CASE("An alias TTL can expire before the terminal response arrives")
     io.run();
 }
 
+TEST_CASE("A queued TCP cancellation skips the frame and releases its transaction ID")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    auto endpoint = listener.local_endpoint();
+    tcp_pipeline pool;
+    pace::cancellation_source cancel;
+    auto dropped = wire::encode("dropped.test", record_type::a, false);
+    auto kept = wire::encode("kept.test", record_type::a, false);
+    kept.id = dropped.id + 1;
+    auto replacement = wire::encode("replacement.test", record_type::a, false);
+    replacement.id = dropped.id;
+    std::vector<std::string> questions;
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto stream = co_await listener.accept();
+        for (;;)
+        {
+            auto prefix = co_await stream.read_exact(2);
+            auto packet = co_await stream.read_exact(get16(prefix, 0));
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet, name, type);
+            questions.push_back(name);
+            if (name == "dropped.test")
+            {
+                continue; // Never acknowledge the canceled ID.
+            }
+            if (name == "replacement.test")
+            {
+                CHECK(get16(packet, 0) == dropped.id);
+            }
+            std::string frame;
+            put16(frame, reply.size());
+            frame += reply;
+            co_await stream.write_all(pace::as_bytes(frame));
+            if (name == "replacement.test")
+            {
+                co_return;
+            }
+        }
+    };
+    auto abandon = [&]() -> pace::task<void>
+    {
+        try
+        {
+            (void)co_await pace::with_cancellation(cancel.token(), pool.exchange(endpoint, dropped, false, 1s));
+            FAIL("query survived cancellation");
+        }
+        catch (const std::system_error& e)
+        {
+            CHECK(e.code() == std::errc::operation_canceled);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto keep = group.spawn(pool.exchange(endpoint, kept, false, 1s));
+                auto drop = group.spawn(abandon());
+                // Both exchanges have queued their frames before the writer gets its turn.
+                co_await io.yield();
+                cancel.request_cancellation();
+                co_await drop;
+                (void)co_await keep;
+                (void)co_await pool.exchange(endpoint, replacement, false, 1s);
+            }
+        );
+        CHECK(questions == std::vector<std::string>{"kept.test", "replacement.test"});
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
 TEST_CASE("A TCP negative and UDP positives for the same name coexist in the cache")
 {
     using namespace pace::dns;
