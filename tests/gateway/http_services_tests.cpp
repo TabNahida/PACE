@@ -368,6 +368,10 @@ struct upstream
         {
             res.headers.push_back({"Vary", "Accept-Language"});
         }
+        if (req.target == "/early")
+        {
+            res.body = std::string(req.header("Early-Data"));
+        }
         if (req.target == "/headers")
         {
             require(req.header("Connection") == "keep-alive", "upstream keep-alive");
@@ -438,6 +442,13 @@ pace::task<void> proxy_test(
     headers.headers.push_back({"Forwarded", "spoofed"});
     headers.headers.push_back({"X-Forwarded-For", "spoofed"});
     require((co_await proxy(headers)).status == 200, "forwarded header sanitization");
+    auto early = request("/api/early");
+    early.early_data = true;
+    require((co_await proxy(early)).body == "1", "proxy marks early TLS requests");
+    early.early_data = false;
+    early.headers.push_back({"Connection", "Early-Data"});
+    early.headers.push_back({"Early-Data", "1"});
+    require((co_await proxy(early)).body == "1", "intermediate proxies preserve Early-Data");
     h::proxy_options options;
     options.cache = {.max_bytes = 65536, .max_entries = 16, .ttl = 30s, .shards = 1};
     h::reverse_proxy cached("/", {url(a)}, options);

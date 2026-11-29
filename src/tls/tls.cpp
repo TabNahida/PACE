@@ -1,4 +1,5 @@
 #include <pace/runtime/task_group.hpp>
+#include <pace/tls/client_hello.hpp>
 #include <pace/tls/stream.hpp>
 #include "net/client_operation.hpp"
 #include "runtime/reactor_signal.hpp"
@@ -159,7 +160,7 @@ bool matches_pin(X509* certificate, verification mode, const sha256_digest& pin)
     return size == pin.size() && CRYPTO_memcmp(digest.data(), pin.data(), size) == 0;
 }
 
-std::string certificate_der(const X509* certificate)
+std::string certificate_der(X509* certificate)
 {
     const int size = i2d_X509(certificate, nullptr);
     if (size <= 0)
@@ -173,128 +174,6 @@ std::string certificate_der(const X509* certificate)
         tls_error("encode TLS peer certificate");
     }
     return der;
-}
-
-// Reuse OpenSSL's ClientHello and extension boundaries. Decode only the
-// length-prefixed vectors exposed to the application.
-struct hello_fields
-{
-    std::string_view bytes;
-
-    std::string_view take(std::size_t size)
-    {
-        if (size > bytes.size())
-        {
-            throw std::invalid_argument("truncated TLS ClientHello field");
-        }
-        const auto field = bytes.substr(0, size);
-        bytes.remove_prefix(size);
-        return field;
-    }
-
-    std::uint16_t u8()
-    {
-        return static_cast<unsigned char>(take(1).front());
-    }
-
-    std::uint16_t u16()
-    {
-        const auto field = take(2);
-        return static_cast<std::uint16_t>(
-            (static_cast<unsigned char>(field[0]) << 8) | static_cast<unsigned char>(field[1])
-        );
-    }
-
-    hello_fields list(unsigned width)
-    {
-        auto values = take(width == 1 ? u8() : u16());
-        if (!bytes.empty())
-        {
-            throw std::invalid_argument("trailing bytes in TLS ClientHello extension");
-        }
-        return {values};
-    }
-};
-
-std::optional<hello_fields> hello_extension(SSL* ssl, unsigned type)
-{
-    const unsigned char* data = nullptr;
-    std::size_t size = 0;
-    if (SSL_client_hello_get0_ext(ssl, type, &data, &size) != 1)
-    {
-        return std::nullopt;
-    }
-    return hello_fields{std::string_view(reinterpret_cast<const char*>(data), size)};
-}
-
-client_hello inspect_hello(SSL* ssl, std::string_view message)
-{
-    client_hello hello{};
-    hello.raw_message = message;
-    hello.legacy_version = static_cast<std::uint16_t>(SSL_client_hello_get0_legacy_version(ssl));
-    const unsigned char* data = nullptr;
-    auto size = SSL_client_hello_get0_session_id(ssl, &data);
-    if (size)
-    {
-        hello.session_id = {reinterpret_cast<const char*>(data), size};
-    }
-    size = SSL_client_hello_get0_ciphers(ssl, &data);
-    if (size)
-    {
-        hello_fields ciphers{{reinterpret_cast<const char*>(data), size}};
-        while (!ciphers.bytes.empty())
-        {
-            hello.cipher_suites.push_back(ciphers.u16());
-        }
-    }
-    if (auto sni = hello_extension(ssl, TLSEXT_TYPE_server_name))
-    {
-        auto names = sni->list(2);
-        const auto type = names.u8();
-        const auto name = names.take(names.u16());
-        if (type != TLSEXT_NAMETYPE_host_name || !names.bytes.empty() || name.empty()
-            || name.find('\0') != std::string_view::npos)
-        {
-            throw std::invalid_argument("invalid TLS ClientHello server name");
-        }
-        hello.server_name = name;
-    }
-    if (auto alpn = hello_extension(ssl, TLSEXT_TYPE_application_layer_protocol_negotiation))
-    {
-        auto protocols = alpn->list(2);
-        do
-        {
-            const auto name = protocols.take(protocols.u8());
-            if (name.empty())
-            {
-                throw std::invalid_argument("empty TLS ClientHello ALPN name");
-            }
-            hello.alpn_protocols.push_back(name);
-        } while (!protocols.bytes.empty());
-    }
-    if (auto extension = hello_extension(ssl, TLSEXT_TYPE_supported_versions))
-    {
-        auto versions = extension->list(1);
-        do
-        {
-            hello.supported_versions.push_back(versions.u16());
-        } while (!versions.bytes.empty());
-    }
-    if (auto extension = hello_extension(ssl, TLSEXT_TYPE_key_share))
-    {
-        auto shares = extension->list(2);
-        while (!shares.bytes.empty())
-        {
-            const auto group = shares.u16();
-            const auto key = shares.take(shares.u16());
-            if (key.empty())
-            {
-                throw std::invalid_argument("empty TLS ClientHello key share");
-            }
-            hello.key_shares.push_back({group, key});
-        }
-    }
-    return hello;
 }
 
 struct hello_state
@@ -611,6 +490,7 @@ struct context::implementation
     sha256_digest pin{};
     verification_callback verifier;
     client_hello_callback on_client_hello;
+    std::function<void(std::string_view)> key_log;
     std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> handle{nullptr, SSL_CTX_free};
 
     explicit implementation(role value, trust_source trust)
@@ -631,6 +511,21 @@ struct context::implementation
             tls_error("create TLS 1.2+ context");
         }
         SSL_CTX_set_options(handle.get(), SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION);
+        if (SSL_CTX_set_cipher_list(
+                handle.get(),
+                "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:"
+                "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+                "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+            )
+            != 1)
+        {
+            tls_error("configure TLS 1.2 AEAD suites");
+        }
+        configure_groups(true);
+        if (mode == role::server)
+        {
+            SSL_CTX_set_options(handle.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+        }
         SSL_CTX_set_mode(handle.get(), SSL_MODE_ENABLE_PARTIAL_WRITE);
         // Loading an encrypted key must fail instead of prompting on stdin.
         SSL_CTX_set_default_passwd_cb(handle.get(), [](char*, int, int, void*) { return 0; });
@@ -641,6 +536,19 @@ struct context::implementation
             {
                 tls_error("load OpenSSL default trust paths");
             }
+        }
+    }
+
+    void configure_groups(bool hybrid)
+    {
+#ifdef OPENSSL_IS_AWSLC
+        const char* groups = hybrid ? "X25519MLKEM768:X25519:P-256:P-384" : "X25519:P-256:P-384";
+#else
+        const char* groups = hybrid ? "*X25519MLKEM768:*X25519:P-256:P-384" : "*X25519:P-256:P-384";
+#endif
+        if (SSL_CTX_set1_groups_list(handle.get(), groups) != 1)
+        {
+            tls_error("configure TLS key exchange groups");
         }
     }
 
@@ -703,7 +611,7 @@ struct context::implementation
                         chain.push_back(certificate_der(leaf));
                         for (int i = 0; i < count; ++i)
                         {
-                            const auto* certificate = sk_X509_value(supplied, i);
+                            auto* certificate = sk_X509_value(supplied, i);
                             if (i != 0 || X509_cmp(leaf, certificate) != 0)
                             {
                                 chain.push_back(certificate_der(certificate));
@@ -956,7 +864,7 @@ void context::use_certificate_chain(const std::string& certificate_chain_file, c
         tls_error("load TLS certificate/private key");
     }
     STACK_OF(X509)* chain = nullptr;
-    SSL_CTX_get0_chain_certs(staged.get(), static_cast<void*>(&chain));
+    SSL_CTX_get0_chain_certs(staged.get(), &chain);
     if (SSL_CTX_use_cert_and_key(
             impl_->handle.get(),
             SSL_CTX_get0_certificate(staged.get()),
@@ -968,6 +876,47 @@ void context::use_certificate_chain(const std::string& certificate_chain_file, c
     {
         tls_error("install TLS certificate/private key");
     }
+}
+
+void context::set_hybrid_key_exchange(bool enabled)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from TLS context");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check_mutable();
+    impl_->configure_groups(enabled);
+}
+
+void context::set_key_log_callback(std::function<void(std::string_view)> callback)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from TLS context");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check_mutable();
+    if (SSL_CTX_set_app_data(impl_->handle.get(), impl_.get()) != 1)
+    {
+        tls_error("set TLS key log state");
+    }
+    impl_->key_log = std::move(callback);
+    auto sink = +[](const SSL* ssl, const char* line) noexcept
+    {
+        const auto* config = static_cast<const implementation*>(SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl)));
+        if (config && config->key_log)
+        {
+            try
+            {
+                config->key_log(line);
+            }
+            catch (...) // NOLINT(bugprone-empty-catch): diagnostic sinks cannot unwind through libssl.
+            {
+            }
+        }
+    };
+    SSL_CTX_set_keylog_callback(impl_->handle.get(), impl_->key_log ? sink : nullptr);
 }
 
 void context::set_alpn_protocols(const std::vector<std::string>& protocols)
@@ -1100,7 +1049,23 @@ void context::set_client_hello_callback(client_hello_callback callback)
         throw std::invalid_argument("TLS ClientHello inspection requires a server context");
     }
     impl_->disable_routing_resumption();
+#ifdef OPENSSL_IS_AWSLC
+    SSL_CTX_set_select_certificate_cb(
+        impl_->handle.get(),
+        [](const SSL_CLIENT_HELLO* hello)
+        {
+            int alert = SSL_AD_INTERNAL_ERROR;
+            const auto decision = implementation::inspect_client_hello(hello->ssl, &alert, nullptr);
+            if (decision == SSL_CLIENT_HELLO_RETRY)
+            {
+                return ssl_select_cert_retry;
+            }
+            return decision == SSL_CLIENT_HELLO_SUCCESS ? ssl_select_cert_success : ssl_select_cert_error;
+        }
+    );
+#else
     SSL_CTX_set_client_hello_cb(impl_->handle.get(), implementation::inspect_client_hello, nullptr);
+#endif
     impl_->on_client_hello = std::move(callback);
 }
 
@@ -1170,10 +1135,17 @@ struct stream::implementation
         // The client can start writing as soon as it sends its Finished. If
         // the server is still writing TLS 1.3 tickets, a bounded transport
         // can fill in both directions while neither side is reading.
+#ifdef OPENSSL_IS_AWSLC
+        if (transport && configuration->mode == role::server)
+        {
+            SSL_set_options(ssl.get(), SSL_OP_NO_TICKET);
+        }
+#else
         if (transport && configuration->mode == role::server && SSL_set_num_tickets(ssl.get(), 0) != 1)
         {
             tls_error("disable TLS session tickets for asynchronous transport");
         }
+#endif
         if (configuration->uses_custom_verification() && SSL_set_app_data(ssl.get(), &identity) != 1)
         {
             tls_error("set TLS peer identity state");
@@ -1245,7 +1217,7 @@ struct stream::implementation
         client_hello parsed{};
         try
         {
-            parsed = inspect_hello(ssl.get(), message);
+            parsed = parse_client_hello(message);
         }
         catch (const std::invalid_argument&)
         {
@@ -2013,6 +1985,10 @@ task<bool> stream::perform_handshake()
         const int result = SSL_do_handshake(p.ssl.get());
         if (result == 1)
         {
+            if (SSL_version(p.ssl.get()) == TLS1_2_VERSION && SSL_get_extms_support(p.ssl.get()) != 1)
+            {
+                tls_error("TLS 1.2 extended master secret required");
+            }
             if (p.configuration->mode == role::client && p.configuration->verify != verification::insecure
                 && SSL_get_verify_result(p.ssl.get()) != X509_V_OK)
             {
@@ -2030,7 +2006,12 @@ task<bool> stream::perform_handshake()
             co_return true;
         }
         const int error = SSL_get_error(p.ssl.get(), result);
-        if (error == SSL_ERROR_WANT_CLIENT_HELLO_CB && p.hello.handoff)
+#ifdef OPENSSL_IS_AWSLC
+        constexpr int paused_hello = SSL_ERROR_PENDING_CERTIFICATE;
+#else
+        constexpr int paused_hello = SSL_ERROR_WANT_CLIENT_HELLO_CB;
+#endif
+        if (error == paused_hello && p.hello.handoff)
         {
             co_return false;
         }

@@ -1,0 +1,899 @@
+#include "tls/handshake12.hpp"
+
+#include "crypto/cleanse.hpp"
+#include "crypto/provider_access.hpp"
+#include "tls/resumption.hpp"
+
+namespace pace::tls
+{
+namespace
+{
+using namespace crypto;
+using namespace wire;
+enum class step
+{
+    start,
+    client_hello,
+    server_hello,
+    certificate,
+    certificate_status,
+    server_key,
+    server_done,
+    client_key,
+    ccs,
+    finished,
+    connected
+};
+
+struct suite12
+{
+    std::uint16_t id;
+    cipher aead;
+    bool rsa;
+};
+
+constexpr std::array suites12{
+    suite12{0xc02b, cipher::aes_128_gcm, false},
+    suite12{0xc02f, cipher::aes_128_gcm, true},
+    suite12{0xc02c, cipher::aes_256_gcm, false},
+    suite12{0xc030, cipher::aes_256_gcm, true},
+    suite12{0xcca9, cipher::chacha20_poly1305, false},
+    suite12{0xcca8, cipher::chacha20_poly1305, true}
+};
+constexpr std::array groups12{group::x25519, group::p256, group::p384};
+constexpr std::array sigs12{
+    signature::ecdsa_p256_sha256,
+    signature::ecdsa_p384_sha384,
+    signature::ed25519,
+    signature::rsa_pss_rsae_sha256,
+    signature::rsa_pss_rsae_sha384,
+    signature::rsa_pss_pss_sha256,
+    signature::rsa_pss_pss_sha384,
+    signature::rsa_pkcs1_sha256,
+    signature::rsa_pkcs1_sha384
+};
+
+bool rsa_scheme(signature s)
+{
+    return s != signature::ecdsa_p256_sha256 && s != signature::ecdsa_p384_sha384 && s != signature::ed25519;
+}
+
+buffer clear_record(content_type type, bytes payload)
+{
+    buffer out{static_cast<std::uint8_t>(type), 3, 3};
+    vector(out, 2, payload);
+    return out;
+}
+} // namespace
+
+struct handshake12::implementation
+{
+    config configuration;
+    bool client;
+    std::string peer_name, selected_alpn;
+    step state;
+    std::array<std::uint8_t, 32> client_random{}, server_random{};
+    const suite12* suite{};
+    signature scheme{};
+    std::optional<key_exchange> key;
+    certificate_chain chain;
+    crypto::detail::parsed_certificate peer_leaf{nullptr, X509_free};
+    buffer transcript, agreed, master, sid, scope, peer_ocsp;
+    bool staple = false;
+    bool resumed = false, ticket_requested = false, ticket_promised = false;
+    std::shared_ptr<session_ticket> pending_ticket;
+    std::optional<record_protection> read, write;
+    std::uint16_t peer_limit = 0;
+    bool read_encrypted = false, write_encrypted = false;
+
+    implementation(config value, bool is_client, std::string name)
+        : configuration(std::move(value))
+        , client(is_client)
+        , peer_name(std::move(name))
+        , state(client ? step::start : step::client_hello)
+    {
+        validate_record_limit(configuration.record_size_limit);
+        if (configuration.key_exchange_group && !contains(groups12, *configuration.key_exchange_group))
+        {
+            throw std::invalid_argument("unsupported TLS 1.2 group");
+        }
+        if (configuration.quic_parameters || !configuration.ech_configs.empty()
+            || !configuration.decryption_keys.empty() || configuration.ech_backend)
+        {
+            throw std::invalid_argument("ECH and QUIC require TLS 1.3");
+        }
+        if (client)
+        {
+            if (peer_name.empty() || peer_name.size() > 253 || peer_name.find('\0') != std::string::npos)
+            {
+                throw std::invalid_argument("TLS client requires a peer identity");
+            }
+            prepare_verification(configuration);
+        }
+        else if (!configuration.identity && !configuration.select_identity)
+        {
+            throw std::invalid_argument("TLS server requires credentials");
+        }
+        for (const auto& name : configuration.alpn)
+        {
+            if (name.empty() || name.size() > 255)
+            {
+                throw std::invalid_argument("invalid TLS ALPN name");
+            }
+        }
+    }
+
+    ~implementation()
+    {
+        erase(agreed);
+        erase(master);
+    }
+
+    void record(bytes message)
+    {
+        if (message.size() > 2 * 1024 * 1024 - transcript.size())
+        {
+            reject("TLS handshake exceeds local size limit");
+        }
+        append(transcript, message);
+    }
+
+    buffer encode(content_type type, bytes data)
+    {
+        return write_encrypted ? write->seal(type, data) : clear_record(type, data);
+    }
+
+    void emit(buffer& out, std::uint8_t type, bytes body)
+    {
+        auto message = framed(type, body);
+        record(message);
+        bytes remaining = message;
+        while (!remaining.empty())
+        {
+            auto piece = remaining.first(
+                std::min<std::size_t>(remaining.size(), write_encrypted && peer_limit ? peer_limit : 16384)
+            );
+            append(out, encode(content_type::handshake, piece));
+            remaining = remaining.subspan(piece.size());
+        }
+    }
+
+    hash algorithm() const
+    {
+        return suite->aead == cipher::aes_256_gcm ? hash::sha384 : hash::sha256;
+    }
+
+    void derive_keys()
+    {
+        if (!resumed)
+        {
+            master = tls12_prf(algorithm(), agreed, "extended master secret", digest(algorithm(), transcript), 48);
+        }
+        log_secret(configuration, "CLIENT_RANDOM", client_random, master);
+        erase(agreed);
+        agreed.clear();
+        buffer seed = copy(server_random);
+        append(seed, client_random);
+        auto k = key_size(suite->aead);
+        auto iv = suite->aead == cipher::chacha20_poly1305 ? 12u : 4u;
+        auto block = tls12_prf(algorithm(), master, "key expansion", seed, 2 * (k + iv));
+        cleanse clean(block);
+        bytes keys = block;
+        auto ck = keys.first(k), sk = keys.subspan(k, k);
+        auto civ = keys.subspan(2 * k, iv), siv = keys.last(iv);
+        read.emplace(record_protection::tls12(suite->aead, direction::decrypt, client ? sk : ck, client ? siv : civ));
+        write.emplace(record_protection::tls12(suite->aead, direction::encrypt, client ? ck : sk, client ? civ : siv));
+    }
+
+    buffer finished(bool from_client) const
+    {
+        return tls12_prf(
+            algorithm(),
+            master,
+            from_client ? "client finished" : "server finished",
+            digest(algorithm(), transcript),
+            12
+        );
+    }
+
+    void finish_flight(buffer& out)
+    {
+        append(out, clear_record(content_type::change_cipher_spec, buffer{1}));
+        write_encrypted = true;
+        emit(out, 20, finished(client));
+    }
+
+    void issue_ticket(buffer& out)
+    {
+        buffer claims{12};
+        append(claims, scope);
+        integer(claims, 2, suite->id);
+        auto now = ticket_time();
+        integer(claims, 4, now >> 32);
+        integer(claims, 4, static_cast<std::uint32_t>(now));
+        append(claims, master);
+        cleanse clean(claims);
+        buffer body;
+        integer(body, 4, configuration.tickets->lifetime().count());
+        vector(body, 2, configuration.tickets->seal(claims));
+        emit(out, 4, body);
+    }
+
+    bool restore(bytes identity)
+    {
+        auto claims = configuration.tickets->open(identity);
+        if (!claims)
+        {
+            return false;
+        }
+        cleanse clean(*claims);
+        reader t(*claims);
+        if (t.integer(1) != 12 || !equal(t.take(32), scope) || t.integer(2) != suite->id)
+        {
+            return false;
+        }
+        std::uint64_t issued = std::uint64_t{t.integer(4)} << 32;
+        issued |= t.integer(4);
+        auto now = ticket_time();
+        if (issued > now
+            || now - issued >= static_cast<std::uint64_t>(configuration.tickets->lifetime().count()) * 1000)
+        {
+            return false;
+        }
+        master = copy(t.take(48));
+        t.end();
+        return true;
+    }
+
+    buffer start()
+    {
+        if (state != step::start)
+        {
+            throw std::logic_error("TLS client already started or unavailable");
+        }
+        buffer body{3, 3};
+        random_bytes(client_random);
+        append(body, client_random);
+        if (usable_tls12_ticket(configuration, peer_name))
+        {
+            sid.resize(32);
+            random_bytes(sid);
+        }
+        vector(body, 1, sid);
+        buffer suites;
+        for (const auto& s : suites12)
+        {
+            integer(suites, 2, s.id);
+        }
+        vector(body, 2, suites);
+        append(body, buffer{1, 0});
+        buffer ext;
+        ticket_requested = configuration.on_ticket || !sid.empty();
+        if (ticket_requested)
+        {
+            extension(ext, 35, sid.empty() ? bytes{} : bytes(configuration.resume->identity));
+        }
+        extension(ext, 23, {});
+        extension(ext, 0xff01, buffer{0});
+        if (configuration.key_exchange_group)
+        {
+            algorithm_extension(ext, 10, std::span(&*configuration.key_exchange_group, 1));
+        }
+        else
+        {
+            algorithm_extension(ext, 10, groups12);
+        }
+        algorithm_extension(ext, 13, sigs12);
+        if (configuration.request_ocsp)
+        {
+            extension(ext, 5, buffer{1, 0, 0, 0, 0});
+        }
+        offer_record_limit(ext, std::min<std::uint16_t>(16384, configuration.record_size_limit));
+        extension(ext, 11, buffer{1, 0});
+        if (!ip_address(peer_name))
+        {
+            buffer name{0}, names;
+            vector(name, 2, text(peer_name));
+            vector(names, 2, name);
+            extension(ext, 0, names);
+        }
+        alpn_extension(ext, configuration.alpn);
+        vector(body, 2, ext);
+        state = step::server_hello;
+        buffer out;
+        emit(out, 1, body);
+        return out;
+    }
+
+    buffer signed_params(bytes parameters) const
+    {
+        buffer result = copy(client_random);
+        append(result, server_random);
+        append(result, parameters);
+        return result;
+    }
+
+    void client_hello(reader& in, buffer& out, bytes message)
+    {
+        if (in.integer(2) != 0x0303)
+        {
+            reject("TLS 1.2 required", wire::alert_description::protocol_version);
+        }
+        std::ranges::copy(in.take(32), client_random.begin());
+        sid = copy(in.vector(1));
+        if (sid.size() > 32)
+        {
+            reject("invalid TLS session ID");
+        }
+        auto suites = list16(in.vector(2));
+        if (!contains(in.vector(1), 0))
+        {
+            reject("TLS compression unsupported");
+        }
+        bytes offered_ticket;
+        std::string sni;
+        bool ems = false, secure_renegotiation = contains(suites, 0x00ff), point_formats = false;
+        std::vector<std::uint16_t> supported, algorithms;
+        std::vector<std::string> names;
+        extensions(
+            in,
+            [&](std::uint16_t t, bytes v)
+            {
+                reader ext(v);
+                switch (t)
+                {
+                    case 5:
+                        if (ext.integer(1) != 1)
+                        {
+                            return;
+                        }
+                        ext.vector(2);
+                        ext.vector(2);
+                        staple = !configuration.ocsp_staple.empty();
+                        break;
+                    case 28:
+                        peer_limit = record_limit(v, 16384, true);
+                        return;
+                    case 35:
+                        ticket_requested = true;
+                        offered_ticket = v;
+                        return;
+                    case 0:
+                        sni = server_name(v);
+                        return;
+                    case 23:
+                        ems = true;
+                        break;
+                    case 0xff01:
+                        if (!ext.vector(1).empty())
+                        {
+                            reject("TLS renegotiation unsupported");
+                        }
+                        secure_renegotiation = true;
+                        break;
+                    case 10:
+                        supported = list16(ext.vector(2));
+                        break;
+                    case 13:
+                        algorithms = list16(ext.vector(2));
+                        break;
+                    case 11:
+                        point_formats = contains(ext.vector(1), 0);
+                        if (!point_formats)
+                        {
+                            reject("unsupported TLS point format");
+                        }
+                        break;
+                    case 16:
+                        names = protocols(v);
+                        return;
+                    case 43:
+                        if (!contains(list16(ext.vector(1)), 0x0303))
+                        {
+                            reject("TLS 1.2 not offered", wire::alert_description::protocol_version);
+                        }
+                        break;
+                    default:
+                        return;
+                }
+                ext.end();
+            }
+        );
+        if (!ems || !secure_renegotiation)
+        {
+            reject("TLS 1.2 requires EMS and secure renegotiation indication");
+        }
+        auto g = std::ranges::find_if(
+            groups12,
+            [&](group value)
+            {
+                return (!configuration.key_exchange_group || value == *configuration.key_exchange_group)
+                       && (supported.empty() || contains(supported, static_cast<std::uint16_t>(value)));
+            }
+        );
+        if (g == groups12.end())
+        {
+            reject("no common ECDHE group", wire::alert_description::handshake_failure);
+        }
+        if (configuration.select_identity)
+        {
+            configuration.identity = configuration.select_identity(sni, message);
+            if (!configuration.identity)
+            {
+                reject("TLS identity selection rejected ClientHello");
+            }
+        }
+        for (const auto& candidate : suites12)
+        {
+            if (!contains(suites, candidate.id))
+            {
+                continue;
+            }
+            auto selected = std::ranges::find_if(
+                sigs12,
+                [&](signature s)
+                {
+                    bool certificate_group = supported.empty()
+                                             || ((s != signature::ecdsa_p256_sha256
+                                                  || contains(supported, static_cast<std::uint16_t>(group::p256)))
+                                                 && (s != signature::ecdsa_p384_sha384
+                                                     || contains(supported, static_cast<std::uint16_t>(group::p384))));
+                    return certificate_group && rsa_scheme(s) == candidate.rsa
+                           && contains(algorithms, static_cast<std::uint16_t>(s))
+                           && configuration.identity->supports(s);
+                }
+            );
+            if (selected != sigs12.end())
+            {
+                suite = &candidate;
+                scheme = *selected;
+                break;
+            }
+        }
+        if (!suite)
+        {
+            reject("no common ECDHE cipher and signature", wire::alert_description::handshake_failure);
+        }
+        buffer ext;
+        extension(ext, 23, {});
+        extension(ext, 0xff01, buffer{0});
+        if (peer_limit)
+        {
+            offer_record_limit(
+                ext,
+                configuration.record_size_limit ? std::min<std::uint16_t>(16384, configuration.record_size_limit)
+                                                : 16384
+            );
+        }
+        if (point_formats)
+        {
+            extension(ext, 11, buffer{1, 0});
+        }
+        if (!configuration.alpn.empty() && !names.empty())
+        {
+            auto p = std::ranges::find_if(configuration.alpn, [&](const auto& n) { return contains(names, n); });
+            if (p == configuration.alpn.end())
+            {
+                reject("no common TLS ALPN", wire::alert_description::no_application_protocol);
+            }
+            selected_alpn = *p;
+            alpn_extension(ext, {selected_alpn});
+        }
+        if (configuration.tickets && ticket_requested)
+        {
+            scope = resumption_scope(sni, selected_alpn, configuration, false);
+            if (!offered_ticket.empty())
+            {
+                resumed = restore(offered_ticket);
+            }
+            ticket_promised = true;
+            extension(ext, 35, {});
+        }
+        if (staple && !resumed)
+        {
+            extension(ext, 5, {});
+        }
+        buffer body{3, 3};
+        random_bytes(server_random);
+        if (configuration.version == protocol_version::automatic)
+        {
+            constexpr std::array<std::uint8_t, 8> sentinel{'D', 'O', 'W', 'N', 'G', 'R', 'D', 1};
+            std::ranges::copy(sentinel, server_random.end() - 8);
+        }
+        append(body, server_random);
+        vector(body, 1, resumed ? bytes(sid) : bytes{});
+        integer(body, 2, suite->id);
+        body.push_back(0);
+        vector(body, 2, ext);
+        emit(out, 2, body);
+        if (resumed)
+        {
+            derive_keys();
+            issue_ticket(out);
+            finish_flight(out);
+            state = step::ccs;
+            return;
+        }
+        buffer list;
+        for (const auto& cert : configuration.identity->chain())
+        {
+            vector(list, 3, cert);
+        }
+        body.clear();
+        vector(body, 3, list);
+        emit(out, 11, body);
+        if (staple)
+        {
+            body = {1};
+            vector(body, 3, configuration.ocsp_staple);
+            emit(out, 22, body);
+        }
+        key.emplace(*g);
+        body = {3};
+        integer(body, 2, static_cast<std::uint16_t>(*g));
+        vector(body, 1, key->offer());
+        auto sig = configuration.identity->sign(scheme, signed_params(body));
+        integer(body, 2, static_cast<std::uint16_t>(scheme));
+        vector(body, 2, sig);
+        emit(out, 12, body);
+        emit(out, 14, {});
+        state = step::client_key;
+    }
+
+    void server_hello(reader& in)
+    {
+        if (in.integer(2) != 0x0303)
+        {
+            reject("TLS 1.2 required", wire::alert_description::protocol_version);
+        }
+        std::ranges::copy(in.take(32), server_random.begin());
+        if (configuration.version == protocol_version::automatic)
+        {
+            auto suffix = std::span(server_random).last<8>();
+            if (std::ranges::equal(suffix.first<7>(), text("DOWNGRD")) && suffix.back() <= 1)
+            {
+                reject("TLS downgrade detected", wire::alert_description::illegal_parameter);
+            }
+        }
+        auto echoed = in.vector(1);
+        if (echoed.size() > 32)
+        {
+            reject("invalid TLS session ID");
+        }
+        auto id = in.integer(2);
+        auto it = std::ranges::find_if(suites12, [id](const auto& s) { return s.id == id; });
+        if (it == suites12.end() || in.integer(1) != 0)
+        {
+            reject("invalid TLS 1.2 suite or compression");
+        }
+        suite = &*it;
+        bool ems = false, reneg = false;
+        extensions(
+            in,
+            [&](std::uint16_t t, bytes value)
+            {
+                reader ext(value);
+                switch (t)
+                {
+                    case 23:
+                        ems = true;
+                        break;
+                    case 0xff01:
+                        reneg = ext.vector(1).empty();
+                        break;
+                    case 11:
+                        if (!contains(ext.vector(1), 0))
+                        {
+                            reject("invalid TLS point formats");
+                        }
+                        break;
+                    case 5:
+                        if (!configuration.request_ocsp)
+                        {
+                            reject("unsolicited OCSP acknowledgement", wire::alert_description::unsupported_extension);
+                        }
+                        staple = true;
+                        break;
+                    case 28:
+                        if (!configuration.record_size_limit)
+                        {
+                            reject("unsolicited record_size_limit", wire::alert_description::unsupported_extension);
+                        }
+                        peer_limit = record_limit(value, 16384, false);
+                        return;
+                    case 35:
+                        if (!ticket_requested)
+                        {
+                            reject("unsolicited TLS ticket extension", wire::alert_description::unsupported_extension);
+                        }
+                        ticket_promised = true;
+                        break;
+                    case 0:
+                        if (ip_address(peer_name))
+                        {
+                            reject("unsolicited TLS SNI", wire::alert_description::unsupported_extension);
+                        }
+                        break;
+                    case 16:
+                    {
+                        auto names = protocols(value);
+                        if (names.size() != 1 || !contains(configuration.alpn, names.front()))
+                        {
+                            reject("unsolicited TLS ALPN", wire::alert_description::unsupported_extension);
+                        }
+                        selected_alpn = names.front();
+                        return;
+                    }
+                    default:
+                        reject("unsolicited TLS 1.2 extension", wire::alert_description::unsupported_extension);
+                }
+                ext.end();
+            }
+        );
+        if (!ems || !reneg)
+        {
+            reject("TLS 1.2 EMS or secure renegotiation indication missing");
+        }
+        if (!sid.empty() && equal(sid, echoed))
+        {
+            const auto& t = *configuration.resume;
+            if (suite->id != t.tls12_suite || selected_alpn != t.alpn)
+            {
+                reject("TLS resumption parameters changed");
+            }
+            resumed = true;
+            master = t.secret;
+            if (staple)
+            {
+                reject("OCSP status on abbreviated handshake");
+            }
+            chain = t.chain;
+            peer_ocsp = t.ocsp;
+            derive_keys();
+            state = step::ccs;
+        }
+        else
+        {
+            state = step::certificate;
+        }
+    }
+
+    void certificate(reader& in)
+    {
+        reader list(in.vector(3));
+        in.end();
+        while (!list.empty())
+        {
+            auto entry = list.vector(3);
+            if (entry.empty() || chain.size() >= 64)
+            {
+                reject("invalid TLS certificate list");
+            }
+            chain.push_back(copy(entry));
+        }
+        peer_leaf = parse_peer_leaf(chain);
+        if (staple)
+        {
+            state = step::certificate_status;
+            return;
+        }
+        authenticate(configuration, chain, peer_name, {}, peer_leaf.get());
+        state = step::server_key;
+    }
+
+    buffer client_share;
+
+    void server_key(reader& in, bytes body)
+    {
+        if (in.integer(1) != 3)
+        {
+            reject("TLS requires a named ECDHE group");
+        }
+        auto g = static_cast<group>(in.integer(2));
+        if (!contains(groups12, g) || (configuration.key_exchange_group && *configuration.key_exchange_group != g))
+        {
+            reject("unoffered TLS group");
+        }
+        auto share = in.vector(1);
+        auto params = body.first(body.size() - in.remaining());
+        auto sig = static_cast<signature>(in.integer(2));
+        auto proof = in.vector(2);
+        in.end();
+        if (!contains(sigs12, sig) || rsa_scheme(sig) != suite->rsa
+            || !crypto::detail::verify_handshake_signature(peer_leaf.get(), sig, signed_params(params), proof, true))
+        {
+            reject("invalid TLS ServerKeyExchange signature", wire::alert_description::decrypt_error);
+        }
+        crypto::detail::recycle_leaf(std::move(peer_leaf), chain.front());
+        auto exchange = key_exchange::accept(g, share);
+        client_share = std::move(exchange.share);
+        agreed = std::move(exchange.secret);
+        state = step::server_done;
+    }
+
+    void consume(bytes message, buffer& out)
+    {
+        reader frame(message);
+        auto type = frame.integer(1);
+        auto body = frame.vector(3);
+        frame.end();
+        reader in(body);
+        if (state == step::finished && type == 20)
+        {
+            if (!equal(body, finished(!client)))
+            {
+                reject("invalid TLS 1.2 Finished", wire::alert_description::decrypt_error);
+            }
+            record(message);
+            if (!client && !resumed)
+            {
+                if (ticket_promised)
+                {
+                    issue_ticket(out);
+                }
+                finish_flight(out);
+            }
+            if (client && resumed)
+            {
+                finish_flight(out);
+            }
+            if (client && pending_ticket && configuration.on_ticket && !pending_ticket->identity.empty())
+            {
+                pending_ticket->secret = master;
+                pending_ticket->tls12_suite = suite->id;
+                pending_ticket->cipher_suite = suite->aead;
+                pending_ticket->peer_name = peer_name;
+                pending_ticket->alpn = selected_alpn;
+                pending_ticket->chain = chain;
+                pending_ticket->ocsp = peer_ocsp;
+                configuration.on_ticket(std::move(pending_ticket));
+            }
+            state = step::connected;
+            erase(master);
+            master.clear();
+            transcript.clear();
+            return;
+        }
+        record(message);
+        if (client && state == step::ccs && type == 4 && ticket_promised && !pending_ticket)
+        {
+            pending_ticket = std::make_shared<session_ticket>();
+            pending_ticket->received = std::chrono::steady_clock::now();
+            auto lifetime = in.integer(4);
+            pending_ticket->lifetime = std::chrono::seconds(lifetime ? std::min(lifetime, 604800u) : 3600);
+            pending_ticket->identity = copy(in.vector(2));
+            in.end();
+            return;
+        }
+        if (state == step::client_hello && type == 1)
+        {
+            client_hello(in, out, message);
+        }
+        else if (state == step::server_hello && type == 2)
+        {
+            server_hello(in);
+        }
+        else if (state == step::certificate && type == 11)
+        {
+            certificate(in);
+        }
+        else if (state == step::certificate_status && type == 22)
+        {
+            if (in.integer(1) != 1)
+            {
+                reject("invalid certificate status type");
+            }
+            peer_ocsp = copy(in.vector(3));
+            in.end();
+            if (peer_ocsp.empty())
+            {
+                reject("empty OCSP response");
+            }
+            authenticate(configuration, chain, peer_name, peer_ocsp, peer_leaf.get());
+            state = step::server_key;
+        }
+        else if (state == step::server_key && type == 12)
+        {
+            server_key(in, body);
+        }
+        else if (state == step::server_done && type == 14)
+        {
+            in.end();
+            buffer ck;
+            vector(ck, 1, client_share);
+            emit(out, 16, ck);
+            derive_keys();
+            finish_flight(out);
+            state = step::ccs;
+        }
+        else if (state == step::client_key && type == 16)
+        {
+            agreed = key->finish(in.vector(1));
+            in.end();
+            key.reset();
+            derive_keys();
+            state = step::ccs;
+        }
+        else
+        {
+            reject("unexpected TLS 1.2 handshake message", wire::alert_description::unexpected_message);
+        }
+    }
+};
+
+handshake12::handshake12(config configuration, bool client, std::string peer_name)
+    : impl_(std::make_unique<implementation>(std::move(configuration), client, std::move(peer_name)))
+{
+}
+
+handshake12::~handshake12() = default;
+
+buffer handshake12::start()
+{
+    return impl_->start();
+}
+
+void handshake12::use_client_hello(bytes message)
+{
+    if (impl_->state != step::start || message.size() < 38)
+    {
+        throw std::logic_error("invalid saved ClientHello");
+    }
+    std::ranges::copy(message.subspan(6, 32), impl_->client_random.begin());
+    reader hello(message.subspan(38));
+    impl_->sid = copy(hello.vector(1));
+    impl_->ticket_requested = impl_->configuration.on_ticket || !impl_->sid.empty();
+    impl_->record(message);
+    impl_->state = step::server_hello;
+}
+
+void handshake12::consume(bytes message, buffer& out)
+{
+    impl_->consume(message, out);
+}
+
+bool handshake12::resumed() const noexcept
+{
+    return impl_->resumed;
+}
+
+bool handshake12::connected() const noexcept
+{
+    return impl_->state == step::connected;
+}
+
+std::uint16_t handshake12::peer_record_limit() const noexcept
+{
+    return impl_->peer_limit;
+}
+
+bool handshake12::protected_input() const noexcept
+{
+    return impl_->read_encrypted;
+}
+
+void handshake12::change_cipher_spec()
+{
+    if (impl_->state != step::ccs || !impl_->read)
+    {
+        reject("unexpected TLS 1.2 ChangeCipherSpec", wire::alert_description::unexpected_message);
+    }
+    impl_->state = step::finished;
+    impl_->read_encrypted = true;
+}
+
+plaintext_record handshake12::decode(bytes record)
+{
+    return impl_->read.value().open(record);
+}
+
+buffer handshake12::encode(content_type type, bytes payload)
+{
+    return impl_->encode(type, payload);
+}
+
+std::string_view handshake12::alpn() const noexcept
+{
+    return impl_->selected_alpn;
+}
+} // namespace pace::tls

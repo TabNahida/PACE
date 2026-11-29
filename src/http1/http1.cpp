@@ -95,6 +95,8 @@ std::string_view reason(unsigned status) noexcept
             return "Content Too Large";
         case 417:
             return "Expectation Failed";
+        case 425:
+            return "Too Early";
         case 431:
             return "Request Header Fields Too Large";
         case 500:
@@ -1157,11 +1159,49 @@ task<bool> write_response(
     co_return true;
 }
 
+bool early_method(std::string_view method) noexcept
+{
+    return method == "GET" || method == "HEAD" || method == "OPTIONS";
+}
+
+#ifdef PACE_HAS_NATIVE_TLS
+// All early bytes seed the parser before its first transport read. Once it needs more bytes,
+// any subsequent request in the pending buffer starts in authenticated application data.
+struct native_http_server : tls::native_stream<tcp::stream>
+{
+    explicit native_http_server(tls::native_stream<tcp::stream> stream)
+        : native_stream(std::move(stream))
+    {
+    }
+
+    bool read_application = false;
+
+    task<std::size_t> read_some(std::span<std::byte> destination)
+    {
+        read_application = true;
+        co_return co_await native_stream::read_some(destination);
+    }
+
+    task<void> close_gracefully()
+    {
+        co_await shutdown_write();
+    }
+};
+#endif
+
 template <class Transport, class Handler>
 task<void> process_connection(Transport& stream, const Handler& handle, const server_options& options)
 {
     const auto bounds = options.bounds;
     std::string pending;
+    if constexpr (requires { stream.take_early_data(); })
+    {
+        auto early = stream.take_early_data();
+        if (!early.empty())
+        {
+            pending.assign(reinterpret_cast<const char*>(early.data()), early.size());
+        }
+    }
     for (std::size_t count = 0; count < bounds.max_requests_per_connection; ++count)
     {
         std::optional<parsed_request> incoming;
@@ -1174,6 +1214,11 @@ task<void> process_connection(Transport& stream, const Handler& handle, const se
         try
         {
             phase_deadline deadline(stream, options.request_timeout);
+            bool early = false;
+            if constexpr (requires { stream.read_application; })
+            {
+                early = !pending.empty() && !stream.read_application;
+            }
             incoming = co_await read_request_head(stream, pending, bounds, head_request);
             deadline.check();
             if (!incoming)
@@ -1184,7 +1229,13 @@ task<void> process_connection(Transport& stream, const Handler& handle, const se
             head_request = message.method == "HEAD";
             http10 = message.version == "HTTP/1.0";
             auto selected_bounds = bounds;
-            if (options.admit)
+            message.early_data = early;
+            if ((early || message.header("Early-Data") == "1") && !early_method(message.method))
+            {
+                outgoing = response{.status = 425, .body = "Too Early\n"};
+                rejected = true;
+            }
+            if (!rejected && options.admit)
             {
                 admission selected;
                 try
@@ -1443,6 +1494,98 @@ task<response> basic_client<Transport>::send(request outgoing)
     }
 }
 template class basic_client<tcp::stream>;
+
+#ifdef PACE_HAS_NATIVE_TLS
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options)
+{
+    validate_options(options);
+    native_http_server server(std::move(stream));
+    co_await server.handshake();
+    auto protocol = server.negotiated_alpn();
+    if (!protocol.empty() && protocol != "http/1.1")
+    {
+        throw protocol_error("expected HTTP/1.1 ALPN");
+    }
+    co_await process_connection(server, handle, options);
+}
+
+task<response> async_fetch(
+    io_context& io,
+    tcp::endpoint endpoint,
+    tls::config configuration,
+    std::string peer_name,
+    request outgoing,
+    limits bounds
+)
+{
+    configuration.alpn = {"http/1.1"};
+    default_host(outgoing, peer_name, endpoint.port, 443);
+    outgoing.keep_alive = false;
+    const auto encoded = encode_request(outgoing);
+    const bool eligible =
+        early_method(outgoing.method) && configuration.resume && configuration.resume->alpn == "http/1.1";
+    bool ech_retried = false;
+    bool retry_ordinary = !eligible;
+    for (;;)
+    {
+        tcp::stream socket(io);
+        co_await socket.connect(endpoint);
+        if (retry_ordinary)
+        {
+            configuration.max_early_data = 0;
+        }
+        auto stream = tls::native_stream<tcp::stream>::client(std::move(socket), configuration, peer_name);
+        auto early = crypto::bytes(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size());
+        bool accepted;
+        try
+        {
+            accepted = co_await stream.try_early_handshake(configuration.max_early_data ? early : crypto::bytes{});
+        }
+        catch (const tls::ech_retry& retry)
+        {
+            if (ech_retried || retry.configs().empty())
+            {
+                throw;
+            }
+            ech_retried = retry_ordinary = true;
+            configuration.ech_configs = retry.configs();
+            configuration.resume.reset();
+            continue;
+        }
+        if (!accepted)
+        {
+            co_await stream.write_all(pace::as_bytes(encoded));
+        }
+        std::string pending;
+        response result;
+        try
+        {
+            result = co_await read_response(stream, pending, bounds, outgoing.method);
+        }
+        catch (const parse_failure& error)
+        {
+            throw protocol_error("invalid HTTP response (" + std::to_string(error.status) + ")");
+        }
+        try
+        {
+            co_await stream.shutdown_write();
+        }
+        catch (const std::system_error& e)
+        {
+            if (e.code() == std::errc::operation_canceled)
+            {
+                throw;
+            }
+        }
+        retry_ordinary = true;
+        if (!(accepted && result.status == 425 && outgoing.header("Early-Data").empty()))
+        {
+            result.close = true;
+            co_return result;
+        }
+    }
+}
+#endif
 
 task<void> serve_connection(tcp::stream stream, handler handle, limits bounds)
 {

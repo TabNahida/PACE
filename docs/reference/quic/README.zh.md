@@ -1,4 +1,4 @@
-<!-- source-hash: 428abc5a28f9 -->
+<!-- source-hash: 35419a0a616c -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -18,6 +18,8 @@
 |:--|:--|:--|:--|
 | `ngtcp2`（默认） | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
 | `openssl` | OpenSSL 3.5.7 原生 QUIC | OpenSSL 3.5.7 | 无 |
+
+上表对应仅按角色创建的 `quic::context`。开启 `--native_tls=y` 后，两种构建向监听器或连接传入 `tls::config` 都会选择 PACE TLS 1.3 握手和 ngtcp2 包传输，支持 ECH、PACE 会话票据和 0-RTT。两端须显式启用早期数据。客户端用 `connection::connect_early` 发送可安全重放的首个请求，服务端用 `stream::received_early_data()` 检查该流的实际传输方式。[原生 TLS 配置](../tls/README.zh.md)
 
 QUIC 既不需要 `--tls=y`，也不需要 `pace_tls` 目标：它自带 TLS 1.3 握手。传输层只支持 POSIX（Linux、macOS、
 FreeBSD）；在 Windows 或 MinGW 上配置 `--quic=y` 或 `--http3=y` 会以配置错误终止。地址必须是数字形式的 IPv4

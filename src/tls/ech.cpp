@@ -1,0 +1,510 @@
+#include <pace/crypto/key_exchange.hpp>
+#include "tls/ech_client.hpp"
+#include "tls/wire.hpp"
+
+#include <algorithm>
+#include <bitset>
+
+namespace pace::tls
+{
+namespace
+{
+using namespace crypto;
+using namespace wire;
+constexpr std::uint16_t ech_type = 0xfe0d;
+constexpr std::uint16_t outer_extensions = 0xfd00;
+
+bool public_name_ok(std::string_view name)
+{
+    if (name.empty() || name.size() > 253)
+    {
+        return false;
+    }
+    for (;;)
+    {
+        auto dot = name.find('.');
+        auto label = name.substr(0, dot);
+        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-'
+            || label.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != label.npos)
+        {
+            return false;
+        }
+        if (dot == name.npos)
+        {
+            return label.find_first_not_of("0123456789") != label.npos
+                   && !(
+                       (label.starts_with("0x") || label.starts_with("0X"))
+                       && label.substr(2).find_first_not_of("0123456789abcdefABCDEF") == label.npos
+                   );
+        }
+        name.remove_prefix(dot + 1);
+    }
+}
+
+buffer hpke_info(bytes config)
+{
+    buffer info{'t', 'l', 's', ' ', 'e', 'c', 'h', 0};
+    append(info, config);
+    return info;
+}
+
+std::uint16_t aead_id(cipher algorithm)
+{
+    return algorithm == cipher::aes_128_gcm ? 1 : 3;
+}
+
+struct hello
+{
+    bytes legacy, sid, ciphers, compression, padding;
+    std::vector<std::pair<std::uint16_t, bytes>> exts;
+
+    explicit hello(bytes body, bool padded = false)
+    {
+        reader r(body);
+        legacy = r.take(34);
+        sid = r.vector(1);
+        ciphers = r.vector(2);
+        compression = r.vector(1);
+        reader all(r.vector(2));
+        std::bitset<65536> seen;
+        while (!all.empty())
+        {
+            auto type = static_cast<std::uint16_t>(all.integer(2));
+            if (seen.test(type))
+            {
+                reject("duplicate ClientHello extension");
+            }
+            seen.set(type);
+            exts.emplace_back(type, all.vector(2));
+        }
+        if (padded)
+        {
+            padding = r.take(r.remaining());
+            if (!sid.empty() || !std::ranges::all_of(padding, [](auto c) { return c == 0; }))
+            {
+                reject("invalid encoded ClientHelloInner");
+            }
+        }
+        r.end();
+    }
+
+    bytes get(std::uint16_t id) const
+    {
+        auto it = std::ranges::find_if(exts, [id](const auto& e) { return e.first == id; });
+        return it == exts.end() ? bytes{} : it->second;
+    }
+
+    buffer encode(bytes session, bytes extensions) const
+    {
+        buffer body;
+        append(body, legacy);
+        vector(body, 1, session);
+        vector(body, 2, ciphers);
+        vector(body, 1, compression);
+        vector(body, 2, extensions);
+        return body;
+    }
+};
+
+buffer reconstruct(bytes decrypted, const hello& outer)
+{
+    hello inner(decrypted, true);
+    auto tag = inner.get(ech_type);
+    if (tag.size() != 1 || tag[0] != 1)
+    {
+        reject("missing inner ECH extension");
+    }
+    buffer result;
+    std::bitset<65536> seen;
+    auto put = [&](std::uint16_t id, bytes value)
+    {
+        if (seen.test(id))
+        {
+            reject("duplicate reconstructed inner extension");
+        }
+        seen.set(id);
+        extension(result, id, value);
+    };
+    for (const auto& [id, value] : inner.exts)
+    {
+        if (id != outer_extensions)
+        {
+            put(id, value);
+            continue;
+        }
+        reader encoded(value);
+        reader refs(encoded.vector(1));
+        encoded.end();
+        if (refs.empty())
+        {
+            reject("empty ECH outer extension list");
+        }
+        auto current = outer.exts.begin();
+        while (!refs.empty())
+        {
+            const auto ref = refs.integer(2);
+            if (ref == ech_type || ref == outer_extensions)
+            {
+                reject("invalid ECH outer extension reference");
+            }
+            while (current != outer.exts.end() && current->first != ref)
+            {
+                ++current;
+            }
+            if (current == outer.exts.end())
+            {
+                reject("missing or unordered ECH outer extension");
+            }
+            put(current->first, current->second);
+            ++current;
+        }
+    }
+    auto body = inner.encode(outer.sid, result);
+    hello rebuilt(body);
+    reader versions(rebuilt.get(43));
+    reader offered(versions.vector(1));
+    versions.end();
+    bool tls13 = false;
+    while (!offered.empty())
+    {
+        auto v = offered.integer(2);
+        if (v >= 0x0300 && v < 0x0304)
+        {
+            reject("legacy TLS version in ECH inner");
+        }
+        tls13 |= v == 0x0304;
+    }
+    if (!tls13)
+    {
+        reject("ECH requires TLS 1.3");
+    }
+    buffer message{1};
+    vector(message, 3, body);
+    return message;
+}
+
+buffer outer_value(std::uint8_t id, std::uint16_t aead, bytes enc, bytes payload)
+{
+    buffer value{0, 0, 1};
+    integer(value, 2, aead);
+    value.push_back(id);
+    vector(value, 2, enc);
+    vector(value, 2, payload);
+    return value;
+}
+} // namespace
+
+std::optional<ech_parameters> select_ech(bytes encoded)
+{
+    reader input(encoded);
+    reader items(input.vector(2));
+    input.end();
+    if (items.empty())
+    {
+        reject("empty ECHConfigList");
+    }
+    std::optional<ech_parameters> selected;
+    while (!items.empty())
+    {
+        auto version = items.integer(2);
+        auto body = items.vector(2);
+        if (version != ech_type)
+        {
+            continue;
+        }
+        reader c(body);
+        auto id = static_cast<std::uint8_t>(c.integer(1));
+        auto kem = c.integer(2);
+        auto pk = c.vector(2);
+        reader suites(c.vector(2));
+        if (pk.empty() || suites.empty())
+        {
+            reject("empty ECHConfig key or cipher suites");
+        }
+        std::optional<cipher> suite;
+        while (!suites.empty())
+        {
+            auto kdf = suites.integer(2);
+            auto aead = suites.integer(2);
+            if (!suite && kdf == 1 && (aead == 1 || aead == 3))
+            {
+                suite = aead == 1 ? cipher::aes_128_gcm : cipher::chacha20_poly1305;
+            }
+        }
+        auto max = static_cast<std::uint8_t>(c.integer(1));
+        auto name = c.vector(1);
+        std::string dns(name.begin(), name.end());
+        bool mandatory = false;
+        extensions(c, [&](auto t, bytes) { mandatory |= (t & 0x8000) != 0; });
+        if (!selected && kem == 32 && pk.size() == 32 && suite && !mandatory && public_name_ok(dns))
+        {
+            buffer config;
+            extension(config, ech_type, body);
+            selected = ech_parameters{id, *suite, copy(pk), std::move(dns), max, hpke_info(config)};
+        }
+    }
+    return selected;
+}
+
+ech_key::ech_key(std::uint8_t id, std::string name, std::uint8_t max, std::span<const std::uint8_t, 32> sk)
+    : id_(id)
+{
+    if (!public_name_ok(name))
+    {
+        throw std::invalid_argument("invalid ECH public name");
+    }
+    buffer body{id, 0, 32};
+    vector(body, 2, x25519_public(sk));
+    vector(body, 2, buffer{0, 1, 0, 1, 0, 1, 0, 3});
+    body.push_back(max);
+    vector(body, 1, text(name));
+    integer(body, 2, 0);
+    extension(config_, ech_type, body);
+    std::ranges::copy(sk, private_key_.begin());
+}
+
+ech_key::ech_key(bytes encoded, std::span<const std::uint8_t, 32> sk)
+{
+    buffer list;
+    vector(list, 2, encoded);
+    auto parameters = select_ech(list);
+    if (!parameters || !std::ranges::equal(parameters->key, x25519_public(sk)))
+    {
+        throw std::invalid_argument("ECH key and config mismatch");
+    }
+    reader frame(encoded);
+    if (frame.integer(2) != ech_type)
+    {
+        reject("invalid ECHConfig version");
+    }
+    reader body(frame.vector(2));
+    frame.end();
+    id_ = static_cast<std::uint8_t>(body.integer(1));
+    body.take(2);
+    body.vector(2);
+    reader suites(body.vector(2));
+    suites_ = 0;
+    while (!suites.empty())
+    {
+        const auto kdf = suites.integer(2), aead = suites.integer(2);
+        if (kdf == 1 && (aead == 1 || aead == 3))
+        {
+            suites_ |= 1 << aead;
+        }
+    }
+    config_ = copy(encoded);
+    std::ranges::copy(sk, private_key_.begin());
+}
+
+ech_key::~ech_key()
+{
+    erase(private_key_);
+}
+
+bytes ech_key::encoded() const noexcept
+{
+    return config_;
+}
+
+buffer ech_config_list(const ech_keys& keys)
+{
+    buffer items;
+    for (const auto& key : keys)
+    {
+        if (!key)
+        {
+            throw std::invalid_argument("missing ECH key");
+        }
+        append(items, key->encoded());
+    }
+    if (items.empty())
+    {
+        throw std::invalid_argument("empty ECH key list");
+    }
+    buffer result;
+    vector(result, 2, items);
+    return result;
+}
+
+ech_client::ech_client(ech_parameters config)
+    : config_(std::move(config))
+    , context_(hpke::sender(config_.suite, config_.key, config_.info))
+{
+    random_bytes(outer_random_);
+}
+
+buffer ech_client::seal(bytes inner_body, std::size_t name_length)
+{
+    hello inner(inner_body);
+    buffer outer_ext, inner_ext;
+    // Keep the application protocol and private SNI exclusively in the encrypted hello.
+    buffer hostname{0};
+    vector(hostname, 2, text(config_.name));
+    buffer names;
+    vector(names, 2, hostname);
+    extension(outer_ext, 0, names);
+    for (const auto& [id, value] : inner.exts)
+    {
+        extension(inner_ext, id, value);
+        if (id == 10 || id == 13 || id == 43 || id == 51 || id == 44)
+        {
+            extension(outer_ext, id, value);
+        }
+    }
+    buffer padded = inner.encode({}, inner_ext);
+    auto extra =
+        name_length == 0 ? config_.max_name + 9 : (name_length < config_.max_name ? config_.max_name - name_length : 0);
+    padded.resize((padded.size() + extra + 31) / 32 * 32);
+    auto enc = context_.encapsulated_key();
+    buffer zeros(padded.size() + 16);
+    extension(
+        outer_ext,
+        ech_type,
+        outer_value(config_.id, aead_id(config_.suite), first_ ? bytes(enc) : bytes{}, zeros)
+    );
+    auto outer = inner.encode(inner.sid, outer_ext);
+    std::ranges::copy(outer_random_, outer.begin() + 2);
+    auto ct = context_.seal(outer, padded);
+    std::ranges::copy(ct, outer.end() - static_cast<std::ptrdiff_t>(ct.size()));
+    first_ = false;
+    return outer;
+}
+
+// A rejecting HRR continues with the public ClientHello. Preserve the opaque ECH extension
+// from the first flight, and update only the fields permitted by TLS 1.3.
+buffer retry_outer_hello(bytes first, bytes key_shares, bytes cookie)
+{
+    hello outer(first);
+    buffer exts;
+    for (const auto& [id, value] : outer.exts)
+    {
+        extension(exts, id, id == 51 ? key_shares : value);
+    }
+    if (!cookie.empty())
+    {
+        buffer encoded;
+        vector(encoded, 2, cookie);
+        extension(exts, 44, encoded);
+    }
+    return outer.encode(outer.sid, exts);
+}
+
+buffer grease_ech(std::size_t length)
+{
+    std::array<std::uint8_t, 2> choice{};
+    random_bytes(choice);
+    key_exchange ephemeral(group::x25519);
+    buffer payload((length + 31) / 32 * 32 + 16);
+    random_bytes(payload);
+    return outer_value(choice[0], choice[1] % 2 == 0 ? 1 : 3, ephemeral.offer(), payload);
+}
+
+ech_frontend::ech_frontend(ech_keys keys)
+    : keys_(std::move(keys))
+{
+    for (const auto& key : keys_)
+    {
+        if (!key)
+        {
+            throw std::invalid_argument("missing ECH key");
+        }
+    }
+}
+
+std::optional<buffer> ech_frontend::open(bytes message)
+{
+    if (++count_ > 2)
+    {
+        reject("unexpected extra ECH ClientHello");
+    }
+    reader frame(message);
+    if (frame.integer(1) != 1)
+    {
+        reject("expected ECH ClientHello");
+    }
+    auto body = frame.vector(3);
+    frame.end();
+    hello outer(body);
+    auto value = outer.get(ech_type);
+    if (value.empty())
+    {
+        if (context_)
+        {
+            reject("missing second ECH extension");
+        }
+        return {};
+    }
+    reader ext(value);
+    if (ext.integer(1) != 0)
+    {
+        reject("unexpected inner ClientHello on ECH frontend");
+    }
+    auto kdf = ext.integer(2);
+    auto suite = ext.integer(2);
+    auto id = ext.integer(1);
+    auto enc = ext.vector(2);
+    auto ciphertext = ext.vector(2);
+    ext.end();
+    if (ciphertext.empty())
+    {
+        reject("empty ECH payload");
+    }
+    if (count_ == 2 && !context_)
+    {
+        return {};
+    }
+    buffer aad = copy(body);
+    auto offset = ciphertext.data() - body.data();
+    std::fill_n(aad.begin() + offset, ciphertext.size(), 0);
+    if (context_)
+    {
+        if (!enc.empty() || kdf != 1 || suite != aead_ || id != id_)
+        {
+            reject("invalid second ECH offer");
+        }
+        return reconstruct(context_->open(aad, ciphertext), outer);
+    }
+    if (kdf != 1 || (suite != 1 && suite != 3) || enc.size() != 32)
+    {
+        return {};
+    }
+    for (const auto& key : keys_)
+    {
+        if (id != key->id_ || !(key->suites_ & (1 << suite)))
+        {
+            continue;
+        }
+        buffer plaintext;
+        try
+        {
+            auto hp = hpke::recipient(
+                suite == 1 ? cipher::aes_128_gcm : cipher::chacha20_poly1305,
+                key->private_key_,
+                enc,
+                hpke_info(key->encoded())
+            );
+            plaintext = hp.open(aad, ciphertext);
+            context_.emplace(std::move(hp));
+        }
+        catch (const std::runtime_error&)
+        {
+            continue;
+        }
+        id_ = static_cast<std::uint8_t>(id);
+        aead_ = static_cast<std::uint16_t>(suite);
+        return reconstruct(plaintext, outer);
+    }
+    return {};
+}
+
+ech_retry::ech_retry(buffer configs)
+    : std::runtime_error("TLS peer rejected ECH")
+    , configs_(std::move(configs))
+{
+}
+
+const buffer& ech_retry::configs() const noexcept
+{
+    return configs_;
+}
+} // namespace pace::tls

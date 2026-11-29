@@ -18,6 +18,15 @@ if (has_config("quic") or has_config("http3")) and is_plat("windows", "mingw") t
     target_end()
     return
 end
+if (has_config("quic") or has_config("http3")) and get_config("crypto") == "aws-lc" then
+    target("pace_unsupported_crypto")
+        set_kind("phony")
+        on_load(function ()
+            raise("The existing QUIC backends require OpenSSL. Disable quic and http3 to select AWS-LC.")
+        end)
+    target_end()
+    return
+end
 includes("xmake/packages.lua")
 
 -- Flags in this file apply to every target in the included files below.

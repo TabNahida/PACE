@@ -1,5 +1,11 @@
 #include <pace/quic/connection.hpp>
-#include "quic/driver.hpp"
+#include "quic/backends.hpp"
+#ifdef PACE_QUIC_DUAL_DRIVER
+#define PACE_QUIC_IMPL quic_ossl
+#else
+#define PACE_QUIC_IMPL quic
+#endif
+
 #include "runtime/reactor_signal.hpp"
 #ifdef PACE_HAS_QUIC
 #include "net/socket_address.hpp"
@@ -22,7 +28,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace pace::quic
+namespace pace::PACE_QUIC_IMPL
 {
 namespace
 {
@@ -629,7 +635,7 @@ void context::set_alpn_protocols(const std::vector<std::string>& protocols)
     state_->alpn = std::move(encoded);
 }
 
-connection::connection(io_context& io, const quic::context& config)
+connection::connection(io_context& io, const context_type& config)
     : state_(std::make_shared<connection_state>())
 {
     if (config.state_->mode != role::client)
@@ -862,7 +868,7 @@ std::optional<stream> connection::try_open_stream(stream_type type)
 std::optional<stream> connection::try_accept_stream()
 {
     guard operation(state_->accepting);
-    if (auto result = quic::accept_stream(state_))
+    if (auto result = PACE_QUIC_IMPL::accept_stream(state_))
     {
         return stream(std::move(result));
     }
@@ -875,7 +881,7 @@ task<stream> connection::accept_stream()
     guard operation(state->accepting);
     for (;;)
     {
-        if (auto result = quic::accept_stream(state))
+        if (auto result = PACE_QUIC_IMPL::accept_stream(state))
         {
             co_return stream(std::move(result));
         }
@@ -1020,7 +1026,7 @@ void stream::reset(std::uint64_t application_error) noexcept
     state->owner->owner->notify();
 }
 
-listener::listener(io_context& io, udp::endpoint local, const quic::context& config)
+listener::listener(io_context& io, udp::endpoint local, const context_type& config)
 {
     if (config.state_->mode != role::server)
     {
@@ -1095,11 +1101,11 @@ task<connection> listener::accept(std::chrono::milliseconds timeout)
         co_await engine::event{*engine};
     }
 }
-} // namespace pace::quic
+} // namespace pace::PACE_QUIC_IMPL
 
-namespace pace::quic
+namespace pace::PACE_QUIC_IMPL
 {
-void quic_driver::wake(quic::connection& connection)
+void quic_driver::wake(PACE_QUIC_IMPL::connection& connection)
 {
     if (connection.state_)
     {
@@ -1108,5 +1114,5 @@ void quic_driver::wake(quic::connection& connection)
 }
 
 static_assert(byte_stream<stream>);
-} // namespace pace::quic
+} // namespace pace::PACE_QUIC_IMPL
 #endif

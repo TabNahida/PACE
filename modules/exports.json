@@ -528,77 +528,150 @@
     "tls": {
       "header": "tls.hpp",
       "deps": [
-        "net"
+        "net",
+        "crypto"
       ],
-      "feature": "PACE_HAS_TLS",
+      "feature": null,
       "exports": [
         {
-          "name": "pace::tls::accept",
-          "requires": null
-        },
-        {
-          "name": "pace::tls::async_exchange",
-          "requires": null
-        },
-        {
           "name": "pace::tls::client_hello",
-          "requires": null
-        },
-        {
-          "name": "pace::tls::client_hello_action",
-          "requires": null
-        },
-        {
-          "name": "pace::tls::client_hello_callback",
-          "requires": null
-        },
-        {
-          "name": "pace::tls::client_hello_handoff",
-          "requires": null
+          "requires": "PACE_HAS_CRYPTO"
         },
         {
           "name": "pace::tls::client_hello_key_share",
-          "requires": null
+          "requires": "PACE_HAS_CRYPTO"
         },
         {
           "name": "pace::tls::connect",
-          "requires": null
+          "requires": "PACE_HAS_CRYPTO"
+        },
+        {
+          "name": "pace::tls::parse_client_hello",
+          "requires": "PACE_HAS_CRYPTO"
+        },
+        {
+          "name": "pace::tls::accept",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::async_exchange",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::client_hello_action",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::client_hello_callback",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::client_hello_handoff",
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::context",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::exchange",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::pin_type",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::role",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::sha256_digest",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::sni_policy",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::stream",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::trust_source",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::verification_callback",
-          "requires": null
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::config",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ech_config_list",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ech_frontend",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ech_key",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ech_keys",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ech_retry",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::encryption_level",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::handshake13",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::handshake_message",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::inspect_client_hello",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::inspected_hello",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::native_stream",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::protocol_version",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::session",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::session_output",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::session_ticket",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::tls::ticket_keys",
+          "requires": "PACE_HAS_NATIVE_TLS"
         }
       ]
     },
@@ -837,6 +910,133 @@
         },
         {
           "name": "pace::websocket::upgrade_request",
+          "requires": null
+        }
+      ]
+    },
+    "crypto": {
+      "header": "crypto.hpp",
+      "deps": [],
+      "feature": "PACE_HAS_CRYPTO",
+      "exports": [
+        {
+          "name": "pace::crypto::aead",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::buffer",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::bytes",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::certificate_chain",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::certificates_from_pem",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::cipher",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::credentials",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::digest",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::direction",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::erase",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::exchange_result",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::group",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hash",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hash_size",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::header_mask",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hkdf_expand",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hkdf_extract",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hmac",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hpke",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::key_exchange",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::key_size",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::matches_identity",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::public_key_digest",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::random_bytes",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::signature",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::tls12_prf",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::trust_store",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::verify_signature",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::x25519_public",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::x25519_shared",
           "requires": null
         }
       ]

@@ -45,6 +45,8 @@ struct request
     std::vector<header_field> trailers{};
     /// HTTP/1 only: the body uses chunked transfer coding.
     bool chunked = false;
+    /// Some bytes of this incoming request arrived as TLS early data.
+    bool early_data = false;
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

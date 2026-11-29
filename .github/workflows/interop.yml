@@ -48,3 +48,94 @@ jobs:
           name: interop-results
           path: interop-results/
           if-no-files-found: warn
+  native-tls:
+    name: Native TLS / ${{ matrix.crypto }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {crypto: openssl, codec: zlib}
+          - {crypto: aws-lc, codec: brotli}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+          actions-cache-folder: '.xmake-cache'
+          package-cache: true
+          package-cache-key: native-tls-${{ matrix.crypto }}
+      - name: Build and test the native engines and stream compatibility
+        run: |
+          xmake f -c -m debug --tls=y --native_tls=y --crypto=${{ matrix.crypto }} --certificate_compression=${{ matrix.codec }} --tests=y --examples=n -y
+          xmake -y
+          xmake test -v
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v4
+        with:
+          repository: google/boringssl
+          ref: a003590712db258f80de823b660ee788589c98cf
+          path: interop-deps/boringssl
+      - uses: actions/checkout@v4
+        with:
+          repository: tlsfuzzer/tlsfuzzer
+          ref: 51aad6e9ae42f5b045fa9b76129fe0746631784d
+          path: interop-deps/tlsfuzzer
+      - name: Check full and resumed Go connections, BoGo and tlsfuzzer
+        run: |
+          binaries=build/linux/x86_64/debug
+          go run tests/interop/go_tls_peer.go "$binaries/pace_bogo_shim" tests/certs
+          python3 -m venv "$RUNNER_TEMP/tls-peers"
+          "$RUNNER_TEMP/tls-peers/bin/pip" install -r interop-deps/tlsfuzzer/requirements.txt
+          "$RUNNER_TEMP/tls-peers/bin/python" tests/interop/native_tls.py "$binaries" \
+            --bogo interop-deps/boringssl/ssl/test/runner --tlsfuzzer interop-deps/tlsfuzzer
+      - name: Verify ECH with both roles of the BoringSSL command-line peer
+        run: |
+          cmake -S interop-deps/boringssl -B "$RUNNER_TEMP/bssl" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/bssl" --target bssl --parallel 4
+          python3 tests/interop/native_library_peers.py build/linux/x86_64/debug --bssl "$RUNNER_TEMP/bssl/bssl"
+      - name: Exercise the shared TLS configuration on both existing QUIC transports
+        if: matrix.crypto == 'openssl'
+        run: |
+          for backend in ngtcp2 openssl; do
+            xmake f --quic=y --quic_backend="$backend" -y
+            xmake build -y pace_quic_tests
+            build/linux/x86_64/debug/pace_quic_tests
+          done
+  nss-rustls:
+    name: NSS and rustls / ${{ matrix.crypto }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        crypto: [openssl, aws-lc]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - run: brew install nss rustls-ffi
+      - name: Build PACE and the matching upstream rustls example peers
+        run: |
+          xmake f -m release --crypto=${{ matrix.crypto }} --tls=y --native_tls=y --tests=y --examples=n -y
+          xmake build -y pace_interop_server
+          xmake build -y pace_native_tls_client
+          version=$(brew list --versions rustls-ffi | awk '{print $2}' | cut -d_ -f1)
+          curl -fsSL "https://github.com/rustls/rustls-ffi/archive/refs/tags/v$version.tar.gz" -o "$RUNNER_TEMP/rustls.tgz"
+          tar -xzf "$RUNNER_TEMP/rustls.tgz" -C "$RUNNER_TEMP"
+          examples="$RUNNER_TEMP/rustls-ffi-$version/librustls/tests"
+          ffi=$(brew --prefix rustls-ffi)
+          for peer in client server; do
+            cc -std=c2x -DDEFINE_AWS_LC_RS -I"$ffi/include" "$examples/$peer.c" "$examples/common.c" \
+               -L"$ffi/lib" -lrustls -o "$RUNNER_TEMP/$peer"
+          done
+      - name: Verify certificates, application data, cipher suites and ECH
+        run: |
+          bins=$(dirname "$(find build -name pace_native_tls_client -type f -print -quit)")
+          python3 tests/interop/native_library_peers.py "$bins" --openssl "$(brew --prefix openssl@3)/bin/openssl" \
+            --nss-bin "$(brew --prefix nss)/bin" --rustls-client "$RUNNER_TEMP/client" --rustls-server "$RUNNER_TEMP/server"

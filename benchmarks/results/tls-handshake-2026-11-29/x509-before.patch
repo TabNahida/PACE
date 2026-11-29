@@ -1,0 +1,220 @@
+--- a/src/crypto/certificates.cpp
++++ b/src/crypto/certificates.cpp
+@@ -385,65 +385,10 @@
+     return detail::verify_handshake_signature(cert(certificate).get(), scheme, message, signature_bytes, false);
+ }
+ 
+-#ifdef OPENSSL_IS_AWSLC
+-namespace
+-{
+-// Only idle objects live here. A handshake takes exclusive ownership, even if it
+-// later finishes on another thread. The cache contains no verification result.
+-// A later thread-local destructor can still call into the TLS client.
+-constinit thread_local bool leaf_cache_closed = false;
+-
+-struct decoded_leaf_slot
+-{
+-    buffer der;
+-    detail::parsed_certificate leaf{nullptr, X509_free};
+-
+-    ~decoded_leaf_slot()
+-    {
+-        leaf_cache_closed = true;
+-    }
+-};
+-
+-thread_local decoded_leaf_slot idle_leaf;
+-} // namespace
+-#endif
+-
+ detail::parsed_certificate detail::parse_leaf(const certificate_chain& chain)
+ {
+     check(!chain.empty());
+-#ifdef OPENSSL_IS_AWSLC
+-    if (!leaf_cache_closed && idle_leaf.leaf && idle_leaf.der == chain.front())
+-    {
+-        return std::move(idle_leaf.leaf);
+-    }
+-#endif
+     return cert(chain.front());
+-}
+-
+-void detail::recycle_leaf(parsed_certificate leaf, const buffer& der) noexcept
+-{
+-#ifdef OPENSSL_IS_AWSLC
+-    // Bound retained DER per thread. OpenSSL decodes against the caller's library
+-    // context and property settings, so its objects keep their connection lifetime.
+-    if (!leaf_cache_closed && der.size() <= 16 * 1024)
+-    {
+-        if (idle_leaf.der != der)
+-        {
+-            try
+-            {
+-                idle_leaf.der = der;
+-            }
+-            catch (const std::bad_alloc&)
+-            {
+-                return;
+-            }
+-        }
+-        idle_leaf.leaf = std::move(leaf);
+-    }
+-#else
+-    (void)leaf;
+-    (void)der;
+-#endif
+ }
+ 
+ struct trust_store::implementation
+@@ -504,7 +449,6 @@
+ {
+     auto leaf = detail::parse_leaf(chain);
+     detail::provider_access::verify_server(*this, leaf.get(), chain, peer_name, stapled_ocsp);
+-    detail::recycle_leaf(std::move(leaf), chain.front());
+ }
+ 
+ void detail::provider_access::verify_server(
+@@ -517,12 +461,8 @@
+ {
+     check(leaf && !chain.empty() && !peer_name.empty() && peer_name.find('\0') == std::string_view::npos);
+     auto free_chain = [](STACK_OF(X509) * stack) { sk_X509_pop_free(stack, X509_free); };
+-    std::unique_ptr<STACK_OF(X509), decltype(free_chain)> untrusted(nullptr, free_chain);
+-    if (chain.size() > 1)
+-    {
+-        untrusted.reset(sk_X509_new_null());
+-        check(untrusted != nullptr);
+-    }
++    std::unique_ptr<STACK_OF(X509), decltype(free_chain)> untrusted(sk_X509_new_null(), free_chain);
++    check(untrusted != nullptr);
+     for (std::size_t i = 1; i < chain.size(); ++i)
+     {
+         auto intermediate = cert(chain[i]);
+--- a/src/crypto/provider_access.hpp
++++ b/src/crypto/provider_access.hpp
+@@ -7,7 +7,6 @@
+ {
+ using parsed_certificate = std::unique_ptr<X509, decltype(&X509_free)>;
+ parsed_certificate parse_leaf(const certificate_chain& chain);
+-void recycle_leaf(parsed_certificate leaf, const buffer& der) noexcept;
+ bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, bytes proof, bool tls12);
+ 
+ struct provider_access
+--- a/src/tls/handshake.cpp
++++ b/src/tls/handshake.cpp
+@@ -7,8 +7,6 @@
+ 
+ #include <algorithm>
+ #include <map>
+-
+-#include <openssl/evp.h>
+ 
+ namespace pace::tls
+ {
+@@ -90,9 +88,6 @@
+     std::optional<group> retry_group;
+     buffer cookie, first_hello_identity;
+     buffer transcript;
+-    using digest_context = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+-    digest_context running_hash{nullptr, EVP_MD_CTX_free};
+-    std::size_t hashed_bytes = 0;
+     crypto::certificate_chain peer_chain;
+     crypto::detail::parsed_certificate peer_leaf{nullptr, X509_free};
+     bool resumed = false, offered_psk = false, ticket_requested = false, early_offered = false, early_accepted = false;
+@@ -189,56 +184,19 @@
+         return suite_hash(suite.value());
+     }
+ 
+-    static void check_digest(bool ok)
+-    {
+-        if (!ok)
+-        {
+-            throw std::runtime_error("TLS transcript hash failed");
+-        }
+-    }
+-
+-    // HRR, ECH confirmation and PSK binders need alternative byte transcripts
+-    // until the final ServerHello fixes both the transcript and its hash.
+-    void start_transcript_hash()
+-    {
+-        running_hash.reset(EVP_MD_CTX_new());
+-        const auto* md = algorithm() == hash::sha384 ? EVP_sha384() : EVP_sha256();
+-        check_digest(running_hash && EVP_DigestInit_ex(running_hash.get(), md, nullptr) == 1);
+-        check_digest(EVP_DigestUpdate(running_hash.get(), transcript.data(), transcript.size()) == 1);
+-        hashed_bytes = transcript.size();
+-        buffer{}.swap(transcript);
+-    }
+-
+     buffer transcript_hash() const
+     {
+-        if (!running_hash)
+-        {
+-            return digest(algorithm(), transcript);
+-        }
+-        digest_context snapshot(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+-        check_digest(snapshot && EVP_MD_CTX_copy_ex(snapshot.get(), running_hash.get()) == 1);
+-        buffer result(hash_size(algorithm()));
+-        unsigned int length{};
+-        check_digest(EVP_DigestFinal_ex(snapshot.get(), result.data(), &length) == 1 && length == result.size());
+-        return result;
++        return digest(algorithm(), transcript);
+     }
+ 
+     void record(bytes message)
+     {
+         // Bound unauthenticated certificate and handshake buffering per connection.
+-        if (message.size() > 2 * 1024 * 1024 - (running_hash ? hashed_bytes : transcript.size()))
++        if (message.size() > 2 * 1024 * 1024 - transcript.size())
+         {
+             reject("TLS handshake exceeds local size limit");
+         }
+-        if (running_hash)
+-        {
+-            check_digest(EVP_DigestUpdate(running_hash.get(), message.data(), message.size()) == 1);
+-            hashed_bytes += message.size();
+-        }
+-        else
+-        {
+-            append(transcript, message);
+-        }
++        append(transcript, message);
+     }
+ 
+     handshake_message emit(encryption_level level, std::uint8_t type, bytes body)
+@@ -274,7 +232,6 @@
+     void handshake_keys(buffer shared)
+     {
+         cleanse clean_shared(shared);
+-        start_transcript_hash();
+         buffer zeros(hash_size(algorithm()), 0);
+         auto empty = digest(algorithm(), {});
+         buffer hs;
+@@ -318,8 +275,7 @@
+         }
+         erase(master);
+         master.clear();
+-        running_hash.reset();
+-        hashed_bytes = 0;
++        transcript.clear();
+     }
+ 
+     buffer finished(bytes traffic) const
+@@ -1395,7 +1351,7 @@
+             {
+                 reject("invalid TLS CertificateVerify", wire::alert_description::decrypt_error);
+             }
+-            crypto::detail::recycle_leaf(std::move(peer_leaf), peer_chain.front());
++            peer_leaf.reset();
+             state = phase::server_finished;
+         }
+         else if ((state == phase::server_finished || state == phase::client_finished) && type == 20)
+--- a/src/tls/handshake12.cpp
++++ b/src/tls/handshake12.cpp
+@@ -704,7 +704,7 @@
+         {
+             reject("invalid TLS ServerKeyExchange signature", wire::alert_description::decrypt_error);
+         }
+-        crypto::detail::recycle_leaf(std::move(peer_leaf), chain.front());
++        peer_leaf.reset();
+         auto exchange = key_exchange::accept(g, share);
+         client_share = std::move(exchange.share);
+         agreed = std::move(exchange.secret);

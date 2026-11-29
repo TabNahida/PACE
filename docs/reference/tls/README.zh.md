@@ -1,23 +1,19 @@
-<!-- source-hash: d239080c31ac -->
+<!-- source-hash: 07d2709eaf66 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
 
 ## 概述
 
-TLS 模块借助 OpenSSL 在 TCP 流或任何其他 [`pace::byte_stream`](../net/README.zh.md#byte_stream) 上运行 TLS，支持
-带验证的客户端、按域名选择证书的服务器、STARTTLS 以及按 ClientHello 路由。
+PACE 支持在 TCP 流或其他[字节流](../net/README.zh.md#byte_stream)上验证对端、按域名选择服务端证书、执行 STARTTLS 升级以及按 ClientHello 路由。
 
-| 头文件 | 目标 | 构建选项 |
+| 头文件 | 构建目标 | 构建选项 |
 |:--|:--|:--|
 | `<pace/tls.hpp>` | `pace_tls` | `--tls=y` |
+| `<pace/tls.hpp>` | `pace_tls_native` | `--native_tls=y` |
+| `<pace/crypto.hpp>` | `pace_crypto` | 任一 TLS 选项 |
 
-`<pace/tls.hpp>` 包含 `<pace/tls/stream.hpp>`，后者又包含 `<pace/net/tcp.hpp>`。该构建选项定义 `PACE_HAS_TLS` 并
-链接 OpenSSL 的 `ssl` 和 `crypto`；关闭时头文件不声明任何内容，其他模块也不会因 TLS 而依赖 OpenSSL。启用
-`--modules=y` 时，这些名字由 `import pace.tls;` 导出。
-
-需要 OpenSSL 1.1.1 或更新版本；部署时请使用仍受支持的 OpenSSL 3.x。最低协议版本为 TLS 1.2；SSL、TLS 1.0 和 1.1、
-压缩以及重新协商均被禁用。Linux、macOS、Windows 和 FreeBSD 共用同一个非阻塞 OpenSSL 状态机。
+现有的 `pace_tls` 流使用 libssl，启用时定义 `PACE_HAS_TLS`。原生流由 PACE 实现 TLS 协议，启用时定义 `PACE_HAS_NATIVE_TLS`。两者均支持 TLS 1.2 和 1.3。构建使用 OpenSSL 3.5.7 或 AWS-LC 5.12.0。启用 `--modules=y` 后可以导入命名模块 `pace.tls` 与 `pace.crypto`。
 
 仓库中的示例 `examples/tutorial_tls.cpp` 使用 `tests/certs` 中的测试证书验证一条回环 TLS 连接。这些证书和私钥是
 公开的测试素材，绝不能用作部署凭据；测试 CA 只加载到示例的客户端配置中。
@@ -27,6 +23,53 @@ xmake f -m release --tls=y --examples=y --tests=y -y
 xmake -y
 xmake run tutorial_tls
 ```
+
+## 原生 TLS
+
+默认原生客户端共享首次使用时加载的只读系统信任根快照。进程运行期间如需重新导入系统信任根，可显式构造新的 `crypto::trust_store`。
+
+通过 `--native_tls=y` 构建 `pace_tls_native` 和 `pace_crypto`。原生引擎负责记录层和握手状态机，`--crypto=openssl`（默认）或 `--crypto=aws-lc` 在编译时选择密码后端。`--tls=y` 继续提供现有的 `pace_tls` 流。现有 QUIC 传输后端依赖 OpenSSL。
+
+```sh
+xmake f -m release --tls=y --native_tls=y --crypto=openssl --tests=y -y
+xmake build
+xmake test
+```
+
+`tls::config` 默认使用系统信任库，协商 TLS 1.2 或 1.3，首个 ClientHello 提供 X25519MLKEM768 和 X25519。设 `hybrid = false` 可使用经典密钥交换。服务端通过 `identity` 提供证书，或用 `select_identity` 按 SNI 选择证书。客户端可配置 CA、证书或 SPKI pin，以及验证回调。`record_size_limit` 限制协商后接收的受保护记录大小。`--certificate_compression=zlib` 或 `brotli` 启用 TLS 1.3 证书压缩。 原生服务端证书可搭配 PEM/DER 私钥或外部签名回调。
+
+```cpp
+pace::tls::config cfg;
+cfg.alpn = {"http/1.1"};
+auto stream = co_await pace::tls::connect(io, cfg, endpoint, "example.org");
+co_await pace::write(stream, "GET / HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n");
+```
+
+- **传输。** 对已连接的字节流调用 `native_stream<Transport>::client` 或 `server`，然后等待 `handshake()`。`inspect_client_hello` 在发出 TLS 响应前借用传输，返回可转发或本地回放的完整记录前缀。`session` 接受任意分片的 TCP 记录。`handshake13` 接受完整握手消息，向 QUIC 提供各加密级别的握手消息和分方向的流量密钥。QUIC 根据目标连接 ID 派生 Initial 包密钥。现有 OpenSSL 与 ngtcp2 传输的 `quic::listen`、`quic::connect` 和构造函数同样接受 `tls::config`，可设置证书、信任根、证书固定、验证回调、ALPN、密钥组和密钥日志。两种 QUIC 构建传入原生配置时，都使用无记录层 TLS 引擎和 ngtcp2 包传输，支持 ECH 与 PACE 票据。对可安全重放的请求调用 `connection::connect_early` 可打开双向流。若对端拒绝早期数据，请求会以 1-RTT 发出。接收端可通过 `received_early_data()` 判断流上是否收到早期数据。
+- **会话恢复和早期数据。** 服务端跨连接共享 `ticket_keys`。客户端用 `on_ticket` 保存票据，用 `resume` 恢复会话。两端均显式设置 `max_early_data` 后才能使用 0-RTT。服务端校验票据的有效期、年龄、作用域和单次使用状态，也可通过 `accept_early_data` 原子检查共享的防重放缓存。字节流适配器在握手完成后单独交付早期数据。HTTP/1 客户端只允许 GET、HEAD、OPTIONS 使用早期数据；直接发送的早期请求收到 425 后以 1-RTT 重试一次。反向代理向上游传递 `Early-Data: 1`。
+- **ECH。** 客户端通过 `ech_configs` 提供二进制 ECHConfigList。服务端通过 `decryption_keys` 同时配置当前密钥和轮换期间的旧密钥。在分离部署中，前置服务调用 `ech_frontend::open`，把重建的握手消息转交给可信的 `ech_backend`。TCP 连接辅助函数收到经过认证的新配置时，在新连接上重试一次。自行管理传输的调用方可直接处理 `ech_retry`。
+- **诊断。** `key_log` 回调接收包含连接密钥的 NSS 格式日志行。`tests/interop` 包含互通测试程序和对端版本。`pace_tls_bench` 是可选的回环握手和批量传输基准。
+
+### 复跑对端互通测试
+
+对端版本见[互通清单](../../../tests/interop/peers.json)。下列变量分别指向构建产物、BoGo runner 和 tlsfuzzer 源码目录。请将 Go 加入 PATH，并使用已安装 tlsfuzzer 依赖的 Python 环境。Go 测试会为各签名算法生成临时回环证书。
+
+```sh
+go run tests/interop/go_tls_peer.go "$bins/pace_bogo_shim" tests/certs
+python3 tests/interop/native_tls.py "$bins" --bogo "$bogo_runner" --tlsfuzzer "$tlsfuzzer"
+python3 tests/interop/native_library_peers.py "$bins" --bssl "$bssl" --nss-bin "$nss_bin" \
+    --rustls-client "$rustls_client" --rustls-server "$rustls_server"
+```
+
+| 对端 | 驱动实际检查的组合 |
+|---|---|
+| Go crypto/tls | 每个 PACE 密码后端 264 种组合。双向、四种证书密钥类型、每个身份及协议版本三个套件、三个经典组，TLS 1.3 另含混合组。TLS 1.3 分别开启和关闭 ECH。每个组合检查协商参数、应用数据和第二次连接的恢复状态。 |
+| OpenSSL / AWS-LC libssl | 两个方向的三个 TLS 1.3 套件与四个组，以及 TLS 1.2 ECDHE-ECDSA 套件。AWS-LC 对端另测 ECH。 |
+| BoringSSL | 命令行对端双向验证 ECH 并交换 HTTP 数据。固定版本的 BoGo 选集覆盖记录分片、HelloRetryRequest、KeyUpdate、RSA-PSS，以及开启或关闭 ECH 时的 0-RTT。 |
+| rustls-ffi | 两个方向各测六个套件。rustls 客户端还检查实际恢复，并分别对三个 TLS 1.3 套件使用 ECH。 |
+| NSS | 客户端和服务端各测六个套件，另测双向 ECH。 |
+| tlsfuzzer | 每个 TLS 1.3 套件都验证完整握手，以及要求 PSK-DHE 恢复的会话。 |
+| PACE QUIC | 两种传输配置、三个 TLS 1.3 套件、UDP 上的 ECH、票据交付、0-RTT 接受，以及再次使用同一票据时的 1-RTT 交付。 |
 
 ## 概要
 

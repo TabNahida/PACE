@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- P4 adds an opt-in native TLS 1.2/1.3 engine, build-time OpenSSL and AWS-LC providers, hybrid key exchange, ECH, session tickets, and early data over HTTP/1 and QUIC. The [TLS reference](docs/reference/tls/README.md#native-tls) covers configuration and the transport interfaces.
+
 ## 1.0.0-alpha.2 — 2026-11-28
 
 Second pre-release: the runtime and networking layer for 1.0 (P3). Byte streams share one interface in bytes,

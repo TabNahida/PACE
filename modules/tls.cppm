@@ -10,17 +10,24 @@ module;
 
 export module pace.tls;
 
+#if defined(PACE_HAS_CRYPTO)
+export namespace pace::tls
+{
+using ::pace::tls::client_hello;
+using ::pace::tls::client_hello_key_share;
+using ::pace::tls::connect;
+using ::pace::tls::parse_client_hello;
+} // namespace pace::tls
+#endif
+
 #if defined(PACE_HAS_TLS)
 export namespace pace::tls
 {
 using ::pace::tls::accept;
 using ::pace::tls::async_exchange;
-using ::pace::tls::client_hello;
 using ::pace::tls::client_hello_action;
 using ::pace::tls::client_hello_callback;
 using ::pace::tls::client_hello_handoff;
-using ::pace::tls::client_hello_key_share;
-using ::pace::tls::connect;
 using ::pace::tls::context;
 using ::pace::tls::exchange;
 using ::pace::tls::pin_type;
@@ -30,5 +37,28 @@ using ::pace::tls::sni_policy;
 using ::pace::tls::stream;
 using ::pace::tls::trust_source;
 using ::pace::tls::verification_callback;
+} // namespace pace::tls
+#endif
+
+#if defined(PACE_HAS_NATIVE_TLS)
+export namespace pace::tls
+{
+using ::pace::tls::config;
+using ::pace::tls::ech_config_list;
+using ::pace::tls::ech_frontend;
+using ::pace::tls::ech_key;
+using ::pace::tls::ech_keys;
+using ::pace::tls::ech_retry;
+using ::pace::tls::encryption_level;
+using ::pace::tls::handshake13;
+using ::pace::tls::handshake_message;
+using ::pace::tls::inspect_client_hello;
+using ::pace::tls::inspected_hello;
+using ::pace::tls::native_stream;
+using ::pace::tls::protocol_version;
+using ::pace::tls::session;
+using ::pace::tls::session_output;
+using ::pace::tls::session_ticket;
+using ::pace::tls::ticket_keys;
 } // namespace pace::tls
 #endif

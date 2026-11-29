@@ -1,0 +1,72 @@
+#pragma once
+
+#include <pace/crypto/provider.hpp>
+
+#ifdef PACE_HAS_CRYPTO
+#include <functional>
+
+namespace pace::crypto
+{
+namespace detail
+{
+struct provider_access;
+} // namespace detail
+
+enum class signature : std::uint16_t
+{
+    rsa_pkcs1_sha256 = 0x0401,
+    rsa_pkcs1_sha384 = 0x0501,
+    ecdsa_p256_sha256 = 0x0403,
+    ecdsa_p384_sha384 = 0x0503,
+    rsa_pss_rsae_sha256 = 0x0804,
+    rsa_pss_rsae_sha384 = 0x0805,
+    ed25519 = 0x0807,
+    rsa_pss_pss_sha256 = 0x0809,
+    rsa_pss_pss_sha384 = 0x080a
+};
+
+using certificate_chain = std::vector<buffer>;
+certificate_chain certificates_from_pem(std::string_view pem);
+
+// The chain is leaf first, in DER. The private key may be unencrypted PEM or DER.
+class credentials
+{
+public:
+    credentials(certificate_chain chain, bytes private_key);
+    // Delegate signing to an external key. The callback signs the supplied message with the selected TLS scheme.
+    using signing_callback = std::function<buffer(signature, bytes)>;
+    credentials(certificate_chain chain, signing_callback sign);
+    ~credentials();
+    const certificate_chain& chain() const noexcept;
+    bool supports(signature scheme) const;
+    buffer sign(signature scheme, bytes message) const;
+
+private:
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+
+bool matches_identity(bytes certificate, std::string_view name);
+buffer public_key_digest(bytes certificate);
+bool verify_signature(bytes certificate, signature scheme, bytes message, bytes signature_bytes);
+
+class trust_store
+{
+public:
+    // Read-only platform roots, loaded on first successful use and shared across clients.
+    static std::shared_ptr<const trust_store> system_default();
+    explicit trust_store(bool system_roots = true);
+    ~trust_store();
+    void add_root(bytes certificate);
+    // Return an independent store including these additional anchors.
+    std::shared_ptr<const trust_store> with_roots(const certificate_chain& additional) const;
+    // Throws on invalid chain, identity mismatch or an invalid supplied OCSP response.
+    void verify_server(const certificate_chain& chain, std::string_view peer_name, bytes stapled_ocsp = {}) const;
+
+private:
+    friend struct detail::provider_access;
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+} // namespace pace::crypto
+#endif

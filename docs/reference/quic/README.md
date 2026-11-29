@@ -19,6 +19,8 @@ in `include/pace/quic/connection.hpp`, both define `PACE_HAS_QUIC`, and HTTP/3 r
 | `ngtcp2` (default) | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
 | `openssl` | OpenSSL 3.5.7 native QUIC | OpenSSL 3.5.7 | none |
 
+The table describes role-only `quic::context` instances. With `--native_tls=y`, supplying a `tls::config` to a listener or connection selects PACE TLS 1.3 and ngtcp2 packet processing in either build. This path supports ECH, PACE session tickets and 0-RTT. Both peers must enable early data. Use `connection::connect_early` for a replay-safe first request and `stream::received_early_data()` to inspect its delivery on the server. [Native TLS configuration](../tls/README.md#native-tls)
+
 QUIC needs neither `--tls=y` nor the `pace_tls` target: it embeds its own TLS 1.3 handshake. The transport runs
 on POSIX only (Linux, macOS, FreeBSD); configuring `--quic=y` or `--http3=y` on Windows or MinGW stops with a
 configuration error. Addresses are numeric IPv4 or IPv6 endpoints; resolve names first with

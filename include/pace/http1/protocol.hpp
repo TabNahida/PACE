@@ -6,6 +6,9 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>
+#ifdef PACE_HAS_NATIVE_TLS
+#include <pace/tls/native_stream.hpp>
+#endif
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
@@ -173,6 +176,21 @@ task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, li
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
 /// serve with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
+
+#ifdef PACE_HAS_NATIVE_TLS
+/// Handshake and serve one native TLS stream. Unsafe requests received in early data get 425.
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options = {});
+/// HTTPS exchange with native TLS. Eligible requests may use an explicitly enabled ticket.
+/// A 425 reply to an early request retries once after a fresh handshake.
+task<response> async_fetch(
+    io_context& io,
+    tcp::endpoint endpoint,
+    tls::config configuration,
+    std::string peer_name,
+    request outgoing,
+    limits bounds = {}
+);
+#endif
 
 /// A persistent HTTP/1 client connection: one exchange at a time, on the stream's context. The client, its stream
 /// and that context must stay alive and unmoved until send() completes. Only the tcp::stream and tls::stream

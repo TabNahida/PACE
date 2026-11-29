@@ -4,3 +4,9 @@
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
+
+#ifdef PACE_HAS_NATIVE_TLS
+#include <pace/tls/handshake.hpp>
+#include <pace/tls/native_stream.hpp>
+#include <pace/tls/session.hpp>
+#endif

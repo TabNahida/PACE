@@ -18,7 +18,7 @@ local test_modules = {
     runtime = "runtime", backend = "runtime", structured = "runtime", handles = "runtime", signal = "runtime",
     cross_context = "runtime", file_watch = "runtime",
     network = "net", udp = "net", direct_client = "net",
-    tls = "tls", dns = "dns", quic = "quic",
+    crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway",
     http2 = "http2", http3 = "http3", websocket = "websocket",
 }
@@ -46,6 +46,10 @@ if has_config("tests") then
         table.insert(test_names, "http_services")
     end
     if has_config("websocket") then table.insert(test_names, "websocket") end
+    if has_config("native_tls") then
+        table.insert(test_names, "crypto")
+        table.insert(test_names, "native")
+    end
     if has_config("tls") then table.insert(test_names, "tls") end
     if has_config("http2") then table.insert(test_names, "http2") end
     if has_config("dns") then table.insert(test_names, "dns") end
@@ -75,7 +79,7 @@ if has_config("tests") then
             add_tests("default")
         target_end()
     end
-    if has_config("tls") then
+    if has_config("tls") and get_config("crypto") ~= "aws-lc" then
         -- Independent dependency probe: no PACE transport or coroutine code.
         target("pace_openssl_diagnostic")
             set_kind("binary")
@@ -96,6 +100,18 @@ end
 -- External interop peers (curl, openssl s_client, h2spec...) run against this server; see
 -- tests/interop/run_interop.py. It is built with the tests but is not a test itself.
 if has_config("tests") then
+    if has_config("native_tls") then
+        target("pace_native_tls_client")
+            set_kind("binary")
+            add_files(path.join(pace_root, "tests/interop/native_tls_client.cpp"))
+            add_deps("pace_tls_native")
+        target_end()
+        target("pace_bogo_shim")
+            set_kind("binary")
+            add_files(path.join(pace_root, "tests/interop/bogo_shim.cpp"))
+            add_deps("pace_tls_native")
+        target_end()
+    end
     target("pace_interop_server")
         set_kind("binary")
         add_files(path.join(pace_root, "tests/interop/pace_interop_server.cpp"))

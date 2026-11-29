@@ -1393,7 +1393,19 @@ struct reverse_proxy::implementation
         }
         req.target = base + suffix;
         const bool head = req.method == "HEAD";
+        const bool early =
+            req.early_data
+            || std::any_of(
+                req.headers.begin(),
+                req.headers.end(),
+                [](const header_field& field) { return iequals(field.name, "Early-Data") && field.value == "1"; }
+            );
         strip_headers(req.headers, true);
+        if (early)
+        {
+            std::erase_if(req.headers, [](const header_field& f) { return iequals(f.name, "Early-Data"); });
+            req.headers.push_back({"Early-Data", "1"});
+        }
         req.headers.push_back({"Host", self->upstreams[chosen].authority});
         req.version = "HTTP/1.1";
         req.chunked = false;

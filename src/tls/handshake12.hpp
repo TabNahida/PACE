@@ -1,0 +1,29 @@
+#pragma once
+
+#include <pace/tls/handshake.hpp>
+#include "tls/record.hpp"
+
+namespace pace::tls
+{
+class handshake12
+{
+public:
+    handshake12(config configuration, bool client, std::string peer_name);
+    ~handshake12();
+    crypto::buffer start();
+    void use_client_hello(crypto::bytes message);
+    void consume(crypto::bytes message, crypto::buffer& outbound);
+    void change_cipher_spec();
+    bool resumed() const noexcept;
+    bool connected() const noexcept;
+    std::uint16_t peer_record_limit() const noexcept;
+    bool protected_input() const noexcept;
+    plaintext_record decode(crypto::bytes record);
+    crypto::buffer encode(content_type type, crypto::bytes payload);
+    std::string_view alpn() const noexcept;
+
+private:
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+} // namespace pace::tls

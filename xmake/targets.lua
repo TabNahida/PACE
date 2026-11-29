@@ -40,10 +40,15 @@ local function module(name, spec)
             add_files(path.join(pace_root, pattern))
         end
         module_headers(name)
+        if name == "quic" then add_headerfiles(path.join(pace_root, "include/(pace/quic/detail/*.inc)")) end
+        add_includedirs(path.join(pace_root, "include"), {public = true})
         for _, extra in ipairs(spec.headers or {}) do module_headers(extra) end
         for _, dependency in ipairs(spec.deps or {}) do add_deps("pace_" .. dependency, {public = true}) end
         for _, package_name in ipairs(spec.packages or {}) do add_packages(package_name, {public = true}) end
+        for _, define in ipairs(spec.private_defines or {}) do add_defines(define) end
         for _, define in ipairs(spec.defines or {}) do add_defines(define, {public = true}) end
+        for _, framework in ipairs(spec.frameworks or {}) do add_frameworks(framework, {public = true}) end
+        for _, library in ipairs(spec.syslinks or {}) do add_syslinks(library, {public = true}) end
         if spec.feature then add_defines("PACE_HAS_" .. spec.feature, {public = true}) end
         if is_plat("windows") and spec.kind ~= "headeronly" then add_cxxflags("/utf-8") end
     target_end()
@@ -66,19 +71,45 @@ end
 module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 -- Protocol-independent HTTP messages and router; header-only for now.
 module("http", {kind = "headeronly", deps = {"runtime"}})
+local crypto_package = get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3"
+if has_config("native_tls") or has_config("tls") then
+    module("crypto", {files = {"src/crypto/*.cpp","src/tls/client_hello.cpp"}, packages = {crypto_package}, feature = "CRYPTO",
+                      frameworks = when(is_plat("macosx"), "Security", "CoreFoundation"),
+                      syslinks = when(is_plat("windows", "mingw"), "crypt32")})
+end
+if has_config("native_tls") then
+    target("pace_tls_native")
+        set_kind("static")
+        for _, file in ipairs({"record", "handshake", "handshake12", "session", "ech", "ticket"}) do
+            add_files(path.join(pace_root, "src/tls/" .. file .. ".cpp"))
+        end
+        local codec = get_config("certificate_compression")
+        if codec and codec ~= "none" then
+            add_defines("PACE_TLS_" .. codec:upper())
+            add_packages(codec)
+        end
+        if is_plat("windows") then add_cxxflags("/utf-8") end
+        add_defines("PACE_HAS_NATIVE_TLS", {public = true})
+        module_headers("tls")
+        add_deps("pace_crypto", "pace_net", {public = true})
+    target_end()
+    table.insert(modules, "pace_tls_native")
+end
 if has_config("tls") then
-    module("tls", {files = "src/tls/*.cpp", deps = {"net"}, packages = {"openssl3"}, feature = "TLS"})
+    module("tls", {files = "src/tls/tls.cpp", deps = {"net", "crypto"}, feature = "TLS"})
 end
 if has_config("dns") then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, packages = {"c-ares"}, feature = "DNS"})
 end
 if has_config("quic") or has_config("http3") then
     local ngtcp2 = get_config("quic_backend") == "ngtcp2"
+    local dual = has_config("native_tls") and not ngtcp2
     module("quic", {
-        files = ngtcp2 and "src/quic/quic_ngtcp2.cpp" or "src/quic/quic_openssl.cpp",
-        deps = {"net"},
-        packages = ngtcp2 and {"openssl3", "ngtcp2"} or {"openssl3"},
+        files = join({ngtcp2 and "src/quic/quic_ngtcp2.cpp" or "src/quic/quic_openssl.cpp"}, when(has_config("native_tls"), "src/quic/native_handshake.cpp"), when(dual,"src/quic/quic_ngtcp2.cpp","src/quic/dispatch.cpp")),
+        deps = join({"net"}, when(has_config("native_tls"), "tls_native")),
+        packages = (ngtcp2 or dual) and {"openssl3", "ngtcp2"} or {"openssl3"},
         defines = when(ngtcp2, "PACE_QUIC_NGTCP2"),
+        private_defines = when(dual, "PACE_QUIC_DUAL_DRIVER"),
         feature = "QUIC",
     })
 end
@@ -90,7 +121,7 @@ if has_config("http1") then
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},
         headers = {"gateway"},
-        deps = join({"net", "http"}, tls, dns),
+        deps = join({"net", "http"}, tls, dns, when(has_config("native_tls"), "tls_native")),
         feature = "HTTP1",
     })
 end

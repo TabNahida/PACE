@@ -1,0 +1,240 @@
+#include "tls/record.hpp"
+
+#include "crypto/cleanse.hpp"
+#include "tls/wire.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <system_error>
+
+namespace pace::tls
+{
+namespace
+{
+constexpr std::size_t max_plaintext = 1 << 14;
+
+std::array<std::uint8_t, 5> header(content_type type, std::size_t size)
+{
+    return {
+        static_cast<std::uint8_t>(type),
+        3,
+        3,
+        static_cast<std::uint8_t>(size >> 8),
+        static_cast<std::uint8_t>(size)
+    };
+}
+
+std::array<std::uint8_t, 8> sequence_bytes(std::uint64_t value)
+{
+    std::array<std::uint8_t, 8> result{};
+    for (auto i = result.rbegin(); i != result.rend(); ++i)
+    {
+        *i = static_cast<std::uint8_t>(value);
+        value >>= 8;
+    }
+    return result;
+}
+
+auto nonce(std::array<std::uint8_t, 12> iv, std::span<const std::uint8_t, 8> counter)
+{
+    for (std::size_t i = 0; i < counter.size(); ++i)
+    {
+        iv[4 + i] ^= counter[i];
+    }
+    return iv;
+}
+
+auto tls12_aad(std::uint64_t sequence, content_type type, std::size_t size)
+{
+    std::array<std::uint8_t, 13> aad{};
+    std::ranges::copy(sequence_bytes(sequence), aad.begin());
+    std::ranges::copy(header(type, size), aad.begin() + 8);
+    return aad;
+}
+
+bool valid_type(content_type type, record_version version)
+{
+    return type == content_type::handshake || type == content_type::alert || type == content_type::application
+           || (version == record_version::tls12 && type == content_type::change_cipher_spec);
+}
+
+[[noreturn]] void bad_record()
+{
+    wire::reject("invalid protected TLS record", wire::alert_description::bad_record_mac);
+}
+} // namespace
+
+crypto::buffer expand_label(
+    crypto::hash algorithm,
+    crypto::bytes secret,
+    std::string_view label,
+    crypto::bytes context,
+    std::size_t length
+)
+{
+    constexpr std::string_view prefix = "tls13 ";
+    if (length > 65535 || label.empty() || label.size() > 255 - prefix.size() || context.size() > 255)
+    {
+        throw std::invalid_argument("invalid TLS HKDF label");
+    }
+    crypto::buffer info{
+        static_cast<std::uint8_t>(length >> 8),
+        static_cast<std::uint8_t>(length),
+        static_cast<std::uint8_t>(prefix.size() + label.size())
+    };
+    info.insert(info.end(), prefix.begin(), prefix.end());
+    info.insert(info.end(), label.begin(), label.end());
+    info.push_back(static_cast<std::uint8_t>(context.size()));
+    info.insert(info.end(), context.begin(), context.end());
+    return crypto::hkdf_expand(algorithm, secret, info, length);
+}
+
+record_protection::record_protection(
+    record_version version,
+    crypto::cipher algorithm,
+    crypto::direction direction,
+    crypto::bytes key,
+    crypto::bytes iv
+)
+    : version_(version)
+    , direction_(direction)
+    , aead_(algorithm, direction, key)
+    , explicit_nonce_(version == record_version::tls12 && algorithm != crypto::cipher::chacha20_poly1305)
+{
+    if (iv.size() != (explicit_nonce_ ? 4 : 12))
+    {
+        throw std::invalid_argument("incorrect TLS fixed IV length");
+    }
+    std::ranges::copy(iv, iv_.begin());
+}
+
+record_protection::~record_protection()
+{
+    crypto::erase(iv_);
+}
+
+record_protection record_protection::tls12(
+    crypto::cipher algorithm,
+    crypto::direction direction,
+    crypto::bytes key,
+    crypto::bytes iv
+)
+{
+    return {record_version::tls12, algorithm, direction, key, iv};
+}
+
+record_protection record_protection::tls13(crypto::cipher algorithm, crypto::direction direction, crypto::bytes secret)
+{
+    auto hash = algorithm == crypto::cipher::aes_256_gcm ? crypto::hash::sha384 : crypto::hash::sha256;
+    if (secret.size() != crypto::hash_size(hash))
+    {
+        throw std::invalid_argument("incorrect TLS 1.3 traffic secret length");
+    }
+    auto key = expand_label(hash, secret, "key", {}, crypto::key_size(algorithm));
+    crypto::cleanse clean_key{key};
+    auto iv = expand_label(hash, secret, "iv", {}, 12);
+    crypto::cleanse clean_iv{iv};
+    return {record_version::tls13, algorithm, direction, key, iv};
+}
+
+void record_protection::check_epoch(crypto::direction direction) const
+{
+    // Conservative per-key AEAD confidentiality limit (RFC 8446 section 5.5).
+    if (direction != direction_ || failed_ || sequence_ >= (std::uint64_t{1} << 24))
+    {
+        throw std::logic_error("TLS record epoch unavailable");
+    }
+}
+
+crypto::buffer record_protection::seal(content_type type, crypto::bytes plaintext, std::size_t padding)
+{
+    check_epoch(crypto::direction::encrypt);
+    if (!valid_type(type, version_) || plaintext.size() > max_plaintext || padding > max_plaintext - plaintext.size()
+        || (padding && version_ == record_version::tls12) || (plaintext.empty() && type != content_type::application))
+    {
+        throw std::invalid_argument("invalid TLS plaintext");
+    }
+    const bool tls13 = version_ == record_version::tls13;
+    const auto counter = sequence_bytes(sequence_);
+    const std::size_t offset = 5 + (explicit_nonce_ ? 8 : 0);
+    const auto size = offset + plaintext.size() + (tls13 ? padding + 1 : 0) + 16;
+    crypto::buffer result(size);
+    auto outer = header(tls13 ? content_type::application : type, size - 5);
+    std::ranges::copy(outer, result.begin());
+    if (explicit_nonce_)
+    {
+        std::ranges::copy(counter, result.begin() + 5);
+    }
+    std::ranges::copy(plaintext, result.begin() + offset);
+    if (tls13)
+    {
+        result[offset + plaintext.size()] = static_cast<std::uint8_t>(type);
+    }
+    auto aad = tls12_aad(sequence_, type, plaintext.size());
+    failed_ = true;
+    aead_.seal(
+        nonce(iv_, counter),
+        tls13 ? crypto::bytes(outer) : crypto::bytes(aad),
+        std::span(result).subspan(offset)
+    );
+    ++sequence_;
+    failed_ = false;
+    return result;
+}
+
+plaintext_record record_protection::open(crypto::bytes record)
+{
+    check_epoch(crypto::direction::decrypt);
+    failed_ = true;
+    const bool tls13 = version_ == record_version::tls13;
+    const std::size_t offset = 5 + (explicit_nonce_ ? 8 : 0);
+    if (record.size() < offset + 16 || record.size() > offset + 16 + max_plaintext + (tls13 ? 1 : 0) || record[1] != 3
+        || record[2] != 3 || record.size() - 5 != ((std::size_t{record[3]} << 8) | record[4]))
+    {
+        bad_record();
+    }
+    auto type = static_cast<content_type>(record[0]);
+    if ((tls13 && type != content_type::application) || !valid_type(type, version_))
+    {
+        bad_record();
+    }
+    auto counter = sequence_bytes(sequence_);
+    if (explicit_nonce_)
+    {
+        std::ranges::copy(record.subspan<5, 8>(), counter.begin());
+    }
+    auto aad = tls12_aad(sequence_, type, record.size() - offset - 16);
+    auto encrypted = record.subspan(offset);
+    crypto::buffer payload(encrypted.begin(), encrypted.end());
+    if (!aead_.open(nonce(iv_, counter), tls13 ? record.first(5) : crypto::bytes(aad), payload))
+    {
+        bad_record();
+    }
+    payload.resize(payload.size() - 16);
+    if (tls13)
+    {
+        while (!payload.empty() && payload.back() == 0)
+        {
+            payload.pop_back();
+        }
+        if (payload.empty())
+        {
+            bad_record();
+        }
+        type = static_cast<content_type>(payload.back());
+        payload.pop_back();
+        if (!valid_type(type, version_))
+        {
+            bad_record();
+        }
+    }
+    if (payload.empty() && type != content_type::application)
+    {
+        bad_record();
+    }
+    ++sequence_;
+    failed_ = false;
+    return {type, std::move(payload)};
+}
+} // namespace pace::tls

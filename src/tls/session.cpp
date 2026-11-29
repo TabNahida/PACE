@@ -1,0 +1,848 @@
+#include <pace/tls/session.hpp>
+#include "tls/handshake12.hpp"
+#include "tls/handshake_fields.hpp"
+#include "tls/record.hpp"
+
+#include <algorithm>
+
+namespace pace::tls
+{
+namespace
+{
+using namespace crypto;
+using namespace wire;
+
+class traffic_epoch
+{
+public:
+    explicit traffic_epoch(direction mode)
+        : mode_(mode)
+    {
+    }
+
+    ~traffic_epoch()
+    {
+        erase(secret_);
+    }
+
+    void install(handshake13& engine, encryption_level level)
+    {
+        erase(secret_);
+        auto traffic = engine.traffic_secret(level, mode_);
+        secret_.assign(traffic.begin(), traffic.end());
+        suite_ = engine.cipher_suite();
+        reset();
+    }
+
+    void update()
+    {
+        auto md = suite_ == cipher::aes_256_gcm ? hash::sha384 : hash::sha256;
+        auto updated = expand_label(md, secret_, "traffic upd", {}, hash_size(md));
+        erase(secret_);
+        secret_ = std::move(updated);
+        reset();
+    }
+
+    record_protection& protection()
+    {
+        return protection_.value();
+    }
+
+    bool installed() const noexcept
+    {
+        return protection_.has_value();
+    }
+
+private:
+    void reset()
+    {
+        protection_.emplace(record_protection::tls13(suite_, mode_, secret_));
+    }
+
+    direction mode_;
+    cipher suite_{};
+    buffer secret_;
+    std::optional<record_protection> protection_;
+};
+
+void plaintext_record_out(buffer& output, bytes payload)
+{
+    output.push_back(static_cast<std::uint8_t>(content_type::handshake));
+    integer(output, 2, 0x0303);
+    vector(output, 2, payload);
+}
+
+bool negotiates_tls13(bool server_hello, bytes message, bool& offers_ech)
+{
+    reader fields(message.subspan(4));
+    fields.take(34);
+    fields.vector(1);
+    if (server_hello)
+    {
+        fields.take(3);
+    }
+    else
+    {
+        fields.vector(2);
+        fields.vector(1);
+    }
+    if (fields.empty())
+    {
+        return false;
+    }
+    bool tls13 = false;
+    extensions(
+        fields,
+        [&](std::uint16_t type, bytes data)
+        {
+            if (type == 0xfe0d)
+            {
+                offers_ech = true;
+            }
+            if (type == 43)
+            {
+                reader version(data);
+                if (server_hello)
+                {
+                    tls13 = version.integer(2) == 0x0304;
+                }
+                else
+                {
+                    tls13 = contains(list16(version.vector(1)), 0x0304);
+                }
+                version.end();
+            }
+        }
+    );
+    return tls13;
+}
+
+} // namespace
+
+struct session::implementation
+{
+    std::optional<handshake13> engine;
+    std::unique_ptr<handshake12> tls12;
+    std::optional<config> fallback;
+    std::string fallback_name;
+    buffer first_hello;
+    traffic_epoch read{direction::decrypt}, write{direction::encrypt};
+    std::optional<record_protection> early_read, early_write;
+    std::uint32_t early_remaining = 0;
+    std::uint16_t local_limit, remembered_limit;
+
+    std::size_t send_limit() const noexcept
+    {
+        if (tls12)
+        {
+            auto n = tls12->peer_record_limit();
+            return n ? n : 16384;
+        }
+        auto n = engine->peer_record_limit();
+        return n ? n - 1 : 16384;
+    }
+
+    std::size_t discard_remaining = 0;
+    bool trial = false, sent_ccs = false, saw_hello = false;
+
+    void compatibility_ccs(buffer& output)
+    {
+        if (!sent_ccs)
+        {
+            append(output, buffer{20, 3, 3, 0, 1, 1});
+            sent_ccs = true;
+        }
+    }
+
+    buffer partial_record, partial_handshake, pending_alert;
+    bool peer_fatal = false;
+    bool update_requested = false;
+    bool failed = false, peer_close = false, local_close = false;
+
+    implementation(config configuration, bool client, std::string name)
+        : local_limit(configuration.record_size_limit)
+        , remembered_limit(configuration.resume ? configuration.resume->peer_record_limit : 0)
+        , client_side(client)
+    {
+        if (configuration.version == protocol_version::automatic && configuration.ech_configs.empty()
+            && !configuration.ech_backend && (!client || configuration.decryption_keys.empty()))
+        {
+            fallback = configuration;
+            // A listener's ECH keys apply to TLS 1.3 handshakes. A legacy ClientHello
+            // can negotiate TLS 1.2 on the same port without using those keys.
+            fallback_name = name;
+        }
+        if (configuration.version == protocol_version::tls12)
+        {
+            tls12 = std::make_unique<handshake12>(std::move(configuration), client, std::move(name));
+        }
+        else if (client)
+        {
+            engine.emplace(handshake13::client(std::move(configuration), std::move(name)));
+        }
+        else
+        {
+            engine.emplace(handshake13::server(std::move(configuration)));
+        }
+    }
+
+    bool connected() const noexcept
+    {
+        return tls12 ? tls12->connected() : engine->connected();
+    }
+
+    bool protected_input() const noexcept
+    {
+        return tls12 ? tls12->protected_input() : read.installed();
+    }
+
+    buffer protect(content_type type, bytes payload)
+    {
+        return tls12 ? tls12->encode(type, payload) : write.protection().seal(type, payload);
+    }
+
+    void usable() const
+    {
+        if (failed)
+        {
+            throw std::logic_error("TLS session has failed");
+        }
+    }
+
+    void emit(buffer& output, const handshake_message& message)
+    {
+        bytes pending = message.data;
+        while (!pending.empty())
+        {
+            auto piece = pending.first(
+                std::min<std::size_t>(message.level == encryption_level::initial ? 16384 : send_limit(), pending.size())
+            );
+            if (message.level == encryption_level::initial)
+            {
+                plaintext_record_out(output, piece);
+            }
+            else if (message.level == encryption_level::early_data)
+            {
+                append(output, early_write.value().seal(content_type::handshake, piece));
+            }
+            else
+            {
+                append(output, write.protection().seal(content_type::handshake, piece));
+            }
+            pending = pending.subspan(piece.size());
+        }
+    }
+
+    buffer update(bool request)
+    {
+        auto result =
+            write.protection().seal(content_type::handshake, buffer{24, 0, 0, 1, static_cast<std::uint8_t>(request)});
+        write.update();
+        return result;
+    }
+
+    void handshake(bytes payload, buffer& outbound)
+    {
+        append(partial_handshake, payload);
+        bytes pending = partial_handshake;
+        while (pending.size() >= 4)
+        {
+            const std::size_t size = 4 + (std::size_t{pending[1]} << 16) + (std::size_t{pending[2]} << 8) + pending[3];
+            if (size > 2 * 1024 * 1024)
+            {
+                reject("TLS handshake message too large");
+            }
+            if (size > pending.size())
+            {
+                break;
+            }
+            const auto message = pending.first(size);
+            pending = pending.subspan(size);
+            const auto type = message.front();
+            if (type == 1)
+            {
+                saw_hello = true;
+            }
+            if (fallback && type == (client_side ? 2 : 1))
+            {
+                bool offers_ech = false;
+                bool tls13 = negotiates_tls13(client_side, message, offers_ech);
+                if (!tls13 && !client_side && offers_ech && !fallback->decryption_keys.empty())
+                {
+                    // RFC 9849 allows a minimal outer hello to omit supported_versions.
+                    // Keep the TLS 1.3 engine and its HPKE state for the inner handshake.
+                    tls13 = ech_frontend(fallback->decryption_keys).open(message).has_value();
+                }
+                if (!tls13)
+                {
+                    if (client_side && engine->early_data_offered())
+                    {
+                        reject("TLS 1.2 fallback after early data offer");
+                    }
+                    fallback->decryption_keys.clear();
+                    tls12 = std::make_unique<handshake12>(std::move(*fallback), client_side, std::move(fallback_name));
+                    if (client_side)
+                    {
+                        tls12->use_client_hello(first_hello);
+                    }
+                    engine.reset();
+                }
+                fallback.reset();
+                first_hello.clear();
+            }
+            if (tls12)
+            {
+                tls12->consume(message, outbound);
+                continue;
+            }
+            if ((type == 1 || type == 2 || type == 5 || type == 20 || type == 24) && !pending.empty())
+            {
+                reject("TLS key transition inside record");
+            }
+            if (connected())
+            {
+                if (type == 4 && client_side)
+                {
+                    engine->receive(encryption_level::application, message);
+                }
+                else if (type == 24 && message.size() == 5 && message[4] <= 1)
+                {
+                    read.update();
+                    if (message[4] && !local_close)
+                    {
+                        update_requested = true;
+                    }
+                }
+                else
+                {
+                    reject("unexpected post-handshake TLS message", wire::alert_description::unexpected_message);
+                }
+                continue;
+            }
+            auto level = read.installed() ? encryption_level::handshake : encryption_level::initial;
+            if (early_read)
+            {
+                level = encryption_level::early_data;
+            }
+            auto flight = engine->receive(level, message);
+            if (early_read && type == 5)
+            {
+                early_read.reset();
+            }
+            if (type == 1 && !client_side && engine->early_data_offered())
+            {
+                if (engine->early_data_accepted())
+                {
+                    early_read.emplace(
+                        record_protection::tls13(
+                            engine->cipher_suite(),
+                            direction::decrypt,
+                            engine->traffic_secret(encryption_level::early_data, direction::decrypt)
+                        )
+                    );
+                    early_remaining = engine->early_data_limit();
+                }
+                else
+                {
+                    // Bound rejected early ciphertext (including record overhead) before the first handshake-key
+                    // record.
+                    trial = true;
+                    discard_remaining = 256 * 1024;
+                }
+            }
+            if (!read.installed() && (type == 1 || type == 2) && engine->has_handshake_keys())
+            {
+                read.install(*engine, encryption_level::handshake);
+                write.install(*engine, encryption_level::handshake);
+            }
+
+            if (client_side && type == 2)
+            {
+                compatibility_ccs(outbound);
+            }
+            for (const auto& next : flight)
+            {
+                emit(outbound, next);
+                if (!client_side && next.level == encryption_level::handshake && next.data.front() == 20)
+                {
+                    write.install(*engine, encryption_level::application);
+                }
+                if (!client_side && next.level == encryption_level::initial && next.data.front() == 2)
+                {
+                    compatibility_ccs(outbound);
+                }
+            }
+            if (connected())
+            {
+                read.install(*engine, encryption_level::application);
+                if (client_side)
+                {
+                    write.install(*engine, encryption_level::application);
+                }
+                early_write.reset();
+            }
+        }
+        partial_handshake.erase(
+            partial_handshake.begin(),
+            partial_handshake.end() - static_cast<std::ptrdiff_t>(pending.size())
+        );
+    }
+
+    void enforce_limit(std::size_t size, bool early) const
+    {
+        const bool negotiated = tls12 ? tls12->peer_record_limit() != 0 : engine->peer_record_limit() != 0;
+        if (local_limit && (negotiated || early) && size > local_limit)
+        {
+            reject("TLS record exceeds negotiated limit", wire::alert_description::record_overflow);
+        }
+    }
+
+    bool client_side = false;
+
+    void process(bytes record, session_output& result)
+    {
+        auto type = static_cast<content_type>(record[0]);
+        auto payload = record.subspan(5);
+        if (peer_close)
+        {
+            return;
+        } // RFC 8446 section 6.1
+        if (!tls12 && type == content_type::change_cipher_spec && saw_hello && partial_handshake.empty() && !connected()
+            && payload.size() == 1 && payload.front() == 1 && record[1] == 3 && record[2] == 3)
+        {
+            return;
+        }
+        buffer decoded;
+        bool early = early_read.has_value();
+        if (trial && type == content_type::application)
+        {
+            if (read.installed())
+            {
+                // A discarded early record must not consume a handshake-key sequence number.
+                auto probe = record_protection::tls13(
+                    engine->cipher_suite(),
+                    direction::decrypt,
+                    engine->traffic_secret(encryption_level::handshake, direction::decrypt)
+                );
+                try
+                {
+                    probe.open(record);
+                    trial = false;
+                }
+                catch (const std::system_error&)
+                {
+                }
+            }
+            if (trial)
+            {
+                if (record.size() > discard_remaining)
+                {
+                    reject("excess rejected TLS early data");
+                }
+                discard_remaining -= record.size();
+                return;
+            }
+        }
+        const bool encrypted = protected_input();
+        if (encrypted)
+        {
+            auto inner =
+                early ? early_read->open(record) : (tls12 ? tls12->decode(record) : read.protection().open(record));
+            decoded = std::move(inner.payload);
+            type = inner.type;
+            payload = decoded;
+        }
+        else if (record[1] != 3 || (record[2] != 3 && (saw_hello || client_side || type != content_type::handshake)))
+        {
+            reject("invalid plaintext TLS record version");
+        }
+        const auto protected_size = encrypted && !tls12 ? record.size() - 5 - 16 : payload.size();
+        if (encrypted)
+        {
+            enforce_limit(protected_size, early);
+        }
+        if (type != content_type::handshake && !partial_handshake.empty())
+        {
+            reject("interleaved TLS handshake fragment", wire::alert_description::unexpected_message);
+        }
+        switch (type)
+        {
+            case content_type::change_cipher_spec:
+                if (!tls12 || payload.size() != 1 || payload[0] != 1)
+                {
+                    reject("invalid TLS ChangeCipherSpec", wire::alert_description::unexpected_message);
+                }
+                tls12->change_cipher_spec();
+                break;
+            case content_type::handshake:
+                if (payload.empty())
+                {
+                    reject("empty TLS handshake record");
+                }
+                handshake(payload, result.outbound);
+                if (encrypted)
+                {
+                    enforce_limit(protected_size, early);
+                }
+                break;
+            case content_type::alert:
+                if (payload.size() != 2)
+                {
+                    reject("malformed TLS alert");
+                }
+                if (payload[1] != 0 || !connected())
+                {
+                    peer_fatal = true;
+                    reject("TLS peer alert");
+                }
+                peer_close = true;
+                break;
+            case content_type::application:
+                if (early)
+                {
+                    if (payload.size() > early_remaining)
+                    {
+                        reject("TLS early data limit exceeded");
+                    }
+                    early_remaining -= static_cast<std::uint32_t>(payload.size());
+                    append(result.early_data, payload);
+                }
+                else
+                {
+                    if (!connected())
+                    {
+                        reject("TLS application data before Finished", wire::alert_description::unexpected_message);
+                    }
+                    append(result.application, payload);
+                }
+                break;
+            default:
+                reject("unexpected TLS record", wire::alert_description::unexpected_message);
+        }
+    }
+
+    void fail(buffer prefix, alert_description description) noexcept
+    {
+        failed = true;
+        if (peer_fatal)
+        {
+            return;
+        }
+        try
+        {
+            buffer payload{2, static_cast<std::uint8_t>(description)};
+            if (tls12 || write.installed())
+            {
+                append(prefix, protect(content_type::alert, payload));
+            }
+            else
+            {
+                append(prefix, buffer{21, 3, 3, 0, 2});
+                append(prefix, payload);
+            }
+            pending_alert = std::move(prefix);
+        }
+        catch (...)
+        { /* The original protocol error takes precedence. */
+        }
+    }
+
+    void receive(bytes input, session_output& result)
+    {
+        while (!input.empty() && !peer_close)
+        {
+            if (partial_record.size() < 5)
+            {
+                auto part = input.first(std::min(input.size(), 5 - partial_record.size()));
+                append(partial_record, part);
+                input = input.subspan(part.size());
+                if (partial_record.size() != 5)
+                {
+                    break;
+                }
+            }
+            const auto size = (std::size_t{partial_record[3]} << 8) + partial_record[4];
+            if (size > (protected_input() ? 16640u : 16384u))
+            {
+                reject("TLS record overflow", wire::alert_description::record_overflow);
+            }
+            auto part = input.first(std::min(input.size(), size + 5 - partial_record.size()));
+            append(partial_record, part);
+            input = input.subspan(part.size());
+            if (partial_record.size() == size + 5)
+            {
+                process(partial_record, result);
+                partial_record.clear();
+            }
+        }
+    }
+};
+
+session::session(std::unique_ptr<implementation> state)
+    : impl_(std::move(state))
+{
+}
+
+session::~session() = default;
+session::session(session&&) noexcept = default;
+session& session::operator=(session&&) noexcept = default;
+
+session session::client(config configuration, std::string peer_name)
+{
+    if (configuration.quic_parameters)
+    {
+        throw std::invalid_argument("TLS records cannot carry QUIC");
+    }
+    return session(std::make_unique<implementation>(std::move(configuration), true, std::move(peer_name)));
+}
+
+session session::server(config configuration)
+{
+    if (configuration.quic_parameters)
+    {
+        throw std::invalid_argument("TLS records cannot carry QUIC");
+    }
+    return session(std::make_unique<implementation>(std::move(configuration), false, std::string{}));
+}
+
+buffer session::start()
+{
+    impl_->usable();
+    buffer result;
+    if (impl_->tls12)
+    {
+        result = impl_->tls12->start();
+    }
+    else
+    {
+        if (impl_->fallback)
+        {
+            impl_->engine->offer_tls12_fallback();
+        }
+        auto hello = impl_->engine->start();
+        if (impl_->fallback)
+        {
+            impl_->first_hello = hello.data;
+        }
+        impl_->emit(result, hello);
+        if (impl_->engine->early_data_offered())
+        {
+            impl_->compatibility_ccs(result);
+            impl_->early_write.emplace(
+                record_protection::tls13(
+                    impl_->engine->cipher_suite(),
+                    direction::encrypt,
+                    impl_->engine->traffic_secret(encryption_level::early_data, direction::encrypt)
+                )
+            );
+            impl_->early_remaining = impl_->engine->early_data_limit();
+        }
+    }
+    impl_->saw_hello = true;
+    return result;
+}
+
+session_output session::receive(bytes input)
+{
+    impl_->usable();
+    session_output result;
+    try
+    {
+        impl_->receive(input, result);
+        return result;
+    }
+    catch (const protocol_error& error)
+    {
+        impl_->fail(std::move(result.outbound), error.description);
+        throw;
+    }
+    catch (const ech_retry&)
+    {
+        impl_->fail(std::move(result.outbound), alert_description::ech_required);
+        throw;
+    }
+    catch (...)
+    {
+        impl_->fail(std::move(result.outbound), alert_description::internal_error);
+        throw;
+    }
+}
+
+buffer session::take_pending_alert() noexcept
+{
+    return std::exchange(impl_->pending_alert, {});
+}
+
+buffer session::write(bytes plaintext)
+{
+    if (!connected() || impl_->local_close)
+    {
+        throw std::logic_error("TLS session not writable");
+    }
+    buffer result;
+    try
+    {
+        if (!plaintext.empty() && std::exchange(impl_->update_requested, false))
+        {
+            result = impl_->update(false);
+        }
+        while (!plaintext.empty())
+        {
+            auto part = plaintext.first(std::min<std::size_t>(impl_->send_limit(), plaintext.size()));
+            append(result, impl_->protect(content_type::application, part));
+            plaintext = plaintext.subspan(part.size());
+        }
+    }
+    catch (...)
+    {
+        impl_->failed = true;
+        throw;
+    }
+    return result;
+}
+
+buffer session::write_early_response(bytes plaintext)
+{
+    impl_->usable();
+    if (impl_->client_side || !impl_->early_read || !early_data_accepted() || impl_->local_close)
+    {
+        throw std::logic_error("TLS early response epoch unavailable");
+    }
+    buffer out;
+    try
+    {
+        while (!plaintext.empty())
+        {
+            auto part = plaintext.first(std::min(plaintext.size(), impl_->send_limit()));
+            append(out, impl_->protect(content_type::application, part));
+            plaintext = plaintext.subspan(part.size());
+        }
+    }
+    catch (...)
+    {
+        impl_->failed = true;
+        throw;
+    }
+    return out;
+}
+
+buffer session::write_early(bytes plaintext)
+{
+    impl_->usable();
+    if (!impl_->engine || !impl_->early_write || impl_->read.installed() || !impl_->engine->early_data_offered())
+    {
+        throw std::logic_error("TLS early write epoch unavailable");
+    }
+    if (plaintext.size() > impl_->early_remaining)
+    {
+        throw std::length_error("TLS early data limit exceeded");
+    }
+    buffer result;
+    impl_->early_remaining -= static_cast<std::uint32_t>(plaintext.size());
+    try
+    {
+        while (!plaintext.empty())
+        {
+            auto part = plaintext.first(
+                std::min<std::size_t>(
+                    plaintext.size(),
+                    impl_->remembered_limit >= 64 ? impl_->remembered_limit - 1 : 16384
+                )
+            );
+            append(result, impl_->early_write->seal(content_type::application, part));
+            plaintext = plaintext.subspan(part.size());
+        }
+    }
+    catch (...)
+    {
+        impl_->failed = true;
+        throw;
+    }
+    return result;
+}
+
+std::uint32_t session::early_write_capacity() const noexcept
+{
+    return !impl_->failed && impl_->early_write && !impl_->read.installed() ? impl_->early_remaining : 0;
+}
+
+bool session::ech_accepted() const noexcept
+{
+    return connected() && impl_->engine && impl_->engine->ech_accepted();
+}
+
+bool session::hello_retried() const noexcept
+{
+    return impl_->engine && impl_->engine->hello_retried();
+}
+
+bool session::early_data_accepted() const noexcept
+{
+    return impl_->engine && impl_->engine->early_data_accepted();
+}
+
+bool session::resumed() const noexcept
+{
+    return impl_->tls12 ? impl_->tls12->resumed() : impl_->engine->resumed();
+}
+
+buffer session::key_update(bool request)
+{
+    if (!connected() || impl_->local_close)
+    {
+        throw std::logic_error("TLS session not writable");
+    }
+    if (impl_->tls12)
+    {
+        throw std::logic_error("KeyUpdate requires TLS 1.3");
+    }
+    try
+    {
+        buffer result;
+        if (std::exchange(impl_->update_requested, false))
+        {
+            result = impl_->update(false);
+            if (!request)
+            {
+                return result;
+            }
+        }
+        append(result, impl_->update(request));
+        return result;
+    }
+    catch (...)
+    {
+        impl_->failed = true;
+        throw;
+    }
+}
+
+buffer session::close_notify()
+{
+    if (!connected())
+    {
+        throw std::logic_error("TLS handshake incomplete");
+    }
+    if (impl_->local_close)
+    {
+        return {};
+    }
+    impl_->local_close = true;
+    return impl_->protect(content_type::alert, buffer{1, 0});
+}
+
+bool session::connected() const noexcept
+{
+    return !impl_->failed && impl_->connected();
+}
+
+bool session::peer_closed() const noexcept
+{
+    return impl_->peer_close;
+}
+
+std::string_view session::alpn() const noexcept
+{
+    return (impl_->tls12 ? impl_->tls12->alpn() : impl_->engine->alpn());
+}
+} // namespace pace::tls

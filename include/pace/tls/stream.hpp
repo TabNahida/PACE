@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/net/tcp.hpp>
+#include <pace/tls/client_hello.hpp>
 
 #ifdef PACE_HAS_TLS
 
@@ -195,37 +196,6 @@ using sha256_digest = std::array<std::byte, 32>;
 /// contents are borrowed for the call. Return true to accept the chain.
 using verification_callback = std::function<bool(std::span<const std::string>)>;
 
-/// One key_share entry of a ClientHello.
-struct client_hello_key_share
-{
-    /// Named group wire ID.
-    std::uint16_t group = 0;
-    /// The key exchange bytes, borrowed until the callback returns.
-    std::string_view key_exchange;
-};
-
-/// Wire order and wire IDs. An absent SNI, ALPN or supported_versions extension
-/// yields an empty field. All views are borrowed until the callback returns.
-struct client_hello
-{
-    /// SNI host name.
-    std::string_view server_name;
-    /// Offered ALPN protocols.
-    std::vector<std::string_view> alpn_protocols;
-    /// supported_versions extension.
-    std::vector<std::uint16_t> supported_versions;
-    /// Offered cipher suites.
-    std::vector<std::uint16_t> cipher_suites;
-    /// key_share extension.
-    std::vector<client_hello_key_share> key_shares;
-    /// legacy_version field.
-    std::uint16_t legacy_version = 0;
-    /// legacy_session_id field.
-    std::string_view session_id;
-    /// The exact handshake message, including its four-byte handshake header.
-    std::string_view raw_message;
-};
-
 class client_hello_action;
 /// Server-side ClientHello inspection; the result decides how the handshake continues.
 using client_hello_callback = std::function<client_hello_action(const client_hello&)>;
@@ -268,6 +238,11 @@ public:
     /// An empty list disables ALPN. Clients must check the negotiated protocol.
     /// Each identifier is 1..255 bytes and the list at most 65535 encoded bytes (std::invalid_argument).
     void set_alpn_protocols(const std::vector<std::string>& protocols);
+    /// Offer X25519MLKEM768 and X25519 initially. Disable to send only a classical key share.
+    void set_hybrid_key_exchange(bool enabled);
+    /// Receives NSS key log lines without a newline. Invocations may be concurrent.
+    /// An empty callback disables logging. Exceptions from the diagnostic sink are ignored.
+    void set_key_log_callback(std::function<void(std::string_view)> callback);
     /// Exact ASCII DNS names, case-insensitive; no wildcards or IP literals.
     /// Registration freezes and retains the server target. Targets cannot contain
     /// their own SNI mappings. A selected target's failure never uses the default.

@@ -4,20 +4,15 @@
 
 ## Overview
 
-The TLS module runs TLS over a TCP stream or any other [`pace::byte_stream`](../net/README.md#byte_stream) with
-OpenSSL, for verified clients, servers with per-name certificates, STARTTLS and ClientHello routing.
+PACE supports verified clients, per-name server certificates, STARTTLS and ClientHello routing over a TCP stream or any other [byte stream](../net/README.md#byte_stream).
 
 | Header | Target | Build option |
 |:--|:--|:--|
 | `<pace/tls.hpp>` | `pace_tls` | `--tls=y` |
+| `<pace/tls.hpp>` | `pace_tls_native` | `--native_tls=y` |
+| `<pace/crypto.hpp>` | `pace_crypto` | Either TLS option |
 
-`<pace/tls.hpp>` includes `<pace/tls/stream.hpp>`, which also includes `<pace/net/tcp.hpp>`. The build option
-defines `PACE_HAS_TLS` and links OpenSSL `ssl` and `crypto`; without it the header declares nothing and no other
-module depends on OpenSSL for TLS. With `--modules=y` the names are exported by `import pace.tls;`.
-
-OpenSSL 1.1.1 or newer is required; deploy with a supported OpenSSL 3.x release. TLS 1.2 is the minimum protocol
-version; SSL, TLS 1.0 and 1.1, compression and renegotiation are disabled. Linux, macOS, Windows and FreeBSD use the
-same nonblocking OpenSSL state machine.
+The existing `pace_tls` stream uses libssl and defines `PACE_HAS_TLS`. The native stream implements the TLS protocol in PACE and defines `PACE_HAS_NATIVE_TLS`. Both support TLS 1.2 and 1.3. The build pins OpenSSL 3.5.7 or AWS-LC 5.12.0. With `--modules=y`, the corresponding named modules are `pace.tls` and `pace.crypto`.
 
 The checked-in example `examples/tutorial_tls.cpp` verifies a loopback TLS connection with test certificates from
 `tests/certs`. Those certificates and keys are public test fixtures, never deployment credentials; the test CA is
@@ -28,6 +23,53 @@ xmake f -m release --tls=y --examples=y --tests=y -y
 xmake -y
 xmake run tutorial_tls
 ```
+
+## Native TLS
+
+Default native clients share a read-only snapshot of platform trust roots initialized on first use. Construct a new `crypto::trust_store` to import updated system roots during the lifetime of a process.
+
+Enable `--native_tls=y` to build `pace_tls_native` and `pace_crypto`. The native engine owns the TLS record and handshake state. `--crypto=openssl` (default) and `--crypto=aws-lc` select its cryptographic provider at build time. The existing `pace_tls` stream remains available with `--tls=y`. The current QUIC transport libraries require the OpenSSL build.
+
+```sh
+xmake f -m release --tls=y --native_tls=y --crypto=openssl --tests=y -y
+xmake build
+xmake test
+```
+
+`tls::config` defaults to system certificate trust, TLS 1.2/1.3 negotiation and hybrid X25519MLKEM768 plus X25519 key shares. Set `hybrid = false` for classical groups. A server supplies `identity` or `select_identity`. Native credentials accept a PEM/DER private key or a signing callback for an external key. A client can supply a trust store, a certificate or SPKI pin, or a verification callback. `record_size_limit` bounds negotiated incoming protected records. Build with `--certificate_compression=zlib` or `brotli` for TLS 1.3 certificate compression.
+
+```cpp
+pace::tls::config cfg;
+cfg.alpn = {"http/1.1"};
+auto stream = co_await pace::tls::connect(io, cfg, endpoint, "example.org");
+co_await pace::write(stream, "GET / HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n");
+```
+
+- **Transports.** Use `native_stream<Transport>::client` or `server` with a connected byte stream, then await `handshake()`. `inspect_client_hello` borrows the transport before any TLS response and returns the original record prefix for forwarding or local replay. The sans-I/O `session` consumes partial TCP records. `handshake13` consumes complete handshake frames and emits frames and directional traffic secrets for QUIC. QUIC derives Initial packet keys from its destination connection ID. On the existing OpenSSL and ngtcp2 transports, `quic::listen`, `quic::connect`, and their constructors also accept `tls::config` for credentials, trust, certificate pins, verification callbacks, ALPN, key groups and key logging. Passing a native configuration selects the recordless TLS engine and ngtcp2 packet transport in either QUIC build. It supports ECH and PACE tickets. Use `connection::connect_early` with a replay-safe request to open a bidirectional stream. If early data is declined, it sends the request at 1-RTT. The receiving stream exposes `received_early_data()`.
+- **Tickets and early data.** Share a `ticket_keys` instance across server connections. Cache immutable client tickets using `on_ticket` and supply one via `resume`. Both endpoints must set `max_early_data` to use 0-RTT. Ticket lifetime, age, scope and single use govern early acceptance. An additional `accept_early_data` callback can atomically check a shared replay cache. The byte-stream adapter releases accepted early bytes separately after the handshake. The native HTTP/1 client sends only GET, HEAD and OPTIONS early and retries a direct early request once at 1-RTT after 425. The reverse proxy forwards the `Early-Data: 1` marker.
+- **ECH.** Supply the binary ECHConfigList in `ech_configs`. Servers supply current and overlapping previous `decryption_keys`. A split frontend can call `ech_frontend::open` and forward the reconstructed handshake to a trusted `ech_backend`. The TCP connect helper retries an authenticated configuration update once on a fresh connection. A caller managing its own transport can handle `ech_retry` directly.
+- **Diagnostics.** The `key_log` callback receives NSS-format key log lines, which contain connection secrets. The interoperability drivers and pinned peer versions live in `tests/interop`. The optional `pace_tls_bench` target measures verified loopback connections and bulk throughput.
+
+### Reproducing peer checks
+
+Use the peer revisions in [the manifest](../../../tests/interop/peers.json). Set the paths below to your build output, the BoGo runner, and the tlsfuzzer checkout. Run with Go on PATH and a Python environment containing tlsfuzzer’s requirements. The Go driver creates temporary loopback certificates for the additional signature schemes.
+
+```sh
+go run tests/interop/go_tls_peer.go "$bins/pace_bogo_shim" tests/certs
+python3 tests/interop/native_tls.py "$bins" --bogo "$bogo_runner" --tlsfuzzer "$tlsfuzzer"
+python3 tests/interop/native_library_peers.py "$bins" --bssl "$bssl" --nss-bin "$nss_bin" \
+    --rustls-client "$rustls_client" --rustls-server "$rustls_server"
+```
+
+| Peer | Cases exercised by the drivers |
+|---|---|
+| Go crypto/tls | 264 combinations per PACE provider. Both roles, four certificate key types, three suites per identity and version, three classical groups and the TLS 1.3 hybrid group. TLS 1.3 runs with and without ECH. Each combination asserts the negotiated parameters, exchanges application data and checks a second, resumed connection. |
+| OpenSSL / AWS-LC libssl | Both roles for three TLS 1.3 suites across four groups, plus TLS 1.2 ECDHE-ECDSA suites. The AWS-LC peer also exercises ECH. |
+| BoringSSL | The command-line peer exchanges HTTP over ECH in both directions. The pinned BoGo selection also covers fragmentation, HelloRetryRequest, KeyUpdate, RSA-PSS and 0-RTT with and without ECH. |
+| rustls-ffi | Six suites with rustls as client and as server. The rustls client also verifies resumption and sends ECH against each TLS 1.3 suite. |
+| NSS | Six suites with NSS as client and as server, plus ECH in both directions. |
+| tlsfuzzer | For each TLS 1.3 suite, a full conversation and a second conversation that requires PSK-DHE resumption. |
+| PACE QUIC | Both transport configurations, three TLS 1.3 suites, ECH over UDP, ticket delivery, accepted 0-RTT and delivery at 1-RTT on reuse of the same ticket. |
 
 ## Synopsis
 

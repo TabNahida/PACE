@@ -1,0 +1,157 @@
+#include <pace/tls/ticket.hpp>
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+
+namespace pace::tls
+{
+namespace
+{
+using namespace crypto;
+
+struct generation
+{
+    std::array<std::uint8_t, 32> key{};
+    std::array<std::uint8_t, 4> prefix{};
+    std::uint64_t counter{};
+    std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
+
+    generation()
+    {
+        random_bytes(key);
+        random_bytes(prefix);
+    }
+
+    ~generation()
+    {
+        erase(key);
+    }
+};
+
+using clock = std::chrono::steady_clock;
+} // namespace
+
+struct ticket_keys::implementation
+{
+    mutable std::mutex mutex;
+    std::chrono::seconds lifetime;
+    std::unique_ptr<generation> current = std::make_unique<generation>(), previous;
+
+    // The expiry index keeps pruning proportional to the number of expired entries.
+    std::map<buffer, clock::time_point> used;
+    std::multimap<clock::time_point, buffer> expiry;
+
+    explicit implementation(std::chrono::seconds ttl)
+        : lifetime(ttl)
+    {
+        if (ttl.count() <= 0 || ttl > std::chrono::hours(24 * 7))
+        {
+            throw std::invalid_argument("invalid TLS ticket lifetime");
+        }
+    }
+
+    void rotate()
+    {
+        auto next = std::make_unique<generation>();
+        previous = std::move(current);
+        current = std::move(next);
+    }
+};
+
+ticket_keys::ticket_keys(std::chrono::seconds ttl)
+    : impl_(std::make_unique<implementation>(ttl))
+{
+}
+
+ticket_keys::~ticket_keys() = default;
+
+void ticket_keys::rotate()
+{
+    std::lock_guard lock(impl_->mutex);
+    impl_->rotate();
+}
+
+std::chrono::seconds ticket_keys::lifetime() const noexcept
+{
+    return impl_->lifetime;
+}
+
+buffer ticket_keys::seal(bytes contents)
+{
+    if (contents.size() > 65535 - 28)
+    {
+        throw std::length_error("TLS ticket too large");
+    }
+    std::lock_guard lock(impl_->mutex);
+    if (clock::now() - impl_->current->created >= impl_->lifetime
+        || impl_->current->counter >= (std::uint64_t{1} << 24))
+    {
+        impl_->rotate();
+    }
+    auto& g = *impl_->current;
+    buffer ticket(12 + contents.size() + 16);
+    std::ranges::copy(g.prefix, ticket.begin());
+    auto n = g.counter++;
+    for (int i = 11; i >= 4; --i)
+    {
+        ticket[i] = static_cast<std::uint8_t>(n);
+        n >>= 8;
+    }
+    std::ranges::copy(contents, ticket.begin() + 12);
+    aead cipher(cipher::aes_256_gcm, direction::encrypt, g.key);
+    cipher.seal(std::span(ticket).first<12>(), {}, std::span(ticket).subspan(12));
+    return ticket;
+}
+
+std::optional<buffer> ticket_keys::open(bytes ticket) const
+{
+    if (ticket.size() < 28 || ticket.size() > 65535)
+    {
+        return {};
+    }
+    std::lock_guard lock(impl_->mutex);
+    for (const auto* gen : {impl_->current.get(), impl_->previous.get()})
+    {
+        if (gen && std::ranges::equal(gen->prefix, ticket.first(4)))
+        {
+            buffer plain(ticket.begin() + 12, ticket.end());
+            aead cipher(cipher::aes_256_gcm, direction::decrypt, gen->key);
+            if (cipher.open(ticket.first<12>(), {}, plain))
+            {
+                plain.resize(plain.size() - 16);
+                return plain;
+            }
+        }
+    }
+    return {};
+}
+
+bool ticket_keys::use_once(bytes ticket, clock::time_point expires)
+{
+    auto id = digest(hash::sha256, ticket);
+    std::lock_guard lock(impl_->mutex);
+    auto now = clock::now();
+    while (!impl_->expiry.empty() && impl_->expiry.begin()->first <= now)
+    {
+        impl_->used.erase(impl_->expiry.begin()->second);
+        impl_->expiry.erase(impl_->expiry.begin());
+    }
+    if (expires <= now || impl_->used.size() >= 65536 || impl_->used.contains(id))
+    {
+        return false;
+    }
+    auto slot = impl_->expiry.emplace(expires, id);
+    try
+    {
+        impl_->used.emplace(std::move(id), expires);
+    }
+    catch (...)
+    {
+        impl_->expiry.erase(slot);
+        throw;
+    }
+    return true;
+}
+} // namespace pace::tls

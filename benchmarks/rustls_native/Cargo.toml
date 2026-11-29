@@ -1,0 +1,15 @@
+[package]
+name = "pace-rustls-handshake-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "aws_lc_rs"] }
+
+[profile.release]
+debug = "line-tables-only"
+
+[features]
+verification-timing = []
+finish-timing = ["verification-timing"]

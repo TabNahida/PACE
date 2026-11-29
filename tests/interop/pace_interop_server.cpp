@@ -32,6 +32,13 @@
 #include <pace/websocket/stream.hpp>
 #endif
 
+#ifdef PACE_HAS_NATIVE_TLS
+#include <pace/tls/native_stream.hpp>
+
+#include <fstream>
+#include <iterator>
+#endif
+
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -74,6 +81,35 @@ pace::task<pace::http::response> respond(pace::http::request request)
         response.body = "not found\n";
     }
     co_return response;
+}
+#endif
+
+#if defined(PACE_HAS_NATIVE_TLS) && defined(PACE_HAS_HTTP1)
+pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config cfg)
+{
+    for (;;)
+    {
+        auto socket = co_await listener.accept();
+        listener.context().spawn(
+            [](pace::tcp::stream socket, pace::tls::config cfg) -> pace::task<void>
+            {
+                try
+                {
+                    auto stream =
+                        pace::tls::native_stream<pace::tcp::stream>::server(std::move(socket), std::move(cfg));
+                    co_await pace::http::serve_connection(
+                        std::move(stream),
+                        [](pace::http::request req) -> pace::task<pace::http::server_response>
+                        { co_return co_await respond(std::move(req)); }
+                    );
+                }
+                catch (const std::exception& e)
+                {
+                    std::cerr << "Native HTTPS peer: " << e.what() << '\n';
+                }
+            }(std::move(socket), cfg)
+        );
+    }
 }
 #endif
 
@@ -133,9 +169,9 @@ pace::task<void> websocket_echo(pace::tcp::listener& listener)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2)
+    if (argc < 2 || argc > 3)
     {
-        std::cerr << "usage: pace_interop_server <certificate directory>\n";
+        std::cerr << "usage: pace_interop_server <certificate directory> [output test ECHConfigList]\n";
         return 2;
     }
     try
@@ -155,6 +191,52 @@ int main(int argc, char** argv)
 
 #ifdef PACE_HAS_HTTP1
         io.spawn(pace::http::serve(listen("http1"), respond));
+#ifdef PACE_HAS_NATIVE_TLS
+        auto load = [](const std::string& path)
+        {
+            std::ifstream in(path, std::ios::binary);
+            if (!in)
+            {
+                throw std::runtime_error("cannot read interop fixture");
+            }
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        auto private_key = load(key);
+        pace::tls::config native;
+        native.identity = std::make_shared<pace::crypto::credentials>(
+            pace::crypto::certificates_from_pem(load(certificate)),
+            pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(private_key.data()), private_key.size())
+        );
+        native.alpn = {"http/1.1"};
+        native.tickets = std::make_shared<pace::tls::ticket_keys>();
+        io.spawn(native_https(listen("native_https"), native));
+        if (argc == 3)
+        {
+            // The all-zero private key is public and only used by these loopback test peers.
+            native.decryption_keys = {
+                std::make_shared<pace::tls::ech_key>(1, "public.example", 64, std::array<std::uint8_t, 32>{})
+            };
+            auto list = pace::tls::ech_config_list(native.decryption_keys);
+            std::ofstream output(argv[2], std::ios::binary);
+            output.write(reinterpret_cast<const char*>(list.data()), list.size());
+            if (!output)
+            {
+                throw std::runtime_error("cannot write test ECHConfigList");
+            }
+            native.select_identity = [identity = native.identity](std::string_view name, pace::crypto::bytes)
+            { return name == "localhost" ? identity : nullptr; };
+            for (auto [name, suite] :
+                 {std::pair{"native_ech_aes128", pace::crypto::cipher::aes_128_gcm},
+                  {"native_ech_aes256", pace::crypto::cipher::aes_256_gcm},
+                  {"native_ech_chacha", pace::crypto::cipher::chacha20_poly1305}})
+            {
+                auto restricted = native;
+                restricted.tls13_cipher = suite;
+                io.spawn(native_https(listen(name), std::move(restricted)));
+            }
+            io.spawn(native_https(listen("native_ech_https"), std::move(native)));
+        }
+#endif
 #endif
 #ifdef PACE_HAS_HTTP2
         io.spawn(pace::http2::serve(listen("h2c"), respond));

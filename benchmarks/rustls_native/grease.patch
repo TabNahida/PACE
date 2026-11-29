@@ -1,0 +1,35 @@
+--- a/handshake.cpp
++++ b/handshake.cpp
+@@ -659,11 +659,15 @@
+             outer_hello = framed(1, ech->seal(bytes(inner).subspan(4), ip_address(peer_name) ? 0 : peer_name.size()));
+             return {encryption_level::initial, outer_hello};
+         }
+-        if (!retried)
+-        {
+-            grease = grease_ech(body.size() + extensions.size() + 7);
+-        }
+-        extension(extensions, 0xfe0d, grease);
++        extern unsigned benchmark_ech_aead;
++        if (benchmark_ech_aead != 0)
++        {
++            if (!retried)
++            {
++                grease = grease_ech(body.size() + extensions.size() + 7);
++            }
++            extension(extensions, 0xfe0d, grease);
++        }
+         return {encryption_level::initial, finish_offer(std::move(body), std::move(extensions))};
+     }
+ 
+--- a/ech.cpp
++++ b/ech.cpp
+@@ -396,7 +396,8 @@
+     key_exchange ephemeral(group::x25519);
+     buffer payload((length + 31) / 32 * 32 + 16);
+     random_bytes(payload);
+-    return outer_value(choice[0], choice[1] % 2 == 0 ? 1 : 3, ephemeral.offer(), payload);
++    extern unsigned benchmark_ech_aead;
++    return outer_value(choice[0], benchmark_ech_aead, ephemeral.offer(), payload);
+ }
+ 
+ ech_frontend::ech_frontend(ech_keys keys)

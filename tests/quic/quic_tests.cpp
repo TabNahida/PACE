@@ -1,4 +1,5 @@
 #include <pace/quic/connection.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/operation.hpp>
 #include "support/relay_exchange.hpp"
 
@@ -7,6 +8,7 @@
 #include <condition_variable>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -789,6 +791,161 @@ TEST_CASE("QUIC relay forwards binary data and FIN between independent UDP conne
         }
     );
 }
+
+#ifdef PACE_HAS_NATIVE_TLS
+TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP")
+{
+    auto load = [](const char* name)
+    {
+        std::ifstream in(certificates() / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    pace::tls::config sc, cc;
+    using pace::crypto::cipher;
+    SUBCASE("AES-128-GCM")
+    {
+        sc.tls13_cipher = cipher::aes_128_gcm;
+    }
+    SUBCASE("AES-256-GCM")
+    {
+        sc.tls13_cipher = cipher::aes_256_gcm;
+    }
+    SUBCASE("ChaCha20-Poly1305")
+    {
+        sc.tls13_cipher = cipher::chacha20_poly1305;
+    }
+    cc.tls13_cipher = sc.tls13_cipher;
+    auto key = load("localhost-key.pem");
+    sc.identity = std::make_shared<pace::crypto::credentials>(
+        pace::crypto::certificates_from_pem(load("localhost.pem")),
+        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+    );
+    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
+    cc.trust = trust;
+    sc.alpn = cc.alpn = {"pace-test"};
+    sc.tickets = std::make_shared<pace::tls::ticket_keys>();
+    sc.decryption_keys = {std::make_shared<pace::tls::ech_key>(17, "public.example", 64, std::array<uint8_t, 32>{})};
+    cc.ech_configs = pace::tls::ech_config_list(sc.decryption_keys);
+    sc.max_early_data = cc.max_early_data = 2048;
+    std::shared_ptr<const pace::tls::session_ticket> ticket;
+    cc.on_ticket = [&](auto t)
+    {
+        if (!ticket)
+        {
+            ticket = std::move(t);
+        }
+    };
+    pace::io_context io;
+    auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, sc);
+    std::vector<bool> early;
+    pace::channel<int> acknowledged(io, 1);
+    auto server = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            auto conn = co_await listener.accept(4s);
+            require(conn.ech_accepted(), "server did not accept ECH");
+            auto stream = co_await conn.accept_stream();
+            auto request = co_await pace::read_exact(stream, 4);
+            require(request == "ping", "QUIC request corrupted");
+            std::array<std::byte, 1> extra;
+            require(co_await stream.read_some(extra) == 0, "duplicate QUIC request bytes");
+            early.push_back(stream.received_early_data());
+            co_await stream.write_all(pace::as_bytes("pong"));
+            stream.finish_write();
+            while (stream.pending_write_bytes())
+            {
+                co_await stream.wait_events();
+            }
+            co_await acknowledged.send(i);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            cc.resume = ticket;
+            pace::quic::connection conn(io, cc);
+            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", "ping", 4s);
+            stream.finish_write();
+            require(co_await pace::read_exact(stream, 4) == "pong", "QUIC response");
+            require(conn.ech_accepted() && conn.resumed() == (i != 0), "QUIC ECH or resumption state");
+            require(conn.early_data_accepted() == (i == 1), "QUIC early-data state");
+            require(static_cast<bool>(ticket), "QUIC ticket missing");
+            require(co_await acknowledged.receive() == i, "QUIC response acknowledgement");
+        }
+        io.stop();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    CHECK(early == std::vector<bool>{false, true, false});
+}
+
+TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic logging")
+{
+    auto load = [](const char* name)
+    {
+        std::ifstream input(certificates() / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto pem = load("localhost-key.pem");
+    const auto chain = pace::crypto::certificates_from_pem(load("localhost.pem"));
+    pace::tls::config sc, cc;
+    sc.identity = std::make_shared<pace::crypto::credentials>(
+        chain,
+        pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(pem.data()), pem.size())
+    );
+    cc.alpn = sc.alpn = {"pace-test"};
+    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
+    cc.trust = trust;
+    for (bool pinned : {false, true})
+    {
+        if (pinned)
+        {
+            auto digest = pace::crypto::public_key_digest(chain.front());
+            std::array<std::uint8_t, 32> pin{};
+            std::ranges::copy(digest, pin.begin());
+            cc.spki_pin = pin;
+        }
+        bool logged = false;
+        cc.key_log = [&](auto) { logged = true; };
+        pace::io_context io;
+        auto server_settings = sc;
+        auto client_settings = cc;
+        if (!pinned)
+        {
+            server_settings.identity.reset();
+            client_settings.trust = std::make_shared<pace::crypto::trust_store>(false);
+        }
+        pace::quic::context server_context(pace::quic::role::server, server_settings);
+        pace::quic::context client_context(pace::quic::role::client, client_settings);
+        if (!pinned)
+        {
+            CHECK_THROWS_AS(
+                client_context.load_verify_file((certificates() / "missing.pem").string()),
+                std::system_error
+            );
+            server_context.use_certificate_chain(
+                (certificates() / "localhost.pem").string(),
+                (certificates() / "localhost-key.pem").string()
+            );
+            client_context.load_verify_file((certificates() / "ca.pem").string());
+            server_context.set_alpn_protocols({"pace-test"});
+        }
+        auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_context);
+        pace::quic::connection client(io, client_context);
+        completion done{io, 0, 10};
+        io.spawn(server_roundtrip(listener, done));
+        io.spawn(client_roundtrip(client, listener.local_endpoint(), pinned ? "127.0.0.1" : "localhost", done));
+        io.run();
+        REQUIRE(done.count == 10);
+        CHECK(logged);
+    }
+}
+#endif
 
 TEST_CASE("QUIC concurrent streams round trip with a DNS name")
 {

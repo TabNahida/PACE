@@ -16,6 +16,12 @@ if mode == "libfuzzer" or mode == "replay" then
     if has_config("websocket") then
         fuzzers.websocket_server = "pace_websocket"
     end
+    if has_config("tls") or has_config("native_tls") then fuzzers.tls_client_hello = "pace_crypto" end
+    if has_config("native_tls") then
+        fuzzers.tls_record = "pace_tls_native"
+        fuzzers.tls_ech = "pace_tls_native"
+        fuzzers.tls_certificate = "pace_tls_native"
+    end
     for name, dependency in pairs(fuzzers) do
         target("pace_fuzz_" .. name)
             set_kind("binary")

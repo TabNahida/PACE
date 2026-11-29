@@ -1,0 +1,8 @@
+#pragma once
+
+#ifdef PACE_HAS_CRYPTO
+#include <pace/crypto/certificates.hpp>
+#include <pace/crypto/hpke.hpp>
+#include <pace/crypto/key_exchange.hpp>
+#include <pace/crypto/provider.hpp>
+#endif

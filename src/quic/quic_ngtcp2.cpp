@@ -1,7 +1,20 @@
 #include <pace/quic/connection.hpp>
 #ifdef PACE_HAS_QUIC
 #include "net/socket_address.hpp"
-#include "quic/driver.hpp"
+#include "quic/backends.hpp"
+#ifdef PACE_QUIC_DUAL_DRIVER
+#define PACE_QUIC_IMPL quic_ng
+#else
+#define PACE_QUIC_IMPL quic
+#endif
+
+#ifdef PACE_HAS_NATIVE_TLS
+#include "crypto/cleanse.hpp"
+#include "quic/native_handshake.hpp"
+
+#include <fstream>
+#include <iterator>
+#endif
 #include "runtime/reactor_signal.hpp"
 
 #include <algorithm>
@@ -19,7 +32,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-namespace pace::quic
+namespace pace::PACE_QUIC_IMPL
 {
 namespace
 {
@@ -119,16 +132,23 @@ ngtcp2_cid random_cid()
 
 struct configuration
 {
+#ifdef PACE_HAS_NATIVE_TLS
+    std::optional<tls::config> native;
+#endif
     SSL_CTX* ssl = nullptr;
     role mode;
     std::vector<unsigned char> alpn;
 
-    explicit configuration(role value)
+    explicit configuration(role value, bool native_only = false)
         : mode(value)
     {
         if (mode != role::client && mode != role::server)
         {
             throw std::invalid_argument("invalid QUIC context role");
+        }
+        if (native_only)
+        {
+            return;
         }
         ssl = SSL_CTX_new(TLS_method());
         if (!ssl)
@@ -202,7 +222,7 @@ struct stream_buffer
     uint64_t total = 0, submitted = 0, acknowledged = 0;
     bool fin = false, finish = false, fin_sent = false, reset = false, closed = false;
     std::size_t unread = 0;
-    bool retained = false, queued = false;
+    bool retained = false, queued = false, early = false;
 
     explicit stream_buffer(int64_t value)
         : id(value)
@@ -276,6 +296,12 @@ struct connection_state : std::enable_shared_from_this<connection_state>
     ngtcp2_conn* conn = nullptr;
     ngtcp2_crypto_ossl_ctx* crypto = nullptr;
     ngtcp2_crypto_conn_ref reference{};
+#ifdef PACE_HAS_NATIVE_TLS
+    std::unique_ptr<::pace::quic::native_handshake> native;
+    std::optional<std::string> early_request;
+    std::optional<int64_t> early_stream;
+    std::uint64_t received_early_bytes = 0;
+#endif
     SSL* ssl = nullptr;
     address local, remote;
     std::vector<std::string> cids;
@@ -583,6 +609,18 @@ ngtcp2_callbacks connection_state::callbacks()
                 auto& stream = self.get_stream(id, (id & 1) != self.server());
                 if (size)
                 {
+                    if (flags & NGTCP2_STREAM_DATA_FLAG_0RTT)
+                    {
+#ifdef PACE_HAS_NATIVE_TLS
+                        if (self.native)
+                        {
+                            if (size > self.native->engine.early_data_limit() - self.received_early_bytes)
+                                throw std::runtime_error("QUIC early data allowance exceeded");
+                            self.received_early_bytes += size;
+                        }
+#endif
+                        stream.early = true;
+                    }
                     stream.received.emplace_back(reinterpret_cast<const char*>(bytes), size);
                     stream.unread += size;
                 }
@@ -676,7 +714,17 @@ void connection_state::init(
             settings.token_type = NGTCP2_TOKEN_TYPE_RETRY;
         }
     }
-    const auto cb = callbacks();
+    auto cb = callbacks();
+#ifdef PACE_HAS_NATIVE_TLS
+    if (owner->config->native)
+    {
+        cb.client_initial = [](ngtcp2_conn* conn, void* data)
+        { return ngtcp2_crypto_recv_client_initial_cb(conn, ngtcp2_conn_get_dcid2(conn), data); };
+        cb.recv_crypto_data =
+            [](ngtcp2_conn*, ngtcp2_encryption_level l, uint64_t, const uint8_t* bytes, size_t n, void* data)
+        { return callback(data, [&](auto& self) { self.native->receive(l, {bytes, n}); }); };
+    }
+#endif
     const int result = initial ? ngtcp2_conn_server_new(
                                      &conn,
                                      &dcid,
@@ -705,45 +753,82 @@ void connection_state::init(
     {
         fail("ngtcp2 connection");
     }
-    ssl = SSL_new(owner->config->ssl);
-    if (!ssl)
+#ifdef PACE_HAS_NATIVE_TLS
+    if (owner->config->native)
     {
-        fail("QUIC TLS session");
-    }
-    if (ngtcp2_crypto_ossl_ctx_new(&crypto, ssl) != 0)
-    {
-        fail("ngtcp2 TLS context");
-    }
-    reference.get_conn = [](ngtcp2_crypto_conn_ref* ref)
-    { return static_cast<connection_state*>(ref->user_data)->conn; };
-    reference.user_data = this;
-    SSL_set_app_data(ssl, &reference);
-    ngtcp2_conn_set_tls_native_handle(conn, crypto);
-    if (initial)
-    {
-        if (ngtcp2_crypto_ossl_configure_server_session(ssl) != 0)
+        native = std::make_unique<::pace::quic::native_handshake>(
+            conn,
+            *owner->config->native,
+            initial != nullptr,
+            name,
+            scid
+        );
+        if (!initial)
         {
-            fail("ngtcp2 server TLS");
+            native->start();
+            if (native->early_keys && early_request && !early_request->empty()
+                && early_request->size() <= native->engine.early_data_limit())
+            {
+                int64_t id;
+                auto rv = ngtcp2_conn_open_bidi_stream(conn, &id, nullptr);
+                if (rv == 0)
+                {
+                    early_stream = id;
+                    auto& stream = get_stream(id);
+                    stream.total = early_request->size();
+                    stream.sending.push_back({*early_request, stream.total});
+                    pending_bytes += stream.total;
+                }
+                else if (rv != NGTCP2_ERR_STREAM_ID_BLOCKED)
+                {
+                    fail("QUIC early stream");
+                }
+            }
         }
-        SSL_set_accept_state(ssl);
     }
     else
+#endif
     {
-        if (ngtcp2_crypto_ossl_configure_client_session(ssl) != 0)
+        ssl = SSL_new(owner->config->ssl);
+        if (!ssl)
         {
-            fail("ngtcp2 client TLS");
+            fail("QUIC TLS session");
         }
-        SSL_set_connect_state(ssl);
-        in_addr ip{};
-        in6_addr ip6{};
-        if (inet_pton(AF_INET, name.c_str(), &ip) == 1 || inet_pton(AF_INET6, name.c_str(), &ip6) == 1)
+        if (ngtcp2_crypto_ossl_ctx_new(&crypto, ssl) != 0)
         {
-            required(X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name.c_str()), "QUIC peer IP");
+            fail("ngtcp2 TLS context");
+        }
+        reference.get_conn = [](ngtcp2_crypto_conn_ref* ref)
+        { return static_cast<connection_state*>(ref->user_data)->conn; };
+        reference.user_data = this;
+        SSL_set_app_data(ssl, &reference);
+        ngtcp2_conn_set_tls_native_handle(conn, crypto);
+        if (initial)
+        {
+            if (ngtcp2_crypto_ossl_configure_server_session(ssl) != 0)
+            {
+                fail("ngtcp2 server TLS");
+            }
+            SSL_set_accept_state(ssl);
         }
         else
         {
-            required(SSL_set_tlsext_host_name(ssl, name.c_str()), "QUIC SNI");
-            required(SSL_set1_host(ssl, name.c_str()), "QUIC hostname");
+            if (ngtcp2_crypto_ossl_configure_client_session(ssl) != 0)
+            {
+                fail("ngtcp2 client TLS");
+            }
+            SSL_set_connect_state(ssl);
+            in_addr ip{};
+            in6_addr ip6{};
+            if (inet_pton(AF_INET, name.c_str(), &ip) == 1 || inet_pton(AF_INET6, name.c_str(), &ip6) == 1)
+            {
+                required(X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name.c_str()), "QUIC peer IP");
+            }
+            else
+            {
+                required(SSL_set_tlsext_host_name(ssl, name.c_str()), "QUIC SNI");
+                required(SSL_set1_host(ssl, name.c_str()), "QUIC hostname");
+            }
         }
     }
     register_cid(scid);
@@ -864,7 +949,14 @@ void connection_state::flush()
         ngtcp2_ssize length = 0;
         auto it = streams.upper_bound(last_stream);
         std::size_t candidates = streams.size();
-        while (connected && candidates--)
+        bool can_send_stream = connected;
+#ifdef PACE_HAS_NATIVE_TLS
+        if (early_stream && native && native->early_keys)
+        {
+            can_send_stream = !native->engine.connected() || native->engine.early_data_accepted();
+        }
+#endif
+        while (can_send_stream && candidates--)
         {
             if (it == streams.end())
             {
@@ -1274,13 +1366,85 @@ context::context(role mode)
     set_alpn_protocols({"pace-quic"});
 }
 
+#ifdef PACE_HAS_NATIVE_TLS
+context::context(role mode, const tls::config& settings)
+    : state_(std::make_shared<configuration>(mode, true))
+{
+    state_->native = settings;
+    set_alpn_protocols(settings.alpn.empty() ? std::vector<std::string>{"pace-quic"} : settings.alpn);
+}
+
+namespace
+{
+template <class F>
+void load_native_pem(F load)
+{
+    try
+    {
+        load();
+    }
+    catch (const std::runtime_error& e)
+    {
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), e.what());
+    }
+    catch (const std::invalid_argument& e)
+    {
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), e.what());
+    }
+}
+
+crypto::buffer read_pem(const std::string& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+    {
+        throw std::runtime_error("cannot read QUIC credential file: " + path);
+    }
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+crypto::certificate_chain read_certificates(const std::string& path)
+{
+    const auto pem = read_pem(path);
+    return crypto::certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
+}
+} // namespace
+#endif
+
 void context::load_verify_file(const std::string& path)
 {
+#ifdef PACE_HAS_NATIVE_TLS
+    if (auto& native = state_->native; native)
+    {
+        load_native_pem(
+            [&]
+            {
+                auto trust = native->trust ? native->trust : crypto::trust_store::system_default();
+                native->trust = trust->with_roots(read_certificates(path));
+            }
+        );
+        return;
+    }
+#endif
     required(SSL_CTX_load_verify_locations(state_->ssl, path.c_str(), nullptr), "QUIC trust file");
 }
 
 void context::use_certificate_chain(const std::string& chain, const std::string& key)
 {
+#ifdef PACE_HAS_NATIVE_TLS
+    if (auto& native = state_->native; native)
+    {
+        load_native_pem(
+            [&]
+            {
+                auto private_key = read_pem(key);
+                crypto::cleanse wipe(private_key);
+                native->identity = std::make_shared<crypto::credentials>(read_certificates(chain), private_key);
+            }
+        );
+        return;
+    }
+#endif
     required(SSL_CTX_use_certificate_chain_file(state_->ssl, chain.c_str()), "QUIC certificate");
     required(SSL_CTX_use_PrivateKey_file(state_->ssl, key.c_str(), SSL_FILETYPE_PEM), "QUIC private key");
     required(SSL_CTX_check_private_key(state_->ssl), "QUIC certificate/key mismatch");
@@ -1302,7 +1466,13 @@ void context::set_alpn_protocols(const std::vector<std::string>& protocols)
     {
         throw std::invalid_argument("QUIC requires ALPN");
     }
-    if (state_->mode == role::client
+#ifdef PACE_HAS_NATIVE_TLS
+    if (state_->native)
+    {
+        state_->native->alpn = protocols;
+    }
+#endif
+    if (state_->ssl && state_->mode == role::client
         && SSL_CTX_set_alpn_protos(state_->ssl, encoded.data(), static_cast<unsigned>(encoded.size())) != 0)
     {
         fail("QUIC ALPN");
@@ -1426,7 +1596,7 @@ std::size_t write(stream_state& state, std::string_view bytes)
 }
 } // namespace
 
-connection::connection(io_context& io, const quic::context& config)
+connection::connection(io_context& io, const context_type& config)
 {
     if (config.state_->mode != role::client)
     {
@@ -1457,6 +1627,12 @@ bool connection::is_open() const noexcept
 
 std::string connection::selected_protocol() const
 {
+#ifdef PACE_HAS_NATIVE_TLS
+    if (state_->native)
+    {
+        return std::string(state_->native->engine.alpn());
+    }
+#endif
     if (!state_->ssl)
     {
         return {};
@@ -1521,6 +1697,59 @@ task<void> connection::connect(udp::endpoint peer, std::string name, std::chrono
     }
 }
 
+#ifdef PACE_HAS_NATIVE_TLS
+bool connection::resumed() const noexcept
+{
+    return state_ && state_->native && state_->native->engine.resumed();
+}
+
+bool connection::ech_accepted() const noexcept
+{
+    return state_ && state_->native && state_->native->engine.ech_accepted();
+}
+
+bool connection::early_data_accepted() const noexcept
+{
+    return state_ && state_->native && state_->native->engine.early_data_accepted();
+}
+
+bool stream::received_early_data() const noexcept
+{
+    return state_ && state_->buffer.early;
+}
+
+task<stream> connection::connect_early(
+    udp::endpoint peer,
+    std::string name,
+    std::string request,
+    std::chrono::milliseconds timeout
+)
+{
+    auto state = state_;
+    state->check(false);
+    if (state->conn || state->connecting || state->server())
+    {
+        throw std::logic_error("QUIC connect state");
+    }
+    state->early_request.emplace(std::move(request));
+    co_await connect(std::move(peer), std::move(name), timeout);
+    auto data = std::move(*state->early_request);
+    state->early_request.reset();
+    if (auto id = std::exchange(state->early_stream, std::nullopt))
+    {
+        auto& early = state->get_stream(*id);
+        if (early_data_accepted())
+        {
+            co_return stream(std::make_shared<stream_state>(state, early));
+        }
+        state->pending_bytes -= early.total - early.acknowledged;
+        state->streams.erase(*id);
+    }
+    auto result = co_await open_stream();
+    co_await result.write_all(as_bytes(data));
+    co_return result;
+}
+#endif
 task<stream> connection::open_stream(stream_type type)
 {
     auto state = state_;
@@ -1548,7 +1777,7 @@ std::optional<stream> connection::try_open_stream(stream_type type)
 std::optional<stream> connection::try_accept_stream()
 {
     guard operation(state_->accepting);
-    if (auto result = quic::accept_stream(state_))
+    if (auto result = PACE_QUIC_IMPL::accept_stream(state_))
     {
         return stream(std::move(result));
     }
@@ -1561,7 +1790,7 @@ task<stream> connection::accept_stream()
     guard operation(state->accepting);
     for (;;)
     {
-        if (auto result = quic::accept_stream(state))
+        if (auto result = PACE_QUIC_IMPL::accept_stream(state))
         {
             co_return stream(std::move(result));
         }
@@ -1710,7 +1939,7 @@ void stream::reset(std::uint64_t application_error) noexcept
     state->owner->events.notify();
 }
 
-listener::listener(io_context& io, udp::endpoint local, const quic::context& config)
+listener::listener(io_context& io, udp::endpoint local, const context_type& config)
 {
     if (config.state_->mode != role::server)
     {
@@ -1775,11 +2004,11 @@ task<connection> listener::accept(std::chrono::milliseconds timeout)
         co_await engine->events.wait();
     }
 }
-} // namespace pace::quic
+} // namespace pace::PACE_QUIC_IMPL
 
-namespace pace::quic
+namespace pace::PACE_QUIC_IMPL
 {
-void quic_driver::wake(quic::connection& connection)
+void quic_driver::wake(PACE_QUIC_IMPL::connection& connection)
 {
     if (connection.state_)
     {
@@ -1788,5 +2017,5 @@ void quic_driver::wake(quic::connection& connection)
 }
 
 static_assert(byte_stream<stream>);
-} // namespace pace::quic
+} // namespace pace::PACE_QUIC_IMPL
 #endif

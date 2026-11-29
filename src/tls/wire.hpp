@@ -1,0 +1,162 @@
+#pragma once
+
+#include <pace/crypto/provider.hpp>
+
+#include <bitset>
+#include <stdexcept>
+#include <system_error>
+
+namespace pace::tls::wire
+{
+using crypto::buffer;
+using crypto::bytes;
+
+// TLS AlertDescription values used by both record protocols.
+enum class alert_description : std::uint8_t
+{
+    unexpected_message = 10,
+    bad_record_mac = 20,
+    record_overflow = 22,
+    handshake_failure = 40,
+    bad_certificate = 42,
+    illegal_parameter = 47,
+    decode_error = 50,
+    decrypt_error = 51,
+    protocol_version = 70,
+    internal_error = 80,
+    unsupported_extension = 110,
+    no_application_protocol = 120,
+    ech_required = 121
+};
+
+struct protocol_error : std::system_error
+{
+    protocol_error(const char* reason, alert_description value)
+        : std::system_error(std::make_error_code(std::errc::protocol_error), reason)
+        , description(value)
+    {
+    }
+
+    alert_description description;
+};
+
+[[noreturn]] inline void reject(const char* reason, alert_description alert = alert_description::decode_error)
+{
+    throw protocol_error(reason, alert);
+}
+
+class reader
+{
+public:
+    explicit reader(bytes input)
+        : bytes_(input)
+    {
+    }
+
+    bytes take(std::size_t size)
+    {
+        if (size > bytes_.size())
+        {
+            reject("truncated TLS field");
+        }
+        auto result = bytes_.first(size);
+        bytes_ = bytes_.subspan(size);
+        return result;
+    }
+
+    std::uint32_t integer(unsigned width)
+    {
+        std::uint32_t value{};
+        for (auto byte : take(width))
+        {
+            value = (value << 8) | byte;
+        }
+        return value;
+    }
+
+    bytes vector(unsigned width)
+    {
+        return take(integer(width));
+    }
+
+    std::size_t remaining() const noexcept
+    {
+        return bytes_.size();
+    }
+
+    bool empty() const noexcept
+    {
+        return bytes_.empty();
+    }
+
+    void end() const
+    {
+        if (!empty())
+        {
+            reject("trailing TLS data");
+        }
+    }
+
+private:
+    bytes bytes_;
+};
+
+inline void integer(buffer& out, unsigned width, std::size_t value)
+{
+    if (width > 4 || value >= (std::uint64_t{1} << (width * 8)))
+    {
+        throw std::length_error("TLS field length overflow");
+    }
+    while (width)
+    {
+        --width;
+        out.push_back(static_cast<std::uint8_t>(value >> (width * 8)));
+    }
+}
+
+inline void append(buffer& out, bytes value)
+{
+    out.insert(out.end(), value.begin(), value.end());
+}
+
+inline void vector(buffer& out, unsigned width, bytes value)
+{
+    integer(out, width, value.size());
+    append(out, value);
+}
+
+inline void extension(buffer& out, std::uint16_t type, bytes value)
+{
+    integer(out, 2, type);
+    vector(out, 2, value);
+}
+
+template <typename Visit>
+void extensions(reader& message, Visit visit)
+{
+    reader list(message.vector(2));
+    std::bitset<65536> seen;
+    while (!list.empty())
+    {
+        auto type = static_cast<std::uint16_t>(list.integer(2));
+        if (seen.test(type))
+        {
+            reject("duplicate TLS extension");
+        }
+        seen.set(type);
+        auto value = list.vector(2);
+        visit(type, value);
+    }
+    message.end();
+}
+
+inline bytes text(std::string_view value)
+{
+    return {reinterpret_cast<const std::uint8_t*>(value.data()), value.size()};
+}
+
+inline buffer copy(bytes input)
+{
+    return {input.begin(), input.end()};
+}
+} // namespace pace::tls::wire

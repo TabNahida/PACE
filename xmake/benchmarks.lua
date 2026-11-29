@@ -1,13 +1,35 @@
 option("benchmarks", {default = false, showmenu = true, description = "Build fair TCP benchmarks against standalone Asio and libuv"})
 option("components", {default = false, showmenu = true, description = "Build PACE component microbenchmarks without external dependencies"})
 option("scaling", {default = false, showmenu = true, description = "Build PACE worker/execution scaling benchmark without external dependencies"})
-option("protocol_benchmarks", {default = false, showmenu = true, description = "Build enabled HTTP/WebSocket protocol probes (local performance measurements)"})
+option("protocol_benchmarks", {default = false, showmenu = true, description = "Build enabled TLS, HTTP and WebSocket protocol probes (local performance measurements)"})
 
 if has_config("benchmarks") then add_requires("asio 1.34.2", "libuv 1.52.1") end
 
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
 if has_config("protocol_benchmarks") then
+    if has_config("native_tls") then
+        target("pace_tls_memory_bench")
+            set_kind("binary")
+            set_rundir(pace_root)
+            add_files(path.join(pace_root, "benchmarks/tls_memory.cpp"))
+            add_defines("PACE_BENCH_NATIVE")
+            add_deps("pace_tls_native")
+        target_end()
+        target("pace_tls_provider_bench")
+            set_kind("binary")
+            set_rundir(pace_root)
+            add_files(path.join(pace_root, "benchmarks/tls_provider_cost.cpp"))
+            add_deps("pace_crypto")
+        target_end()
+    end
+    if has_config("native_tls") then
+        target("pace_tls_bench")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/tls_handshake.cpp"))
+            add_deps("pace_tls_native")
+        target_end()
+    end
     if is_plat("linux") and (has_config("quic") or has_config("http3")) then
         target("pace_quic_transport")
             set_kind("binary")

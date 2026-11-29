@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [http1_server, http1_client, websocket_server]
+        target: [http1_server, http1_client, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '1800' || inputs.seconds || '60' }}
     steps:
@@ -46,7 +46,7 @@ jobs:
       - name: Build the fuzz target
         run: |
           xmake f -c -m releasedbg --toolchain=clang --cc=clang-21 --cxx=clang++-21 --ld=clang++-21 \
-            --fuzz=libfuzzer --tests=n --examples=n -y
+            --tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --native_tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --fuzz=libfuzzer --tests=n --examples=n -y
           xmake build -y pace_fuzz_${{ matrix.target }}
       - name: Restore the working corpus
         uses: actions/cache@v4
@@ -85,7 +85,7 @@ jobs:
           xmake-version: '3.1.1'
       - name: Build replay drivers
         run: |
-          xmake f -c -m debug --fuzz=replay --tests=n --examples=n -y
+          xmake f -c -m debug --tls=y --native_tls=y --fuzz=replay --tests=n --examples=n -y
           xmake -y
       - name: Replay the seed corpus
         run: xmake test -v

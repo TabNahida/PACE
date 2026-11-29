@@ -1,0 +1,41 @@
+#include <pace/tls/session.hpp>
+#include "tls/record.hpp"
+
+#include <system_error>
+
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
+{
+    using namespace pace;
+    const crypto::bytes input(data, size);
+    // Test both untrusted ciphertext and authenticated inner framing with a fixed test traffic secret.
+    const std::array<std::uint8_t, 32> secret{};
+    const auto algorithm = crypto::cipher::aes_128_gcm;
+    try
+    {
+        auto read = tls::record_protection::tls13(algorithm, crypto::direction::decrypt, secret);
+        (void)read.open(input);
+    }
+    catch (const std::system_error&)
+    {
+    }
+    if (input.size() <= 16385)
+    {
+        auto key = tls::expand_label(crypto::hash::sha256, secret, "key", {}, 16);
+        auto iv = tls::expand_label(crypto::hash::sha256, secret, "iv", {}, 12);
+        crypto::aead aead(algorithm, crypto::direction::encrypt, key);
+        const auto length = input.size() + 16;
+        crypto::buffer record{23, 3, 3, static_cast<std::uint8_t>(length >> 8), static_cast<std::uint8_t>(length)};
+        record.insert(record.end(), input.begin(), input.end());
+        record.resize(record.size() + 16);
+        aead.seal(std::span(iv).first<12>(), std::span(record).first(5), std::span(record).subspan(5));
+        try
+        {
+            auto read = tls::record_protection::tls13(algorithm, crypto::direction::decrypt, secret);
+            (void)read.open(record);
+        }
+        catch (const std::system_error&)
+        {
+        }
+    }
+    return 0;
+}

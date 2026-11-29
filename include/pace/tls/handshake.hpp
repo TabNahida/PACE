@@ -1,0 +1,114 @@
+#pragma once
+
+#ifdef PACE_HAS_NATIVE_TLS
+#include <pace/crypto/certificates.hpp>
+#include <pace/crypto/key_exchange.hpp>
+#include <pace/tls/ech.hpp>
+#include <pace/tls/ticket.hpp>
+
+#include <functional>
+#include <optional>
+#include <string>
+
+namespace pace::tls
+{
+enum class encryption_level
+{
+    initial,
+    early_data,
+    handshake,
+    application
+};
+
+struct handshake_message
+{
+    encryption_level level;
+    crypto::buffer data;
+};
+
+enum class protocol_version
+{
+    automatic,
+    tls12,
+    tls13
+};
+
+struct config
+{
+    std::shared_ptr<const crypto::credentials> identity;
+    std::shared_ptr<const crypto::trust_store> trust;
+    std::vector<std::string> alpn;
+    // When provided, called on the authenticated ECH inner hello or on the ordinary ClientHello.
+    // A null result rejects the handshake. The raw message is borrowed for the callback.
+    std::function<std::shared_ptr<const crypto::credentials>(std::string_view, crypto::bytes)> select_identity;
+    // As with tls::context, a pin or verification callback replaces CA chain verification.
+    // Name/IP verification still runs. A callback receives the peer-supplied DER chain, leaf first.
+    std::optional<std::array<std::uint8_t, 32>> certificate_pin, spki_pin;
+    std::function<bool(const crypto::certificate_chain&)> verify_peer;
+    bool insecure_skip_verify = false;
+    bool request_ocsp = false;
+    crypto::buffer ocsp_staple;
+    std::function<void(std::string_view)> key_log;
+    // TCP record protocol. QUIC always requires TLS 1.3.
+    protocol_version version = protocol_version::automatic;
+    bool hybrid = true;
+    // Optional restrictions on ephemeral key exchange and TLS 1.3 cipher negotiation.
+    std::optional<crypto::group> key_exchange_group;
+    std::optional<crypto::cipher> tls13_cipher;
+    // Maximum incoming protected plaintext. Zero omits the RFC 8449 extension.
+    std::uint16_t record_size_limit = 0;
+    std::shared_ptr<ticket_keys> tickets;
+    std::shared_ptr<const session_ticket> resume;
+    std::function<void(std::shared_ptr<const session_ticket>)> on_ticket;
+    // Zero disables early data. Both endpoints must opt in. A shared ring enforces single use locally.
+    std::uint32_t max_early_data = 0;
+    // Optional additional atomic replay check (for example, a shared cache across workers).
+    // Receives SHA-256(ticket) and its expiration after local single-use validation.
+    std::function<bool(crypto::bytes, std::chrono::steady_clock::time_point)> accept_early_data;
+    crypto::buffer ech_configs;
+    ech_keys decryption_keys;
+    // Enable only for a trusted connection carrying reconstructed ClientHelloInner from a frontend.
+    bool ech_backend = false;
+    // Present for QUIC, including an empty block. Parameters are opaque to TLS.
+    std::optional<crypto::buffer> quic_parameters;
+};
+
+// Experimental TLS 1.3 certificate handshake. Each input and output is a complete handshake
+// message with its four-byte header. TCP adapters add records; QUIC adapters use CRYPTO frames.
+class handshake13
+{
+public:
+    static handshake13 client(config configuration, std::string peer_name);
+    using transport_parameters_callback = std::function<crypto::buffer(crypto::bytes)>;
+    static handshake13 server(config configuration, transport_parameters_callback negotiate = {});
+    ~handshake13();
+    handshake13(handshake13&&) noexcept;
+    handshake13& operator=(handshake13&&) noexcept;
+
+    handshake_message start();
+    std::vector<handshake_message> receive(encryption_level level, crypto::bytes message);
+    bool has_handshake_keys() const noexcept;
+    bool connected() const noexcept;
+    bool ech_accepted() const noexcept;
+    bool hello_retried() const noexcept;
+    bool resumed() const noexcept;
+    bool early_data_offered() const noexcept;
+    bool early_data_accepted() const noexcept;
+    std::uint32_t early_data_limit() const noexcept;
+    crypto::cipher cipher_suite() const;
+    crypto::bytes traffic_secret(encryption_level level, crypto::direction direction) const;
+    std::string_view alpn() const noexcept;
+    // For transport key installation. Treat these parameters as provisional until Finished.
+    std::optional<crypto::bytes> received_quic_parameters() const noexcept;
+    crypto::bytes peer_quic_parameters() const;
+
+private:
+    friend class session;
+    std::uint16_t peer_record_limit() const noexcept;
+    void offer_tls12_fallback();
+    struct implementation;
+    explicit handshake13(std::unique_ptr<implementation> state);
+    std::unique_ptr<implementation> impl_;
+};
+} // namespace pace::tls
+#endif
