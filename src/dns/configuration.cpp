@@ -196,8 +196,63 @@ void mac_configuration(system_config& config)
     }
 }
 #elif defined(_WIN32)
+std::wstring registry_search_list(const wchar_t* key)
+{
+    DWORD bytes = 0;
+    auto read = [&](void* buffer)
+    { return RegGetValueW(HKEY_LOCAL_MACHINE, key, L"SearchList", RRF_RT_REG_SZ, nullptr, buffer, &bytes); };
+    if (read(nullptr) != ERROR_SUCCESS)
+    {
+        return {};
+    }
+    std::wstring list;
+    LSTATUS status;
+    do
+    {
+        list.resize(bytes / sizeof(wchar_t) + 1);
+        status = read(list.data());
+    } while (status == ERROR_MORE_DATA);
+    if (status != ERROR_SUCCESS)
+    {
+        return {};
+    }
+    list.resize(std::char_traits<wchar_t>::length(list.c_str()));
+    return list;
+}
+
+void add_wide_search(system_config& config, const wchar_t* names)
+{
+    if (!names || !*names)
+    {
+        return;
+    }
+    const auto size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, names, -1, nullptr, 0, nullptr, nullptr);
+    if (size > 0)
+    {
+        std::string text(size, '\0');
+        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, names, -1, text.data(), size, nullptr, nullptr))
+        {
+            text.pop_back();
+            add_windows_search(config, text);
+        }
+    }
+}
+
 void windows_configuration(system_config& config)
 {
+    auto list = registry_search_list(L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient");
+    if (list.empty())
+    {
+        list = registry_search_list(L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters");
+    }
+    add_wide_search(config, list.c_str());
+    wchar_t primary[256]{};
+    DWORD length = 256;
+    if (GetComputerNameExW(ComputerNameDnsDomain, primary, &length))
+    {
+        add_wide_search(config, primary);
+    }
+
     ULONG size = 15000;
     std::vector<unsigned char> storage;
     auto adapters = [&] { return reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()); };
@@ -223,22 +278,13 @@ void windows_configuration(system_config& config)
         {
             continue;
         }
-        if (adapter->DnsSuffix && *adapter->DnsSuffix)
-        {
-            char suffix[1024]{};
-            if (WideCharToMultiByte(CP_UTF8, 0, adapter->DnsSuffix, -1, suffix, sizeof(suffix), nullptr, nullptr))
-            {
-                add_search(config, suffix);
-            }
-        }
+        add_wide_search(config, adapter->DnsSuffix);
         for (auto* dns = adapter->FirstDnsServerAddress; dns; dns = dns->Next)
         {
             auto& addr = dns->Address;
             try
             {
-                auto server = net::socket_endpoint<tcp::endpoint>(addr.lpSockaddr, addr.iSockaddrLength);
-                server.port = 53;
-                config.servers.push_back(std::move(server));
+                add_windows_server(config, net::socket_endpoint<tcp::endpoint>(addr.lpSockaddr, addr.iSockaddrLength));
             }
             catch (const std::invalid_argument&)
             {
@@ -249,6 +295,40 @@ void windows_configuration(system_config& config)
 }
 #endif
 } // namespace
+
+void add_windows_server(system_config& config, tcp::endpoint server)
+{
+    // socket_endpoint produces canonical numeric addresses. Ignore placeholder resolvers on every interface.
+    if (server.address == "fec0:0:0:ffff::1" || server.address == "fec0:0:0:ffff::2"
+        || server.address == "fec0:0:0:ffff::3")
+    {
+        return;
+    }
+    if (std::any_of(
+            config.servers.begin(),
+            config.servers.end(),
+            [&](const auto& existing)
+            { return existing.address == server.address && existing.scope_id == server.scope_id; }
+        ))
+    {
+        return;
+    }
+    server.port = 53;
+    config.servers.push_back(std::move(server));
+}
+
+void add_windows_search(system_config& config, std::string_view suffixes)
+{
+    constexpr std::string_view separators = ", \t";
+    for (auto start = suffixes.find_first_not_of(separators); start != std::string_view::npos;
+         start = suffixes.find_first_not_of(separators))
+    {
+        suffixes.remove_prefix(start);
+        const auto end = suffixes.find_first_of(separators);
+        add_search(config, std::string(suffixes.substr(0, end)));
+        suffixes.remove_prefix(std::min(end, suffixes.size()));
+    }
+}
 
 void read_resolv_conf(std::istream& input, system_config& config)
 {

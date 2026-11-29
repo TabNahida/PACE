@@ -1618,6 +1618,37 @@ TEST_CASE("DNS hosts parser preserves aliases and deduplicates numeric addresses
     CHECK_FALSE(numeric_address(std::string("127.0.0.1\0garbage", 17)));
 }
 
+TEST_CASE("Windows DNS discovery preserves search order and unique scoped servers")
+{
+    using namespace pace::dns;
+    using pace::address_family;
+    system_config config;
+    for (const auto* address : {"fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3", "fec0:0:0:ffff::4"})
+    {
+        add_windows_server(config, {address, 0, address_family::ipv6, 1});
+    }
+    for (auto scope : {1u, 2u, 1u})
+    {
+        add_windows_server(config, {"fe80::1", 0, address_family::ipv6, scope});
+        add_windows_server(config, {"192.0.2.1", 0, address_family::ipv4});
+    }
+    REQUIRE(config.servers.size() == 4);
+    CHECK(config.servers.at(0).address == "fec0:0:0:ffff::4");
+    CHECK(config.servers.at(1).scope_id == 1);
+    CHECK(config.servers.at(2).address == "192.0.2.1");
+    CHECK(config.servers.at(2).port == 53);
+    CHECK(config.servers.at(3).scope_id == 2);
+
+    add_windows_search(config, " First.Example,second.example.  , bad..name ");
+    add_windows_search(config, "primary.example");
+    add_windows_search(config, "first.example");
+    add_windows_search(config, "adapter.example");
+    CHECK(
+        config.search
+        == std::vector<std::string>{"First.Example", "second.example", "primary.example", "adapter.example"}
+    );
+}
+
 TEST_CASE("DNS loads native system configuration and the system hosts file")
 {
     using namespace pace::dns;

@@ -101,7 +101,7 @@ end
 if has_config("dns") then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, feature = "DNS",
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
-                   syslinks = when(is_plat("windows", "mingw"), "iphlpapi")})
+                   syslinks = when(is_plat("windows", "mingw"), "iphlpapi", "advapi32")})
 end
 if has_config("dns") and has_config("native_tls") then
     module("dns_encrypted", {files = "src/dns_encrypted/*.cpp", deps = {"dns", "tls_native"}, feature = "DNS_ENCRYPTED"})

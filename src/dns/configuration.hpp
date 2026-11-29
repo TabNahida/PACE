@@ -23,6 +23,8 @@ struct system_config
     std::string server_key;
 };
 
+void add_windows_server(system_config& config, tcp::endpoint server);
+void add_windows_search(system_config& config, std::string_view suffixes);
 void read_resolv_conf(std::istream& input, system_config& config);
 std::optional<result> read_hosts(std::istream& input, std::string_view name, family requested);
 system_config configuration_for(const options& settings);
