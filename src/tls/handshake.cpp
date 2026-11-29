@@ -6,7 +6,9 @@
 #include "tls/resumption.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
+#include <utility>
 
 #include <openssl/evp.h>
 
@@ -96,6 +98,7 @@ struct handshake13::implementation
     crypto::certificate_chain peer_chain;
     crypto::detail::parsed_certificate peer_leaf{nullptr, X509_free};
     bool resumed = false, offered_psk = false, ticket_requested = false, early_offered = false, early_accepted = false;
+    unsigned tickets_delivered = 0;
     std::uint32_t early_limit = 0;
     buffer psk, res_master, early_traffic, scope, peer_ocsp;
     buffer master, client_hs, server_hs, client_app, server_app;
@@ -557,10 +560,14 @@ struct handshake13::implementation
                 }
             }
         );
-        if (!configuration.on_ticket || !t->lifetime.count() || t->lifetime > std::chrono::hours(168))
+        // Servers send one or two tickets. Ignore a flood so that it cannot drive unbounded callbacks and copies.
+        constexpr unsigned max_tickets = 8;
+        if (!configuration.on_ticket || !t->lifetime.count() || t->lifetime > std::chrono::hours(168)
+            || tickets_delivered >= max_tickets)
         {
             return;
         }
+        ++tickets_delivered;
         t->secret = derive(res_master, "resumption", nonce);
         t->cipher_suite = *suite;
         t->received = std::chrono::steady_clock::now();
@@ -1203,6 +1210,8 @@ struct handshake13::implementation
                 {
                     reject("inconsistent ECH acceptance", wire::alert_description::illegal_parameter);
                 }
+                // The connection continues with the outer hello, so key log lines must name its random.
+                std::copy_n(outer_hello.begin() + 6, client_random.size(), client_random.begin());
                 transcript = std::move(outer_hello);
             }
         }

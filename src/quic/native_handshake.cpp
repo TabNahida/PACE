@@ -3,6 +3,9 @@
 #include "crypto/cleanse.hpp"
 #include "tls/record.hpp"
 
+#include <algorithm>
+#include <utility>
+
 #include <ngtcp2/ngtcp2_crypto.h>
 #include <openssl/evp.h>
 

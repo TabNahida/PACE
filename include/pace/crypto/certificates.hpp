@@ -4,6 +4,7 @@
 
 #ifdef PACE_HAS_CRYPTO
 #include <functional>
+#include <string>
 
 namespace pace::crypto
 {

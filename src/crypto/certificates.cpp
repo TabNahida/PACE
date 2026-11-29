@@ -10,6 +10,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <utility>
 
 #include <openssl/err.h>
 #include <openssl/ocsp.h>

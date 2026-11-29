@@ -2,6 +2,7 @@
 
 #include <bitset>
 #include <stdexcept>
+#include <string>
 
 namespace pace::tls
 {

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <utility>
 
 namespace pace::tls
 {
@@ -246,29 +247,34 @@ std::optional<ech_parameters> select_ech(bytes encoded)
     return selected;
 }
 
-ech_key::ech_key(std::uint8_t id, std::string name, std::uint8_t max, std::span<const std::uint8_t, 32> sk)
+ech_key::ech_key(
+    std::uint8_t id,
+    std::string public_name,
+    std::uint8_t maximum_name_length,
+    std::span<const std::uint8_t, 32> private_key
+)
     : id_(id)
 {
-    if (!public_name_ok(name))
+    if (!public_name_ok(public_name))
     {
         throw std::invalid_argument("invalid ECH public name");
     }
     buffer body{id, 0, 32};
-    vector(body, 2, x25519_public(sk));
+    vector(body, 2, x25519_public(private_key));
     vector(body, 2, buffer{0, 1, 0, 1, 0, 1, 0, 3});
-    body.push_back(max);
-    vector(body, 1, text(name));
+    body.push_back(maximum_name_length);
+    vector(body, 1, text(public_name));
     integer(body, 2, 0);
     extension(config_, ech_type, body);
-    std::ranges::copy(sk, private_key_.begin());
+    std::ranges::copy(private_key, private_key_.begin());
 }
 
-ech_key::ech_key(bytes encoded, std::span<const std::uint8_t, 32> sk)
+ech_key::ech_key(bytes encoded, std::span<const std::uint8_t, 32> private_key)
 {
     buffer list;
     vector(list, 2, encoded);
     auto parameters = select_ech(list);
-    if (!parameters || !std::ranges::equal(parameters->key, x25519_public(sk)))
+    if (!parameters || !std::ranges::equal(parameters->key, x25519_public(private_key)))
     {
         throw std::invalid_argument("ECH key and config mismatch");
     }
@@ -293,7 +299,7 @@ ech_key::ech_key(bytes encoded, std::span<const std::uint8_t, 32> sk)
         }
     }
     config_ = copy(encoded);
-    std::ranges::copy(sk, private_key_.begin());
+    std::ranges::copy(private_key, private_key_.begin());
 }
 
 ech_key::~ech_key()

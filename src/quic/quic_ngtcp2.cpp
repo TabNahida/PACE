@@ -11,6 +11,7 @@
 #ifdef PACE_HAS_NATIVE_TLS
 #include "crypto/cleanse.hpp"
 #include "quic/native_handshake.hpp"
+#include "tls/wire.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -721,8 +722,27 @@ void connection_state::init(
         cb.client_initial = [](ngtcp2_conn* conn, void* data)
         { return ngtcp2_crypto_recv_client_initial_cb(conn, ngtcp2_conn_get_dcid2(conn), data); };
         cb.recv_crypto_data =
-            [](ngtcp2_conn*, ngtcp2_encryption_level l, uint64_t, const uint8_t* bytes, size_t n, void* data)
-        { return callback(data, [&](auto& self) { self.native->receive(l, {bytes, n}); }); };
+            [](ngtcp2_conn* conn, ngtcp2_encryption_level l, uint64_t, const uint8_t* bytes, size_t n, void* data)
+        {
+            auto& self = *static_cast<connection_state*>(data);
+            try
+            {
+                self.native->receive(l, {bytes, n});
+                return 0;
+            }
+            catch (const tls::wire::protocol_error& error)
+            {
+                // Close with CRYPTO_ERROR carrying the TLS alert (RFC 9001 section 4.8).
+                self.failure = std::current_exception();
+                ngtcp2_conn_set_tls_alert(conn, static_cast<uint8_t>(error.description));
+                return static_cast<int>(NGTCP2_ERR_CRYPTO);
+            }
+            catch (...)
+            {
+                self.failure = std::current_exception();
+                return static_cast<int>(NGTCP2_ERR_CALLBACK_FAILURE);
+            }
+        };
     }
 #endif
     const int result = initial ? ngtcp2_conn_server_new(

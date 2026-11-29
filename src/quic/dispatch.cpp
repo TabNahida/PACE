@@ -69,29 +69,29 @@ auto optional_stream(std::optional<T> stream)
 }
 } // namespace
 
-context::context(role r)
-    : state_(std::make_shared<configuration>(std::in_place_type<quic_ossl::context>, r))
+context::context(role mode)
+    : state_(std::make_shared<configuration>(std::in_place_type<quic_ossl::context>, mode))
 {
 }
 
-context::context(role r, const tls::config& cfg)
-    : state_(std::make_shared<configuration>(std::in_place_type<quic_ng::context>, r, cfg))
+context::context(role mode, const tls::config& settings)
+    : state_(std::make_shared<configuration>(std::in_place_type<quic_ng::context>, mode, settings))
 {
 }
 
-void context::load_verify_file(const std::string& f)
+void context::load_verify_file(const std::string& path)
 {
-    state_->visit([&](auto& c) { c.load_verify_file(f); });
+    state_->visit([&](auto& c) { c.load_verify_file(path); });
 }
 
-void context::use_certificate_chain(const std::string& c, const std::string& k)
+void context::use_certificate_chain(const std::string& chain, const std::string& key)
 {
-    state_->visit([&](auto& ctx) { ctx.use_certificate_chain(c, k); });
+    state_->visit([&](auto& ctx) { ctx.use_certificate_chain(chain, key); });
 }
 
-void context::set_alpn_protocols(const std::vector<std::string>& p)
+void context::set_alpn_protocols(const std::vector<std::string>& protocols)
 {
-    state_->visit([&](auto& c) { c.set_alpn_protocols(p); });
+    state_->visit([&](auto& c) { c.set_alpn_protocols(protocols); });
 }
 
 connection::connection(io_context& io, const context_type& c)

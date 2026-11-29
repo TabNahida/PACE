@@ -1,6 +1,8 @@
 #pragma once
 #include <pace/crypto/certificates.hpp>
 
+#include <string>
+
 #include <openssl/x509.h>
 
 namespace pace::crypto::detail

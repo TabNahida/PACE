@@ -3,7 +3,9 @@
 #include <pace/crypto/provider.hpp>
 
 #include <bitset>
+#include <cstddef>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 
 namespace pace::tls::wire

@@ -1,6 +1,7 @@
 #include <pace/crypto/key_exchange.hpp>
 
 #include <stdexcept>
+#include <utility>
 
 #include <openssl/ec.h>
 #include <openssl/evp.h>

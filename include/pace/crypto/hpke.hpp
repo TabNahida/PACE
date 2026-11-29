@@ -2,6 +2,8 @@
 
 #include <pace/crypto/provider.hpp>
 
+#include <cstddef>
+
 #ifdef PACE_HAS_CRYPTO
 namespace pace::crypto
 {

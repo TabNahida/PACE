@@ -2,6 +2,9 @@
 
 #include <pace/crypto/provider.hpp>
 
+#include <cstddef>
+#include <string>
+
 namespace pace::tls
 {
 enum class record_version

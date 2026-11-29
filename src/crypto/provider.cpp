@@ -4,6 +4,7 @@
 #include <climits>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -218,11 +219,11 @@ void random_bytes(std::span<std::uint8_t> output)
     }
 }
 
-void erase(std::span<std::uint8_t> bytes) noexcept
+void erase(std::span<std::uint8_t> data) noexcept
 {
-    if (!bytes.empty())
+    if (!data.empty())
     {
-        OPENSSL_cleanse(bytes.data(), bytes.size());
+        OPENSSL_cleanse(data.data(), data.size());
     }
 }
 

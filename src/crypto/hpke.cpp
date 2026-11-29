@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace pace::crypto
 {
@@ -71,6 +73,10 @@ struct hpke::implementation
     implementation(cipher algorithm, direction mode, bytes encapsulated, bytes recipient_public, bytes dh, bytes info)
         : suite(suite_id(algorithm))
     {
+        if (encapsulated.size() != enc.size())
+        {
+            throw std::invalid_argument("HPKE X25519 encapsulated key must be 32 bytes");
+        }
         std::ranges::copy(encapsulated, enc.begin());
         buffer kem_context(enc.begin(), enc.end());
         kem_context.insert(kem_context.end(), recipient_public.begin(), recipient_public.end());
