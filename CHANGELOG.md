@@ -1,14 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-alpha.4 — 2026-11-29
 
-- Dual-stack DNS lookups now refresh a slow address family after returning the available addresses. Cache hits
-  report the remaining lifetime, and randomized wire queries preserve the application's name casing.
-- The resolver replaces stalled TCP pipelines, ignores unrelated UDP headers, accepts compressed SRV targets
-  and escaped label characters, and ignores SVCB AliasMode parameters and malformed unrelated record data.
-  DoT rejects trailing dots in authentication names at configuration time.
-- Windows DNS discovery uses the global search list and primary DNS suffix, filters legacy site-local
-  placeholders and deduplicates servers. Linux falls back to `/dev/urandom` when `getrandom` is unavailable.
+Fourth pre-release: the native DNS stack (P5). The built-in resolver replaces c-ares and adds typed records,
+a shared cache, search-list handling, Happy Eyeballs connects and DNS over TLS. See the
+[DNS reference](docs/reference/dns/README.md).
 
 - The [native DNS resolver](docs/reference/dns/README.md) replaces c-ares, supports concurrent record queries,
   caches positive and negative answers across runtime workers, and reuses TCP connections for truncated replies.
@@ -28,6 +24,13 @@
 - **DNS source compatibility:** use named fields in code that previously unpacked `dns::options` with a
   three-member structured binding.
   [Migration guide](docs/migration/0.6-to-1.0.md)
+- Dual-stack DNS lookups now refresh a slow address family after returning the available addresses. Cache hits
+  report the remaining lifetime, and randomized wire queries preserve the application's name casing.
+- The resolver replaces stalled TCP pipelines, ignores unrelated UDP headers, accepts compressed SRV targets
+  and escaped label characters, and ignores SVCB AliasMode parameters and malformed unrelated record data.
+  DoT rejects trailing dots in authentication names at configuration time.
+- Windows DNS discovery uses the global search list and primary DNS suffix, filters legacy site-local
+  placeholders and deduplicates servers. Linux falls back to `/dev/urandom` when `getrandom` is unavailable.
 
 ## 1.0.0-alpha.3 — 2026-11-29
 
