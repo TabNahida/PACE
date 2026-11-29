@@ -1470,20 +1470,23 @@ pace::task<void> deadline_scenarios(pace::io_context& io)
         }
         require(closed && fixture.state->handled == 0, "receive deadline failed on partial head/body");
     }
-    auto socket = co_await admitted_connect<Transport>(io, fixture);
+    // A separate server whose request deadline cannot expire during a slow TLS handshake: only the
+    // write deadline is under test here.
+    auto stalled = start_admitted_server<Transport>(io, 2s, 80ms);
+    auto socket = co_await admitted_connect<Transport>(io, stalled);
     co_await socket.write_all(pace::as_bytes("GET /stalled HTTP/1.1\r\nHost: localhost\r\n\r\n"));
     // Never read: writes must reach backpressure, then the write deadline must
     // destroy the producer without waiting for the peer or retaining a timer.
-    for (unsigned i = 0; fixture.state->destroyed == 0 && i < 100; ++i)
+    for (unsigned i = 0; stalled.state->destroyed == 0 && i < 100; ++i)
     {
         co_await io.sleep_for(5ms);
     }
     require(
-        fixture.state->destroyed == 1 && fixture.state->produced < stalled_response_bytes
-            && fixture.state->largest_buffer <= 4096,
-        "write deadline did not cancel stalled response: destroyed " + std::to_string(fixture.state->destroyed)
-            + ", produced " + std::to_string(fixture.state->produced) + ", largest buffer "
-            + std::to_string(fixture.state->largest_buffer)
+        stalled.state->destroyed == 1 && stalled.state->produced < stalled_response_bytes
+            && stalled.state->largest_buffer <= 4096,
+        "write deadline did not cancel stalled response: destroyed " + std::to_string(stalled.state->destroyed)
+            + ", produced " + std::to_string(stalled.state->produced) + ", largest buffer "
+            + std::to_string(stalled.state->largest_buffer)
     );
     socket.close();
     // Completed phase timers must not close a later phase/request on this socket.
