@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -88,4 +88,5 @@ jobs:
           xmake f -c -m debug --tls=y --native_tls=y --fuzz=replay --tests=n --examples=n -y
           xmake -y
       - name: Replay the seed corpus
+        timeout-minutes: 10
         run: xmake test -v
