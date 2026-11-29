@@ -8,9 +8,22 @@
 #include "dns/transport.hpp"
 #include "runtime/random_bytes.hpp"
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <coroutine>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <list>
+#include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <variant>
 
 namespace pace::dns
 {
