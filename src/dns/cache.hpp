@@ -21,7 +21,7 @@ struct cache_key
     std::string servers, name;
     std::optional<record_type> type; // Empty only for a name-wide NXDOMAIN entry.
     std::shared_ptr<const transport> upstream;
-    bool strict_case;
+    bool strict_case, tcp_only;
     auto operator<=>(const cache_key&) const = default;
 };
 

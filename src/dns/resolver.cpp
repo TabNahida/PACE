@@ -279,18 +279,39 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         co_return std::move(*op->value);
     }
 
-    task<wire::message> exchange(const tcp::endpoint& server, const wire::question& q)
+    task<wire::message> exchange(
+        const tcp::endpoint& server,
+        const wire::question& q,
+        std::chrono::milliseconds attempt_timeout
+    )
     {
+        std::optional<tcp::endpoint> fallback;
         if (encrypted)
         {
-            co_return co_await encrypted(server, q, settings.randomize_case);
+            const auto tls_deadline =
+                settings.upstream->fallback_port ? deadline::after(attempt_timeout / 2) : deadline{};
+            if (auto reply =
+                    co_await encrypted(server, q, settings.randomize_case, settings.tcp_idle_timeout, tls_deadline))
+            {
+                co_return std::move(*reply);
+            }
+            const auto& port = settings.upstream->fallback_port;
+            if (!port)
+            {
+                throw std::logic_error("DNS transport requested unconfigured plaintext fallback");
+            }
+            fallback.emplace(server).port = port.value();
         }
-        auto msg = co_await udp_query(server, q, settings.randomize_case);
-        if (!(msg.flags & 0x0200))
+        const auto& peer = fallback ? fallback.value() : server;
+        if (!settings.tcp_only)
         {
-            co_return msg;
+            auto msg = co_await udp_query(peer, q, settings.randomize_case);
+            if (!(msg.flags & 0x0200))
+            {
+                co_return msg;
+            }
         }
-        co_return co_await tcp_pool.exchange(server, q, settings.randomize_case, settings.tcp_idle_timeout);
+        co_return co_await tcp_pool.exchange(peer, q, settings.randomize_case, settings.tcp_idle_timeout);
     }
 
     task<wire::message> ask(const system_config& config, const std::string& name, record_type type, std::size_t start)
@@ -307,7 +328,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 {
                     auto msg = co_await with_deadline(
                         deadline::after(config.attempt_timeout),
-                        exchange(config.servers[(start + i) % config.servers.size()], question)
+                        exchange(config.servers[(start + i) % config.servers.size()], question, config.attempt_timeout)
                     );
                     if (msg.rcode == 0 || msg.rcode == 3)
                     {
@@ -440,7 +461,14 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 }
             ));
         }
-        cache_key id{config.server_key, ascii::to_lower(name), type, settings.upstream, settings.randomize_case};
+        cache_key id{
+            config.server_key,
+            ascii::to_lower(name),
+            type,
+            settings.upstream,
+            settings.randomize_case,
+            settings.tcp_only
+        };
         auto& shared = *store->impl_;
         auto entry = cache::implementation::get(shared.entries.get(), id, settings.max_ttl);
         if (!entry)

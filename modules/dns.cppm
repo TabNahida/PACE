@@ -23,6 +23,7 @@ using ::pace::dns::cache;
 export namespace pace::dns
 {
 using ::pace::dns::dns_over_tls;
+using ::pace::dns::dot_profile;
 } // namespace pace::dns
 #endif
 

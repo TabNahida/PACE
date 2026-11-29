@@ -75,8 +75,10 @@ struct options
     std::shared_ptr<const transport> upstream{}; ///< Empty selects UDP with TCP fallback.
     /// Inherit system attempts when using system servers and tries is 2. Disable to explicitly use 2.
     bool use_system_attempts = true;
-    /// Close an unused TCP fallback connection after this interval, in (0, 24 h].
+    /// Cap idle time for DNS over TCP or TLS, in (0, 24 h].
     std::chrono::milliseconds tcp_idle_timeout{10000};
+    /// Use TCP directly for plaintext DNS, including opportunistic fallback.
+    bool tcp_only = false;
 };
 
 /// DNS failures retain their historical numeric codes in this error category. Cancellation

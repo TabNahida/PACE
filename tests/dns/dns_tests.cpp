@@ -1,8 +1,15 @@
+#include <pace/dns/encrypted.hpp>
 #include <pace/dns/resolver.hpp>
+#include <pace/net/stream_io.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/on.hpp>
+#include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
+#ifdef PACE_HAS_DNS_ENCRYPTED
+#include <pace/tls/native_stream.hpp>
+#endif
 #include "dns/configuration.hpp"
 #include "dns/happy_eyeballs.hpp"
 #include "dns/tcp_pipeline.hpp"
@@ -13,8 +20,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <sstream>
@@ -1704,3 +1714,331 @@ TEST_CASE("DoT EDNS options pad the DNS message and decode stream keepalive")
     CHECK_FALSE(decode(std::string_view("\0\x0b\0\x01\x12", 5)).extension.value().keepalive);
     CHECK_THROWS_AS(decode(std::string_view("\0\x0b\0\x02\x12", 5)), std::system_error);
 }
+
+TEST_CASE("TCP-only resolver uses TCP and scopes its results separately from UDP")
+{
+    pace::io_context io;
+    auto [listener, udp] = bind_nameservers(io);
+    unsigned tcp_queries = 0, udp_queries = 0;
+    io.spawn(tcp_nameserver(listener, tcp_queries));
+    io.spawn(nameserver(udp, udp_queries));
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(udp);
+        pace::dns::resolver datagrams(io, options);
+        options.tcp_only = true;
+        pace::dns::resolver stream(io, options);
+        (void)co_await datagrams.query("address.pace.test.", pace::dns::record_type::a);
+        (void)co_await stream.query("address.pace.test.", pace::dns::record_type::a);
+        (void)co_await stream.query("second.pace.test.", pace::dns::record_type::a);
+        require(tcp_queries == 2 && udp_queries == 1, "explicit TCP lookup used UDP, cached or missed the reply");
+        io.stop();
+    };
+    io.spawn(client());
+    io.run();
+}
+
+#ifdef PACE_HAS_DNS_ENCRYPTED
+namespace
+{
+using dot_stream = pace::tls::native_stream<pace::tcp::stream>;
+
+std::string dot_fixture(const char* name)
+{
+    std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+    require(input.good(), "missing DoT certificate fixture");
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+pace::tls::config dot_identity()
+{
+    const auto pem = dot_fixture("localhost-key.pem");
+    return {
+        .identity = std::make_shared<pace::crypto::credentials>(
+            pace::crypto::certificates_from_pem(dot_fixture("localhost-chain.pem")),
+            pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(pem.data()), pem.size())
+        )
+    };
+}
+
+pace::tls::config dot_trust()
+{
+    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    trust->add_root(pace::crypto::certificates_from_pem(dot_fixture("ca.pem")).at(0));
+    return {.trust = std::move(trust)};
+}
+
+pace::task<void> dot_reply(dot_stream& stream, std::optional<unsigned> keepalive = {}, bool malformed = false)
+{
+    const auto prefix = co_await pace::read_exact(stream, 2);
+    const auto request = co_await pace::read_exact(stream, get16(prefix, 0));
+    std::string name;
+    unsigned type = 0;
+    auto reply = make_reply(request, name, type);
+    const auto opt = 12 + dns_name(name).size() + 4;
+    require(request.size() >= opt + 19 && request.size() % 128 == 0, "missing DNS padding");
+    require(get16(request, opt + 11) == 11 && get16(request, opt + 13) == 0, "missing DoT keepalive request");
+    require(get16(request, opt + 15) == 12, "DoT padding must be the last option");
+    if (keepalive)
+    {
+        reply[11] = 1;
+        std::string option("\0\x0b\0\x02", 4);
+        put16(option, keepalive.value());
+        append_record(reply, std::string_view("\0", 1), 41, option, 1232);
+    }
+    if (malformed)
+    {
+        ++reply[1]; // Wrong ID on an established TLS connection.
+    }
+    std::string frame;
+    put16(frame, reply.size());
+    frame += reply;
+    co_await stream.write_all(pace::as_bytes(frame));
+}
+
+pace::dns::options dot_options(const pace::tcp::listener& listener)
+{
+    return {
+        .timeout = 2s,
+        .tries = 1,
+        .servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port),
+        .max_ttl = 0s,
+        .upstream = pace::dns::dns_over_tls("localhost", dot_trust())
+    };
+}
+} // namespace
+
+TEST_CASE("DoT reuses a TLS connection, honors keepalive expiry and recovers from stale EOF")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    bool expired = false;
+    auto peer = [&]() -> pace::task<void>
+    {
+        {
+            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            co_await stream.handshake();
+            co_await dot_reply(stream);
+            co_await dot_reply(stream, 1);
+            try
+            {
+                std::array<char, 1> input{};
+                require(co_await stream.read_some(pace::as_writable_bytes(input)) == 0, "reused an expired DoT stream");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::protocol_error, "expected EOF on the expired DoT stream");
+            }
+            expired = true;
+        }
+        for (auto timeout : {std::optional<unsigned>{0}, std::optional<unsigned>{}, std::optional<unsigned>{}})
+        {
+            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            co_await stream.handshake();
+            co_await dot_reply(stream, timeout);
+            if (timeout == 0)
+            {
+                std::array<char, 1> input{};
+                try
+                {
+                    require(
+                        co_await stream.read_some(pace::as_writable_bytes(input)) == 0,
+                        "reused a zero-idle stream"
+                    );
+                }
+                catch (const std::system_error& e)
+                {
+                    require(e.code() == std::errc::protocol_error, "expected immediate DoT EOF for zero keepalive");
+                }
+            }
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(io, dot_options(listener));
+        for (int i = 0; i < 5; ++i)
+        {
+            if (i == 2)
+            {
+                co_await io.sleep_for(200ms);
+                require(expired, "DoT ignored the advertised idle timeout");
+            }
+            (void)co_await resolver.query("address.pace.test.", pace::dns::record_type::a);
+        }
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("DoT authenticates when configured and only the opportunistic profile can retry without verification")
+{
+    using pace::dns::dot_profile;
+    bool opportunistic = false, unnamed = false;
+    SUBCASE("strict certificate name mismatch")
+    {
+    }
+    SUBCASE("opportunistic retries after a name mismatch")
+    {
+        opportunistic = true;
+    }
+    SUBCASE("opportunistic can start without an authentication name")
+    {
+        opportunistic = unnamed = true;
+    }
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    pace::channel<bool> rejected(io, 1);
+    unsigned failed = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        if (!unnamed)
+        {
+            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            try
+            {
+                co_await stream.handshake();
+                throw std::runtime_error("DoT sent a query with the wrong certificate name");
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::protocol_error, "expected TLS certificate rejection");
+                ++failed;
+                rejected.try_send(true);
+            }
+        }
+        if (opportunistic)
+        {
+            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            co_await stream.handshake();
+            co_await dot_reply(stream);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = dot_options(listener);
+        options.upstream = pace::dns::dns_over_tls(
+            unnamed ? "" : "wrong.pace.test",
+            dot_trust(),
+            opportunistic ? dot_profile::opportunistic : dot_profile::strict
+        );
+        pace::dns::resolver resolver(io, std::move(options));
+        try
+        {
+            (void)co_await resolver.query("address.pace.test.", pace::dns::record_type::a);
+            require(opportunistic && failed == (unnamed ? 0u : 1u), "DoT did not follow its authentication profile");
+        }
+        catch (const std::system_error& e)
+        {
+            require(!opportunistic && e.code() == std::errc::protocol_error, "unexpected DoT authentication failure");
+        }
+        if (!opportunistic)
+        {
+            (void)co_await rejected.receive();
+        }
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and honors cancellation")
+{
+    using pace::dns::dot_profile;
+    enum class outcome
+    {
+        plaintext,
+        canceled,
+        malformed
+    };
+    auto expected = outcome::plaintext;
+    SUBCASE("stalled TLS handshake leaves time for plaintext on a separate port")
+    {
+    }
+    SUBCASE("canceling a handshake sends no plaintext")
+    {
+        expected = outcome::canceled;
+    }
+    SUBCASE("an invalid DNS response after handshake sends no plaintext")
+    {
+        expected = outcome::malformed;
+    }
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    auto [plaintext_listener, udp] = bind_nameservers(io);
+    unsigned queries = 0;
+    io.spawn(nameserver(udp, queries));
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto socket = co_await listener.accept();
+        if (expected == outcome::malformed)
+        {
+            auto stream = dot_stream::server(std::move(socket), dot_identity());
+            co_await stream.handshake();
+            co_await dot_reply(stream, {}, true);
+        }
+        else
+        {
+            require((co_await socket.read_exact(1)).front() == '\x16', "DoT port received something other than TLS");
+            try
+            {
+                co_await io.sleep_for(2s);
+            }
+            catch (const std::system_error& e)
+            {
+                require(e.code() == std::errc::operation_canceled, "unexpected handshake fixture error");
+            }
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = dot_options(listener);
+        options.upstream =
+            pace::dns::dns_over_tls("localhost", dot_trust(), dot_profile::opportunistic, udp.local_endpoint().port);
+        pace::dns::resolver resolver(io, std::move(options));
+        try
+        {
+            const auto budget = expected == outcome::canceled ? 50ms : 2s;
+            (void)co_await pace::with_deadline(
+                pace::deadline::after(budget),
+                resolver.query("address.pace.test.", pace::dns::record_type::a)
+            );
+            require(expected == outcome::plaintext && queries == 1, "unexpected opportunistic plaintext lookup");
+        }
+        catch (const std::system_error& e)
+        {
+            require(
+                (expected == outcome::canceled && e.code() == std::errc::timed_out)
+                    || (expected == outcome::malformed && e.code() == std::error_code(10, pace::dns::error_category())),
+                "unexpected DoT failure"
+            );
+        }
+        if (expected != outcome::plaintext)
+        {
+            co_await io.sleep_for(20ms);
+            require(queries == 0, "DoT leaked a plaintext DNS query");
+        }
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("DoT rejects invalid authentication and overlapping plaintext ports")
+{
+    using namespace pace::dns;
+    CHECK_THROWS_AS(dns_over_tls(""), std::invalid_argument);
+    CHECK_THROWS_AS(dns_over_tls("localhost", {.insecure_skip_verify = true}), std::invalid_argument);
+    CHECK_THROWS_AS(dns_over_tls("localhost", {}, static_cast<dot_profile>(99)), std::invalid_argument);
+    CHECK_THROWS_AS(dns_over_tls("", {}, dot_profile::opportunistic, 853), std::invalid_argument);
+    pace::io_context io;
+    options config{.servers = "127.0.0.1:53", .upstream = dns_over_tls("localhost")};
+    CHECK_THROWS_AS(resolver(io, config), std::invalid_argument);
+    config.servers = "127.0.0.1:5533";
+    config.upstream = dns_over_tls("localhost", {}, dot_profile::opportunistic, 5533);
+    CHECK_THROWS_AS(resolver(io, config), std::invalid_argument);
+}
+#endif

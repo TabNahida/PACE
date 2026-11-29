@@ -715,6 +715,10 @@
           "requires": "PACE_HAS_DNS_ENCRYPTED"
         },
         {
+          "name": "pace::dns::dot_profile",
+          "requires": "PACE_HAS_DNS_ENCRYPTED"
+        },
+        {
           "name": "pace::dns::error_category",
           "requires": null
         },
