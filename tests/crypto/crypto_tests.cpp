@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <system_error>
 
@@ -268,4 +270,33 @@ TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
     invalid = chain;
     invalid.front().push_back(0);
     CHECK_THROWS(trust.verify_server(invalid, "localhost"));
+}
+
+TEST_CASE("platform trust roots load and SSL_CERT_FILE overrides the search")
+{
+    using namespace pace::crypto;
+#if defined(__APPLE__) || defined(_WIN32)
+    // The platform store is never empty on a supported desktop or CI image.
+    CHECK_NOTHROW(trust_store{});
+#else
+    const auto bundle = (pace::test::certificates() / "ca.pem").string();
+    const char* saved = std::getenv("SSL_CERT_FILE");
+    const std::string previous = saved ? saved : "";
+    REQUIRE(::setenv("SSL_CERT_FILE", bundle.c_str(), 1) == 0);
+    std::ifstream input(pace::test::certificates() / "localhost-chain.pem", std::ios::binary);
+    const auto chain = certificates_from_pem(std::string(std::istreambuf_iterator<char>(input), {}));
+    trust_store overridden;
+    CHECK_NOTHROW(overridden.verify_server(chain, "localhost"));
+    CHECK_NOTHROW(overridden.with_roots({})->verify_server(chain, "localhost"));
+    REQUIRE(::setenv("SSL_CERT_FILE", "/nonexistent/pace-roots.pem", 1) == 0);
+    CHECK_THROWS_AS(trust_store{}, std::runtime_error);
+    if (saved)
+    {
+        ::setenv("SSL_CERT_FILE", previous.c_str(), 1);
+    }
+    else
+    {
+        ::unsetenv("SSL_CERT_FILE");
+    }
+#endif
 }

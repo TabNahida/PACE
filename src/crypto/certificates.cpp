@@ -1,7 +1,13 @@
 #include <pace/crypto/certificates.hpp>
 #include "crypto/provider_access.hpp"
 
+#include <algorithm>
 #include <climits>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -159,41 +165,249 @@ void insert_root(X509_STORE* store, X509* certificate)
     }
 }
 
-void system_trust(X509_STORE* store)
+using root_list = std::vector<std::unique_ptr<X509, decltype(&X509_free)>>;
+
+// One unparsable or unusual platform root must not take every other root with it.
+void keep_root(root_list& roots, const unsigned char* data, std::size_t size)
 {
-#ifdef __APPLE__
-    CFArrayRef roots = nullptr;
-    check(SecTrustCopyAnchorCertificates(&roots) == errSecSuccess && roots);
-    auto release_roots = own<CFRelease>(roots);
-    for (CFIndex i = 0; i < CFArrayGetCount(roots); ++i)
+    if (size == 0 || size > LONG_MAX)
     {
-        auto certificate = static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(roots, i)));
-        auto data = own<CFRelease>(SecCertificateCopyData(certificate));
-        auto x509 = cert({CFDataGetBytePtr(data.get()), static_cast<std::size_t>(CFDataGetLength(data.get()))});
-        insert_root(store, x509.get());
+        return;
+    }
+    auto ptr = data;
+    if (auto* parsed = d2i_X509(nullptr, &ptr, static_cast<long>(size)); parsed && ptr == data + size)
+    {
+        roots.emplace_back(parsed, X509_free);
+    }
+    else
+    {
+        X509_free(parsed);
+    }
+    ERR_clear_error();
+}
+
+#if !defined(__APPLE__) && !defined(_WIN32)
+void keep_pem_file(root_list& roots, const std::filesystem::path& file)
+{
+    std::ifstream input(file, std::ios::binary);
+    if (!input)
+    {
+        return;
+    }
+    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (text.empty() || text.size() > INT_MAX)
+    {
+        return;
+    }
+    auto bio = own<BIO_free>(BIO_new_mem_buf(text.data(), static_cast<int>(text.size())));
+    while (auto* parsed = PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr))
+    {
+        roots.emplace_back(parsed, X509_free);
+    }
+    ERR_clear_error();
+}
+
+void keep_directory(root_list& roots, const std::filesystem::path& directory)
+{
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator(directory, error))
+    {
+        if (entry.is_regular_file(error))
+        {
+            keep_pem_file(roots, entry.path());
+        }
+    }
+}
+#endif
+
+#ifdef __APPLE__
+// Result of the user and admin trust settings for a certificate: nullopt when the settings say nothing.
+std::optional<bool> trusted_as_root(SecCertificateRef certificate, SecTrustSettingsDomain domain)
+{
+    CFArrayRef settings = nullptr;
+    if (SecTrustSettingsCopyTrustSettings(certificate, domain, &settings) != errSecSuccess || !settings)
+    {
+        return std::nullopt;
+    }
+    auto release = own<CFRelease>(settings);
+    if (CFArrayGetCount(settings) == 0)
+    {
+        return true; // An empty array means "always trust as root".
+    }
+    std::optional<bool> verdict;
+    for (CFIndex i = 0; i < CFArrayGetCount(settings); ++i)
+    {
+        auto entry = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(settings, i));
+        auto policy =
+            static_cast<SecPolicyRef>(const_cast<void*>(CFDictionaryGetValue(entry, kSecTrustSettingsPolicy)));
+        if (policy)
+        {
+            auto properties = own<CFRelease>(SecPolicyCopyProperties(policy));
+            auto oid = static_cast<CFStringRef>(CFDictionaryGetValue(properties.get(), kSecPolicyOid));
+            if (!oid || CFStringCompare(oid, kSecPolicyAppleSSL, 0) != kCFCompareEqualTo)
+            {
+                continue; // Settings for other uses (code signing, S/MIME) do not apply to TLS.
+            }
+        }
+        SInt32 result = kSecTrustSettingsResultTrustRoot;
+        if (auto number = static_cast<CFNumberRef>(CFDictionaryGetValue(entry, kSecTrustSettingsResult)))
+        {
+            CFNumberGetValue(number, kCFNumberSInt32Type, &result);
+        }
+        if (result == kSecTrustSettingsResultDeny)
+        {
+            return false;
+        }
+        if (result == kSecTrustSettingsResultTrustRoot || result == kSecTrustSettingsResultTrustAsRoot)
+        {
+            verdict = true;
+        }
+    }
+    return verdict;
+}
+
+buffer certificate_bytes(SecCertificateRef certificate)
+{
+    auto data = own<CFRelease>(SecCertificateCopyData(certificate));
+    const auto* begin = CFDataGetBytePtr(data.get());
+    return buffer(begin, begin + CFDataGetLength(data.get()));
+}
+#endif
+
+root_list system_roots()
+{
+    root_list roots;
+#ifdef __APPLE__
+    // Built-in anchors, then the admin and user trust settings, which can add roots or distrust anchors.
+    std::vector<buffer> denied;
+    std::vector<buffer> added;
+    for (auto domain : {kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser})
+    {
+        CFArrayRef certificates = nullptr;
+        if (SecTrustSettingsCopyCertificates(domain, &certificates) != errSecSuccess || !certificates)
+        {
+            continue;
+        }
+        auto release = own<CFRelease>(certificates);
+        for (CFIndex i = 0; i < CFArrayGetCount(certificates); ++i)
+        {
+            auto certificate =
+                static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(certificates, i)));
+            if (auto verdict = trusted_as_root(certificate, domain))
+            {
+                (*verdict ? added : denied).push_back(certificate_bytes(certificate));
+            }
+        }
+    }
+    auto is_denied = [&](const buffer& der) { return std::ranges::find(denied, der) != denied.end(); };
+    CFArrayRef anchors = nullptr;
+    if (SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess && anchors)
+    {
+        auto release = own<CFRelease>(anchors);
+        for (CFIndex i = 0; i < CFArrayGetCount(anchors); ++i)
+        {
+            auto der = certificate_bytes(
+                static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(anchors, i)))
+            );
+            if (!is_denied(der))
+            {
+                keep_root(roots, der.data(), der.size());
+            }
+        }
+    }
+    for (const auto& der : added)
+    {
+        if (!is_denied(der))
+        {
+            keep_root(roots, der.data(), der.size());
+        }
     }
 #elif defined(_WIN32)
     auto close = [](void* handle) { CertCloseStore(handle, 0); };
-    std::unique_ptr<void, decltype(close)> roots(CertOpenSystemStoreW(0, L"ROOT"), close);
-    check(roots != nullptr);
+    std::unique_ptr<void, decltype(close)> store(CertOpenSystemStoreW(0, L"ROOT"), close);
+    check(store != nullptr);
     PCCERT_CONTEXT item = nullptr;
-    try
+    while ((item = CertEnumCertificatesInStore(store.get(), item)) != nullptr)
     {
-        while ((item = CertEnumCertificatesInStore(roots.get(), item)) != nullptr)
-        {
-            auto certificate = cert({item->pbCertEncoded, item->cbCertEncoded});
-            insert_root(store, certificate.get());
-        }
-        check(GetLastError() == static_cast<DWORD>(CRYPT_E_NOT_FOUND));
-    }
-    catch (...)
-    {
-        CertFreeCertificateContext(item);
-        throw;
+        keep_root(roots, item->pbCertEncoded, item->cbCertEncoded);
     }
 #else
-    check(X509_STORE_set_default_paths(store) == 1);
+    // A packaged OpenSSL's built-in directory is its install prefix, which holds no roots, so look where
+    // distributions put them. SSL_CERT_FILE and SSL_CERT_DIR override the search, as for OpenSSL.
+    const char* file = std::getenv("SSL_CERT_FILE");
+    const char* directory = std::getenv("SSL_CERT_DIR");
+    if (file || directory)
+    {
+        if (file)
+        {
+            keep_pem_file(roots, file);
+        }
+        if (directory)
+        {
+            keep_directory(roots, directory);
+        }
+    }
+    else
+    {
+        static constexpr const char* bundles[] = {
+            "/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Arch, Gentoo
+            "/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL
+            "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // RHEL 7 and later, CentOS
+            "/etc/ssl/ca-bundle.pem",                            // openSUSE
+            "/etc/ssl/cert.pem",                                 // Alpine, FreeBSD, OpenBSD
+            "/usr/local/etc/ssl/cert.pem",                       // FreeBSD ports
+            "/usr/local/share/certs/ca-root-nss.crt",            // FreeBSD ca_root_nss
+        };
+        for (const char* bundle : bundles)
+        {
+            keep_pem_file(roots, bundle);
+            if (!roots.empty())
+            {
+                break;
+            }
+        }
+        if (roots.empty())
+        {
+            for (const char* candidate : {"/etc/ssl/certs", "/etc/pki/tls/certs", "/system/etc/security/cacerts"})
+            {
+                keep_directory(roots, candidate);
+                if (!roots.empty())
+                {
+                    break;
+                }
+            }
+        }
+    }
 #endif
+    if (roots.empty())
+    {
+        throw std::runtime_error("no system trust roots found; install CA certificates or set SSL_CERT_FILE");
+    }
+    return roots;
+}
+
+// RSA and DSA below 2048 bits and elliptic curves below 224 bits are too weak to authenticate a server.
+void check_key_strength(STACK_OF(X509) * chain)
+{
+    for (int i = 0; i < sk_X509_num(chain); ++i)
+    {
+        auto* key = X509_get0_pubkey(sk_X509_value(chain, i));
+        check(key != nullptr);
+        const int bits = EVP_PKEY_bits(key);
+        switch (EVP_PKEY_id(key))
+        {
+            case EVP_PKEY_RSA:
+            case EVP_PKEY_RSA_PSS:
+            case EVP_PKEY_DSA:
+                check(bits >= 2048);
+                break;
+            case EVP_PKEY_EC:
+                check(bits >= 224);
+                break;
+            default:
+                break;
+        }
+    }
 }
 
 void verify_ocsp(X509_STORE* store, STACK_OF(X509) * chain, bytes encoded)
@@ -448,18 +662,27 @@ void detail::recycle_leaf(parsed_certificate leaf, const buffer& der) noexcept
 
 struct trust_store::implementation
 {
-    bool system = false;
+    root_list system;
     certificate_chain added;
     std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store = own<X509_STORE_free>(X509_STORE_new());
+
+    void use_system(const root_list& roots)
+    {
+        for (const auto& root : roots)
+        {
+            insert_root(store.get(), root.get());
+            X509_up_ref(root.get());
+            system.emplace_back(root.get(), X509_free);
+        }
+    }
 };
 
 trust_store::trust_store(bool system_roots)
     : impl_(std::make_unique<implementation>())
 {
-    impl_->system = system_roots;
     if (system_roots)
     {
-        system_trust(impl_->store.get());
+        impl_->use_system(crypto::system_roots());
     }
 }
 
@@ -488,7 +711,9 @@ void trust_store::add_root(bytes certificate)
 
 std::shared_ptr<const trust_store> trust_store::with_roots(const certificate_chain& additional) const
 {
-    auto store = std::make_shared<trust_store>(impl_->system);
+    // Reuse the already parsed platform roots: a derived store reflects this store, not a fresh import.
+    auto store = std::make_shared<trust_store>(false);
+    store->impl_->use_system(impl_->system);
     for (const auto& root : impl_->added)
     {
         store->add_root(root);
@@ -541,10 +766,18 @@ void detail::provider_access::verify_server(
         check(X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) == 1);
     }
     check(X509_verify_cert(ctx.get()) == 1);
+    check_key_strength(X509_STORE_CTX_get0_chain(ctx.get()));
     if (!stapled_ocsp.empty())
     {
         verify_ocsp(trust.impl_->store.get(), X509_STORE_CTX_get0_chain(ctx.get()), stapled_ocsp);
     }
 }
 
+void detail::provider_access::add_system_roots(X509_STORE* target)
+{
+    for (const auto& root : trust_store::system_default()->impl_->system)
+    {
+        insert_root(target, root.get());
+    }
+}
 } // namespace pace::crypto

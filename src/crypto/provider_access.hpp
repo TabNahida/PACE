@@ -12,6 +12,9 @@ bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, byt
 
 struct provider_access
 {
+    /// Adds the shared platform roots to an OpenSSL store, such as a libssl context's.
+    static void add_system_roots(X509_STORE* target);
+
     static void verify_server(
         const trust_store& trust,
         X509* leaf,

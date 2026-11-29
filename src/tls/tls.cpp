@@ -1,6 +1,7 @@
 #include <pace/runtime/task_group.hpp>
 #include <pace/tls/client_hello.hpp>
 #include <pace/tls/stream.hpp>
+#include "crypto/provider_access.hpp"
 #include "net/client_operation.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "tls/protocol_driver.hpp"
@@ -532,9 +533,10 @@ struct context::implementation
         if (mode == role::client)
         {
             SSL_CTX_set_verify(handle.get(), SSL_VERIFY_PEER, nullptr);
-            if (trust == trust_source::system && SSL_CTX_set_default_verify_paths(handle.get()) != 1)
+            if (trust == trust_source::system)
             {
-                tls_error("load OpenSSL default trust paths");
+                // The packaged OpenSSL's default paths point into its install prefix, which has no roots.
+                crypto::detail::provider_access::add_system_roots(SSL_CTX_get_cert_store(handle.get()));
             }
         }
     }
