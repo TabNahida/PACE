@@ -174,7 +174,7 @@ host part is also the name the server certificate must match and the SNI name. T
 | `http://` | HTTP/1.1 over TCP | HTTP/2 over TCP with prior knowledge | Rejected |
 | `https://` | TLS, ALPN `http/1.1` (or none) | TLS, ALPN `h2` | QUIC, ALPN `h3` |
 | Trust type | `tls::context` | `tls::context` | `quic::context` |
-| Resolved addresses | Tried in order until a TCP connection succeeds | Tried in order until a TCP connection succeeds | Only the first is used |
+| Hostname connection attempts | Happy Eyeballs over TCP | Happy Eyeballs over TCP | Happy Eyeballs over QUIC |
 | Extra parameter | `client_options` (close policy) | none | none |
 | Malformed response | `http::protocol_error` | See [HTTP/2](../http2/README.md) | See [HTTP/3](../http3/README.md) |
 | Platform | All | All | POSIX |

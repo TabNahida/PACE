@@ -4,6 +4,7 @@
 #include <pace/runtime/on.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "dns/configuration.hpp"
+#include "dns/happy_eyeballs.hpp"
 #include "dns/tcp_pipeline.hpp"
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
@@ -1168,6 +1169,80 @@ TEST_CASE("A subscriber deadline leaves a shared runtime query alive")
     io.spawn(peer());
     io.spawn(client());
     workers.run();
+}
+
+TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canceled losers")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    auto peer = [&]() -> pace::task<void>
+    {
+        // Hold both questions before answering either. Deliver A first.
+        std::array<pace::udp::packet, 2> packets;
+        for (auto& packet : packets)
+        {
+            packet = co_await server.receive(1232);
+        }
+        for (auto expected : {1u, 28u})
+        {
+            for (const auto& packet : packets)
+            {
+                std::string name;
+                unsigned type = 0;
+                auto reply = make_reply(packet.data, name, type);
+                if (type == expected)
+                {
+                    const auto rr = reply.substr(12 + dns_name(name).size() + 4);
+                    reply[7] = 2;
+                    reply += rr;
+                    ++reply.back();
+                    co_await server.send_to(pace::as_bytes(reply), packet.sender);
+                }
+            }
+        }
+    };
+    std::vector<std::string> attempts;
+    std::vector<std::chrono::steady_clock::time_point> starts;
+    unsigned canceled = 0;
+    auto dial = [&](std::string address) -> pace::task<std::string>
+    {
+        attempts.push_back(address);
+        starts.push_back(std::chrono::steady_clock::now());
+        if (attempts.size() < 3)
+        {
+            try
+            {
+                co_await io.sleep_for(5s);
+            }
+            catch (const std::system_error& e)
+            {
+                if (e.code() == std::errc::operation_canceled)
+                {
+                    ++canceled;
+                }
+                throw;
+            }
+        }
+        co_return address;
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::dns::resolver resolver(io, configuration(server));
+        auto winner = co_await pace::dns::detail::connect_hostname<std::string>(resolver, "race.pace.test.", dial);
+        require(
+            attempts == std::vector<std::string>{"2001:db8::2a", "192.0.2.42", "2001:db8::2b"},
+            "address interleaving"
+        );
+        require(
+            starts[1] - starts[0] >= 240ms && starts[2] - starts[1] >= 240ms,
+            "pending connections were not staggered"
+        );
+        require(canceled == 2 && winner == attempts.back(), "race returned before both losers were canceled");
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
 }
 
 TEST_CASE("DNS lookup is canceled by cancel, resolver destruction or context stop")

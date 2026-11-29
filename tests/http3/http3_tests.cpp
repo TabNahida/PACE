@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <string>
 
 namespace
 {
@@ -967,6 +968,13 @@ TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
     {
         const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/path";
         body = (co_await pace::http3::async_get(io, cc, url)).body;
+#ifdef PACE_HAS_DNS
+        const auto hostname_url = "https://localhost:" + std::to_string(listener.local_endpoint().port) + "/hostname";
+        require(
+            (co_await pace::http3::async_get(io, cc, hostname_url)).body == "native /hostname",
+            "hostname QUIC connection"
+        );
+#endif
         listener.close();
         io.stop();
     };

@@ -138,30 +138,15 @@ inline destination parse_url(std::string_view url)
     return result;
 }
 
-inline task<std::vector<tcp::endpoint>> resolve_url(io_context& io, const destination& url)
+inline void require_numeric(const destination& url)
 {
-    std::vector<tcp::endpoint> result;
-    if (url.numeric)
+    if (!url.numeric)
     {
-        result.push_back({url.host, url.port});
-        co_return result;
+        throw std::system_error(
+            std::make_error_code(std::errc::not_supported),
+            "hostname URLs require PACE DNS support"
+        );
     }
-#ifdef PACE_HAS_DNS
-    dns::resolver resolver(io);
-    const auto resolved = co_await resolver.resolve(url.host);
-    for (const auto& address : resolved.addresses)
-    {
-        result.push_back({address.text, url.port});
-    }
-    if (result.empty())
-    {
-        throw std::system_error(std::make_error_code(std::errc::host_unreachable), "DNS returned no addresses");
-    }
-    co_return result;
-#else
-    (void)io;
-    throw std::system_error(std::make_error_code(std::errc::not_supported), "hostname URLs require PACE DNS support");
-#endif
 }
 
 inline task<tcp::stream> connect_url(io_context& io, const destination& url)
@@ -171,9 +156,10 @@ inline task<tcp::stream> connect_url(io_context& io, const destination& url)
     {
         co_return co_await tcp::connect(url.host, url.port, {.context = &io});
     }
+#else
+    require_numeric(url);
 #endif
-    const auto addresses = co_await resolve_url(io, url);
-    co_return co_await tcp::connect(addresses.front(), {.context = &io});
+    co_return co_await tcp::connect({url.host, url.port}, {.context = &io});
 }
 
 inline void prepare_url_request(const destination& url, http::request& request)

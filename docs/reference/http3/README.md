@@ -184,11 +184,11 @@ http::response fetch(const tls::config& settings, std::string url, http::request
 http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {});
 ```
 
-Each call opens one QUIC connection, sends one request and returns its response. Only `https://` URLs are
+Each call sends one request on the winning QUIC connection and returns its response. Only `https://` URLs are
 accepted. Without a `quic::context` the call uses the system trust store and ALPN `h3`; a caller-supplied context
 must set ALPN `{"h3"}` itself and outlive the call. A `tls::config` brings the native engine's trust, pins,
 verification callback, ECH, tickets and key log; its ALPN is replaced with `h3`. On the server side, pass a
-`tls::config` with ALPN `{"h3"}` to `quic::listen` and serve the listener as usual. The connection goes to the first resolved address only. These
+`tls::config` with ALPN `{"h3"}` to `quic::listen` and serve the listener as usual. Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
 calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
 called inside a PACE context.

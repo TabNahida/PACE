@@ -4,7 +4,9 @@
 
 - The [native DNS resolver](docs/reference/dns/README.md) replaces c-ares, supports concurrent record queries,
   caches positive and negative answers across runtime workers, and reuses TCP connections for truncated replies.
-  Hostname TCP connects race IPv6 and IPv4. Builds with native TLS can use authenticated DNS over TLS.
+  Concurrent cache misses share one upstream query across workers with independent caller deadlines.
+  TCP fallbacks support pipelining and close after a configurable idle interval. Hostname TCP connects and
+  HTTP/1, HTTP/2 and HTTP/3 URL clients race IPv6 and IPv4. Builds with native TLS can use authenticated DNS over TLS.
 - DNS queries expose typed A, AAAA, CNAME, PTR, TXT, MX, SRV, HTTPS and SVCB records. HTTPS and SVCB expose
   ALPN, port, IP hints and the ECH configuration list. The decoder validates compression and record lengths.
 - **DNS behavior change:** lookups using system servers now honor the search list and `ndots`. Use a trailing dot

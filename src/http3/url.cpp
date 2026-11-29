@@ -1,11 +1,36 @@
 #include <pace/http3/protocol.hpp>
 #ifdef PACE_HAS_HTTP3
 #include "http/url.hpp"
+#ifdef PACE_HAS_DNS
+#include "dns/happy_eyeballs.hpp"
+#endif
+
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace pace::http3
 {
 namespace
 {
+task<quic::connection> connect_url(io_context& io, const quic::context& trust, const http::http_url::destination& url)
+{
+    auto connect = [&](std::string address)
+    { return quic::connect(io, trust, {std::move(address), url.port}, url.host); };
+#ifdef PACE_HAS_DNS
+    if (!url.numeric)
+    {
+        dns::resolver lookup(io);
+        co_return co_await dns::detail::connect_hostname<quic::connection>(lookup, url.host, connect);
+    }
+#else
+    http::http_url::require_numeric(url);
+#endif
+    co_return co_await connect(url.host);
+}
+
 task<http::response> send_url(
     io_context& io,
     std::string url,
@@ -27,11 +52,7 @@ task<http::response> send_url(
         defaults->set_alpn_protocols({"h3"});
         trust = &*defaults;
     }
-    const auto addresses = co_await pace::http::http_url::resolve_url(io, destination);
-    // QUIC connects to the first resolved address; no implicit request retry.
-    const auto& peer = addresses.front();
-    auto transport =
-        co_await quic::connect(io, *trust, {peer.address, peer.port, peer.family, peer.scope_id}, destination.host);
+    auto transport = co_await connect_url(io, *trust, destination);
     std::vector<http::request> requests;
     requests.push_back(std::move(request));
     auto replies = co_await async_exchange(std::move(transport), destination.authority, std::move(requests), bounds);

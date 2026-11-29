@@ -1,4 +1,4 @@
-<!-- source-hash: 5919422c5c1d -->
+<!-- source-hash: f73feb8851ac -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -153,7 +153,7 @@ URL 中按原样书写的 authority 成为 `Host` 字段（HTTP/2 和 HTTP/3 上
 | `http://` | 基于 TCP 的 HTTP/1.1 | 基于 TCP、prior knowledge 方式的 HTTP/2 | 拒绝 |
 | `https://` | TLS，ALPN `http/1.1`（或无） | TLS，ALPN `h2` | QUIC，ALPN `h3` |
 | 信任类型 | `tls::context` | `tls::context` | `quic::context` |
-| 解析出的地址 | 按顺序尝试，直到某个 TCP 连接成功 | 按顺序尝试，直到某个 TCP 连接成功 | 只用第一个 |
+| 主机名连接尝试 | TCP 上的 Happy Eyeballs | TCP 上的 Happy Eyeballs | QUIC 上的 Happy Eyeballs |
 | 额外参数 | `client_options`（关闭策略） | 无 | 无 |
 | 格式错误的响应 | `http::protocol_error` | 见 [HTTP/2](../http2/README.zh.md) | 见 [HTTP/3](../http3/README.zh.md) |
 | 平台 | 全部 | 全部 | POSIX |
