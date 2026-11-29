@@ -1,0 +1,6 @@
+; Malformed values and an explicit port
+nameserver [::1]:5353
+nameserver [::1
+nameserver 10.0.0.1:65536
+options ndots:900 timeout: attempts:1ms unknown:3 no-rotate
+search bad..test okay.test.

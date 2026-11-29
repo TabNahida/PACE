@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [http1_server, http1_client, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, dns_message]
+        target: [http1_server, http1_client, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, dns_hosts, dns_message, dns_resolv_conf]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '1800' || inputs.seconds || '60' }}
     steps:
@@ -85,7 +85,7 @@ jobs:
           xmake-version: '3.1.1'
       - name: Build replay drivers
         run: |
-          xmake f -c -m debug --tls=y --native_tls=y --dns=y --fuzz=replay --tests=n --examples=n -y
+          xmake f -c -m debug -o build/fuzz-replay --tls=y --native_tls=y --dns=y --fuzz=replay --tests=n --examples=n -y
           xmake -y
       - name: Replay the seed corpus
         timeout-minutes: 10

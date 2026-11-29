@@ -1,0 +1,6 @@
+# IPv4, IPv6, comments and multiple names
+127.0.0.1 localhost
+192.0.2.42 Canonical.test fixture.test alias.test # local override
+2001:db8::42 V6.test FiXtUrE.test.
+2001:0db8:0::42 V6.test fixture.test
+invalid-ip bad.test fixture.test

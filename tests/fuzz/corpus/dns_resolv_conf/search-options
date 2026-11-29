@@ -1,0 +1,6 @@
+# A resolver with scoped IPv6 and a search list
+nameserver 192.0.2.53
+nameserver fe80::1%2
+domain home.test
+search corp.test lab.test
+options ndots:2 timeout:3 attempts:4 rotate
