@@ -4,7 +4,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "dns/cache.hpp"
 #include "dns/configuration.hpp"
-#include "dns/stream_exchange.hpp"
+#include "dns/tcp_pipeline.hpp"
 #include "dns/transport.hpp"
 #include "runtime/random_bytes.hpp"
 
@@ -21,9 +21,11 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace pace::dns
 {
@@ -74,6 +76,17 @@ bool missing(std::error_code ec)
     return ec.category() == error_category() && (ec.value() == no_data || ec.value() == not_found);
 }
 
+bool port_unavailable(std::error_code error)
+{
+#ifdef _WIN32
+    if (error.category() == std::system_category())
+    {
+        return error.value() == WSAEADDRINUSE || error.value() == WSAEACCES;
+    }
+#endif
+    return error == std::errc::address_in_use || error == std::errc::permission_denied;
+}
+
 task<wire::message> udp_query(const tcp::endpoint& server, const wire::question& q, bool strict)
 {
     udp::socket socket(this_context(), server.family);
@@ -89,7 +102,7 @@ task<wire::message> udp_query(const tcp::endpoint& server, const wire::question&
         }
         catch (const std::system_error& e)
         {
-            if (attempt >= 15 || (e.code() != std::errc::address_in_use && e.code() != std::errc::permission_denied))
+            if (attempt >= 15 || !port_unavailable(e.code()))
             {
                 throw;
             }
@@ -97,20 +110,20 @@ task<wire::message> udp_query(const tcp::endpoint& server, const wire::question&
     }
     co_await socket.send_to(as_bytes(q.packet), {server.address, server.port, server.family, server.scope_id});
     auto token = co_await this_task::cancellation();
+    std::array<char, 1232> buffer{}; // Our advertised EDNS UDP payload size.
     for (;;)
     {
         token.throw_if_cancelled();
-        auto packet = co_await socket.receive(65535);
+        auto packet = co_await socket.receive_from(as_writable_bytes(buffer));
+        const std::string_view data(buffer.data(), packet.size);
         if (packet.sender.address != server.address || packet.sender.port != server.port
-            || packet.sender.scope_id != server.scope_id || packet.data.size() < 2
-            || packet.data.compare(0, 2, q.packet, 0, 2) != 0)
+            || packet.sender.scope_id != server.scope_id || data.size() < 2 || data.compare(0, 2, q.packet, 0, 2) != 0)
         {
             continue;
         }
-        auto msg = wire::decode(packet.data);
-        if (wire::matches(msg, q, strict))
+        if (auto msg = wire::decode_reply(data, q, strict, packet.truncated))
         {
-            co_return msg;
+            co_return std::move(*msg);
         }
     }
 }
@@ -204,7 +217,7 @@ struct resolver::implementation
     io_context& io;
     options settings;
     std::list<std::shared_ptr<pending>> active;
-    stream_pool<tcp::stream> tcp_pool;
+    tcp_pipeline tcp_pool;
     transport::driver encrypted;
     bool closed = false;
 
@@ -267,8 +280,7 @@ struct resolver::implementation
         {
             co_return msg;
         }
-        co_return co_await tcp_pool
-            .exchange(server, q, settings.randomize_case, [](const tcp::endpoint& peer) { return tcp::connect(peer); });
+        co_return co_await tcp_pool.exchange(server, q, settings.randomize_case, settings.tcp_idle_timeout);
     }
 
     task<wire::message> ask(const system_config& config, const std::string& name, record_type type, std::size_t start)
@@ -527,7 +539,8 @@ resolver::resolver(io_context& io, options configuration)
 {
     const auto& o = impl_->settings;
     if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || o.tries == 0 || o.tries > 10
-        || o.max_ttl.count() < 0 || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty()))
+        || o.tcp_idle_timeout.count() <= 0 || o.tcp_idle_timeout > std::chrono::hours(24) || o.max_ttl.count() < 0
+        || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty()))
     {
         throw std::invalid_argument("invalid DNS resolver options");
     }

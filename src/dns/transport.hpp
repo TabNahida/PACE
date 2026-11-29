@@ -2,10 +2,17 @@
 #include <pace/net/tcp.hpp>
 #include "dns/wire.hpp"
 
+#include <cstdint>
 #include <functional>
+#include <string>
 
 namespace pace::dns
 {
+inline std::string endpoint_key(const tcp::endpoint& ep)
+{
+    return "[" + ep.address + "%" + std::to_string(ep.scope_id) + "]:" + std::to_string(ep.port);
+}
+
 /// The encrypted module installs one context-affine driver per resolver. The immutable configuration
 /// also identifies the upstream's trust policy in the cache key.
 struct transport

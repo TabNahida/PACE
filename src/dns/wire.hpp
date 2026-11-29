@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/dns/records.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,6 +47,7 @@ void validate_name(std::string_view name);
 question encode(std::string_view name, record_type type, bool randomize_case);
 bool matches(const message& msg, const question& q, bool strict);
 message decode(std::string_view packet);
+std::optional<message> decode_reply(std::string_view packet, const question& expected, bool strict, bool truncated);
 void append16(std::string& data, std::uint16_t value);
 [[noreturn]] void malformed();
 } // namespace pace::dns::wire

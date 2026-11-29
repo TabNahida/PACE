@@ -548,9 +548,8 @@ void decode_data(reader& r, record& rr)
         malformed();
     }
 }
-} // namespace
 
-message decode(std::string_view packet)
+bool decode_into(message& m, std::string_view packet, const question* expected, bool strict, bool truncated)
 {
     if (packet.size() > 65535)
     {
@@ -558,7 +557,6 @@ message decode(std::string_view packet)
     }
     std::vector<std::uint16_t> names(std::min<std::size_t>(packet.size(), 0x4000));
     reader r{packet, names, 0, packet.size()};
-    message m{};
     m.id = r.u16();
     m.flags = r.u16();
     m.rcode = m.flags & 15;
@@ -569,13 +567,22 @@ message decode(std::string_view packet)
     const unsigned counts[] = {r.u16(), r.u16(), r.u16()};
     m.name = r.name();
     m.type = static_cast<record_type>(r.u16());
-    if (r.u16() != 1)
+    auto question_class = r.u16();
+    if (expected && (question_class != 1 || !matches(m, *expected, strict)))
+    {
+        return false;
+    }
+    if (question_class != 1)
     {
         malformed();
     }
+    if (truncated)
+    {
+        m.flags |= 0x0200;
+    }
     if (m.flags & 0x0200)
     {
-        return m; // A truncated RR may end mid-field.
+        return true; // A truncated RR may end mid-field.
     }
     for (unsigned section = 0; section < 3; ++section)
     {
@@ -659,7 +666,25 @@ message decode(std::string_view packet)
     {
         malformed();
     }
-    return m;
+    return true;
+}
+} // namespace
+
+message decode(std::string_view packet)
+{
+    message result{};
+    decode_into(result, packet, nullptr, false, false);
+    return result;
+}
+
+std::optional<message> decode_reply(std::string_view packet, const question& expected, bool strict, bool truncated)
+{
+    message result{};
+    if (!decode_into(result, packet, &expected, strict, truncated))
+    {
+        return {};
+    }
+    return result;
 }
 } // namespace wire
 } // namespace pace::dns

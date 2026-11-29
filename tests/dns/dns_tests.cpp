@@ -1,7 +1,9 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "dns/configuration.hpp"
+#include "dns/tcp_pipeline.hpp"
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
 
@@ -11,6 +13,7 @@
 #include <cstddef>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -210,6 +213,11 @@ pace::task<void> nameserver(pace::udp::socket& socket, unsigned& queries)
                 reply[6] = 0;
                 reply[7] = 0;
                 reply.resize(12 + dns_name(hostname).size() + 4);
+                if (hostname == "tcp2.pace.test")
+                {
+                    reply[2] = static_cast<char>(0x81);
+                    reply.resize(2048); // Ignore the EDNS size; the client's datagram buffer truncates it.
+                }
             }
             co_await socket.send_to(pace::as_bytes(reply), packet.sender);
         }
@@ -353,7 +361,13 @@ pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsign
         }
         catch (const std::system_error& e)
         {
-            failed = e.code().category() == pace::dns::error_category() || e.code() == std::errc::timed_out;
+            const std::string_view queried(name);
+            const int expected = queried == "servfail.pace.test"  ? 3
+                                 : queried == "missing.pace.test" ? 4
+                                 : queried == "refused.pace.test" ? 6
+                                                                  : 10;
+            failed = queried == "silent.pace.test" ? e.code() == std::errc::timed_out
+                                                   : e.code() == std::error_code(expected, pace::dns::error_category());
             if (std::string_view(name) == "silent.pace.test")
             {
                 require(e.code() == std::errc::timed_out, "silent DNS lookup did not reach deadline");
@@ -618,6 +632,224 @@ TEST_CASE("DNS resolves A, AAAA and CNAME answers, falls back to TCP and rejects
     io.spawn(tcp_nameserver(tcp_server, tcp_queries));
     io.spawn(nameserver(server, queries));
     io.spawn(checks(io, configuration(server), queries, tcp_queries));
+    io.run();
+}
+
+TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
+{
+    pace::io_context io;
+    auto [listener, udp] = bind_nameservers(io);
+    unsigned queries = 0;
+    io.spawn(nameserver(udp, queries));
+    bool idle_closed = false;
+    auto server = [&]() -> pace::task<void>
+    {
+        auto stream = co_await listener.accept();
+        std::vector<std::string> replies;
+        for (int i = 0; i < 2; ++i)
+        {
+            auto header = co_await stream.read_exact(2);
+            auto question = co_await stream.read_exact(get16(header, 0));
+            std::string name;
+            unsigned type = 0;
+            auto answer = make_reply(question, name, type);
+            std::string frame;
+            put16(frame, answer.size());
+            replies.push_back(frame + answer);
+        }
+        co_await stream.write_all(pace::as_bytes(replies.back()));
+        co_await stream.write_all(pace::as_bytes(replies.front()));
+        std::array<char, 1> byte{};
+        idle_closed = (co_await stream.read_some(pace::as_writable_bytes(byte))) == 0;
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(udp);
+        options.tcp_idle_timeout = 25ms;
+        pace::dns::resolver resolver(io, options);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto first = group.spawn(resolver.query("tcp.pace.test", pace::dns::record_type::a));
+                auto second = co_await resolver.query("tcp2.pace.test", pace::dns::record_type::aaaa);
+                require(second.canonical_name == "tcp2.pace.test", "AAAA reply delivered to wrong waiter");
+                require((co_await first).canonical_name == "tcp.pace.test", "A reply delivered to wrong waiter");
+            }
+        );
+        auto end = pace::deadline::after(1s);
+        while (!idle_closed && !end.expired())
+        {
+            co_await io.sleep_for(5ms);
+        }
+        require(idle_closed, "idle TCP connection stayed open");
+        io.stop();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
+{
+    pace::io_context io;
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    pace::dns::tcp_pipeline pool;
+    pace::cancellation_source cancel;
+    const auto endpoint = listener.local_endpoint();
+    auto question = pace::dns::wire::encode("duplicate.test", pace::dns::record_type::a, false);
+    bool sent = false, canceled = false;
+    auto read_frame = [](pace::tcp::stream& stream) -> pace::task<std::string>
+    {
+        auto prefix = co_await stream.read_exact(2);
+        co_return co_await stream.read_exact(get16(prefix, 0));
+    };
+    auto peer = [&]() -> pace::task<void>
+    {
+        auto stream = co_await listener.accept();
+        auto first = co_await read_frame(stream);
+        sent = true;
+        auto second = co_await read_frame(stream);
+        require(get16(first, 0) != get16(second, 0), "pipeline reused an outstanding ID");
+        cancel.request_cancellation();
+        while (!canceled)
+        {
+            co_await io.sleep_for(1ms);
+        }
+        auto third = co_await read_frame(stream);
+        require(get16(first, 0) != get16(third, 0), "pipeline reused the canceled ID");
+        std::string frames;
+        for (const auto* query : {&first, &third, &second})
+        {
+            std::string name;
+            unsigned type = 0;
+            auto answer = make_reply(*query, name, type);
+            put16(frames, answer.size());
+            frames += answer;
+        }
+        co_await stream.write_all(pace::as_bytes(frames));
+    };
+    auto first = [&]() -> pace::task<void>
+    {
+        try
+        {
+            (void)co_await pace::with_cancellation(cancel.token(), pool.exchange(endpoint, question, false, 1s));
+        }
+        catch (const std::system_error& e)
+        {
+            canceled = e.code() == std::errc::operation_canceled;
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(first());
+                while (!sent)
+                {
+                    co_await io.sleep_for(1ms);
+                }
+                auto second = group.spawn(pool.exchange(endpoint, question, false, 1s));
+                while (!canceled)
+                {
+                    co_await io.sleep_for(1ms);
+                }
+                auto reply = co_await pool.exchange(endpoint, question, false, 1s);
+                require(
+                    reply.records.size() == 1 && (co_await second).records.size() == 1,
+                    "late reply disturbed the pipeline"
+                );
+            }
+        );
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("Uncached UDP queries refresh their ID, source port and question case")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    std::set<unsigned> ids, ports;
+    std::set<std::string> spellings;
+    auto peer = [&]() -> pace::task<void>
+    {
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            auto packet = co_await server.receive(1232);
+            ids.insert(get16(packet.data, 0));
+            ports.insert(packet.sender.port);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            spellings.insert(reply.substr(12, dns_name(name).size()));
+            co_await server.send_to(pace::as_bytes(reply), packet.sender);
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.max_ttl = 0s;
+        options.randomize_case = true;
+        pace::dns::resolver resolver(io, options);
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            (void)co_await resolver.query("randomization.pace.test.", pace::dns::record_type::a);
+        }
+        require(ids.size() > 1 && ports.size() > 1 && spellings.size() > 1, "resolver reused query entropy");
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("UDP retries and discards responses from a different port, ID, name, case, type or class")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    pace::udp::socket other(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    auto peer = [&]() -> pace::task<void>
+    {
+        (void)co_await server.receive(1232);
+        ++queries;
+        // Drop the first query. Only the second attempt can receive an answer.
+        auto packet = co_await server.receive(1232);
+        ++queries;
+        std::string name;
+        unsigned type = 0;
+        auto valid = make_reply(packet.data, name, type);
+        auto wrong = valid;
+        wrong.back() = 1;
+        co_await other.send_to(pace::as_bytes(wrong), packet.sender);
+        const auto end = 12 + dns_name(name).size();
+        for (auto index : std::array<std::size_t, 5>{0, 13, 14, end + 1, end + 3})
+        {
+            auto mismatch = wrong;
+            mismatch[index] ^= index == 14 ? 0x20 : 1;
+            co_await server.send_to(pace::as_bytes(mismatch), packet.sender);
+        }
+        co_await server.send_to(pace::as_bytes(valid), packet.sender);
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.tries = 2;
+        options.timeout = 3s;
+        options.randomize_case = true;
+        pace::dns::resolver resolver(io, options);
+        auto answer = co_await resolver.resolve("source.pace.test.", pace::dns::family::ipv4);
+        require(
+            queries == 2 && contains(answer, pace::dns::family::ipv4, "192.0.2.42"),
+            "response matching or retry failed"
+        );
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
     io.run();
 }
 

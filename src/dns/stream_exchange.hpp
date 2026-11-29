@@ -1,9 +1,15 @@
 #pragma once
 #include <pace/dns/resolver.hpp>
 #include <pace/net/stream_io.hpp>
-#include "dns/wire.hpp"
+#include "dns/transport.hpp"
 
+#include <cstdint>
 #include <map>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
 
 namespace pace::dns
 {
@@ -30,11 +36,6 @@ task<std::string> framed_exchange(Stream& stream, const std::string& question)
 
 namespace pace::dns
 {
-inline std::string endpoint_key(const tcp::endpoint& ep)
-{
-    return "[" + ep.address + "%" + std::to_string(ep.scope_id) + "]:" + std::to_string(ep.port);
-}
-
 /// Each operation owns its stream while suspended. Overlapping questions use independent connections.
 template <byte_stream Stream>
 class stream_pool
