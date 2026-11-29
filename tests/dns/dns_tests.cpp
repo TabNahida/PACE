@@ -885,6 +885,11 @@ TEST_CASE("UDP retries and discards responses from a different port, ID, name, c
         auto wrong = valid;
         wrong.back() = 1;
         co_await other.send_to(pace::as_bytes(wrong), packet.sender);
+        co_await server.send_to(pace::as_bytes(packet.data), packet.sender); // Echoed query, QR clear.
+        co_await server.send_to(pace::as_bytes(std::string_view(valid).substr(0, 13)), packet.sender);
+        auto extra_question = valid;
+        extra_question[5] = 2;
+        co_await server.send_to(pace::as_bytes(extra_question), packet.sender);
         const auto end = 12 + dns_name(name).size();
         for (auto index : std::array<std::size_t, 5>{0, 13, 14, end + 1, end + 3})
         {

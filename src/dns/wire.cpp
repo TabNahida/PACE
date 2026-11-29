@@ -622,6 +622,10 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
     {
         malformed();
     }
+    if (packet.size() < 12)
+    {
+        return false;
+    }
     std::vector<std::uint16_t> names(std::min<std::size_t>(packet.size(), 0x4000));
     reader r{packet, names, 0, packet.size()};
     m.id = r.u16();
@@ -629,19 +633,21 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
     m.rcode = m.flags & 15;
     if (!(m.flags & 0x8000) || (m.flags & 0x7840) || r.u16() != 1)
     {
-        malformed();
-    }
-    const unsigned counts[] = {r.u16(), r.u16(), r.u16()};
-    m.name = r.name();
-    m.type = static_cast<record_type>(r.u16());
-    auto question_class = r.u16();
-    if (expected && (question_class != 1 || !matches(m, *expected, strict)))
-    {
         return false;
     }
-    if (question_class != 1)
+    const unsigned counts[] = {r.u16(), r.u16(), r.u16()};
+    try
     {
-        malformed();
+        m.name = r.name();
+        m.type = static_cast<record_type>(r.u16());
+        if (r.u16() != 1 || (expected && !matches(m, *expected, strict)))
+        {
+            return false;
+        }
+    }
+    catch (const std::system_error&)
+    {
+        return false; // An incomplete echo cannot identify the pending question.
     }
     if (truncated)
     {
@@ -766,7 +772,10 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
 message decode(std::string_view packet)
 {
     message result{};
-    decode_into(result, packet, nullptr, false, false);
+    if (!decode_into(result, packet, nullptr, false, false))
+    {
+        malformed();
+    }
     return result;
 }
 
