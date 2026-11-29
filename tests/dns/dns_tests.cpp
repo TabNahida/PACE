@@ -308,6 +308,12 @@ pace::dns::options configuration(const pace::udp::socket& socket)
     return {.timeout = 150ms, .tries = 1, .servers = "127.0.0.1:" + std::to_string(socket.local_endpoint().port)};
 }
 
+std::optional<pace::dns::result> printer_hosts(std::string_view name, pace::dns::family requested)
+{
+    std::istringstream input("192.0.2.3 printer\n");
+    return pace::dns::read_hosts(input, name, requested);
+}
+
 bool contains(const pace::dns::result& value, pace::dns::family type, std::string_view address)
 {
     for (const auto& item : value.addresses)
@@ -1956,17 +1962,12 @@ TEST_CASE("An original hosts entry precedes every search domain")
     system_config config;
     std::istringstream resolv("search office.test\n");
     read_resolv_conf(resolv, config);
-    auto hosts = [](std::string_view name, family requested)
-    {
-        std::istringstream input("192.0.2.3 printer\n");
-        return read_hosts(input, name, requested);
-    };
     auto expand = [&]
     {
         FAIL_CHECK("hosts hit expanded the search list");
         return candidates("printer", config);
     };
-    auto search = prepare_search("printer", family::any, expand, *hosts);
+    auto search = prepare_search("printer", family::any, expand, printer_hosts);
     REQUIRE(search.local.has_value());
     CHECK(contains(search.local.value(), family::ipv4, "192.0.2.3"));
     CHECK(search.names == std::vector<std::string>{"printer"});
