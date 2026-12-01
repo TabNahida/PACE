@@ -20,7 +20,8 @@ void release_socket(engine& owner, std::uint32_t id)
 std::uint32_t claim_path(connection_state& c, stamp end)
 {
     bool available = false;
-    std::uint32_t id{}, missing_cid{};
+    std::uint32_t id{};
+    std::uint32_t missing_cid{};
     for (auto& [n, p] : c.paths)
     {
         if (p.abandoned || p.validation.socket.state || p.local_ids.empty())
