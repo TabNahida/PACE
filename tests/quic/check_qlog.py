@@ -204,12 +204,14 @@ def validate(paths, rules, multipath=False, failover=False, path_limits=False):
                 for e in events:
                     d = e["data"]
                     for f in d.get("frames", []):
+                        # One packet may announce CIDs for several paths.
                         if e["name"] == "quic:packet_sent" and f["frame_type"] == "path_new_connection_id":
-                            announcements[d["header"]["packet_number"]] = f["path_id"]
+                            announcements.setdefault(d["header"]["packet_number"], set()).add(f["path_id"])
                         if (e["name"] == "quic:packet_received" and f["frame_type"] == "path_ack"
                                 and f["path_id"] == 0):
-                            confirmed.update(path_id for pn, path_id in announcements.items()
-                                             if any(lo <= pn <= hi for lo, hi in f["acked_ranges"]))
+                            for pn, announced in announcements.items():
+                                if any(lo <= pn <= hi for lo, hi in f["acked_ranges"]):
+                                    confirmed |= announced
                         if e["name"] == "quic:packet_sent" and f["frame_type"] == "path_challenge":
                             assert d["header"]["path_id"] in confirmed
             for path_id, route in active.items():
