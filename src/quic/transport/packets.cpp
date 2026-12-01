@@ -116,6 +116,21 @@ bool connection_state::send_packet(
             includes_ack = true;
         }
     }
+    else if (
+        content && !content->unreliable && level == kind::application && !probe && s.ack_at != never
+        && !s.received.empty()
+    )
+    {
+        // Carry a pending 1-RTT ACK on outgoing data rather than in a datagram of its own. A DATAGRAM
+        // frame without a length runs to the end of the packet, so it never carries one.
+        auto ack = s.ack_frame(clock::now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
+        constexpr std::size_t overhead = 4 + 16; // packet number, AEAD tag
+        if (header.size() + overhead + body.size() + ack.size() <= send_mtu(0))
+        {
+            wire::append(body, ack);
+            includes_ack = true;
+        }
+    }
     if (level == kind::initial && (!server() || content))
     {
         const auto overhead = header.size() + 2 + 4 + 16;
