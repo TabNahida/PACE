@@ -804,6 +804,18 @@ std::map<std::uint16_t, buffer> hello_extensions(bytes hello, std::uint16_t& fir
 }
 } // namespace
 
+TEST_CASE("an explicitly selected TLS 1.3 cipher is the only suite in a TLS 1.3 ClientHello")
+{
+    auto cfg = client_config();
+    cfg.tls13_cipher = cipher::chacha20_poly1305;
+    auto client = handshake13::client(cfg, "localhost");
+    const auto hello = client.start();
+    constexpr std::size_t session_id_length_offset = 4 + 2 + 32;
+    const auto list = session_id_length_offset + 1 + hello.data.at(session_id_length_offset);
+    REQUIRE(u16(hello.data, list) == 2);
+    CHECK(u16(hello.data, list + 2) == 0x1303);
+}
+
 TEST_CASE("a ClientHello carries RFC 8701 GREASE in every list and avoids the 256-511 byte range")
 {
     for (bool hybrid : {true, false})

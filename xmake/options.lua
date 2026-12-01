@@ -14,6 +14,6 @@ option("native_tls", {default = false, showmenu = true, description = "Build exp
 option("tls", {default = false, showmenu = true, description = "Enable TLS/HTTPS streams"})
 option("dns", {default = false, showmenu = true, description = "Enable the native asynchronous DNS resolver"})
 option("quic", {default = false, showmenu = true, description = "Enable QUIC (also enabled by http3)"})
-option("quic_backend", {default = "ngtcp2", values = {"ngtcp2", "openssl"}, showmenu = true, description = "QUIC transport implementation"})
+option("quic_backend", {default = "ngtcp2", values = {"ngtcp2", "openssl", "native"}, showmenu = true, description = "QUIC transport implementation"})
 option("http2", {default = false, showmenu = true, description = "Enable HTTP/2 with nghttp2 (enable tls for HTTPS)"})
 option("http3", {default = false, showmenu = true, description = "Enable HTTP/3 with nghttp3 and QUIC"})

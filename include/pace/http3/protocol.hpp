@@ -5,6 +5,15 @@
 #ifdef PACE_HAS_HTTP3
 namespace pace::http3
 {
+// The native transport keeps the selected policies in its per-connection state.
+#ifdef PACE_QUIC_NATIVE
+using transport_connection = quic::native::connection;
+using transport_listener = quic::native::listener;
+#else
+using transport_connection = quic::connection;
+using transport_listener = quic::listener;
+#endif
+
 /// Per-connection bounds for clients and servers, applied to incoming and outgoing messages.
 /// Header byte and field limits and max_requests_per_connection must be nonzero; the two concurrency limits must
 /// be 1-10000. Otherwise the call that receives them throws std::invalid_argument.
@@ -25,27 +34,63 @@ struct limits
     std::size_t max_concurrent_handlers = 32;
 };
 
+/// Owns the negotiated QUIC connection and keeps HTTP/3's critical streams open during
+/// the application protocol. New client-initiated bidirectional streams use application framing.
+class handed_off_connection
+{
+public:
+    transport_connection transport;
+
+private:
+    std::vector<quic::stream> retained_;
+    handed_off_connection(transport_connection, std::vector<quic::stream>);
+    friend task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+        transport_connection,
+        std::string,
+        http::request,
+        limits
+    );
+    friend task<std::optional<handed_off_connection>> serve_for_handoff(transport_connection, http::handler, limits);
+};
+
+/// Perform one HTTP/3 request on a fresh connection. A 2xx response returns the same
+/// connection for application streams. Other responses are returned with an empty handoff.
+/// Both peers must agree on the switch. The client opens application streams after this returns.
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    transport_connection transport,
+    std::string authority,
+    http::request request,
+    limits bounds = {}
+);
+/// Serve one request. After a 2xx response has been acknowledged, return the connection
+/// to the application. A non-2xx response closes the connection and returns nullopt.
+task<std::optional<handed_off_connection>> serve_for_handoff(
+    transport_connection transport,
+    http::handler handle,
+    limits bounds = {}
+);
+
 /// Sends `requests` as one batch of request streams over an established QUIC connection that negotiated ALPN
 /// "h3" and returns the responses in request order. Owns `transport` and closes it after the batch. Bodies are
 /// buffered. Throws std::invalid_argument for another ALPN, an empty authority, an empty or oversized batch, or
 /// an invalid request (including CONNECT); throws if any stream is refused, reset, truncated or malformed.
 task<std::vector<http::response>> async_exchange(
-    quic::connection transport,
+    transport_connection transport,
     std::string authority,
     std::vector<http::request> requests,
     limits bounds = {}
 );
 /// Serves one established connection that negotiated ALPN "h3" until the peer finishes or it fails.
 /// A handler exception becomes a 500 response; connection errors and cancellation propagate.
-task<void> serve_connection(quic::connection transport, http::handler handle, limits bounds = {});
+task<void> serve_connection(transport_connection transport, http::handler handle, limits bounds = {});
 /// Accepts connections on `listener` and serves each one until the listener is closed or the call is canceled.
 /// The listener's server context needs a certificate and ALPN {"h3"}. A failed handshake or connection ends
 /// only itself. Returns after cancelling and joining every accepted connection. `listener` must outlive the call.
-task<void> serve(quic::listener& listener, http::handler handle, limits bounds = {});
+task<void> serve(transport_listener& listener, http::handler handle, limits bounds = {});
 
 /// One GET of `target` over an owned connection; a batch of one for async_exchange().
 inline task<http::response> async_get(
-    quic::connection transport,
+    transport_connection transport,
     std::string authority,
     std::string target = "/",
     limits bounds = {}

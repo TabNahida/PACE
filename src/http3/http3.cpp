@@ -443,7 +443,14 @@ struct session
             {
                 if (auto it = self.transports.find(id); it != self.transports.end())
                 {
-                    it->second.stream.reset(code);
+                    auto& wire = it->second;
+                    wire.stream.reset(code);
+                    // nghttp3 stops unknown unidirectional streams, including HTTP/3 GREASE.
+                    if (!wire.writable() && code == NGHTTP3_H3_STREAM_CREATION_ERROR)
+                    {
+                        wire.read_fin = true;
+                        return;
+                    }
                 }
                 // This bounded batch API reports a refused/malformed stream as a
                 // failed connection; it never returns a fabricated partial response.
@@ -516,7 +523,7 @@ struct session
         }
     }
 
-    task<void> initialize(quic::connection& connection)
+    task<void> initialize(transport_connection& connection)
     {
         std::array<int64_t, 3> ids{};
         for (auto& id : ids)
@@ -577,7 +584,7 @@ struct session
     }
 
     bool submit(
-        quic::connection& connection,
+        transport_connection& connection,
         const std::string& authority,
         std::vector<http::request>& requests,
         std::size_t& next
@@ -586,7 +593,7 @@ struct session
         bool progress = false;
         for (; next < requests.size(); ++next)
         {
-            auto stream = connection.try_open_stream();
+            auto stream = pace::quic::quic_driver::try_open_stream(connection);
             if (!stream)
             {
                 break;
@@ -652,10 +659,10 @@ struct session
         ));
     }
 
-    bool receive(quic::connection& connection)
+    bool receive(transport_connection& connection)
     {
         bool progress = false;
-        while (auto stream = connection.try_accept_stream())
+        while (auto stream = pace::quic::quic_driver::try_accept_stream(connection))
         {
             if ((!server && !stream->is_unidirectional()) || transports.size() >= bounds.max_concurrent_streams + 16)
             {
@@ -675,7 +682,7 @@ struct session
             // A busy stream must not starve control/QPACK or other requests.
             for (unsigned batch = 0; batch < 16; ++batch)
             {
-                const auto size = wire.stream.try_read(pace::as_writable_bytes(bytes));
+                const auto size = pace::quic::quic_driver::try_read(wire.stream, pace::as_writable_bytes(bytes));
                 if (!size)
                 {
                     break;
@@ -690,7 +697,7 @@ struct session
                 // The transport extends QUIC receive credit when try_read consumes the
                 // plaintext. QPACK dynamic decoding is disabled above.
                 progress = true;
-                if (!*size)
+                if (!*size || wire.read_fin)
                 {
                     wire.read_fin = true;
                     break;
@@ -731,8 +738,10 @@ struct session
                 {
                     continue;
                 }
-                const auto n =
-                    wire.stream.try_write({reinterpret_cast<const std::byte*>(vectors[i].base), vectors[i].len});
+                const auto n = pace::quic::quic_driver::try_write(
+                    wire.stream,
+                    {reinterpret_cast<const std::byte*>(vectors[i].base), vectors[i].len}
+                );
                 written += n;
                 if (n < vectors[i].len)
                 {
@@ -758,6 +767,16 @@ struct session
         return progress;
     }
 
+    std::vector<quic::stream> take_streams()
+    {
+        std::vector<quic::stream> retained;
+        for (auto& [id, wire] : transports)
+        {
+            retained.push_back(std::move(wire.stream));
+        }
+        return retained;
+    }
+
     void acknowledge()
     {
         for (auto it = transports.begin(); it != transports.end();)
@@ -765,10 +784,20 @@ struct session
             auto& [id, wire] = *it;
             if (!wire.writable())
             {
+                if (wire.read_fin)
+                {
+                    const auto result = nghttp3_conn_close_stream(native, id, NGHTTP3_H3_NO_ERROR);
+                    if (result != NGHTTP3_ERR_STREAM_NOT_FOUND)
+                    {
+                        checked(result);
+                    }
+                    it = transports.erase(it);
+                    continue;
+                }
                 ++it;
                 continue;
             }
-            const auto pending = wire.stream.pending_write_bytes();
+            const auto pending = pace::quic::quic_driver::pending_write_bytes(wire.stream);
             // Both QUIC backends retain send buffers through the contiguous ACK
             // frontier. nghttp3 retains body references until this frontier.
             const auto acknowledged = wire.written - pending;
@@ -791,7 +820,7 @@ struct session
     }
 };
 
-void require_h3(const quic::connection& transport)
+void require_h3(const transport_connection& transport)
 {
     if (transport.selected_protocol() != "h3")
     {
@@ -799,7 +828,7 @@ void require_h3(const quic::connection& transport)
     }
 }
 
-task<void> isolated(quic::connection connection, http::handler handle, limits bounds)
+task<void> isolated(transport_connection connection, http::handler handle, limits bounds)
 {
     try
     {
@@ -810,16 +839,15 @@ task<void> isolated(quic::connection connection, http::handler handle, limits bo
         // A malformed peer does not stop the listener.
     }
 }
-} // namespace
 
-task<std::vector<http::response>> async_exchange(
-    quic::connection transport,
+task<std::vector<http::response>> run_client(
+    session& state,
+    transport_connection& transport,
     std::string authority,
     std::vector<http::request> requests,
-    limits bounds
+    bool handoff
 )
 {
-    session state(false, bounds);
     state.validate_batch(authority, requests);
     require_h3(transport);
     try
@@ -827,13 +855,16 @@ task<std::vector<http::response>> async_exchange(
         co_await state.initialize(transport);
         state.responses.resize(requests.size());
         std::size_t next = 0;
-        while (state.completed < state.responses.size())
+        for (;;)
         {
             bool progress = state.submit(transport, authority, requests, next);
-            progress = state.receive(transport) || progress;
+            if (state.completed < state.responses.size())
+            {
+                progress = state.receive(transport) || progress;
+            }
             progress = state.flush() || progress;
             state.acknowledge();
-            if (state.completed == state.responses.size())
+            if (state.completed == state.responses.size() && (!handoff || state.streams.empty()))
             {
                 break;
             }
@@ -843,10 +874,9 @@ task<std::vector<http::response>> async_exchange(
             }
             else
             {
-                co_await transport.wait_events();
+                co_await pace::quic::quic_driver::wait_events(transport);
             }
         }
-        transport.close(NGHTTP3_H3_NO_ERROR);
         co_return std::move(state.responses);
     }
     catch (...)
@@ -856,10 +886,11 @@ task<std::vector<http::response>> async_exchange(
     }
 }
 
-task<void> serve_connection(quic::connection transport, http::handler handle, limits bounds)
+task<bool> run_server(session& state, transport_connection& transport, http::handler handle, bool handoff)
 {
     require_h3(transport);
-    session state(true, bounds);
+    const auto& bounds = state.bounds;
+    bool dispatched = false, accepted = false;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
         transport.context(),
         std::move(handle),
@@ -873,7 +904,9 @@ task<void> serve_connection(quic::connection transport, http::handler handle, li
         co_await state.initialize(transport);
         for (;;)
         {
-            bool progress = state.receive(transport);
+            // Once the handoff request is dispatched, leave subsequent incoming
+            // streams in QUIC's accept queue, even while the response is awaiting ACK.
+            bool progress = (!handoff || !dispatched) && state.receive(transport);
             if (dispatch->failure)
             {
                 std::rethrow_exception(dispatch->failure);
@@ -888,6 +921,7 @@ task<void> serve_connection(quic::connection transport, http::handler handle, li
                 }
                 if (state.streams.contains(result.id))
                 {
+                    accepted = result.response.status >= 200 && result.response.status < 300;
                     state.respond(result.id, std::move(result.response));
                 }
                 progress = true;
@@ -902,6 +936,7 @@ task<void> serve_connection(quic::connection transport, http::handler handle, li
                 {
                     continue;
                 }
+                dispatched = true;
                 auto request = std::move(found->second.request);
                 found->second.request.method = request.method;
                 progress = true;
@@ -923,20 +958,32 @@ task<void> serve_connection(quic::connection transport, http::handler handle, li
             }
             progress = state.flush() || progress;
             state.acknowledge();
+            if (handoff && dispatched && state.streams.empty())
+            {
+                break;
+            }
             if (progress)
             {
                 co_await transport.context().yield();
             }
             else
             {
-                co_await transport.wait_events();
+                co_await pace::quic::quic_driver::wait_events(transport);
             }
         }
     }
     catch (const std::system_error& error)
     {
         transport.close(NGHTTP3_H3_NO_ERROR);
-        if (error.code() != std::errc::connection_aborted)
+        // A client may close immediately after receiving a rejection, before its
+        // final transport ACK arrives. Never publish a successful handoff on EOF.
+        const bool rejection_sent =
+            handoff && !accepted
+            && std::ranges::any_of(
+                state.transports,
+                [](const auto& entry) { return !entry.second.stream.is_unidirectional() && entry.second.write_fin; }
+            );
+        if (error.code() != std::errc::connection_aborted || (handoff && !rejection_sent))
         {
             failure = std::current_exception();
         }
@@ -952,9 +999,76 @@ task<void> serve_connection(quic::connection transport, http::handler handle, li
     {
         std::rethrow_exception(failure);
     }
+    co_return accepted;
+}
+} // namespace
+
+handed_off_connection::handed_off_connection(transport_connection connection, std::vector<quic::stream> retained)
+    : transport(std::move(connection))
+    , retained_(std::move(retained))
+{
 }
 
-task<void> serve(quic::listener& listener, http::handler handle, limits bounds)
+task<std::vector<http::response>> async_exchange(
+    transport_connection transport,
+    std::string authority,
+    std::vector<http::request> requests,
+    limits bounds
+)
+{
+    session state(false, bounds);
+    auto responses = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
+    transport.close(NGHTTP3_H3_NO_ERROR);
+    co_return responses;
+}
+
+task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
+    transport_connection transport,
+    std::string authority,
+    http::request request,
+    limits bounds
+)
+{
+    session state(false, bounds);
+    std::vector<http::request> requests;
+    requests.push_back(std::move(request));
+    auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), true);
+    auto& response = replies.front();
+    std::optional<handed_off_connection> next;
+    if (response.status >= 200 && response.status < 300)
+    {
+        next = handed_off_connection(std::move(transport), state.take_streams());
+    }
+    else
+    {
+        transport.close(NGHTTP3_H3_NO_ERROR);
+    }
+    co_return std::make_pair(std::move(response), std::move(next));
+}
+
+task<void> serve_connection(transport_connection transport, http::handler handle, limits bounds)
+{
+    session state(true, bounds);
+    co_await run_server(state, transport, std::move(handle), false);
+}
+
+task<std::optional<handed_off_connection>> serve_for_handoff(
+    transport_connection transport,
+    http::handler handle,
+    limits bounds
+)
+{
+    bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
+    session state(true, bounds);
+    if (co_await run_server(state, transport, std::move(handle), true))
+    {
+        co_return handed_off_connection(std::move(transport), state.take_streams());
+    }
+    transport.close(NGHTTP3_H3_NO_ERROR);
+    co_return std::nullopt;
+}
+
+task<void> serve(transport_listener& listener, http::handler handle, limits bounds)
 {
     co_await pace::http::serve_group(
         [&](task_group& group) -> task<void>
@@ -963,7 +1077,7 @@ task<void> serve(quic::listener& listener, http::handler handle, limits bounds)
             {
                 try
                 {
-                    (void)group.spawn(isolated(co_await listener.accept(), handle, bounds));
+                    (void)group.spawn(isolated(co_await quic::quic_driver::accept(listener), handle, bounds));
                 }
                 catch (const std::system_error& error)
                 {

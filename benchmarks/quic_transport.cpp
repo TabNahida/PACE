@@ -1,5 +1,6 @@
 // Linux loopback benchmark. Both peers share one reactor and one process.
 #include <pace/quic/connection.hpp>
+#include <pace/runtime.hpp>
 
 #include <algorithm>
 #include <array>
@@ -20,7 +21,7 @@ task<void> read_checked(quic::stream& s, size_t remaining, char expected)
     std::array<char, chunk> buffer;
     while (remaining)
     {
-        auto n = co_await s.read_some(std::span(buffer).first(std::min(remaining, buffer.size())));
+        auto n = co_await s.read_some(as_writable_bytes(std::span(buffer).first(std::min(remaining, buffer.size()))));
         if (!n || !std::all_of(buffer.begin(), buffer.begin() + n, [expected](char c) { return c == expected; }))
         {
             throw std::runtime_error("payload mismatch or early FIN");
@@ -38,7 +39,7 @@ task<void> server(quic::listener& listener, bool latency)
         for (int i = 0; i < samples + warmup; ++i)
         {
             co_await read_checked(stream, 64, 'x');
-            co_await stream.write_all("a");
+            co_await stream.write_all(as_bytes("a"));
         }
     }
     else
@@ -46,13 +47,10 @@ task<void> server(quic::listener& listener, bool latency)
         for (auto size : {chunk * 64, bulk})
         {
             co_await read_checked(stream, size, 'x');
-            co_await stream.write_all("a");
+            co_await stream.write_all(as_bytes("a"));
         }
     }
-    while (stream.pending_write_bytes())
-    {
-        co_await stream.wait_events();
-    }
+    co_await stream.drain();
 }
 
 task<void> client(quic::connection& connection, udp::endpoint peer, bool latency)
@@ -67,7 +65,7 @@ task<void> client(quic::connection& connection, udp::endpoint peer, bool latency
         for (int i = -warmup; i < samples; ++i)
         {
             auto start = Clock::now();
-            co_await stream.write_all(bytes);
+            co_await stream.write_all(as_bytes(bytes));
             co_await read_checked(stream, 1, 'a');
             if (i >= 0)
             {
@@ -84,7 +82,7 @@ task<void> client(quic::connection& connection, udp::endpoint peer, bool latency
             auto start = Clock::now();
             for (size_t sent = 0; sent < size; sent += chunk)
             {
-                co_await stream.write_all(bytes);
+                co_await stream.write_all(as_bytes(bytes));
             }
             co_await read_checked(stream, 1, 'a');
             if (size == bulk)

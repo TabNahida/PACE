@@ -1,4 +1,5 @@
 #include <pace/http3/protocol.hpp>
+#include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -102,6 +103,8 @@ pace::task<void> batch_client(fixture& test, bool& complete)
 {
     pace::quic::connection connection(test.io, test.client);
     co_await connection.connect(test.listener->local_endpoint(), "localhost");
+    auto extension = co_await connection.open_stream(pace::quic::stream_type::unidirectional);
+    co_await extension.write_all(pace::as_bytes("!")); // RFC 9114 reserved stream type 0x21
     auto replies = co_await pace::http3::async_exchange(std::move(connection), "localhost", requests());
     require(replies.size() == 5, "batch result count");
     for (const auto& reply : replies)
@@ -230,7 +233,7 @@ pace::task<void> raw_server(fixture& test, bool malformed)
         {
             for (;;)
             {
-                co_await connection.wait_events();
+                co_await pace::quic::quic_driver::wait_events(connection);
             }
         }
         catch (const std::system_error&)
@@ -686,7 +689,7 @@ pace::task<void> silent_server(fixture& test, bool stop)
         {
             for (;;)
             {
-                co_await connection.wait_events();
+                co_await pace::quic::quic_driver::wait_events(connection);
             }
         }
         catch (const std::system_error&)
@@ -789,6 +792,89 @@ std::filesystem::path certificates()
     return pace::test::certificates();
 }
 } // namespace
+
+TEST_CASE("one HTTP/3 request can hand the same connection to an application stream")
+{
+    for (const auto status : {200U, 403U, 425U})
+    {
+        CAPTURE(status);
+        fixture test(certificates());
+        bool client_done = false, server_done = false;
+        test_signal reply_acked{test.io};
+        auto finish = [&]
+        {
+            if (client_done && server_done)
+            {
+                test.io.stop();
+            }
+        };
+        auto server = [&]() -> pace::task<void>
+        {
+            auto transport = co_await test.listener->accept();
+            auto handoff = co_await pace::http3::serve_for_handoff(
+                std::move(transport),
+                [status](pace::http::request r) -> pace::task<pace::http::response>
+                {
+                    require(r.target == "/open" && r.body == "hello", "handoff request");
+                    require(status != 425, "unsafe early request reached handler");
+                    co_return pace::http::response{.status = status, .body = "decision"};
+                }
+            );
+            require(handoff.has_value() == (status == 200), "server handoff decision");
+            if (handoff)
+            {
+                auto s = co_await handoff->transport.accept_stream();
+                while (s.is_unidirectional())
+                {
+                    s = co_await handoff->transport.accept_stream();
+                }
+                std::array<std::byte, 4> raw{};
+                co_await pace::read_exact(s, raw);
+                require(
+                    std::ranges::equal(raw, pace::as_bytes(std::string_view("\x44\x01hi", 4))),
+                    "raw stream prefix and payload"
+                );
+                co_await s.write_all(pace::as_bytes("ok"));
+                s.finish_write();
+                co_await s.drain();
+                reply_acked.set();
+            }
+            server_done = true;
+            finish();
+        };
+        auto client = [&]() -> pace::task<void>
+        {
+            pace::quic::connection c(test.io, test.client);
+            co_await c.connect(test.listener->local_endpoint(), "localhost");
+            pace::http::request request{.method = "POST", .target = "/open", .body = "hello"};
+            if (status == 425)
+            {
+                request.headers.push_back({"Early-Data", "1"});
+            }
+            auto [response, handoff] =
+                co_await pace::http3::exchange_for_handoff(std::move(c), "localhost", std::move(request));
+            require(response.status == status && handoff.has_value() == (status == 200), "client handoff decision");
+            if (handoff)
+            {
+                auto s = co_await handoff->transport.open_stream();
+                require(s.id() == 4, "first stream after HTTP request");
+                co_await s.write_all(pace::as_bytes(std::string_view("\x44\x01hi", 4)));
+                s.finish_write();
+                std::array<std::byte, 2> raw{};
+                co_await pace::read_exact(s, raw);
+                require(std::ranges::equal(raw, pace::as_bytes("ok")), "raw stream response");
+                co_await reply_acked.wait();
+            }
+            client_done = true;
+            finish();
+        };
+        test.io.spawn(server());
+        test.io.spawn(client());
+        test.io.run();
+        CHECK(client_done);
+        CHECK(server_done);
+    }
+}
 
 TEST_CASE("HTTP/3 batch exchange and single GET over IPv4")
 {

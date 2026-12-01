@@ -1,0 +1,624 @@
+#include "quic/transport/state.hpp"
+
+#include <cstring>
+#include <iterator>
+#include <limits>
+
+namespace pace::quic::native
+{
+void assembler::insert(std::uint64_t offset, bytes data)
+{
+    const auto end = offset + data.size();
+    if (end <= next || data.empty())
+    {
+        return;
+    }
+    // Insert only uncovered intervals. Duplicate fragments never inflate the receive buffer.
+    auto pos = std::max(next, offset);
+    auto it = parts.lower_bound(pos);
+    if (it != parts.begin())
+    {
+        auto prev = std::prev(it);
+        pos = std::max(pos, prev->first + prev->second.size());
+    }
+    while (pos < end)
+    {
+        const auto stop = it == parts.end() ? end : std::min(end, it->first);
+        if (pos < stop)
+        {
+            auto gap = data.subspan(static_cast<std::size_t>(pos - offset), static_cast<std::size_t>(stop - pos));
+            if (parts.size() >= 8192)
+            {
+                throw wire::error(1, "too many noncontiguous QUIC fragments");
+            }
+            parts.emplace_hint(it, pos, buffer(gap.begin(), gap.end()));
+            pos = stop;
+        }
+        if (pos < end)
+        {
+            pos = std::max(pos, it->first + it->second.size());
+            ++it;
+        }
+    }
+}
+
+buffer assembler::pop()
+{
+    auto it = parts.begin();
+    if (it == parts.end() || it->first != next)
+    {
+        return {};
+    }
+    auto data = std::move(it->second);
+    parts.erase(it);
+    next += data.size();
+    return data;
+}
+
+bool receive_window::advance(std::uint64_t amount, micros rtt, std::uint64_t cap)
+{
+    consumed += amount;
+    if (limit - consumed > size / 2)
+    {
+        return false;
+    }
+    const auto now = clock::now();
+    if (now - updated < 2 * rtt)
+    {
+        size = std::min(cap, size * 2);
+    }
+    updated = now;
+    limit = std::min(wire::maximum, consumed + size);
+    return true;
+}
+
+bool receive_window::release_credit(std::uint64_t blocked_limit)
+{
+    // A blocked sender can use credit we would normally batch until half the
+    // receive window has been consumed. Preserve the configured buffer bound.
+    const auto available = std::min(wire::maximum, consumed + size);
+    if (blocked_limit != limit || available <= limit)
+    {
+        return false;
+    }
+    limit = available;
+    return true;
+}
+
+buffer control(std::initializer_list<std::uint64_t> fields)
+{
+    buffer result;
+    for (auto value : fields)
+    {
+        wire::varint(result, value);
+    }
+    return result;
+}
+
+std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bool sending)
+{
+    if (auto it = streams.find(id); it != streams.end())
+    {
+        return it->second;
+    }
+    const bool uni = (id & 2) != 0;
+    const bool ours = (id & 1) == server();
+    const auto ordinal = id / 4;
+    if (ours && ordinal >= opened[uni])
+    {
+        throw wire::error(5, "unopened local QUIC stream");
+    }
+    if (!ours && ordinal >= (uni ? local.max_uni : local.max_bidi))
+    {
+        throw wire::error(4, "QUIC stream limit exceeded");
+    }
+    auto stream = std::make_shared<stream_buffer>();
+    stream->id = id;
+    stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
+    streams.emplace(id, stream);
+    if (!ours && !sending)
+    {
+        incoming.push_back(stream);
+        stream->announced = true;
+    }
+    return stream;
+}
+
+std::shared_ptr<stream_buffer> connection_state::new_stream(stream_type type)
+{
+    if (type != stream_type::unidirectional && type != stream_type::bidirectional)
+    {
+        throw std::invalid_argument("invalid QUIC stream type");
+    }
+    const bool uni = type == stream_type::unidirectional;
+    const auto limit = uni ? remote.max_uni : remote.max_bidi;
+    if (opened[uni] >= limit)
+    {
+        if (streams_blocked_at[uni] != limit)
+        {
+            enqueue(kind::application, control({uni ? 0x17U : 0x16U, limit}));
+            streams_blocked_at[uni] = limit;
+        }
+        return {};
+    }
+    const auto id = 4 * opened[uni]++ + (uni ? 2 : 0) + static_cast<unsigned>(server());
+    return stream_for(id, true);
+}
+
+void connection_state::stream_frame(const wire::frame& f, bool early)
+{
+    const bool ours = (f.id & 1) == server();
+    if ((f.id & 2) && ours)
+    {
+        throw wire::error(5, "peer wrote to a send-only QUIC stream");
+    }
+    auto s = stream_for(f.id);
+    if (!ours && !s->announced)
+    {
+        incoming.push_back(s);
+        s->announced = true;
+    }
+    const auto end = f.offset + f.data.size();
+    if ((s->final_size && (end > *s->final_size || ((f.fin || f.type == 4) && end != *s->final_size)))
+        || ((f.fin || f.type == 4) && end < s->highest))
+    {
+        throw wire::error(6, "inconsistent QUIC final size");
+    }
+    const auto delta = end - std::min(end, s->highest);
+    if (end > s->window.limit || delta > window.limit - total_received)
+    {
+        throw wire::error(3, "QUIC receive credit exceeded");
+    }
+    if (early && delta > handshake_engine().early_data_limit() - early_received)
+    {
+        throw wire::error(10, "QUIC ticket early-data limit exceeded");
+    }
+    if (early)
+    {
+        early_received += delta;
+        s->early = true;
+    }
+    s->highest = std::max(s->highest, end);
+    total_received += delta;
+    if (f.fin || f.type == 4)
+    {
+        s->final_size = end;
+    }
+    if (f.type == 4)
+    {
+        s->receive_reset = true;
+    }
+    if (s->reset || s->receive_reset || s->released)
+    {
+        consumed(*s, s->highest - s->window.consumed);
+        return;
+    }
+    s->fragments.insert(f.offset, f.data);
+    for (auto part = s->fragments.pop(); !part.empty(); part = s->fragments.pop())
+    {
+        s->ready.push_back(std::move(part));
+    }
+}
+
+void connection_state::consumed(stream_buffer& s, std::uint64_t n)
+{
+    if (s.window.advance(n, srtt, 4 * stream_window) && !s.final_size)
+    {
+        enqueue(kind::application, control({0x11, s.id, s.window.limit}));
+    }
+    if (window.advance(n, srtt, 4 * connection_window))
+    {
+        enqueue(kind::application, control({0x10, window.limit}));
+    }
+    const bool uni = (s.id & 2) != 0;
+    const bool ours = (s.id & 1) == server();
+    const bool receive_complete = (uni && ours) || s.final_size.has_value();
+    const bool send_complete = (uni && !ours) || s.send_reset || (s.fin_acked && s.acknowledged == s.total);
+    if (!s.released || !receive_complete || !send_complete || !streams.contains(s.id))
+    {
+        return;
+    }
+    if (!ours)
+    {
+        auto& limit = uni ? local.max_uni : local.max_bidi;
+        if (limit < (std::uint64_t{1} << 60))
+        {
+            enqueue(kind::application, control({uni ? 0x13U : 0x12U, ++limit}));
+        }
+    }
+    // Coalesce closed IDs by initiator and direction, so late retransmissions cannot reopen streams.
+    auto& ranges = closed_streams[s.id % 4];
+    auto first = s.id / 4;
+    auto last = first;
+    auto it = ranges.lower_bound(first);
+    if (it != ranges.end() && it->first == first + 1)
+    {
+        last = it->second;
+        it = ranges.erase(it);
+    }
+    if (it != ranges.begin())
+    {
+        auto prev = std::prev(it);
+        if (prev->second + 1 == first)
+        {
+            first = prev->first;
+            ranges.erase(prev);
+        }
+    }
+    ranges.emplace_hint(it, first, last);
+    streams.erase(s.id);
+}
+
+bool connection_state::stream_closed(std::uint64_t id) const
+{
+    const auto& ranges = closed_streams[id % 4];
+    auto it = ranges.upper_bound(id / 4);
+    return it != ranges.begin() && std::prev(it)->second >= id / 4;
+}
+
+void connection_state::release(stream_buffer& s)
+{
+    s.released = true;
+    const bool uni = (s.id & 2) != 0;
+    const bool ours = (s.id & 1) == server();
+    if (!s.finish && !s.send_reset && (!uni || ours))
+    {
+        s.send_reset = true;
+        enqueue(kind::application, control({4, s.id, 0, s.total}));
+    }
+    if (!s.final_size && !s.reset && (!uni || !ours))
+    {
+        enqueue(kind::application, control({5, s.id, 0}));
+    }
+    s.ready.clear();
+    s.fragments.parts.clear();
+    consumed(s, s.highest - s.window.consumed);
+}
+
+void stream_buffer::acknowledge(std::uint64_t offset, std::size_t length)
+{
+    if (!length)
+    {
+        return;
+    }
+    // A transmission is reported once, even if its packet was retransmitted. Merge adjacent
+    // acknowledged byte ranges before advancing the contiguous frontier exposed to HTTP/3.
+    auto end = offset + length;
+    auto next = acknowledged_ranges.lower_bound(offset);
+    if (next != acknowledged_ranges.end() && next->first == end)
+    {
+        end = next->second;
+        next = acknowledged_ranges.erase(next);
+    }
+    if (offset == acknowledged)
+    {
+        acknowledged = end;
+        return;
+    }
+    if (next != acknowledged_ranges.begin())
+    {
+        auto previous = std::prev(next);
+        if (previous->second == offset)
+        {
+            previous->second = end;
+            return;
+        }
+    }
+    acknowledged_ranges.emplace_hint(next, offset, end);
+}
+
+void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level)
+{
+    auto& pending = space(level).pending;
+    if (fin && data.empty() && !pending.empty())
+    {
+        // Only a never-sent frame can gain FIN. An ACK for an earlier copy
+        // must never acknowledge a FIN the peer has not received.
+        auto& last = *pending.back();
+        if (!last.latest_packet && !last.done && last.bytes && last.stream.lock().get() == &s
+            && last.offset + last.bytes == s.total)
+        {
+            last.data.front() |= 1;
+            last.fin = s.finish = true;
+            return;
+        }
+    }
+    auto payload = control({fin ? 15U : 14U, s.id, s.total});
+    wire::vector(payload, data);
+    enqueue(level, std::move(payload), streams.at(s.id), data.size(), fin, s.total);
+    s.total += data.size();
+    total_sent += data.size();
+    buffered_send += data.size();
+    s.finish |= fin;
+}
+
+// A queued transmission may outlive its path or be retried after an MTU reduction.
+// Replace the old STREAM frame once, even when copies of it are still in flight.
+bool connection_state::fit_application_frame(packet_space& s, const item& original, std::size_t mtu)
+{
+    const auto room = mtu - short_header_budget;
+    if (original->data.size() <= room)
+    {
+        return true;
+    }
+    if (original->unreliable)
+    {
+        --queued_datagrams;
+        s.pending.pop_front();
+        return false;
+    }
+    wire::reader reader{original->data};
+    const auto frame = wire::read_frame(reader, kind::application);
+    if (frame.type < 8 || frame.type > 15)
+    {
+        throw std::logic_error("oversized QUIC control frame");
+    }
+    original->done = true;
+    s.pending.pop_front();
+    // Traverse in reverse so the lowest offset is sent first.
+    auto end = frame.data.size();
+    while (end)
+    {
+        const auto length = std::min(end, room - stream_frame_budget); // type, stream ID, offset, and length varints
+        const auto begin = end - length;
+        const auto offset = frame.offset + begin;
+        const bool fin = frame.fin && end == frame.data.size();
+        auto payload = control({fin ? 15U : 14U, frame.id, offset});
+        wire::vector(payload, frame.data.subspan(begin, length));
+        s.pending.push_front(
+            std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin})
+        );
+        end = begin;
+    }
+    return false;
+}
+
+stream_state::~stream_state()
+{
+    if (owner->open && owner->owner->open && !owner->owner->io.stopped())
+    {
+        try
+        {
+            owner->release(*data);
+        }
+        catch (...)
+        {
+            owner->fail(std::current_exception());
+        }
+    }
+}
+
+void stream_state::check() const
+{
+    owner->check();
+    if (data->reset)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+}
+
+namespace
+{
+std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out)
+{
+    state.check();
+    auto& s = *state.data;
+    if ((s.id & 2) && (s.id & 1) == state.owner->server())
+    {
+        throw std::logic_error("cannot read send-only QUIC stream");
+    }
+    if (s.receive_reset)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+    if (out.empty())
+    {
+        return 0;
+    }
+    if (s.ready.empty())
+    {
+        return s.final_size && s.window.consumed == *s.final_size ? std::optional<std::size_t>(0) : std::nullopt;
+    }
+    const auto& first = s.ready.front();
+    const auto n = std::min(out.size(), first.size() - s.position);
+    std::memcpy(out.data(), first.data() + s.position, n);
+    s.position += n;
+    if (s.position == first.size())
+    {
+        s.position = 0;
+        s.ready.pop_front();
+    }
+    state.owner->consumed(s, n);
+    return n;
+}
+
+std::size_t write(stream_state& state, std::span<const std::byte> in)
+{
+    state.check();
+    auto& c = *state.owner;
+    auto& s = *state.data;
+    if (s.send_reset)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+    if (s.finish || ((s.id & 2) && (s.id & 1) != c.server()))
+    {
+        throw std::logic_error("invalid QUIC stream write");
+    }
+    auto n = std::min<std::uint64_t>(
+        {in.size(),
+         s.send_limit - s.total,
+         c.remote.max_data - c.total_sent,
+         connection_window - c.buffered_send,
+         stream_window - (s.total - s.acknowledged),
+         c.largest_send_mtu() - short_header_budget - stream_frame_budget}
+    );
+    if (n)
+    {
+        c.send_stream(s, {reinterpret_cast<const std::uint8_t*>(in.data()), static_cast<std::size_t>(n)}, false);
+    }
+    else if (!in.empty())
+    {
+        if (s.total == s.send_limit && s.blocked_at != s.send_limit)
+        {
+            c.enqueue(kind::application, control({0x15, s.id, s.send_limit}));
+            s.blocked_at = s.send_limit;
+        }
+        if (c.total_sent == c.remote.max_data && c.blocked_at != c.remote.max_data)
+        {
+            c.enqueue(kind::application, control({0x14, c.remote.max_data}));
+            c.blocked_at = c.remote.max_data;
+        }
+    }
+    return static_cast<std::size_t>(n);
+}
+} // namespace
+
+stream::stream(std::shared_ptr<stream_state> state)
+    : state_(std::move(state))
+{
+}
+
+stream::stream(stream&&) noexcept = default;
+stream& stream::operator=(stream&&) noexcept = default;
+stream::~stream() = default;
+
+std::uint64_t stream::id() const noexcept
+{
+    return state_->data->id;
+}
+
+bool stream::is_unidirectional() const noexcept
+{
+    return (id() & 2) != 0;
+}
+
+bool stream::is_local() const noexcept
+{
+    return (id() & 1) == state_->owner->server();
+}
+
+io_context& stream::context() const noexcept
+{
+    return state_->owner->owner->io;
+}
+
+bool stream::received_early_data() const noexcept
+{
+    return state_ && state_->data->early;
+}
+
+std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
+{
+    guard operation(state_->reading);
+    return read(*state_, buffer);
+}
+
+std::size_t stream::try_write(std::span<const std::byte> bytes)
+{
+    guard operation(state_->writing);
+    return write(*state_, bytes);
+}
+
+task<std::size_t> stream::read_some(std::span<std::byte> buffer)
+{
+    auto state = state_;
+    guard operation(state->reading);
+    for (;;)
+    {
+        if (auto n = read(*state, buffer))
+        {
+            co_return *n;
+        }
+        co_await state->owner->events.wait();
+    }
+}
+
+task<void> stream::write_all(std::span<const std::byte> bytes)
+{
+    auto state = state_;
+    guard operation(state->writing);
+    while (!bytes.empty())
+    {
+        auto n = write(*state, bytes);
+        bytes = bytes.subspan(n);
+        if (!n)
+        {
+            co_await state->owner->events.wait();
+        }
+    }
+}
+
+task<void> stream::wait_events()
+{
+    auto state = state_;
+    state->check();
+    co_await state->owner->events.wait();
+    state->check();
+}
+
+std::uint64_t stream::pending_write_bytes() const
+{
+    state_->check();
+    return state_->data->total - state_->data->acknowledged;
+}
+
+void stream::finish_write()
+{
+    guard operation(state_->writing);
+    state_->check();
+    if (is_unidirectional() && !is_local())
+    {
+        throw std::logic_error("cannot finish receive-only QUIC stream");
+    }
+    if (state_->data->send_reset)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+    if (!state_->data->finish)
+    {
+        state_->owner->send_stream(*state_->data, {}, true);
+    }
+}
+
+task<void> stream::shutdown_write()
+{
+    finish_write();
+    co_return;
+}
+
+void stream::close() noexcept
+{
+    reset();
+}
+
+void stream::reset(std::uint64_t application_error) noexcept
+{
+    if (!state_ || state_->data->reset)
+    {
+        return;
+    }
+    auto& c = *state_->owner;
+    state_->data->reset = true;
+    state_->data->send_reset = true;
+    try
+    {
+        if (c.open)
+        {
+            if (!is_unidirectional() || is_local())
+            {
+                c.enqueue(kind::application, control({4, id(), application_error, state_->data->total}));
+            }
+            if (!is_unidirectional() || !is_local())
+            {
+                c.enqueue(kind::application, control({5, id(), application_error}));
+            }
+        }
+    }
+    catch (...)
+    {
+        c.fail(std::current_exception());
+    }
+    c.events.notify();
+}
+} // namespace pace::quic::native

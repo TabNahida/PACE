@@ -1,0 +1,1065 @@
+#include "quic/transport/state.hpp"
+
+#include <iterator>
+#include <limits>
+
+namespace pace::quic::native
+{
+bool same(bytes a, bytes b)
+{
+    return std::ranges::equal(a, b);
+}
+
+template <bool Trace>
+bool connection_state::send_on(std::uint32_t id, bytes payload, item content, packet_probe purpose)
+{
+    if (!id)
+    {
+        return send_packet<Trace>(kind::application, payload, std::move(content), nullptr, {}, purpose);
+    }
+    const auto route = route_for(id);
+    return send_packet<Trace>(
+        kind::application,
+        payload,
+        std::move(content),
+        &route,
+        paths.at(id).peer_ids.begin()->second.id,
+        purpose
+    );
+}
+
+template bool connection_state::send_on<true>(std::uint32_t, bytes, item, packet_probe);
+template bool connection_state::send_on<false>(std::uint32_t, bytes, item, packet_probe);
+
+template <bool Trace>
+bool connection_state::send_packet(
+    kind level,
+    bytes payload,
+    item content,
+    const path_view* probe,
+    bytes probe_cid,
+    packet_probe purpose
+)
+{
+    std::optional<path_view> surviving;
+    if (level == kind::application && !probe && zero_abandoned)
+    {
+        if (!usable(selected_path))
+        {
+            return false;
+        }
+        surviving.emplace(route_for(selected_path));
+        probe = &*surviving;
+        probe_cid = paths.at(selected_path).peer_ids.begin()->second.id;
+    }
+    const auto path_id = probe ? probe->path_id : 0;
+    auto& s = path_id ? paths.at(path_id).packets : space(level);
+    auto& tx = key(level).tx;
+    if (!tx)
+    {
+        return false;
+    }
+    if (s.next > wire::maximum)
+    {
+        throw wire::error(0xf, "exhausted QUIC packet numbers");
+    }
+    if (level == kind::application && tx_generation_count >= (1U << 22))
+    {
+        change_keys();
+    }
+    // Once a fresh non-probing packet announces a move, even HANDSHAKE_DONE
+    // and ACKs must reach the new address. Charge them to that path's credit.
+    std::optional<path_view> responding;
+    if (!probe && level == kind::application && responding_to_migration())
+    {
+        responding.emplace(path_view{candidate->socket, candidate->peer});
+        probe = &*responding;
+        probe_cid = peer_ids.at(candidate->cid).id;
+    }
+    auto header =
+        wire::prefix(level, level == kind::early ? chosen : version, probe ? probe_cid : bytes(destination), source);
+    header[0] |= 3; // Four packet-number octets leave room for a header-protection sample even for PING.
+    if (level == kind::application && sent_phase)
+    {
+        header[0] |= 4;
+    }
+    if (remote.grease && (level == kind::application || level == kind::handshake))
+    {
+        std::array<std::uint8_t, 1> bit{};
+        crypto::random_bytes(bit);
+        header[0] ^= bit.front() & 0x40;
+    }
+    if (level == kind::initial)
+    {
+        wire::vector(header, token);
+    }
+    buffer body(payload.begin(), payload.end());
+    bool includes_ack = false;
+    if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
+    {
+        // Repeat the current ACK with handshake data. Losing an ACK-only datagram
+        // must not deprive a peer that received our TLS flight of an RTT sample.
+        auto ack = s.ack_frame(clock::now());
+        constexpr std::size_t overhead = 2 + 4 + 16; // length, packet number, AEAD tag
+        const auto with_ack = header.size() + overhead + body.size() + ack.size();
+        if (with_ack <= base_mtu && (!server() || address_valid || sent_bytes + with_ack <= 3 * received_bytes))
+        {
+            wire::append(body, ack);
+            includes_ack = true;
+        }
+    }
+    if (level == kind::initial && (!server() || content))
+    {
+        const auto overhead = header.size() + 2 + 4 + 16;
+        if (overhead < base_mtu && body.size() < base_mtu - overhead)
+        {
+            body.resize(base_mtu - overhead);
+        }
+    }
+    if (level != kind::application)
+    {
+        wire::varint(header, 4 + body.size() + 16);
+    }
+    wire::integer(header, 4, s.next);
+    const auto size = header.size() + body.size() + 16;
+    if (server() && !address_valid && sent_bytes + size > 3 * received_bytes)
+    {
+        return false;
+    }
+    const bool on_candidate = probe && !path_id && candidate && candidate->matches(*probe);
+    if (on_candidate && !candidate->initiated && !candidate->reachable
+        && size > 3 * candidate->received - candidate->sent)
+    {
+        return false;
+    }
+    if (responding && candidate->sent + size > 10 * base_mtu)
+    {
+        return false;
+    }
+    if (on_candidate)
+    {
+        candidate->sent += size;
+    }
+    const auto pn = s.next++;
+    auto packet = tx->seal(std::move(header), body, pn, path_id);
+    if (level == kind::application)
+    {
+        ++tx_generation_count;
+    }
+    auto& r = recovery_for(path_id);
+    ++r.traffic.packets_sent;
+    r.traffic.bytes_sent += packet.size();
+    sent_bytes += packet.size();
+    if (closing)
+    {
+        close_packet = packet;
+    }
+    auto target = probe ? probe->peer : path.destination(path.state.get(), peer);
+    const auto& socket = probe ? probe->socket : primary_port();
+    std::optional<std::size_t> tuple;
+    if constexpr (Trace)
+    {
+        if (log)
+        {
+            tuple = log->assign_tuple(socket.local(socket.state.get()), target);
+            if (!on_candidate)
+            {
+                r.qlog_tuple = tuple;
+            }
+        }
+    }
+    const bool marking = level == kind::application && content && !on_candidate && (!probe || usable(path_id))
+                         && purpose == packet_probe::none && !probe_budget && mark_ecn(path_id);
+    const bool queued_packet = owner->send(
+        std::move(target),
+        std::move(packet),
+        &socket,
+        on_candidate || path_id,
+        marking,
+        weak_from_this(),
+        path_id
+    );
+    if (includes_ack && queued_packet)
+    {
+        s.ack_at = never;
+        s.eliciting = 0;
+    }
+    const bool marked = queued_packet && marking;
+    if (marked)
+    {
+        sent_marked(path_id);
+    }
+    if constexpr (Trace)
+    {
+        if (log)
+        {
+            if (queued_packet)
+            {
+                log->packet("packet_sent", level, pn, size, body, {}, tuple, purpose == packet_probe::mtu, path_id);
+            }
+            else
+            {
+                log->packet("packet_dropped", level, pn, size, {}, "internal_error", tuple, false, path_id);
+            }
+        }
+    }
+    if (purpose == packet_probe::mtu || (path_id && !content))
+    {
+        return queued_packet;
+    }
+    if (content)
+    {
+        auto& binding = controller_for(path_id);
+        const auto now = clock::now();
+        if (idle_restart)
+        {
+            idle_since = now;
+            idle_restart = false;
+        }
+        content->latest_packet = pn;
+        s.sent.emplace(
+            pn,
+            sent_packet{
+                std::move(content),
+                now,
+                size,
+                r.delivered,
+                r.flight ? r.last_delivery : now,
+                r.flight ? r.last_delivery_sent : now,
+                space(level).pending.size() <= 1,
+                sent_phase,
+                Trace ? level : kind::initial,
+                on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
+                on_candidate ? candidate->id : active_route_id,
+                marked
+            }
+        );
+        r.flight += size;
+        s.last_sent = now;
+        if (!on_candidate)
+        {
+            binding.sent(binding.controller, cc::sample{now, now, size, r.flight});
+        }
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->metrics(*this, path_id);
+            }
+        }
+        // Permit a small initial burst and pace subsequent congestion-controlled traffic.
+        const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
+        r.next_send = std::max(r.next_send, now - std::chrono::microseconds(2 * base_mtu * 1000000 / rate))
+                      + micros(size * 1000000 / rate);
+    }
+    return true;
+}
+
+void connection_state::change_keys(bool peer_update)
+{
+    if (!confirmed || !phase_acked)
+    {
+        throw std::logic_error("QUIC key update requires confirmation and an ACK in this phase");
+    }
+    auto suite = handshake_engine().cipher_suite();
+    auto secret = wire::update_secret(version, suite, tx_secret);
+    key(kind::application)
+        .tx.emplace(
+            version,
+            suite,
+            crypto::direction::encrypt,
+            secret,
+            handshake_engine().traffic_secret(tls::encryption_level::application, crypto::direction::encrypt)
+        );
+    crypto::erase(tx_secret);
+    tx_secret = std::move(secret);
+    sent_phase = !sent_phase;
+    if (log)
+    {
+        log->key(kind::application, server(), peer_update ? "remote_update" : "local_update");
+    }
+    phase_acked = false;
+    tx_generation_count = 0;
+}
+
+template <bool Trace>
+void connection_state::receive(const wire::header& h, bytes packet, path_view route)
+{
+    auto dropped = [&](std::string_view reason)
+    {
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->packet(
+                    "packet_dropped",
+                    h.type,
+                    {},
+                    packet.size(),
+                    {},
+                    reason,
+                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer),
+                    false,
+                    route.path_id
+                );
+            }
+        }
+    };
+    if (!local.grease && !(packet.front() & 0x40))
+    {
+        dropped("invalid");
+        return;
+    }
+    if (h.type == kind::retry)
+    {
+        if (server() || authenticated_packet || !retry_id.empty() || h.version != version
+            || !same(h.destination, source) || same(h.source, destination)
+            || !wire::valid_retry(version, original, packet))
+        {
+            dropped("invalid");
+            return;
+        }
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->packet(
+                    "packet_received",
+                    h.type,
+                    {},
+                    packet.size(),
+                    {},
+                    {},
+                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer)
+                );
+            }
+        }
+        retry_id.assign(h.source.begin(), h.source.end());
+        destination = retry_id;
+        token.assign(h.token.begin(), h.token.end());
+        // Retry changes the destination CID for both Initial and 0-RTT packets. Preserve
+        // packet numbers and retransmit their contents in original send order.
+        for (auto level : {kind::initial, kind::early})
+        {
+            auto& s = space(level);
+            for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
+            {
+                auto& p = it->second;
+                flight -= p.size;
+                if (!p.content->queued)
+                {
+                    p.content->queued = true;
+                    s.pending.push_front(p.content);
+                }
+            }
+            s.sent.clear();
+        }
+        backoff = 0;
+        next_send = {};
+        initial_keys(destination);
+        schedule();
+        return;
+    }
+    if (h.type == kind::negotiation)
+    {
+        if (server() || authenticated_packet || negotiated_retry || !retry_id.empty() || !same(h.source, original)
+            || !same(h.destination, source) || h.token.empty() || h.token.size() % 4)
+        {
+            dropped("invalid");
+            return;
+        }
+        wire::reader versions{h.token};
+        std::set<std::uint32_t> offered;
+        while (!versions.rest.empty())
+        {
+            offered.insert(static_cast<std::uint32_t>(versions.integer(4)));
+        }
+        if (offered.contains(chosen))
+        {
+            dropped("invalid");
+            return;
+        }
+        auto choice =
+            std::find_if(local.versions.begin(), local.versions.end(), [&](auto v) { return offered.contains(v); });
+        if (choice == local.versions.end())
+        {
+            throw wire::error(0x11, "no supported QUIC version");
+        }
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->packet(
+                    "packet_received",
+                    h.type,
+                    {},
+                    packet.size(),
+                    {},
+                    {},
+                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer)
+                );
+            }
+        }
+        if constexpr (Trace)
+        {
+            finish_log("remote", "version_mismatch");
+        }
+        negotiated_retry = *choice;
+        owner->routes.erase(source);
+        local_ids.clear();
+        tls.reset();
+        spaces = {};
+        for (auto& level : keys)
+        {
+            level.rx.reset();
+            level.tx.reset();
+            level.offset = 0;
+            level.fragments = {};
+            level.messages.clear();
+        }
+        flight = 0;
+        backoff = 0;
+        early_sent = false;
+        early_stream_count = 0;
+        streams.clear();
+        opened = {};
+        total_sent = 0;
+        buffered_send = 0;
+        sent_bytes = 0;
+        next_send = {};
+        start(peer_name);
+        schedule();
+        return;
+    }
+    if (h.type == kind::unknown)
+    {
+        dropped("unsupported");
+        return;
+    }
+    const bool compatible = !server() && !version_locked && h.type == kind::initial && h.version != version
+                            && std::ranges::find(local.versions, h.version) != local.versions.end();
+    const bool original_initial = server() && original_rx && h.type == kind::initial && h.version == chosen;
+    if (h.type != kind::application && h.version != (h.type == kind::early ? chosen : version) && !compatible
+        && !original_initial)
+    {
+        dropped("unsupported");
+        return;
+    }
+    auto& epoch = key(h.type);
+    if (!epoch.rx)
+    {
+        dropped("keys_unavailable");
+        return;
+    }
+    auto& s = route.path_id ? paths.at(route.path_id).packets : space(h.type);
+    std::optional<wire::plaintext> plain;
+    if (original_initial && original_rx)
+    {
+        plain = original_rx->open(packet, h.number_offset, s.expected(), route.path_id);
+    }
+    else if (compatible)
+    {
+        auto candidate = wire::protection::initial(
+            h.version,
+            retry_id.empty() ? bytes(original) : bytes(retry_id),
+            true,
+            crypto::direction::decrypt
+        );
+        plain = candidate.open(packet, h.number_offset, s.expected(), route.path_id);
+        if (plain)
+        {
+            version = h.version;
+            version_locked = true;
+            initial_keys(retry_id.empty() ? bytes(original) : bytes(retry_id));
+        }
+    }
+    else
+    {
+        plain = epoch.rx->open(packet, h.number_offset, s.expected(), route.path_id);
+    }
+    if (plain && h.type == kind::application)
+    {
+        // The first packet seen in an epoch need not be the first one sent. A reordered
+        // packet only violates the boundary if its number overlaps an authenticated older epoch.
+        if (((plain->flags & 4) != 0) != received_phase || plain->number < s.rx_phase_floor)
+        {
+            throw wire::error(0xe, "inconsistent authenticated QUIC key phase");
+        }
+        s.rx_phase_start = std::min(s.rx_phase_start, plain->number);
+    }
+    if (!plain && h.type == kind::application && confirmed)
+    {
+        if (previous_rx && clock::now() < previous_expiry)
+        {
+            plain = previous_rx->open(packet, h.number_offset, s.expected(), route.path_id);
+            if (plain && (plain->number >= s.rx_phase_start || ((plain->flags & 4) != 0) == received_phase))
+            {
+                throw wire::error(0xe, "invalid previous QUIC key phase");
+            }
+            if (plain)
+            {
+                s.rx_phase_floor = std::max(s.rx_phase_floor, plain->number + 1);
+            }
+        }
+        else
+        {
+            previous_rx.reset();
+        }
+        if (!plain)
+        {
+            if (!next_rx)
+            {
+                const auto suite = handshake_engine().cipher_suite();
+                next_secret = wire::update_secret(version, suite, rx_secret);
+                next_rx.emplace(
+                    version,
+                    suite,
+                    crypto::direction::decrypt,
+                    next_secret,
+                    handshake_engine().traffic_secret(tls::encryption_level::application, crypto::direction::decrypt)
+                );
+            }
+            auto& next = *next_rx;
+            plain = next.open(packet, h.number_offset, s.expected(), route.path_id);
+            if (plain)
+            {
+                if (plain->number < s.expected() || ((plain->flags & 4) != 0) == received_phase)
+                {
+                    throw wire::error(0xe, "invalid QUIC key update");
+                }
+                previous_rx.emplace(std::move(epoch.rx.value()));
+                previous_expiry = clock::now() + 3 * pto(true);
+                epoch.rx.emplace(std::move(next));
+                next_rx.reset();
+                crypto::erase(rx_secret);
+                rx_secret = std::move(next_secret);
+                received_phase = !received_phase;
+                if constexpr (Trace)
+                {
+                    if (log)
+                    {
+                        log->key(kind::application, !server(), "remote_update");
+                    }
+                }
+                auto boundary = [](packet_space& space)
+                {
+                    space.rx_phase_floor = space.expected();
+                    space.rx_phase_start = wire::maximum + 1;
+                };
+                boundary(spaces[2]);
+                for (auto& [id, p] : paths)
+                {
+                    boundary(p.packets);
+                }
+                s.rx_phase_start = plain->number;
+                s.rx_phase_floor = s.expected();
+                if (sent_phase != received_phase)
+                {
+                    // A peer update also advances the sending keys before acknowledging its new phase.
+                    phase_acked = true;
+                    change_keys(true);
+                }
+            }
+        }
+    }
+    if (!plain)
+    {
+        dropped("decryption_failure");
+        if (++authentication_failures >= (std::uint64_t{1} << 36))
+        {
+            throw wire::error(0xf, "QUIC AEAD integrity limit reached");
+        }
+        if (h.type == kind::application && packet.size() >= 21)
+        {
+            owner->handle_reset(packet.last(16), route.peer);
+        }
+        return;
+    }
+    if (h.type == kind::initial)
+    {
+        if (!server() && !h.token.empty())
+        {
+            dropped("invalid");
+            return;
+        }
+        if (!authenticated_packet && !server())
+        {
+            first_peer.assign(h.source.begin(), h.source.end());
+            destination = first_peer;
+        }
+        else if (!same(h.source, first_peer))
+        {
+            dropped("invalid");
+            return;
+        }
+    }
+    if (h.type == kind::handshake && !same(h.source, first_peer))
+    {
+        dropped("invalid");
+        return;
+    }
+    auto& r = recovery_for(route.path_id);
+    ++r.traffic.packets_received;
+    r.traffic.bytes_received += packet.size();
+    if constexpr (Trace)
+    {
+        if (log && !r.qlog_tuple)
+        {
+            // A first authenticated packet on a path can close the connection before validation starts.
+            r.qlog_tuple = log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer);
+        }
+    }
+    authenticated_packet = true;
+    idle_since = clock::now();
+    idle_restart = true;
+    if (h.type == kind::handshake && server())
+    {
+        address_valid = true;
+        original_rx.reset();
+        if (key(kind::initial).rx)
+        {
+            discard(kind::initial);
+        }
+    }
+    packet_destination.assign(h.destination.begin(), h.destination.end());
+    frames<Trace>(h.type, *plain, packet.size(), route);
+    if (confirmed && server() && h.type == kind::handshake)
+    {
+        discard(kind::handshake);
+    }
+    schedule();
+    events.notify();
+}
+
+template <bool Trace>
+void connection_state::frames(kind level, const wire::plaintext& plain, std::size_t packet_size, path_view route)
+{
+    if (plain.payload.empty())
+    {
+        throw wire::error(10, "empty authenticated QUIC packet");
+    }
+    auto& s = route.path_id ? paths.at(route.path_id).packets : space(level);
+    auto now = clock::now();
+    auto expected = s.expected();
+    if (level == kind::application && !route.path_id && !active(route))
+    {
+        // Check freshness before assigning amplification credit, and admit a new
+        // tuple before adding its packet number to outgoing ACK ranges.
+        const auto after = s.received.upper_bound(plain.number);
+        const bool seen =
+            plain.number < s.floor || (after != s.received.begin() && std::prev(after)->second >= plain.number);
+        if (!seen && !observe(route, packet_size, plain))
+        {
+            return;
+        }
+    }
+    if (!s.remember(plain.number, now, route.ecn))
+    {
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->packet(
+                    "packet_dropped",
+                    level,
+                    plain.number,
+                    packet_size,
+                    {},
+                    "duplicate",
+                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer),
+                    false,
+                    route.path_id
+                );
+            }
+        }
+        return;
+    }
+    if constexpr (Trace)
+    {
+        if (log)
+        {
+            log->packet(
+                "packet_received",
+                level,
+                plain.number,
+                packet_size,
+                plain.payload,
+                {},
+                log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer),
+                false,
+                route.path_id
+            );
+        }
+    }
+    if (route.path_id)
+    {
+        observe_extra(route, packet_size);
+    }
+    wire::reader reader{plain.payload};
+    bool eliciting = false, nonprobing = false, initial_probe = false;
+    while (!reader.rest.empty() && open)
+    {
+        auto frame = wire::read_frame(reader, level);
+        if (wire::multipath_frame(frame.type))
+        {
+            if (!multipath())
+            {
+                throw wire::error(10, "multipath frame without negotiation");
+            }
+            if (frame.type != wire::max_path_id && frame.path_id > local_path_limit)
+            {
+                throw wire::error(10, "path exceeds advertised limit");
+            }
+            if (!frame.path_id && zero_abandoned && frame.type != wire::max_path_id
+                && frame.type != wire::paths_blocked)
+            {
+                eliciting |= frame.type != wire::path_ack && frame.type != wire::path_ack_ecn;
+                continue;
+            }
+            if (!frame.path_id && (frame.type == wire::path_new_cid || frame.type == wire::path_retire_cid))
+            {
+                frame.type = frame.type == wire::path_new_cid ? 0x18 : 0x19;
+            }
+            if (frame.type == wire::path_ack || frame.type == wire::path_ack_ecn)
+            {
+                if (frame.path_id)
+                {
+                    auto id = static_cast<std::uint32_t>(frame.path_id);
+                    auto it = paths.find(id);
+                    if (it == paths.end())
+                    {
+                        throw wire::error(10, "PATH_ACK for unknown path");
+                    }
+                    if (!it->second.abandoned)
+                    {
+                        ack<Trace>(level, frame, route.path_id == id, id);
+                    }
+                    continue;
+                }
+                frame.type = frame.type == wire::path_ack ? 2 : 3;
+            }
+        }
+        if (level == kind::initial && server()
+            && (frame.type == 1
+                || (frame.type == 6 && !frame.data.empty() && frame.offset < key(level).fragments.next)))
+        {
+            initial_probe = true;
+        }
+        eliciting |= frame.type != 0 && frame.type != 2 && frame.type != 3 && frame.type != 0x1c && frame.type != 0x1d;
+        nonprobing |= !probing_frame(frame.type);
+        if (frame.type == 0x1a || frame.type == 0x1b)
+        {
+            if (route.path_id)
+            {
+                extra_challenge(route, frame);
+            }
+            else
+            {
+                path_frame(route, frame);
+            }
+        }
+        else if (frame.type == 2 || frame.type == 3)
+        {
+            if (level != kind::application || !zero_abandoned)
+            {
+                ack<Trace>(level, frame, active(route));
+            }
+        }
+        else
+        {
+            if (wire::multipath_frame(frame.type))
+            {
+                multipath_control(frame);
+            }
+            else
+            {
+                handle<Trace>(level, frame);
+            }
+        }
+    }
+    // After its ClientHello is acknowledged a client can only probe with PING.
+    // Process all ACKs first, then help a peer still waiting for ServerHello.
+    if (initial_probe && open && early_initial_retries < 3 && now - s.last_sent >= std::max(micros(1000), srtt))
+    {
+        if (auto pending = s.outstanding_payload(kind::initial))
+        {
+            ++early_initial_retries;
+            pending->queued = true;
+            s.pending.push_front(std::move(pending));
+        }
+    }
+    if (!zero_abandoned && !route.path_id && level == kind::application && open)
+    {
+        finish_observation(route, plain.number, nonprobing);
+    }
+    if (route.path_id && eliciting && open)
+    {
+        // Once validated, return feedback on the same path so its RTT sample measures that route.
+        const auto via = usable(route.path_id) ? route.path_id : selected_path;
+        send_on<Trace>(via, s.ack_frame(now, route.path_id));
+        return;
+    }
+    if (eliciting)
+    {
+        ++s.eliciting;
+        auto delay = level == kind::initial || level == kind::handshake || s.eliciting >= 2 || plain.number != expected
+                         ? 0
+                         : local.ack_delay;
+        s.ack_at = std::min(s.ack_at, now + std::chrono::milliseconds(delay));
+    }
+}
+
+template <bool Trace>
+void connection_state::handle(kind level, const wire::frame& f)
+{
+    if (zero_abandoned && (f.type == 0x18 || f.type == 0x19))
+    {
+        return;
+    }
+    if ((f.type == 4 || f.type == 5 || f.type == 0x11 || f.type == 0x15 || (f.type >= 8 && f.type <= 15))
+        && stream_closed(f.id))
+    {
+        return;
+    }
+    if (f.type >= 8 && f.type <= 15)
+    {
+        stream_frame(f, level == kind::early);
+        return;
+    }
+    switch (f.type)
+    {
+        case 4:
+            stream_frame(f, level == kind::early);
+            break;
+        case 5:
+        {
+            if ((f.id & 2) && (f.id & 1) != server())
+            {
+                throw wire::error(5, "STOP_SENDING on receive-only stream");
+            }
+            auto stream = stream_for(f.id, true);
+            stream->send_reset = true;
+            enqueue(kind::application, control({4, f.id, f.value, stream->total}));
+            break;
+        }
+        case 6:
+            if (!server() && level == kind::initial)
+            {
+                version_locked = true;
+            }
+            receive_crypto(level, f);
+            break;
+        case 7:
+            if (server())
+            {
+                throw wire::error(10, "client sent NEW_TOKEN");
+            }
+            owner->config->save_token(token_key(), f.token);
+            break;
+        case 0x10:
+            remote.max_data = std::max(remote.max_data, f.value);
+            break;
+        case 0x11:
+        {
+            if ((f.id & 2) && (f.id & 1) != server())
+            {
+                throw wire::error(5, "MAX_STREAM_DATA on receive-only stream");
+            }
+            auto stream = stream_for(f.id, true);
+            stream->send_limit = std::max(stream->send_limit, f.value);
+            break;
+        }
+        case 0x12:
+        case 0x13:
+        {
+            if (f.value > (std::uint64_t{1} << 60))
+            {
+                throw wire::error(7, "excessive MAX_STREAMS");
+            }
+            auto& limit = f.type == 0x12 ? remote.max_bidi : remote.max_uni;
+            limit = std::max(limit, f.value);
+            break;
+        }
+        case 0x14:
+            if (window.release_credit(f.value))
+            {
+                enqueue(kind::application, control({0x10, window.limit}));
+            }
+            break;
+        case 0x15:
+        {
+            if ((f.id & 2) && (f.id & 1) == server())
+            {
+                throw wire::error(5, "STREAM_DATA_BLOCKED on send-only stream");
+            }
+            auto stream = stream_for(f.id, true);
+            if (!stream->final_size && stream->window.release_credit(f.value))
+            {
+                enqueue(kind::application, control({0x11, f.id, stream->window.limit}));
+            }
+            break;
+        }
+        case 0x16:
+        case 0x17:
+            if (f.value > (std::uint64_t{1} << 60))
+            {
+                throw wire::error(7, "excessive STREAMS_BLOCKED");
+            }
+            break;
+        case 0x18:
+        {
+            if (destination.empty())
+            {
+                throw wire::error(10, "NEW_CONNECTION_ID with zero-length CID");
+            }
+            retire_before = std::max(retire_before, f.value);
+            if (f.id < retire_before || (f.id <= used_peer_id && !peer_ids.contains(f.id)))
+            {
+                enqueue(kind::application, control({0x19, f.id}));
+                break;
+            }
+            auto [it, inserted] = peer_ids.try_emplace(
+                f.id,
+                peer_cid{buffer(f.data.begin(), f.data.end()), buffer(f.token.begin(), f.token.end()), {}}
+            );
+            if (!inserted && (!same(f.data, it->second.id) || !same(f.token, it->second.token)))
+            {
+                throw wire::error(10, "inconsistent NEW_CONNECTION_ID");
+            }
+            if (inserted)
+            {
+                for (const auto& [id, mp] : paths)
+                {
+                    for (const auto& [seq, cid] : mp.peer_ids)
+                    {
+                        if (same(f.data, cid.id) || same(f.token, cid.token))
+                        {
+                            throw wire::error(10, "reused QUIC CID or reset token");
+                        }
+                    }
+                }
+                for (const auto& [n, prior] : peer_ids)
+                {
+                    if (n != f.id && (prior.id == it->second.id || prior.token == it->second.token))
+                    {
+                        throw wire::error(10, "reused QUIC CID or reset token");
+                    }
+                }
+                it->second.reset_index = owner->register_reset(f.token, shared_from_this());
+            }
+            while (!peer_ids.empty() && peer_ids.begin()->first < retire_before)
+            {
+                enqueue(kind::application, control({0x19, peer_ids.begin()->first}));
+                owner->reset_routes.erase(peer_ids.begin()->second.reset_index);
+                peer_ids.erase(peer_ids.begin());
+            }
+            if (peer_ids.size() > local.cid_limit)
+            {
+                throw wire::error(9, "peer supplied too many CIDs");
+            }
+            if (candidate && candidate->cid < retire_before)
+            {
+                abandon_path();
+            }
+            if (current_id < retire_before)
+            {
+                current_id = peer_ids.begin()->first;
+                used_peer_id = std::max(used_peer_id, current_id);
+                destination = peer_ids.begin()->second.id;
+            }
+            break;
+        }
+        case 0x19:
+        {
+            if (f.value >= next_id)
+            {
+                throw wire::error(10, "retired unknown QUIC CID");
+            }
+            if (auto it = local_ids.find(f.value); it != local_ids.end())
+            {
+                if (it->second == packet_destination)
+                {
+                    throw wire::error(10, "retired destination CID of enclosing packet");
+                }
+                owner->routes.erase(it->second);
+                local_ids.erase(it);
+                issue_id();
+            }
+            break;
+        }
+        case 0x30:
+        case 0x31:
+            if (f.value > local.max_datagram_frame_size)
+            {
+                throw wire::error(10, "DATAGRAM exceeds advertised limit");
+            }
+            if (datagrams.size() < datagram_queue_limit)
+            {
+                auto payload = std::as_bytes(f.data);
+                datagrams.emplace_back(payload.begin(), payload.end());
+            }
+            break;
+        case 0x1c:
+        case 0x1d:
+            failure = std::make_exception_ptr(
+                std::system_error(
+                    std::make_error_code(connected ? std::errc::connection_aborted : std::errc::protocol_error)
+                )
+            );
+            if constexpr (Trace)
+            {
+                finish_log("remote", "unspecified", f.value, f.type == 0x1d);
+            }
+            drain();
+            break;
+        case 0x1e:
+            if (server())
+            {
+                throw wire::error(10, "client sent HANDSHAKE_DONE");
+            }
+            confirmed = true;
+            discard(kind::handshake);
+            break;
+        default:
+            break;
+    }
+}
+
+void connection_state::issue_id()
+{
+    auto id = owner->cid();
+    auto data = control({0x18, next_id, 0});
+    wire::integer(data, 1, id.size());
+    wire::append(data, id);
+    wire::append(data, owner->reset_token(id));
+    local_ids.emplace(next_id++, id);
+    owner->routes[id] = weak_from_this();
+    enqueue(kind::application, std::move(data));
+}
+
+void connection_state::rotate()
+{
+    check();
+    if (candidate)
+    {
+        throw std::logic_error("QUIC path validation in progress");
+    }
+    auto it = peer_ids.upper_bound(current_id);
+    if (it == peer_ids.end())
+    {
+        throw std::logic_error("peer has no spare QUIC connection ID");
+    }
+    enqueue(kind::application, control({0x19, current_id}));
+    owner->reset_routes.erase(peer_ids.at(current_id).reset_index);
+    retire_before = it->first;
+    peer_ids.erase(current_id);
+    current_id = it->first;
+    used_peer_id = std::max(used_peer_id, current_id);
+    destination = it->second.id;
+}
+
+template bool connection_state::send_packet<false>(kind, bytes, item, const path_view*, bytes, packet_probe);
+template bool connection_state::send_packet<true>(kind, bytes, item, const path_view*, bytes, packet_probe);
+template void connection_state::receive<false>(const wire::header&, bytes, path_view);
+template void connection_state::receive<true>(const wire::header&, bytes, path_view);
+} // namespace pace::quic::native

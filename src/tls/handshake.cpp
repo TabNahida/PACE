@@ -68,6 +68,7 @@ std::uint16_t suite_id(cipher c)
 struct handshake13::implementation
 {
     transport_parameters_callback negotiate_parameters;
+    std::function<crypto::buffer()> issued_ticket_parameters;
     config configuration;
     std::string peer_name;
     bool client_side;
@@ -658,7 +659,10 @@ struct handshake13::implementation
             grease_psk_mode = static_cast<std::uint8_t>(0x0b + 0x1f * (random[5] & 7));
         }
         buffer ciphers;
-        integer(ciphers, 2, grease_suite);
+        if (!configuration.tls13_cipher)
+        {
+            integer(ciphers, 2, grease_suite);
+        }
         for (auto c : suites)
         {
             integer(ciphers, 2, suite_id(c));
@@ -1132,7 +1136,13 @@ struct handshake13::implementation
         {
             if (negotiate_parameters)
             {
-                configuration.quic_parameters = negotiate_parameters(*remote_parameters);
+                auto negotiated_parameters = negotiate_parameters(*remote_parameters);
+                if (configuration.tickets && issued_ticket_parameters)
+                {
+                    configuration.quic_parameters = issued_ticket_parameters();
+                    scope = resumption_scope(sni, selected_alpn, configuration, ech_inner);
+                }
+                configuration.quic_parameters = std::move(negotiated_parameters);
             }
             extension(ext, 57, *configuration.quic_parameters);
         }
@@ -1587,7 +1597,17 @@ handshake13 handshake13::client(config configuration, std::string name)
 
 handshake13 handshake13::server(config configuration, transport_parameters_callback negotiate)
 {
+    return server(std::move(configuration), std::move(negotiate), {});
+}
+
+handshake13 handshake13::server(
+    config configuration,
+    transport_parameters_callback negotiate,
+    std::function<crypto::buffer()> issued_ticket_parameters
+)
+{
     auto impl = std::make_unique<implementation>(std::move(configuration), false, std::string{});
+    impl->issued_ticket_parameters = std::move(issued_ticket_parameters);
     impl->negotiate_parameters = std::move(negotiate);
     return handshake13(std::move(impl));
 }

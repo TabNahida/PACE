@@ -37,16 +37,13 @@ pace::task<void> server(pace::quic::listener& listener, completion& done)
     }
     co_await stream.write_all(pace::as_bytes("Hello over verified QUIC!\n"));
     stream.finish_write();
-    while (stream.pending_write_bytes())
-    {
-        co_await stream.wait_events();
-    }
+    co_await stream.drain();
     done.arrive();
 }
 
-pace::task<void> client(pace::quic::context config, pace::udp::endpoint endpoint, completion& done)
+pace::task<void> client(pace::quic::connection& connection, pace::udp::endpoint endpoint, completion& done)
 {
-    auto connection = co_await pace::quic::connect(std::move(config), endpoint, "localhost");
+    co_await connection.connect(endpoint, "localhost");
     if (connection.selected_protocol() != "pace-demo")
     {
         throw std::runtime_error("unexpected QUIC ALPN");
@@ -62,12 +59,6 @@ pace::task<void> client(pace::quic::context config, pace::udp::endpoint endpoint
     }
     std::cout << response;
     done.arrive();
-    // Receiving FIN does not mean the server has received our ACK. Keep this
-    // owned client engine alive until both peers finish; stop cancels this wait.
-    while (!done.io.stopped())
-    {
-        co_await connection.wait_events();
-    }
 }
 
 pace::task<void> deadline(pace::io_context& io)
@@ -99,9 +90,10 @@ int main(int argc, char** argv)
         client_config.set_alpn_protocols({"pace-demo"});
         pace::io_context io;
         auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_config);
+        pace::quic::connection outgoing(io, client_config);
         completion done{io};
         io.spawn(server(listener, done));
-        io.spawn(client(client_config, listener.local_endpoint(), done));
+        io.spawn(client(outgoing, listener.local_endpoint(), done));
         io.spawn(deadline(io));
         io.run();
     }

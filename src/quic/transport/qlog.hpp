@@ -1,0 +1,84 @@
+#pragma once
+#include <pace/net/udp.hpp>
+#include <pace/quic/qlog.hpp>
+#include "quic/native/wire.hpp"
+#include "quic/transport/packet_counts.hpp"
+
+#include <chrono>
+#include <map>
+#include <tuple>
+
+namespace pace::quic::native
+{
+struct connection_state;
+
+class qlog_trace
+{
+public:
+    static std::unique_ptr<qlog_trace> start(const connection_state&);
+    void packet(
+        std::string_view event,
+        wire::kind,
+        std::optional<std::uint64_t> number,
+        std::size_t size,
+        wire::bytes payload = {},
+        std::string_view trigger = {},
+        std::optional<std::size_t> tuple = {},
+        bool mtu_probe = false,
+        std::uint32_t path_id = 0
+    );
+    std::size_t assign_tuple(const udp::endpoint& local, const udp::endpoint& peer);
+    void multipath(std::uint32_t id, std::string_view state, std::optional<std::size_t> tuple);
+    void selection(
+        std::uint32_t id,
+        std::uint64_t pn,
+        std::chrono::microseconds rtt,
+        std::string_view policy,
+        std::size_t tuple
+    );
+    void switched(
+        std::uint32_t old,
+        std::uint32_t id,
+        std::string_view reason,
+        std::string_view policy,
+        std::optional<std::size_t> tuple
+    );
+    void migration(const udp::endpoint& local, const udp::endpoint& peer, std::string_view state);
+    void ecn_updated(
+        std::size_t tuple,
+        std::uint32_t id,
+        std::string_view old,
+        std::string_view state,
+        std::string_view trigger
+    );
+    void mtu_updated(std::size_t tuple, std::uint32_t id, std::optional<std::size_t> old, std::size_t value, bool done);
+    void parameters(const wire::parameters&, bool local);
+    void key(wire::kind, bool server_secret, std::string_view trigger);
+    void metrics(const connection_state&, std::uint32_t id, std::chrono::steady_clock::time_point sent = {});
+    void flush_counters(const connection_state&);
+    void closed(
+        std::string_view initiator,
+        std::string_view trigger,
+        std::optional<std::uint64_t> code = {},
+        bool application = false
+    );
+
+private:
+    void record(std::string);
+    void event(std::string_view name, std::string data, std::optional<std::size_t> tuple = {});
+    bool multipath_negotiated_{};
+    bool multipath_schema_{};
+    trace::qlog::writer write_;
+    std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
+    using endpoint_key = std::tuple<std::string, std::uint16_t, std::uint32_t>;
+    std::map<std::pair<endpoint_key, endpoint_key>, std::size_t> tuples_;
+    struct path_history
+    {
+        std::chrono::steady_clock::time_point latest_processed_send{};
+        std::string state;
+        packet_counts last_counts;
+    };
+    std::map<std::uint32_t, path_history> path_history_;
+    std::array<std::uint64_t, 2> generation_{};
+};
+} // namespace pace::quic::native

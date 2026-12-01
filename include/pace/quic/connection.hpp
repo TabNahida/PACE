@@ -1,5 +1,8 @@
 #pragma once
 #ifdef PACE_HAS_QUIC
+#ifdef PACE_QUIC_NATIVE
+#include <pace/quic/policies.hpp>
+#endif
 #include <pace/net/buffer.hpp>
 #ifdef PACE_HAS_NATIVE_TLS
 #include <pace/tls/handshake.hpp>
@@ -8,8 +11,11 @@
 #include <pace/net/udp.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace pace::quic
@@ -34,7 +40,117 @@ enum class stream_type
     unidirectional
 };
 
+#ifdef PACE_QUIC_NATIVE
+enum class ecn_state
+{
+    idle,
+    testing,
+    unknown,
+    capable,
+    failed
+};
+
+/// Snapshot of a single validated sending path.
+struct path_statistics
+{
+    std::uint32_t path_id;
+    std::chrono::microseconds smoothed_rtt, min_rtt, latest_rtt;
+    /// Window and flight size in bytes, pacing rate in bytes per second.
+    std::uint64_t congestion_window, bytes_in_flight, pacing_rate;
+    /// Maximum UDP payload size in bytes.
+    std::size_t path_mtu;
+    ecn_state ecn;
+    /// Cumulative protected QUIC traffic on this path ID, including probes and retransmissions.
+    std::uint64_t packets_sent{}, packets_received{}, packets_lost{}, bytes_sent{}, bytes_received{};
+    /// Standby status advertised by this endpoint and by its peer, respectively.
+    bool local_backup{}, peer_backup{};
+};
+
+struct transport_statistics
+{
+    std::chrono::microseconds smoothed_rtt, min_rtt, latest_rtt;
+    std::uint64_t congestion_window, bytes_in_flight, pacing_rate;
+    std::uint64_t packets_sent, packets_received, packets_lost, bytes_sent, bytes_received;
+    /// Current maximum UDP payload in bytes on the active path.
+    std::size_t path_mtu;
+};
+
+namespace native
+{
+struct quic_driver;
 #include <pace/quic/detail/handles.inc>
+} // namespace native
+
+using native::context;
+using native::stream;
+
+template <class Policies = default_policies>
+class basic_connection : public native::connection
+{
+    friend struct engine_access;
+    explicit basic_connection(native::connection connection);
+
+public:
+    basic_connection(io_context&, const quic::context&);
+    basic_connection(io_context&, const quic::context&, typename Policies::packet_transform);
+    basic_connection(io_context&, const quic::context&, io::injected)
+    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+    basic_connection(io_context&, const quic::context&, io::injected, typename Policies::packet_transform)
+    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+
+    void inject(std::span<const std::byte> payload, udp::endpoint peer, udp::packet_info info = {})
+    requires std::is_same_v<typename Policies::packet_io, io::injected>
+    {
+        receive_external(payload, std::move(peer), info);
+    }
+
+    basic_connection(io_context& io, const tls::config& config)
+        : basic_connection(io, quic::context(role::client, config))
+    {
+    }
+
+    Policies::congestion_control& congestion();
+};
+
+template <class Policies = default_policies>
+class basic_endpoint : public native::listener
+{
+public:
+    basic_endpoint(io_context&, udp::endpoint, const quic::context&);
+    basic_endpoint(io_context&, const quic::context&, io::injected)
+    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+    basic_endpoint(io_context&, const quic::context&, io::injected, typename Policies::packet_transform)
+    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+
+    void inject(std::span<const std::byte> payload, udp::endpoint peer, udp::packet_info info = {})
+    requires std::is_same_v<typename Policies::packet_io, io::injected>
+    {
+        receive_external(payload, std::move(peer), info);
+    }
+
+    basic_endpoint(io_context&, udp::endpoint, const quic::context&, typename Policies::connection_id issuer);
+    basic_endpoint(
+        io_context&,
+        udp::endpoint,
+        const quic::context&,
+        typename Policies::connection_id issuer,
+        typename Policies::packet_transform
+    );
+
+    basic_endpoint(io_context& io, udp::endpoint local, const tls::config& config)
+        : basic_endpoint(io, std::move(local), quic::context(role::server, config))
+    {
+    }
+
+    task<basic_connection<Policies>> accept(std::chrono::milliseconds timeout = std::chrono::seconds(10));
+};
+extern template class basic_connection<default_policies>;
+extern template class basic_endpoint<default_policies>;
+using connection = basic_connection<>;
+using listener = basic_endpoint<>;
+#else
+#include <pace/quic/detail/handles.inc>
+#endif
 
 /// Binds a listener on `io`; same as the listener constructor.
 inline listener listen(io_context& io, udp::endpoint local, const quic::context& configuration)

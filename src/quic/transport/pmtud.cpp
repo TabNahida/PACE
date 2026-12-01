@@ -1,0 +1,190 @@
+#include "quic/transport/state.hpp"
+
+namespace pace::quic::native
+{
+using phase = mtu_discovery::phase;
+
+void connection_state::log_mtu(std::uint32_t id, std::optional<std::size_t> old) const
+{
+    if (log)
+    {
+        const auto route = route_for(id);
+        const auto& port = route.socket;
+        const auto& mtu = recovery_for(id).pmtu;
+        const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
+        log->mtu_updated(tuple, id, old, mtu.current, mtu.state == phase::complete);
+    }
+}
+
+void connection_state::start_mtu(std::uint32_t id, bool same_path, bool base_validated)
+{
+    auto& mtu = recovery_for(id).pmtu;
+    const auto route = route_for(id);
+    const auto old = mtu.current;
+    mtu = {};
+    // An Ethernet-sized IP packet, allowing for the different IPv4/IPv6 headers.
+    const auto maximum = route.peer.family == address_family::ipv6 ? 1452U : 1472U;
+    mtu.ceiling = std::min<std::uint64_t>(maximum, remote.max_udp);
+    mtu.upper = mtu.ceiling;
+    mtu.state = route.socket.can_probe_mtu ? phase::base : phase::complete;
+    if (base_validated && route.socket.can_probe_mtu)
+    {
+        mtu.state = mtu.ceiling > base_mtu ? phase::search : phase::complete;
+        mtu.target = mtu.ceiling;
+    }
+    mtu.due = mtu.state == phase::complete ? never : clock::now();
+    log_mtu(id, same_path ? std::optional(old) : std::nullopt);
+}
+
+stamp connection_state::mtu_deadline(std::uint32_t id) const
+{
+    const auto& r = recovery_for(id);
+    const auto& mtu = r.pmtu;
+    if (!usable(id) || !confirmed || closing || (!id && candidate) || mtu.state == phase::idle || mtu.due == never)
+    {
+        return never;
+    }
+    if (mtu.packet_number || mtu.state == phase::complete)
+    {
+        return mtu.due;
+    }
+    const auto& binding = id ? paths.at(id).controller : path;
+    if (r.flight + mtu.target > binding.window(binding.controller))
+    {
+        return never;
+    }
+    return std::max(mtu.due, r.next_send);
+}
+
+static void next_mtu(mtu_discovery& mtu, stamp now)
+{
+    mtu.attempts = 0;
+    mtu.packet_number.reset();
+    // A 16-byte search resolution avoids spending several probe windows on a few bytes.
+    if (mtu.upper == mtu.current || (mtu.upper < mtu.ceiling && mtu.upper - mtu.current < 16))
+    {
+        mtu.state = phase::complete;
+        mtu.due = mtu.current < mtu.ceiling ? now + std::chrono::minutes(10) : never;
+        return;
+    }
+    mtu.state = phase::search;
+    mtu.target = mtu.upper == mtu.ceiling ? mtu.upper : mtu.current + (mtu.upper - mtu.current + 1) / 2;
+    mtu.due = now;
+}
+
+void connection_state::ack_mtu(std::uint32_t id, const wire::frame& ack, stamp now)
+{
+    auto& mtu = recovery_for(id).pmtu;
+    if (!mtu.packet_number
+        || std::ranges::none_of(
+            ack.ranges,
+            [&](const auto& r) { return r.first <= *mtu.packet_number && *mtu.packet_number <= r.last; }
+        ))
+    {
+        return;
+    }
+    const auto old = mtu.current;
+    mtu.current = mtu.target;
+    mtu.large_losses = 0;
+    next_mtu(mtu, now);
+    if (log)
+    {
+        log->metrics(*this, id);
+    }
+    if (old != mtu.current || mtu.state == phase::complete)
+    {
+        log_mtu(id, old);
+    }
+}
+
+void connection_state::lost_large_packet(std::uint32_t id, std::size_t size)
+{
+    auto& mtu = recovery_for(id).pmtu;
+    if (size <= base_mtu || mtu.current == base_mtu)
+    {
+        return;
+    }
+    mtu.smallest_loss = mtu.large_losses ? std::min(mtu.smallest_loss, size) : size;
+    if (++mtu.large_losses >= mtu_discovery::max_probes)
+    {
+        start_mtu(id, true);
+    }
+}
+
+template <bool Trace>
+void connection_state::probe_mtu(std::uint32_t id, stamp now)
+{
+    if (mtu_deadline(id) > now)
+    {
+        return;
+    }
+    auto& r = recovery_for(id);
+    auto& mtu = r.pmtu;
+    if (mtu.packet_number)
+    {
+        if constexpr (Trace)
+        {
+            const auto route = route_for(id);
+            const auto& port = route.socket;
+            const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
+            log->packet("packet_lost", kind::application, *mtu.packet_number, 0, {}, "time_threshold", tuple, true, id);
+        }
+        ++r.traffic.packets_lost;
+        mtu.packet_number.reset();
+        if constexpr (Trace)
+        {
+            log->metrics(*this, id);
+        }
+        if (mtu.attempts == mtu_discovery::max_probes)
+        {
+            if (mtu.state == phase::base)
+            {
+                if (has_alternative(id))
+                {
+                    retire_data_path(id, "mtu_failure");
+                    return;
+                }
+                throw wire::error(0x10, "QUIC path cannot support a 1200-byte datagram");
+            }
+            mtu.upper = mtu.target - 1;
+            next_mtu(mtu, now);
+            if (mtu.state == phase::complete)
+            {
+                log_mtu(id, mtu.current);
+                return;
+            }
+        }
+    }
+    else if (mtu.state == phase::complete)
+    {
+        mtu.upper = mtu.ceiling;
+        next_mtu(mtu, now);
+    }
+    if (mtu_deadline(id) > now)
+    {
+        return;
+    }
+    const auto number = application_space(id).next;
+    const auto cid_size = id ? paths.at(id).peer_ids.begin()->second.id.size() : destination.size();
+    buffer payload(mtu.target - (1 + cid_size + 4 + 16));
+    payload.front() = 1; // PING followed by PADDING. Never carry retransmittable data in a probe.
+    if (!send_on<Trace>(id, payload, {}, packet_probe::mtu))
+    {
+        mtu.due = now + std::chrono::seconds(1);
+        return;
+    }
+    mtu.packet_number = number;
+    if constexpr (Trace)
+    {
+        log->metrics(*this, id);
+    }
+    ++mtu.attempts;
+    mtu.due = now + std::max(micros(std::chrono::seconds(1)), 3 * pto(true, id));
+    auto& binding = controller_for(id);
+    const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
+    r.next_send = now + micros(mtu.target * 1000000 / rate);
+}
+
+template void connection_state::probe_mtu<true>(std::uint32_t, stamp);
+template void connection_state::probe_mtu<false>(std::uint32_t, stamp);
+} // namespace pace::quic::native

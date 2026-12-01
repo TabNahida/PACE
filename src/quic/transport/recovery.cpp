@@ -1,0 +1,953 @@
+#include "quic/transport/state.hpp"
+
+#include <cmath>
+#include <iterator>
+
+namespace pace::quic::native
+{
+std::uint64_t loss_history::sent(stamp when)
+{
+    packets.push_back({when});
+    return base + packets.size() - 1;
+}
+
+bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
+{
+    if (order < base || order - base >= packets.size())
+    {
+        return false;
+    }
+    packets[static_cast<std::size_t>(order - base)].result = result;
+    bool persistent = false;
+    while (!packets.empty() && packets.front().result != outcome::pending)
+    {
+        auto packet = packets.front();
+        packets.pop_front();
+        ++base;
+        if (packet.result == outcome::acknowledged)
+        {
+            start.reset();
+        }
+        else if (!start)
+        {
+            start = packet.sent;
+        }
+        else if (packet.sent - *start > duration)
+        {
+            persistent = true;
+            start.reset();
+        }
+    }
+    return persistent;
+}
+
+bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
+{
+    if (n < floor)
+    {
+        return false;
+    }
+    const bool newest = received.empty() || n > received.rbegin()->second;
+    auto after = received.upper_bound(n);
+    auto begin = n;
+    auto end = n;
+    if (after != received.begin())
+    {
+        auto before = std::prev(after);
+        if (before->second >= n)
+        {
+            return false;
+        }
+        if (before->second + 1 == n)
+        {
+            begin = before->first;
+            received.erase(before);
+        }
+    }
+    if (after != received.end() && after->first == n + 1)
+    {
+        end = after->second;
+        received.erase(after);
+    }
+    received.emplace(begin, end);
+    if (received.size() > 64)
+    {
+        floor = received.begin()->second + 1;
+        received.erase(received.begin());
+    }
+    if (ecn >= 1 && ecn <= 3)
+    {
+        ++received_ecn[ecn == 2 ? 0 : ecn == 1 ? 1 : 2];
+    }
+    if (newest)
+    {
+        largest_time = now;
+    }
+    return true;
+}
+
+buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id) const
+{
+    auto it = received.rbegin();
+    if (it == received.rend())
+    {
+        throw std::logic_error("QUIC ACK without received packets");
+    }
+    const auto delay = std::chrono::duration_cast<micros>(now - largest_time).count();
+    const bool report = received_ecn != ecn_counts{};
+    buffer result =
+        path_id ? control({report ? wire::path_ack_ecn : wire::path_ack, *path_id}) : control({report ? 3U : 2U});
+    wire::varint(result, it->second);
+    wire::varint(result, static_cast<std::uint64_t>(delay) / 8);
+    wire::varint(result, received.size() - 1);
+    wire::varint(result, it->second - it->first);
+    auto previous = it->first;
+    for (++it; it != received.rend(); ++it)
+    {
+        wire::varint(result, previous - it->second - 2);
+        wire::varint(result, it->second - it->first);
+        previous = it->first;
+    }
+    if (report)
+    {
+        for (auto count : received_ecn)
+        {
+            wire::varint(result, count);
+        }
+    }
+    return result;
+}
+
+item connection_state::enqueue(
+    kind level,
+    buffer data,
+    std::weak_ptr<stream_buffer> stream,
+    std::size_t count,
+    bool fin,
+    std::uint64_t offset
+)
+{
+    auto content = std::make_shared<transmission>(transmission{std::move(data), std::move(stream), count, offset, fin});
+    space(level).pending.push_back(content);
+    schedule();
+    return content;
+}
+
+void connection_state::discard(kind level)
+{
+    auto& s = space(level);
+    for (const auto& [n, p] : s.sent)
+    {
+        flight -= p.size;
+        resolve(p, loss_history::outcome::acknowledged, clock::now());
+    }
+    if (log && !s.sent.empty())
+    {
+        log->metrics(*this, 0);
+    }
+    // 0-RTT and 1-RTT share their packet number space, including across early rejection.
+    const auto next = s.next;
+    s = {};
+    s.next = next;
+    auto& epoch = key(level);
+    epoch.rx.reset();
+    epoch.tx.reset();
+    if (level == kind::initial || level == kind::handshake)
+    {
+        // The next encryption level starts a fresh PTO timer (RFC 9002, Appendix A.11).
+        backoff = 0;
+    }
+}
+
+micros connection_state::pto(bool app, std::uint32_t id) const
+{
+    const auto& r = recovery_for(id);
+    return r.srtt + std::max(micros(1000), 4 * r.variance)
+           + (app && confirmed ? micros(remote.ack_delay * 1000) : micros::zero());
+}
+
+namespace
+{
+void retransmit(packet_space& s, const item& content)
+{
+    if (content && !content->unreliable && !content->done && !content->queued)
+    {
+        content->queued = true;
+        s.pending.push_front(content);
+    }
+}
+} // namespace
+
+item packet_space::outstanding_payload(kind level) const
+{
+    for (const auto& [pn, packet] : sent)
+    {
+        const auto& data = packet.content;
+        if (data && !data->done && !data->queued && !data->unreliable && data->latest_packet == pn
+            && (level == kind::application ? (data->bytes || data->fin) : data->data.front() == 6))
+        {
+            return data;
+        }
+    }
+    return {};
+}
+
+void connection_state::evacuate(std::uint32_t id)
+{
+    auto& s = application_space(id);
+    auto& r = recovery_for(id);
+    auto& cc = controller_for(id);
+    for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
+    {
+        const auto& packet = it->second;
+        r.flight -= packet.size;
+        cc.loss(cc.controller, cc::sample{clock::now(), packet.time, packet.size, r.flight});
+        ++r.traffic.packets_lost;
+        retransmit(spaces[2], packet.content);
+        if (log)
+        {
+            log->packet("packet_lost", kind::application, it->first, 0, {}, {}, r.qlog_tuple, false, id);
+            log->metrics(*this, id, packet.time);
+        }
+    }
+    s.sent.clear();
+    s.ack_at = s.loss_at = never;
+    r.history = {};
+    r.backoff = 0;
+    r.pmtu.packet_number.reset();
+    if (log)
+    {
+        log->metrics(*this, id);
+    }
+}
+
+void connection_state::restart_recovery()
+{
+    for (auto& s : spaces)
+    {
+        for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
+        {
+            retransmit(s, it->second.content);
+        }
+        s.sent.clear();
+        s.loss_at = never;
+    }
+    flight = delivered = backoff = probe_budget = 0;
+    last_delivery = last_delivery_sent = clock::now();
+    next_send = {};
+    history = {};
+    srtt = latest = micros(333000);
+    variance = srtt / 2;
+    minimum = micros::max();
+    if (!path.reset_congestion(path.controller))
+    {
+        path = owner->policies.path();
+    }
+}
+
+void connection_state::resolve(const sent_packet& p, loss_history::outcome result, stamp now, std::uint32_t id)
+{
+    auto& transport = recovery_for(id);
+    auto& binding = controller_for(id);
+    const auto duration = 3 * (pto(false, id) + micros(remote.ack_delay * 1000));
+    if (transport.history.resolve(p.send_order, result, duration))
+    {
+        binding.persistent(binding.controller, cc::sample{now, p.time, 0, transport.flight});
+    }
+}
+
+template <bool Trace>
+void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
+{
+    auto& transport = recovery_for(id);
+    auto& binding = controller_for(id);
+    s.loss_at = never;
+    if (!s.largest_ack)
+    {
+        return;
+    }
+    const auto delay = std::max(micros(1000), std::max(transport.latest, transport.srtt) * 9 / 8);
+    for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
+    {
+        auto& p = it->second;
+        if (*s.largest_ack - it->first < 3 && p.time + delay > now)
+        {
+            s.loss_at = std::min(s.loss_at, p.time + delay);
+            ++it;
+            continue;
+        }
+        transport.flight -= p.size;
+        cc::sample event{now, p.time, p.size, transport.flight};
+        ++transport.traffic.packets_lost;
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->packet(
+                    "packet_lost",
+                    p.packet_type,
+                    it->first,
+                    0,
+                    {},
+                    *s.largest_ack - it->first >= 3 ? "reordering_threshold" : "time_threshold",
+                    {},
+                    false,
+                    id
+                );
+            }
+        }
+        if (id || p.route_id == active_route_id)
+        {
+            binding.loss(binding.controller, event);
+            lost_large_packet(id, p.size);
+            if (p.ect0 && transport.ecn != ecn_state::failed)
+            {
+                transport.lost_ect0.emplace(it->first, p.time);
+                if (transport.lost_ect0.size() > 256)
+                {
+                    transport.lost_ect0.erase(transport.lost_ect0.begin());
+                }
+            }
+            if (p.ect0 && transport.ecn == ecn_state::capable && ++transport.marked_losses >= 10)
+            {
+                set_ecn(id, ecn_state::failed, "marked_packets_lost");
+            }
+        }
+        resolve(p, loss_history::outcome::lost, now, id);
+        if constexpr (Trace)
+        {
+            if (log)
+            {
+                log->metrics(*this, id, p.time);
+            }
+        }
+        retransmit(id ? spaces[2] : s, p.content);
+        it = s.sent.erase(it);
+    }
+}
+
+template <bool Trace>
+void connection_state::ack(kind level, const wire::frame& f, bool on_active_path, std::uint32_t id)
+{
+    auto& s = id ? paths.at(id).packets : space(level);
+    auto& transport = recovery_for(id);
+    auto& binding = controller_for(id);
+    const auto largest = f.ranges.front().last;
+    if (largest >= s.next)
+    {
+        throw wire::error(10, "QUIC ACK for an unsent packet");
+    }
+    if (level == kind::handshake)
+    {
+        peer_validated = true;
+    }
+    const auto now = clock::now();
+    if (level == kind::application)
+    {
+        validate_ecn(id, s, f, now);
+        ack_mtu(id, f, now);
+    }
+    s.largest_ack = std::max(s.largest_ack.value_or(0), largest);
+    if (auto it = s.sent.find(largest);
+        on_active_path && it != s.sent.end() && (id || it->second.route_id == active_route_id))
+    {
+        transport.latest = std::max(micros(1), std::chrono::duration_cast<micros>(now - it->second.time));
+        if (transport.minimum == micros::max())
+        {
+            transport.srtt = transport.latest;
+            transport.variance = transport.latest / 2;
+            transport.minimum = transport.latest;
+        }
+        else
+        {
+            transport.minimum = std::min(transport.minimum, transport.latest);
+            auto adjusted = transport.latest;
+            if (level == kind::application && confirmed)
+            {
+                const auto cap = remote.ack_delay * 1000;
+                auto delay = micros(std::min(cap, std::min(f.value, cap) << remote.ack_exponent));
+                if (transport.latest - transport.minimum >= delay)
+                {
+                    adjusted -= delay;
+                }
+            }
+            transport.variance = (3 * transport.variance + std::chrono::abs(transport.srtt - adjusted)) / 4;
+            transport.srtt = (7 * transport.srtt + adjusted) / 8;
+        }
+    }
+    for (auto r : f.ranges)
+    {
+        for (auto it = s.sent.lower_bound(r.first); it != s.sent.end() && it->first <= r.last;)
+        {
+            auto& p = it->second;
+            transport.flight -= p.size;
+            transport.backoff = 0;
+            resolve(p, loss_history::outcome::acknowledged, now, id);
+            if (id || (p.route_id == active_route_id && (on_active_path || has_validated_extra())))
+            {
+                if (transport.pmtu.large_losses && p.size >= transport.pmtu.smallest_loss)
+                {
+                    transport.pmtu.large_losses = 0;
+                }
+                transport.delivered += p.size;
+                auto elapsed = std::max(now - p.delivery_time, p.time - p.delivery_sent);
+                auto interval = std::max(micros(1), std::chrono::duration_cast<micros>(elapsed));
+                const auto rate = static_cast<std::uint64_t>(
+                    static_cast<double>(transport.delivered - p.delivered) * 1e6 / static_cast<double>(interval.count())
+                );
+                cc::sample event{
+                    now,
+                    p.time,
+                    p.size,
+                    transport.flight,
+                    transport.delivered,
+                    p.delivered,
+                    rate,
+                    transport.srtt,
+                    transport.latest,
+                    transport.validated_ecn,
+                    p.limited
+                };
+                binding.ack(binding.controller, event);
+                if constexpr (Trace)
+                {
+                    if (log)
+                    {
+                        log->metrics(*this, id, p.time);
+                    }
+                }
+                transport.last_delivery = now;
+                transport.last_delivery_sent = std::max(transport.last_delivery_sent, p.time);
+            }
+            if (level == kind::application && p.phase == sent_phase)
+            {
+                phase_acked = true;
+            }
+            if (auto& content = p.content; content && !std::exchange(content->done, true))
+            {
+                buffered_send -= content->bytes;
+                if (auto stream = content->stream.lock())
+                {
+                    stream->acknowledge(content->offset, content->bytes);
+                    stream->fin_acked |= content->fin;
+                    if (stream->released)
+                    {
+                        consumed(*stream, 0);
+                    }
+                }
+            }
+            it = s.sent.erase(it);
+        }
+    }
+    detect_loss<Trace>(s, now, id);
+}
+
+void connection_state::schedule()
+{
+    if (queued || !open || !owner->open || owner->io.stopped())
+    {
+        return;
+    }
+    queued = true;
+    owner->io.post(
+        [weak = weak_from_this()]
+        {
+            if (auto self = weak.lock(); self && self->open && self->owner->open)
+            {
+                self->queued = false;
+                try
+                {
+                    if (self->log)
+                    {
+                        self->flush<true>();
+                    }
+                    else
+                    {
+                        self->flush<false>();
+                    }
+                    self->events.notify();
+                }
+                catch (...)
+                {
+                    self->fail(std::current_exception());
+                }
+            }
+        }
+    );
+}
+
+template <bool Trace>
+void connection_state::flush()
+{
+    auto now = clock::now();
+    application_send_at = never;
+    if (!zero_abandoned && confirmed && pmtu.state == mtu_discovery::phase::idle)
+    {
+        // Confirmation proves delivery of our padded Initial on the original path.
+        start_mtu(0, false, true);
+        if (!multipath() && pmtu.due != never)
+        {
+            // Give streams from the initial flight time to complete before spending congestion
+            // credit on MTU probes. Resumed connections may have a full window of early data.
+            pmtu.due = now + (early_sent ? 3 : 1) * pto(true);
+        }
+    }
+    probe_mtu<Trace>(0, now);
+    for (const auto& [id, p] : paths)
+    {
+        if (usable(id))
+        {
+            probe_mtu<Trace>(id, now);
+        }
+    }
+    for (auto level : {kind::initial, kind::handshake, kind::application})
+    {
+        auto& s = space(level);
+        auto tx_level = level == kind::application && !key(level).tx && early_sent ? kind::early : level;
+        if (!key(tx_level).tx)
+        {
+            continue;
+        }
+        auto send_due_ack = [&]
+        {
+            if (s.ack_at <= now && tx_level != kind::early
+                && send_packet<Trace>(
+                    level,
+                    s.ack_frame(
+                        now,
+                        level == kind::application && multipath() ? std::optional<std::uint32_t>(0) : std::nullopt
+                    )
+                ))
+            {
+                s.ack_at = never;
+                s.eliciting = 0;
+            }
+        };
+        if (level == kind::application)
+        {
+            send_due_ack();
+        }
+        while (!s.pending.empty())
+        {
+            auto content = s.pending.front();
+            if (content->done)
+            {
+                s.pending.pop_front();
+                continue;
+            }
+            // Send the first congestion window as one flight so a fragmented ClientHello and its
+            // 0-RTT stream data can leave before the peer returns its handshake.
+            const bool paced = connected || sent_bytes >= 10 * base_mtu;
+            if (tx_level == kind::application && has_validated_extra())
+            {
+                const auto budget = std::max(base_mtu, content->data.size() + short_header_budget);
+                if (content->unreliable && !fit_application_frame(s, content, largest_send_mtu()))
+                {
+                    continue;
+                }
+                const auto choice = select_path(budget, now, content->unreliable);
+                if (choice.ready_at > now)
+                {
+                    application_send_at = choice.ready_at;
+                    break;
+                }
+                if (!fit_application_frame(s, content, send_mtu(choice.id)))
+                {
+                    continue;
+                }
+                auto pn = application_space(choice.id).next;
+                if (!send_on<Trace>(choice.id, content->data, content))
+                {
+                    break;
+                }
+                switch_path(choice.id, "scheduler");
+                if constexpr (Trace)
+                {
+                    log->selection(
+                        choice.id,
+                        pn,
+                        choice.smoothed_rtt,
+                        path.policy_name,
+                        *recovery_for(choice.id).qlog_tuple
+                    );
+                }
+            }
+            else
+            {
+                if (tx_level == kind::application && !fit_application_frame(s, content, send_mtu(0)))
+                {
+                    continue;
+                }
+                if (!probe_budget
+                    && (in_flight() + packet_budget(tx_level, content) > path.window(path.controller)
+                        || (paced && next_send > now)))
+                {
+                    break;
+                }
+                if (!send_packet<Trace>(tx_level, content->data, content))
+                {
+                    break;
+                }
+            }
+            s.pending.pop_front();
+            content->queued = false;
+            if (content->unreliable)
+            {
+                --queued_datagrams;
+                buffer{}.swap(content->data); // ACK and loss accounting only need packet metadata.
+            }
+            if (probe_budget)
+            {
+                --probe_budget;
+            }
+            if (tx_level == kind::handshake && !server() && key(kind::initial).tx)
+            {
+                discard(kind::initial);
+            }
+        }
+        // If congestion, pacing, or the packet size prevented piggybacking,
+        // acknowledge Initial and Handshake packets without waiting for another send.
+        if (level != kind::application)
+        {
+            send_due_ack();
+        }
+    }
+    if constexpr (Trace)
+    {
+        if (log)
+        {
+            log->flush_counters(*this);
+        }
+    }
+    refresh();
+}
+
+stamp connection_state::idle_deadline() const
+{
+    auto timeout = local.idle ? local.idle : remote.idle;
+    if (remote.idle)
+    {
+        timeout = std::min(timeout, remote.idle);
+    }
+    if (!timeout
+        || std::cmp_greater(timeout, std::chrono::duration_cast<std::chrono::milliseconds>(never - idle_since).count()))
+    {
+        return never;
+    }
+    auto longest = zero_abandoned ? micros{} : pto(true);
+    for (const auto& [id, p] : paths)
+    {
+        if (p.validation.validated)
+        {
+            longest = std::max(longest, pto(true, id));
+        }
+    }
+    return idle_since + std::max(std::chrono::duration_cast<micros>(std::chrono::milliseconds(timeout)), 3 * longest);
+}
+
+stamp connection_state::validation_deadline() const
+{
+    if (server() || confirmed || peer_validated || !spaces[0].sent.empty() || !spaces[1].sent.empty())
+    {
+        return never;
+    }
+    return std::max({idle_since, spaces[0].last_sent, spaces[1].last_sent})
+           + pto(false) * (1U << std::min(backoff, 16U));
+}
+
+namespace
+{
+stamp probe_time(const packet_space& space, micros pto, unsigned backoff)
+{
+    return space.sent.empty() ? never : space.last_sent + pto * (1U << std::min(backoff, 16U));
+}
+} // namespace
+
+void connection_state::refresh()
+{
+    auto now = clock::now();
+    auto when = std::min(
+        {idle_deadline(), validation_deadline(), ecn_deadline, mtu_deadline(0), previous_expiry, early_expiry}
+    );
+    if (candidate)
+    {
+        when = std::min({when, candidate->deadline, candidate->retry_at});
+    }
+    for (const auto& [id, p] : paths)
+    {
+        when = std::min({when, p.validation.deadline, p.validation.retry_at});
+        if (p.validation.validated)
+        {
+            when = std::min(
+                {when,
+                 p.recovery.ecn_deadline,
+                 mtu_deadline(id),
+                 p.packets.loss_at,
+                 probe_time(p.packets, pto(true, id), p.recovery.backoff)}
+            );
+        }
+    }
+    when = std::min(when, application_send_at);
+    const bool candidate_credit =
+        !responding_to_migration()
+        || (candidate->sent + base_mtu <= 10 * base_mtu
+            && (candidate->reachable || candidate->sent + base_mtu <= 3 * candidate->received));
+    const bool permitted =
+        candidate_credit && (!server() || address_valid || sent_bytes + base_mtu <= 3 * received_bytes);
+    if (permitted)
+    {
+        for (auto level : {kind::initial, kind::handshake, kind::application})
+        {
+            auto& s = space(level);
+            if (!key(level).tx && (level != kind::application || !key(kind::early).tx))
+            {
+                continue;
+            }
+            when = std::min({when, s.ack_at, s.loss_at});
+            if (!s.sent.empty() && (level != kind::application || confirmed))
+            {
+                when = std::min(when, s.last_sent + pto(level == kind::application) * (1U << std::min(backoff, 16U)));
+            }
+            if (!(level == kind::application && has_validated_extra()) && !s.pending.empty()
+                && in_flight() + packet_budget(level, s.pending.front()) <= path.window(path.controller))
+            {
+                when = std::min(when, std::max(now, next_send));
+            }
+        }
+    }
+    if (when == never)
+    {
+        timer.cancel();
+        expiry = never;
+        return;
+    }
+    if (when == expiry)
+    {
+        return;
+    }
+    timer.cancel();
+    expiry = when;
+    timer = owner->io.call_at(
+        when,
+        [weak = weak_from_this()]
+        {
+            if (auto c = weak.lock(); c && c->open)
+            {
+                c->expiry = never;
+                try
+                {
+                    if (c->log)
+                    {
+                        c->timeout<true>();
+                    }
+                    else
+                    {
+                        c->timeout<false>();
+                    }
+                }
+                catch (...)
+                {
+                    c->fail(std::current_exception());
+                }
+            }
+        }
+    );
+}
+
+template <bool Trace>
+void connection_state::timeout()
+{
+    auto now = clock::now();
+    if (previous_expiry <= now)
+    {
+        previous_rx.reset();
+        previous_expiry = never;
+    }
+    for (auto& [id, p] : paths)
+    {
+        if (p.validation.deadline <= now)
+        {
+            abandon_extra(id);
+        }
+        else if (p.validation.validated)
+        {
+            check_ecn_timer(id, now);
+        }
+        else if (p.validation.retry_at <= now)
+        {
+            probe_path(p.validation, id);
+        }
+    }
+    check_ecn_timer(0, now);
+    if (early_expiry <= now)
+    {
+        key(kind::early).rx.reset();
+        early_expiry = never;
+    }
+    if (now >= idle_deadline())
+    {
+        failure = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::connection_aborted)));
+        if constexpr (Trace)
+        {
+            finish_log("local", "idle_timeout");
+        }
+        stop();
+        return;
+    }
+    if (candidate)
+    {
+        if (now >= candidate->deadline)
+        {
+            abandon_path();
+        }
+        else
+        {
+            probe_path(*candidate);
+        }
+    }
+    if (now >= validation_deadline())
+    {
+        enqueue(key(kind::handshake).tx ? kind::handshake : kind::initial, control({1}));
+        probe_budget = 1;
+        ++backoff;
+    }
+    auto on_application_pto = [&](std::uint32_t id, const packet_space& s)
+    {
+        auto& r = recovery_for(id);
+        if (r.ecn == ecn_state::capable && r.backoff >= 2
+            && std::ranges::any_of(
+                s.sent,
+                [&](const auto& e) { return e.second.ect0 && (id || e.second.route_id == active_route_id); }
+            ))
+        {
+            set_ecn(id, ecn_state::failed, "marked_packets_unacknowledged");
+        }
+        // Count PTO rounds too when all large packets disappear before an ACK can trigger loss detection.
+        if (std::ranges::any_of(
+                s.sent,
+                [&](const auto& e) { return e.second.size > base_mtu && (id || e.second.route_id == active_route_id); }
+            ))
+        {
+            lost_large_packet(id, r.pmtu.current);
+        }
+    };
+    if (has_validated_extra())
+    {
+        auto service = [&](std::uint32_t id)
+        {
+            if (!usable(id))
+            {
+                return;
+            }
+            auto& s = application_space(id);
+            auto& r = recovery_for(id);
+            if (s.loss_at <= now)
+            {
+                detect_loss<Trace>(s, now, id);
+            }
+            if (probe_time(s, pto(true, id), r.backoff) > now)
+            {
+                return;
+            }
+            on_application_pto(id, s);
+            if (has_alternative(id) && path.abandon_after_pto(path.state.get(), id, r.backoff + 1))
+            {
+                retire_data_path(id, "probe_timeout");
+                return;
+            }
+            auto ping = std::make_shared<transmission>();
+            ping->data = control({1});
+            ping->queued = false;
+            ++r.backoff;
+            send_on<Trace>(id, ping->data, ping, packet_probe::pto);
+        };
+        service(0);
+        for (const auto& [id, p] : paths)
+        {
+            service(id);
+        }
+    }
+    for (auto level : {kind::initial, kind::handshake, kind::application})
+    {
+        if (level == kind::application && (has_validated_extra() || zero_abandoned))
+        {
+            continue;
+        }
+        auto& s = space(level);
+        if (s.loss_at <= now)
+        {
+            detect_loss<Trace>(s, now);
+        }
+        else if (
+            !s.sent.empty() && (level != kind::application || confirmed)
+            && now >= s.last_sent + pto(level == kind::application) * (1U << std::min(backoff, 16U))
+        )
+        {
+            if (level == kind::application)
+            {
+                on_application_pto(0, s);
+            }
+            // Probe the oldest outstanding data first. Older copies of a retransmitted
+            // CRYPTO frame must not starve later ClientHello or certificate fragments.
+            unsigned limit = 2;
+            if (level != kind::application)
+            {
+                // The peer may still only have Initial keys. Cover both encryption levels
+                // when possible within the two-datagram PTO budget (RFC 9002 section 6.2.4).
+                auto other = level == kind::initial ? kind::handshake : kind::initial;
+                if (auto crypto = space(other).outstanding_payload(other);
+                    crypto && send_packet<Trace>(other, crypto->data, crypto, nullptr, {}, packet_probe::pto))
+                {
+                    --limit;
+                }
+            }
+            std::array<item, 2> selected;
+            unsigned probes = 0;
+            if (level == kind::application)
+            {
+                // A lost HANDSHAKE_DONE or NEW_TOKEN must not consume the only
+                // probe while reliable stream bytes are waiting for delivery.
+                if (auto stream = s.outstanding_payload(level))
+                {
+                    selected[probes++] = std::move(stream);
+                }
+            }
+            for (const auto& [pn, packet] : s.sent)
+            {
+                const auto& content = packet.content;
+                if (!content->unreliable && !content->done && !content->queued && content->latest_packet == pn
+                    && content != selected[0])
+                {
+                    selected[probes++] = content;
+                    if (probes == limit)
+                    {
+                        break;
+                    }
+                }
+            }
+            if (level != kind::application && probes == 1 && limit == 2 && s.pending.empty())
+            {
+                // Both handshake PTO probes can carry the one remaining CRYPTO range.
+                // Either ACK completes the same transmission. Each send checks amplification credit.
+                send_packet<Trace>(level, selected[0]->data, selected[0], nullptr, {}, packet_probe::pto);
+            }
+            for (auto i = probes; i > 0; --i)
+            {
+                retransmit(s, selected[i - 1]);
+            }
+            if (!probes && s.pending.empty())
+            {
+                enqueue(level, control({1}));
+            }
+            probe_budget = std::max(1U, probes);
+            ++backoff;
+            break;
+        }
+    }
+    flush<Trace>();
+    events.notify();
+}
+
+template void connection_state::ack<false>(kind, const wire::frame&, bool, std::uint32_t);
+template void connection_state::ack<true>(kind, const wire::frame&, bool, std::uint32_t);
+} // namespace pace::quic::native

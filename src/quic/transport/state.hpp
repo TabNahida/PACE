@@ -1,0 +1,682 @@
+#pragma once
+#include <pace/quic/connection.hpp>
+#include "quic/native/wire.hpp"
+#include "quic/transport/packet_counts.hpp"
+#include "quic/transport/qlog.hpp"
+#include "runtime/reactor_signal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace pace::quic::native
+{
+using wire::buffer;
+using wire::bytes;
+using wire::kind;
+using clock = cc::clock;
+using micros = std::chrono::microseconds;
+using stamp = clock::time_point;
+constexpr auto never = stamp::max();
+// Reserve the longest CID for frames that can remain queued across a CID rotation.
+constexpr std::size_t short_header_budget = 1 + 20 + 4 + 16;
+constexpr std::size_t stream_frame_budget = 1 + 3 * 8;
+constexpr std::uint32_t max_additional_paths = 8;
+constexpr std::size_t base_mtu = 1200, segment = 960, stream_window = std::size_t{256} * 1024,
+                      connection_window = std::size_t{4} * 1024 * 1024;
+
+enum class packet_probe
+{
+    none,
+    mtu,
+    pto
+};
+
+struct mtu_discovery
+{
+    enum class phase
+    {
+        idle,
+        base,
+        search,
+        complete
+    };
+    phase state = phase::idle;
+    std::size_t current = base_mtu, target = base_mtu, upper{}, ceiling{};
+    static constexpr unsigned max_probes = 3;
+    std::optional<std::uint64_t> packet_number;
+    std::size_t smallest_loss{};
+    unsigned attempts{}, large_losses{};
+    stamp due = never;
+};
+
+struct configuration
+{
+    tls::config settings;
+    role mode{};
+    std::vector<std::uint32_t> versions{wire::v1, wire::v2};
+    std::uint32_t initial_version = wire::v1;
+    std::size_t datagram_limit = base_mtu;
+    std::optional<std::uint32_t> initial_max_path_id;
+    bool retry = false, disable_migration = false;
+    trace::qlog log_destination;
+    std::chrono::milliseconds idle_timeout{30000};
+    using cache_key = std::tuple<std::string, std::uint16_t, std::uint32_t, std::string, std::uint32_t>;
+    std::mutex mutex;
+    std::map<cache_key, buffer> cached_tokens;
+
+    configuration(tls::config cfg, role value)
+        : settings(std::move(cfg))
+        , mode(value)
+    {
+    }
+
+    buffer take_token(const cache_key&);
+    void save_token(cache_key, bytes);
+};
+
+struct guard
+{
+    bool& flag;
+
+    explicit guard(bool& value)
+        : flag(value)
+    {
+        if (std::exchange(flag, true))
+        {
+            throw std::logic_error("overlapping QUIC operation");
+        }
+    }
+
+    ~guard()
+    {
+        flag = false;
+    }
+
+    guard(const guard&) = delete;
+    guard& operator=(const guard&) = delete;
+};
+
+struct assembler
+{
+    std::map<std::uint64_t, buffer> parts;
+    std::uint64_t next{};
+    void insert(std::uint64_t offset, bytes data);
+    buffer pop();
+};
+
+struct receive_window
+{
+    std::uint64_t size{}, limit{}, consumed{};
+    stamp updated = clock::now();
+    bool advance(std::uint64_t amount, micros rtt, std::uint64_t cap);
+    bool release_credit(std::uint64_t blocked_limit);
+};
+
+struct stream_buffer
+{
+    std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{};
+    assembler fragments;
+    std::map<std::uint64_t, std::uint64_t> acknowledged_ranges;
+    void acknowledge(std::uint64_t offset, std::size_t length);
+    std::deque<buffer> ready;
+    std::size_t position{};
+    receive_window window{stream_window, stream_window};
+    std::optional<std::uint64_t> final_size, blocked_at;
+    bool finish{}, fin_acked{}, reset{}, send_reset{}, receive_reset{}, early{}, released{}, announced{};
+};
+
+struct transmission
+{
+    buffer data;
+    std::weak_ptr<stream_buffer> stream;
+    std::size_t bytes{};
+    std::uint64_t offset{};
+    bool fin{}, done{}, queued = true, unreliable{};
+    std::optional<std::uint64_t> latest_packet{};
+};
+
+using item = std::shared_ptr<transmission>;
+
+struct sent_packet
+{
+    item content;
+    stamp time;
+    std::size_t size{};
+    std::uint64_t delivered{};
+    stamp delivery_time, delivery_sent;
+    bool limited{}, phase{};
+    kind packet_type{};
+    std::uint64_t send_order{}, route_id{};
+    bool ect0{};
+};
+
+/// Track ack-eliciting sends across all packet number spaces after the first RTT sample.
+struct loss_history
+{
+    enum class outcome
+    {
+        pending,
+        acknowledged,
+        lost
+    };
+
+    struct entry
+    {
+        stamp sent;
+        outcome result = outcome::pending;
+    };
+
+    std::deque<entry> packets;
+    std::optional<stamp> start;
+    std::uint64_t base = 1;
+
+    std::uint64_t sent(stamp when);
+    bool resolve(std::uint64_t order, outcome result, micros duration);
+};
+
+using ecn_counts = std::array<std::uint64_t, 3>; // ACK_ECN order: ECT(0), ECT(1), CE.
+
+struct packet_space
+{
+    std::map<std::uint64_t, std::uint64_t> received;
+    std::map<std::uint64_t, sent_packet> sent;
+    std::deque<item> pending;
+    std::uint64_t next{}, floor{}, rx_phase_start{}, rx_phase_floor{};
+    std::optional<std::uint64_t> largest_ack;
+    stamp ack_at = never, largest_time{}, last_sent{}, loss_at = never;
+    unsigned eliciting{};
+    ecn_counts received_ecn{};
+    bool remember(std::uint64_t number, stamp now, unsigned ecn = 0);
+    item outstanding_payload(kind level) const;
+    buffer ack_frame(stamp now, std::optional<std::uint32_t> path_id = {}) const;
+
+    std::uint64_t expected() const
+    {
+        return received.empty() ? 0 : received.rbegin()->second + 1;
+    }
+};
+
+struct epoch
+{
+    std::optional<wire::protection> tx, rx;
+    assembler fragments;
+    buffer messages;
+    std::uint64_t offset{};
+};
+
+struct peer_cid
+{
+    buffer id, token, reset_index;
+};
+
+struct terminal_route
+{
+    socket_binding socket;
+    udp::endpoint peer;
+    buffer response;
+    stamp next_response{}, expires{};
+    io_context::timer_handle timer;
+    micros interval{1000};
+};
+
+inline bool same_endpoint(const udp::endpoint& a, const udp::endpoint& b)
+{
+    return a.address == b.address && a.port == b.port && a.scope_id == b.scope_id;
+}
+
+struct path_view
+{
+    const socket_binding& socket;
+    const udp::endpoint& peer;
+    unsigned ecn{};
+    std::uint32_t path_id{};
+};
+
+inline bool probing_frame(std::uint64_t type)
+{
+    return type == 0 || type == 0x18 || type == 0x1a || type == 0x1b;
+}
+
+struct path_validation
+{
+    socket_binding socket;
+    udp::endpoint peer;
+    std::uint64_t id{}, cid{}, received{}, sent{};
+    buffer incoming_cid;
+    stamp retry_at = never, deadline = never;
+
+    struct probe
+    {
+        std::array<std::uint8_t, 8> token;
+        bool padded;
+        stamp sent;
+    };
+
+    std::vector<probe> probes;
+    bool initiated{}, migrating{}, reachable{}, validated{}, completed{};
+
+    bool matches(path_view route) const
+    {
+        return socket.state == route.socket.state && same_endpoint(peer, route.peer);
+    }
+};
+
+struct issued_path_cid
+{
+    buffer id;
+    item announcement;
+};
+
+struct path_recovery
+{
+    packet_counts traffic;
+    // Only ack-eliciting 1-RTT traffic is marked. Peer counters, like the
+    // application PN space, span migrations; the validation trial is per tuple.
+    ecn_state ecn = ecn_state::idle;
+    stamp ecn_deadline = never;
+    unsigned trial_packets{}, marked_losses{};
+    // Keep recent declared losses until a late ACK or the bounded history expires.
+    std::map<std::uint64_t, stamp> lost_ect0;
+    std::uint64_t sent_ect0{}, route_start_pn{}, accounted_before_path{};
+    ecn_counts peer_ecn{}, ecn_baseline{}, validated_ecn{};
+    mtu_discovery pmtu;
+
+    std::uint64_t in_flight() const
+    {
+        return flight + (pmtu.packet_number ? pmtu.target : 0);
+    }
+
+    loss_history history;
+    std::uint64_t flight{}, delivered{};
+    stamp last_delivery = clock::now(), last_delivery_sent = last_delivery, next_send{};
+    micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
+    unsigned backoff{};
+    bool backup{}, local_backup{};
+    std::optional<std::size_t> qlog_tuple;
+    std::optional<std::uint64_t> status_sequence;
+    std::uint64_t next_status_sequence{};
+};
+
+struct multipath_route
+{
+    path_validation validation;
+    path_recovery recovery;
+    path_binding controller{};
+    packet_space packets;
+    std::map<std::uint64_t, peer_cid> peer_ids;
+    std::map<std::uint64_t, issued_path_cid> local_ids;
+    std::uint64_t next_id{}, retire_before{};
+    bool requested_peer_cid{};
+    bool abandoned{};
+};
+
+struct outgoing_packet
+{
+    socket_binding socket;
+    udp::endpoint peer;
+    buffer data;
+    bool candidate_path, ect0;
+    std::weak_ptr<connection_state> connection;
+    std::uint32_t path_id;
+};
+
+struct engine : std::enable_shared_from_this<engine>
+{
+    io_context& io;
+    std::shared_ptr<configuration> config;
+    policy_factory policies;
+    socket_binding port;
+    std::optional<socket_binding> alternate, draining_socket, preferred_port;
+    wire::preferred_address advertised;
+    std::map<std::uint32_t, socket_binding> path_sockets;
+    reactor_signal events;
+    std::map<buffer, std::weak_ptr<connection_state>> routes;
+    std::map<buffer, std::shared_ptr<terminal_route>> terminal;
+    std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
+    std::deque<std::shared_ptr<connection_state>> pending;
+    std::deque<outgoing_packet> output;
+    tls::ticket_keys tokens{std::chrono::seconds(30)};
+    std::array<std::uint8_t, 32> reset_key{};
+    std::size_t cid_length{};
+    bool open = true, accepting{}, writing{}, started{};
+    engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory);
+    ~engine();
+    void close();
+    void check() const;
+    void start();
+    void listen_on(const socket_binding&);
+    void inject(std::span<const std::byte>, udp::endpoint, const udp::packet_info&);
+
+    bool holds(const socket_binding& s) const
+    {
+        return port.state == s.state || (preferred_port && preferred_port->state == s.state)
+               || (draining_socket && draining_socket->state == s.state) || (alternate && alternate->state == s.state)
+               || std::ranges::any_of(path_sockets, [&](const auto& entry) { return entry.second.state == s.state; });
+    }
+
+    bool send(
+        udp::endpoint,
+        buffer,
+        const socket_binding* via = nullptr,
+        bool candidate_path = false,
+        bool ect0 = false,
+        std::weak_ptr<connection_state> connection = {},
+        std::uint32_t path_id = 0
+    );
+    template <bool Trace>
+    void receive(const socket_binding&, const udp::endpoint&, bytes, unsigned);
+    void socket_failed(const socket_binding&);
+    buffer cid();
+    buffer new_token(const udp::endpoint&, std::uint32_t version);
+    void retain_terminal(const connection_state&, buffer);
+    bool handle_reset(bytes token, const udp::endpoint&);
+    buffer register_reset(bytes token, const std::shared_ptr<connection_state>&);
+    buffer reset_token(bytes id) const;
+};
+
+struct connection_state
+    : std::enable_shared_from_this<connection_state>
+    , path_recovery
+{
+    std::shared_ptr<engine> owner;
+    path_binding path;
+    std::shared_ptr<path_validation> candidate;
+    std::optional<std::uint64_t> latest_nonprobing;
+    buffer active_dcid;
+    std::uint64_t used_peer_id{}, active_route_id{}, next_route_id{};
+    bool migrating{}, hopping{};
+    std::map<std::uint32_t, multipath_route> paths;
+    std::map<buffer, std::uint32_t> path_cids;
+    std::uint32_t peer_path_limit{}, local_path_limit{};
+    std::optional<std::uint32_t> reported_path_limit;
+
+    bool zero_abandoned{};
+    std::uint32_t selected_path{};
+    stamp application_send_at = never;
+    bool has_validated_extra() const;
+    bool usable(std::uint32_t) const;
+    bool has_alternative(std::uint32_t) const;
+
+    path_recovery& recovery_for(std::uint32_t id)
+    {
+        return id ? paths.at(id).recovery : static_cast<path_recovery&>(*this);
+    }
+
+    const path_recovery& recovery_for(std::uint32_t id) const
+    {
+        return id ? paths.at(id).recovery : static_cast<const path_recovery&>(*this);
+    }
+
+    path_statistics statistics_for(std::uint32_t id) const;
+
+    const path_binding& controller_for(std::uint32_t id) const
+    {
+        return id ? paths.at(id).controller : path;
+    }
+
+    packet_space& application_space(std::uint32_t id)
+    {
+        return id ? paths.at(id).packets : spaces[2];
+    }
+
+    path_view route_for(std::uint32_t id) const;
+    sched::path_candidate select_path(std::size_t budget, stamp now, bool indivisible = false);
+    void switch_path(std::uint32_t id, std::string_view reason);
+    void retire_data_path(std::uint32_t id, std::string_view reason);
+    void evacuate(std::uint32_t id);
+    template <bool Trace>
+    bool send_on(std::uint32_t id, bytes payload, item content = {}, packet_probe probe = packet_probe::none);
+
+    bool multipath() const
+    {
+        return parameters_set && local.initial_max_path_id && remote.initial_max_path_id;
+    }
+
+    void provision_paths();
+    void issue_path_id(std::uint32_t id);
+    void multipath_control(const wire::frame&);
+    void observe_extra(path_view, std::size_t);
+    void extra_challenge(path_view, const wire::frame&);
+    void abandon_extra(std::uint32_t);
+    void advertise_backup(std::uint32_t, bool);
+    void release_extra_sockets();
+    void extra_event(std::uint32_t, std::string_view);
+
+    bool using_preferred_port{};
+
+    const socket_binding& primary_port() const
+    {
+        return using_preferred_port ? owner->preferred_port.value() : owner->port;
+    }
+
+    bool active(path_view r) const
+    {
+        return !r.path_id && r.socket.state == primary_port().state && same_endpoint(peer, r.peer);
+    }
+
+    bool allow(path_view, kind) const;
+    bool observe(path_view, std::size_t, const wire::plaintext&);
+    void path_frame(path_view, const wire::frame&);
+    void finish_observation(path_view, std::uint64_t, bool);
+    bool probe_path(path_validation&, std::uint32_t id = 0, bytes response = {});
+    void abandon_path();
+    void activate_path();
+    std::size_t send_probe(path_view, bytes);
+    void path_event(const path_validation&, std::string_view) const;
+    void restart_recovery();
+
+    bool responding_to_migration() const
+    {
+        // RFC 9000 section 9.6.2 keeps non-probing traffic on the original
+        // server address until the preferred path has passed validation.
+        return candidate && !candidate->initiated && candidate->migrating
+               && (!owner->preferred_port || using_preferred_port
+                   || candidate->socket.state != owner->preferred_port->state || candidate->validated);
+    }
+
+    void retire_peer_id(std::uint64_t);
+    std::unique_ptr<qlog_trace> log;
+    reactor_signal events;
+    udp::endpoint peer;
+    std::optional<tls::handshake13> tls;
+    std::array<epoch, 4> keys;
+    std::array<packet_space, 3> spaces;
+    void start_ecn(std::uint32_t id = 0);
+    void set_ecn(std::uint32_t id, ecn_state, std::string_view);
+    void check_ecn_timer(std::uint32_t id, stamp);
+    bool mark_ecn(std::uint32_t id);
+    void sent_marked(std::uint32_t id = 0);
+    void validate_ecn(std::uint32_t id, packet_space&, const wire::frame&, stamp);
+    void start_mtu(std::uint32_t id = 0, bool same_path = false, bool base_validated = false);
+    template <bool Trace>
+    void probe_mtu(std::uint32_t id, stamp now);
+    void ack_mtu(std::uint32_t id, const wire::frame&, stamp);
+    void lost_large_packet(std::uint32_t id, std::size_t);
+    void log_mtu(std::uint32_t id, std::optional<std::size_t> old) const;
+    stamp mtu_deadline(std::uint32_t id) const;
+
+    std::size_t send_mtu(std::uint32_t id) const
+    {
+        return !id && responding_to_migration() ? base_mtu : recovery_for(id).pmtu.current;
+    }
+
+    std::size_t largest_send_mtu() const;
+
+    std::size_t packet_budget(kind level, const item& content) const
+    {
+        return level == kind::application
+                   ? std::clamp(content->data.size() + short_header_budget, base_mtu, send_mtu(0))
+                   : base_mtu;
+    }
+
+    bool fit_application_frame(packet_space&, const item&, std::size_t mtu);
+
+    wire::parameters local, remote;
+    buffer original, source, destination, first_peer, retry_id, token;
+    std::map<std::uint64_t, peer_cid> peer_ids;
+    std::map<std::uint64_t, buffer> local_ids;
+    std::uint64_t current_id{}, retire_before{}, next_id = 1;
+    std::uint32_t version{}, chosen{}, negotiated_retry{};
+    std::string peer_name;
+
+    configuration::cache_key token_key() const
+    {
+        return {peer.address, peer.port, peer.scope_id, peer_name, version};
+    }
+
+    buffer close_packet, packet_destination;
+    bool version_locked{}, peer_validated{};
+    std::optional<wire::protection> original_rx;
+    std::map<std::uint64_t, std::shared_ptr<stream_buffer>> streams;
+    std::deque<std::shared_ptr<stream_buffer>> incoming;
+    std::array<std::uint64_t, 2> opened{};
+    std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
+    std::uint64_t buffered_send{};
+    static constexpr std::size_t datagram_queue_limit = 128;
+    std::deque<std::vector<std::byte>> datagrams;
+    std::size_t queued_datagrams{};
+    bool reading_datagram{};
+    std::optional<std::uint64_t> blocked_at;
+    std::array<std::optional<std::uint64_t>, 2> streams_blocked_at;
+    std::vector<std::string> early_requests;
+    std::size_t early_stream_count{};
+    bool finish_early_requests{};
+    unsigned early_initial_retries{};
+    std::uint64_t early_received{}, total_sent{}, total_received{};
+    receive_window window{connection_window, connection_window};
+    stamp idle_since = clock::now(), expiry = never;
+    unsigned probe_budget{};
+    std::uint64_t received_bytes{}, sent_bytes{};
+    bool open = true, queued{}, address_valid{}, connected{}, confirmed{}, early_sent{}, parameters_set{},
+         authenticated_packet{};
+    bool connecting{}, opening{}, accepting{}, idle_restart{}, sent_phase{}, received_phase{}, phase_acked{}, closing{};
+    std::uint64_t tx_generation_count{};
+    buffer tx_secret, rx_secret, next_secret;
+    std::optional<wire::protection> previous_rx, next_rx;
+    stamp previous_expiry = never, early_expiry = never;
+    std::uint64_t authentication_failures{};
+    stamp idle_deadline() const;
+    stamp validation_deadline() const;
+    io_context::timer_handle timer;
+    std::exception_ptr failure;
+    explicit connection_state(std::shared_ptr<engine>);
+    ~connection_state();
+
+    tls::handshake13& handshake_engine()
+    {
+        if (!tls)
+        {
+            throw std::logic_error("QUIC TLS handshake has not started");
+        }
+        return *tls;
+    }
+
+    bool server() const
+    {
+        return owner->config->mode == role::server;
+    }
+
+    void check(bool established = true) const;
+    void stop();
+    void finish_log(
+        std::string_view initiator,
+        std::string_view trigger,
+        std::optional<std::uint64_t> code = {},
+        bool app = false
+    );
+    void drain();
+    void close(std::uint64_t code, bool application);
+    void fail(const std::exception_ptr&);
+    void schedule();
+    template <bool Trace>
+    void flush();
+    void refresh();
+    template <bool Trace>
+    void timeout();
+    void start(std::string name);
+    void initial_keys(bytes dcid);
+    void install(kind level, crypto::direction dir);
+    void receive_crypto(kind level, const wire::frame&);
+    void sync();
+    void apply_parameters(bytes encoded);
+    void submit(const tls::handshake_message&);
+    template <bool Trace>
+    void receive(const wire::header&, bytes, path_view);
+    template <bool Trace>
+    void frames(kind, const wire::plaintext&, std::size_t packet_size, path_view);
+    template <bool Trace>
+    void handle(kind, const wire::frame&);
+    template <bool Trace>
+    bool send_packet(
+        kind,
+        bytes,
+        item = {},
+        const path_view* probe = nullptr,
+        bytes probe_cid = {},
+        packet_probe purpose = packet_probe::none
+    );
+    item enqueue(
+        kind,
+        buffer,
+        std::weak_ptr<stream_buffer> stream = {},
+        std::size_t count = 0,
+        bool fin = false,
+        std::uint64_t offset = 0
+    );
+    template <bool Trace>
+    void ack(kind, const wire::frame&, bool on_active_path, std::uint32_t id = 0);
+    template <bool Trace>
+    void detect_loss(packet_space&, stamp, std::uint32_t id = 0);
+    void resolve(const sent_packet&, loss_history::outcome, stamp, std::uint32_t id = 0);
+    void discard(kind);
+    micros pto(bool app, std::uint32_t id = 0) const;
+    void change_keys(bool peer_update = false);
+    void issue_id();
+    void rotate();
+    std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool sending = false);
+    std::shared_ptr<stream_buffer> new_stream(stream_type);
+    void stream_frame(const wire::frame&, bool early);
+    void consumed(stream_buffer&, std::uint64_t);
+    void release(stream_buffer&);
+    bool stream_closed(std::uint64_t id) const;
+    void send_stream(stream_buffer&, bytes, bool fin, kind level = kind::application);
+
+    epoch& key(kind k)
+    {
+        return keys[k == kind::application ? 3 : static_cast<std::size_t>(k)];
+    }
+
+    packet_space& space(kind k)
+    {
+        return spaces[k == kind::initial ? 0 : k == kind::handshake ? 1 : 2];
+    }
+};
+
+struct stream_state
+{
+    std::shared_ptr<connection_state> owner;
+    std::shared_ptr<stream_buffer> data;
+    bool reading{}, writing{};
+    ~stream_state();
+    void check() const;
+};
+
+micros probe_interval(const connection_state&);
+udp::endpoint canonical(const udp::endpoint&);
+buffer control(std::initializer_list<std::uint64_t> fields);
+bool same(bytes a, bytes b);
+} // namespace pace::quic::native

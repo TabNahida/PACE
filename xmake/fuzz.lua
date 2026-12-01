@@ -1,3 +1,5 @@
+local native_quic = (has_config("quic") or has_config("http3")) and get_config("quic_backend") == "native"
+local native_tls = has_config("native_tls") or native_quic
 -- Fuzz targets. `--fuzz=libfuzzer` (Clang with libFuzzer) instruments PACE and links libFuzzer
 -- with AddressSanitizer and UndefinedBehaviorSanitizer; `--fuzz=replay` builds the same targets with
 -- a small driver that replays files, so any toolchain can run the corpus as a regression test.
@@ -21,8 +23,9 @@ if mode == "libfuzzer" or mode == "replay" then
     if has_config("websocket") then
         fuzzers.websocket_server = "pace_websocket"
     end
-    if has_config("tls") or has_config("native_tls") then fuzzers.tls_client_hello = "pace_crypto" end
-    if has_config("native_tls") then
+    if has_config("tls") or native_tls then fuzzers.tls_client_hello = "pace_crypto" end
+    if native_tls then
+        if native_quic then fuzzers.quic_wire = "pace_quic" end
         fuzzers.tls_record = "pace_tls_native"
         fuzzers.tls_ech = "pace_tls_native"
         fuzzers.tls_certificate = "pace_tls_native"

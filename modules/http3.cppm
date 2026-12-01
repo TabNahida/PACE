@@ -17,11 +17,14 @@ using ::pace::http3::async_exchange;
 using ::pace::http3::async_fetch;
 using ::pace::http3::async_get;
 using ::pace::http3::async_post;
+using ::pace::http3::exchange_for_handoff;
 using ::pace::http3::fetch;
 using ::pace::http3::get;
+using ::pace::http3::handed_off_connection;
 using ::pace::http3::limits;
 using ::pace::http3::post;
 using ::pace::http3::serve;
 using ::pace::http3::serve_connection;
+using ::pace::http3::serve_for_handoff;
 } // namespace pace::http3
 #endif

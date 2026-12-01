@@ -47,6 +47,8 @@ struct bind_options
     bool coalesce = false;
     /// Configure DF/PMTU before binding. Unset preserves the current kernel policy.
     std::optional<bool> dont_fragment{};
+    /// Constrain this socket to the OS interface index. Zero uses normal routing.
+    unsigned interface_index{};
 };
 
 /// Per-datagram control information. A missing address, zero interface or absent ECN lets the OS choose on send.

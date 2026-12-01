@@ -780,6 +780,66 @@
       "feature": "PACE_HAS_QUIC",
       "exports": [
         {
+          "name": "pace::quic::basic_connection",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::basic_endpoint",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::ecn_state",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::path_statistics",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::transport_statistics",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::bbr_v1",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::clock",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::controller",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::cubic",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::new_reno",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::sample",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cc::select",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cid::lb_config",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cid::quic_lb",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::cid::random",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
           "name": "pace::quic::connect",
           "requires": null
         },
@@ -792,6 +852,18 @@
           "requires": null
         },
         {
+          "name": "pace::quic::default_policies",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::io::injected",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::io::udp_socket",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
           "name": "pace::quic::listen",
           "requires": null
         },
@@ -800,8 +872,24 @@
           "requires": null
         },
         {
+          "name": "pace::quic::path::standard",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
           "name": "pace::quic::role",
           "requires": null
+        },
+        {
+          "name": "pace::quic::sched::min_rtt",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::sched::path_candidate",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::sched::primary_backup",
+          "requires": "PACE_QUIC_NATIVE"
         },
         {
           "name": "pace::quic::stream",
@@ -810,6 +898,22 @@
         {
           "name": "pace::quic::stream_type",
           "requires": null
+        },
+        {
+          "name": "pace::quic::testing::simulator",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::trace::none",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::trace::qlog",
+          "requires": "PACE_QUIC_NATIVE"
+        },
+        {
+          "name": "pace::quic::transform::identity",
+          "requires": "PACE_QUIC_NATIVE"
         }
       ]
     },
@@ -888,11 +992,19 @@
           "requires": null
         },
         {
+          "name": "pace::http3::exchange_for_handoff",
+          "requires": null
+        },
+        {
           "name": "pace::http3::fetch",
           "requires": null
         },
         {
           "name": "pace::http3::get",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::handed_off_connection",
           "requires": null
         },
         {
@@ -909,6 +1021,10 @@
         },
         {
           "name": "pace::http3::serve_connection",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::serve_for_handoff",
           "requires": null
         }
       ]

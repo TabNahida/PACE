@@ -1,0 +1,803 @@
+#include "quic/transport/state.hpp"
+#include "tls/wire.hpp"
+
+namespace pace::quic::native
+{
+namespace
+{
+buffer address_token(const udp::endpoint& peer, std::uint32_t version)
+{
+    buffer out(peer.address.begin(), peer.address.end());
+    out.push_back(0);
+    wire::integer(out, 4, peer.scope_id);
+    wire::integer(out, 2, peer.port);
+    wire::integer(out, 4, version);
+    return out;
+}
+
+std::uint64_t seconds_now()
+{
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(clock::now().time_since_epoch()).count()
+    );
+}
+
+template <bool Trace>
+task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
+{
+    buffer storage(65536);
+    try
+    {
+        for (;;)
+        {
+            udp::packet_info info;
+            auto result = co_await port.receive(port.state.get(), std::as_writable_bytes(std::span(storage)), info);
+            auto owner = weak.lock();
+            if (!owner || !owner->open || !owner->holds(port))
+            {
+                co_return;
+            }
+            if (result.truncated)
+            {
+                continue;
+            }
+            buffer data(storage.begin(), storage.begin() + static_cast<std::ptrdiff_t>(result.size));
+            if (port.decode(port.state.get(), data))
+            {
+                owner->receive<Trace>(port, result.sender, data, info.ecn.value_or(0));
+            }
+        }
+    }
+    catch (const std::system_error&)
+    {
+        if (auto owner = weak.lock(); owner && owner->open && owner->holds(port))
+        {
+            owner->socket_failed(port);
+        }
+    }
+}
+
+task<void> send_packets(std::shared_ptr<engine> owner)
+{
+    while (owner->open && !owner->output.empty())
+    {
+        auto [socket, peer, packet, candidate_path, ect0, weak, path_id] = std::move(owner->output.front());
+        owner->output.pop_front();
+        if (auto c = weak.lock(); c && ((path_id && c->paths.at(path_id).abandoned) || (!path_id && c->zero_abandoned)))
+        {
+            continue;
+        }
+        if (!owner->holds(socket))
+        {
+            continue;
+        }
+        try
+        {
+            co_await socket.send(socket.state.get(), std::as_bytes(std::span(packet)), std::move(peer), ect0);
+        }
+        catch (const std::system_error& error)
+        {
+            // A DF datagram that exceeded the interface limit is a per-packet loss.
+            if (error.code() == std::errc::message_size)
+            {
+                continue;
+            }
+            if (auto c = weak.lock(); c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned))
+            {
+                if (c->open && (path_id || !candidate_path))
+                {
+                    c->retire_data_path(path_id, "socket_error");
+                }
+                continue;
+            }
+            if (!candidate_path && socket.state == owner->port.state)
+            {
+                owner->close();
+            }
+        }
+    }
+    owner->writing = false;
+}
+} // namespace
+
+engine::engine(io_context& io_context, udp::endpoint local, std::shared_ptr<configuration> cfg, policy_factory factory)
+    : io(io_context)
+    , config(std::move(cfg))
+    , policies(factory)
+    , port(policies.socket(io, std::move(local)))
+    , events(io)
+{
+    cid_length = cid().size();
+    crypto::random_bytes(reset_key);
+}
+
+engine::~engine()
+{
+    close();
+    crypto::erase(reset_key);
+}
+
+buffer engine::cid()
+{
+    auto id = port.cid(port.state.get());
+    if (id.empty() || (config->mode == role::client && id.size() < 8) || id.size() > 20
+        || (cid_length && id.size() != cid_length))
+    {
+        throw std::invalid_argument("invalid local QUIC CID length");
+    }
+    if (routes.contains(id) || terminal.contains(id))
+    {
+        throw std::invalid_argument("QUIC connection ID policy reused an active ID");
+    }
+    return id;
+}
+
+buffer engine::reset_token(bytes id) const
+{
+    auto result = crypto::hmac(crypto::hash::sha256, reset_key, id);
+    result.resize(16);
+    return result;
+}
+
+void engine::check() const
+{
+    if (!open || io.stopped())
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+    if (io_context::current() != &io)
+    {
+        throw std::logic_error("QUIC operation must run on its owning context");
+    }
+}
+
+void engine::start()
+{
+    if (!std::exchange(started, true))
+    {
+        listen_on(port);
+    }
+}
+
+void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, const udp::packet_info& info)
+{
+    check();
+    if (port.receive || !started)
+    {
+        throw std::logic_error("QUIC port is not accepting external datagrams");
+    }
+    if (payload.empty() || payload.size() > 65535)
+    {
+        return;
+    }
+    auto input = reinterpret_cast<const std::uint8_t*>(payload.data());
+    buffer data(input, input + payload.size());
+    if (!port.decode(port.state.get(), data))
+    {
+        return;
+    }
+    peer = canonical(peer);
+    if (policies.qlog_enabled)
+    {
+        receive<true>(port, peer, data, info.ecn.value_or(0));
+    }
+    else
+    {
+        receive<false>(port, peer, data, info.ecn.value_or(0));
+    }
+}
+
+void engine::listen_on(const socket_binding& socket)
+{
+    if (!socket.receive)
+    {
+        return;
+    }
+    if (policies.qlog_enabled)
+    {
+        io.spawn(receive_packets<true>(weak_from_this(), socket));
+    }
+    else
+    {
+        io.spawn(receive_packets<false>(weak_from_this(), socket));
+    }
+}
+
+void engine::socket_failed(const socket_binding& socket)
+{
+    // One server socket can serve many connections. Only the client owns multiple local sockets.
+    if (config->mode == role::server)
+    {
+        close();
+        return;
+    }
+    for (const auto& [cid, weak] : routes)
+    {
+        auto c = weak.lock();
+        if (!c || !c->open)
+        {
+            continue;
+        }
+        bool survivor = c->usable(0) && port.state != socket.state;
+        for (const auto& [id, p] : c->paths)
+        {
+            survivor |= c->usable(id) && p.validation.socket.state != socket.state;
+        }
+        if (!survivor)
+        {
+            close();
+            return;
+        }
+        for (const auto& [id, p] : c->paths)
+        {
+            if (p.validation.socket.state == socket.state && !p.abandoned)
+            {
+                if (c->usable(id))
+                {
+                    c->retire_data_path(id, "socket_error");
+                }
+                else
+                {
+                    c->abandon_extra(id);
+                }
+            }
+        }
+        if (socket.state == port.state)
+        {
+            c->retire_data_path(0, "socket_error");
+        }
+        return;
+    }
+}
+
+void engine::close()
+{
+    if (!std::exchange(open, false))
+    {
+        return;
+    }
+    if (draining_socket)
+    {
+        draining_socket->close(draining_socket->state.get());
+        draining_socket.reset();
+    }
+    if (preferred_port)
+    {
+        preferred_port->close(preferred_port->state.get());
+    }
+    port.close(port.state.get());
+    if (alternate)
+    {
+        alternate->close(alternate->state.get());
+        alternate.reset();
+    }
+    events.notify();
+    auto connections = std::move(routes);
+    for (const auto& [id, weak] : connections)
+    {
+        if (auto c = weak.lock())
+        {
+            c->stop();
+        }
+    }
+    terminal.clear();
+    reset_routes.clear();
+    pending.clear();
+    output.clear();
+}
+
+bool engine::send(
+    udp::endpoint to,
+    buffer data,
+    const socket_binding* via,
+    bool candidate_path,
+    bool ect0,
+    std::weak_ptr<connection_state> connection,
+    std::uint32_t path_id
+)
+{
+    const auto& socket = via ? *via : port;
+    if (!open || io.stopped() || output.size() >= 4096 || !socket.encode(socket.state.get(), data))
+    {
+        return false;
+    }
+    output.push_back({socket, std::move(to), std::move(data), candidate_path, ect0, std::move(connection), path_id});
+    if (!std::exchange(writing, true))
+    {
+        io.spawn(send_packets(shared_from_this()));
+    }
+    return true;
+}
+
+buffer configuration::take_token(const cache_key& key)
+{
+    std::scoped_lock lock(mutex);
+    auto node = cached_tokens.extract(key);
+    return node.empty() ? buffer{} : std::move(node.mapped());
+}
+
+void configuration::save_token(cache_key key, bytes value)
+{
+    // Bound the size of the token that can fit alongside a fragmented Initial.
+    if (value.size() > 160)
+    {
+        return;
+    }
+    std::scoped_lock lock(mutex);
+    if (cached_tokens.size() >= 64)
+    {
+        cached_tokens.erase(cached_tokens.begin());
+    }
+    cached_tokens.insert_or_assign(std::move(key), buffer(value.begin(), value.end()));
+}
+
+buffer engine::new_token(const udp::endpoint& peer, std::uint32_t version)
+{
+    auto bound = peer;
+    bound.port = 0;
+    buffer contents{1};
+    wire::append(contents, address_token(bound, version));
+    wire::integer(contents, 8, seconds_now());
+    return tokens.seal(contents);
+}
+
+buffer engine::register_reset(bytes token, const std::shared_ptr<connection_state>& c)
+{
+    if (token.empty())
+    {
+        return {};
+    }
+    auto index = crypto::digest(crypto::hash::sha256, token);
+    auto [it, inserted] = reset_routes.try_emplace(index, c);
+    if (!inserted && it->second.lock() != c)
+    {
+        throw wire::error(10, "reused QUIC reset token");
+    }
+    return index;
+}
+
+bool engine::handle_reset(bytes token, const udp::endpoint& peer)
+{
+    auto it = reset_routes.find(crypto::digest(crypto::hash::sha256, token));
+    if (it == reset_routes.end())
+    {
+        return false;
+    }
+    auto c = it->second.lock();
+    if (!c || !c->open
+        || (!same_endpoint(c->peer, peer)
+            && !std::ranges::any_of(
+                c->paths,
+                [&](const auto& entry)
+                {
+                    const auto& p = entry.second;
+                    return !p.abandoned && p.validation.socket.state && same_endpoint(p.validation.peer, peer);
+                }
+            )))
+    {
+        return false;
+    }
+    c->failure = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::connection_aborted)));
+    c->finish_log("remote", "stateless_reset");
+    c->drain();
+    return true;
+}
+
+void engine::retain_terminal(const connection_state& c, buffer response)
+{
+    if (!open || io.stopped())
+    {
+        return;
+    }
+    auto t = std::make_shared<terminal_route>();
+    const auto id = c.zero_abandoned ? c.selected_path : 0;
+    auto route = c.route_for(id);
+    t->peer = route.peer;
+    t->socket = route.socket;
+    if (!c.server() && t->socket.state != port.state)
+    {
+        draining_socket = t->socket;
+    }
+    t->response = std::move(response);
+    t->expires = clock::now() + 3 * c.pto(true, id);
+    t->next_response = clock::now() + t->interval;
+    std::vector<buffer> ids;
+    ids.reserve(c.local_ids.size() + 1);
+    for (const auto& [n, id] : c.local_ids)
+    {
+        ids.push_back(id);
+    }
+    if (c.server())
+    {
+        ids.push_back(c.retry_id.empty() ? c.original : c.retry_id);
+    }
+    for (const auto& [cid, pid] : c.path_cids)
+    {
+        ids.push_back(cid);
+    }
+    for (const auto& id : ids)
+    {
+        terminal[id] = t;
+    }
+    t->timer = io.call_at(
+        t->expires,
+        [self = shared_from_this(), ids = std::move(ids), t]
+        {
+            if (self->draining_socket && self->draining_socket->state == t->socket.state)
+            {
+                self->draining_socket.reset();
+                if (!self->holds(t->socket))
+                {
+                    t->socket.close(t->socket.state.get());
+                }
+            }
+            for (const auto& id : ids)
+            {
+                auto it = self->terminal.find(id);
+                if (it != self->terminal.end() && it->second == t)
+                {
+                    self->terminal.erase(it);
+                }
+            }
+        }
+    );
+}
+
+template <bool Trace>
+void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, bytes datagram, unsigned ecn)
+{
+    const auto received = datagram.size();
+    bytes first_dcid;
+    bool counted = false;
+    while (!datagram.empty())
+    {
+        wire::header h;
+        try
+        {
+            h = wire::inspect(datagram, cid_length);
+        }
+        catch (const wire::error&)
+        {
+            return;
+        }
+        if (counted && !same(h.destination, first_dcid))
+        {
+            return;
+        }
+        first_dcid = h.destination;
+        auto packet = datagram.first(h.size);
+        datagram = datagram.subspan(h.size);
+        buffer id(h.destination.begin(), h.destination.end());
+        std::shared_ptr<connection_state> c;
+        if (auto it = routes.find(id); it != routes.end())
+        {
+            c = it->second.lock();
+        }
+        if (auto it = terminal.find(id); it != terminal.end())
+        {
+            auto& t = *it->second;
+            if (!t.response.empty() && clock::now() >= t.next_response && t.response.size() <= 3 * received
+                && ingress.state == t.socket.state && same_endpoint(t.peer, peer))
+            {
+                send(peer, t.response, &t.socket);
+                t.next_response = clock::now() + t.interval;
+                t.interval *= 2;
+            }
+            return;
+        }
+        if (!c && h.type == kind::application && packet.size() >= 21 && handle_reset(packet.last(16), peer))
+        {
+            return;
+        }
+        if (!c && config->mode == role::server)
+        {
+            // The preferred port accepts packets for an already issued CID only.
+            if (preferred_port && ingress.state == preferred_port->state)
+            {
+                return;
+            }
+            if ((h.type == kind::unknown
+                 || (h.type == kind::initial
+                     && std::ranges::find(config->versions, h.version) == config->versions.end()))
+                && received >= 1200)
+            {
+                auto response = wire::prefix(kind::negotiation, 0, h.source, h.destination);
+                for (auto version : config->versions)
+                {
+                    wire::integer(response, 4, version);
+                }
+                send(peer, std::move(response));
+                return;
+            }
+            if (h.type == kind::application && packet.size() > 21)
+            {
+                buffer reset(std::min<std::size_t>(packet.size() - 1, 42) - 16);
+                crypto::random_bytes(reset);
+                reset[0] = (reset[0] & 0x3f) | 0x40;
+                wire::append(reset, reset_token(id));
+                send(peer, std::move(reset));
+                return;
+            }
+            if (pending.size() >= 256)
+            {
+                std::erase_if(pending, [](const auto& conn) { return !conn->open; });
+            }
+            if (h.type != kind::initial || received < 1200 || !(packet.front() & 0x40) || pending.size() >= 256)
+            {
+                return;
+            }
+            buffer odcid = id;
+            buffer retry;
+            bool validated = false;
+            if (!h.token.empty())
+            {
+                // A Retry token binds both CIDs and the full address. NEW_TOKEN binds the IP,
+                // interface scope and version and permits the client's ephemeral port to change.
+                if (auto plain = tokens.open(h.token); plain && !plain->empty())
+                {
+                    wire::reader r{*plain};
+                    const bool is_retry = r.integer(1) == 0;
+                    auto bound = peer;
+                    if (!is_retry)
+                    {
+                        bound.port = 0;
+                    }
+                    auto address = address_token(bound, h.version);
+                    if (r.rest.size() >= address.size() + 8 && same(r.take(address.size()), address))
+                    {
+                        const auto issued = r.integer(8);
+                        if (issued <= seconds_now() && seconds_now() - issued <= 30)
+                        {
+                            if (is_retry)
+                            {
+                                auto original = r.vector();
+                                if (!same(r.rest, id))
+                                {
+                                    return;
+                                }
+                                odcid.assign(original.begin(), original.end());
+                                retry = id;
+                            }
+                            validated = true;
+                        }
+                    }
+                    if (is_retry && !validated)
+                    {
+                        return;
+                    }
+                }
+            }
+            if (id.size() < 8 && retry.empty())
+            {
+                return; // A shorter Initial DCID is valid only if we issued it in Retry.
+            }
+            if (!validated && config->retry)
+            {
+                auto scid = cid();
+                buffer contents{0};
+                wire::append(contents, address_token(peer, h.version));
+                wire::integer(contents, 8, seconds_now());
+                wire::vector(contents, id);
+                wire::append(contents, scid);
+                auto response = wire::prefix(kind::retry, h.version, h.source, scid);
+                wire::append(response, tokens.seal(contents));
+                wire::append(response, wire::retry_tag(h.version, id, response));
+                send(peer, std::move(response));
+                return;
+            }
+            // Authenticate the first datagram before allocating persistent connection state.
+            auto initial = wire::protection::initial(h.version, id, false, crypto::direction::decrypt);
+            try
+            {
+                if (!initial.open(packet, h.number_offset, 0))
+                {
+                    return;
+                }
+            }
+            catch (const wire::error&)
+            {
+                return;
+            }
+            c = std::make_shared<connection_state>(shared_from_this());
+            c->peer = peer;
+            c->original = std::move(odcid);
+            c->retry_id = std::move(retry);
+            c->address_valid = validated;
+            c->first_peer.assign(h.source.begin(), h.source.end());
+            c->destination = c->first_peer;
+            c->version = c->chosen = h.version;
+            c->start({});
+            routes[id] = c;
+            pending.push_back(c);
+            events.notify();
+        }
+        if (!c || !c->open)
+        {
+            return;
+        }
+        const auto cid = c->path_cids.find(id);
+        path_view route{ingress, peer, ecn, cid == c->path_cids.end() ? 0U : cid->second};
+        if (!c->allow(route, h.type))
+        {
+            if constexpr (Trace)
+            {
+                if (c->log)
+                {
+                    c->log->packet("packet_dropped", h.type, {}, packet.size(), {}, "rejected");
+                }
+            }
+            return;
+        }
+        if (!counted)
+        {
+            if (c->active(route))
+            {
+                c->received_bytes += received;
+            }
+            counted = true;
+        }
+        try
+        {
+            c->receive<Trace>(h, packet, route);
+        }
+        catch (...)
+        {
+            c->fail(std::current_exception());
+            return;
+        }
+    }
+}
+
+connection_state::connection_state(std::shared_ptr<engine> socket)
+    : owner(std::move(socket))
+    , path(owner->policies.path())
+    , events(owner->io)
+{
+}
+
+connection_state::~connection_state()
+{
+    finish_log("local", "aborted");
+    timer.cancel();
+    for (const auto& [n, id] : local_ids)
+    {
+        owner->routes.erase(id);
+    }
+    if (server())
+    {
+        owner->routes.erase(retry_id.empty() ? original : retry_id);
+    }
+    for (const auto& [n, cid] : peer_ids)
+    {
+        if (!cid.reset_index.empty())
+        {
+            owner->reset_routes.erase(cid.reset_index);
+        }
+    }
+    release_extra_sockets();
+    for (const auto& [id, path_id] : path_cids)
+    {
+        owner->routes.erase(id);
+    }
+    for (const auto& [path_id, p] : paths)
+    {
+        for (const auto& [seq, cid] : p.peer_ids)
+        {
+            owner->reset_routes.erase(cid.reset_index);
+        }
+    }
+    crypto::erase(tx_secret);
+    crypto::erase(rx_secret);
+    crypto::erase(next_secret);
+}
+
+void connection_state::check(bool established) const
+{
+    owner->check();
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
+    if (!open)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
+    if (established && !connected)
+    {
+        throw std::logic_error("incomplete QUIC handshake");
+    }
+}
+
+void connection_state::finish_log(
+    std::string_view side,
+    std::string_view trigger,
+    std::optional<std::uint64_t> code,
+    bool app
+)
+{
+    if (auto closing_log = std::move(log))
+    {
+        try
+        {
+            closing_log->flush_counters(*this);
+            closing_log->closed(side, trigger, code, app);
+        }
+        catch (...)
+        {
+        } // Closing a trace also runs during destruction.
+    }
+}
+
+void connection_state::stop()
+{
+    open = false;
+    abandon_path();
+    release_extra_sockets();
+    finish_log("local", "aborted");
+    timer.cancel();
+    events.notify();
+}
+
+void connection_state::drain()
+{
+    owner->retain_terminal(*this, std::move(close_packet));
+    stop();
+}
+
+void connection_state::close(std::uint64_t code, bool application)
+{
+    if (!open)
+    {
+        return;
+    }
+    if (tls && owner->open && !owner->io.stopped())
+    {
+        auto level = key(kind::application).tx ? kind::application
+                     : key(kind::handshake).tx ? kind::handshake
+                                               : kind::initial;
+        auto payload = application && level == kind::application ? control({0x1d, code, 0})
+                                                                 : control({0x1c, application ? 12 : code, 0, 0});
+        closing = true;
+        if (log)
+        {
+            send_packet<true>(level, payload);
+        }
+        else
+        {
+            send_packet<false>(level, payload);
+        }
+    }
+    finish_log("local", application ? "application" : "error", code, application);
+    drain();
+}
+
+void connection_state::fail(const std::exception_ptr& exception)
+{
+    failure = exception;
+    std::uint64_t code = 1;
+    try
+    {
+        std::rethrow_exception(exception);
+    }
+    catch (const wire::error& e)
+    {
+        code = e.code;
+    }
+    catch (const tls::wire::protocol_error& e)
+    {
+        code = 0x100 + static_cast<unsigned>(e.description);
+    }
+    catch (const std::exception& e)
+    {
+        failure = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::protocol_error), e.what()));
+    }
+    try
+    {
+        close(code, false);
+    }
+    catch (...)
+    {
+        stop();
+    }
+}
+} // namespace pace::quic::native

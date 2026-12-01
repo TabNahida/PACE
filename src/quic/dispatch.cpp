@@ -186,7 +186,8 @@ task<stream> connection::accept_stream()
 
 std::optional<stream> connection::try_open_stream(stream_type type)
 {
-    if (auto s = state_->visit([&](auto& c) { return optional_stream(c.try_open_stream(type)); }))
+    if (auto s =
+            state_->visit([&](auto& c) { return optional_stream(pace::quic::quic_driver::try_open_stream(c, type)); }))
     {
         return stream(std::move(s));
     }
@@ -195,7 +196,7 @@ std::optional<stream> connection::try_open_stream(stream_type type)
 
 std::optional<stream> connection::try_accept_stream()
 {
-    if (auto s = state_->visit([](auto& c) { return optional_stream(c.try_accept_stream()); }))
+    if (auto s = state_->visit([](auto& c) { return optional_stream(pace::quic::quic_driver::try_accept_stream(c)); }))
     {
         return stream(std::move(s));
     }
@@ -265,22 +266,26 @@ void stream::close() noexcept
 
 task<void> stream::wait_events()
 {
-    return state_->visit([&](auto& impl) -> task<void> { return impl.wait_events(); });
+    return state_->visit([&](auto& impl) -> task<void> { return pace::quic::quic_driver::wait_events(impl); });
 }
 
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
 {
-    return state_->visit([&](auto& impl) -> std::optional<std::size_t> { return impl.try_read(buffer); });
+    return state_->visit(
+        [&](auto& impl) -> std::optional<std::size_t> { return pace::quic::quic_driver::try_read(impl, buffer); }
+    );
 }
 
 std::size_t stream::try_write(std::span<const std::byte> bytes)
 {
-    return state_->visit([&](auto& impl) -> std::size_t { return impl.try_write(bytes); });
+    return state_->visit([&](auto& impl) -> std::size_t { return pace::quic::quic_driver::try_write(impl, bytes); });
 }
 
 std::uint64_t stream::pending_write_bytes() const
 {
-    return state_->visit([&](auto& impl) -> std::uint64_t { return impl.pending_write_bytes(); });
+    return state_->visit(
+        [&](auto& impl) -> std::uint64_t { return pace::quic::quic_driver::pending_write_bytes(impl); }
+    );
 }
 
 void stream::finish_write()
@@ -304,7 +309,7 @@ std::string connection::selected_protocol() const
 
 task<void> connection::wait_events()
 {
-    return state_->visit([&](auto& impl) -> task<void> { return impl.wait_events(); });
+    return state_->visit([&](auto& impl) -> task<void> { return pace::quic::quic_driver::wait_events(impl); });
 }
 
 io_context& connection::context() const noexcept

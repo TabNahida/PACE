@@ -1,0 +1,2385 @@
+#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/testing.hpp>
+#include <pace/runtime.hpp>
+#include "quic/driver.hpp"
+#include "quic/transport/state.hpp"
+#include "support/pace_test.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <system_error>
+#include <utility>
+
+namespace
+{
+using namespace std::chrono_literals;
+namespace quic = pace::quic;
+using pace::crypto::buffer;
+
+struct network_log
+{
+    static inline unsigned retries{}, negotiations{}, dropped{}, delayed{}, grease_bits{};
+    static inline bool impair{}, blackhole{}, hold_next{}, corrupt_copy{}, drop_probe{};
+    static inline std::size_t drop_size{}, ceiling{}, oversize_drops{};
+    static inline bool local_too_big{}, drop_mtu_probe{};
+    static inline std::size_t client_bytes{}, server_bytes{};
+    enum class ecn_mode
+    {
+        normal,
+        bleach,
+        remark,
+        congestion,
+        drop
+    };
+    static inline ecn_mode traffic = ecn_mode::normal;
+    static inline unsigned marked_sends{};
+    static inline std::uint16_t failed_port{};
+    static inline bool socket_error{};
+
+    static void clear(bool loss)
+    {
+        retries = negotiations = dropped = delayed = grease_bits = 0;
+        ceiling = oversize_drops = drop_size = 0;
+        drop_mtu_probe = local_too_big = false;
+        impair = loss;
+        blackhole = hold_next = corrupt_copy = drop_probe = false;
+        client_bytes = server_bytes = 0;
+        traffic = ecn_mode::normal;
+        marked_sends = 0;
+        failed_port = 0;
+        socket_error = false;
+    }
+};
+
+// Apply a deterministic delivery schedule to real encrypted UDP datagrams; the transport timer
+// remains the sole source of retransmissions. Logical transit time advances on each send.
+class simulated_socket
+{
+public:
+    simulated_socket(pace::io_context& io, pace::udp::endpoint local, pace::udp::bind_options options = {})
+        : client_(local.address == "0.0.0.0" || local.address == "::")
+        , socket_(io, std::move(local), options)
+    {
+    }
+
+    void set_dont_fragment(bool enabled)
+    {
+        socket_.set_dont_fragment(enabled);
+    }
+
+    auto local_endpoint() const
+    {
+        return socket_.local_endpoint();
+    }
+
+    void close()
+    {
+        socket_.close();
+    }
+
+    auto receive_from(std::span<std::byte> data)
+    {
+        return socket_.receive_from(data);
+    }
+
+    auto receive_from(std::span<std::byte> data, pace::udp::packet_info& info)
+    {
+        return socket_.receive_from(data, info);
+    }
+
+    pace::task<std::size_t> send_to(
+        std::span<const std::byte> data,
+        pace::udp::endpoint to,
+        pace::udp::packet_info info = {}
+    )
+    {
+        auto raw = pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+        auto h = quic::wire::inspect(raw, 12);
+        if (network_log::failed_port && socket_.local_endpoint().port == network_log::failed_port)
+        {
+            ++network_log::dropped;
+            if (network_log::socket_error)
+            {
+                throw std::system_error(std::make_error_code(std::errc::network_unreachable));
+            }
+            co_return data.size();
+        }
+        if (client_ && data.size() == 1472 && std::exchange(network_log::drop_mtu_probe, false))
+        {
+            co_return data.size();
+        }
+        if (client_ && network_log::ceiling && data.size() > network_log::ceiling)
+        {
+            ++network_log::oversize_drops;
+            if (network_log::local_too_big)
+            {
+                throw std::system_error(std::make_error_code(std::errc::message_size));
+            }
+            co_return data.size();
+        }
+        network_log::retries += h.type == quic::wire::kind::retry;
+        network_log::negotiations += h.type == quic::wire::kind::negotiation;
+        if (h.type == quic::wire::kind::application && data.size() == 1200
+            && std::exchange(network_log::drop_probe, false))
+        {
+            ++network_log::dropped;
+            co_return data.size();
+        }
+        if (client_ && h.type == quic::wire::kind::application && data.size() == network_log::drop_size)
+        {
+            network_log::drop_size = 0;
+            ++network_log::dropped;
+            co_return data.size();
+        }
+        if (network_log::blackhole)
+        {
+            if (!client_)
+            {
+                network_log::server_bytes += data.size();
+                co_return data.size();
+            }
+            network_log::client_bytes += data.size();
+        }
+        if (client_ && h.type == quic::wire::kind::application && std::exchange(network_log::corrupt_copy, false))
+        {
+            std::vector<std::byte> damaged(data.begin(), data.end());
+            damaged.back() ^= std::byte{1};
+            co_await socket_.send_to(damaged, to);
+        }
+        if (client_ && info.ecn == 2)
+        {
+            ++network_log::marked_sends;
+            using mode = network_log::ecn_mode;
+            switch (network_log::traffic)
+            {
+                case mode::bleach:
+                    info.ecn.reset();
+                    break;
+                case mode::remark:
+                    info.ecn = 1;
+                    break;
+                case mode::congestion:
+                    info.ecn = 3;
+                    break;
+                case mode::drop:
+                    co_return data.size();
+                case mode::normal:
+                    break;
+            }
+        }
+        auto now = 1us * ++tick_;
+        std::optional<std::chrono::microseconds> delay = 0us;
+        if (network_log::impair && h.type == quic::wire::kind::application)
+        {
+            network_log::grease_bits += (raw[0] & 0x40) == 0;
+            random_ = 1664525U * random_ + 1013904223U;
+            if (random_ % 17 == 0)
+            {
+                delay.reset();
+                ++network_log::dropped;
+            }
+            else if (random_ % 7 == 0)
+            {
+                delay = 2us;
+                ++network_log::delayed;
+            }
+        }
+        if (client_ && h.type == quic::wire::kind::application && std::exchange(network_log::hold_next, false))
+        {
+            delay = 3us;
+        }
+        // Keep the IP marking with its own datagram through simulated reordering.
+        buffer datagram(raw.begin(), raw.end());
+        datagram.push_back(static_cast<std::uint8_t>(info.ecn.value_or(0)));
+        network_.send(now, std::move(datagram), delay);
+        while (auto pending = network_.receive(now))
+        {
+            const auto codepoint = pending->back();
+            pending->pop_back();
+            if (codepoint)
+            {
+                co_await socket_
+                    .send_to(std::as_bytes(std::span(*pending)), to, pace::udp::packet_info{.ecn = codepoint});
+            }
+            else
+            {
+                co_await socket_.send_to(std::as_bytes(std::span(*pending)), to);
+            }
+        }
+        co_return data.size();
+    }
+
+private:
+    bool client_;
+    pace::udp::socket socket_;
+    quic::testing::simulator network_;
+    std::int64_t tick_{};
+    std::uint32_t random_ = client_ ? 314159 : 271828;
+};
+
+struct policies : quic::default_policies
+{
+    using packet_io = simulated_socket;
+    using congestion_control = quic::cc::select<quic::cc::new_reno, quic::cc::cubic, quic::cc::bbr_v1>;
+};
+
+struct fixed_rate
+{
+    std::uint64_t rate = 2000000, window = 65536, losses{}, ce_events{};
+
+    void on_ecn_ce(const quic::cc::sample& event)
+    {
+        CHECK(event.ecn[2] > 0);
+        ++ce_events;
+    }
+
+    void on_packet_sent(const quic::cc::sample&)
+    {
+    }
+
+    void on_ack(const quic::cc::sample&)
+    {
+    }
+
+    void on_loss(const quic::cc::sample&)
+    {
+        ++losses;
+    }
+
+    void on_persistent_congestion(const quic::cc::sample&)
+    {
+    }
+
+    std::uint64_t congestion_window() const
+    {
+        return window;
+    }
+
+    std::uint64_t pacing_rate() const
+    {
+        return rate;
+    }
+};
+
+struct fixed_policies : policies
+{
+    using congestion_control = fixed_rate;
+};
+
+struct settings
+{
+    quic::context server{quic::role::server}, client;
+
+    settings()
+    {
+        const auto certs = pace::test::certificates();
+        server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+        client.load_verify_file((certs / "ca.pem").string());
+    }
+};
+
+struct framing_counts
+{
+    unsigned encoded{}, decoded{}, rejected{};
+    bool drop_next{};
+};
+
+struct framed_packets
+{
+    std::uint8_t tag;
+    std::shared_ptr<framing_counts> counts;
+    framed_packets() = delete;
+
+    framed_packets(std::uint8_t value, std::shared_ptr<framing_counts> log)
+        : tag(value)
+        , counts(std::move(log))
+    {
+    }
+
+    bool encode(buffer& packet)
+    {
+        if (std::exchange(counts->drop_next, false))
+        {
+            return false;
+        }
+        std::ranges::reverse(packet);
+        packet.insert(packet.begin(), tag);
+        ++counts->encoded;
+        return true;
+    }
+
+    bool decode(buffer& packet)
+    {
+        if (packet.empty() || packet.front() != tag)
+        {
+            ++counts->rejected;
+            return false;
+        }
+        packet.erase(packet.begin());
+        std::ranges::reverse(packet);
+        ++counts->decoded;
+        return true;
+    }
+};
+
+struct framed_policy : quic::default_policies
+{
+    using packet_transform = framed_packets;
+};
+
+TEST_CASE("endpoint-configured transforms frame UDP traffic before and after rebinding")
+{
+    settings config;
+    auto left = std::make_shared<framing_counts>(), right = std::make_shared<framing_counts>();
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<framed_policy>
+                server(io, {"127.0.0.1", 0}, config.server, quic::cid::random{}, framed_packets{0x21, right});
+            quic::basic_connection<framed_policy> client(io, config.client, framed_packets{0x21, left});
+            pace::udp::socket other(io, {"127.0.0.1", 0});
+            co_await other.send_to(pace::as_bytes("unframed"), server.local_endpoint());
+            left->drop_next = true;
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            co_await client.rebind({"127.0.0.1", 0});
+            client.send_datagram(pace::as_bytes("round trip"));
+            auto message = co_await peer.receive_datagram();
+            peer.send_datagram(message);
+            CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("round trip")));
+            CHECK(left->encoded > 0);
+            CHECK(left->decoded > 0);
+            CHECK(right->encoded > 0);
+            CHECK(right->decoded > 0);
+            CHECK(right->rejected == 1);
+            CHECK_FALSE(left->drop_next);
+        }
+    );
+}
+
+TEST_CASE("native DATAGRAM negotiates directional limits and preserves message boundaries under loss")
+{
+    settings config;
+    config.server.set_max_datagram_frame_size(700);
+    config.client.set_max_datagram_frame_size(32);
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            REQUIRE(client.max_datagram_size() == 699);
+            REQUIRE(peer.max_datagram_size() == 31);
+            std::vector<std::byte> data(700, std::byte{0xc7});
+            CHECK_THROWS_AS(client.send_datagram(data), std::length_error);
+            data.pop_back();
+            client.send_datagram(data);
+            CHECK((co_await peer.receive_datagram()) == data);
+            network_log::drop_size = 1 + 12 + 4 + 16 + 1 + data.size();
+            client.send_datagram(data);
+            for (unsigned i = 0; i < 6; ++i)
+            {
+                client.send_datagram({});
+                CHECK((co_await peer.receive_datagram()).empty());
+            }
+            peer.send_datagram(pace::as_bytes("ok"));
+            auto reply = co_await client.receive_datagram();
+            CHECK(std::ranges::equal(reply, pace::as_bytes("ok")));
+            REQUIRE(network_log::dropped == 1);
+            while (!client.statistics().packets_lost)
+            {
+                co_await pace::quic::quic_driver::wait_events(client);
+            }
+            // A reliable retransmission of the lost message would arrive before this marker.
+            client.send_datagram(pace::as_bytes("end"));
+            auto end = co_await peer.receive_datagram();
+            CHECK(std::ranges::equal(end, pace::as_bytes("end")));
+            auto stats = client.statistics();
+            CHECK(stats.bytes_sent >= data.size() * 2);
+            CHECK(stats.packets_received > 0);
+            CHECK(stats.min_rtt.count() > 0);
+            const auto only = client.statistics(0);
+            REQUIRE(only.has_value());
+            CHECK(only->packets_sent == stats.packets_sent);
+            CHECK(only->packets_received == stats.packets_received);
+            CHECK(only->bytes_sent == stats.bytes_sent);
+            CHECK(only->bytes_received == stats.bytes_received);
+            CHECK(only->packets_lost == stats.packets_lost);
+            CHECK(only->smoothed_rtt == stats.smoothed_rtt);
+            CHECK(only->bytes_in_flight == stats.bytes_in_flight);
+            CHECK_FALSE(client.statistics(1).has_value());
+        }
+    );
+}
+
+TEST_CASE("native DATAGRAM can be disabled independently in one direction")
+{
+    settings config;
+    config.server.set_max_datagram_frame_size(0);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::connection client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            CHECK(client.max_datagram_size() == 0);
+            CHECK_THROWS_AS(client.send_datagram({}), std::system_error);
+            peer.send_datagram({});
+            CHECK((co_await client.receive_datagram()).empty());
+        }
+    );
+}
+
+TEST_CASE("native endpoints negotiate versions, rotate CIDs and update keys under reordering")
+{
+    settings config;
+    bool compatible = false, incompatible = false, retry = false;
+    SUBCASE("v2 with Retry")
+    {
+        config.client.set_version(quic::wire::v2);
+        config.server.set_version(quic::wire::v2);
+        retry = true;
+    }
+    SUBCASE("compatible v1 to v2 after Initial ACK")
+    {
+        config.client.set_versions({quic::wire::v2, quic::wire::v1}, quic::wire::v1);
+        config.server.set_version(quic::wire::v2);
+        compatible = true;
+    }
+    SUBCASE("incompatible v2 to v1")
+    {
+        config.client.set_version(quic::wire::v2);
+        config.server.set_versions({quic::wire::v1});
+        incompatible = true;
+    }
+    config.server.require_retry(retry);
+    network_log::clear(true);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<policies> client(io, config.client);
+            CHECK_THROWS_AS(client.update_keys(), std::logic_error);
+            co_await client.connect(server.local_endpoint(), "localhost", 4s);
+            auto peer = co_await server.accept(4s);
+            CHECK(client.negotiated_version() == (incompatible ? quic::wire::v1 : quic::wire::v2));
+            REQUIRE(peer.negotiated_version() == client.negotiated_version());
+            client.congestion().use<quic::cc::bbr_v1>();
+            auto exchange = [&](std::string message) -> pace::task<void>
+            {
+                auto out = co_await client.open_stream();
+                co_await out.write_all(pace::as_bytes(message));
+                out.finish_write();
+                auto in = co_await peer.accept_stream();
+                CHECK((co_await pace::read_exact(in, message.size())) == message);
+                std::array<std::byte, 1> tail{};
+                CHECK((co_await in.read_some(tail)) == 0);
+                co_await in.write_all(pace::as_bytes("ok"));
+                in.finish_write();
+                CHECK((co_await pace::read_exact(out, 2)) == "ok");
+                co_await out.drain();
+            };
+            co_await exchange(std::string(96 * 1024, 'a'));
+            network_log::hold_next = true;
+            client.rotate_connection_id();
+            client.update_keys();
+            CHECK_THROWS_AS(client.update_keys(), std::logic_error);
+            co_await exchange(std::string(24 * 1024, 'b'));
+            client.congestion().use<quic::cc::cubic>();
+            client.update_keys();
+            co_await exchange("third epoch");
+        }
+    );
+    CHECK(network_log::dropped > 0);
+    CHECK(network_log::delayed > 0);
+    CHECK(network_log::grease_bits > 0);
+    CHECK((network_log::retries > 0) == retry);
+    CHECK((network_log::negotiations > 0) == incompatible);
+    if (compatible)
+    {
+        CHECK(network_log::negotiations == 0);
+    }
+}
+
+TEST_CASE("a native client recognizes a stateless reset after its peer loses connection state")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::connection client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            {
+                auto lost = co_await server.accept();
+            }
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("request after server restart"));
+            std::array<std::byte, 1> byte{};
+            auto response = co_await pace::as_result(out.read_some(byte));
+            REQUIRE_FALSE(response);
+            CHECK(response.error() == std::errc::connection_aborted);
+            CHECK_FALSE(client.is_open());
+        }
+    );
+}
+
+TEST_CASE("native congestion controllers consume RTT, delivery and congestion feedback")
+{
+    quic::cc::sample e;
+    e.now = quic::cc::clock::now();
+    e.sent = e.now - 50ms;
+    e.bytes = 1200;
+    e.rtt = e.latest_rtt = 50ms;
+    e.in_flight = 12000;
+    quic::cc::new_reno reno;
+    quic::cc::cubic cubic;
+    reno.on_ack(e);
+    cubic.on_ack(e);
+    CHECK(reno.congestion_window() == 13200);
+    CHECK(cubic.congestion_window() == 13200);
+    reno.on_loss(e);
+    cubic.on_loss(e);
+    CHECK(reno.congestion_window() == 6600);
+    CHECK(cubic.congestion_window() == 9240);
+    cubic.on_loss(e);
+    CHECK(cubic.congestion_window() == 9240);
+    reno.on_persistent_congestion(e);
+    cubic.on_persistent_congestion(e);
+    CHECK(reno.congestion_window() == 2400);
+    CHECK(cubic.congestion_window() == 2400);
+    quic::cc::bbr_v1 bbr;
+    e.delivery_rate = 240000;
+    for (unsigned i = 0; i < 12; ++i)
+    {
+        e.delivered_at_send = e.delivered;
+        e.delivered += e.bytes;
+        e.now += 50ms;
+        bbr.on_packet_sent(e);
+        bbr.on_ack(e);
+    }
+    CHECK(bbr.pacing_rate() >= 180000);
+    CHECK(bbr.pacing_rate() <= 300000);
+    CHECK(bbr.congestion_window() >= 12000);
+}
+
+TEST_CASE("native QUIC applies a custom post-authentication pacing rate when packets are lost")
+{
+    settings config;
+    network_log::clear(true);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<fixed_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            client.congestion().rate = 200000;
+            auto start = quic::cc::clock::now();
+            auto stream = co_await client.open_stream();
+            const std::string message(64000, 'x');
+            co_await stream.write_all(pace::as_bytes(message));
+            auto rx = co_await peer.accept_stream();
+            CHECK((co_await pace::read_exact(rx, message.size())) == message);
+            auto elapsed = quic::cc::clock::now() - start;
+            CHECK(elapsed >= 275ms);
+            CHECK(elapsed < 3s);
+            CHECK(client.congestion().losses > 0);
+        }
+    );
+}
+
+TEST_CASE("a cached NEW_TOKEN validates the next connection from a new client port")
+{
+    network_log::clear(false);
+    settings config;
+    config.server.require_retry(true);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<policies> server(io, {"127.0.0.1", 0}, config.server);
+            unsigned retries{};
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                quic::basic_connection<policies> client(io, config.client);
+                co_await client.connect(server.local_endpoint(), "localhost");
+                auto peer = co_await server.accept();
+                auto reply = co_await peer.open_stream();
+                co_await reply.write_all(pace::as_bytes("ok"));
+                auto stream = co_await client.accept_stream();
+                CHECK((co_await pace::read_exact(stream, 2)) == "ok");
+                if (i == 0)
+                {
+                    retries = network_log::retries;
+                    REQUIRE(retries > 0);
+                }
+                else
+                {
+                    CHECK(network_log::retries == retries);
+                }
+            }
+        }
+    );
+}
+
+TEST_CASE("native QUIC times out idle streams and retains a shared listener")
+{
+    settings config;
+    config.server.set_idle_timeout(100ms);
+    CHECK_THROWS_AS(config.server.set_idle_timeout(-1ms), std::invalid_argument);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::connection client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto pending = co_await pace::as_result(peer.accept_stream());
+            REQUIRE_FALSE(pending);
+            CHECK(pending.error() == std::errc::connection_aborted);
+            CHECK_FALSE(peer.is_open());
+            CHECK(server.is_open());
+        }
+    );
+}
+
+TEST_CASE("a blocked peer can reclaim consumed receive credit before the next batched update")
+{
+    quic::native::receive_window window{1024, 1024};
+    CHECK_FALSE(window.release_credit(1024));
+    CHECK_FALSE(window.advance(128, 10ms, 4096));
+    CHECK_FALSE(window.release_credit(1023));
+    REQUIRE(window.release_credit(1024));
+    CHECK(window.limit == 1152);
+    CHECK_FALSE(window.release_credit(1024));
+    CHECK_FALSE(window.release_credit(1152));
+    CHECK(window.size == 1024);
+}
+
+TEST_CASE("finishing a stream coalesces only with bytes that have never been transmitted")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::client);
+    auto owner = std::make_shared<engine>(
+        io,
+        pace::udp::endpoint{"127.0.0.1", 0},
+        config,
+        quic::engine_access::factory<fixed_policies>()
+    );
+    auto c = std::make_shared<connection_state>(owner);
+    auto s = std::make_shared<stream_buffer>();
+    c->streams.emplace(s->id, s);
+    auto& pending = c->space(kind::application).pending;
+    c->send_stream(*s, buffer{42}, false);
+    SUBCASE("immediate finish")
+    {
+        c->send_stream(*s, {}, true);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.front()->fin);
+        quic::wire::reader reader{pending.front()->data};
+        const auto frame = quic::wire::read_frame(reader, kind::application);
+        CHECK(frame.fin);
+        CHECK(frame.data.size() == 1);
+    }
+    SUBCASE("packet zero was already transmitted and queued for retransmission")
+    {
+        pending.front()->latest_packet = 0;
+        c->send_stream(*s, {}, true);
+        REQUIRE(pending.size() == 2);
+        CHECK_FALSE(pending.front()->fin);
+        CHECK(pending.back()->fin);
+        CHECK(pending.back()->offset == 1);
+    }
+    CHECK(s->finish);
+    CHECK(s->total == 1);
+}
+
+TEST_CASE("Initial PING and duplicate ClientHello can recover consecutive losses without an unbounded burst")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::server);
+    auto owner = std::make_shared<engine>(
+        io,
+        pace::udp::endpoint{"127.0.0.1", 0},
+        config,
+        quic::engine_access::factory<fixed_policies>()
+    );
+    connection_state c(owner);
+    c.key(kind::initial).fragments.next = 1;
+    auto& initial = c.space(kind::initial);
+    auto hello = std::make_shared<transmission>();
+    hello->data = {6};
+    hello->queued = false;
+    hello->latest_packet = 0;
+    initial.sent[0].content = hello;
+    std::uint64_t number = 0;
+    auto probe = [&](buffer payload)
+    {
+        const quic::wire::plaintext packet{std::move(payload), number++};
+        c.frames<false>(kind::initial, packet, 1200, {owner->port, c.peer});
+    };
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        initial.last_sent = clock::now();
+        probe({1});
+        REQUIRE(initial.pending.empty());
+        initial.last_sent -= 1s;
+        probe(i == 0 ? buffer{6, 0, 1, 1} : buffer{1});
+        REQUIRE(initial.pending.size() == 1);
+        CHECK(initial.pending.front() == hello);
+        initial.pending.clear();
+        hello->queued = false;
+    }
+    initial.last_sent -= 1s;
+    probe({1});
+    CHECK(initial.pending.empty());
+}
+
+TEST_CASE("application PTO selects outstanding STREAM data by its latest packet")
+{
+    using namespace quic::native;
+    packet_space packets;
+    auto add = [&](std::uint64_t pn, std::uint8_t frame, std::size_t bytes)
+    {
+        auto content = std::make_shared<transmission>();
+        content->data = {frame};
+        content->bytes = bytes;
+        content->latest_packet = pn;
+        content->queued = false;
+        packets.sent[pn].content = content;
+        return content;
+    };
+    add(0, 0x1e, 0);
+    add(1, 0x07, 0);
+    auto first = add(2, 0x0e, 1024);
+    auto second = add(3, 0x0f, 0);
+    second->fin = true;
+    CHECK(packets.outstanding_payload(kind::application) == first);
+    first->latest_packet = 4;
+    packets.sent[4].content = first;
+    CHECK(packets.outstanding_payload(kind::application) == second);
+    second->done = true;
+    CHECK(packets.outstanding_payload(kind::application) == first);
+    first->queued = true;
+    CHECK_FALSE(packets.outstanding_payload(kind::application));
+}
+
+TEST_CASE("stream ACK accounting exposes only the contiguous byte prefix")
+{
+    quic::native::stream_buffer stream;
+    stream.acknowledge(4, 2);
+    stream.acknowledge(8, 2);
+    stream.acknowledge(6, 2);
+    CHECK(stream.acknowledged == 0);
+    stream.acknowledge(2, 2);
+    CHECK(stream.acknowledged == 0);
+    stream.acknowledge(0, 2);
+    CHECK(stream.acknowledged == 10);
+    CHECK(stream.acknowledged_ranges.empty());
+}
+
+TEST_CASE("persistent congestion spans loss detection passes and stops at acknowledged packets")
+{
+    using history = quic::native::loss_history;
+    history h;
+    auto now = quic::cc::clock::now();
+    const auto first = h.sent(now), middle = h.sent(now + 2s), last = h.sent(now + 4s);
+    CHECK_FALSE(h.resolve(last, history::outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(first, history::outcome::lost, 3s));
+    SUBCASE("intervening ACK divides the interval")
+    {
+        CHECK_FALSE(h.resolve(middle, history::outcome::acknowledged, 3s));
+    }
+    SUBCASE("continuous losses in send order exceed the duration")
+    {
+        CHECK(h.resolve(middle, history::outcome::lost, 3s));
+    }
+}
+
+TEST_CASE("a ticket issued after compatible version negotiation resumes only at the negotiated version")
+{
+    pace::tls::config sc, cc;
+    sc.tickets = std::make_shared<pace::tls::ticket_keys>();
+    sc.max_early_data = cc.max_early_data = 512;
+    std::shared_ptr<const pace::tls::session_ticket> ticket;
+    cc.on_ticket = [&](auto t)
+    {
+        if (!ticket)
+        {
+            ticket = std::move(t);
+        }
+    };
+    quic::context server_config(quic::role::server, sc);
+    const auto certs = pace::test::certificates();
+    server_config.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+    server_config.set_version(quic::wire::v2);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, server_config);
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                cc.resume = ticket;
+                quic::context cfg(quic::role::client, cc);
+                cfg.load_verify_file((certs / "ca.pem").string());
+                cfg.set_version(i == 1 ? quic::wire::v2 : quic::wire::v1);
+                quic::connection client(io, cfg);
+                auto out = co_await client.connect_early(server.local_endpoint(), "localhost", "ping");
+                REQUIRE(client.negotiated_version() == quic::wire::v2);
+                auto peer = co_await server.accept();
+                auto in = co_await peer.accept_stream();
+                CHECK((co_await pace::read_exact(in, 4)) == "ping");
+                CHECK(in.received_early_data() == (i == 1));
+                CHECK(peer.resumed() == (i == 1));
+                co_await in.write_all(pace::as_bytes("ok"));
+                CHECK((co_await pace::read_exact(out, 2)) == "ok");
+                REQUIRE(ticket);
+            }
+        }
+    );
+}
+
+TEST_CASE("a native server caps its unvalidated certificate flight at three times received bytes")
+{
+    network_log::clear(false);
+    network_log::blackhole = true;
+    pace::tls::config sc, cc;
+    sc.ocsp_staple.resize(12000, 1);
+    cc.request_ocsp = true;
+    cc.hybrid = false;
+    quic::context server_config(quic::role::server, sc), client_config(quic::role::client, cc);
+    const auto certs = pace::test::certificates();
+    server_config.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<policies> server(io, {"127.0.0.1", 0}, server_config);
+            quic::basic_connection<policies> client(io, client_config);
+            auto result = co_await pace::as_result(client.connect(server.local_endpoint(), "localhost", 300ms));
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == std::errc::timed_out);
+            REQUIRE(network_log::client_bytes >= 1200);
+            CHECK(network_log::server_bytes > 1200);
+            CHECK(network_log::server_bytes <= 3 * network_log::client_bytes);
+        }
+    );
+    network_log::clear(false);
+}
+
+struct traced : policies
+{
+    using trace = quic::trace::qlog;
+};
+
+struct ecn_test_policies : fixed_policies
+{
+    using trace = quic::trace::qlog;
+};
+
+// A custom IO policy can read IP ancillary data without being able to set it.
+struct ecn_receive_only : pace::udp::socket
+{
+    using socket::socket;
+
+    auto send_to(std::span<const std::byte> data, pace::udp::endpoint peer)
+    {
+        return socket::send_to(data, std::move(peer));
+    }
+};
+
+struct ecn_receive_policies : quic::default_policies
+{
+    using packet_io = ecn_receive_only;
+};
+
+TEST_CASE("native ECN validates UDP markings and falls back without interrupting a stream")
+{
+    using mode = network_log::ecn_mode;
+    settings config;
+    network_log::clear(false);
+    mode change = mode::bleach;
+    std::string address = "127.0.0.1";
+    SUBCASE("IPv4 CE then bleaching")
+    {
+    }
+    SUBCASE("IPv6 CE then ECT(1) remarking")
+    {
+        address = "::1";
+        change = mode::remark;
+    }
+    SUBCASE("all trial packets are dropped")
+    {
+        network_log::traffic = mode::drop;
+    }
+    std::string trace;
+    config.client.set_qlog(
+        quic::trace::qlog(
+            [&](std::string_view) -> quic::trace::qlog::writer
+            { return [&](std::string_view record) { trace.append(record); }; }
+        )
+    );
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<ecn_receive_policies> server(io, {address, 0}, config.server);
+            quic::basic_connection<ecn_test_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            REQUIRE(co_await pace::read_exact(in, 1) == "a");
+            const auto wait_for = [&](std::string_view text) -> pace::task<void>
+            {
+                const auto deadline = quic::cc::clock::now() + 5s;
+                while (trace.find(text) == std::string::npos && quic::cc::clock::now() < deadline)
+                {
+                    co_await io.sleep_for(5ms);
+                }
+                REQUIRE(trace.find(text) != std::string::npos);
+            };
+#if defined(_WIN32) && (!defined(IP_ECN) || !defined(IPV6_ECN))
+            co_await wait_for("\"new\":\"failed\"");
+            co_await out.write_all(pace::as_bytes("d"));
+            CHECK(co_await pace::read_exact(in, 1) == "d");
+            co_return;
+#endif
+            if (network_log::traffic == mode::drop)
+            {
+                co_await wait_for("\"new\":\"unknown\"");
+                co_await wait_for("\"new\":\"failed\"");
+                CHECK(network_log::marked_sends <= 10);
+            }
+            else
+            {
+                co_await wait_for("\"new\":\"capable\"");
+                network_log::traffic = mode::congestion;
+                co_await out.write_all(pace::as_bytes("b"));
+                REQUIRE(co_await pace::read_exact(in, 1) == "b");
+                const auto deadline = quic::cc::clock::now() + 2s;
+                while (!client.congestion().ce_events && quic::cc::clock::now() < deadline)
+                {
+                    co_await io.sleep_for(5ms);
+                }
+                REQUIRE(client.congestion().ce_events > 0);
+                CHECK(client.congestion().losses == 0);
+                network_log::traffic = change;
+                co_await out.write_all(pace::as_bytes("c"));
+                REQUIRE(co_await pace::read_exact(in, 1) == "c");
+                co_await wait_for(change == mode::remark ? "unexpected_ect1" : "insufficient_ecn_counts");
+            }
+            const auto marked = network_log::marked_sends;
+            REQUIRE(marked > 0);
+            co_await out.write_all(pace::as_bytes("d"));
+            CHECK(co_await pace::read_exact(in, 1) == "d");
+            CHECK(network_log::marked_sends == marked);
+            const auto before_move = trace.size();
+            network_log::traffic = mode::normal;
+            co_await client.rebind({address, 0});
+            co_await out.write_all(pace::as_bytes("e"));
+            CHECK(co_await pace::read_exact(in, 1) == "e");
+            const auto deadline = quic::cc::clock::now() + 3s;
+            while (trace.find("\"new\":\"capable\"", before_move) == std::string::npos
+                   && quic::cc::clock::now() < deadline)
+            {
+                co_await io.sleep_for(5ms);
+            }
+            CHECK(trace.find("\"new\":\"capable\"", before_move) != std::string::npos);
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("native ACK_ECN counts authenticated packet numbers once in each number space")
+{
+    quic::native::packet_space space;
+    const auto now = quic::cc::clock::now();
+    CHECK(space.remember(4, now, 1));
+    CHECK(space.remember(5, now, 2));
+    CHECK_FALSE(space.remember(5, now, 3));
+    CHECK(space.remember(3, now, 3));
+    CHECK(space.remember(2, now, 2));
+    CHECK(space.remember(6, now, 0));
+    const auto encoded = space.ack_frame(now);
+    quic::wire::reader reader{encoded};
+    const auto ack = quic::wire::read_frame(reader, quic::wire::kind::application);
+    CHECK(ack.type == 3);
+    CHECK(ack.ecn == quic::native::ecn_counts{2, 1, 1});
+    quic::native::packet_space other;
+    CHECK(other.remember(5, now, 0));
+    CHECK(other.ack_frame(now).front() == 2);
+}
+
+TEST_CASE("native ECN rejects invalid advancing counters and ignores reordered ACKs")
+{
+    using namespace quic::native;
+    // Exercise the normal ACK handler with deterministic packet numbers and feedback.
+    enum class invalid
+    {
+        excess,
+        missing,
+        decrease,
+        late_missing
+    };
+    invalid error = invalid::excess;
+    SUBCASE("inflated count")
+    {
+    }
+    SUBCASE("missing counters")
+    {
+        error = invalid::missing;
+    }
+    SUBCASE("decreasing count")
+    {
+        error = invalid::decrease;
+    }
+    SUBCASE("missing counters on a late ACK of a declared loss")
+    {
+        error = invalid::late_missing;
+    }
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::client);
+            auto owner = std::make_shared<engine>(
+                io,
+                pace::udp::endpoint{"127.0.0.1", 0},
+                config,
+                quic::engine_access::factory<fixed_policies>()
+            );
+            connection_state c(owner);
+            c.start_ecn();
+            auto& s = c.space(kind::application);
+            const auto transmit = [&]()
+            {
+                const auto pn = s.next++;
+                sent_packet p{};
+                p.time = p.delivery_time = p.delivery_sent = clock::now();
+                p.ect0 = true;
+                s.sent.emplace(pn, p);
+                c.sent_marked();
+            };
+            transmit();
+            transmit();
+            quic::wire::frame f{};
+            f.type = 3;
+            f.ranges = {{1, 1}};
+            f.ecn = {0, 0, 1};
+            c.ack<false>(kind::application, f, true);
+            REQUIRE(c.ecn == quic::ecn_state::capable);
+            auto& controller = *static_cast<fixed_rate*>(c.path.controller);
+            REQUIRE(controller.ce_events == 1);
+            c.ack<false>(kind::application, f, true);
+            CHECK(controller.ce_events == 1);
+            f.ranges = {{0, 0}};
+            f.ecn = {0, 2, 0};
+            c.ack<false>(kind::application, f, true);
+            CHECK(c.ecn == quic::ecn_state::capable);
+            CHECK(controller.ce_events == 1);
+            transmit();
+            if (error == invalid::late_missing)
+            {
+                // A newer, unmarked packet is ACKed with a late marked packet.
+                s.largest_ack = 2;
+                s.sent.at(2).time -= 1s;
+                c.detect_loss<false>(s, clock::now());
+                REQUIRE(s.sent.empty());
+                ++s.next;
+                f.ranges = {{2, 3}};
+            }
+            else
+            {
+                f.ranges = {{2, 2}};
+            }
+            f.type = (error == invalid::missing || error == invalid::late_missing) ? 2 : 3;
+            f.ecn = error == invalid::decrease ? ecn_counts{2, 0, 0} : ecn_counts{0, 0, 4};
+            c.ack<false>(kind::application, f, true);
+            CHECK(c.ecn == quic::ecn_state::failed);
+            CHECK(controller.ce_events == 1);
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("native DPLPMTUD retries oversized probes and converges below a tunnel ceiling")
+{
+    settings config;
+    config.server.set_max_datagram_frame_size(4096);
+    network_log::clear(false);
+    network_log::ceiling = 1450;
+    network_log::local_too_big = true;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<fixed_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            const auto end = quic::cc::clock::now() + 15s;
+            while (client.statistics().path_mtu < 1435 && quic::cc::clock::now() < end)
+            {
+                co_await io.sleep_for(25ms);
+            }
+            REQUIRE(client.statistics().path_mtu >= 1435);
+            CHECK(client.statistics().path_mtu <= network_log::ceiling);
+            CHECK(network_log::oversize_drops >= 3);
+            CHECK(client.congestion().losses == 0);
+            auto data = std::vector<std::byte>(client.max_datagram_size(), std::byte{0x72});
+            REQUIRE(data.size() > 1200);
+            client.send_datagram(data);
+            CHECK(co_await peer.receive_datagram() == data);
+            data.emplace_back();
+            CHECK_THROWS_AS(client.send_datagram(data), std::length_error);
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("native DPLPMTUD recovers an open stream from an MTU black hole")
+{
+    settings config;
+    network_log::clear(false);
+    std::string trace;
+    config.client.set_qlog(
+        quic::trace::qlog(
+            [&](std::string_view) -> quic::trace::qlog::writer
+            { return [&](std::string_view event) { trace.append(event); }; }
+        )
+    );
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            const auto end = quic::cc::clock::now() + 3s;
+            while (client.statistics().path_mtu == 1200 && quic::cc::clock::now() < end)
+            {
+                co_await io.sleep_for(10ms);
+            }
+            REQUIRE(client.statistics().path_mtu == 1472);
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(in, 1) == "a");
+            network_log::ceiling = 1200;
+            std::string payload(16384, 'b');
+            co_await out.write_all(pace::as_bytes(payload));
+            out.finish_write();
+            CHECK(co_await pace::read_exact(in, payload.size()) == payload);
+            std::array<std::byte, 1> eof{};
+            CHECK(co_await in.read_some(eof) == 0);
+            CHECK(client.statistics().path_mtu == 1200);
+            CHECK(network_log::oversize_drops >= 3);
+            CHECK(trace.find("\"old\":1472,\"new\":1200") != std::string::npos);
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("native qlog records a lossy connection and two key generations")
+{
+    settings config;
+    config.server.require_retry(true);
+    network_log::clear(false);
+    network_log::drop_mtu_probe = true;
+    std::map<std::string, std::shared_ptr<std::ostringstream>> memory;
+    using quic::trace::qlog;
+    auto capture = qlog::streams(
+        [&](std::string_view name)
+        {
+            auto stream = std::make_shared<std::ostringstream>();
+            memory.emplace(name, stream);
+            return stream;
+        }
+    );
+    // The schema test reuses these exact records through the default QLOGDIR writer.
+    qlog destination(
+        [&](std::string_view name) -> qlog::writer
+        {
+            auto save = capture.open(name);
+            auto file = std::getenv("PACE_TEST_QLOGDIR") ? qlog{}.open(name) : qlog::writer{};
+            return [save, file](std::string_view record)
+            {
+                save(record);
+                if (file)
+                {
+                    file(record);
+                }
+            };
+        }
+    );
+    config.server.set_qlog(destination);
+    config.client.set_qlog(destination);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<traced> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto stream = co_await client.open_stream();
+            constexpr std::string_view payload = "qlog-test-private-stream-bytes";
+            co_await stream.write_all(pace::as_bytes(payload));
+            auto incoming = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(incoming, payload.size()) == payload);
+            network_log::corrupt_copy = true;
+            std::vector<std::byte> lost(257);
+            network_log::drop_size = 1 + 12 + 4 + 16 + 1 + lost.size();
+            client.send_datagram(lost);
+            for (unsigned i = 0; i < 8; ++i)
+            {
+                client.send_datagram({});
+                CHECK((co_await peer.receive_datagram()).empty());
+            }
+            while (!client.statistics().packets_lost)
+            {
+                co_await pace::quic::quic_driver::wait_events(client);
+            }
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                while (!client.can_update_keys())
+                {
+                    co_await pace::quic::quic_driver::wait_events(client);
+                }
+                client.update_keys();
+                client.send_datagram({});
+                CHECK((co_await peer.receive_datagram()).empty());
+            }
+            const auto first_deadline = quic::cc::clock::now() + 4s;
+            while (client.statistics().path_mtu == 1200 && quic::cc::clock::now() < first_deadline)
+            {
+                co_await io.sleep_for(10ms);
+            }
+            REQUIRE(client.statistics().path_mtu == 1472);
+            const auto old_port = client.local_endpoint().port;
+            co_await client.rebind({"127.0.0.1", 0});
+            CHECK(client.local_endpoint().port != old_port);
+            co_await stream.write_all(pace::as_bytes("moved"));
+            CHECK(co_await pace::read_exact(incoming, 5) == "moved");
+            peer.send_datagram(pace::as_bytes("ok"));
+            CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("ok")));
+            CHECK(peer.peer_endpoint().port == client.local_endpoint().port);
+            const auto end = quic::cc::clock::now() + 3s;
+            while ((client.statistics().path_mtu == 1200 || peer.statistics().path_mtu == 1200)
+                   && quic::cc::clock::now() < end)
+            {
+                co_await io.sleep_for(10ms);
+            }
+            CHECK(client.statistics().path_mtu == 1472);
+            CHECK(peer.statistics().path_mtu == 1472);
+            client.close(37);
+            auto closed = co_await pace::as_result(peer.receive_datagram());
+            REQUIRE_FALSE(closed);
+        }
+    );
+    REQUIRE(memory.size() == 2);
+    for (const auto& [name, stream] : memory)
+    {
+        const auto records = stream->str();
+        CHECK(name.ends_with(".sqlog"));
+        CHECK(records.starts_with("\x1e{"));
+        CHECK(records.ends_with("}\n"));
+        for (auto event :
+             {"connection_started",
+              "tuple_assigned",
+              "migration_state_updated",
+              "ecn_state_updated",
+              "parameters_set",
+              "key_updated",
+              "packet_sent",
+              "packet_received",
+              "recovery_metrics_updated",
+              "congestion_state_updated",
+              "connection_closed"})
+        {
+            CHECK(records.find(std::string("quic:") + event) != std::string::npos);
+        }
+        if (name.find("-server-") != std::string::npos)
+        {
+            bool acknowledged_client_hello = false;
+            std::istringstream trace(records);
+            for (std::string line; std::getline(trace, line);)
+            {
+                if (line.find("quic:packet_sent") != std::string::npos
+                    && line.find("\"packet_type\":\"initial\"") != std::string::npos
+                    && line.find("\"frame_type\":\"crypto\"") != std::string::npos
+                    && line.find("\"frame_type\":\"ack\"") != std::string::npos)
+                {
+                    acknowledged_client_hello = true;
+                    break;
+                }
+            }
+            CHECK(acknowledged_client_hello);
+        }
+        CHECK(records.find("\"key_phase\":2") != std::string::npos);
+        CHECK(records.find("qlog-test-private-stream-bytes") == std::string::npos);
+        CHECK(
+            records.find(name.find("-client-") != std::string::npos ? "quic:packet_lost" : "decryption_failure")
+            != std::string::npos
+        );
+    }
+}
+
+struct standby_policies : traced
+{
+    using scheduler = quic::sched::primary_backup;
+};
+
+struct backup_on_open : quic::path::standard
+{
+    bool initially_backup(std::uint32_t id, const pace::udp::endpoint&, const pace::udp::endpoint&) const
+    {
+        return id != 0;
+    }
+
+    bool abandon_after_pto(std::uint32_t, unsigned consecutive) const
+    {
+        return consecutive >= 1;
+    }
+};
+
+struct backup_on_open_policies : standby_policies
+{
+    using path_control = backup_on_open;
+};
+
+TEST_CASE("path policy advertises an additional path as backup and retires a silent primary")
+{
+    settings config;
+    config.client.set_initial_max_path_id(1);
+    config.server.set_initial_max_path_id(1);
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<backup_on_open_policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<backup_on_open_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            const auto id = co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint());
+            while (!client.statistics(id)->peer_backup)
+            {
+                co_await pace::quic::quic_driver::wait_events(client);
+            }
+            CHECK(client.statistics(id)->local_backup);
+            CHECK_FALSE(client.statistics(0)->peer_backup);
+            network_log::failed_port = client.local_endpoint().port;
+            auto stream = co_await client.open_stream();
+            co_await stream.write_all(pace::as_bytes("data"));
+            auto incoming = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(incoming, 4) == "data");
+            CHECK_FALSE(client.statistics(0));
+            CHECK(client.statistics(id).has_value());
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("native multipath isolates MTU discovery and ECN feedback across paths")
+{
+    settings config;
+    config.client.set_initial_max_path_id(1);
+    config.server.set_initial_max_path_id(1);
+    config.server.set_max_datagram_frame_size(4096);
+    network_log::clear(false);
+    // The client's wildcard-bound primary traverses a smaller tunnel that clears ECN.
+    // The second socket binds explicitly to loopback and preserves both packet size and ECN.
+    network_log::ceiling = 1450;
+    network_log::traffic = network_log::ecn_mode::bleach;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<standby_policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<standby_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            CHECK_FALSE(client.statistics(1).has_value());
+            CHECK_FALSE(client.statistics(UINT32_MAX).has_value());
+            REQUIRE(co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint()) == 1);
+            const auto end = quic::cc::clock::now() + 15s;
+            while (client.max_datagram_size() < 1430 && quic::cc::clock::now() < end)
+            {
+                co_await io.sleep_for(10ms);
+            }
+            REQUIRE(client.max_datagram_size() == 1430);
+            const std::vector<std::byte> large(1430, std::byte{0x52});
+            client.send_datagram(large);
+            REQUIRE(co_await peer.receive_datagram() == large);
+            CHECK(client.statistics().path_mtu == 1472);
+            auto out = co_await client.open_stream();
+            const std::string payload(16000, 's');
+            co_await out.write_all(pace::as_bytes(payload));
+            out.finish_write();
+            auto in = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(in, payload.size()) == payload);
+            std::array<std::byte, 1> tail;
+            CHECK(co_await in.read_some(tail) == 0);
+            while (client.statistics().path_mtu < 1435 && quic::cc::clock::now() < end)
+            {
+                co_await io.sleep_for(25ms);
+            }
+            REQUIRE(client.statistics().path_mtu >= 1435);
+            CHECK(client.statistics().path_mtu <= network_log::ceiling);
+            client.send_datagram(large);
+            REQUIRE(co_await peer.receive_datagram() == large);
+            CHECK(client.statistics().path_mtu == 1472);
+            peer.send_datagram(pace::as_bytes("ok"));
+            CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("ok")));
+            const auto primary = client.statistics(0);
+            const auto secondary = client.statistics(1);
+            REQUIRE(primary.has_value());
+            REQUIRE(secondary.has_value());
+            CHECK(primary->path_id == 0);
+            CHECK(secondary->path_id == 1);
+            CHECK(primary->path_mtu <= network_log::ceiling);
+            CHECK(secondary->path_mtu == 1472);
+            CHECK(primary->ecn == quic::ecn_state::failed);
+            CHECK(secondary->ecn == quic::ecn_state::capable);
+
+            const auto total = client.statistics();
+            CHECK(total.packets_sent == primary->packets_sent + secondary->packets_sent);
+            CHECK(total.packets_received == primary->packets_received + secondary->packets_received);
+            CHECK(total.bytes_sent == primary->bytes_sent + secondary->bytes_sent);
+            CHECK(total.bytes_received == primary->bytes_received + secondary->bytes_received);
+            CHECK(total.packets_lost == primary->packets_lost + secondary->packets_lost);
+            CHECK(primary->packets_lost >= 3); // DPLPMTUD exhausted the large probe on path 0.
+            const auto remote_before = peer.statistics(1).value();
+            // Suppress the server's ACK so the encrypted DATAGRAM stays in flight on path 1.
+            network_log::failed_port = server.local_endpoint().port;
+            client.send_datagram(large);
+            REQUIRE(co_await peer.receive_datagram() == large);
+            const auto local_after = client.statistics(1).value();
+            const auto remote_after = peer.statistics(1).value();
+            CHECK(local_after.packets_sent == secondary->packets_sent + 1);
+            CHECK(remote_after.packets_received == remote_before.packets_received + 1);
+            const auto wire_bytes = local_after.bytes_sent - secondary->bytes_sent;
+            CHECK(wire_bytes > large.size()); // Includes the protected header, frame type and authentication tag.
+            CHECK(remote_after.bytes_received - remote_before.bytes_received == wire_bytes);
+            CHECK(client.statistics(1)->bytes_in_flight >= large.size());
+            CHECK(client.statistics(1)->bytes_in_flight == client.statistics().bytes_in_flight);
+            network_log::failed_port = 0;
+            CHECK(client.validated_paths() == std::vector<std::uint32_t>{0, 1});
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("cross-path feedback resolves only the named path's probe and ECN trial")
+{
+    using namespace quic::native;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::client);
+            auto owner = std::make_shared<engine>(
+                io,
+                pace::udp::endpoint{"127.0.0.1", 0},
+                config,
+                quic::engine_access::factory<fixed_policies>()
+            );
+            connection_state c(owner);
+            auto& extra = c.paths[1];
+            extra.controller = owner->policies.path();
+            extra.validation.socket = owner->port;
+            for (std::uint32_t id : {0U, 1U})
+            {
+                auto& r = c.recovery_for(id);
+                r.pmtu.packet_number = 1;
+                r.pmtu.target = r.pmtu.ceiling = r.pmtu.upper = 1400 + id;
+                auto& space = c.application_space(id);
+                space.next = 2;
+                auto& marked = space.sent[0];
+                marked.ect0 = true;
+                marked.time = marked.delivery_time = marked.delivery_sent = clock::now();
+                c.start_ecn(id);
+                c.sent_marked(id);
+            }
+            quic::wire::frame feedback{};
+            feedback.type = quic::wire::path_ack_ecn;
+            feedback.path_id = 1;
+            feedback.ranges = {{0, 1}};
+            feedback.ecn = {0, 0, 1};
+            // The feedback for path 1 arrives on path 0. Both spaces used the same two packet numbers.
+            c.ack<false>(kind::application, feedback, false, 1);
+            auto& r = extra.recovery;
+            CHECK(r.pmtu.current == 1401);
+            CHECK_FALSE(r.pmtu.packet_number.has_value());
+            CHECK(r.ecn == quic::ecn_state::capable);
+            CHECK(static_cast<fixed_rate*>(extra.controller.controller)->ce_events == 1);
+            CHECK(c.pmtu.current == 1200);
+            CHECK(c.pmtu.packet_number == 1);
+            CHECK(c.ecn == quic::ecn_state::testing);
+            CHECK(static_cast<fixed_rate*>(c.path.controller)->ce_events == 0);
+            // Packet 2 was sent on path 1. A cross-path ACK of packet 5 declares it lost once.
+            auto& space = c.application_space(1);
+            space.sent[2].time = clock::now();
+            space.next = 6;
+            feedback.ranges = {{5, 5}};
+            c.ack<false>(kind::application, feedback, false, 1);
+            c.ack<false>(kind::application, feedback, false, 1);
+            CHECK(c.statistics_for(1).packets_lost == 1);
+            CHECK(c.statistics_for(0).packets_lost == 0);
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("native multipath scheduler ranks writable paths and preserves backup priority")
+{
+    using namespace quic::sched;
+    std::array<path_candidate, 3> paths{{{0, 30ms, {}, false}, {1, 2ms, {}, false}, {2, 1ms, {}, true}}};
+    CHECK(min_rtt{}(paths) == 1);
+    CHECK(primary_backup{}(paths) == 0);
+    paths[1].ready_at = quic::cc::clock::time_point::max();
+    CHECK(min_rtt{}(paths) == 0);
+    paths[0].backup = true;
+    CHECK(primary_backup{}(paths) == 1);
+    paths[1].backup = true;
+    CHECK(min_rtt{}(paths) == 2);
+}
+
+TEST_CASE("native primary backup delivers in-flight streams after the primary goes silent")
+{
+    bool socket_error = false;
+    SUBCASE("three probe timeouts")
+    {
+    }
+    SUBCASE("local send error")
+    {
+        socket_error = true;
+    }
+    settings config;
+    config.client.set_initial_max_path_id(1);
+    config.server.set_initial_max_path_id(1);
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<standby_policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<standby_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            REQUIRE(co_await pace::read_exact(in, 1) == "a");
+            REQUIRE(co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint()) == 1);
+            while (peer.validated_paths().size() != 2)
+            {
+                co_await pace::quic::quic_driver::wait_events(peer);
+            }
+            network_log::failed_port = client.local_endpoint().port;
+            network_log::socket_error = socket_error;
+            client.send_datagram(pace::as_bytes("lost"));
+            std::string payload(64000, 'x');
+            for (std::size_t i = 0; i < payload.size(); ++i)
+            {
+                payload[i] = static_cast<char>(i % 251);
+            }
+            co_await out.write_all(pace::as_bytes(payload));
+            co_await out.shutdown_write();
+            CHECK(co_await pace::read_exact(in, payload.size()) == payload);
+            std::array<std::byte, 1> tail;
+            CHECK(co_await in.read_some(tail) == 0);
+            CHECK(client.validated_paths() == std::vector<std::uint32_t>{1});
+            CHECK_FALSE(client.statistics(0).has_value());
+            REQUIRE(client.statistics(1).has_value());
+            const auto survivor = client.statistics(1).value();
+            const auto total = client.statistics();
+            CHECK(total.packets_sent > survivor.packets_sent);
+            CHECK(total.bytes_sent > survivor.bytes_sent);
+            CHECK(total.packets_received > survivor.packets_received);
+            CHECK(total.bytes_received > survivor.bytes_received);
+            CHECK(total.packets_lost > survivor.packets_lost);
+            CHECK(client.statistics(1)->congestion_window == client.statistics().congestion_window);
+            while (peer.validated_paths().size() != 1)
+            {
+                co_await pace::quic::quic_driver::wait_events(peer);
+            }
+            CHECK(peer.validated_paths() == std::vector<std::uint32_t>{1});
+            client.send_datagram(pace::as_bytes("after"));
+            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("after")));
+            co_await in.write_all(pace::as_bytes("ok"));
+            CHECK(co_await pace::read_exact(out, 2) == "ok");
+            CHECK(client.local_endpoint().port != network_log::failed_port);
+            CHECK(network_log::dropped > 0);
+            client.close();
+            auto closed = co_await pace::as_result(peer.receive_datagram());
+            REQUIRE_FALSE(closed);
+            CHECK(closed.error() == std::errc::connection_aborted);
+        }
+    );
+    network_log::clear(false);
+}
+
+TEST_CASE("native min RTT schedules application data on the peer's available path")
+{
+    settings config;
+    config.client.set_initial_max_path_id(1);
+    config.server.set_initial_max_path_id(1);
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<traced> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            REQUIRE(co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint()) == 1);
+            while (peer.validated_paths().size() != 2)
+            {
+                co_await pace::quic::quic_driver::wait_events(peer);
+            }
+            peer.set_path_backup(0);
+            peer.send_datagram(pace::as_bytes("ready"));
+            CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("ready")));
+            network_log::failed_port = client.local_endpoint().port;
+            client.send_datagram(pace::as_bytes("secondary"));
+            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("secondary")));
+            CHECK(client.validated_paths().size() == 2);
+            network_log::failed_port = 0;
+            peer.set_path_backup(0, false);
+        }
+    );
+}
+
+TEST_CASE("native multipath establishes distinct and shared tuples and abandons a silent path")
+{
+    settings config;
+    config.client.set_initial_max_path_id(4);
+    config.server.set_initial_max_path_id(3);
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<traced> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            auto remote = server.local_endpoint();
+            co_await client.connect(remote, "localhost");
+            auto peer = co_await server.accept();
+            REQUIRE(client.multipath_negotiated());
+            REQUIRE(peer.multipath_negotiated());
+            auto primary = client.local_endpoint();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            REQUIRE(co_await pace::read_exact(in, 1) == "a");
+            auto refused = co_await pace::as_result(peer.add_path(remote, primary));
+            REQUIRE_FALSE(refused);
+            CHECK(refused.error() == std::errc::operation_not_supported);
+            network_log::drop_probe = true;
+            CHECK(co_await client.add_path({"127.0.0.1", 0}, remote) == 1);
+            pace::udp::socket silent(io, {"127.0.0.1", 0});
+            auto failed = co_await pace::as_result(client.add_path({"127.0.0.1", 0}, silent.local_endpoint(), 100ms));
+            REQUIRE_FALSE(failed);
+            CHECK(failed.error() == std::errc::timed_out);
+            CHECK(client.can_update_keys());
+            client.update_keys();
+            CHECK(co_await client.add_path(primary, remote) == 3);
+            CHECK(client.local_endpoint().port == primary.port);
+            co_await out.write_all(pace::as_bytes("b"));
+            CHECK(co_await pace::read_exact(in, 1) == "b");
+            co_await in.write_all(pace::as_bytes("c"));
+            CHECK(co_await pace::read_exact(out, 1) == "c");
+            const std::vector<std::uint32_t> expected{0, 1, 3};
+            CHECK(client.validated_paths() == expected);
+            CHECK(peer.validated_paths() == expected);
+            CHECK_FALSE(client.statistics(2).has_value());
+            for (auto id : expected)
+            {
+                const auto stats = peer.statistics(id);
+                REQUIRE(stats.has_value());
+                CHECK(stats->path_id == id);
+            }
+            auto full = co_await pace::as_result(client.add_path(primary, remote));
+            REQUIRE_FALSE(full);
+            CHECK(full.error() == std::errc::no_space_on_device);
+            CHECK(network_log::dropped == 1);
+        }
+    );
+}
+
+TEST_CASE("native multipath binds validation credit and challenge responses to each path")
+{
+    using namespace quic::native;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            const pace::udp::endpoint local{"127.0.0.1", 0};
+            pace::udp::socket client(io, local), other(io, local);
+            const auto remote = client.local_endpoint();
+            auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::server);
+            auto owner =
+                std::make_shared<engine>(io, local, config, quic::engine_access::factory<quic::default_policies>());
+            auto c = std::make_shared<connection_state>(owner);
+            c->peer = remote;
+            c->address_valid = c->connected = c->confirmed = c->parameters_set = true;
+            c->local.initial_max_path_id = c->remote.initial_max_path_id = 2;
+            c->local_path_limit = c->peer_path_limit = 2;
+            c->version = quic::wire::v1;
+            c->destination = owner->cid();
+            c->provision_paths();
+            buffer secret(32, 42);
+            using pace::crypto::cipher;
+            using pace::crypto::direction;
+            quic::wire::protection encrypt(c->version, cipher::aes_128_gcm, direction::encrypt, secret, secret);
+            c->key(kind::application).rx.emplace(c->version, cipher::aes_128_gcm, direction::decrypt, secret, secret);
+            c->key(kind::application).tx.emplace(c->version, cipher::aes_128_gcm, direction::encrypt, secret, secret);
+            for (auto& [id, path] : c->paths)
+            {
+                path.peer_ids[0].id = owner->cid();
+            }
+            auto receive =
+                [&](std::uint32_t id, std::uint64_t number, buffer payload, const pace::udp::endpoint& sender)
+            {
+                auto header = quic::wire::prefix(kind::application, c->version, c->paths.at(id).local_ids.at(0).id, {});
+                header.front() |= 3;
+                quic::wire::integer(header, 4, number);
+                auto packet = encrypt.seal(std::move(header), payload, number, id);
+                owner->receive<false>(owner->port, sender, packet, 0);
+                return packet.size();
+            };
+            const buffer challenge{0x1a, 1, 2, 3, 4, 5, 6, 7, 8};
+            const auto size = receive(1, 0, challenge, remote);
+            auto& v = c->paths.at(1).validation;
+            REQUIRE(v.probes.size() == 1);
+            CHECK_FALSE(v.probes[0].padded);
+            CHECK(v.received == size);
+            CHECK(v.sent <= 3 * size);
+            CHECK(v.sent > 0);
+            receive(1, 0, challenge, remote);
+            CHECK(v.received == size);
+            buffer response{0x1b};
+            quic::wire::append(response, v.probes[0].token);
+            receive(2, 0, response, remote);
+            receive(1, 1, response, other.local_endpoint());
+            CHECK_FALSE(v.reachable);
+            receive(1, 1, response, remote);
+            REQUIRE(v.reachable);
+            CHECK_FALSE(v.validated);
+            REQUIRE(v.probes.size() == 1);
+            REQUIRE(v.probes[0].padded);
+            response.resize(1);
+            quic::wire::append(response, v.probes[0].token);
+            receive(1, 2, response, remote);
+            CHECK(v.validated);
+            CHECK_FALSE(c->paths.at(2).validation.validated);
+            const auto counters = c->statistics_for(1);
+            CHECK(counters.packets_received == 4); // Authenticated duplicate included, rejected tuple excluded.
+            CHECK(counters.bytes_received == 4 * size);
+            CHECK(c->paths.at(2).recovery.traffic.packets_received == 1);
+            CHECK(c->traffic.packets_received == 0);
+            c->stop();
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("native multipath distinguishes zero limits from one-sided offers")
+{
+    for (unsigned mode = 0; mode < 3; ++mode)
+    {
+        settings config;
+        if (mode != 1)
+        {
+            config.server.set_initial_max_path_id(0);
+        }
+        if (mode != 2)
+        {
+            config.client.set_initial_max_path_id(1);
+        }
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                quic::listener server(io, {"127.0.0.1", 0}, config.server);
+                quic::connection client(io, config.client);
+                co_await client.connect(server.local_endpoint(), "localhost");
+                auto peer = co_await server.accept();
+                CHECK(client.multipath_negotiated() == (mode == 0));
+                CHECK(peer.multipath_negotiated() == (mode == 0));
+                auto result =
+                    co_await pace::as_result(client.add_path(client.local_endpoint(), server.local_endpoint()));
+                REQUIRE_FALSE(result);
+                CHECK(
+                    result.error() == (mode == 0 ? std::errc::no_space_on_device : std::errc::operation_not_supported)
+                );
+                client.send_datagram(pace::as_bytes("ok"));
+                CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("ok")));
+                if (mode == 0)
+                {
+                    peer.increase_max_path_id(1);
+                    peer.send_datagram(pace::as_bytes("limit"));
+                    CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("limit")));
+                    CHECK(co_await client.add_path(client.local_endpoint(), server.local_endpoint()) == 1);
+                }
+            }
+        );
+    }
+}
+
+TEST_CASE("native QUIC retries port changes on an open stream and rolls back a silent path")
+{
+    settings config;
+    std::string trace;
+    config.client.set_qlog(
+        quic::trace::qlog(
+            [&](std::string_view) -> quic::trace::qlog::writer
+            { return [&](std::string_view line) { trace.append(line); }; }
+        )
+    );
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(in, 1) == "a");
+            pace::udp::socket silent(io, {"127.0.0.1", 0});
+            const auto original = client.local_endpoint();
+            auto failure = co_await pace::as_result(client.migrate({"127.0.0.1", 0}, silent.local_endpoint(), 200ms));
+            REQUIRE_FALSE(failure);
+            CHECK(failure.error() == std::errc::timed_out);
+            CHECK(client.local_endpoint().port == original.port);
+            CHECK(client.peer_endpoint().port == server.local_endpoint().port);
+            co_await out.write_all(pace::as_bytes("b"));
+            CHECK(co_await pace::read_exact(in, 1) == "b");
+            network_log::drop_probe = true;
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                const auto old = client.local_endpoint().port;
+                co_await client.rebind({"127.0.0.1", 0});
+                CHECK(client.local_endpoint().port != old);
+                co_await out.write_all(pace::as_bytes("x"));
+                CHECK(co_await pace::read_exact(in, 1) == "x");
+                co_await in.write_all(pace::as_bytes("y"));
+                CHECK(co_await pace::read_exact(out, 1) == "y");
+                CHECK(peer.peer_endpoint().port == client.local_endpoint().port);
+            }
+        }
+    );
+    CHECK(network_log::dropped == 1);
+    CHECK(trace.find("probing_abandoned") != std::string::npos);
+}
+
+// The inside endpoint stays fixed for the client; the new outside mapping never
+// forwards replies addressed to the old port. Both directions use real UDP sockets.
+struct nat_gateway
+{
+    pace::io_context& loop;
+    std::chrono::milliseconds return_delay{};
+    pace::udp::socket inside, outside;
+    pace::udp::endpoint server, client;
+    bool rebound{};
+    std::size_t first_request{}, first_reply{}, new_requests{}, new_replies{};
+
+    nat_gateway(pace::io_context& io, pace::udp::endpoint destination)
+        : loop(io)
+        , inside(io, {"127.0.0.1", 0})
+        , outside(io, {"127.0.0.1", 0})
+        , server(std::move(destination))
+    {
+    }
+
+    static pace::task<void> forward(std::shared_ptr<nat_gateway> nat, bool external)
+    {
+        auto& socket = external ? nat->outside : nat->inside;
+        std::array<std::byte, 2048> packet;
+        try
+        {
+            for (;;)
+            {
+                auto read = co_await socket.receive_from(packet);
+                auto data = std::span(packet).first(read.size);
+                if (read.sender.port == nat->server.port)
+                {
+                    if (nat->return_delay.count())
+                    {
+                        co_await nat->loop.sleep_for(nat->return_delay);
+                    }
+                    if (external != nat->rebound)
+                    {
+                        continue;
+                    }
+                    if (external && !nat->new_replies++)
+                    {
+                        nat->first_reply = read.size;
+                    }
+                    co_await nat->inside.send_to(data, nat->client);
+                }
+                else if (!external)
+                {
+                    nat->client = read.sender;
+                    if (nat->rebound && !nat->new_requests++)
+                    {
+                        nat->first_request = read.size;
+                    }
+                    auto& mapping = nat->rebound ? nat->outside : nat->inside;
+                    co_await mapping.send_to(data, nat->server);
+                }
+            }
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::operation_canceled)
+            {
+                throw;
+            }
+        }
+    }
+};
+
+TEST_CASE("native min RTT sends a datagram on the faster validated UDP route")
+{
+    settings config;
+    config.client.set_initial_max_path_id(1);
+    config.server.set_initial_max_path_id(1);
+    bool fast_datagram = false, fast_mtu_confirmed = false;
+    config.client.set_qlog(
+        quic::trace::qlog(
+            [&](std::string_view) -> quic::trace::qlog::writer
+            {
+                return [&](std::string_view record)
+                {
+                    if (record.find("quic:mtu_updated") != record.npos && record.find("\"path_id\":1") != record.npos
+                        && record.find("\"done\":true") != record.npos)
+                    {
+                        fast_mtu_confirmed = true;
+                    }
+                    if (record.find("quic:packet_sent") != record.npos
+                        && record.find("\"frame_type\":\"datagram\"") != record.npos)
+                    {
+                        fast_datagram = record.find("\"path_id\":1") != record.npos;
+                    }
+                };
+            }
+        )
+    );
+    network_log::clear(false);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<standby_policies> server(io, {"127.0.0.1", 0}, config.server);
+            auto relay = std::make_shared<nat_gateway>(io, server.local_endpoint());
+            relay->return_delay = 10ms;
+            io.spawn(nat_gateway::forward(relay, false));
+            quic::basic_connection<ecn_test_policies> client(io, config.client);
+            co_await client.connect(relay->inside.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            REQUIRE(co_await client.add_path({"127.0.0.1", 0}, server.local_endpoint()) == 1);
+            while (peer.validated_paths().size() != 2)
+            {
+                co_await pace::quic::quic_driver::wait_events(peer);
+            }
+            // Compare writable paths. The new path's MTU probes consume pacing credit.
+            const auto deadline = quic::cc::clock::now() + 3s;
+            while (!fast_mtu_confirmed && quic::cc::clock::now() < deadline)
+            {
+                co_await io.sleep_for(1ms);
+            }
+            REQUIRE(fast_mtu_confirmed);
+            // The delayed return path takes longer than one packet at the client's fixed pacing rate.
+            peer.send_datagram(pace::as_bytes("ready"));
+            REQUIRE(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("ready")));
+            client.send_datagram(pace::as_bytes("fast"));
+            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("fast")));
+            REQUIRE(fast_datagram);
+            client.congestion().rate = 3000000;
+            client.congestion().window = 48000;
+            const auto primary = client.statistics(0);
+            const auto secondary = client.statistics(1);
+            REQUIRE(primary.has_value());
+            REQUIRE(secondary.has_value());
+            CHECK(secondary->smoothed_rtt < primary->smoothed_rtt);
+            CHECK(secondary->min_rtt > 0us);
+            CHECK(secondary->latest_rtt >= secondary->min_rtt);
+            CHECK(primary->pacing_rate == 2000000);
+            CHECK(secondary->pacing_rate == 3000000);
+            CHECK(primary->congestion_window == 65536);
+            CHECK(secondary->congestion_window == 48000);
+            CHECK(client.validated_paths().size() == 2);
+            relay->inside.close();
+        }
+    );
+}
+
+TEST_CASE("native QUIC validates a small NAT rebinding packet with active migration disabled")
+{
+    settings config;
+    config.server.disable_active_migration();
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            auto nat = std::make_shared<nat_gateway>(io, server.local_endpoint());
+            io.spawn(nat_gateway::forward(nat, false));
+            io.spawn(nat_gateway::forward(nat, true));
+            quic::connection client(io, config.client);
+            co_await client.connect(nat->inside.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("old"));
+            auto in = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(in, 3) == "old");
+            co_await io.sleep_for(80ms); // Let the handshake and CID issuance settle.
+            const auto original_local = client.local_endpoint();
+            nat->rebound = true;
+            co_await out.write_all(pace::as_bytes("new"));
+            CHECK(co_await pace::read_exact(in, 3) == "new");
+            while (peer.peer_endpoint().port != nat->outside.local_endpoint().port)
+            {
+                co_await pace::quic::quic_driver::wait_events(peer);
+            }
+            co_await in.write_all(pace::as_bytes("ok"));
+            CHECK(co_await pace::read_exact(out, 2) == "ok");
+            CHECK(client.local_endpoint().port == original_local.port);
+            CHECK(client.peer_endpoint().port == nat->inside.local_endpoint().port);
+            REQUIRE(nat->new_replies >= 2);
+            CHECK(nat->first_request < 100);
+            CHECK(nat->first_reply <= 3 * nat->first_request);
+            nat->inside.close();
+            nat->outside.close();
+        }
+    );
+}
+
+struct shared_udp_policies : framed_policy
+{
+    using packet_io = quic::io::injected;
+};
+
+template <class Endpoint>
+pace::task<void> dispatch_udp(Endpoint& endpoint, pace::udp::socket& socket)
+{
+    std::array<std::byte, 65536> bytes;
+    for (;;)
+    {
+        auto datagram = co_await socket.receive_from(bytes);
+        auto payload = std::span(bytes).first(datagram.size);
+        if (std::ranges::equal(payload, pace::as_bytes("plain echo")))
+        {
+            co_await socket.send_to(payload, datagram.sender);
+        }
+        else
+        {
+            endpoint.inject(payload, std::move(datagram.sender));
+        }
+    }
+}
+
+TEST_CASE("native QUIC shares application-owned UDP ports with a plaintext echo service")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket server_port(io, {"127.0.0.1", 0}), client_port(io, {"127.0.0.1", 0});
+            auto adapter = [](pace::udp::socket& port) -> quic::io::injected
+            {
+                return {
+                    port.local_endpoint(),
+                    [&port](auto bytes, auto to, auto) { return port.send_to(bytes, std::move(to)); }
+                };
+            };
+            auto server_frames = std::make_shared<framing_counts>();
+            auto client_frames = std::make_shared<framing_counts>();
+            quic::basic_endpoint<shared_udp_policies>
+                server(io, config.server, adapter(server_port), framed_packets{0x32, server_frames});
+            quic::basic_connection<shared_udp_policies>
+                client(io, config.client, adapter(client_port), framed_packets{0x32, client_frames});
+            auto address = server.local_endpoint();
+            CHECK(address.port == server_port.local_endpoint().port);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(dispatch_udp(server, server_port));
+                    (void)group.spawn(dispatch_udp(client, client_port));
+                    co_await client.connect(address, "localhost");
+                    auto peer = co_await server.accept();
+                    CHECK(client.local_endpoint().port == client_port.local_endpoint().port);
+                    client.send_datagram(pace::as_bytes("QUIC"));
+                    CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("QUIC")));
+                    pace::udp::socket plain(io, {"127.0.0.1", 0});
+                    co_await plain.send_to(pace::as_bytes("plain echo"), address);
+                    std::array<std::byte, 64> reply;
+                    auto read = co_await plain.receive_from(reply);
+                    CHECK(read.sender.port == address.port);
+                    CHECK(std::ranges::equal(std::span(reply).first(read.size), pace::as_bytes("plain echo")));
+                    peer.send_datagram(pace::as_bytes("reply"));
+                    CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("reply")));
+                    group.cancel();
+                }
+            );
+            server.close();
+            CHECK(server_port.local_endpoint().port == address.port);
+            CHECK(server_frames->decoded > 0);
+            CHECK(client_frames->decoded > 0);
+        }
+    );
+}
+
+TEST_CASE("native QUIC rotates remote ports on a timer during bidirectional stream traffic")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            auto direct = server.local_endpoint();
+            auto relay = std::make_shared<nat_gateway>(io, direct);
+            io.spawn(nat_gateway::forward(relay, false));
+            quic::connection client(io, config.client);
+            co_await client.connect(direct, "localhost");
+            auto peer = co_await server.accept();
+            auto stream = co_await client.open_stream();
+            co_await stream.write_all(pace::as_bytes("a"));
+            auto echo = co_await peer.accept_stream();
+            CHECK((co_await pace::read_exact(echo, 1)) == "a");
+            const auto alternate = relay->inside.local_endpoint().port;
+            const auto local = client.local_endpoint().port;
+            std::vector<std::uint16_t> hops{alternate, direct.port, alternate, direct.port};
+            const auto start = std::chrono::steady_clock::now();
+            std::vector<std::uint16_t> observed{direct.port};
+            bool finished = false;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await client.hop_ports(hops, 20ms);
+                            finished = true;
+                        }
+                    );
+                    do
+                    {
+                        co_await stream.write_all(pace::as_bytes("x"));
+                        CHECK((co_await pace::read_exact(echo, 1)) == "x");
+                        co_await echo.write_all(pace::as_bytes("y"));
+                        CHECK((co_await pace::read_exact(stream, 1)) == "y");
+                        const auto port = client.peer_endpoint().port;
+                        if (observed.back() != port)
+                        {
+                            observed.push_back(port);
+                        }
+                    } while (!finished);
+                }
+            );
+            CHECK(std::chrono::steady_clock::now() - start >= 80ms);
+            CHECK(client.local_endpoint().port == local);
+            CHECK(std::ranges::equal(std::span(observed).subspan(1), hops));
+            relay->inside.close();
+        }
+    );
+}
+
+TEST_CASE("server sends application data from its original address until preferred path validation")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::server);
+    auto owner = std::make_shared<engine>(
+        io,
+        pace::udp::endpoint{"127.0.0.1", 0},
+        config,
+        quic::engine_access::factory<quic::default_policies>()
+    );
+    owner->preferred_port = owner->policies.socket(io, {"127.0.0.1", 0});
+    connection_state connection(owner);
+    connection.candidate = std::make_shared<path_validation>();
+    auto& candidate = *connection.candidate;
+    candidate.migrating = true;
+    candidate.socket = *owner->preferred_port;
+    CHECK_FALSE(connection.responding_to_migration());
+    candidate.validated = true;
+    CHECK(connection.responding_to_migration());
+    candidate.validated = false;
+    candidate.socket = owner->port;
+    CHECK(connection.responding_to_migration());
+    candidate.socket = *owner->preferred_port;
+    connection.using_preferred_port = true;
+    CHECK(connection.responding_to_migration());
+}
+
+TEST_CASE("native QUIC validates the advertised server port without moving other connections")
+{
+    settings config;
+    config.server.disable_active_migration();
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            auto advertised = server.set_preferred_address({"127.0.0.1", 0});
+            auto original = server.local_endpoint();
+            REQUIRE(advertised.port != original.port);
+            quic::connection a(io, config.client), b(io, config.client);
+            co_await a.connect(original, "localhost");
+            auto first = co_await server.accept();
+            co_await b.connect(original, "localhost");
+            auto second = co_await server.accept();
+            auto addresses = a.preferred_addresses();
+            REQUIRE(addresses.size() == 1);
+            CHECK(addresses.front().port == advertised.port);
+            co_await a.migrate(a.local_endpoint(), addresses.front());
+            a.send_datagram(pace::as_bytes("moved"));
+            CHECK(std::ranges::equal(co_await first.receive_datagram(), pace::as_bytes("moved")));
+            first.send_datagram(pace::as_bytes("reply"));
+            CHECK(std::ranges::equal(co_await a.receive_datagram(), pace::as_bytes("reply")));
+            b.send_datagram(pace::as_bytes("original"));
+            CHECK(std::ranges::equal(co_await second.receive_datagram(), pace::as_bytes("original")));
+            second.send_datagram(pace::as_bytes("ok"));
+            CHECK(std::ranges::equal(co_await b.receive_datagram(), pace::as_bytes("ok")));
+            CHECK(second.local_endpoint().port == original.port);
+        }
+    );
+}
+
+TEST_CASE("native QUIC explicitly migrates to an alternative peer port on the same local socket")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            auto relay = std::make_shared<nat_gateway>(io, server.local_endpoint());
+            io.spawn(nat_gateway::forward(relay, false));
+            quic::connection client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            const auto local = client.local_endpoint();
+            co_await client.migrate(local, relay->inside.local_endpoint());
+            CHECK(client.local_endpoint().port == local.port);
+            CHECK(client.peer_endpoint().port == relay->inside.local_endpoint().port);
+            client.send_datagram(pace::as_bytes("hop"));
+            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("hop")));
+            peer.send_datagram(pace::as_bytes("ok"));
+            CHECK(std::ranges::equal(co_await client.receive_datagram(), pace::as_bytes("ok")));
+            relay->inside.close();
+        }
+    );
+}
+
+TEST_CASE("native QUIC respects disable_active_migration and keeps the connection usable")
+{
+    settings config;
+    config.server.disable_active_migration();
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::connection client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            const auto before = client.local_endpoint();
+            auto refused = co_await pace::as_result(client.rebind({"127.0.0.1", 0}));
+            REQUIRE_FALSE(refused);
+            CHECK(refused.error() == std::errc::operation_not_supported);
+            CHECK(client.local_endpoint().port == before.port);
+            client.send_datagram(pace::as_bytes("still connected"));
+            CHECK(std::ranges::equal(co_await peer.receive_datagram(), pace::as_bytes("still connected")));
+        }
+    );
+}
+
+TEST_CASE("qlog groups a version negotiation restart with its matching server trace")
+{
+    settings config;
+    network_log::clear(false);
+    config.client.set_version(quic::wire::v2);
+    config.server.set_versions({quic::wire::v1});
+    std::map<std::string, std::string> traces;
+    quic::trace::qlog sink(
+        [&](std::string_view filename) -> quic::trace::qlog::writer
+        {
+            auto& trace = traces[std::string(filename)];
+            return [&trace](std::string_view record) { trace.append(record); };
+        }
+    );
+    config.client.set_qlog(sink);
+    config.server.set_qlog(sink);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<traced> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            CHECK(peer.negotiated_version() == quic::wire::v1);
+        }
+    );
+    REQUIRE(traces.size() == 3);
+    std::string completed_client, completed_server, first_attempt;
+    for (const auto& [name, records] : traces)
+    {
+        const auto group = name.substr(0, name.find('-'));
+        if (name.find("-server-") != std::string::npos)
+        {
+            completed_server = group;
+        }
+        else if (records.find("version_mismatch") != std::string::npos)
+        {
+            first_attempt = group;
+        }
+        else
+        {
+            completed_client = group;
+        }
+    }
+    REQUIRE_FALSE(first_attempt.empty());
+    REQUIRE_FALSE(completed_server.empty());
+    CHECK(completed_client == completed_server);
+    CHECK(first_attempt != completed_client);
+}
+
+TEST_CASE("qlog sink failures and the default trace policy leave transport usable")
+{
+    settings config;
+    std::size_t opens{}, writes{};
+    quic::trace::qlog sink(
+        [&](std::string_view) -> quic::trace::qlog::writer
+        {
+            ++opens;
+            return [&](std::string_view)
+            {
+                ++writes;
+                throw std::runtime_error("test sink closed");
+            };
+        }
+    );
+    config.server.set_qlog(sink);
+    config.client.set_qlog(sink);
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<traced> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            client.send_datagram({});
+            CHECK((co_await peer.receive_datagram()).empty());
+        }
+    );
+    CHECK(opens == 1);
+    CHECK(writes == 1);
+}
+} // namespace

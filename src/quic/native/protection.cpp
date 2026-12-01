@@ -1,0 +1,173 @@
+#include "crypto/cleanse.hpp"
+#include "quic/native/wire.hpp"
+#include "tls/record.hpp"
+
+#include <algorithm>
+#include <string>
+
+namespace pace::quic::wire
+{
+namespace
+{
+using crypto::cipher;
+using crypto::direction;
+constexpr std::array<std::uint8_t, 20> salt1{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
+                                             0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a};
+constexpr std::array<std::uint8_t, 20> salt2{0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93,
+                                             0x81, 0xbe, 0x6e, 0x26, 0x9d, 0xcb, 0xf9, 0xbd, 0x2e, 0xd9};
+constexpr std::array<std::uint8_t, 16>
+    retry_key1{0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e};
+constexpr std::array<std::uint8_t, 12>
+    retry_nonce1{0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb};
+constexpr std::array<std::uint8_t, 16>
+    retry_key2{0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2, 0x60, 0xfb, 0xcb, 0xce, 0xad, 0x7c, 0xcc, 0x92};
+constexpr std::array<std::uint8_t, 12>
+    retry_nonce2{0xd8, 0x69, 0x69, 0xbc, 0x2d, 0x7c, 0x6d, 0x99, 0x90, 0xef, 0xb0, 0x4a};
+
+crypto::hash digest_for(cipher suite)
+{
+    return suite == cipher::aes_256_gcm ? crypto::hash::sha384 : crypto::hash::sha256;
+}
+
+buffer derive(std::uint32_t version, cipher suite, bytes secret, const char* label, std::size_t length)
+{
+    return tls::expand_label(
+        digest_for(suite),
+        secret,
+        std::string(version == v2 ? "quicv2 " : "quic ") + label,
+        {},
+        length
+    );
+}
+
+crypto::aead make_aead(std::uint32_t version, cipher suite, direction mode, bytes secret)
+{
+    auto key = derive(version, suite, secret, "key", key_size(suite));
+    crypto::cleanse wipe(key);
+    return {suite, mode, key};
+}
+
+crypto::header_protection make_hp(std::uint32_t version, cipher suite, bytes secret)
+{
+    auto key = derive(version, suite, secret, "hp", key_size(suite));
+    crypto::cleanse wipe(key);
+    return {suite, key};
+}
+} // namespace
+
+protection::protection(std::uint32_t version, cipher suite, direction mode, bytes secret, bytes hp_secret)
+    : aead_(make_aead(version, suite, mode, secret))
+    , hp_(make_hp(version, suite, hp_secret))
+    , iv_(derive(version, suite, secret, "iv", 12))
+{
+}
+
+protection protection::initial(std::uint32_t version, bytes destination, bool server_secret, direction mode)
+{
+    auto root = crypto::hkdf_extract(crypto::hash::sha256, version == v2 ? salt2 : salt1, destination);
+    crypto::cleanse wipe_root(root);
+    auto secret = tls::expand_label(crypto::hash::sha256, root, server_secret ? "server in" : "client in", {}, 32);
+    crypto::cleanse wipe_secret(secret);
+    return {version, cipher::aes_128_gcm, mode, secret, secret};
+}
+
+std::array<std::uint8_t, 12> protection::nonce(std::uint64_t number, std::uint32_t path_id) const
+{
+    std::array<std::uint8_t, 12> result{};
+    std::copy(iv_.begin(), iv_.end(), result.begin());
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        result[3 - i] ^= static_cast<std::uint8_t>(path_id >> (8 * i));
+    }
+    for (std::size_t i = 0; i < 8; ++i)
+    {
+        result[11 - i] ^= static_cast<std::uint8_t>(number >> (8 * i));
+    }
+    return result;
+}
+
+buffer protection::seal(buffer header, bytes payload, std::uint64_t number, std::uint32_t path_id)
+{
+    const auto width = (header.at(0) & 3U) + 1;
+    const auto size = header.size();
+    if (size <= width || payload.size() + width < 4 || number > maximum)
+    {
+        throw std::logic_error("invalid QUIC packet protection input");
+    }
+    const auto offset = size - width;
+    append(header, payload);
+    header.resize(header.size() + 16);
+    aead_.seal(nonce(number, path_id), bytes(header).first(size), std::span(header).subspan(size));
+    const auto mask = hp_.mask(bytes(header).subspan(offset + 4).first<16>());
+    header[0] ^= mask[0] & (header[0] & 128 ? 15 : 31);
+    for (unsigned i = 0; i < width; ++i)
+    {
+        header[offset + i] ^= mask[i + 1];
+    }
+    return header;
+}
+
+std::optional<plaintext> protection::open(
+    bytes packet,
+    std::size_t offset,
+    std::uint64_t expected,
+    std::uint32_t path_id
+)
+{
+    if (!offset || offset > packet.size() || packet.size() - offset < 20)
+    {
+        return {};
+    }
+    const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
+    const auto flags = static_cast<std::uint8_t>(packet[0] ^ (mask[0] & (packet[0] & 128 ? 15 : 31)));
+    const auto width = (flags & 3U) + 1;
+    buffer aad(packet.begin(), packet.begin() + static_cast<std::ptrdiff_t>(offset + width));
+    aad.front() = flags;
+    std::uint32_t truncated{};
+    for (unsigned i = 0; i < width; ++i)
+    {
+        aad[offset + i] ^= mask[i + 1];
+        truncated = (truncated << 8) | aad[offset + i];
+    }
+    const auto number = recover_number(expected, truncated, width);
+    auto body = packet.subspan(aad.size());
+    buffer payload(body.begin(), body.end());
+    if (number > maximum || !aead_.open(nonce(number, path_id), aad, payload))
+    {
+        return {};
+    }
+    if (flags & (flags & 128 ? 12 : 24))
+    {
+        throw error(10, "invalid authenticated QUIC reserved bits");
+    }
+    payload.resize(payload.size() - 16);
+    return plaintext{std::move(payload), number, flags};
+}
+
+buffer update_secret(std::uint32_t version, cipher suite, bytes secret)
+{
+    return derive(version, suite, secret, "ku", crypto::hash_size(digest_for(suite)));
+}
+
+buffer retry_tag(std::uint32_t version, bytes original_destination, bytes packet)
+{
+    buffer aad;
+    integer(aad, 1, original_destination.size());
+    append(aad, original_destination);
+    append(aad, packet);
+    crypto::aead key(cipher::aes_128_gcm, direction::encrypt, version == v2 ? retry_key2 : retry_key1);
+    buffer tag(16);
+    key.seal(version == v2 ? retry_nonce2 : retry_nonce1, aad, tag);
+    return tag;
+}
+
+bool valid_retry(std::uint32_t version, bytes original_destination, bytes packet)
+{
+    if (packet.size() < 16)
+    {
+        return false;
+    }
+    auto tag = retry_tag(version, original_destination, packet.first(packet.size() - 16));
+    return std::equal(tag.begin(), tag.end(), packet.last(16).begin());
+}
+} // namespace pace::quic::wire

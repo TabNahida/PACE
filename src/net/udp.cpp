@@ -235,6 +235,10 @@ void socket::bind(endpoint local, bind_options options)
         }
         ipv6_only_ = options.ipv6_only;
     }
+    if (options.interface_index)
+    {
+        net::bind_interface(fd_, family_, options.interface_index);
+    }
     const auto policy = options.dont_fragment ? options.dont_fragment : dont_fragment_;
     if (policy)
     {

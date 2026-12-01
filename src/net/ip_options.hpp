@@ -3,6 +3,10 @@
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 
+#if !defined(_WIN32)
+#include <net/if.h>
+#endif
+
 namespace pace::net
 {
 template <typename T>
@@ -17,6 +21,45 @@ void set_native_option(native_socket_type fd, int level, int name, T value, cons
 [[noreturn]] inline void unsupported_option(const char* name)
 {
     throw std::system_error(std::make_error_code(std::errc::operation_not_supported), name);
+}
+
+inline void bind_interface(native_socket_type fd, address_family family, unsigned index)
+{
+#if defined(SO_BINDTODEVICE)
+    (void)family;
+    char name[IF_NAMESIZE]{};
+    if (index && !::if_indextoname(index, name))
+    {
+        throw_socket_error("if_indextoname");
+    }
+    if (::setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, name, static_cast<socket_length>(std::strlen(name) + 1)) != 0)
+    {
+        throw_socket_error("SO_BINDTODEVICE");
+    }
+#elif defined(IP_BOUND_IF) && defined(IPV6_BOUND_IF)
+    if (family == address_family::ipv4)
+    {
+        set_native_option(fd, IPPROTO_IP, IP_BOUND_IF, index, "IP_BOUND_IF");
+    }
+    else
+    {
+        set_native_option(fd, IPPROTO_IPV6, IPV6_BOUND_IF, index, "IPV6_BOUND_IF");
+    }
+#elif defined(IP_UNICAST_IF) && defined(IPV6_UNICAST_IF)
+    if (family == address_family::ipv4)
+    {
+        set_native_option(fd, IPPROTO_IP, IP_UNICAST_IF, htonl(index), "IP_UNICAST_IF");
+    }
+    else
+    {
+        set_native_option(fd, IPPROTO_IPV6, IPV6_UNICAST_IF, index, "IPV6_UNICAST_IF");
+    }
+#else
+    (void)fd;
+    (void)family;
+    (void)index;
+    unsupported_option("interface_index");
+#endif
 }
 
 struct ipv4_fragment_option

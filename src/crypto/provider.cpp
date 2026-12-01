@@ -1,4 +1,5 @@
 #include <pace/crypto/provider.hpp>
+#include "crypto/aes_block.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -101,6 +102,27 @@ const std::uint8_t* data(bytes input)
     return input.empty() ? &empty : input.data();
 }
 } // namespace
+
+detail::aes_block::aes_block(const block& key, direction mode)
+    : context_(new_cipher())
+{
+    check(
+        EVP_CipherInit_ex(context_.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr, mode == direction::encrypt)
+    );
+    check(EVP_CIPHER_CTX_set_padding(context_.get(), 0));
+}
+
+detail::block detail::aes_block::operator()(const block& input)
+{
+    block output;
+    int size{};
+    check(EVP_CipherUpdate(context_.get(), output.data(), &size, input.data(), static_cast<int>(input.size())));
+    if (size != static_cast<int>(output.size()))
+    {
+        throw std::runtime_error("incomplete AES block");
+    }
+    return output;
+}
 
 std::size_t hash_size(hash algorithm)
 {

@@ -10,16 +10,120 @@ module;
 
 export module pace.quic;
 
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic
+{
+using ::pace::quic::basic_connection;
+using ::pace::quic::basic_endpoint;
+using ::pace::quic::ecn_state;
+using ::pace::quic::path_statistics;
+using ::pace::quic::transport_statistics;
+} // namespace pace::quic
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::cc
+{
+using ::pace::quic::cc::bbr_v1;
+using ::pace::quic::cc::clock;
+using ::pace::quic::cc::controller;
+using ::pace::quic::cc::cubic;
+using ::pace::quic::cc::new_reno;
+using ::pace::quic::cc::sample;
+using ::pace::quic::cc::select;
+} // namespace pace::quic::cc
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::cid
+{
+using ::pace::quic::cid::lb_config;
+using ::pace::quic::cid::quic_lb;
+using ::pace::quic::cid::random;
+} // namespace pace::quic::cid
+#endif
+
 #if defined(PACE_HAS_QUIC)
 export namespace pace::quic
 {
 using ::pace::quic::connect;
 using ::pace::quic::connection;
 using ::pace::quic::context;
+} // namespace pace::quic
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic
+{
+using ::pace::quic::default_policies;
+} // namespace pace::quic
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::io
+{
+using ::pace::quic::io::injected;
+using ::pace::quic::io::udp_socket;
+} // namespace pace::quic::io
+#endif
+
+#if defined(PACE_HAS_QUIC)
+export namespace pace::quic
+{
 using ::pace::quic::listen;
 using ::pace::quic::listener;
+} // namespace pace::quic
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::path
+{
+using ::pace::quic::path::standard;
+} // namespace pace::quic::path
+#endif
+
+#if defined(PACE_HAS_QUIC)
+export namespace pace::quic
+{
 using ::pace::quic::role;
+} // namespace pace::quic
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::sched
+{
+using ::pace::quic::sched::min_rtt;
+using ::pace::quic::sched::path_candidate;
+using ::pace::quic::sched::primary_backup;
+} // namespace pace::quic::sched
+#endif
+
+#if defined(PACE_HAS_QUIC)
+export namespace pace::quic
+{
 using ::pace::quic::stream;
 using ::pace::quic::stream_type;
 } // namespace pace::quic
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::testing
+{
+using ::pace::quic::testing::simulator;
+} // namespace pace::quic::testing
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::trace
+{
+using ::pace::quic::trace::none;
+using ::pace::quic::trace::qlog;
+} // namespace pace::quic::trace
+#endif
+
+#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+export namespace pace::quic::transform
+{
+using ::pace::quic::transform::identity;
+} // namespace pace::quic::transform
 #endif

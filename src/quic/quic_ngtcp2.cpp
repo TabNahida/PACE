@@ -1211,6 +1211,12 @@ void engine::receive()
         }
         auto it = routes.find(cid_key(decoded.dcid, decoded.dcidlen));
         auto* connection = it == routes.end() ? nullptr : it->second;
+        // A stateless reset has an unpredictable destination CID. A client socket belongs to one
+        // connection, so let ngtcp2 authenticate a candidate against that connection's reset tokens.
+        if (!connection && config->mode == role::client && !routes.empty() && length >= 21 && !(bytes[0] & 0x80))
+        {
+            connection = routes.begin()->second;
+        }
         std::shared_ptr<connection_state> created;
         const bool fresh = !connection;
         ngtcp2_pkt_hd initial{};

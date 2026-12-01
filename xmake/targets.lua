@@ -1,3 +1,5 @@
+local native_quic = (has_config("quic") or has_config("http3")) and get_config("quic_backend") == "native"
+local native_tls = has_config("native_tls") or native_quic
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
 
@@ -72,12 +74,12 @@ module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 -- Protocol-independent HTTP messages and router; header-only for now.
 module("http", {kind = "headeronly", deps = {"runtime"}})
 local crypto_package = get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3"
-if has_config("native_tls") or has_config("tls") then
+if native_tls or has_config("tls") then
     module("crypto", {files = {"src/crypto/*.cpp","src/tls/client_hello.cpp"}, packages = {crypto_package}, feature = "CRYPTO",
                       frameworks = when(is_plat("macosx"), "Security", "CoreFoundation"),
                       syslinks = when(is_plat("windows", "mingw"), "crypt32")})
 end
-if has_config("native_tls") then
+if native_tls then
     target("pace_tls_native")
         set_kind("static")
         for _, file in ipairs({"record", "handshake", "handshake12", "session", "ech", "ticket"}) do
@@ -108,12 +110,12 @@ if has_config("dns") and has_config("native_tls") then
 end
 if has_config("quic") or has_config("http3") then
     local ngtcp2 = get_config("quic_backend") == "ngtcp2"
-    local dual = has_config("native_tls") and not ngtcp2
+    local dual = native_tls and not ngtcp2 and not native_quic
     module("quic", {
-        files = join({ngtcp2 and "src/quic/quic_ngtcp2.cpp" or "src/quic/quic_openssl.cpp"}, when(has_config("native_tls"), "src/quic/native_handshake.cpp"), when(dual,"src/quic/quic_ngtcp2.cpp","src/quic/dispatch.cpp")),
-        deps = join({"net"}, when(has_config("native_tls"), "tls_native")),
-        packages = (ngtcp2 or dual) and {"openssl3", "ngtcp2"} or {"openssl3"},
-        defines = when(ngtcp2, "PACE_QUIC_NGTCP2"),
+        files = native_quic and {"src/quic/native_engine.cpp", "src/quic/transport/*.cpp", "src/quic/native/*.cpp"} or join({ngtcp2 and "src/quic/quic_ngtcp2.cpp" or "src/quic/quic_openssl.cpp"}, when(native_tls, "src/quic/native_handshake.cpp"), when(dual,"src/quic/quic_ngtcp2.cpp","src/quic/dispatch.cpp")),
+        deps = join({"net"}, when(native_tls, "tls_native")),
+        packages = native_quic and {} or (ngtcp2 or dual) and {"openssl3", "ngtcp2"} or {"openssl3"},
+        defines = join(when(ngtcp2, "PACE_QUIC_NGTCP2"), when(native_quic, "PACE_QUIC_NATIVE")),
         private_defines = when(dual, "PACE_QUIC_DUAL_DRIVER"),
         feature = "QUIC",
     })
@@ -126,7 +128,7 @@ if has_config("http1") then
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},
         headers = {"gateway"},
-        deps = join({"net", "http"}, tls, dns, when(has_config("native_tls"), "tls_native")),
+        deps = join({"net", "http"}, tls, dns, when(native_tls, "tls_native")),
         feature = "HTTP1",
     })
 end

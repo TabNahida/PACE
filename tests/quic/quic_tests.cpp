@@ -1,3 +1,7 @@
+#include "quic/driver.hpp"
+#ifdef PACE_QUIC_NATIVE
+#include <pace/quic/engine_impl.hpp>
+#endif
 #include <pace/quic/connection.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/operation.hpp>
@@ -121,10 +125,7 @@ pace::task<void> echo_stream(pace::quic::stream stream, completion& done)
     co_await stream.write_all(pace::as_bytes(message));
     stream.finish_write();
     // Retain the transport until its bytes have actually been acknowledged.
-    while (stream.pending_write_bytes())
-    {
-        co_await stream.wait_events();
-    }
+    co_await stream.drain();
     done.arrive();
 }
 
@@ -138,9 +139,13 @@ pace::task<void> request_stream(pace::quic::stream stream, unsigned index, compl
     done.arrive();
 }
 
-pace::task<void> server_roundtrip(pace::quic::listener& listener, completion& done)
+pace::task<void> server_roundtrip(
+    pace::quic::listener& listener,
+    std::optional<pace::quic::connection>& peer,
+    completion& done
+)
 {
-    auto connection = co_await listener.accept();
+    auto& connection = peer.emplace(co_await listener.accept());
     require(connection.selected_protocol() == "pace-test", "server ALPN preference not applied");
     std::optional<pace::quic::stream> uni;
     unsigned ids = 0;
@@ -167,10 +172,7 @@ pace::task<void> server_roundtrip(pace::quic::listener& listener, completion& do
     auto reply = co_await connection.open_stream(pace::quic::stream_type::unidirectional);
     co_await reply.write_all(pace::as_bytes("server uni"));
     reply.finish_write();
-    while (reply.pending_write_bytes())
-    {
-        co_await reply.wait_events();
-    }
+    co_await reply.drain();
     done.arrive();
 }
 
@@ -266,7 +268,10 @@ void roundtrip(
     {
         io.spawn(lossy_relay(relay, listener.local_endpoint(), dropped));
     }
-    io.spawn(server_roundtrip(listener, done));
+    // pending_write_bytes() counts payload. Keep the server alive for a lost FIN
+    // until all four clients have observed EOF.
+    std::optional<pace::quic::connection> peer;
+    io.spawn(server_roundtrip(listener, peer, done));
     io.spawn(
         client_roundtrip(client, loss ? relay.local_endpoint() : listener.local_endpoint(), std::move(name), done)
     );
@@ -531,10 +536,7 @@ pace::task<void> isolated_server(
     require(co_await read_to_end(stream) == "second", "second connection lost after first close");
     co_await stream.write_all(pace::as_bytes("survived"));
     stream.finish_write();
-    while (stream.pending_write_bytes())
-    {
-        co_await stream.wait_events();
-    }
+    co_await stream.drain();
     done.arrive();
 }
 
@@ -665,10 +667,7 @@ pace::task<void> recycle_client(pace::quic::connection& connection, pace::udp::e
         const std::string message(48 * 1024, static_cast<char>(i));
         co_await stream.write_all(pace::as_bytes(message));
         stream.finish_write();
-        while (stream.pending_write_bytes())
-        {
-            co_await stream.wait_events();
-        }
+        co_await stream.drain();
     }
     done.arrive();
 }
@@ -689,18 +688,29 @@ void recycle_streams(const std::filesystem::path& fixtures)
     require(done.count == 2, "stream or connection flow-control credit was not recycled");
 }
 
-pace::task<void> interop_server(pace::quic::listener& listener)
+template <class Listener>
+pace::task<void> interop_server(Listener& listener)
 {
     auto connection = co_await listener.accept();
     auto stream = co_await connection.accept_stream();
     auto message = co_await read_to_end(stream);
     require(message == payload(0), "cross-backend request mismatch");
+#ifdef PACE_QUIC_NATIVE
+    // The client's entire request can arrive before its ACK of HANDSHAKE_DONE.
+    while (!connection.can_update_keys())
+    {
+        co_await pace::quic::quic_driver::wait_events(connection);
+    }
+    connection.update_keys();
+#endif
     co_await stream.write_all(pace::as_bytes(message));
     stream.finish_write();
-    while (stream.pending_write_bytes())
-    {
-        co_await stream.wait_events();
-    }
+    // FIN can travel in a separate packet. Keep the server alive until the client has
+    // observed the end of the response, even if its payload was acknowledged first.
+    auto receipt = co_await connection.accept_stream();
+    require((co_await pace::read_exact(receipt, 2)) == "ok", "missing cross-backend receipt");
+    co_await receipt.write_all(pace::as_bytes("ok"));
+    co_await receipt.drain();
     listener.context().stop();
 }
 
@@ -709,19 +719,49 @@ pace::task<void> interop_client(pace::quic::connection& connection, pace::udp::e
     co_await connection.connect(endpoint, "localhost");
     auto stream = co_await connection.open_stream();
     const auto message = payload(0);
-    co_await stream.write_all(pace::as_bytes(message));
+    const auto data = pace::as_bytes(message);
+    const auto half = data.size() / 2;
+    co_await stream.write_all(data.first(half));
+#ifdef PACE_QUIC_NATIVE
+    while (pace::quic::quic_driver::pending_write_bytes(stream) || !connection.can_update_keys())
+    {
+        co_await pace::quic::quic_driver::wait_events(stream);
+    }
+    connection.update_keys();
+#endif
+    co_await stream.write_all(data.subspan(half));
     stream.finish_write();
     require(co_await read_to_end(stream) == message, "cross-backend response mismatch");
+    auto receipt = co_await connection.open_stream();
+    co_await receipt.write_all(pace::as_bytes("ok"));
+    require((co_await pace::read_exact(receipt, 2)) == "ok", "cross-backend receipt mismatch");
     // Allow the delayed final ACK to leave before stopping the UDP reactor.
     co_await connection.context().sleep_for(100ms);
     connection.context().stop();
 }
 
-void interop(const std::filesystem::path& fixtures, bool server, uint16_t port)
+void interop(const std::filesystem::path& fixtures, bool server, uint16_t port, bool trace_rebinding)
 {
     watchdog guard{__func__};
     pace::io_context io;
     configurations config(fixtures);
+#ifdef PACE_QUIC_NATIVE
+    if (trace_rebinding)
+    {
+        struct observed : pace::quic::default_policies
+        {
+            using trace = pace::quic::trace::qlog;
+        };
+
+        pace::quic::basic_endpoint<observed> listener(io, {"127.0.0.1", 0}, config.server);
+        std::cout << listener.local_endpoint().port << std::endl;
+        io.spawn(interop_server(listener));
+        io.run();
+        return;
+    }
+#else
+    (void)trace_rebinding;
+#endif
     if (server)
     {
         pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
@@ -745,12 +785,13 @@ int run_interop_peer(int argc, char** argv)
 {
     try
     {
-        const bool server = std::string_view(argv[1]) == "--interop-server";
+        const bool rebinding = std::string_view(argv[1]) == "--rebinding-server";
+        const bool server = rebinding || std::string_view(argv[1]) == "--interop-server";
         if (!server && argc != 3)
         {
             throw std::invalid_argument("interop client requires port");
         }
-        interop(certificates(), server, server ? 0 : static_cast<uint16_t>(std::stoul(argv[2])));
+        interop(certificates(), server, server ? 0 : static_cast<uint16_t>(std::stoul(argv[2])), rebinding);
         return 0;
     }
     catch (const std::exception& error)
@@ -760,6 +801,121 @@ int run_interop_peer(int argc, char** argv)
     }
 }
 
+#ifdef PACE_QUIC_NATIVE
+// Run against picoquicdemo -M with the localhost certificate from tests/certs.
+int run_multipath_client(int argc, char** argv)
+{
+    if (argc != 3)
+    {
+        return 1;
+    }
+    try
+    {
+        const pace::udp::endpoint remote{"127.0.0.1", static_cast<std::uint16_t>(std::stoul(argv[2]))};
+        configurations config(certificates());
+        config.client.set_initial_max_path_id(2);
+        config.client.set_alpn_protocols({"hq-interop"});
+
+        // Exercise the public scheduler callback and require interop data on path 1.
+        struct secondary_first
+        {
+            std::uint32_t operator()(std::span<const pace::quic::sched::path_candidate> paths) const
+            {
+                return paths.back().id;
+            }
+        };
+
+        struct observed : pace::quic::default_policies
+        {
+            using scheduler = secondary_first;
+            using trace = pace::quic::trace::qlog;
+        };
+
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                pace::quic::basic_connection<observed> client(io, config.client);
+                co_await client.connect(remote, "localhost");
+                require(client.multipath_negotiated(), "multipath negotiation");
+                require(co_await client.add_path({"127.0.0.1", 0}, remote) == 1, "validate second path");
+                auto stream = co_await client.open_stream();
+                co_await stream.write_all(pace::as_bytes("GET /100\r\n"));
+                co_await stream.shutdown_write();
+                require((co_await read_to_end(stream)).size() == 100, "HQ response on established connection");
+            }
+        );
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+
+// Coordinated by multipath_netns.py. The harness lowers link 0 after both routes validate.
+int run_netns_peer(int argc, char** argv)
+{
+    require(argc == (std::string_view(argv[1]) == "--netns-server" ? 2 : 3), "unexpected netns peer arguments");
+    configurations config(certificates());
+    config.server.set_initial_max_path_id(1);
+    config.client.set_initial_max_path_id(1);
+
+    struct standby : pace::quic::default_policies
+    {
+        using scheduler = pace::quic::sched::primary_backup;
+    };
+
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            if (std::string_view(argv[1]) == "--netns-server")
+            {
+                pace::quic::basic_endpoint<standby> server(io, {"0.0.0.0", 4433}, config.server);
+                std::cout << "listening" << std::endl;
+                auto peer = co_await server.accept();
+                auto stream = co_await peer.accept_stream();
+                for (auto expected : {"first", "after"})
+                {
+                    auto data = co_await pace::read_exact(stream, 5);
+                    require(data == expected, "netns stream payload");
+                    co_await stream.write_all(pace::as_bytes(data));
+                }
+                co_await stream.drain();
+            }
+            else
+            {
+                pace::quic::basic_connection<standby> client(io, config.client);
+                co_await client.connect({"192.0.2.2", 4433}, "localhost");
+                auto stream = co_await client.open_stream();
+                co_await stream.write_all(pace::as_bytes("first"));
+                require((co_await pace::read_exact(stream, 5)) == "first", "primary route echo");
+                const auto id = co_await client.add_path(
+                    {"198.51.100.1", 0},
+                    {"198.51.100.2", 4433},
+                    static_cast<unsigned>(std::stoul(argv[2]))
+                );
+                require(id == 1 && client.validated_paths().size() == 2, "secondary route validation");
+                std::cout << "validated" << std::endl;
+                std::string signal;
+                require(std::getline(std::cin, signal) && signal == "down", "expected primary interface down");
+                co_await stream.write_all(pace::as_bytes("after"));
+                require((co_await pace::read_exact(stream, 5)) == "after", "surviving route echo");
+                require(client.validated_paths() == std::vector<std::uint32_t>{1}, "failed route retired");
+                co_await stream.drain();
+                // Keep the socket live until the peer has seen the ACK for its reply.
+                co_await io.sleep_for(100ms);
+            }
+        }
+    );
+    return 0;
+}
+
+const pace::test::command netns_server_command{"--netns-server", run_netns_peer};
+const pace::test::command netns_client_command{"--netns-client", run_netns_peer};
+const pace::test::command multipath_client_command{"--multipath-client", run_multipath_client};
+const pace::test::command rebinding_server_command{"--rebinding-server", run_interop_peer};
+#endif
 const pace::test::command interop_server_command{"--interop-server", run_interop_peer};
 const pace::test::command interop_client_command{"--interop-client", run_interop_peer};
 } // namespace
@@ -854,10 +1010,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
             early.push_back(stream.received_early_data());
             co_await stream.write_all(pace::as_bytes("pong"));
             stream.finish_write();
-            while (stream.pending_write_bytes())
-            {
-                co_await stream.wait_events();
-            }
+            co_await stream.drain();
             co_await acknowledged.send(i);
         }
     };
@@ -938,7 +1091,8 @@ TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic l
         auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_context);
         pace::quic::connection client(io, client_context);
         completion done{io, 0, 10};
-        io.spawn(server_roundtrip(listener, done));
+        std::optional<pace::quic::connection> peer;
+        io.spawn(server_roundtrip(listener, peer, done));
         io.spawn(client_roundtrip(client, listener.local_endpoint(), pinned ? "127.0.0.1" : "localhost", done));
         io.run();
         REQUIRE(done.count == 10);

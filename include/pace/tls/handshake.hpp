@@ -81,6 +81,12 @@ public:
     static handshake13 client(config configuration, std::string peer_name);
     using transport_parameters_callback = std::function<crypto::buffer(crypto::bytes)>;
     static handshake13 server(config configuration, transport_parameters_callback negotiate = {});
+    // A compatible QUIC version change can change the scope of newly issued tickets after PSK selection.
+    static handshake13 server(
+        config configuration,
+        transport_parameters_callback negotiate,
+        std::function<crypto::buffer()> issued_ticket_parameters
+    );
     ~handshake13();
     handshake13(handshake13&&) noexcept;
     handshake13& operator=(handshake13&&) noexcept;
