@@ -227,6 +227,7 @@ struct terminal_route
 {
     socket_binding socket;
     udp::endpoint peer;
+    udp::packet_info source;
     buffer response;
     stamp next_response{}, expires{};
     io_context::timer_handle timer;
@@ -244,6 +245,9 @@ struct path_view
     const udp::endpoint& peer;
     unsigned ecn{};
     std::uint32_t path_id{};
+    /// The local address the peer sends this tuple to, when the socket is bound to a wildcard
+    /// address. Replies must leave from it, or a multihomed host may answer from another one.
+    const udp::packet_info* source{};
 };
 
 inline bool probing_frame(std::uint64_t type)
@@ -255,6 +259,7 @@ struct path_validation
 {
     socket_binding socket;
     udp::endpoint peer;
+    udp::packet_info source;
     std::uint64_t id{}, cid{}, received{}, sent{};
     buffer incoming_cid;
     stamp retry_at = never, deadline = never;
@@ -328,6 +333,7 @@ struct outgoing_packet
 {
     socket_binding socket;
     udp::endpoint peer;
+    udp::packet_info source;
     buffer data;
     bool candidate_path, ect0;
     std::weak_ptr<connection_state> connection;
@@ -375,10 +381,17 @@ struct engine : std::enable_shared_from_this<engine>
         bool candidate_path = false,
         bool ect0 = false,
         std::weak_ptr<connection_state> connection = {},
-        std::uint32_t path_id = 0
+        std::uint32_t path_id = 0,
+        const udp::packet_info* source = nullptr
     );
     template <bool tracing>
-    void receive(const socket_binding&, const udp::endpoint&, bytes, unsigned);
+    void receive(
+        const socket_binding&,
+        const udp::endpoint&,
+        bytes,
+        unsigned,
+        const udp::packet_info* arrival = nullptr
+    );
     void socket_failed(const socket_binding&);
     buffer cid();
     buffer new_token(const udp::endpoint&, std::uint32_t version);
@@ -493,6 +506,8 @@ struct connection_state
     std::unique_ptr<qlog_trace> log;
     reactor_signal events;
     udp::endpoint peer;
+    // Path zero's local address on a wildcard-bound server port (see path_view::source).
+    udp::packet_info local_source;
     std::optional<tls::handshake13> tls;
     std::array<epoch, 4> keys;
     std::array<packet_space, 3> spaces;
@@ -557,7 +572,8 @@ struct connection_state
     std::size_t early_stream_count{};
     bool finish_early_requests{};
     unsigned early_initial_retries{};
-    std::uint64_t early_received{}, total_sent{}, total_received{};
+    std::uint64_t total_sent{};
+    std::uint64_t total_received{};
     receive_window window{connection_window, connection_window};
     stamp idle_since = clock::now(), expiry = never;
     unsigned probe_budget{};

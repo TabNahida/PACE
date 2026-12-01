@@ -93,10 +93,12 @@ path_view connection_state::route_for(std::uint32_t id) const
 {
     if (!id)
     {
-        return {primary_port(), peer};
+        const auto& socket = primary_port();
+        const bool pinned = !local_source.local_address.empty() && socket.state == owner->port.state;
+        return {socket, peer, 0, 0, pinned ? &local_source : nullptr};
     }
     const auto& v = paths.at(id).validation;
-    return {v.socket, v.peer, 0, id};
+    return {v.socket, v.peer, 0, id, v.source.local_address.empty() ? nullptr : &v.source};
 }
 
 std::size_t connection_state::largest_send_mtu() const
@@ -423,6 +425,7 @@ void connection_state::observe_extra(path_view route, std::size_t size)
     if (!v.socket.state)
     {
         v.peer = route.peer;
+        v.source = route.source ? *route.source : udp::packet_info{};
         v.socket = route.socket;
         v.retry_at = clock::now();
         v.deadline = v.retry_at + 3 * probe_interval(*this);

@@ -336,6 +336,42 @@ struct framed_policy : quic::default_policies
     using packet_transform = framed_packets;
 };
 
+TEST_CASE("native listener rejects unusable TLS settings before the first Initial")
+{
+    pace::io_context io;
+    pace::tls::config server;
+    server.alpn = {"pace-test"};
+    // Without credentials every handshake would fail inside the receive loop, out of reach of accept().
+    CHECK_THROWS_AS(
+        quic::basic_endpoint<quic::default_policies>(io, {"127.0.0.1", 0}, quic::context(quic::role::server, server)),
+        std::invalid_argument
+    );
+}
+
+#if defined(__linux__)
+TEST_CASE("native wildcard listener replies from the address each client reached")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            // Linux routes all of 127/8 to loopback. Unless the reply source is pinned, the kernel
+            // answers a client of 127.0.0.2 from 127.0.0.1, and the client discards the handshake.
+            quic::basic_endpoint<quic::default_policies> server(io, {"0.0.0.0", 0}, config.server);
+            quic::basic_connection<quic::default_policies> client(io, config.client);
+            co_await client.connect({"127.0.0.2", server.local_endpoint().port}, "localhost");
+            auto peer = co_await server.accept();
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(in, 1) == "a");
+            co_await in.write_all(pace::as_bytes("b"));
+            CHECK(co_await pace::read_exact(out, 1) == "b");
+        }
+    );
+}
+#endif
+
 TEST_CASE("endpoint-configured transforms frame UDP traffic before and after rebinding")
 {
     settings config;

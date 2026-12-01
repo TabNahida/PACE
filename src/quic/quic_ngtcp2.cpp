@@ -301,7 +301,6 @@ struct connection_state : std::enable_shared_from_this<connection_state>
     std::unique_ptr<::pace::quic::native_handshake> native;
     std::optional<std::string> early_request;
     std::optional<int64_t> early_stream;
-    std::uint64_t received_early_bytes = 0;
 #endif
     SSL* ssl = nullptr;
     address local, remote;
@@ -610,18 +609,10 @@ ngtcp2_callbacks connection_state::callbacks()
                 auto& stream = self.get_stream(id, (id & 1) != self.server());
                 if (size)
                 {
+                    // QUIC tickets advertise an unlimited max_early_data_size, so 0-RTT is bounded
+                    // only by the remembered flow-control limits (RFC 9001, Section 4.6.1).
                     if (flags & NGTCP2_STREAM_DATA_FLAG_0RTT)
                     {
-#ifdef PACE_HAS_NATIVE_TLS
-                        if (self.native)
-                        {
-                            if (size > self.native->engine.early_data_limit() - self.received_early_bytes)
-                            {
-                                throw std::runtime_error("QUIC early data allowance exceeded");
-                            }
-                            self.received_early_bytes += size;
-                        }
-#endif
                         stream.early = true;
                     }
                     stream.received.emplace_back(reinterpret_cast<const char*>(bytes), size);

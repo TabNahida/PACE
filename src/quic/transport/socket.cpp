@@ -22,12 +22,19 @@ std::uint64_t seconds_now()
     );
 }
 
+// Only a socket bound to a wildcard address needs replies pinned to the address a packet reached.
+bool unspecified(const udp::endpoint& local)
+{
+    return local.address == "0.0.0.0" || local.address == "::";
+}
+
 template <bool tracing>
 task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
 {
     buffer storage(65536);
     try
     {
+        const bool wildcard = unspecified(port.local(port.state.get()));
         for (;;)
         {
             udp::packet_info info;
@@ -44,7 +51,13 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
             buffer data(storage.begin(), storage.begin() + static_cast<std::ptrdiff_t>(result.size));
             if (port.decode(port.state.get(), data))
             {
-                owner->receive<tracing>(port, result.sender, data, info.ecn.value_or(0));
+                owner->receive<tracing>(
+                    port,
+                    result.sender,
+                    data,
+                    info.ecn.value_or(0),
+                    wildcard && !info.local_address.empty() ? &info : nullptr
+                );
             }
         }
     }
@@ -61,7 +74,7 @@ task<void> send_packets(std::shared_ptr<engine> owner)
 {
     while (owner->open && !owner->output.empty())
     {
-        auto [socket, peer, packet, candidate_path, ect0, weak, path_id] = std::move(owner->output.front());
+        auto [socket, peer, source, packet, candidate_path, ect0, weak, path_id] = std::move(owner->output.front());
         owner->output.pop_front();
         if (auto c = weak.lock(); c && ((path_id && c->paths.at(path_id).abandoned) || (!path_id && c->zero_abandoned)))
         {
@@ -73,7 +86,13 @@ task<void> send_packets(std::shared_ptr<engine> owner)
         }
         try
         {
-            co_await socket.send(socket.state.get(), std::as_bytes(std::span(packet)), std::move(peer), ect0);
+            co_await socket.send(
+                socket.state.get(),
+                std::as_bytes(std::span(packet)),
+                std::move(peer),
+                ect0,
+                source.local_address.empty() ? nullptr : &source
+            );
         }
         catch (const std::system_error& error)
         {
@@ -90,7 +109,9 @@ task<void> send_packets(std::shared_ptr<engine> owner)
                 }
                 continue;
             }
-            if (!candidate_path && socket.state == owner->port.state)
+            // A server's port is shared: one unreachable peer must not stop the others. Its
+            // failed packets count as lost, and a broken socket also fails its receive loop.
+            if (!candidate_path && socket.state == owner->port.state && owner->config->mode == role::client)
             {
                 owner->close();
             }
@@ -177,13 +198,14 @@ void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, cons
         return;
     }
     peer = canonical(peer);
+    const auto* arrival = !info.local_address.empty() && unspecified(port.local(port.state.get())) ? &info : nullptr;
     if (policies.qlog_enabled)
     {
-        receive<true>(port, peer, data, info.ecn.value_or(0));
+        receive<true>(port, peer, data, info.ecn.value_or(0), arrival);
     }
     else
     {
-        receive<false>(port, peer, data, info.ecn.value_or(0));
+        receive<false>(port, peer, data, info.ecn.value_or(0), arrival);
     }
 }
 
@@ -293,7 +315,8 @@ bool engine::send(
     bool candidate_path,
     bool ect0,
     std::weak_ptr<connection_state> connection,
-    std::uint32_t path_id
+    std::uint32_t path_id,
+    const udp::packet_info* source
 )
 {
     const auto& socket = via ? *via : port;
@@ -301,7 +324,16 @@ bool engine::send(
     {
         return false;
     }
-    output.push_back({socket, std::move(to), std::move(data), candidate_path, ect0, std::move(connection), path_id});
+    output.push_back(
+        {socket,
+         std::move(to),
+         source ? *source : udp::packet_info{},
+         std::move(data),
+         candidate_path,
+         ect0,
+         std::move(connection),
+         path_id}
+    );
     if (!std::exchange(writing, true))
     {
         io.spawn(send_packets(shared_from_this()));
@@ -394,6 +426,10 @@ void engine::retain_terminal(const connection_state& c, buffer response)
     auto route = c.route_for(id);
     t->peer = route.peer;
     t->socket = route.socket;
+    if (route.source)
+    {
+        t->source = *route.source;
+    }
     if (!c.server() && t->socket.state != port.state)
     {
         draining_socket = t->socket;
@@ -444,7 +480,13 @@ void engine::retain_terminal(const connection_state& c, buffer response)
 }
 
 template <bool tracing>
-void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, bytes datagram, unsigned ecn)
+void engine::receive(
+    const socket_binding& ingress,
+    const udp::endpoint& peer,
+    bytes datagram,
+    unsigned ecn,
+    const udp::packet_info* arrival
+)
 {
     const auto received = datagram.size();
     bytes first_dcid;
@@ -479,7 +521,16 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
             if (!t.response.empty() && clock::now() >= t.next_response && t.response.size() <= 3 * received
                 && ingress.state == t.socket.state && same_endpoint(t.peer, peer))
             {
-                send(peer, t.response, &t.socket);
+                send(
+                    peer,
+                    t.response,
+                    &t.socket,
+                    false,
+                    false,
+                    {},
+                    0,
+                    t.source.local_address.empty() ? nullptr : &t.source
+                );
                 t.next_response = clock::now() + t.interval;
                 t.interval *= 2;
             }
@@ -506,7 +557,7 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
                 {
                     wire::integer(response, 4, version);
                 }
-                send(peer, std::move(response));
+                send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
                 return;
             }
             if (h.type == kind::application && packet.size() > 21)
@@ -515,20 +566,21 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
                 crypto::random_bytes(reset);
                 reset[0] = (reset[0] & 0x3f) | 0x40;
                 wire::append(reset, reset_token(id));
-                send(peer, std::move(reset));
+                send(peer, std::move(reset), nullptr, false, false, {}, 0, arrival);
                 return;
             }
             if (pending.size() >= 256)
             {
                 std::erase_if(pending, [](const auto& conn) { return !conn->open; });
             }
-            if (h.type != kind::initial || received < 1200 || !(packet.front() & 0x40) || pending.size() >= 256)
+            if (h.type != kind::initial || received < 1200 || pending.size() >= 256)
             {
                 return;
             }
             buffer odcid = id;
             buffer retry;
             bool validated = false;
+            bool from_new_token = false;
             if (!h.token.empty())
             {
                 // A Retry token binds both CIDs and the full address. NEW_TOKEN binds the IP,
@@ -559,6 +611,7 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
                                 retry = id;
                             }
                             validated = true;
+                            from_new_token = !is_retry;
                         }
                     }
                     if (is_retry && !validated)
@@ -566,6 +619,12 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
                         return;
                     }
                 }
+            }
+            // RFC 9287: a client may clear the fixed bit only when it returns a NEW_TOKEN from a
+            // server that advertised grease_quic_bit, which this server always does.
+            if (!(packet.front() & 0x40) && !from_new_token)
+            {
+                return;
             }
             if (id.size() < 8 && retry.empty())
             {
@@ -582,7 +641,7 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
                 auto response = wire::prefix(kind::retry, h.version, h.source, scid);
                 wire::append(response, tokens.seal(contents));
                 wire::append(response, wire::retry_tag(h.version, id, response));
-                send(peer, std::move(response));
+                send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
                 return;
             }
             // Authenticate the first datagram before allocating persistent connection state.
@@ -600,13 +659,26 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
             }
             c = std::make_shared<connection_state>(shared_from_this());
             c->peer = peer;
+            if (arrival)
+            {
+                c->local_source.local_address = arrival->local_address;
+            }
             c->original = std::move(odcid);
             c->retry_id = std::move(retry);
             c->address_valid = validated;
             c->first_peer.assign(h.source.begin(), h.source.end());
             c->destination = c->first_peer;
             c->version = c->chosen = h.version;
-            c->start({});
+            try
+            {
+                c->start({});
+            }
+            catch (...)
+            {
+                // The listener checked its configuration, so this concerns one connection only.
+                // Its routes hold weak references and expire with it.
+                return;
+            }
             routes[id] = c;
             pending.push_back(c);
             events.notify();
@@ -616,7 +688,7 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
             return;
         }
         const auto cid = c->path_cids.find(id);
-        path_view route{ingress, peer, ecn, cid == c->path_cids.end() ? 0U : cid->second};
+        path_view route{ingress, peer, ecn, cid == c->path_cids.end() ? 0U : cid->second, arrival};
         if (!c->allow(route, h.type))
         {
             if constexpr (tracing)

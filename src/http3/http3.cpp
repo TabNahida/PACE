@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <stdexcept>
@@ -907,12 +908,20 @@ task<std::vector<http::response>> run_client(
     co_return std::move(state.responses);
 }
 
+// A plain function keeps the callback temporary out of the coroutine frame that may later
+// throw (MSVC x86 can destroy such a temporary again while unwinding).
+io_context::timer_handle wake_at(transport_connection& transport, std::chrono::steady_clock::time_point deadline)
+{
+    return transport.context().call_at(deadline, [&transport] { pace::quic::quic_driver::wake(transport); });
+}
+
 task<bool> run_server(session& state, transport_connection& transport, http::handler handle, bool handoff)
 {
     require_h3(transport);
     const auto& bounds = state.bounds;
     bool dispatched = false;
     bool accepted = false;
+    bool lingering = false;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
         transport.context(),
         std::move(handle),
@@ -982,6 +991,18 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
             state.acknowledge();
             if (handoff && dispatched && state.streams.empty())
             {
+                if (!accepted)
+                {
+                    // The response is queued, but its FIN may still need a retransmission that
+                    // closing now would cancel. Wait for the client to close, for a short while.
+                    lingering = true;
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    auto timer = wake_at(transport, deadline);
+                    while (std::chrono::steady_clock::now() < deadline)
+                    {
+                        co_await pace::quic::quic_driver::wait_events(transport);
+                    }
+                }
                 break;
             }
             if (progress)
@@ -1005,7 +1026,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 state.transports,
                 [](const auto& entry) { return !entry.second.stream.is_unidirectional() && entry.second.write_fin; }
             );
-        if (error.code() != std::errc::connection_aborted || (handoff && !rejection_sent))
+        if (error.code() != std::errc::connection_aborted || (handoff && !rejection_sent && !lingering))
         {
             failure = std::current_exception();
         }

@@ -107,6 +107,7 @@ bool connection_state::observe(path_view route, std::size_t size, const wire::pl
         }
         auto next = std::make_shared<path_validation>();
         next->peer = route.peer;
+        next->source = route.source ? *route.source : udp::packet_info{};
         next->socket = route.socket;
         next->id = ++next_route_id;
         next->cid = id;
@@ -354,6 +355,7 @@ void connection_state::activate_path()
         active_dcid = p->incoming_cid;
     }
     peer = p->peer;
+    local_source = p->source;
     if (log)
     {
         qlog_tuple = log->assign_tuple(new_local, peer);

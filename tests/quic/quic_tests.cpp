@@ -1036,6 +1036,76 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
     CHECK(early == std::vector<bool>{false, true, false});
 }
 
+TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TLS early-data size")
+{
+    auto load = [](const char* name)
+    {
+        std::ifstream in(certificates() / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    pace::tls::config sc, cc;
+    auto key = load("localhost-key.pem");
+    sc.identity = std::make_shared<pace::crypto::credentials>(
+        pace::crypto::certificates_from_pem(load("localhost.pem")),
+        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+    );
+    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
+    cc.trust = trust;
+    sc.alpn = cc.alpn = {"pace-test"};
+    sc.tickets = std::make_shared<pace::tls::ticket_keys>();
+    // A QUIC ticket advertises an unlimited early-data size, so the server's TLS setting only
+    // enables 0-RTT. The 8 KiB request stays within the remembered stream credit.
+    sc.max_early_data = 1024;
+    cc.max_early_data = 16384;
+    std::shared_ptr<const pace::tls::session_ticket> ticket;
+    cc.on_ticket = [&](auto t)
+    {
+        if (!ticket)
+        {
+            ticket = std::move(t);
+        }
+    };
+    const std::string request(8192, 'q');
+    pace::io_context io;
+    auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, sc);
+    std::vector<bool> early;
+    pace::channel<int> read(io, 1);
+    auto server = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            auto conn = co_await listener.accept(4s);
+            auto stream = co_await conn.accept_stream();
+            require(co_await pace::read_exact(stream, request.size()) == request, "QUIC request corrupted");
+            early.push_back(stream.received_early_data());
+            co_await stream.write_all(pace::as_bytes("done"));
+            stream.finish_write();
+            // Keep the connection until the client has read the response; it closes first.
+            require(co_await read.receive() == i, "QUIC response read");
+        }
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            cc.resume = ticket;
+            pace::quic::connection conn(io, cc);
+            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", request, 4s);
+            stream.finish_write();
+            require(co_await pace::read_exact(stream, 4) == "done", "QUIC response");
+            require(conn.early_data_accepted() == (i == 1), "QUIC early-data state");
+            require(static_cast<bool>(ticket), "QUIC ticket missing");
+            co_await read.send(i);
+        }
+        io.stop();
+    };
+    io.spawn(server());
+    io.spawn(client());
+    io.run();
+    CHECK(early == std::vector<bool>{false, true});
+}
+
 TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic logging")
 {
     auto load = [](const char* name)

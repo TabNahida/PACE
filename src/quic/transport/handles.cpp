@@ -579,6 +579,14 @@ listener::listener(io_context& io, udp::endpoint local, const context_type& cfg,
     {
         throw std::invalid_argument("expected QUIC server configuration");
     }
+    // Reject unusable TLS settings here: a connection started by an Initial has nobody to tell.
+    auto settings = cfg.state_->settings;
+    if (settings.quic_parameters)
+    {
+        throw std::invalid_argument("QUIC owns its TLS transport parameters");
+    }
+    settings.quic_parameters = crypto::buffer{0};
+    (void)tls::handshake13::server(std::move(settings));
     state_ = std::make_shared<engine>(io, std::move(local), cfg.state_, std::move(factory));
     state_->start();
 }

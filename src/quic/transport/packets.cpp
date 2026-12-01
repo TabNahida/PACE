@@ -72,7 +72,15 @@ bool connection_state::send_packet(
     std::optional<path_view> responding;
     if (!probe && level == kind::application && responding_to_migration())
     {
-        responding.emplace(path_view{candidate->socket, candidate->peer});
+        responding.emplace(
+            path_view{
+                candidate->socket,
+                candidate->peer,
+                0,
+                0,
+                candidate->source.local_address.empty() ? nullptr : &candidate->source
+            }
+        );
         probe = &*responding;
         probe_cid = peer_ids.at(candidate->cid).id;
     }
@@ -156,6 +164,7 @@ bool connection_state::send_packet(
     }
     auto target = probe ? probe->peer : path.destination(path.state.get(), peer);
     const auto& socket = probe ? probe->socket : primary_port();
+    const auto* source = probe ? probe->source : route_for(0).source;
     std::optional<std::size_t> tuple;
     if constexpr (tracing)
     {
@@ -177,7 +186,8 @@ bool connection_state::send_packet(
         on_candidate || path_id,
         marking,
         weak_from_this(),
-        path_id
+        path_id,
+        source
     );
     if (includes_ack && queued_packet)
     {
@@ -257,7 +267,7 @@ bool connection_state::send_packet(
 
 void connection_state::change_keys(bool peer_update)
 {
-    if (!confirmed || !phase_acked)
+    if ((!confirmed && !peer_update) || !phase_acked)
     {
         throw std::logic_error("QUIC key update requires confirmation and an ACK in this phase");
     }
@@ -487,7 +497,9 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         }
         s.rx_phase_start = std::min(s.rx_phase_start, plain->number);
     }
-    if (!plain && h.type == kind::application && confirmed)
+    // A server confirms the handshake when it completes, so it may update its keys before
+    // its HANDSHAKE_DONE reaches the client (RFC 9001, Section 6.1). Follow such an update.
+    if (!plain && h.type == kind::application && (confirmed || connected))
     {
         if (previous_rx && clock::now() < previous_expiry)
         {
@@ -610,8 +622,6 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         }
     }
     authenticated_packet = true;
-    idle_since = clock::now();
-    idle_restart = true;
     if (h.type == kind::handshake && server())
     {
         address_valid = true;
@@ -691,6 +701,10 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
             );
         }
     }
+    // Only a packet processed successfully restarts the idle timer (RFC 9000, Section 10.1):
+    // not a duplicate, nor one from a tuple that was not admitted.
+    idle_since = now;
+    idle_restart = true;
     if (route.path_id)
     {
         observe_extra(route, packet_size);

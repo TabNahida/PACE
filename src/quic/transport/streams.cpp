@@ -169,13 +169,10 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
     {
         throw wire::error(3, "QUIC receive credit exceeded");
     }
-    if (early && delta > handshake_engine().early_data_limit() - early_received)
-    {
-        throw wire::error(10, "QUIC ticket early-data limit exceeded");
-    }
+    // QUIC tickets advertise an unlimited max_early_data_size: 0-RTT is bounded only by the
+    // remembered flow-control limits checked above (RFC 9001, Section 4.6.1).
     if (early)
     {
-        early_received += delta;
         s->early = true;
     }
     s->highest = std::max(s->highest, end);
@@ -186,7 +183,12 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
     }
     if (f.type == 4)
     {
+        // Reads fail from now on and the credit returns to the connection below, so the
+        // unread payload must not stay resident until the application drops its handle.
         s->receive_reset = true;
+        s->ready.clear();
+        s->position = 0;
+        s->fragments.parts.clear();
     }
     if (s->reset || s->receive_reset || s->released)
     {

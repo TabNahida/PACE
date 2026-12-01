@@ -194,7 +194,8 @@ struct socket_binding
     udp::endpoint (*local)(void*);
     void (*close)(void*);
     task<udp::datagram> (*receive)(void*, std::span<std::byte>, udp::packet_info&);
-    task<std::size_t> (*send)(void*, std::span<const std::byte>, udp::endpoint, bool);
+    /// Sends one datagram; `source`, when set, names the local address a wildcard-bound socket replies from.
+    task<std::size_t> (*send)(void*, std::span<const std::byte>, udp::endpoint, bool, const udp::packet_info*);
     bool (*encode)(void*, crypto::buffer&);
     bool (*decode)(void*, crypto::buffer&);
     crypto::buffer (*cid)(void*);

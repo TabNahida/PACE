@@ -123,10 +123,15 @@ void connection_state::start(std::string name)
         {
             remote = wire::parameters::decode(ticket->peer_quic_parameters, true);
             remote.initial_max_path_id.reset();
-            auto remaining = std::min<std::uint64_t>(remote.max_data, handshake_engine().early_data_limit());
+            // Early requests are queued whole, so each must fit the peer's credit and our own
+            // send buffers, which later writes on the returned streams also count against.
+            auto remaining = std::min<std::uint64_t>(
+                {remote.max_data, handshake_engine().early_data_limit(), connection_window - buffered_send}
+            );
             for (const auto& request : early_requests)
             {
-                if (request.empty() || request.size() > std::min(remaining, remote.bidi_remote)
+                if (request.empty()
+                    || request.size() > std::min<std::uint64_t>({remaining, remote.bidi_remote, stream_window})
                     || early_stream_count >= remote.max_bidi)
                 {
                     break;
@@ -216,6 +221,18 @@ void connection_state::apply_parameters(bytes encoded)
     peer_path_limit = p.initial_max_path_id.value_or(0);
     local_path_limit = local.initial_max_path_id.value_or(0);
     remote = p;
+    if (!server() && early_sent && handshake_engine().early_data_accepted())
+    {
+        // 0-RTT streams took their credit from the remembered parameters, which an accepted
+        // handshake may raise (RFC 9000, Section 7.4.1).
+        for (auto& [id, s] : streams)
+        {
+            if ((id & 1) == 0)
+            {
+                s->send_limit = std::max(s->send_limit, (id & 2) ? p.uni : p.bidi_remote);
+            }
+        }
+    }
     if (log)
     {
         log->parameters(p, false);

@@ -47,6 +47,8 @@ struct engine_access
         struct port
         {
             bool read_info{}, mark{};
+            // Cleared when the platform rejects a source address on send.
+            bool choose_source = true;
             packet_io socket;
 
             static bool unsupported(const std::system_error& e)
@@ -109,14 +111,28 @@ struct engine_access
                 }
             }
 
-            task<std::size_t> send(std::span<const std::byte> data, udp::endpoint to, bool ect0)
+            task<std::size_t> send(
+                std::span<const std::byte> data,
+                udp::endpoint to,
+                bool ect0,
+                const udp::packet_info* source
+            )
             {
                 if constexpr (send_ancillary)
                 {
-                    if (ect0 && mark)
+                    const bool marked = ect0 && mark;
+                    const bool sourced = source && !source->local_address.empty() && choose_source;
+                    if (marked || sourced)
                     {
                         udp::packet_info info;
-                        info.ecn = 2;
+                        if (marked)
+                        {
+                            info.ecn = 2;
+                        }
+                        if (sourced)
+                        {
+                            info.local_address = source->local_address;
+                        }
                         try
                         {
                             co_return co_await socket.send_to(data, to, std::move(info));
@@ -127,7 +143,8 @@ struct engine_access
                             {
                                 throw;
                             }
-                            mark = false;
+                            mark = mark && !marked;
+                            choose_source = choose_source && !sourced;
                         }
                     }
                 }
@@ -325,8 +342,12 @@ struct engine_access
                     [](void* p) { return static_cast<port*>(p)->socket.local_endpoint(); },
                     [](void* p) { static_cast<port*>(p)->socket.close(); },
                     receive,
-                    [](void* p, std::span<const std::byte> data, udp::endpoint to, bool ect0)
-                    { return static_cast<port*>(p)->send(data, std::move(to), ect0); },
+                    [](void* p,
+                       std::span<const std::byte> data,
+                       udp::endpoint to,
+                       bool ect0,
+                       const udp::packet_info* source)
+                    { return static_cast<port*>(p)->send(data, std::move(to), ect0, source); },
                     [](void* p, crypto::buffer& data)
                     {
                         auto& s = *static_cast<port*>(p);
