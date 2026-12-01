@@ -737,6 +737,31 @@ static task<packet> exchange_datagram(endpoint peer, std::string request, std::s
     }
 }
 
+// Out of line: GCC 16 cannot merge inline coroutine bodies reached from two named modules.
+task<std::size_t> socket::send(std::string bytes, endpoint destination)
+{
+    co_return co_await send_to(as_bytes(bytes), std::move(destination));
+}
+
+task<packet> socket::receive(std::size_t capacity)
+{
+    if (capacity == 0)
+    {
+        throw std::invalid_argument("UDP receive capacity must be positive");
+    }
+    if (capacity > 65536)
+    {
+        throw std::length_error("UDP receive capacity exceeds 64 KiB");
+    }
+    packet result;
+    result.data.resize(capacity);
+    auto received = co_await receive_from(as_writable_bytes(result.data));
+    result.data.resize(received.size);
+    result.sender = std::move(received.sender);
+    result.truncated = received.truncated;
+    co_return result;
+}
+
 task<packet> async_exchange(endpoint peer, std::string request, client_options options)
 {
     auto work = exchange_datagram(std::move(peer), std::move(request), options.max_reply_size.value_or(65536));

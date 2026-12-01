@@ -557,6 +557,15 @@ task<void> stream::wait_events()
     state->check();
 }
 
+// Out of line: GCC 16 cannot read inline coroutine bodies back from the pace.quic module.
+task<void> stream::drain()
+{
+    while (pending_write_bytes())
+    {
+        co_await wait_events();
+    }
+}
+
 std::uint64_t stream::pending_write_bytes() const
 {
     state_->check();

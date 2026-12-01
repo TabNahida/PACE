@@ -85,13 +85,7 @@ public:
     void close() noexcept;
 
     /// Wait until all queued payload bytes are acknowledged. FIN is tracked separately.
-    task<void> drain()
-    {
-        while (pending_write_bytes())
-        {
-            co_await wait_events();
-        }
-    }
+    task<void> drain();
     /// Queues FIN on the sending direction; the receive direction stays usable.
     /// Throws std::logic_error on the receive-only side of a unidirectional stream.
     void finish_write();

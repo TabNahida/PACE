@@ -281,6 +281,15 @@ std::size_t stream::try_write(std::span<const std::byte> bytes)
     return state_->visit([&](auto& impl) -> std::size_t { return pace::quic::quic_driver::try_write(impl, bytes); });
 }
 
+// Out of line: GCC 16 cannot read inline coroutine bodies back from the pace.quic module.
+task<void> stream::drain()
+{
+    while (pending_write_bytes())
+    {
+        co_await wait_events();
+    }
+}
+
 std::uint64_t stream::pending_write_bytes() const
 {
     return state_->visit(

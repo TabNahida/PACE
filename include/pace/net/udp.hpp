@@ -158,31 +158,11 @@ public:
     /// Owned datagrams for small applications. receive() allocates up to 64 KiB;
     /// use receive_from(span) to reuse storage or control larger datagrams.
     /// send() owns `bytes` and otherwise behaves like send_to().
-    task<std::size_t> send(std::string bytes, endpoint destination)
-    {
-        co_return co_await send_to(as_bytes(bytes), std::move(destination));
-    }
+    task<std::size_t> send(std::string bytes, endpoint destination);
 
     /// Receives one datagram into an owned packet of at most `capacity` bytes. Throws std::invalid_argument for 0
     /// and std::length_error above 65536, before any I/O.
-    task<packet> receive(std::size_t capacity = 65536)
-    {
-        if (capacity == 0)
-        {
-            throw std::invalid_argument("UDP receive capacity must be positive");
-        }
-        if (capacity > 65536)
-        {
-            throw std::length_error("UDP receive capacity exceeds 64 KiB");
-        }
-        packet result;
-        result.data.resize(capacity);
-        auto received = co_await receive_from(as_writable_bytes(result.data));
-        result.data.resize(received.size);
-        result.sender = std::move(received.sender);
-        result.truncated = received.truncated;
-        co_return result;
-    }
+    task<packet> receive(std::size_t capacity = 65536);
 
     /// Idempotent. Cancels pending waits and closes the handle; keep the object alive until they unwind.
     void close() noexcept;
