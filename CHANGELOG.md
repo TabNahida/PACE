@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-alpha.5 — 2026-12-01
+
+Fifth pre-release: the native QUIC transport (P6). The opt-in engine (`--quic_backend=native`) runs QUIC v1/v2
+on the PACE TLS 1.3 engine and PACE UDP sockets, with migration, multipath, DPLPMTUD, ECN and qlog. The ngtcp2 and
+OpenSSL backends are unchanged. See the [QUIC reference](docs/reference/quic/README.md#native-transport).
 
 - Add the opt-in native QUIC v1/v2 backend. It runs the PACE TLS 1.3 handshake over PACE UDP sockets,
   supports Retry, replay-protected early streams and RFC 9221 DATAGRAM, and exposes per-connection
@@ -18,6 +22,14 @@
   primary/backup scheduling with independent per-path recovery. A surviving path carries outstanding
   reliable frames after a failure. qlog records scheduling and failover decisions.
   [QUIC reference](docs/reference/quic/README.md#native-transport)
+- Native listeners on a wildcard address reply from the local address each datagram reached, including Retry,
+  version negotiation, stateless resets and extra paths. A send failure on the shared port no longer closes the
+  listener, and Windows sockets ignore the ICMP port-unreachable reports of departed peers.
+- Native QUIC bounds 0-RTT by the remembered transport parameters rather than the server's TLS `max_early_data`
+  (also for the ngtcp2 backend with native TLS). Native listeners reject unusable TLS settings at construction.
+- The native transport coalesces queued frames into shared packets and carries pending 1-RTT ACKs on data
+  packets. It interoperates with quic-go, ngtcp2, quiche, msquic and picoquic in the upstream interop runner;
+  the remaining failures are attributed to the peers. [Results](tests/interop/quic/results/2026-12-01-ci.md)
 
 ## 1.0.0-alpha.4 — 2026-11-29
 
