@@ -13,6 +13,58 @@ void release_socket(engine& owner, std::uint32_t id)
         s.close(s.state.get());
     }
 }
+
+/// The ID of an unused path whose CIDs both sides hold, or zero while one is still on its way.
+/// Not part of add_path: when a coroutine throws right after enqueue(), MSVC x86 release builds unwind it with a
+/// stale EH state and destroy enqueue()'s by-value weak_ptr argument a second time.
+std::uint32_t claim_path(connection_state& c, stamp end)
+{
+    bool available = false;
+    std::uint32_t id{}, missing_cid{};
+    for (auto& [n, p] : c.paths)
+    {
+        if (p.abandoned || p.validation.socket.state || p.local_ids.empty())
+        {
+            continue;
+        }
+        available = true;
+        if (p.peer_ids.empty() && !missing_cid && !p.requested_peer_cid)
+        {
+            missing_cid = n;
+        }
+        // A queued CID might not even have left path zero yet. Its ACK proves
+        // the peer has a return CID before it sees our first challenge.
+        if (!p.peer_ids.empty() && c.confirmed
+            && std::ranges::any_of(p.local_ids, [](const auto& cid) { return cid.second.announcement->done; }))
+        {
+            id = n;
+            break;
+        }
+    }
+    if (!available)
+    {
+        if (c.peer_path_limit <= c.local_path_limit && c.reported_path_limit != c.peer_path_limit)
+        {
+            c.enqueue(kind::application, control({wire::paths_blocked, c.peer_path_limit}));
+            c.reported_path_limit = c.peer_path_limit;
+        }
+        throw std::system_error(std::make_error_code(std::errc::no_space_on_device));
+    }
+    if (clock::now() >= end)
+    {
+        throw std::system_error(std::make_error_code(std::errc::timed_out));
+    }
+    if (id)
+    {
+        return id;
+    }
+    if (missing_cid && c.confirmed)
+    {
+        c.paths.at(missing_cid).requested_peer_cid = true;
+        c.enqueue(kind::application, control({wire::path_cids_blocked, missing_cid, 0}));
+    }
+    return 0;
+}
 } // namespace
 
 bool connection_state::has_validated_extra() const
@@ -536,55 +588,12 @@ task<std::uint32_t> connection::add_path(
     auto end = timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(never - now)
                    ? never
                    : now + std::max(timeout, std::chrono::milliseconds::zero());
-    std::uint32_t id{};
-    for (;;)
+    auto id = claim_path(*c, end);
+    while (!id)
     {
-        bool available = false;
-        std::uint32_t missing_cid{};
-        for (auto& [n, p] : c->paths)
-        {
-            if (p.abandoned || p.validation.socket.state || p.local_ids.empty())
-            {
-                continue;
-            }
-            available = true;
-            if (p.peer_ids.empty() && !missing_cid && !p.requested_peer_cid)
-            {
-                missing_cid = n;
-            }
-            // A queued CID might not even have left path zero yet. Its ACK proves
-            // the peer has a return CID before it sees our first challenge.
-            if (!p.peer_ids.empty() && c->confirmed
-                && std::ranges::any_of(p.local_ids, [](const auto& cid) { return cid.second.announcement->done; }))
-            {
-                id = n;
-                break;
-            }
-        }
-        if (!available)
-        {
-            if (c->peer_path_limit <= c->local_path_limit && c->reported_path_limit != c->peer_path_limit)
-            {
-                c->enqueue(kind::application, control({wire::paths_blocked, c->peer_path_limit}));
-                c->reported_path_limit = c->peer_path_limit;
-            }
-            throw std::system_error(std::make_error_code(std::errc::no_space_on_device));
-        }
-        if (clock::now() >= end)
-        {
-            throw std::system_error(std::make_error_code(std::errc::timed_out));
-        }
-        if (id)
-        {
-            break;
-        }
-        if (missing_cid && c->confirmed)
-        {
-            c->paths.at(missing_cid).requested_peer_cid = true;
-            c->enqueue(kind::application, control({wire::path_cids_blocked, missing_cid, 0}));
-        }
         co_await c->events.wait(end);
         c->check();
+        id = claim_path(*c, end);
     }
     auto& owner = *c->owner;
     auto& v = c->paths.at(id).validation;
