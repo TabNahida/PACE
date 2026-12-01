@@ -12,8 +12,8 @@ with ALPN `h3`, using nghttp3 for framing and QPACK. Requests and responses are 
 |:--|:--|:--|
 | `<pace/http3.hpp>` | `pace_http3` | `--http3=y` (enables `--quic=y`) |
 
-The module depends on nghttp3 1.18.0 and the QUIC module (either backend), and defines `PACE_HAS_HTTP3`. It does
-not use the HTTP/1, HTTP/2 or TLS modules. Like QUIC it runs on POSIX only. With `--dns=y` the URL client resolves
+The module depends on nghttp3 1.18.0 and the QUIC module (any backend), and defines `PACE_HAS_HTTP3`. It does
+not use the HTTP/1, HTTP/2 or TLS modules. On Windows select `--quic_backend=native`. With `--dns=y` the URL client resolves
 host names; otherwise URLs need numeric addresses. The C++ named module is `pace.http3`.
 
 The module has a batch client (`async_exchange`, `async_get`) that sends requests over a QUIC connection you have
@@ -150,6 +150,19 @@ task<void> serve(quic::listener& listener, http::handler handle, limits bounds =
 Accept connections on `listener` and serve each one until the listener is closed or the call is canceled; then
 cancel and join every accepted connection and return normally. The listener's server context needs a certificate
 and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine failure propagates.
+
+### Application streams after one request
+
+When both peers agree to switch protocols after one successful HTTP/3 request, use
+`exchange_for_handoff` on the client and `serve_for_handoff` on the server. The client receives
+the HTTP response and an optional `handed_off_connection`. The server receives an optional handoff
+after the response has been acknowledged. A 2xx status enables the handoff. Other statuses,
+including 425 for an unsafe early request, end the exchange without opening application streams.
+
+Keep the handoff object alive throughout the application exchange. It owns the HTTP/3 streams
+already accepted and the original QUIC transport. After the response the client uses
+`handoff->transport.open_stream()` and the server accepts the new bidirectional stream. The
+application owns subsequent framing and any peer unidirectional streams arriving after the switch.
 
 ### URL client
 

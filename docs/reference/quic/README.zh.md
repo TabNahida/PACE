@@ -1,29 +1,278 @@
-<!-- source-hash: 35419a0a616c -->
+<!-- source-hash: aafb0b9c9b04 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
 
 ## 概述
 
-`pace::quic` 提供 QUIC v1 连接及其相互独立、可多路复用的流，由 TLS 1.3 保护，客户端强制验证对端。
+`pace::quic` 提供 QUIC 连接及其相互独立、可多路复用的流，由 TLS 1.3 保护，客户端强制验证对端。
 
 | 头文件 | 目标 | 构建选项 |
 |:--|:--|:--|
 | `<pace/quic.hpp>` | `pace_quic` | `--quic=y`（`--http3=y` 也会启用） |
 
-本模块有两个可互换的后端，在配置构建时选择。两者实现 `include/pace/quic/connection.hpp` 中同一套 API，
-都定义 `PACE_HAS_QUIC`，HTTP/3 在两者之上都能运行。
+在配置构建时选择后端。三个后端都实现 `pace/quic/connection.hpp` 中的流 API，定义 `PACE_HAS_QUIC`，并支持 HTTP/3。
 
 | `--quic_backend=` | 报文处理、丢包恢复、拥塞控制与流量控制 | TLS 与密码学 | 额外的宏 |
 |:--|:--|:--|:--|
 | `ngtcp2`（默认） | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
 | `openssl` | OpenSSL 3.5.7 原生 QUIC | OpenSSL 3.5.7 | 无 |
+| `native` | PACE QUIC v1 和 v2 | PACE TLS 1.3 与选定的密码提供方 | `PACE_QUIC_NATIVE` |
 
-上表对应仅按角色创建的 `quic::context`。开启 `--native_tls=y` 后，两种构建向监听器或连接传入 `tls::config` 都会选择 PACE TLS 1.3 握手和 ngtcp2 包传输，支持 ECH、PACE 会话票据和 0-RTT。两端须显式启用早期数据。客户端用 `connection::connect_early` 发送可安全重放的首个请求，服务端用 `stream::received_early_data()` 检查该流的实际传输方式。[原生 TLS 配置](../tls/README.zh.md)
+上表对应仅按角色创建的 `quic::context`。开启 `--native_tls=y` 后，在 ngtcp2 和 OpenSSL 构建中，向监听器或连接传入 `tls::config` 都会选择 PACE TLS 1.3 握手和 ngtcp2 包传输，支持 ECH、PACE 会话票据和 0-RTT。两端须显式启用早期数据。客户端用 `connection::connect_early` 发送可安全重放的首个请求，服务端用 `stream::received_early_data()` 检查该流的实际传输方式。[原生 TLS 配置](../tls/README.zh.md)
 
-QUIC 既不需要 `--tls=y`，也不需要 `pace_tls` 目标：它自带 TLS 1.3 握手。传输层只支持 POSIX（Linux、macOS、
-FreeBSD）；在 Windows 或 MinGW 上配置 `--quic=y` 或 `--http3=y` 会以配置错误终止。地址必须是数字形式的 IPv4
-或 IPv6 端点；主机名请先用 [DNS](../dns/README.zh.md) 解析。对应的 C++ 命名模块是 `pace.quic`。
+原生后端使用 PACE UDP 套接字。ngtcp2 和 OpenSSL 后端要求 POSIX。所有后端均接受数字 IPv4 或 IPv6 端点。
+对应的 C++ 命名模块是 `pace.quic`。[DNS 解析](../dns/README.zh.md)
+
+## 原生传输
+
+配置 `--quic=y --quic_backend=native` 会自动构建 PACE TLS 1.3。传入 `tls::config` 可启用 ECH、会话票据和早期数据。
+多次连接共享同一客户端 `quic::context` 可复用地址验证令牌。`context::set_versions({0x6b3343cf, 1})` 优先选择 v2，也允许 v1。
+使用 `set_versions({0x6b3343cf, 1}, 1)` 可用 v1 发送首个 Initial，同时向服务端声明优先协商 v2。
+服务端调用 `context::require_retry(true)` 后，仅在验证地址后分配连接状态。握手后可用 `negotiated_version()` 读取线上版本。
+`update_keys()` 要求握手已确认，且对端已确认当前发送密钥保护的包。可等待传输事件，直到 `can_update_keys()` 返回 true 后更新密钥。`rotate_connection_id()` 使用对端提供的备用连接 ID。
+上述两个操作在前提不满足时抛出 `std::logic_error`。
+
+`basic_endpoint<Policies>` 拥有监听套接字，每个已接受的 `basic_connection<Policies>` 拥有独立的拥塞控制器。
+别名 `listener` 和 `connection` 使用 `default_policies`，其实例位于 `pace_quic` 库中。
+自定义策略需要包含 `pace/quic/engine_impl.hpp`。
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+
+struct policies : pace::quic::default_policies
+{
+    using congestion_control = pace::quic::cc::select<pace::quic::cc::cubic, pace::quic::cc::bbr_v1>;
+};
+
+void authenticated(pace::quic::basic_connection<policies>& connection)
+{
+    connection.congestion().use<pace::quic::cc::bbr_v1>();
+}
+```
+
+默认策略为 CUBIC、恒等包变换、PACE UDP 套接字、随机定长 CID、地址验证与最小 RTT 多路径调度，并关闭跟踪。
+自定义拥塞控制器满足 `cc::controller`。回调的 `cc::sample` 包含字节数、发送与反馈时间、RTT、以字节每秒计的交付速率、ECN 计数和应用受限标志。
+`congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。NewReno 对应 `cc::new_reno`。
+在确定性测试中，向 `testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
+`receive(now)` 按到达顺序取出已到期的包。
+
+客户端可在 context 后传入包变换对象，服务端可在 context 和 CID 生成器后传入。使用应用持有的 UDP
+套接字时，在端口适配器后传入。每个新绑定的套接字复制这份配置。多个端口需要共用可变状态时，
+由策略保存共享状态。`encode` 和 `decode` 均可改变 UDP 载荷长度，返回 false 会丢弃该包。
+
+原生连接分别协商两个方向的 RFC 9221 DATAGRAM。在连接或监听前，用
+`context::set_max_datagram_frame_size(n)` 设置可接收的帧大小（含帧头，默认 1200 字节，0 表示关闭接收）。
+连接建立后，`max_datagram_size()` 返回可发送的最大载荷。`send_datagram(bytes)` 将一条消息入队，
+`co_await receive_datagram()` 返回一条拥有独立缓冲区的消息。发送遵循拥塞控制和速率限制，丢失后不重传。
+每个方向最多排队 128 条。发送队列满时报告 `no_buffer_space`，接收队列满时丢弃新消息。
+发送超长消息抛出 `std::length_error`，对端关闭接收时报告 `operation_not_supported`。
+
+`connection::statistics()` 返回 RTT、拥塞窗口、在途字节数、发送速率（字节/秒）、已发送和已验证接收的受保护包数与字节数，以及判定丢失的包数。
+
+### 连接迁移与 NAT rebinding
+
+原生客户端可以在流保持打开时更换本地 UDP 端点。传入本地 IP 地址，端口填零可让系统分配可用端口。
+
+```cpp
+co_await connection.rebind({"127.0.0.1", 0});
+auto bound = connection.local_endpoint();
+```
+
+如果另一个 IP 地址或端口也能到达同一台 QUIC 服务端，可用
+`co_await connection.migrate(bound, alternate_peer)` 探测该端点。两个接口都会等待握手确认。
+如果对端使用连接 ID，还会等待可用的新 CID。可选超时参数默认五秒，包含这段等待时间。
+验证期间，客户端继续通过旧路径通信。超时会报告 `std::errc::timed_out`，旧路径仍可使用。
+切换成功后，可通过 `local_endpoint()` 和 `peer_endpoint()` 查询当前端点。
+
+当服务端观察到客户端 UDP 地址变化时，会自动验证新路径，包括 NAT 更换外部端口的情况。
+服务端可在监听前调用 `disable_active_migration()`。此时原生客户端显式迁移会得到
+`operation_not_supported`，使用原 CID 的 NAT 端口变化仍可完成验证。IP 地址改变时会重置 RTT 和
+拥塞控制估计值，仅端口改变时保留这些估计值。
+
+启用 qlog 后，`quic:tuple_assigned` 记录本地和远端地址，
+`quic:migration_state_updated` 通过对应的元组 ID 记录探测、验证、完成或放弃。
+可以用 PATH_CHALLENGE 和 PATH_RESPONSE 帧中相同的八字节 `data` 值匹配一次探测及其响应。
+
+### 多路径协商与验证
+
+在客户端和服务端的原生 context 上分别调用 `set_initial_max_path_id(2)`，即可在握手中允许路径 0、1、2。
+默认值是 `std::nullopt`。只有一端启用时，连接使用普通单路径 QUIC。设为 0 可以协商扩展并只启用路径 0；
+握手后任一端都可以调用 `connection.increase_max_path_id(n)` 提高本端公布的上限。PACE 的本地上限可设为 0 至 8，
+恢复会话时也会重新协商。
+
+```cpp
+if (connection.multipath_negotiated())
+{
+    auto id = co_await connection.add_path({"127.0.0.1", 0}, connection.peer_endpoint());
+    auto paths = connection.validated_paths(); // 包含路径 0 和新路径 ID。
+}
+```
+
+额外路径由客户端发起。`add_path` 等待握手确认、双方为同一路径 ID 发放 CID、对端确认收到客户端 CID，以及对端对填充探测包的匹配响应。
+默认超时为五秒。服务端独立验证返回路径，并按新路径的收包字节数限制验证前的发送量。
+不同路径可以共用 UDP 四元组，每条路径都有独立的 CID、1-RTT 包号空间和 nonce。
+探测失败会消耗该路径 ID，可用 ID 耗尽时返回 `no_space_on_device`。
+
+可用 `add_path(local, peer, index)` 把新路径的 UDP 套接字绑定到指定的操作系统网卡索引。绑定失败会返回套接字错误。
+路径策略可用 `initially_backup(id, local, peer)` 决定新增路径通过验证时是否通告为备用，用
+`abandon_after_pto(id, consecutive)` 决定在有可用替代路径时何时退役失联路径。默认将新路径通告为可用，
+连续三次探测超时后退役。每路径统计包含本端和对端分别通告的主备状态。
+
+### 数据调度与故障切换
+
+默认策略 `sched::min_rtt` 在当前可发送的可用路径中，选择平滑 RTT 最小的一条发送 STREAM、DATAGRAM 和已排队的 1-RTT 控制帧。
+每条路径独立维护包号、RTT、拥塞窗口、发送节奏和丢包定时器。首次 RTT 取自验证挑战的匹配响应。
+验证成功后，PACE 在收包路径上返回 PATH_ACK。跨路径 ACK 可以确认交付，只有同路径 ACK 才更新 RTT。
+
+两端可以各自选择调度器。若两个方向都使用主备调度，可为客户端和监听器指定同一策略。
+
+```cpp
+struct standby : pace::quic::default_policies
+{
+    using scheduler = pace::quic::sched::primary_backup;
+};
+using client_type = pace::quic::basic_connection<standby>;
+using listener_type = pace::quic::basic_endpoint<standby>;
+```
+
+`primary_backup` 使用可用路径中最小的 ID，初始为路径 0。当该路径受发送节奏或拥塞窗口限制时会等待。
+两种策略都优先使用对端标记为可用的路径。`connection.set_path_backup(id, true)` 请求**对端**将路径作为备用，
+传入 `false` 可重新通告为可用。自定义调度器接收非空的 `std::span<const sched::path_candidate>`，返回候选路径 ID。
+
+已有其他已验证路径时，连续三次探测超时且未收到确认、本地套接字故障或对端发来 PATH_ABANDON 都可触发切换。
+尚未确认的可靠帧会在存活路径上重传，已发出的 DATAGRAM 不重传。可用 `validated_paths()` 查询存活路径。
+统计中的包数和字节数覆盖整条连接，RTT、拥塞指标和 `path_mtu` 对应当前选择的发送路径。
+每条已验证路径独立探测 MTU 和验证 ECN。发送或故障切换后重传 STREAM 时，按所选路径的 MTU 分段。
+调度 DATAGRAM 时只考虑能容纳完整帧的路径。如果排队期间所有可用路径的 MTU 都降到帧大小以下，发送端会丢弃该数据报。
+
+连接建立后，在所属 IO 上下文调用 `connection.statistics(path_id)`，可取得
+`std::optional<pace::quic::path_statistics>` 快照。遍历 `validated_paths()` 可查询每条路径，单路径连接使用 ID 0。
+未知、验证中或已退役的 ID 返回 `std::nullopt`。快照包含平滑、最小和最近 RTT（微秒）、拥塞窗口和在途字节数、
+发送速率（字节/秒）、路径 MTU（UDP 载荷字节数）以及 ECN 状态。尚无 RTT 样本时，`min_rtt` 为零。
+`ecn` 的类型是 `pace::quic::ecn_state`，取值为 `idle`、`testing`、`unknown`、`capable` 或 `failed`。
+
+快照中的 `packets_sent`、`packets_received`、`bytes_sent`、`bytes_received` 和 `packets_lost`
+按路径 ID 累计。发送端在完成包保护时计数，接收端在通过认证和包头检查后计数，重复到达的有效包也计入。
+字节数包含 QUIC 包头和认证标签。握手流量计入路径 0，纯 ACK、路径探测和重传均计入实际收发路径。
+跨路径 ACK 触发丢包判定时，丢包数归入原发送路径。连接总数包含已退役路径的历史流量。
+
+多路径协商完成后，`quic:recovery_metrics_updated` 按 `data.path_id` 和地址元组记录 RTT（毫秒）、
+拥塞窗口、在途字节数、发送速率（比特/秒）及 PTO 计数。事件也携带上述五个累计计数。仅流量发生变化时，传输层会合并发布计数快照。
+连接日志关闭前会补齐最后的变化。`quic:congestion_state_updated` 记录同一路径
+拥塞控制器的前后状态。自定义控制器可通过 `state_name` 提供状态名。
+
+启用 qlog 后，`pace:path_selected` 记录调度的 1-RTT 包号、路径 ID、策略、平滑 RTT（微秒）及地址元组。
+`pace:path_switched` 记录切换前后的路径 ID 和原因。`pace:path_state_updated` 记录路径 0 上的协商，以及额外路径的验证开始、成功和放弃。
+可用包头的 `path_id`、事件的 `tuple` 及 `path_ack` 的路径 ID 对照两端记录。trace 同时声明 IETF QUIC
+事件 schema 和 PACE 多路径扩展。[PACE 多路径 CDDL](multipath.cddl) · [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069.html)
+
+### 路径 MTU 探测
+
+握手确认后，原生传输层在每条已验证路径上发送加密的 PING，用 PADDING 填充到指定的 UDP 载荷大小。
+只有在该路径的包号空间内覆盖探测包号的 ACK 才能确认这个大小。`connection.statistics().path_mtu` 返回当前路径的
+UDP 载荷上限，单位为字节，不含 IP 和 UDP 头。`connection.max_datagram_size()` 以可用路径中最大的 MTU 为基础，扣除 QUIC
+封装开销，并受对端 DATAGRAM 帧上限约束。要接收超过默认 1200 字节帧上限的数据，可在连接或监听前
+调用 `context::set_max_datagram_frame_size(4096)`。
+
+每条新路径从 1200 字节开始探测。IPv4 的搜索上限为 1472 字节，IPv6 为 1452 字节，对端声明的
+UDP 载荷上限更小时取较小值。同一尺寸连续三次探测失败后会缩小搜索范围。结果低于上限时，
+十分钟后重新尝试增大。大数据包连续丢失时回退到 1200 字节并重新探测，可靠流数据按新上限重新分段，
+排队中的超长 DATAGRAM 会被丢弃。单独丢失探测包不会缩小拥塞窗口。使用自定义包变换或套接字无法禁止
+IP 分片时，保持 1200 字节上限。
+
+qlog 的 `quic:mtu_updated` 通过元组标识路径，并记录新估计值、已有的旧估计值和搜索完成标记
+`done`。多路径连接还记录 `data.path_id`，可区分共享地址元组的路径。探测包的发送和丢失事件带有 `is_mtu_probe_packet` 标记。
+参见 [RFC 8899](https://www.rfc-editor.org/rfc/rfc8899.html) 和
+[QUIC 路径 MTU 探测](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.3)。
+
+### 显式拥塞通知（ECN）
+
+原生后端会在每条活动的 IPv4 或 IPv6 路径上，用 ECT(0) 标记需要对端确认的普通 1-RTT 包。
+试探最多标记十个包，最长持续三个探测超时周期（PTO）。纯 ACK、路径验证包、MTU 探测包和 PTO 探测包
+保持未标记。接收端按包号空间分别累计 ECT(0)、ECT(1) 和 CE，并通过 ACK_ECN 回报。
+同一 UDP 数据报中合并的多个 QUIC 包分别计数，重复包只计一次。
+
+当 ACK 推进最大确认包号且计数通过校验时，路径进入可用状态。经过验证的 CE 计数增加时会通知被确认路径的拥塞控制器。PATH_ACK 可以从另一条路径返回。
+自定义控制器可实现 `on_ecn_ce(const cc::sample&)` 单独处理 CE。沿用原接口的控制器通过
+`on_loss` 接收拥塞信号，此时丢失字节数为零。反馈异常或路径持续丢弃带标记的包时，发送端会停用标记。
+已有流继续传输，接收端仍回报对端发来的标记。主动迁移或 NAT 换端口后，新路径会重新验证。
+
+启用 qlog 后，`quic:ecn_state_updated` 按地址元组记录新状态、已有的旧状态和触发原因。多路径连接还记录 `data.path_id`。
+试探额度耗尽时会进入 `unknown` 等待反馈。通过验证后进入 `capable`，停用时的 `failed` 事件说明原因。
+收发包的 ACK 帧记录中可查看 `ect0`、`ect1` 和 `ce` 三个计数。
+参见 [RFC 9000 第 13.4 节](https://www.rfc-editor.org/rfc/rfc9000.html#section-13.4)。
+
+### 可路由连接 ID
+
+同一服务器 ID 和配置下的各个工作线程共享一个签发器，每次签发使用新的 nonce。负载均衡器配置相同的轮换编号、
+服务器 ID 长度、nonce 长度及可选的 16 字节 AES 密钥。将完整的目的 CID 传给 `config.decode(cid)`，
+再用返回的服务器 ID 查路由表。编号不匹配或长度无效时返回 `std::nullopt`。客户端可以自行选择首个目的 CID，
+因此路由器还需要为未知服务器 ID 提供回退路由。[QUIC-LB 草案第 22 版](https://datatracker.ietf.org/doc/html/draft-ietf-quic-load-balancers-22)
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/load_balancer.hpp>
+
+struct routed : pace::quic::default_policies
+{
+    using connection_id = pace::quic::cid::quic_lb;
+};
+
+pace::quic::basic_endpoint<routed> listen_routed(
+    pace::io_context& io, const pace::quic::context& tls, pace::udp::endpoint local,
+    pace::quic::cid::quic_lb issuer)
+{
+    return {io, local, tls, issuer};
+}
+```
+
+可用 `pace::quic::cid::quic_lb issuer({0, 3, 8, key}, {0, 0, 7});` 指定路由配置和服务器 ID。
+轮换时先在负载均衡器安装新配置，再调用 `issuer.rotate(next, server_id)`。共享该签发器的监听器随后用新编号签发 CID。
+仍有连接使用旧 CID 时，负载均衡器要保留旧配置。在线轮换保持 CID 总长度，加密模式使用新密钥。nonce 空间耗尽后，签发器使用保留编号 7 生成随机 CID，由负载均衡器执行回退路由。进程重启后创建新的签发器时，应使用新的密钥和编号。
+需要跨重启沿用同一配置时，可从持久化存储分配唯一 nonce，交给 `lb_config::encode(server_id, nonce)`。明文模式要求 nonce 之间无法关联。
+
+### qlog
+
+在原生客户端或监听器的策略中选择 `trace::qlog`，每条连接会生成一份 RFC 7464 JSON 文本序列。
+两端日志的 `group_id` 都是原始目的 CID，可用于关联同一条连接。使用文件输出时，先创建目标目录。
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+
+struct traced : pace::quic::default_policies
+{
+    using trace = pace::quic::trace::qlog;
+};
+
+pace::quic::basic_endpoint<traced> listen_traced(
+    pace::io_context& io, pace::udp::endpoint bind, pace::quic::context& server)
+{
+    server.set_qlog(pace::quic::trace::qlog::directory("traces"));
+    return {io, bind, server};
+}
+```
+
+客户端使用 `basic_connection<traced>`，输出配置与监听器相同。选用 qlog 策略后，省略 `set_qlog` 即从
+`QLOGDIR` 读取目录；未设置或值为空时关闭输出。默认策略为 `trace::none`。请在创建连接前配置上下文。
+
+使用回调时，向 `trace::qlog(factory)` 传入工厂函数。每条连接调用一次工厂函数，参数是建议文件名。
+工厂返回的写入函数每次收到一条完整记录，类型为 `std::string_view`，仅在调用期间有效。
+使用内存时，向 `trace::qlog::streams(factory)` 传入工厂，按文件名创建并保存各自的
+`std::shared_ptr<std::ostringstream>`。回调在连接的 IO 上下文中同步执行。
+工厂返回空写入函数可以跳过这条连接。写入函数抛出异常后，该连接停止输出日志。
+
+日志记录连接建立与关闭、地址元组、发包、收包、丢弃和丢失，还包含帧头、传输参数、RTT、拥塞指标、
+拥塞控制器的状态变化和 TLS 密钥代际。包记录保留长度和帧元数据，省略载荷字节、流量密钥和令牌内容。
+目前传输层支持一条活动路径。
+
+原生格式使用 [qlog 主 schema 第 15 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
+和 [QUIC 事件第 14 版](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html)。
+对于使用 0.3 导入器的 qvis 版本，在仓库根目录执行以下命令，然后用 qvis 打开 `view.sqlog`。
+
+```sh
+python3 scripts/qlog_to_qvis.py connection.sqlog > view.sqlog
+```
 
 ## 概要
 
@@ -52,10 +301,7 @@ pace::task<void> echo_once(pace::quic::listener& listener)
     auto stream = co_await connection.accept_stream();
     co_await pace::write(stream, "echo: " + co_await read_to_fin(stream));
     stream.finish_write();
-    while (stream.pending_write_bytes() != 0) // Keep the stream until the peer has acknowledged it.
-    {
-        co_await stream.wait_events();
-    }
+    co_await stream.drain();
 }
 
 pace::task<void> ask(pace::quic::listener& listener, const pace::quic::context& client_config)
@@ -145,10 +391,7 @@ public:
     task<void> connect(udp::endpoint peer, std::string expected_name,
                        std::chrono::milliseconds timeout = std::chrono::seconds(10));
     task<stream> open_stream(stream_type type = stream_type::bidirectional);
-    std::optional<stream> try_open_stream(stream_type type = stream_type::bidirectional);
     task<stream> accept_stream();
-    std::optional<stream> try_accept_stream();
-    task<void> wait_events();
     io_context& context() const noexcept;
     std::string selected_protocol() const;
     bool is_open() const noexcept;
@@ -168,10 +411,6 @@ public:
   第一批数据或 FIN 时才看到这个流。
 - `accept_stream()` 等待对端打开的下一个流。流在其第一批数据或 FIN 到达时才可见；不同流的到达顺序不构成
   顺序保证。
-- `try_open_stream(type)` 和 `try_accept_stream()` 做同样的事但不挂起；无法打开流或没有等待中的流时返回空
-  optional。
-- `wait_events()` 挂起直到连接上有传输进展。唤醒可能是虚假的：之后要重新检查每个相关的流。它供使用 `try_*`
-  成员多路复用大量流的协议驱动使用。
 - `selected_protocol()` 返回协商出的 ALPN 协议；握手完成前返回空字符串。
 - `close()` 之后、连接失败之后以及所属 context 停止之后，`is_open()` 为 false。
 - `close(application_error)` 立即尽力发送带 `application_error` 的 CONNECTION_CLOSE。它丢弃尚未确认的输出，
@@ -194,11 +433,8 @@ public:
     task<std::size_t> read_some(std::span<std::byte> buffer);
     task<void> write_all(std::span<const std::byte> bytes);
     task<void> shutdown_write();
+    task<void> drain();
     void close() noexcept;
-    task<void> wait_events();
-    std::optional<std::size_t> try_read(std::span<std::byte> buffer);
-    std::size_t try_write(std::span<const std::byte> bytes);
-    std::uint64_t pending_write_bytes() const;
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
 };
@@ -217,12 +453,7 @@ public:
   是借用的：在任务完成前保持其有效。
 - `shutdown_write()` 是 `pace::byte_stream` 所要求形式的 `finish_write()`：排入 FIN 并立即完成。
 - `close()` 是 `pace::byte_stream` 所要求形式的 `reset()`（应用错误码为 0）：立即放弃两个方向，并唤醒挂起的操作。
-- `try_read(buffer)` 不挂起地读取：空 optional 表示暂无数据，0 表示 FIN，否则是复制的字节数。
-- `try_write(bytes)` 不挂起地按流量控制窗口所允许的量入队，并返回入队字节数；对非空输入返回 0 表示会阻塞。
-  在有进展后重试剩余部分。
-- `wait_events()` 挂起直到连接上有传输进展；唤醒可能是虚假的。
-- `pending_write_bytes()` 是已写入但对端尚未确认的字节数。用写操作累计接受的字节数减去它，在两个后端中都得到
-  已确认的前缀。它不包括 FIN，而且被确认不代表应用已读取数据。
+- `drain()` 等待对端确认已排队的流数据。FIN 单独跟踪。
 - `finish_write()` 在发送方向上排入 FIN，接收方向仍可使用。
 - `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。
 
@@ -297,12 +528,11 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 
 ## 线程与并发
 
-- 所有成员（包括 `try_*` 成员）都在运行所属 `io_context` 的线程上执行；从其他地方调用会抛出
+- 所有成员都在运行所属 `io_context` 的线程上执行；从其他地方调用会抛出
   `std::logic_error`。句柄的构造和析构也应在该线程上进行，或在 context 未运行时进行。
 - 每个流同时最多有一个读和一个写。每个连接同时最多有一个 `connect()`、一个打开和一个接受操作。每个监听器同时
   最多一个 `accept()`。同类的第二个操作会抛出 `std::logic_error`。
-- 不同的流相互独立地并发推进。一个监听器的所有连接以及一个连接的所有流共享同一个 UDP 套接字；`wait_events()`
-  在其上任何地方有进展时都会唤醒，因此每次唤醒后都要重新检查状态。
+- 不同的流相互独立地并发推进。一个监听器的所有连接以及一个连接的所有流共享同一个 UDP 套接字。
 - 两个后端都由 PACE 的 UDP 就绪通知和可取消的 `io_context` 定时器驱动，没有轮询线程。库回调从不直接恢复
   应用代码：后续执行会排入 context 的队列。
 
@@ -310,7 +540,7 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 
 - `io_context` 必须比其上的所有监听器、连接和流活得更久。
 - `stream` 持有其连接状态的共享引用，连接持有其 UDP 引擎的共享引用。因此销毁 `connection` 对象不会使其流失效。
-  传输层随最后一个句柄释放；如果需要保证送达，在释放前等待 `pending_write_bytes()` 变为 0，并保持连接打开直到
+  传输层随最后一个句柄释放；如果需要保证送达，在释放前用 `co_await stream.drain()` 等待确认，并保持连接打开直到
   对端完成。
 - `connection::close()` 使该连接的所有流失效。`listener::close()` 和监听器的析构函数使其上接受的所有连接失效，
   因此在这些连接使用期间要保持监听器存活。
@@ -327,7 +557,7 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 | TLS 版本 | 仅 1.3 |
 | 客户端信任 | 系统信任库加上 `load_verify_file()` |
 | IPv6 监听器 | 仅 IPv6 |
-| 带作用域的 IPv6 目标地址 | 保留（`ngtcp2`）；拒绝（`openssl`） |
+| 带作用域的 IPv6 目标地址 | 保留（`native`、`ngtcp2`）；拒绝（`openssl`） |
 
 `ngtcp2` 后端使用以下传输设置。`openssl` 后端使用 OpenSSL 的默认值。
 
@@ -337,14 +567,15 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 | 每流流量控制窗口 | 256 KiB |
 | 连接流量控制窗口 | 4 MiB |
 | 同时暴露的入站流 | 每个方向 64 个；句柄释放后归还额度 |
-| 每次 `try_write()` | 最多 16 KiB |
+| 内部单次写入 | 最多 16 KiB |
 | 待接受队列 | 128 个连接 |
 | 未完成的服务端握手 | 10 秒后过期，即使没有调用 `accept()` |
 | 空闲超时 | 30 秒 |
 | 每批接收或发送的报文数 | 64 |
 | 主动连接迁移 | 禁用 |
 
-不提供：0-RTT、会话恢复控制、连接迁移、QUIC DATAGRAM、自定义拥塞控制、客户端证书以及应用层优雅关闭。
+自研后端的流与连接流控窗口分别从 256 KiB 和 4 MiB 开始，最大增长到各自初值的四倍。最多可排队 256 个待接受连接。
+请在连接或监听前在 context 上设置空闲超时。
 
 ## 参见
 

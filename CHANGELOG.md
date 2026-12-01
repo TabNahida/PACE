@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Add the opt-in native QUIC v1/v2 backend. It runs the PACE TLS 1.3 handshake over PACE UDP sockets,
+  supports Retry, replay-protected early streams and RFC 9221 DATAGRAM, and exposes per-connection
+  congestion policies and transport statistics. Native listeners can issue routable QUIC-LB CIDs and
+  rotate their routing configuration while serving existing connections. Native clients and listeners can
+  record per-connection qlog traces to files, streams, or callbacks using `trace::qlog`.
+  Native clients can migrate open streams to a validated UDP path. Servers handle NAT rebinding
+  automatically, and qlog correlates path validation and migration events with their address tuples.
+  Native DPLPMTUD adjusts STREAM and DATAGRAM payloads to the active path. The current UDP payload
+  limit is available in transport statistics, and qlog records MTU probes and estimates per tuple.
+  Native QUIC validates ECT(0) on each active path, reports ACK_ECN counters, and delivers validated
+  CE feedback to congestion control. qlog records each ECN state transition and its cause.
+  Native peers can negotiate RFC 10069 and independently validate additional paths. qlog records
+  path IDs, validation results and path-specific control frames. STREAM and DATAGRAM sends support minimum-RTT and
+  primary/backup scheduling with independent per-path recovery. A surviving path carries outstanding
+  reliable frames after a failure. qlog records scheduling and failover decisions.
+  [QUIC reference](docs/reference/quic/README.md#native-transport)
+
 ## 1.0.0-alpha.4 — 2026-11-29
 
 Fourth pre-release: the native DNS stack (P5). The built-in resolver replaces c-ares and adds typed records,

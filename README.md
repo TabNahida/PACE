@@ -94,7 +94,7 @@ bring in every enabled module.
 | [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | `pace_net` | runtime | always | PACE: TCP, UDP |
 | [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | `pace_tls` | net | `--tls=y` | OpenSSL 3 |
 | [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | — |
-| [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | ngtcp2 or OpenSSL QUIC |
+| [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | PACE native, ngtcp2 or OpenSSL QUIC |
 | [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | `pace_http` | runtime | with any HTTP | PACE: messages, routing |
 | [HTTP/1.1](docs/reference/http1/README.md) | `<pace/http1.hpp>` | `pace_http1` | net, http | default on | PACE |
 | [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | `pace_http2` | net, http | `--http2=y` | nghttp2 |
@@ -104,7 +104,7 @@ bring in every enabled module.
 
 **On the way to 1.0:** TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are being reimplemented inside PACE, with only
 cryptographic primitives taken from OpenSSL or AWS-LC. The API of each module is documented as it is today and
-updated as each rewrite lands. QUIC and HTTP/3 currently require a POSIX system; see
+updated as each rewrite lands. For QUIC and HTTP/3 on Windows, select the native QUIC backend. See
 [platform support](docs/reference/platform-support.md).
 
 ## Install

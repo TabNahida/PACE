@@ -1,0 +1,47 @@
+; PACE extension to qlog main-schema-15 and quic-events-14
+; Schema identifier: urn:pace:qlog:multipath-1
+$ProtocolEventData /= PACEPathStateUpdated
+PACEPathID = 0..4294967295
+PACEPathStateUpdated = {
+    path_id: PACEPathID
+    state: "negotiated" / "validating" / "validated" / "abandoned"
+}
+$$quic-packetheader-extension //= (? path_id: PACEPathID)
+$$quic-recoverymetricsupdated-extension //= (
+    ? path_id: PACEPathID,
+    ? packets_sent: uint64, ? packets_received: uint64, ? packets_lost: uint64,
+    ? bytes_sent: uint64, ? bytes_received: uint64
+)
+$$quic-congestionstateupdated-extension //= (? path_id: PACEPathID)
+$$quic-mtuupdated-extension //= (? path_id: PACEPathID)
+$$quic-ecnstateupdated-extension //= (? path_id: PACEPathID)
+$$quic-parametersset-extension //= (? initial_max_path_id: PACEPathID)
+
+$QuicFrame /= PathAckFrame / PathNewConnectionIDFrame / PathRetireConnectionIDFrame /
+              PathAbandonFrame / PathStatusAvailableFrame / PathStatusBackupFrame /
+              MaxPathIdFrame / PathsBlockedFrame / PathCidsBlockedFrame
+
+PACEPathFields = (path_id: PACEPathID, raw: RawInfo)
+PathAckFrame = {
+    frame_type: "path_ack", PACEPathFields, acked_ranges: [+ [uint, uint]],
+    ? ect0: uint, ? ect1: uint, ? ce: uint
+}
+PathNewConnectionIDFrame = {
+    frame_type: "path_new_connection_id", PACEPathFields,
+    sequence_number: uint, retire_prior_to: uint, connection_id: text
+}
+PathRetireConnectionIDFrame = {frame_type: "path_retire_connection_id", PACEPathFields, sequence_number: uint}
+PathAbandonFrame = {frame_type: "path_abandon", PACEPathFields, error_code: uint}
+PathStatusAvailableFrame = {frame_type: "path_status_available", PACEPathFields, sequence_number: uint}
+PathStatusBackupFrame = {frame_type: "path_status_backup", PACEPathFields, sequence_number: uint}
+MaxPathIdFrame = {frame_type: "max_path_id", PACEPathFields}
+PathsBlockedFrame = {frame_type: "paths_blocked", PACEPathFields}
+PathCidsBlockedFrame = {frame_type: "path_cids_blocked", PACEPathFields, next_sequence_number: uint}
+
+$ProtocolEventData /= PACEPathSelected / PACEPathSwitched
+PACEScheduler = "min_rtt" / "primary_backup" / "custom"
+PACEPathSelected = { path_id: PACEPathID, packet_number: uint, smoothed_rtt_us: uint, policy: PACEScheduler }
+PACEPathSwitched = {
+    old_path_id: PACEPathID, path_id: PACEPathID, policy: PACEScheduler,
+    reason: "scheduler" / "peer_abandoned" / "probe_timeout" / "socket_error" / "mtu_failure"
+}

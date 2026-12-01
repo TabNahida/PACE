@@ -37,8 +37,8 @@ third-party library; each optional module adds only its own packages.
 | `--tls=y/n` | `n` | TLS and HTTPS with OpenSSL (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `--native_tls=y/n` | `n` | Native TLS 1.2/1.3 (`pace_tls_native`). With `--dns=y`, also enables DNS over TLS |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
-| `--quic=y/n` | `n` | QUIC (`pace_quic`); POSIX only |
-| `--quic_backend=ngtcp2/openssl` | `ngtcp2` | QUIC implementation: ngtcp2 with OpenSSL's TLS, or OpenSSL's native QUIC |
+| `--quic=y/n` | `n` | QUIC (`pace_quic`) |
+| `--quic_backend=ngtcp2/openssl/native` | `ngtcp2` | Select ngtcp2, OpenSSL QUIC, or the PACE transport with PACE TLS 1.3 |
 | `--http2=y/n` | `n` | HTTP/2 with nghttp2 (`pace_http2`); HTTPS needs `--tls=y` as well |
 | `--http3=y/n` | `n` | HTTP/3 with nghttp3 (`pace_http3`); turns QUIC on |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
@@ -51,13 +51,13 @@ third-party library; each optional module adds only its own packages.
 
 Each enabled module defines `PACE_HAS_<MODULE>` (`PACE_HAS_HTTP1`, `PACE_HAS_WEBSOCKET`, `PACE_HAS_TLS`,
 `PACE_HAS_DNS`, `PACE_HAS_QUIC`, `PACE_HAS_HTTP2`, `PACE_HAS_HTTP3`) for every target that depends on it; the
-ngtcp2 backend also defines `PACE_QUIC_NGTCP2`. Do not define these macros yourself: they must come from the
+ngtcp2 backend also defines `PACE_QUIC_NGTCP2`, and the native backend defines `PACE_QUIC_NATIVE`. Do not define these macros yourself: they must come from the
 build of the library. Combining `--dns=y` and `--native_tls=y` enables `PACE_HAS_DNS_ENCRYPTED` for
 consumers of `pace_dns_encrypted` or `pace`. This combination supports both OpenSSL and AWS-LC crypto providers.
 [DNS over TLS reference](dns/README.md#dns-over-tls)
 
-Configuring `--quic=y` or `--http3=y` on Windows or MinGW stops with the error "QUIC/HTTP3 currently require a
-POSIX platform", before any package is fetched. See [platform support](platform-support.md).
+On Windows or MinGW, select `--quic_backend=native` with `--quic=y` or `--http3=y`. The native engine enables
+PACE TLS 1.3 and uses the selected `--crypto=openssl/aws-lc` provider. See [platform support](platform-support.md).
 
 To build only the runtime and networking, turn off the modules that are on by default:
 
@@ -99,7 +99,7 @@ Windows ARM64 and FreeBSD use repository-local package definitions for OpenSSL a
 | `pace_tls` | static | TLS streams | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS resolver | `pace_net` | — |
 | `pace_dns_encrypted` | static | DNS over TLS client | `pace_dns`, `pace_tls_native` | — |
-| `pace_quic` | static | QUIC (one backend) | `pace_net` | OpenSSL, ngtcp2 for that backend |
+| `pace_quic` | static | QUIC (one backend) | `pace_net` | Native uses `pace_tls_native` and `pace_crypto`. The other backends use OpenSSL and optionally ngtcp2 |
 | `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | nghttp2 |
 | `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | nghttp3 |

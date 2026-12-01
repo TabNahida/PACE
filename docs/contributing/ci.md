@@ -17,13 +17,14 @@ and on pull requests, and can be started by hand.
 |---|---|---|
 | Build and functional validation | `ci.yml` | Native builds and tests on Linux, macOS, Windows and FreeBSD; sanitizers; each module on its own |
 | Architecture portability | `portability.yml` | QEMU execution on four Linux architectures, Android and iOS compilation, MinGW |
-| QUIC backends and modern compilers | `quic-backends.yml` | Both QUIC backends with GCC 15, GCC 16 and Clang 21; named modules; backend interoperability |
+| QUIC backends and modern compilers | `quic-backends.yml` | Three QUIC backends with GCC 15, GCC 16 and Clang 21; named modules; backend interoperability |
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
 | Code style | `style.yml` | clang-format, generated module interfaces |
 | Static analysis | `tidy.yml` | clang-tidy on the lines a change touches |
 | Documentation | `docs.yml` | Translations, structure, links and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on the HTTP/1 and WebSocket parsers; seed corpus replay on macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers |
+| Native QUIC interop | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
 | Benchmark baseline | `baseline.yml` | Manual: every benchmark suite for one revision, raw results as artifacts |
 | Network and runtime performance | `network-performance.yml`, `runtime-performance.yml` | Manual or on measurement branches: paired comparisons on hosted runners |
 
@@ -44,13 +45,13 @@ emulation.
 | Ubuntu 24.04 | i386, 32-bit process on x86_64 Linux | GCC multilib, C++20 | All | epoll |
 | macOS 15 Intel | x86_64 | Apple Clang, C++20 | All | kqueue |
 | macOS 15 | arm64 | Apple Clang, C++20 | All | kqueue |
-| Windows 2025 | x64 | MSVC, C++20 | All except QUIC/HTTP3 | IOCP |
-| Windows 2025 | x86 | MSVC, C++20 | All except QUIC/HTTP3 | WSAPoll |
-| Windows 11 ARM | arm64 | MSVC, C++20 | All except QUIC/HTTP3 | IOCP |
+| Windows 2025 | x64 | MSVC, C++20 | All with native QUIC | IOCP |
+| Windows 2025 | x86 | MSVC, C++20 | All with native QUIC | WSAPoll |
+| Windows 11 ARM | arm64 | MSVC, C++20 | All with native QUIC | IOCP |
 | FreeBSD 14.3 VM | x86_64 | Clang, C++20 | All | kqueue |
 
-“All” means HTTP1, WebSocket, TLS, DNS, QUIC, HTTP2 and HTTP3. Windows does not support QUIC and HTTP3; the
-Windows jobs check that configuring them fails with an explicit error. Windows ARM64 uses a scoped
+“All” means HTTP1, WebSocket, TLS, DNS, QUIC, HTTP2 and HTTP3. Windows jobs select the native QUIC backend and
+check the configuration error for the POSIX-only backends. Windows ARM64 uses a scoped
 [OpenSSL build correction](windows-arm64-openssl.md), and that job also runs the independent OpenSSL diagnostic
 and keeps its symbols as an artifact.
 
@@ -125,7 +126,7 @@ therefore remain unverified; these targets are not claimed as supported runtime 
 
 ## QUIC backends and modern compilers
 
-`quic-backends.yml` builds every protocol with each QUIC backend (`--quic_backend=openssl` and `ngtcp2`) using
+`quic-backends.yml` builds every protocol with each QUIC backend (`--quic_backend=native`, `ngtcp2`, and `openssl`) using
 GCC 15, GCC 16.2 and Clang 21, and runs all tests and tutorials. With GCC 16 and Clang 21 it also builds the
 named module with every protocol and runs `pace_module_tests`, which mixes header and module consumers across
 translation units; GCC 15 is skipped there because it hits an internal compiler error on imported inline

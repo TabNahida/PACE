@@ -1,11 +1,12 @@
-<!-- source-hash: 5e30f8d690e4 -->
+<!-- source-hash: 03e2d7810fb5 -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
 
 QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加入 HTTP 分帧和 QPACK 头部压缩。请一层一层地构建：原始 UDP 数据报不是 QUIC，QUIC 流上的任意字节也不是 HTTP/3 消息。
 
-这两个模块都是可选的，且需要 POSIX 平台。`--http3=y` 会同时启用 QUIC；xmake 第一次会下载 OpenSSL、ngtcp2 和 nghttp3。`--quic_backend=ngtcp2`（默认）或 `--quic_backend=openssl` 选择 QUIC 实现；本章内容在两者上都适用。
+这两个模块都是可选的。`--http3=y` 会同时启用 QUIC 并获取 nghttp3。`--quic_backend` 可选 `ngtcp2`（默认）、
+`openssl` 或 `native`；Windows 上选择 `native`。
 
 ## 从一个 HTTP/3 URL 开始
 
@@ -98,7 +99,7 @@ xmake run tutorial_quic
 xmake run tutorial_http3
 ```
 
-配套程序 [`tutorial_http3.cpp`](../../examples/tutorial_http3.cpp) 先用 `http3::async_get` 发送一个 GET，再用 `http3::async_exchange` 把 `/one` 和 `/two` 作为一批发送，输出 `Hello over HTTP/3, /one!` 和 `Hello over HTTP/3, /two!`。在你的副本中，改掉一端的 ALPN，确认连接失败：能访问 UDP 端口并不等于建立了经过认证的 HTTP/3 会话。这个 API 不支持服务器推送、CONNECT、WebTransport 和 0-RTT。限制和所有权规则见 [QUIC](../reference/quic/README.zh.md) 和 [HTTP/3](../reference/http3/README.zh.md) 参考。
+配套程序 [`tutorial_http3.cpp`](../../examples/tutorial_http3.cpp) 先用 `http3::async_get` 发送一个 GET，再用 `http3::async_exchange` 把 `/one` 和 `/two` 作为一批发送，输出 `Hello over HTTP/3, /one!` 和 `Hello over HTTP/3, /two!`。在你的副本中，改掉一端的 ALPN，确认连接失败：能访问 UDP 端口并不等于建立了经过认证的 HTTP/3 会话。使用 0-RTT 时，请在两端配置会话票据和早期数据。限制和所有权规则见 [QUIC](../reference/quic/README.zh.md) 和 [HTTP/3](../reference/http3/README.zh.md) 参考。
 
 ## 编写一个完整的单请求服务
 

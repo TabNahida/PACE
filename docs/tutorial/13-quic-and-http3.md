@@ -6,9 +6,8 @@ QUIC adds authenticated, reliable streams on top of UDP. HTTP/3 then adds HTTP f
 on those streams. Build one layer at a time: raw UDP datagrams are not QUIC, and arbitrary bytes on a QUIC stream are
 not HTTP/3 messages.
 
-Both modules are optional and need a POSIX platform. `--http3=y` also enables QUIC; xmake downloads OpenSSL,
-ngtcp2 and nghttp3 the first time. `--quic_backend=ngtcp2` (the default) or `--quic_backend=openssl` selects the
-QUIC implementation; everything in this chapter works with either.
+Both modules are optional. `--http3=y` enables QUIC and fetches nghttp3. Select the QUIC backend with
+`--quic_backend=ngtcp2` (the default), `openssl`, or `native`. On Windows select `native`.
 
 ## Start with one HTTP/3 URL
 
@@ -125,8 +124,7 @@ xmake run tutorial_http3
 The companion [`tutorial_http3.cpp`](../../examples/tutorial_http3.cpp) sends one GET with `http3::async_get`, then
 `/one` and `/two` as a batch with `http3::async_exchange`, and prints `Hello over HTTP/3, /one!` and
 `Hello over HTTP/3, /two!`. In your copy, change the ALPN on one side and check that the connection fails: reaching a
-UDP port does not establish an authenticated HTTP/3 session. This API has no server push, CONNECT, WebTransport or
-0-RTT. The [QUIC](../reference/quic/README.md) and [HTTP/3](../reference/http3/README.md) references give the limits
+UDP port does not establish an authenticated HTTP/3 session. For 0-RTT, configure tickets and early data on both peers. The [QUIC](../reference/quic/README.md) and [HTTP/3](../reference/http3/README.md) references give the limits
 and ownership rules.
 
 ## Write a complete single-request service

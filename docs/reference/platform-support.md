@@ -4,8 +4,7 @@
 
 ## Overview
 
-PACE runs on Linux, macOS, FreeBSD and Windows. Every module is available on all four except QUIC and HTTP/3,
-which need a POSIX platform. This page lists the supported platforms and compilers, what CI checks on each, the
+PACE runs on Linux, macOS, FreeBSD and Windows. On Windows, QUIC and HTTP/3 use the native QUIC engine. This page lists the supported platforms and compilers, what CI checks on each, the
 I/O backend each one uses, and the platform-specific types and behavior of the public API.
 
 | Platform | Architectures run in CI | Modules | I/O backends |
@@ -13,8 +12,8 @@ I/O backend each one uses, and the platform-specific types and behavior of the p
 | Linux | x86_64, aarch64, i386 (32-bit process) | All | epoll (default), io_uring (`--uring=y`) |
 | macOS | x86_64, arm64 | All | kqueue |
 | FreeBSD | x86_64 | All | kqueue |
-| Windows (MSVC) | x64, x86, arm64 | All except QUIC and HTTP/3 | IOCP socket notifications, WSAPoll |
-| Windows (MinGW) | x86_64 | Core, HTTP/1 and WebSocket tested; QUIC and HTTP/3 unsupported | IOCP socket notifications, WSAPoll |
+| Windows (MSVC) | x64, x86, arm64 | All (native QUIC) | IOCP socket notifications, WSAPoll |
+| Windows (MinGW) | x86_64 | Core, HTTP/1 and WebSocket tested | IOCP socket notifications, WSAPoll |
 
 ## Compilers
 
@@ -39,7 +38,7 @@ The other workflows build and test with the compilers of their runners:
 |:--|:--|
 | Linux x86_64, aarch64, i386; C++20 and C++23 | GCC of Ubuntu 24.04 (GCC 13) |
 | Linux x86_64 | Clang of Ubuntu 24.04 (Clang 18) |
-| QUIC backends, both backends with every module | GCC 15, GCC 16.2, Clang 21 |
+| QUIC backends, three backends with every module | GCC 15, GCC 16.2, Clang 21 |
 | C++ named modules | Clang 18 (module jobs), GCC 16 and Clang 21 (QUIC backend jobs) |
 | macOS 15, x86_64 and arm64 | Apple Clang of the runner's default Xcode |
 | FreeBSD 14.3 | the system Clang |
@@ -57,8 +56,8 @@ The [CI coverage guide](../contributing/ci.md) lists every job; in short:
 - **Native execution, every module**: Linux x86_64 (GCC and Clang, C++20 and C++23, plus an io_uring job),
   Linux aarch64, Linux i386, macOS x86_64 and arm64, FreeBSD x86_64. Each builds, runs every test and tutorial, and
   runs independent Python WebSocket peers.
-- **Native execution, every module except QUIC and HTTP/3**: Windows x64 (IOCP), x86 (WSAPoll) and arm64 (IOCP)
-  with MSVC. These jobs also check that configuring QUIC fails with the expected error.
+- **Native execution, every module with native QUIC**: Windows x64 (IOCP), x86 (WSAPoll) and arm64 (IOCP)
+  with MSVC. These jobs also check the configuration error for POSIX-only QUIC backends.
 - **Native execution, core, HTTP/1 and WebSocket**: Windows x86_64 with MinGW.
 - **Emulated execution, core, HTTP/1 and WebSocket**: Linux armv7, riscv64, ppc64le and s390x under QEMU user mode.
   These run on the host kernel and say nothing about native hardware or performance.
@@ -66,8 +65,8 @@ The [CI coverage guide](../contributing/ci.md) lists every job; in short:
   (device and simulator). Networking, application integration and device restrictions on these platforms are
   unverified.
 - **Linux only**: AddressSanitizer, UndefinedBehaviorSanitizer and leak checks with every module; each module
-  built and tested on its own with the [header check](build-options.md#header-self-containment-check); both QUIC
-  backends exchanging data with each other.
+  built and tested on its own with the [header check](build-options.md#header-self-containment-check); bidirectional QUIC
+  transfers with ngtcp2 as the peer for the native and OpenSSL backends.
 
 Supported here means "built and tested as listed"; it does not imply equal performance. Published performance
 numbers come from local Linux measurements; see [performance](../performance/README.md).
@@ -89,9 +88,8 @@ the platform does not have throws `std::system_error` with `std::errc::not_suppo
 
 ## POSIX-only features
 
-- **QUIC and HTTP/3** need a POSIX platform (Linux, macOS, FreeBSD). Configuring `--quic=y` or `--http3=y` for
-  Windows or MinGW stops with a configuration error before any package is fetched. Everything else, including TLS,
-  DNS and HTTP/2, works on Windows.
+- **ngtcp2 and OpenSSL QUIC backends** require Linux, macOS or FreeBSD. On Windows select
+  `--quic_backend=native` for QUIC and HTTP/3 over PACE UDP.
 - **io_uring** is Linux only; `--uring=y` does nothing elsewhere.
 - **Sanitizers** (`--sanitizers=y`) are not applied with MSVC.
 

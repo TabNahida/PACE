@@ -4,27 +4,325 @@
 
 ## Overview
 
-`pace::quic` provides QUIC v1 connections with independent, multiplexed streams, secured by TLS 1.3 with
+`pace::quic` provides QUIC connections with independent, multiplexed streams, secured by TLS 1.3 with
 mandatory peer verification on the client.
 
 | Header | Target | Build option |
 |:--|:--|:--|
 | `<pace/quic.hpp>` | `pace_quic` | `--quic=y` (also enabled by `--http3=y`) |
 
-The module has two interchangeable backends, selected when the build is configured. Both implement the same API
-in `include/pace/quic/connection.hpp`, both define `PACE_HAS_QUIC`, and HTTP/3 runs on either.
+Choose the backend at configure time. All three implement the stream API in `pace/quic/connection.hpp`,
+define `PACE_HAS_QUIC` and support HTTP/3.
 
 | `--quic_backend=` | Packet processing, loss recovery, congestion and flow control | TLS and cryptography | Extra define |
 |:--|:--|:--|:--|
 | `ngtcp2` (default) | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
 | `openssl` | OpenSSL 3.5.7 native QUIC | OpenSSL 3.5.7 | none |
+| `native` | PACE QUIC v1 and v2 | PACE TLS 1.3 with the selected crypto provider | `PACE_QUIC_NATIVE` |
 
-The table describes role-only `quic::context` instances. With `--native_tls=y`, supplying a `tls::config` to a listener or connection selects PACE TLS 1.3 and ngtcp2 packet processing in either build. This path supports ECH, PACE session tickets and 0-RTT. Both peers must enable early data. Use `connection::connect_early` for a replay-safe first request and `stream::received_early_data()` to inspect its delivery on the server. [Native TLS configuration](../tls/README.md#native-tls)
+The table describes role-only `quic::context` instances. With `--native_tls=y`, supplying a `tls::config` to a listener or connection selects PACE TLS 1.3 and ngtcp2 packet processing in the ngtcp2 and OpenSSL builds. This path supports ECH, PACE session tickets and 0-RTT. Both peers must enable early data. Use `connection::connect_early` for a replay-safe first request and `stream::received_early_data()` to inspect its delivery on the server. [Native TLS configuration](../tls/README.md#native-tls)
 
-QUIC needs neither `--tls=y` nor the `pace_tls` target: it embeds its own TLS 1.3 handshake. The transport runs
-on POSIX only (Linux, macOS, FreeBSD); configuring `--quic=y` or `--http3=y` on Windows or MinGW stops with a
-configuration error. Addresses are numeric IPv4 or IPv6 endpoints; resolve names first with
-[DNS](../dns/README.md). The C++ named module is `pace.quic`.
+The native backend uses PACE UDP sockets. The ngtcp2 and OpenSSL drivers require POSIX. All backends accept
+numeric IPv4 and IPv6 endpoints. The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
+
+## Native transport
+
+Configure with `--quic=y --quic_backend=native`. This builds PACE TLS 1.3 automatically. Supply a
+`tls::config` for ECH, tickets or early data. Share a client `quic::context` across connections to reuse
+address validation tokens. `context::set_versions({0x6b3343cf, 1})` prefers v2 and allows v1.
+Use `set_versions({0x6b3343cf, 1}, 1)` to send a v1 Initial and advertise a preference for upgrading to v2.
+`context::require_retry(true)` requires address validation before the server allocates connection state.
+After the handshake, `negotiated_version()` reports the wire version. `update_keys()` requires handshake
+confirmation and acknowledgment of the current sending keys. Wait for transport events until
+`can_update_keys()` returns true before starting an update. `rotate_connection_id()` uses a spare CID
+supplied by the peer. Both operations throw `std::logic_error` if their prerequisites are missing.
+
+`basic_endpoint<Policies>` owns the listening socket. Each accepted `basic_connection<Policies>` has its
+own congestion controller. The `listener` and `connection` aliases use `default_policies` and link the
+default instantiations from `pace_quic`. Include `pace/quic/engine_impl.hpp` to instantiate a custom policy.
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+
+struct policies : pace::quic::default_policies
+{
+    using congestion_control = pace::quic::cc::select<pace::quic::cc::cubic, pace::quic::cc::bbr_v1>;
+};
+
+void authenticated(pace::quic::basic_connection<policies>& connection)
+{
+    connection.congestion().use<pace::quic::cc::bbr_v1>();
+}
+```
+
+The defaults are CUBIC, an identity packet transform, a PACE UDP socket, random fixed-length CIDs,
+endpoint validation, minimum-RTT multipath scheduling, and disabled tracing. A custom congestion controller
+satisfies `cc::controller`. Its callbacks receive a `cc::sample` with byte counts, transmission and
+feedback times, RTTs, delivery rate in bytes per second, ECN counters and the application-limited flag.
+`congestion_window()` returns bytes and `pacing_rate()` returns bytes per second. NewReno is available
+as `cc::new_reno`. For deterministic transport tests, `testing::simulator::send` takes a logical time,
+an owned packet and an optional transit delay. Pass `std::nullopt` to drop a packet and call `receive(now)`
+to collect due packets in delivery order.
+
+Configure a packet transform per endpoint by passing its value after the client context, or after the
+server context and CID issuer. For an injected socket pass the transform after the port adapter.
+Each newly bound socket copies the configured value. Store shared state in the policy when several
+ports should share a counter or other mutable data. The `encode` and `decode` hooks may resize
+the UDP payload or return false to discard it.
+
+Native connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or listening,
+`context::set_max_datagram_frame_size(n)` sets the receive limit including framing (default 1200,
+zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget.
+`send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one owned message.
+The sender applies congestion control and pacing. Loss is final. Each queue holds up to 128 messages.
+A full send queue reports `no_buffer_space`. A full receive queue drops new arrivals. Oversized sends
+throw `std::length_error`. A peer that disables reception causes sends to report `operation_not_supported`.
+
+`connection::statistics()` returns RTTs, congestion window and bytes in flight, pacing rate in bytes
+per second, sent and authenticated received protected packet and byte counts, and packets declared lost.
+
+### Connection migration and NAT rebinding
+
+A native client can change its UDP binding while streams on the connection stay open. Supply a
+numeric local address and use port zero to let the OS choose an available port.
+
+```cpp
+co_await connection.rebind({"127.0.0.1", 0});
+auto bound = connection.local_endpoint();
+```
+
+Use `co_await connection.migrate(bound, alternate_peer)` to probe another numeric address or port
+that routes to the same QUIC server. Both calls wait for handshake confirmation and, when the peer
+uses connection IDs, an unused peer CID. The optional timeout defaults to five seconds and includes
+this wait. The client continues using the old path while validating the new one. A timeout reports
+`std::errc::timed_out` and the old path remains available. After success, `local_endpoint()` and
+`peer_endpoint()` report the selected endpoints.
+
+Native servers automatically validate changes to a client's observed UDP address, including NAT port
+changes. A server can advertise `disable_active_migration()` before listening. Native clients then
+report `operation_not_supported` for explicit migration, while a NAT port change using the existing
+CID can still be validated. An IP address change resets RTT and congestion estimates. A port-only
+change preserves them.
+
+With qlog enabled, `quic:tuple_assigned` identifies the local and remote endpoints.
+`quic:migration_state_updated` records probing, validation, completion or abandonment on that tuple.
+Match the eight-byte `data` values of PATH_CHALLENGE and PATH_RESPONSE frames to follow a probe.
+
+### Multipath negotiation and validation
+
+Call `set_initial_max_path_id(2)` on both native contexts before connecting or listening to
+allow paths 0, 1 and 2. The default is `std::nullopt`. One-sided offers use ordinary single-path
+QUIC. Zero negotiates the extension with only path 0. Either endpoint can subsequently call
+`connection.increase_max_path_id(n)` to raise its advertised limit. PACE accepts local limits
+from 0 to 8. Each connection negotiates fresh limits, including when resuming a session.
+
+```cpp
+if (connection.multipath_negotiated())
+{
+    auto id = co_await connection.add_path({"127.0.0.1", 0}, connection.peer_endpoint());
+    auto paths = connection.validated_paths(); // Includes path 0 and the new ID.
+}
+```
+
+Only clients initiate paths. The call waits for handshake confirmation, a CID for the same path ID
+from each endpoint, acknowledgment of the client CID, and a matching response to a padded challenge. The timeout defaults to five
+seconds. Servers independently validate the return route and enforce its amplification limit.
+Paths may share a UDP four-tuple. Each has its own CIDs, 1-RTT packet numbers and nonce domain.
+A failed probe consumes its path ID. Exhausting the allowed IDs reports `no_space_on_device`.
+
+Pass an OS interface index as the third argument of `add_path(local, peer, index)` to bind
+a new UDP socket to that interface. An unavailable interface reports a socket error.
+A path policy can implement `initially_backup(id, local, peer)` for newly validated additional paths
+and `abandon_after_pto(id, consecutive)` to retire a silent route when an alternative is available.
+The default announces new paths as available and waits for three consecutive probe timeouts.
+Path statistics expose both the locally advertised and peer-advertised backup status.
+
+### Data scheduling and failover
+
+The default `sched::min_rtt` sends STREAM, DATAGRAM and queued 1-RTT control frames on the writable
+available path with the lowest smoothed RTT. Each validated path tracks its own packet numbers, RTT,
+congestion window, pacing and loss timer. A matching challenge response supplies its first RTT sample.
+After validation, PACE returns PATH_ACK on the incoming path. Cross-path ACKs acknowledge delivery
+without contributing a same-path RTT sample.
+
+Each endpoint chooses its own scheduler. To use primary/backup for both directions, instantiate the client and listener with the same policy.
+
+```cpp
+struct standby : pace::quic::default_policies
+{
+    using scheduler = pace::quic::sched::primary_backup;
+};
+using client_type = pace::quic::basic_connection<standby>;
+using listener_type = pace::quic::basic_endpoint<standby>;
+```
+
+`primary_backup` uses the lowest available path ID, initially 0, and waits through pacing or window
+limits on that path. Either policy gives available paths priority over paths the peer marks as backup.
+Call `connection.set_path_backup(id, true)` to request backup treatment **at the peer** and pass
+`false` to advertise availability again. A custom scheduler takes a nonempty
+`std::span<const sched::path_candidate>` and returns a candidate ID.
+
+With a validated alternative, three consecutive probe timeouts without acknowledgment, a local socket
+failure, or a peer PATH_ABANDON can move traffic off the failed path. Outstanding reliable frames can
+be retransmitted on the survivor. A DATAGRAM already sent is never retransmitted. Path IDs in
+`validated_paths()` reflect the change. Packet and byte counters cover the connection, while RTT and
+congestion statistics and `path_mtu` refer to the selected sending path. Each validated path runs its
+own MTU discovery and ECN validation. The sender splits STREAM frames to fit the selected path,
+including after failover. For a DATAGRAM, the scheduler chooses among paths that can carry the whole
+frame. If every eligible path shrinks below the queued frame size, the sender drops the datagram.
+
+On an established connection, `connection.statistics(path_id)` returns a
+`std::optional<pace::quic::path_statistics>` snapshot on the owning IO context. Use IDs from
+`validated_paths()`, including ID 0 on a single-path connection. Unknown, validating and abandoned IDs
+return `std::nullopt`. A snapshot contains the smoothed, minimum and latest RTT in microseconds,
+congestion window and bytes in flight, pacing rate in bytes per second, path MTU in UDP payload bytes,
+and ECN state. A zero `min_rtt` indicates that the path has no RTT sample yet. The `ecn` field takes
+one of the `pace::quic::ecn_state` values `idle`, `testing`, `unknown`, `capable` or `failed`.
+
+Each snapshot reports cumulative `packets_sent`, `packets_received`, `bytes_sent`, `bytes_received`
+and `packets_lost` for that path ID. The sender counts protected packets before the outbound transform.
+The receiver counts authenticated packets that pass header checks, including duplicate arrivals.
+Byte totals include the QUIC header and authentication tag. Handshake traffic belongs to path 0.
+ACK-only packets, probes and retransmissions count on the path carrying them. A loss reported through
+cross-path feedback belongs to the original sending path. Connection totals include retired paths.
+
+After multipath negotiation, `quic:recovery_metrics_updated` identifies each sample by `data.path_id`
+and tuple. It records RTT in milliseconds, congestion window and bytes in flight, pacing rate in bits per
+second, PTO count and the five cumulative traffic counters. When only traffic changes, the transport
+coalesces counter updates and flushes outstanding changes before closing the trace.
+Each `quic:congestion_state_updated` transition belongs to the same path as its
+controller. Custom controllers can supply state names through `state_name`.
+
+With qlog enabled, `pace:path_selected` records the scheduled 1-RTT packet number, path ID, scheduler,
+smoothed RTT in microseconds and tuple. `pace:path_switched` records the old and new IDs and the trigger.
+`pace:path_state_updated` records negotiation on path 0 and validation
+start, success and abandonment on additional paths. Correlate `header.path_id` with the event's
+`tuple` and the path ID in `path_ack` frames. The trace declares the PACE multipath schema
+alongside the IETF QUIC event schema. [PACE multipath CDDL](multipath.cddl) · [RFC 10069](https://www.rfc-editor.org/rfc/rfc10069.html)
+
+### Path MTU discovery
+
+After handshake confirmation, the native transport probes each validated path with an encrypted PING
+padded to an exact UDP payload size. Only an ACK covering that packet number in the probed path’s number space confirms the size.
+`connection.statistics().path_mtu` reports the current UDP payload limit in bytes, excluding IP and
+UDP headers. `connection.max_datagram_size()` uses the largest eligible path MTU and accounts for QUIC framing and the peer's
+DATAGRAM limit. Set `context::set_max_datagram_frame_size(4096)` on the receiver before connecting
+or listening to allow the sender to use payloads larger than the default frame limit of 1200.
+
+Each new path starts at 1200 bytes. PACE caps its search at 1472 bytes on IPv4 and 1452 on IPv6,
+subject to the peer's UDP payload limit. Three missed probes narrow the search. A result below the
+ceiling is revisited after ten minutes. Repeated loss of large data packets returns the sender to
+1200 bytes and restarts discovery. Reliable stream data is split to fit, and queued unreliable
+DATAGRAM frames that exceed the new limit are dropped. Probe loss alone leaves the congestion
+window intact. With a custom packet transform or a socket without DF support, the limit stays at 1200.
+
+In qlog, `quic:mtu_updated` carries the tuple, the new estimate, the previous estimate when available,
+and `done` when the search settles. Multipath traces include `data.path_id` even when paths share a tuple. Sent and lost probe packets carry `is_mtu_probe_packet`.
+[RFC 8899](https://www.rfc-editor.org/rfc/rfc8899.html) and
+[QUIC path MTU discovery](https://www.rfc-editor.org/rfc/rfc9000.html#section-14.3).
+
+### Explicit Congestion Notification (ECN)
+
+The native backend tests each active IPv4 or IPv6 path by marking ordinary ack-eliciting 1-RTT packets
+with ECT(0). The trial marks up to ten packets and runs for at most three probe timeouts (PTOs).
+ACK-only traffic, path-validation packets, MTU probes and PTO probes stay unmarked. On receive, each
+successfully processed packet contributes its IP codepoint once to that packet number space's ACK_ECN
+counters, including when several QUIC packets share one UDP datagram.
+
+An advancing ACK with consistent counters validates the path. An increase in validated CE feedback
+signals congestion to the controller of the path identified by the ACK. A PATH_ACK can return on a different path. Custom controllers can implement `on_ecn_ce(const cc::sample&)`
+to handle CE separately. Controllers with the existing interface receive a congestion notification
+through `on_loss` with zero lost bytes. An invalid report or a path that drops the marked traffic
+disables outgoing marking. Streams continue, and the receiver still reports marks from the peer.
+Active migration and NAT rebinding start a fresh trial when the new path becomes active.
+
+With qlog enabled, `quic:ecn_state_updated` identifies the tuple and records the new state, previous
+state when available, and trigger. In multipath traces it also records `data.path_id`. A successful trial reaches `capable`. A trial that exhausts its
+marking budget enters `unknown` while waiting for feedback. A `failed` event explains why marking
+stopped. Received and sent ACK frame records expose the `ect0`, `ect1` and `ce` counters.
+[RFC 9000 §13.4](https://www.rfc-editor.org/rfc/rfc9000.html#section-13.4).
+
+### Routable connection IDs
+
+Use one shared issuer per server ID and configuration across workers. The server generates a fresh
+nonce for each CID. Configure the load balancer with the same rotation slot, server ID width, nonce
+width and optional 16-byte AES key. Pass the complete destination CID to `config.decode(cid)` and
+look up the returned server ID in your routing table. An unknown slot or malformed length yields
+`std::nullopt`. Clients can choose their initial destination CID, so the router also needs a fallback
+for unknown servers. [QUIC-LB draft 22](https://datatracker.ietf.org/doc/html/draft-ietf-quic-load-balancers-22)
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/load_balancer.hpp>
+
+struct routed : pace::quic::default_policies
+{
+    using connection_id = pace::quic::cid::quic_lb;
+};
+
+pace::quic::basic_endpoint<routed> listen_routed(
+    pace::io_context& io, const pace::quic::context& tls, pace::udp::endpoint local,
+    pace::quic::cid::quic_lb issuer)
+{
+    return {io, local, tls, issuer};
+}
+```
+
+Construct the issuer with a routing configuration and a server ID, for example
+`pace::quic::cid::quic_lb issuer({0, 3, 8, key}, {0, 0, 7});`.
+Install the next slot on the load balancer first, then call `issuer.rotate(next, server_id)`.
+All copies of the issuer use the new slot for future CIDs. Continue decoding the old slot while
+connections using it remain active. Live rotation preserves the total CID length and uses a fresh encryption key. If the nonce space
+is exhausted, the issuer switches to random CIDs with reserved slot 7 for fallback routing. Use a fresh
+key and slot when starting a new issuer after a restart, or supply unique nonces from persistent
+storage to `lb_config::encode(server_id, nonce)`. A plaintext configuration requires unlinkable nonces.
+
+### qlog
+
+Select `trace::qlog` on the native client or listener. Each connection writes a separate RFC 7464
+JSON text sequence, with the original destination CID as the group ID shared by both endpoints.
+Create the output directory before starting the endpoint.
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+
+struct traced : pace::quic::default_policies
+{
+    using trace = pace::quic::trace::qlog;
+};
+
+pace::quic::basic_endpoint<traced> listen_traced(
+    pace::io_context& io, pace::udp::endpoint bind, pace::quic::context& server)
+{
+    server.set_qlog(pace::quic::trace::qlog::directory("traces"));
+    return {io, bind, server};
+}
+```
+
+Clients use `basic_connection<traced>` with the same context option. Omitting `set_qlog` on a
+traced endpoint selects the directory named by `QLOGDIR`; an unset or empty value disables output.
+The default policy is `trace::none`. Configure the context before opening connections.
+
+For a callback sink, pass `trace::qlog(factory)`. The factory receives a suggested filename once
+per connection and returns a callable accepting one complete record as a `std::string_view`.
+For in-memory output, use `trace::qlog::streams(factory)` and retain a fresh
+`std::shared_ptr<std::ostringstream>` for each filename. Callbacks run synchronously on the
+owning IO context. A factory can decline a connection by returning an empty writer. A writer that
+throws is disabled for the rest of that trace.
+
+Events cover connection start/close, address tuples, packet send/receive/drop/loss, frame headers,
+transport parameters, RTT and congestion metrics, controller state changes, and TLS key generations.
+Packet records carry lengths and frame metadata. Payload bytes, traffic secrets and token contents
+are omitted. The current transport supports one active path.
+
+The native format follows [qlog main schema 15](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-main-schema-15.html)
+and [QUIC events 14](https://www.ietf.org/archive/id/draft-ietf-quic-qlog-quic-events-14.html).
+For qvis releases using its 0.3 importer, run the following command from the repository root and
+open `view.sqlog` in qvis.
+
+```sh
+python3 scripts/qlog_to_qvis.py connection.sqlog > view.sqlog
+```
 
 ## Synopsis
 
@@ -53,10 +351,7 @@ pace::task<void> echo_once(pace::quic::listener& listener)
     auto stream = co_await connection.accept_stream();
     co_await pace::write(stream, "echo: " + co_await read_to_fin(stream));
     stream.finish_write();
-    while (stream.pending_write_bytes() != 0) // Keep the stream until the peer has acknowledged it.
-    {
-        co_await stream.wait_events();
-    }
+    co_await stream.drain();
 }
 
 pace::task<void> ask(pace::quic::listener& listener, const pace::quic::context& client_config)
@@ -151,10 +446,7 @@ public:
     task<void> connect(udp::endpoint peer, std::string expected_name,
                        std::chrono::milliseconds timeout = std::chrono::seconds(10));
     task<stream> open_stream(stream_type type = stream_type::bidirectional);
-    std::optional<stream> try_open_stream(stream_type type = stream_type::bidirectional);
     task<stream> accept_stream();
-    std::optional<stream> try_accept_stream();
-    task<void> wait_events();
     io_context& context() const noexcept;
     std::string selected_protocol() const;
     bool is_open() const noexcept;
@@ -175,11 +467,6 @@ A client connection, or a connection returned by `listener::accept()`. Move-only
   nothing: the peer sees it when its first data or FIN arrives.
 - `accept_stream()` waits for the next stream the peer opened. A stream becomes visible when its first data or FIN
   arrives; arrival order across streams is not an ordering guarantee.
-- `try_open_stream(type)` and `try_accept_stream()` do the same without suspending and return an empty optional
-  when no stream can be opened or none is waiting.
-- `wait_events()` suspends until there is transport progress on the connection. Wakeups may be spurious: recheck
-  every stream of interest afterwards. It exists for protocol drivers that multiplex many streams with the `try_*`
-  members.
 - `selected_protocol()` returns the negotiated ALPN protocol, or an empty string before the handshake.
 - `is_open()` is false after `close()`, after a connection failure and once the owning context has stopped.
 - `close(application_error)` sends CONNECTION_CLOSE with `application_error`, best effort and immediately. It
@@ -203,11 +490,8 @@ public:
     task<std::size_t> read_some(std::span<std::byte> buffer);
     task<void> write_all(std::span<const std::byte> bytes);
     task<void> shutdown_write();
+    task<void> drain();
     void close() noexcept;
-    task<void> wait_events();
-    std::optional<std::size_t> try_read(std::span<std::byte> buffer);
-    std::size_t try_write(std::span<const std::byte> bytes);
-    std::uint64_t pending_write_bytes() const;
     void finish_write();
     void reset(std::uint64_t application_error = 0) noexcept;
 };
@@ -229,14 +513,7 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
   once.
 - `close()` is `reset()` with application error 0, in the form `pace::byte_stream` requires: it abandons both
   directions at once and wakes pending operations.
-- `try_read(buffer)` reads without suspending: an empty optional means no data yet, 0 means FIN, otherwise the
-  number of bytes copied.
-- `try_write(bytes)` queues as much as the flow-control windows allow without suspending and returns the count;
-  0 means would-block for nonempty input. Retry the rest after progress.
-- `wait_events()` suspends until there is transport progress on the connection; wakeups may be spurious.
-- `pending_write_bytes()` is the number of bytes written but not yet acknowledged by the peer. Subtracting it from
-  the total accepted by writes gives the acknowledged prefix in both backends. It does not cover the FIN, and an
-  acknowledgement does not mean the application has read the data.
+- `drain()` waits until the peer acknowledges queued payload bytes. FIN is tracked separately.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
 
@@ -316,15 +593,14 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 
 ## Threads and concurrency
 
-- Every member, including the `try_*` members, runs on the thread running the owning `io_context`; a call from
+- Every member runs on the thread running the owning `io_context`; a call from
   elsewhere throws `std::logic_error`. Construct and destroy handles on that thread too, or while the context is
   not running.
 - Per stream, one read and one write may be outstanding at a time. Per connection, one `connect()`, one open and
   one accept may be outstanding. Per listener, one `accept()`. A second operation of the same kind throws
   `std::logic_error`.
 - Distinct streams progress independently and concurrently. All connections of a listener, and all streams of
-  a connection, share one UDP socket; `wait_events()` wakes on progress anywhere on it, so recheck state after
-  each wakeup.
+  a connection, share one UDP socket.
 - Both backends are driven by PACE UDP readiness and cancellable `io_context` timers, with no polling thread.
   Library callbacks never resume application code directly: continuations are queued on the context.
 
@@ -333,7 +609,7 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 - The `io_context` must outlive every listener, connection and stream on it.
 - A `stream` holds a shared reference to its connection's state, and a connection to its UDP engine. Destroying a
   `connection` object therefore does not invalidate its streams. The transport is released with the last handle;
-  if delivery matters, wait until `pending_write_bytes()` is 0 before dropping it, and keep the connection open
+  if delivery matters, use `co_await stream.drain()` before dropping it, and keep the connection open
   until the peer has finished.
 - `connection::close()` invalidates every stream of the connection. `listener::close()` and the listener's
   destructor invalidate every connection accepted on it, so keep the listener alive while its connections are in
@@ -351,7 +627,7 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 | TLS version | 1.3 only |
 | Client trust | System store plus `load_verify_file()` |
 | IPv6 listener | IPv6-only |
-| Scoped IPv6 destinations | Preserved (`ngtcp2`); rejected (`openssl`) |
+| Scoped IPv6 destinations | Preserved (`native`, `ngtcp2`); rejected (`openssl`) |
 
 The `ngtcp2` backend uses these transport settings. The `openssl` backend uses OpenSSL's defaults.
 
@@ -361,15 +637,16 @@ The `ngtcp2` backend uses these transport settings. The `openssl` backend uses O
 | Per-stream flow-control window | 256 KiB |
 | Connection flow-control window | 4 MiB |
 | Incoming streams exposed at once | 64 per direction; credit returns as handles are released |
-| `try_write()` per call | at most 16 KiB |
+| Internal write chunk | at most 16 KiB |
 | Pending accept queue | 128 connections |
 | Incomplete server handshake | expires after 10 s, even without an `accept()` |
 | Idle timeout | 30 s |
 | Packets per receive or send batch | 64 |
 | Active connection migration | Disabled |
 
-Not provided: 0-RTT, session resumption control, connection migration, QUIC DATAGRAM, custom congestion
-control, client certificates and application-level graceful shutdown.
+The native backend starts with the same 256 KiB stream and 4 MiB connection windows and can grow each
+to four times its initial size. It accepts up to 256 pending connections. Set the idle timeout on the
+context before connecting or listening.
 
 ## See also
 

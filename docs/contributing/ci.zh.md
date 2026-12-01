@@ -1,4 +1,4 @@
-<!-- source-hash: 2f3b3a4bd584 -->
+<!-- source-hash: 11808281e4c4 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -16,13 +16,14 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 |---|---|---|
 | 构建与功能验证 | `ci.yml` | Linux、macOS、Windows 和 FreeBSD 上的原生构建与测试；sanitizer；逐个模块单独构建 |
 | 架构可移植性 | `portability.yml` | 四种 Linux 架构上的 QEMU 执行、Android 与 iOS 编译、MinGW |
-| QUIC 后端与新编译器 | `quic-backends.yml` | 两种 QUIC 后端配合 GCC 15、GCC 16 和 Clang 21；命名模块；后端之间的互通 |
+| QUIC 后端与新编译器 | `quic-backends.yml` | 三种 QUIC 后端配合 GCC 15、GCC 16 和 Clang 21；命名模块；后端之间的互通 |
 | C++ 命名模块 | `modules.yml` | 用 Clang 18 在三种配置下 `import pace` |
 | 代码风格 | `style.yml` | clang-format、生成的模块接口 |
 | 静态分析 | `tidy.yml` | 对改动涉及的行运行 clang-tidy |
 | 文档 | `docs.yml` | 检查译文、结构、链接与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
 | 模糊测试 | `fuzz.yml` | 对 HTTP/1 和 WebSocket 解析器运行 libFuzzer；在 macOS 和 Windows 上回放种子语料 |
 | 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端 |
+| 原生 QUIC 互通 | `quic-interop.yml` | 手动运行 22 个上游用例，对五个固定版本的对端分别执行客户端和服务端测试。每组归档 runner JSON 和用例日志。 |
 | 基准基线 | `baseline.yml` | 手动：为某个版本运行全部基准套件，原始结果作为产物上传 |
 | 网络与运行时性能 | `network-performance.yml`、`runtime-performance.yml` | 手动或在测量分支上：在托管 runner 上做配对比较 |
 
@@ -41,13 +42,13 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | Ubuntu 24.04 | i386，x86_64 Linux 上的 32 位进程 | GCC multilib，C++20 | 全部 | epoll |
 | macOS 15 Intel | x86_64 | Apple Clang，C++20 | 全部 | kqueue |
 | macOS 15 | arm64 | Apple Clang，C++20 | 全部 | kqueue |
-| Windows 2025 | x64 | MSVC，C++20 | 除 QUIC/HTTP3 外全部 | IOCP |
-| Windows 2025 | x86 | MSVC，C++20 | 除 QUIC/HTTP3 外全部 | WSAPoll |
-| Windows 11 ARM | arm64 | MSVC，C++20 | 除 QUIC/HTTP3 外全部 | IOCP |
+| Windows 2025 | x64 | MSVC，C++20 | 全部（自研 QUIC） | IOCP |
+| Windows 2025 | x86 | MSVC，C++20 | 全部（自研 QUIC） | WSAPoll |
+| Windows 11 ARM | arm64 | MSVC，C++20 | 全部（自研 QUIC） | IOCP |
 | FreeBSD 14.3 虚拟机 | x86_64 | Clang，C++20 | 全部 | kqueue |
 
-“全部”指 HTTP1、WebSocket、TLS、DNS、QUIC、HTTP2 和 HTTP3。Windows 不支持 QUIC 和 HTTP3；Windows 任务会检查
-配置这两项时是否给出明确的错误。Windows ARM64 使用一项范围受限的 [OpenSSL 构建修正](windows-arm64-openssl.zh.md)，
+“全部”指 HTTP1、WebSocket、TLS、DNS、QUIC、HTTP2 和 HTTP3。Windows 任务启用自研 QUIC 后端，并检查选用
+仅支持 POSIX 的后端时的配置错误。Windows ARM64 使用一项范围受限的 [OpenSSL 构建修正](windows-arm64-openssl.zh.md)，
 该任务还会运行独立的 OpenSSL 诊断程序，并把其符号文件保存为产物。
 
 `ci.yml` 另有三个 Linux 任务，覆盖矩阵没有覆盖的内容：
@@ -115,7 +116,7 @@ ELF/Mach-O 架构。它们不链接或签名应用，不启动模拟器，也不
 
 ## QUIC 后端与新编译器
 
-`quic-backends.yml` 分别使用 GCC 15、GCC 16.2 和 Clang 21，以两种 QUIC 后端（`--quic_backend=openssl` 和 `ngtcp2`）
+`quic-backends.yml` 分别使用 GCC 15、GCC 16.2 和 Clang 21，以三种 QUIC 后端（`--quic_backend=native`、`ngtcp2`、`openssl`）
 构建全部协议，并运行全部测试和教程。使用 GCC 16 和 Clang 21 时，它还会构建包含全部协议的命名模块，并运行
 `pace_module_tests`，在不同翻译单元中混用头文件和模块的使用方；GCC 15 跳过这一步，因为它在导入内联协程时会出现
 编译器内部错误。最后一个任务让用不同后端构建的客户端和服务端双向交换数据。

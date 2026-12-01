@@ -1,12 +1,11 @@
-<!-- source-hash: 9ca7ff09bbe1 -->
+<!-- source-hash: f589016e2471 -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
 
 ## 概述
 
-PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上。除需要 POSIX 平台的 QUIC 和 HTTP/3 外，所有模块在这四个平台上都
-可用。本页列出支持的平台与编译器、CI 在各平台上检查什么、各平台使用的 I/O 后端，以及公共 API 中与平台相关的类型
+PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上。Windows 上的 QUIC 和 HTTP/3 使用自研 QUIC 引擎。本页列出支持的平台与编译器、CI 在各平台上检查什么、各平台使用的 I/O 后端，以及公共 API 中与平台相关的类型
 和行为。
 
 | 平台 | CI 中运行的架构 | 模块 | I/O 后端 |
@@ -14,8 +13,8 @@ PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上。除需要 POSIX 平台�
 | Linux | x86_64、aarch64、i386（32 位进程） | 全部 | epoll（默认）、io_uring（`--uring=y`） |
 | macOS | x86_64、arm64 | 全部 | kqueue |
 | FreeBSD | x86_64 | 全部 | kqueue |
-| Windows（MSVC） | x64、x86、arm64 | 除 QUIC 和 HTTP/3 外全部 | IOCP 套接字通知、WSAPoll |
-| Windows（MinGW） | x86_64 | 已测试核心、HTTP/1 和 WebSocket；不支持 QUIC 和 HTTP/3 | IOCP 套接字通知、WSAPoll |
+| Windows（MSVC） | x64、x86、arm64 | 全部（自研 QUIC） | IOCP 套接字通知、WSAPoll |
+| Windows（MinGW） | x86_64 | 已测试核心、HTTP/1 和 WebSocket | IOCP 套接字通知、WSAPoll |
 
 ## 编译器
 
@@ -39,7 +38,7 @@ GCC 12 能编译 PACE，但异常穿过协程挂起点时会让程序终止；Ap
 |:--|:--|
 | Linux x86_64、aarch64、i386；C++20 与 C++23 | Ubuntu 24.04 的 GCC（GCC 13） |
 | Linux x86_64 | Ubuntu 24.04 的 Clang（Clang 18） |
-| QUIC 后端，两个后端加全部模块 | GCC 15、GCC 16.2、Clang 21 |
+| QUIC 后端，三个后端加全部模块 | GCC 15、GCC 16.2、Clang 21 |
 | C++ 命名模块 | Clang 18（模块任务），GCC 16 与 Clang 21（QUIC 后端任务） |
 | macOS 15，x86_64 与 arm64 | 运行器默认 Xcode 的 Apple Clang |
 | FreeBSD 14.3 | 系统自带的 Clang |
@@ -57,15 +56,15 @@ C++ 命名模块（`--modules=y`）还需要 Clang 或 GCC 16；见[构建选项
 - **原生执行，全部模块**：Linux x86_64（GCC 与 Clang，C++20 与 C++23，另有一个 io_uring 任务）、Linux aarch64、
   Linux i386、macOS x86_64 与 arm64、FreeBSD x86_64。每个任务都构建并运行所有测试和教程，并与独立的 Python
   WebSocket 对端互通。
-- **原生执行，除 QUIC 和 HTTP/3 外的全部模块**：使用 MSVC 的 Windows x64（IOCP）、x86（WSAPoll）和 arm64（IOCP）。
-  这些任务还检查配置 QUIC 时是否以预期的错误失败。
+- **原生执行，全部模块（自研 QUIC）**：使用 MSVC 的 Windows x64（IOCP）、x86（WSAPoll）和 arm64（IOCP）。
+  这些任务还检查选用仅支持 POSIX 的 QUIC 后端时的配置错误。
 - **原生执行，核心、HTTP/1 与 WebSocket**：使用 MinGW 的 Windows x86_64。
 - **模拟执行，核心、HTTP/1 与 WebSocket**：在 QEMU 用户模式下运行的 Linux armv7、riscv64、ppc64le 和 s390x。它们
   运行在宿主内核上，不能说明原生硬件上的表现或性能。
 - **仅编译，核心、HTTP/1 与 WebSocket**：Android（armeabi-v7a、arm64-v8a、x86_64；API 30）和 iOS arm64（真机与
   模拟器）。这些平台上的网络功能、应用集成和设备限制尚未验证。
 - **仅 Linux**：启用全部模块的 AddressSanitizer、UndefinedBehaviorSanitizer 与内存泄漏检查；启用
-  [头文件检查](build-options.zh.md#头文件自包含检查)单独构建并测试每个模块；两个 QUIC 后端之间相互交换数据。
+  [头文件检查](build-options.zh.md#头文件自包含检查)单独构建并测试每个模块；自研及 OpenSSL QUIC 后端分别与 ngtcp2 双向交换数据。
 
 这里的“支持”指“按上述方式构建和测试”，并不意味着性能相同。公开的性能数据来自本地 Linux 测量；见
 [性能](../performance/README.zh.md)。
@@ -86,8 +85,8 @@ C++ 命名模块（`--modules=y`）还需要 Clang 或 GCC 16；见[构建选项
 
 ## 仅限 POSIX 的功能
 
-- **QUIC 与 HTTP/3** 需要 POSIX 平台（Linux、macOS、FreeBSD）。为 Windows 或 MinGW 配置 `--quic=y` 或 `--http3=y`
-  会在获取任何包之前以配置错误终止。其他一切，包括 TLS、DNS 和 HTTP/2，都能在 Windows 上使用。
+- **ngtcp2 和 OpenSSL QUIC 后端**需要 Linux、macOS 或 FreeBSD。Windows 上选择 `--quic_backend=native`，
+  即可通过 PACE UDP 使用 QUIC 和 HTTP/3。
 - **io_uring** 仅限 Linux；在其他平台上 `--uring=y` 不起作用。
 - **Sanitizer**（`--sanitizers=y`）不用于 MSVC。
 

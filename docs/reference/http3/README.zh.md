@@ -1,4 +1,4 @@
-<!-- source-hash: 524689e1bbe0 -->
+<!-- source-hash: 73864897d3fa -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -13,8 +13,8 @@
 |:--|:--|:--|
 | `<pace/http3.hpp>` | `pace_http3` | `--http3=y`（同时启用 `--quic=y`） |
 
-本模块依赖 nghttp3 1.18.0 和 QUIC 模块（任一后端），定义 `PACE_HAS_HTTP3`，不使用 HTTP/1、HTTP/2 或 TLS 模块。与
-QUIC 一样只支持 POSIX。启用 `--dns=y` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
+本模块依赖 nghttp3 1.18.0 和 QUIC 模块（任一后端），定义 `PACE_HAS_HTTP3`，不使用 HTTP/1、HTTP/2 或 TLS 模块。Windows 上选择
+`--quic_backend=native`。启用 `--dns=y` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
 是 `pace.http3`。
 
 本模块有批量客户端（`async_exchange`、`async_get`），在你已建立的 QUIC 连接上发送请求；以及 URL 客户端（`fetch`、
@@ -146,6 +146,15 @@ task<void> serve(quic::listener& listener, http::handler handle, limits bounds =
 
 在 `listener` 上接受连接并逐一服务，直到监听器被关闭或调用被取消；随后取消并等待所有已接受的连接结束，再正常
 返回。监听器的服务端 context 需要证书和 ALPN `{"h3"}`。失败的握手或连接只结束它自己；引擎失败会传播。
+
+### 一次请求后的应用裸流
+
+双方约定完成一次 HTTP/3 请求后切换协议时，客户端使用 `exchange_for_handoff`，服务端使用
+`serve_for_handoff`。客户端得到 HTTP 响应和可选的 `handed_off_connection`。服务端在对端确认响应后取得交接对象。
+只有 2xx 响应允许交接。其他状态（含不安全早期请求的 425）会结束交换。
+
+在后续应用交换期间保留交接对象，它持有已经接收的 HTTP/3 流和原 QUIC 连接。收到响应后，客户端使用
+`handoff->transport.open_stream()`，服务端接受新的双向流。应用负责该流的帧格式，以及切换后才到达的对端单向流。
 
 ### URL 客户端
 

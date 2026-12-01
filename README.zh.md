@@ -1,4 +1,4 @@
-<!-- source-hash: 6ed2cdf85750 -->
+<!-- source-hash: 825b64ac58a6 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -92,7 +92,7 @@ int main()
 | [网络](docs/reference/net/README.zh.md) | `<pace/net.hpp>` | `pace_net` | runtime | 始终 | PACE：TCP、UDP |
 | [TLS](docs/reference/tls/README.zh.md) | `<pace/tls.hpp>` | `pace_tls` | net | `--tls=y` | OpenSSL 3 |
 | [DNS](docs/reference/dns/README.zh.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | — |
-| [QUIC](docs/reference/quic/README.zh.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | ngtcp2 或 OpenSSL QUIC |
+| [QUIC](docs/reference/quic/README.zh.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | PACE 自研、ngtcp2 或 OpenSSL QUIC |
 | [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | `pace_http` | runtime | 启用任一 HTTP 时 | PACE：消息、路由 |
 | [HTTP/1.1](docs/reference/http1/README.zh.md) | `<pace/http1.hpp>` | `pace_http1` | net、http | 默认开启 | PACE |
 | [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | `pace_http2` | net、http | `--http2=y` | nghttp2 |
@@ -101,7 +101,7 @@ int main()
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | 在 `pace_http1` 中 | http1 | 随 HTTP/1.1 | PACE：静态文件、反向代理、缓存、负载均衡 |
 
 **迈向 1.0：** TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 正在 PACE 内部重新实现，只从 OpenSSL 或 AWS-LC 取用
-密码学原语。各模块的 API 按当前状态记录，每完成一项重写就同步更新。QUIC 与 HTTP/3 目前需要 POSIX 系统，详见
+密码学原语。各模块的 API 按当前状态记录，每完成一项重写就同步更新。Windows 上的 QUIC 与 HTTP/3 请选用自研 QUIC 后端，详见
 [平台支持](docs/reference/platform-support.zh.md)。
 
 ## 安装
