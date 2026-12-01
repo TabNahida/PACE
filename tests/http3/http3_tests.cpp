@@ -621,6 +621,10 @@ void delayed_streams(const std::filesystem::path& certs)
     }
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+// The MSVC x64 optimizer stops with C1001 on this coroutine.
+#pragma optimize("", off)
+#endif
 pace::task<void> validation(fixture& test, bool& complete)
 {
     for (unsigned variant = 0; variant < 7; ++variant)
@@ -652,11 +656,14 @@ pace::task<void> validation(fixture& test, bool& complete)
                 break;
         }
         bool rejected = false;
-        // A named connection: the MSVC x64 optimizer crashed on the temporary inside this co_await.
-        pace::quic::connection connection(test.io, test.client);
         try
         {
-            (void)co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(batch), limits);
+            (void)co_await pace::http3::async_exchange(
+                pace::quic::connection(test.io, test.client),
+                "localhost",
+                std::move(batch),
+                limits
+            );
         }
         catch (const std::invalid_argument&)
         {
@@ -671,6 +678,9 @@ pace::task<void> validation(fixture& test, bool& complete)
     complete = true;
     test.io.stop();
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", on)
+#endif
 
 pace::task<void> silent_server(fixture& test, bool stop)
 {
