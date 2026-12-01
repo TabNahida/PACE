@@ -955,6 +955,10 @@ void connection_state::flush()
         refresh();
         return;
     }
+    // One time for the whole batch. A STREAM write refused by pacing must not be followed by a later-stamped
+    // write_pkt: that call passes the pacing deadline, clears it without sending the stream data and leaves
+    // only the idle timer armed.
+    const auto now = timestamp();
     std::size_t produced = 0;
     for (; produced < batch_size; ++produced)
     {
@@ -1018,7 +1022,7 @@ void connection_state::flush()
                 stream.id,
                 vectors.data(),
                 count,
-                timestamp()
+                now
             );
             if (consumed >= 0)
             {
@@ -1038,7 +1042,7 @@ void connection_state::flush()
         }
         if (!length)
         {
-            length = ngtcp2_conn_write_pkt(conn, &path.path, nullptr, packet.data(), packet.size(), timestamp());
+            length = ngtcp2_conn_write_pkt(conn, &path.path, nullptr, packet.data(), packet.size(), now);
         }
         if (length < 0)
         {
@@ -1057,7 +1061,7 @@ void connection_state::flush()
             break;
         }
     }
-    ngtcp2_conn_update_pkt_tx_time(conn, timestamp());
+    ngtcp2_conn_update_pkt_tx_time(conn, now);
     collect();
     refresh();
     if (produced == batch_size)

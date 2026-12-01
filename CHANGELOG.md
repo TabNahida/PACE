@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The ngtcp2 QUIC backend no longer stops sending stream data until the 30-second idle timeout when its pacing
+  deadline passes between two writes of one flush. Transfers stalled this way failed with `ERR_IDLE_CLOSE`.
+
 ## 1.0.0-alpha.5 — 2026-12-01
 
 Fifth pre-release: the native QUIC transport (P6). The opt-in engine (`--quic_backend=native`) runs QUIC v1/v2
