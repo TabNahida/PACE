@@ -850,6 +850,17 @@ task<std::vector<http::response>> run_client(
 {
     state.validate_batch(authority, requests);
     require_h3(transport);
+    // A handoff waits for its request stream to settle so the connection can be reused. After a
+    // rejection the server closes the connection, possibly before acknowledging the request.
+    const auto rejected = [&]
+    {
+        if (!handoff || state.responses.empty() || state.completed != state.responses.size())
+        {
+            return false;
+        }
+        const auto status = state.responses.front().status;
+        return status < 200 || status >= 300;
+    };
     try
     {
         co_await state.initialize(transport);
@@ -864,7 +875,7 @@ task<std::vector<http::response>> run_client(
             }
             progress = state.flush() || progress;
             state.acknowledge();
-            if (state.completed == state.responses.size() && (!handoff || state.streams.empty()))
+            if (state.completed == state.responses.size() && (!handoff || state.streams.empty() || rejected()))
             {
                 break;
             }
@@ -879,11 +890,20 @@ task<std::vector<http::response>> run_client(
         }
         co_return std::move(state.responses);
     }
+    catch (const std::system_error& error)
+    {
+        if (error.code() != std::errc::connection_aborted || !rejected())
+        {
+            transport.close(NGHTTP3_H3_INTERNAL_ERROR);
+            throw;
+        }
+    }
     catch (...)
     {
         transport.close(NGHTTP3_H3_INTERNAL_ERROR);
         throw;
     }
+    co_return std::move(state.responses);
 }
 
 task<bool> run_server(session& state, transport_connection& transport, http::handler handle, bool handoff)
