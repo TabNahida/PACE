@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         compiler: [gcc-15, gcc-16, clang-21]
-        backend: [openssl, ngtcp2]
+        backend: [openssl, ngtcp2, native]
     name: ${{ matrix.compiler }} / ${{ matrix.backend }} / C++20
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +69,23 @@ jobs:
         run: xmake -y
       - name: Test protocols and tutorials
         run: xmake test -v
+      - name: Exercise native QUIC failover over two Linux interfaces
+        if: matrix.compiler == 'clang-21' && matrix.backend == 'native'
+        run: sudo python3 tests/quic/multipath_netns.py build/linux/x86_64/release/pace_quic_tests
+      - name: Check out the P6 qlog CDDL (main schema 15 and QUIC events 14)
+        if: matrix.compiler == 'clang-21' && matrix.backend == 'native'
+        uses: actions/checkout@v4
+        with:
+          repository: quicwg/qlog
+          ref: 0f711e1902533bf144d394415b463e5eadffbe60
+          path: build/qlog-schemas
+          persist-credentials: false
+      - name: Validate native JSON sequences against IETF CDDL
+        if: matrix.compiler == 'clang-21' && matrix.backend == 'native'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qlog-venv"
+          "$RUNNER_TEMP/qlog-venv/bin/pip" install pycddl==0.6.4 cbor2==5.9.0
+          "$RUNNER_TEMP/qlog-venv/bin/python" tests/quic/check_qlog.py build/linux/x86_64/release/pace_quic_tests build/qlog-schemas
       - uses: actions/upload-artifact@v4
         if: matrix.compiler == 'clang-21'
         with:
@@ -101,3 +118,5 @@ jobs:
         run: |
           chmod +x peers/*/pace_quic_tests
           python3 tests/quic/quic_backend_interop.py peers/quic-peer-clang-21-openssl/pace_quic_tests peers/quic-peer-clang-21-ngtcp2/pace_quic_tests
+          python3 tests/quic/quic_backend_interop.py peers/quic-peer-clang-21-native/pace_quic_tests peers/quic-peer-clang-21-openssl/pace_quic_tests
+          python3 tests/quic/quic_backend_interop.py --native-reset --loss --resumption --rebinding peers/quic-peer-clang-21-native/pace_quic_tests peers/quic-peer-clang-21-ngtcp2/pace_quic_tests

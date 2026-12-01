@@ -1,0 +1,70 @@
+name: Native QUIC interop matrix
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  endpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native PACE endpoint
+        run: |
+          docker build -f tests/interop/quic/Dockerfile -t pace-qir:local .
+          docker save pace-qir:local | gzip -1 > "$RUNNER_TEMP/pace-qir.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pace-qir-image
+          path: ${{ runner.temp }}/pace-qir.tar.gz
+          retention-days: 1
+  interop:
+    needs: endpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        peer: [quic-go, ngtcp2, quiche, msquic, picoquic]
+        role: [client, server]
+    name: PACE ${{ matrix.role }} / ${{ matrix.peer }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read pinned runner revision
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          peers = json.load(open("tests/interop/peers.json"))["peers"]
+          print("QIR_REV=" + next(p["version"] for p in peers if p["name"] == "quic-interop-runner"))
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: quic-interop/quic-interop-runner
+          ref: ${{ env.QIR_REV }}
+          path: build/quic-interop-runner
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pace-qir-image
+          path: ${{ runner.temp }}
+      - name: Prepare simulator and capture tools
+        run: |
+          docker load -i "$RUNNER_TEMP/pace-qir.tar.gz"
+          sudo modprobe ip6table_filter
+          sudo add-apt-repository -y ppa:wireshark-dev/stable
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tshark
+          python3 -m venv "$RUNNER_TEMP/qir-venv"
+          "$RUNNER_TEMP/qir-venv/bin/pip" install -r build/quic-interop-runner/requirements.txt
+      - name: Run all interoperability cases
+        run: |
+          "$RUNNER_TEMP/qir-venv/bin/python" tests/interop/quic/run_pair.py \
+            --runner build/quic-interop-runner --peer "${{ matrix.peer }}" --role "${{ matrix.role }}" \
+            --output qir-result
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qir-${{ matrix.peer }}-pace-${{ matrix.role }}
+          path: |
+            qir-result/result.json
+            qir-result/logs/*/*/output.txt
+          if-no-files-found: error

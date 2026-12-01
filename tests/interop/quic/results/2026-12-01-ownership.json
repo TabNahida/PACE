@@ -1,0 +1,785 @@
+{
+  "runner": "6eefc1cd8ee7bf00a31ea902ffbfd420a6b83c2a",
+  "baseline": "2026-12-01-retest.json",
+  "baseline_sha256": "f7129014777417f5fad0717e10bcada5723a64fab0aab7df679430c35da3beb4",
+  "image": "sha256:adba1d352c24ee5ac8808f2890d2236851a10adcb7b2489e132b4ced1eea0e38",
+  "method": "Overlay only final image runs involving PACE on the previous complete matrix. Peer-only controls and the earlier image are evidence only. msquic client zerortt retains its prior verdict.",
+  "tested_final_image_cells": 26,
+  "counts": {
+    "succeeded": 196,
+    "unsupported": 17,
+    "failed": 7
+  },
+  "accepted": false,
+  "final_verdicts": {
+    "pace -> quic-go": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "unsupported",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "unsupported",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "unsupported"
+    },
+    "quic-go -> pace": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "unsupported",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "unsupported",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "failed"
+    },
+    "pace -> ngtcp2": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "succeeded",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "succeeded",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "failed"
+    },
+    "ngtcp2 -> pace": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "succeeded",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "succeeded",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "succeeded"
+    },
+    "pace -> quiche": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "unsupported",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "unsupported",
+      "rebind-port": "failed",
+      "rebind-addr": "failed",
+      "connectionmigration": "unsupported"
+    },
+    "quiche -> pace": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "unsupported",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "unsupported",
+      "ecn": "unsupported",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "unsupported",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "failed"
+    },
+    "pace -> msquic": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "unsupported",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "unsupported",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "succeeded",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "unsupported"
+    },
+    "msquic -> pace": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "failed",
+      "http3": "unsupported",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "unsupported",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "succeeded",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "failed"
+    },
+    "pace -> picoquic": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "succeeded",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "succeeded",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "succeeded"
+    },
+    "picoquic -> pace": {
+      "handshake": "succeeded",
+      "transfer": "succeeded",
+      "longrtt": "succeeded",
+      "chacha20": "succeeded",
+      "multiplexing": "succeeded",
+      "retry": "succeeded",
+      "resumption": "succeeded",
+      "zerortt": "succeeded",
+      "http3": "succeeded",
+      "blackhole": "succeeded",
+      "keyupdate": "succeeded",
+      "ecn": "succeeded",
+      "amplificationlimit": "succeeded",
+      "handshakeloss": "succeeded",
+      "transferloss": "succeeded",
+      "handshakecorruption": "succeeded",
+      "transfercorruption": "succeeded",
+      "ipv6": "succeeded",
+      "v2": "succeeded",
+      "rebind-port": "succeeded",
+      "rebind-addr": "succeeded",
+      "connectionmigration": "succeeded"
+    }
+  },
+  "runs": [
+    {
+      "source": "pace-p6-interop-20261130/ownership-pace-to-picoquic.json",
+      "stage": "ownership",
+      "client": "pace",
+      "server": "picoquic",
+      "start_time": 1796103380.299032,
+      "end_time": 1796103392.553362,
+      "results": {
+        "connectionmigration": "succeeded",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/ownership-pace-to-quiche.json",
+      "stage": "ownership",
+      "client": "pace",
+      "server": "quiche",
+      "start_time": 1796103298.01374,
+      "end_time": 1796103380.254115,
+      "results": {
+        "rebind-port": "failed",
+        "rebind-addr": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/ownership-picoquic-to-ngtcp2.json",
+      "stage": "ownership",
+      "client": "picoquic",
+      "server": "ngtcp2",
+      "start_time": 1796103273.933844,
+      "end_time": 1796103283.661236,
+      "results": {
+        "connectionmigration": "failed"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/ownership-picoquic-to-pace.json",
+      "stage": "ownership",
+      "client": "picoquic",
+      "server": "pace",
+      "start_time": 1796103392.590852,
+      "end_time": 1796103406.509889,
+      "results": {
+        "connectionmigration": "succeeded",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/ownership-quiche-to-pace.json",
+      "stage": "ownership",
+      "client": "quiche",
+      "server": "pace",
+      "start_time": 1796103283.707689,
+      "end_time": 1796103297.915047,
+      "results": {
+        "connectionmigration": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-msquic-20261201/ownership-msquic-to-pace.json",
+      "stage": "ownership",
+      "client": "msquic",
+      "server": "pace",
+      "start_time": 1796103298.977798,
+      "end_time": 1796103322.967322,
+      "results": {
+        "handshake": "succeeded",
+        "connectionmigration": "failed"
+      }
+    },
+    {
+      "source": "pace-p6-msquic-20261201/ownership-pace-to-msquic.json",
+      "stage": "ownership",
+      "client": "pace",
+      "server": "msquic",
+      "start_time": 1796103323.026608,
+      "end_time": 1796103341.459593,
+      "results": {
+        "handshake": "succeeded",
+        "transfer": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/ownership-ngtcp2-to-pace.json",
+      "stage": "ownership",
+      "client": "ngtcp2",
+      "server": "pace",
+      "start_time": 1796103312.033394,
+      "end_time": 1796103325.22983,
+      "results": {
+        "connectionmigration": "succeeded",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/ownership-pace-to-ngtcp2.json",
+      "stage": "ownership",
+      "client": "pace",
+      "server": "ngtcp2",
+      "start_time": 1796103298.1891,
+      "end_time": 1796103311.987959,
+      "results": {
+        "connectionmigration": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/ownership-pace-to-quic-go.json",
+      "stage": "ownership",
+      "client": "pace",
+      "server": "quic-go",
+      "start_time": 1796103337.881044,
+      "end_time": 1796103344.272443,
+      "results": {
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/ownership-quic-go-to-pace.json",
+      "stage": "ownership",
+      "client": "quic-go",
+      "server": "pace",
+      "start_time": 1796103325.280601,
+      "end_time": 1796103337.832945,
+      "results": {
+        "connectionmigration": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/verified27-pace-to-picoquic.json",
+      "stage": "verified27",
+      "client": "pace",
+      "server": "picoquic",
+      "start_time": 1796104019.533163,
+      "end_time": 1796104032.272983,
+      "results": {
+        "connectionmigration": "succeeded",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/verified27-pace-to-quiche.json",
+      "stage": "verified27",
+      "client": "pace",
+      "server": "quiche",
+      "start_time": 1796103935.912061,
+      "end_time": 1796104019.489447,
+      "results": {
+        "rebind-port": "failed",
+        "rebind-addr": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/verified27-picoquic-to-pace.json",
+      "stage": "verified27",
+      "client": "picoquic",
+      "server": "pace",
+      "start_time": 1796104032.313566,
+      "end_time": 1796104045.962146,
+      "results": {
+        "connectionmigration": "succeeded",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/verified27-quiche-to-pace.json",
+      "stage": "verified27",
+      "client": "quiche",
+      "server": "pace",
+      "start_time": 1796103707.0243,
+      "end_time": 1796103935.849308,
+      "results": {
+        "connectionmigration": "failed",
+        "http3": "succeeded",
+        "handshakeloss": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-msquic-20261201/verified27-msquic-to-pace.json",
+      "stage": "verified27",
+      "client": "msquic",
+      "server": "pace",
+      "start_time": 1796103727.556341,
+      "end_time": 1796103751.308924,
+      "results": {
+        "handshake": "succeeded",
+        "connectionmigration": "failed"
+      }
+    },
+    {
+      "source": "pace-p6-msquic-20261201/verified27-pace-to-msquic.json",
+      "stage": "verified27",
+      "client": "pace",
+      "server": "msquic",
+      "start_time": 1796103751.355004,
+      "end_time": 1796103769.913771,
+      "results": {
+        "handshake": "succeeded",
+        "transfer": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/verified27-ngtcp2-to-pace.json",
+      "stage": "verified27",
+      "client": "ngtcp2",
+      "server": "pace",
+      "start_time": 1796103740.615894,
+      "end_time": 1796103753.471414,
+      "results": {
+        "connectionmigration": "succeeded",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/verified27-pace-to-ngtcp2.json",
+      "stage": "verified27",
+      "client": "pace",
+      "server": "ngtcp2",
+      "start_time": 1796103727.608568,
+      "end_time": 1796103740.574821,
+      "results": {
+        "connectionmigration": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/verified27-pace-to-quic-go.json",
+      "stage": "verified27",
+      "client": "pace",
+      "server": "quic-go",
+      "start_time": 1796103766.298284,
+      "end_time": 1796103773.028077,
+      "results": {
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/verified27-quic-go-to-pace.json",
+      "stage": "verified27",
+      "client": "quic-go",
+      "server": "pace",
+      "start_time": 1796103753.511698,
+      "end_time": 1796103766.234566,
+      "results": {
+        "connectionmigration": "failed",
+        "http3": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/verified27-quic-go-to-picoquic.json",
+      "stage": "verified27",
+      "client": "quic-go",
+      "server": "picoquic",
+      "start_time": 1796103773.06422,
+      "end_time": 1796103784.168303,
+      "results": {
+        "connectionmigration": "failed"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/zero27-picoquic-to-pace.json",
+      "stage": "zero27",
+      "client": "picoquic",
+      "server": "pace",
+      "start_time": 1796104052.836904,
+      "end_time": 1796104060.228338,
+      "results": {
+        "zerortt": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-interop-20261130/zero27-quiche-to-pace.json",
+      "stage": "zero27",
+      "client": "quiche",
+      "server": "pace",
+      "start_time": 1796104046.007215,
+      "end_time": 1796104052.801495,
+      "results": {
+        "zerortt": "succeeded"
+      }
+    },
+    {
+      "source": "pace-p6-msquic-20261201/zero27-pace-to-msquic.json",
+      "stage": "zero27",
+      "client": "pace",
+      "server": "msquic",
+      "start_time": 1796104008.804514,
+      "end_time": 1796104015.289101,
+      "results": {
+        "zerortt": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/zero27-ngtcp2-to-pace.json",
+      "stage": "zero27",
+      "client": "ngtcp2",
+      "server": "pace",
+      "start_time": 1796104014.845039,
+      "end_time": 1796104020.959913,
+      "results": {
+        "zerortt": "succeeded"
+      }
+    },
+    {
+      "source": "rd08-build/zero27-quic-go-to-pace.json",
+      "stage": "zero27",
+      "client": "quic-go",
+      "server": "pace",
+      "start_time": 1796104008.355131,
+      "end_time": 1796104014.78844,
+      "results": {
+        "zerortt": "succeeded"
+      }
+    }
+  ],
+  "controls": {
+    "picoquic -> ngtcp2": "Both end-to-end file checks succeeded. The first packet from the server on the new tuple lacked PATH_CHALLENGE, the same runner assertion as PACE -> ngtcp2.",
+    "quic-go -> picoquic": "Additional rd08 run ended in a client inactivity timeout. It does not establish the preferred-address behavior. The file-complete control in the original baseline is the migration evidence."
+  },
+  "checks": {
+    "macos_native_quic": 74,
+    "linux_native_quic": 74,
+    "macos_native_http3": 14,
+    "linux_native_http3": 14,
+    "macos_legacy_http3": {
+      "openssl": 12,
+      "ngtcp2": 12
+    },
+    "qlog_schema_groups": 4,
+    "qvis_events": [
+      168,
+      118
+    ],
+    "trace_none_instruction_matches": 32,
+    "multipath_netns": "validated and transferred after failure with secondary socket bound to OS interface index",
+    "picoquic_path_1": "cross-validated and carried HQ request",
+    "windows": {
+      "toolchain": "LLVM-MinGW 20261117",
+      "targets": [
+        "x86_64",
+        "i686",
+        "aarch64"
+      ],
+      "native_quic_and_udp_translation_units_per_target": 19,
+      "runtime_verified": false
+    },
+    "benchmark_trials": [
+      {
+        "round": "1",
+        "implementation": "v061",
+        "mode": "latency",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "",
+        "VmHWM_KiB": "",
+        "status": "timeout: the monitored command dumped core"
+      },
+      {
+        "round": "1",
+        "implementation": "v061",
+        "mode": "bulk",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "497.949",
+        "VmHWM_KiB": "11300",
+        "status": "passed"
+      },
+      {
+        "round": "1",
+        "implementation": "native",
+        "mode": "latency",
+        "p50_us": "11.042",
+        "p99_us": "12.667",
+        "MiB_s": "",
+        "VmHWM_KiB": "10988",
+        "status": "passed"
+      },
+      {
+        "round": "1",
+        "implementation": "native",
+        "mode": "bulk",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "309.878",
+        "VmHWM_KiB": "11320",
+        "status": "passed"
+      },
+      {
+        "round": "2",
+        "implementation": "native",
+        "mode": "latency",
+        "p50_us": "11.417",
+        "p99_us": "17.083",
+        "MiB_s": "",
+        "VmHWM_KiB": "10972",
+        "status": "passed"
+      },
+      {
+        "round": "2",
+        "implementation": "native",
+        "mode": "bulk",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "309.716",
+        "VmHWM_KiB": "11324",
+        "status": "passed"
+      },
+      {
+        "round": "2",
+        "implementation": "v061",
+        "mode": "latency",
+        "p50_us": "10.001",
+        "p99_us": "19.208",
+        "MiB_s": "",
+        "VmHWM_KiB": "10824",
+        "status": "passed"
+      },
+      {
+        "round": "2",
+        "implementation": "v061",
+        "mode": "bulk",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "575.382",
+        "VmHWM_KiB": "11316",
+        "status": "passed"
+      },
+      {
+        "round": "3",
+        "implementation": "v061",
+        "mode": "latency",
+        "p50_us": "10.375",
+        "p99_us": "18.333",
+        "MiB_s": "",
+        "VmHWM_KiB": "10820",
+        "status": "passed"
+      },
+      {
+        "round": "3",
+        "implementation": "v061",
+        "mode": "bulk",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "570.753",
+        "VmHWM_KiB": "11324",
+        "status": "passed"
+      },
+      {
+        "round": "3",
+        "implementation": "native",
+        "mode": "latency",
+        "p50_us": "11.583",
+        "p99_us": "14.583",
+        "MiB_s": "",
+        "VmHWM_KiB": "10984",
+        "status": "passed"
+      },
+      {
+        "round": "3",
+        "implementation": "native",
+        "mode": "bulk",
+        "p50_us": "",
+        "p99_us": "",
+        "MiB_s": "309.691",
+        "VmHWM_KiB": "11320",
+        "status": "passed"
+      }
+    ],
+    "benchmark_medians": {
+      "native": {
+        "p50_us": 11.417,
+        "p99_us": 14.583,
+        "MiB_s": 309.716,
+        "VmHWM_KiB": 11320.0
+      },
+      "v061": {
+        "p50_us": 10.187999999999999,
+        "p99_us": 18.7705,
+        "MiB_s": 570.753,
+        "VmHWM_KiB": 11316.0
+      }
+    }
+  },
+  "source_sha256": {
+    "src/quic/transport/migration.cpp": "28a9a55b4675783064a4eb3ed5dcbd9cb967392f197420c7f8116d05624de024",
+    "src/quic/transport/socket.cpp": "08383c47a9ced231dd7bfb6e52731d3dd574143c52580a732853a1e47db3c573",
+    "src/quic/transport/pmtud.cpp": "35e4f81ffa6cd43d8d9208d99bf7e21e7daaf61d79664c8405e57ffdbc1712f3",
+    "src/quic/transport/multipath.cpp": "ec8d0949816ebb589caa3f9b979c503dced9ec5411038101d42f91016482fd27",
+    "src/quic/transport/ecn.cpp": "7c9366054a4acb568f8dd5ae8cf21680a32be5cd8ae4e65f6d39f4f54cc83116",
+    "src/quic/transport/handshake.cpp": "1ff031b174c08118ca68720d92bccfb6d97ec110020f6add231a0081b8a2872e",
+    "src/quic/transport/packets.cpp": "5cefdc29d2ba3b8620f44ea308d24c11258c7ae4b07891b09e7106185748409e",
+    "src/quic/transport/qlog.cpp": "bc97b8acc74561c531c2707e3abd073fe415afd905918d8c0bfe019fd7d756b7",
+    "src/quic/transport/streams.cpp": "fe9093321f7b49a559f219fa682ab86759cc7d681c65f993b8f07cb566bb817e",
+    "src/quic/transport/recovery.cpp": "bce6de7298db902c45b7949fd0a485d398dcec432ee6e45ba4b56c8ca9cdb7ca",
+    "src/quic/transport/handles.cpp": "08b66f8de4ec39f5fe69241e6858787d3366d3a7827949ec4db2f0f33688fa33",
+    "src/quic/transport/packet_counts.hpp": "c6975ccc44fb09fc77734efff46c26c47088c4ad26fdd5b540bd75f58996f877",
+    "src/quic/transport/qlog.hpp": "64133460edbf8c622085514ce7e7d42cb16d384b682bf979e335eec18aa14ac8",
+    "src/quic/transport/state.hpp": "65fdea3a3611ab676d790a8694b3b78cf177258921f6f6d94c0722e64308c0d4",
+    "src/quic/native/parameters.cpp": "4d0aca9defc176a55b148a7bfe291d60a9c4a40662fe81148ff1272aa6a46344",
+    "src/quic/native/wire.cpp": "82f32a8ad4761c1b4aae3b59f9091aaec4623da5ff5a4d4e2ce3bcf22203f6dd",
+    "src/quic/native/load_balancer.cpp": "b74a117eb4e405f05fb33ce307ce6aec4ab0c35b0567e9ecef902d45a6a4291a",
+    "src/quic/native/protection.cpp": "dd586bfce3b8675716000608eb7d24571fa23db9ef32861adfed4930fba86721",
+    "src/quic/native/frames.cpp": "0ba43f593d9b69e6808a47272a11f45b30dbef0bc7d4ba843ad4670a22962222",
+    "src/quic/native/congestion.cpp": "c1d401e479fdf3c9986d26682acabec513f9fd759cb02a2d3f96ad499a727868",
+    "src/quic/native/wire.hpp": "ee04407997978a91406d9678d5769217d60a44adde959a90f8e78855ac78ff97",
+    "src/http3/http3.cpp": "cb71ec82e6e68c7afa4e631f48cf5ef222e5160a32f499a6e8c4408968c2d045",
+    "src/net/udp.cpp": "8c3b8beeecaa571c901bf28081818ba0b41c9a2561f6fbe622ed0fa7cd671b81",
+    "src/net/ip_options.hpp": "1000a2566ab878a227ac660507dfd19c4d8a72a619d50899c9f77ae77287e1ea",
+    "include/pace/http3/protocol.hpp": "5c742e928cb889ae64febd8a2abdf1eaea1c7b1a2ffb3aca3412c7be730a546c",
+    "include/pace/quic/testing.hpp": "d112ee9be961f722463fc73db016a3801a442d00c5ddb876f67ca3d82a441e53",
+    "include/pace/quic/connection.hpp": "753988e023a822f4dc6e4521e1c715b6a2fe9ead8129992cef5c4dee971d1cbc",
+    "include/pace/quic/policies.hpp": "f0e7b027942abad60c945399a5d1c58ded7664b32b8762e240f15e9ef00a11f1",
+    "include/pace/quic/congestion.hpp": "3abc4cbbfd46639574ccb5cca0ba0615b6f83e6f9e572c889c7f7cd93783edba",
+    "include/pace/quic/qlog.hpp": "d056beff40002259660b111dc560ef5ec1738740450fa9e42df83b598e481027",
+    "include/pace/quic/load_balancer.hpp": "c9d36dcc14bb622b94596dfb4b2deda7ef0c67f1a656250035bd6eebdf39d903",
+    "include/pace/quic/engine_impl.hpp": "10f0cbd382d64ee90df0957bd66f65c19377a3b297237cf10c43aa1145db3e09",
+    "include/pace/quic/detail/handles.inc": "2fffb520b59c260c1b64996d5350a5e6153cbff9c695e4b417df5c57825ddded",
+    "include/pace/net/udp.hpp": "bf62fb63f1c13edfb30d4acdbc2678ed819354946eecf7f1d902569e9b606a20",
+    "tests/quic/engine_tests.cpp": "bb4ad8f31858dc5700b9b7b8482dcf650deb108d9ae0154de47479e6213b0f96",
+    "tests/http3/http3_tests.cpp": "53802f37dad17043fb23cee4e4d47ee522279f9901c7d5e03ae49dfb8993c8c9",
+    "tests/quic/multipath_netns.py": "0283ae54f1836391ebd2eaabd7a64cb1985d3d737320fef22018b2ead35727bc",
+    "tests/quic/quic_tests.cpp": "471cf69b53e648ca3efb7193a763a248d8964d81d03e501891a9820d6350947a",
+    "tests/interop/quic/endpoint.cpp": "bcd5cbe9696525bc5393d23bd9b50619487df15a195fd668f576bb1500511244"
+  }
+}
