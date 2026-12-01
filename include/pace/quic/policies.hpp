@@ -13,6 +13,7 @@
 #include <memory>
 #include <span>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace pace::quic
@@ -79,6 +80,10 @@ struct injected
     }
 };
 } // namespace io
+
+/// Satisfied when a policy set reads and writes datagrams through an application-owned port.
+template <class Policies>
+concept injected_io = std::is_same_v<typename Policies::packet_io, io::injected>;
 
 namespace path
 {

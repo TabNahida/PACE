@@ -18,17 +18,17 @@ struct engine_access
     template <class P, class MakeCid, class MakeTransform>
     static native::policy_factory factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
     {
-        using controller = P::congestion_control;
+        using controller = typename P::congestion_control;
         static_assert(cc::controller<controller>);
 
         struct path_state
         {
             controller cc;
-            [[no_unique_address]] P::path_control path;
-            [[no_unique_address]] P::scheduler scheduler;
+            [[no_unique_address]] typename P::path_control path;
+            [[no_unique_address]] typename P::scheduler scheduler;
         };
 
-        using packet_io = P::packet_io;
+        using packet_io = typename P::packet_io;
         constexpr bool receive_ancillary = requires(
             packet_io& io,
             io_context& loop,
@@ -134,8 +134,8 @@ struct engine_access
                 co_return co_await socket.send_to(data, std::move(to));
             }
 
-            [[no_unique_address]] P::packet_transform transform;
-            [[no_unique_address]] P::connection_id cid;
+            [[no_unique_address]] typename P::packet_transform transform;
+            [[no_unique_address]] typename P::connection_id cid;
             [[no_unique_address]] std::
                 conditional_t<std::is_same_v<typename P::trace, trace::qlog>, trace::none, typename P::trace> trace;
 
@@ -366,30 +366,30 @@ struct engine_access
     }
 };
 
-template <class P>
-basic_connection<P>::basic_connection(io_context& loop, const quic::context& cfg, io::injected port)
-requires std::is_same_v<typename P::packet_io, io::injected>
+template <class Policies>
+basic_connection<Policies>::basic_connection(io_context& loop, const quic::context& cfg, io::injected port)
+requires injected_io<Policies>
     : native::connection(
           loop,
           cfg,
-          engine_access::factory<P>([] { return typename P::connection_id{}; }, std::move(port))
+          engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
       )
 {
 }
 
-template <class P>
-basic_connection<P>::basic_connection(
+template <class Policies>
+basic_connection<Policies>::basic_connection(
     io_context& loop,
     const quic::context& cfg,
     io::injected port,
-    typename P::packet_transform transform
+    typename Policies::packet_transform transform
 )
-requires std::is_same_v<typename P::packet_io, io::injected>
+requires injected_io<Policies>
     : native::connection(
           loop,
           cfg,
-          engine_access::factory<P>(
-              [] { return typename P::connection_id{}; },
+          engine_access::factory<Policies>(
+              [] { return typename Policies::connection_id{}; },
               std::move(port),
               [transform = std::move(transform)] { return transform; }
           )
@@ -424,37 +424,37 @@ basic_connection<P>::basic_connection(native::connection c)
 }
 
 template <class P>
-P::congestion_control& basic_connection<P>::congestion()
+typename P::congestion_control& basic_connection<P>::congestion()
 {
-    return *static_cast<P::congestion_control*>(congestion_state());
+    return *static_cast<typename P::congestion_control*>(congestion_state());
 }
 
-template <class P>
-basic_endpoint<P>::basic_endpoint(io_context& loop, const quic::context& cfg, io::injected port)
-requires std::is_same_v<typename P::packet_io, io::injected>
+template <class Policies>
+basic_endpoint<Policies>::basic_endpoint(io_context& loop, const quic::context& cfg, io::injected port)
+requires injected_io<Policies>
     : native::listener(
           loop,
           udp::endpoint{},
           cfg,
-          engine_access::factory<P>([] { return typename P::connection_id{}; }, std::move(port))
+          engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
       )
 {
 }
 
-template <class P>
-basic_endpoint<P>::basic_endpoint(
+template <class Policies>
+basic_endpoint<Policies>::basic_endpoint(
     io_context& loop,
     const quic::context& cfg,
     io::injected port,
-    typename P::packet_transform transform
+    typename Policies::packet_transform transform
 )
-requires std::is_same_v<typename P::packet_io, io::injected>
+requires injected_io<Policies>
     : native::listener(
           loop,
           udp::endpoint{},
           cfg,
-          engine_access::factory<P>(
-              [] { return typename P::connection_id{}; },
+          engine_access::factory<Policies>(
+              [] { return typename Policies::connection_id{}; },
               std::move(port),
               [transform = std::move(transform)] { return transform; }
           )

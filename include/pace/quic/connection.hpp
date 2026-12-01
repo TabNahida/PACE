@@ -94,12 +94,12 @@ public:
     basic_connection(io_context&, const quic::context&);
     basic_connection(io_context&, const quic::context&, typename Policies::packet_transform);
     basic_connection(io_context&, const quic::context&, io::injected)
-    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+    requires injected_io<Policies>;
     basic_connection(io_context&, const quic::context&, io::injected, typename Policies::packet_transform)
-    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+    requires injected_io<Policies>;
 
     void inject(std::span<const std::byte> payload, udp::endpoint peer, udp::packet_info info = {})
-    requires std::is_same_v<typename Policies::packet_io, io::injected>
+    requires injected_io<Policies>
     {
         receive_external(payload, std::move(peer), info);
     }
@@ -109,7 +109,7 @@ public:
     {
     }
 
-    Policies::congestion_control& congestion();
+    typename Policies::congestion_control& congestion();
 };
 
 template <class Policies = default_policies>
@@ -118,12 +118,12 @@ class basic_endpoint : public native::listener
 public:
     basic_endpoint(io_context&, udp::endpoint, const quic::context&);
     basic_endpoint(io_context&, const quic::context&, io::injected)
-    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+    requires injected_io<Policies>;
     basic_endpoint(io_context&, const quic::context&, io::injected, typename Policies::packet_transform)
-    requires std::is_same_v<typename Policies::packet_io, io::injected>;
+    requires injected_io<Policies>;
 
     void inject(std::span<const std::byte> payload, udp::endpoint peer, udp::packet_info info = {})
-    requires std::is_same_v<typename Policies::packet_io, io::injected>
+    requires injected_io<Policies>
     {
         receive_external(payload, std::move(peer), info);
     }
