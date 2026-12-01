@@ -1,4 +1,4 @@
-<!-- source-hash: aab668f720ac -->
+<!-- source-hash: 27d102b1e260 -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -7,11 +7,11 @@
 
 基于 TCP 和 TLS 的 HTTP/1.0 与 HTTP/1.1：服务器、持久连接客户端、一次性调用与 URL 客户端，以及小巧的 `http::app`。内置 Content-Length 与 chunked 分帧、trailer、keep-alive 和严格的分帧校验。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http1.hpp>`（内容在 `<pace/http1/protocol.hpp>`） | `pace_http1` | `--http1=y`（默认） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http1.hpp>`（内容在 `<pace/http1/protocol.hpp>`） | `http1`（默认开启） |
 
-具名模块为 `pace.http1`。名字位于命名空间 `pace::http`（也可写作 `pace::http1`），与本模块使用的、与协议无关的[消息和路由器](../http/README.zh.md)放在一起。构建同时启用 `--tls=y`（`PACE_HAS_TLS`）时才有 HTTPS 重载；URL 中使用主机名需要 `--dns=y`。`pace_http1` 还包含[网关服务](../gateway/README.zh.md)，`<pace/http1.hpp>` 也声明了它们。
+具名模块为 `pace.http1`。名字位于命名空间 `pace::http`（也可写作 `pace::http1`），与本模块使用的、与协议无关的[消息和路由器](../http/README.zh.md)放在一起。构建同时启用 `tls = true`（`PACE_HAS_TLS`）时才有 HTTPS 重载；URL 中使用主机名需要 `dns = true`。`pace_http1` 还包含[网关服务](../gateway/README.zh.md)，`<pace/http1.hpp>` 也声明了它们。
 
 | 页面 | 内容 |
 |:--|:--|

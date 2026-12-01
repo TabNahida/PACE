@@ -9,7 +9,7 @@ reports failures through ordinary C++ exceptions. Add a target for a new file `t
 target("tasks")
     set_kind("binary")
     add_files("tasks.cpp")
-    add_deps("pace_runtime")
+    add_packages("pace")
 ```
 
 ## Start with a value, then introduce a wait

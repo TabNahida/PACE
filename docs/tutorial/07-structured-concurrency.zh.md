@@ -1,13 +1,13 @@
-<!-- source-hash: 5a7270b75ee5 -->
+<!-- source-hash: 7191dceb3f94 -->
 # 7. 结构化并发
 
 [English](07-structured-concurrency.md) · [学习路线](README.zh.md) · [上一章：UDP](06-udp.zh.md)
 
-要拿到一个响应，直接调用 `http::get(url)` 仍然最简单。当多个异步操作必须一起开始、一起结束时，就把它们放进一个任务组。本章链接 `pace_runtime`，从第二节起改为链接 `pace_http1`。
+要拿到一个响应，直接调用 `http::get(url)` 仍然最简单。当多个异步操作必须一起开始、一起结束时，就把它们放进一个任务组。第一节只需要运行时，第二节再加上 HTTP/1；默认的包两者都有。
 
 ## 启动两个任务并收集结果
 
-把这个完整程序保存为 `structured.cpp`，并添加一个依赖 `pace_runtime` 的 `structured` 目标。它就是配套程序 [`tutorial_structured.cpp`](../../examples/tutorial_structured.cpp)：
+把这个完整程序保存为 `structured.cpp`，并添加一个使用 `add_packages("pace")` 的 `structured` 目标。它就是配套程序 [`tutorial_structured.cpp`](../../examples/tutorial_structured.cpp)：
 
 ```cpp
 #include <pace/runtime.hpp>
@@ -66,7 +66,7 @@ int main()
 
 ## 用网络请求替换定时器
 
-包含 `<pace/http1.hpp>`，并把目标的依赖改为 `pace_http1`。在[第 1 章](01-install-and-first-program.zh.md)的 `hello` 服务器运行时，把任务组的函数体换成：
+包含 `<pace/http1.hpp>`；目标不用改，因为 HTTP/1 默认开启。在[第 1 章](01-install-and-first-program.zh.md)的 `hello` 服务器运行时，把任务组的函数体换成：
 
 ```cpp
 [](pace::task_group& group) -> pace::task<std::string>

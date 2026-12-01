@@ -2,9 +2,10 @@
 
 [中文](12-http2.zh.md) · [Learning path](README.md) · [Previous: WebSocket](11-websocket.md)
 
-HTTP/2 is optional: configure the `hello` project with `--http2=y` (xmake downloads nghttp2 the first time) and link
-`pace_http2`. Set up `h2_server` and `h2_client` targets the same way as the TCP pair in [chapter 5](05-tcp.md). This
-chapter starts with cleartext HTTP/2 with prior knowledge: there is no HTTP/1 upgrade step.
+HTTP/2 is optional: enable `http2 = true` in the `hello` project's `add_requires` and configure again (xmake
+downloads nghttp2 the first time). Set up `h2_server` and `h2_client` targets the same way as the TCP pair in
+[chapter 5](05-tcp.md). This chapter starts with cleartext HTTP/2 with prior knowledge: there is no HTTP/1 upgrade
+step.
 
 ## Keep the route, change the protocol
 
@@ -66,7 +67,7 @@ int main()
 ```
 
 `http2::get(url)` returns the response directly, with the same 30-second default budget as the HTTP/1 call. In a
-coroutine, write `co_await pace::http2::async_get(url)`. Hostnames need `--dns=y`; `https://` URLs need `--tls=y`.
+coroutine, write `co_await pace::http2::async_get(url)`. Hostnames need `dns = true`; `https://` URLs need `tls = true`.
 See [URL clients](../reference/http/clients.md).
 
 ## Verify, then add more requests

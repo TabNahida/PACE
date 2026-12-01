@@ -27,7 +27,7 @@ every coroutine on that reactor, so the coroutine form is the only correct choic
 no implicit deadline; they inherit cancellation and deadlines from the operation boundary they run in.
 
 The URL calls own their arguments, parse the URL lazily and choose DNS and TLS according to the build: a hostname
-needs `--dns=y` and `https` needs `--tls=y`, numeric `http` URLs work with the default build. They keep the
+needs `dns = true` and `https` needs `tls = true`, numeric `http` URLs work with the default package. They keep the
 protocol limits of the explicit API and add no retries, redirects, cookies or decompression, so their behavior is
 exactly that of one exchange. See the [tutorial](../tutorial/02-http-client.md) and the
 [client reference](../reference/http/clients.md).

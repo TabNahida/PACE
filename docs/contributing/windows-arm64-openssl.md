@@ -67,7 +67,7 @@ not evidence of recursive source-level calls.
 
 ## Scoped build correction
 
-The local `pace-openssl3-arm64` package (`xmake/openssl_arm64.lua`, selected in `xmake/packages.lua` only
+The local `pace-openssl3-arm64` package (`packages/p/pace-openssl3-arm64/xmake.lua`, selected in `xmake/packages.lua` only
 when building for Windows ARM64 with TLS or QUIC) inherits the upstream OpenSSL 3.5.7
 source URL, checksum and installer. Before calling that installer it changes
 the single `/Gs0 /GF /Gy` configuration entry to `/Gs4096 /GF /Gy`.

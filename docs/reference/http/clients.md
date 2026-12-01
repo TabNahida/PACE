@@ -8,14 +8,14 @@ One-shot HTTP calls that take an absolute `http://` or `https://` URL and return
 HTTP/2 and HTTP/3 each provide the same six names with the same argument order and the same ownership rules;
 the protocol is chosen by the namespace.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http1.hpp>` (namespace `pace::http`, alias `pace::http1`) | `pace_http1` | `--http1=y` (default) |
-| `<pace/http2.hpp>` (namespace `pace::http2`) | `pace_http2` | `--http2=y` |
-| `<pace/http3.hpp>` (namespace `pace::http3`) | `pace_http3` | `--http3=y` |
+| Header | Package config |
+|:--|:--|
+| `<pace/http1.hpp>` (namespace `pace::http`, alias `pace::http1`) | `http1` (on by default) |
+| `<pace/http2.hpp>` (namespace `pace::http2`) | `http2 = true` |
+| `<pace/http3.hpp>` (namespace `pace::http3`) | `http3 = true` |
 
-`https://` needs `--tls=y` for HTTP/1 and HTTP/2 (HTTP/3 always uses QUIC's TLS), and URLs with a host name need
-`--dns=y`. URLs with a numeric IPv4 or IPv6 address need neither.
+`https://` needs `tls = true` for HTTP/1 and HTTP/2 (HTTP/3 always uses QUIC's TLS), and URLs with a host name need
+`dns = true`. URLs with a numeric IPv4 or IPv6 address need neither.
 
 | Operation | Direct call, blocks this thread | Coroutine call, on a running context |
 |:--|:--|:--|
@@ -123,7 +123,7 @@ and the authority.
 ### Calls with an explicit trust configuration
 
 ```cpp
-// HTTP/1 and HTTP/2, with --tls=y: Trust is tls::context. HTTP/3: Trust is quic::context.
+// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is quic::context.
 response get(const Trust& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 response fetch(const Trust& trust, std::string url, request outgoing, blocking_options wait = {}, limits bounds = {});
 task<response> async_get(io_context& context, const Trust& trust, std::string url, limits bounds = {});

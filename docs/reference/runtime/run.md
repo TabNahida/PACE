@@ -7,11 +7,11 @@
 `pace::run` runs one task to completion on a fresh `io_context` on the calling thread and returns its result; the
 helpers next to it find the context a task is running on and turn an async call into a blocking one.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/run.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/this_context.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/blocking.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/run.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/this_context.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/blocking.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 `run` creates no threads and keeps no global loop: each call has its own context, which ends when the call
 returns.

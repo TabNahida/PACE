@@ -1,4 +1,4 @@
-<!-- source-hash: b115f36c8c68 -->
+<!-- source-hash: 0ba1f6d67bc7 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -7,13 +7,13 @@
 
 PACE 支持在 TCP 流或其他[字节流](../net/README.zh.md#byte_stream)上验证对端、按域名选择服务端证书、执行 STARTTLS 升级以及按 ClientHello 路由。
 
-| 头文件 | 构建目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/tls.hpp>` | `pace_tls` | `--tls=y` |
-| `<pace/tls.hpp>` | `pace_tls_native` | `--native_tls=y` |
-| `<pace/crypto.hpp>` | `pace_crypto` | 任一 TLS 选项 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/tls.hpp>` | `tls = true`（OpenSSL 流） |
+| `<pace/tls.hpp>` | `native_tls = true`（原生流） |
+| `<pace/crypto.hpp>` | `tls = true` 或 `native_tls = true` |
 
-现有的 `pace_tls` 流使用 libssl，启用时定义 `PACE_HAS_TLS`。原生流由 PACE 实现 TLS 协议，启用时定义 `PACE_HAS_NATIVE_TLS`。两者均支持 TLS 1.2 和 1.3。构建使用 OpenSSL 3.5.7 或 AWS-LC 5.12.0。启用 `--modules=y` 后可以导入命名模块 `pace.tls` 与 `pace.crypto`。
+现有的 OpenSSL 流（`tls = true`）使用 libssl，启用时定义 `PACE_HAS_TLS`。原生流由 PACE 实现 TLS 协议，启用时定义 `PACE_HAS_NATIVE_TLS`。两者均支持 TLS 1.2 和 1.3。构建使用 OpenSSL 3.5.7 或 AWS-LC 5.12.0。启用 `modules = true` 后可以导入命名模块 `pace.tls` 与 `pace.crypto`。
 
 仓库中的示例 `examples/tutorial_tls.cpp` 使用 `tests/certs` 中的测试证书验证一条回环 TLS 连接。这些证书和私钥是
 公开的测试素材，绝不能用作部署凭据；测试 CA 只加载到示例的客户端配置中。
@@ -28,7 +28,7 @@ xmake run tutorial_tls
 
 默认原生客户端共享首次使用时加载的只读系统信任根快照。进程运行期间如需重新导入系统信任根，可显式构造新的 `crypto::trust_store`。
 
-通过 `--native_tls=y` 构建 `pace_tls_native` 和 `pace_crypto`。原生引擎负责记录层和握手状态机，`--crypto=openssl`（默认）或 `--crypto=aws-lc` 在编译时选择密码后端。`--tls=y` 继续提供现有的 `pace_tls` 流。现有 QUIC 传输后端依赖 OpenSSL。
+启用 `native_tls = true` 即可使用原生流，它会一并带上密码库（`<pace/crypto.hpp>`）。原生引擎负责记录层和握手状态机，`crypto` config 取 `"openssl"`（默认）或 `"aws-lc"`，在编译时选择密码后端。`tls = true` 继续提供现有的 OpenSSL 流。现有 QUIC 传输后端依赖 OpenSSL。
 
 ```sh
 xmake f -m release --tls=y --native_tls=y --crypto=openssl --tests=y -y
@@ -36,7 +36,7 @@ xmake build
 xmake test
 ```
 
-`tls::config` 默认使用系统信任库，协商 TLS 1.2 或 1.3，首个 ClientHello 提供 X25519MLKEM768 和 X25519。设 `hybrid = false` 可使用经典密钥交换。服务端通过 `identity` 提供证书，或用 `select_identity` 按 SNI 选择证书。客户端可配置 CA、证书或 SPKI pin，以及验证回调。`record_size_limit` 限制协商后接收的受保护记录大小。`--certificate_compression=zlib` 或 `brotli` 启用 TLS 1.3 证书压缩。 原生服务端证书可搭配 PEM/DER 私钥或外部签名回调。
+`tls::config` 默认使用系统信任库，协商 TLS 1.2 或 1.3，首个 ClientHello 提供 X25519MLKEM768 和 X25519。设 `hybrid = false` 可使用经典密钥交换。服务端通过 `identity` 提供证书，或用 `select_identity` 按 SNI 选择证书。客户端可配置 CA、证书或 SPKI pin，以及验证回调。`record_size_limit` 限制协商后接收的受保护记录大小。设置 `certificate_compression = "zlib"` 或 `"brotli"` 启用 TLS 1.3 证书压缩。 原生服务端证书可搭配 PEM/DER 私钥或外部签名回调。
 
 ```cpp
 pace::tls::config cfg;

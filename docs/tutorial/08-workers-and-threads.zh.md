@@ -1,9 +1,9 @@
-<!-- source-hash: 84bbb82e24f9 -->
+<!-- source-hash: cb4e6e334049 -->
 # 8. 工作线程与线程
 
 [English](08-workers-and-threads.md) · [学习路线](README.zh.md) · [上一章：结构化并发](07-structured-concurrency.zh.md)
 
-到目前为止，一个线程只运行一个事件循环。本章把独立的工作交给两个事件循环，再在应用自己拥有的线程上运行事件循环。把这个完整程序保存为 `workers.cpp`，并添加一个依赖 `pace_runtime` 的 `workers` 目标：
+到目前为止，一个线程只运行一个事件循环。本章把独立的工作交给两个事件循环，再在应用自己拥有的线程上运行事件循环。把这个完整程序保存为 `workers.cpp`，并添加一个使用 `add_packages("pace")` 的 `workers` 目标：
 
 ```cpp
 #include <pace/runtime.hpp>

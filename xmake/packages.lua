@@ -12,7 +12,7 @@ if has_config("tls") or native_tls or enable_quic then
     if get_config("crypto") == "aws-lc" then
         add_requires("aws-lc v5.12.0", {system = false})
     elseif is_plat("windows") and is_arch("arm64") then
-        includes("openssl_arm64.lua")
+        includes(path.join(os.scriptdir(), "../packages/p/pace-openssl3-arm64/xmake.lua"))
         add_requires("pace-openssl3-arm64 3.5.7", {alias = "openssl3", system = false})
     else
         add_requires("openssl3 3.5.7", {configs = openssl_configs})
@@ -20,7 +20,7 @@ if has_config("tls") or native_tls or enable_quic then
 end
 if enable_quic and not native_quic and (get_config("quic_backend") == "ngtcp2" or native_tls) then
     if is_plat("bsd") then
-        includes("ngtcp2_bsd.lua")
+        includes(path.join(os.scriptdir(), "../packages/p/pace-ngtcp2-bsd/xmake.lua"))
         add_requires("pace-ngtcp2-bsd 1.26.0", {alias = "ngtcp2", system = false, configs = {openssl = "openssl3"}})
         add_requireconfs("pace-ngtcp2-bsd.openssl3", {version = "3.5.7", override = true})
     else

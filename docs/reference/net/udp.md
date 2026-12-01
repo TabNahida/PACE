@@ -7,12 +7,12 @@
 `pace::udp` provides nonblocking UDP sockets bound to an `io_context`, owning send and receive helpers, and
 one-call request/reply helpers.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/net/udp.hpp>` (included by `<pace/net.hpp>`) | `pace_net` | none (always built) |
+| Header | Package config |
+|:--|:--|
+| `<pace/net/udp.hpp>` (included by `<pace/net.hpp>`) | always included |
 
 Endpoints are numeric IPv4 or IPv6 addresses; resolve host names with the [DNS module](../dns/README.md). UDP keeps
-message boundaries but does not guarantee delivery, order or uniqueness. With `--modules=y` the names are exported
+message boundaries but does not guarantee delivery, order or uniqueness. With `modules = true` the names are exported
 by `import pace.net;`. The checked-in example is `examples/tutorial_udp.cpp` (`xmake run tutorial_udp`).
 
 ## Adoption, packet information and batches

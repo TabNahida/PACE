@@ -1,4 +1,4 @@
-<!-- source-hash: 14c2170ffad1 -->
+<!-- source-hash: 35506044607a -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -8,9 +8,9 @@
 net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP、TLS 与 QUIC 流共同满足的 `pace::byte_stream`
 概念、适用于任何字节流的通用辅助函数，以及文本与字节之间的零拷贝视图。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/net.hpp>` | `pace_net` | 无（始终构建） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/net.hpp>` | 始终包含 |
 
 `<pace/net.hpp>` 包含本模块的全部头文件：
 
@@ -22,7 +22,7 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 | `<pace/net/tcp.hpp>` | `pace::tcp`：`endpoint`、`stream`、`listener`、`connect`、`listen`、`exchange` | [TCP](tcp.zh.md) |
 | `<pace/net/udp.hpp>` | `pace::udp`：`endpoint`、`socket`、`datagram`、`packet`、`open`、`bind`、`exchange`、`send` | [UDP](udp.zh.md) |
 
-`pace_net` 依赖 `pace_runtime`，除 C++ 标准库和操作系统的套接字 API 之外没有其他依赖。启用 `--modules=y` 时，
+`pace_net` 依赖 `pace_runtime`，除 C++ 标准库和操作系统的套接字 API 之外没有其他依赖。启用 `modules = true` 时，
 `import pace.net;` 导出这些页面中的名字；`io_context`、`task`、`run` 还需要 `import pace.runtime;`，或者直接用
 `import pace;` 导入全部。
 

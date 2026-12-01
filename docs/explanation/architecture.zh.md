@@ -1,4 +1,4 @@
-<!-- source-hash: 494f0866fca5 -->
+<!-- source-hash: 23a1f2b208b6 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -21,22 +21,23 @@ flowchart BT
     E --> A
 ```
 
-| 层 | 模块 | 总头文件 | xmake 目标 | 构建选项 |
+| 层 | 模块 | 总头文件 | xmake 目标 | 包 config |
 |---|---|---|---|---|
-| 0，核心 | runtime | `<pace/runtime.hpp>` | `pace_runtime` | 始终构建 |
-| 1，核心 | net | `<pace/net.hpp>` | `pace_net` | 始终构建 |
-| 2，可选 | tls、dns、quic | `<pace/tls.hpp>`、`<pace/dns.hpp>`、`<pace/quic.hpp>` | `pace_tls`、`pace_dns`、`pace_quic` | `--tls=y`、`--dns=y`、`--quic=y` |
-| 3 | http | `<pace/http.hpp>` | `pace_http`（仅头文件） | 始终构建 |
-| 3，默认开启 | http1、gateway | `<pace/http1.hpp>`、`<pace/gateway.hpp>` | `pace_http1` | `--http1=y` |
-| 3，可选 | http2、http3 | `<pace/http2.hpp>`、`<pace/http3.hpp>` | `pace_http2`、`pace_http3` | `--http2=y`、`--http3=y` |
-| 3，默认开启 | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `--websocket=y` |
+| 0，核心 | runtime | `<pace/runtime.hpp>` | `pace_runtime` | 始终包含 |
+| 1，核心 | net | `<pace/net.hpp>` | `pace_net` | 始终包含 |
+| 2，可选 | tls、dns、quic | `<pace/tls.hpp>`、`<pace/dns.hpp>`、`<pace/quic.hpp>` | `pace_tls`、`pace_dns`、`pace_quic` | `tls = true`、`dns = true`、`quic = true` |
+| 3 | http | `<pace/http.hpp>` | `pace_http`（仅头文件） | 始终包含 |
+| 3，默认开启 | http1、gateway | `<pace/http1.hpp>`、`<pace/gateway.hpp>` | `pace_http1` | `http1`（默认开启） |
+| 3，可选 | http2、http3 | `<pace/http2.hpp>`、`<pace/http3.hpp>` | `pace_http2`、`pace_http3` | `http2 = true`、`http3 = true` |
+| 3，默认开启 | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `websocket`（默认开启） |
 
 所有模块的布局相同。公开头文件位于 `include/pace/<module>/`，另有一个总头文件 `<pace/<module>.hpp>` 包含全部
 内容；实现只从 `src/<module>/` 编译；模块的 xmake 目标只安装自己的头文件，只链接自己依赖的模块，因此
 `xmake build pace_tls` 只构建运行时、网络和 TLS。只供实现使用的头文件放在实现旁边的 `src/<module>/` 中，
 既不安装，也不属于 API；公开头文件中没有 `detail` 命名空间或目录。`<pace/pace.hpp>` 包含本次构建启用的全部
-模块，仅头文件的目标 `pace` 链接全部模块并安装 `<pace/pace.hpp>`。它不会生成一个整体的 `libpace.a`：应用通过 xmake 的依赖图链接各个静态库。
-只需要一部分功能的使用者可以写 `add_deps("pace_net")` 并包含 `<pace/net.hpp>`。
+模块，仅头文件的目标 `pace` 链接全部模块并安装 `<pace/pace.hpp>`。它不会生成一个整体的 `libpace.a`：`pace` 包为每个启用的模块安装一个静态库，
+`add_packages("pace")` 按依赖顺序链接它们。应用用包 config 选择模块，从不写这些目标的名字；只需要一部分功能的使用者
+可以关闭默认模块，例如用 `{http1 = false, websocket = false}` 只保留运行时和网络，并包含 `<pace/net.hpp>`。
 
 `pace_http` 包含 HTTP/1、HTTP/2 和 HTTP/3 共用的部分：`<pace/http/types.hpp>` 中的消息类型，以及
 `<pace/http/router.hpp>` 中的 router 和 handler 适配器。因此 HTTP/2 和 HTTP/3 不依赖 HTTP/1 解析器。
@@ -46,13 +47,13 @@ HTTP/1 模块（`<pace/http1/protocol.hpp>`）包含 HTTP/1 的客户端和服�
 
 HTTP/1 和 WebSocket 默认开启，可以关闭；所有需要第三方库的模块默认关闭。TLS 使用 OpenSSL，
 HTTP/2 使用 nghttp2，HTTP/3 在 QUIC 模块之上使用 nghttp3。QUIC 默认使用 ngtcp2 加 OpenSSL；
-`--quic_backend=openssl` 改用 OpenSSL 原生 QUIC。两种 QUIC 后端都不依赖 TCP 上的 TLS 模块，HTTP/3 也既不依赖
+`quic_backend = "openssl"` 改用 OpenSSL 原生 QUIC。两种 QUIC 后端都不依赖 TCP 上的 TLS 模块，HTTP/3 也既不依赖
 HTTP/1，也不依赖 HTTP/2。QUIC 和 HTTP/3 需要 POSIX；Windows 构建会拒绝这些选项。参见
 [平台矩阵](../reference/platform-support.zh.md)和[构建选项](../reference/build-options.zh.md)。
 核心网络层不依赖任何上层协议。缓冲区所有权通过 span、视图和持有数据的消息 body 明确表达；没有单独的缓冲区
 分配器模块。
 
-使用 `--modules=y` 时，每个模块同时也是一个 C++20 命名模块（`import pace.runtime;`、`import pace.net;`、
+使用 `modules = true` 时，每个模块同时也是一个 C++20 命名模块（`import pace.runtime;`、`import pace.net;`、
 `import pace.http;`、`import pace.http1;`、`import pace.gateway;`、`import pace.tls;` 等），构建在 `pace_module`
 目标中。每个命名模块只导出自己的名字，所以导入 `pace.net` 的代码还要导入 `pace.runtime`；`import pace;` 导入全部。
 模块接口由 `modules/exports.json` 生成，重新导出头文件中的同一批声明，因此使用头文件和使用模块的代码共享同一个
@@ -91,7 +92,7 @@ flowchart LR
 只有任务的循环在没有注册任何描述符时会跳过零超时的原生轮询，但每一轮仍会检查收件箱和定时器。
 一旦某个 socket 有了注册，就恢复正常的就绪轮询。
 
-可选的[阶段 profiling](../../benchmarks/profiling.md)（`--profiling=y`）和[组件微基准](../../benchmarks/components.md)
+可选的[阶段 profiling](../../benchmarks/profiling.md)（`profiling = true`）和[组件微基准](../../benchmarks/components.md)
 把操作本身的开销与内核等待分开。profiling 默认关闭，做性能对比测量时必须保持关闭。
 
 ## 就绪通知后端
@@ -102,7 +103,7 @@ flowchart LR
 | macOS / FreeBSD，64 位 | `kqueue`，`EV_ONESHOT` 读/写过滤器 | `EVFILT_USER` |
 | Windows 64 位，build 20348+ | IOCP socket 状态通知 | `PostQueuedCompletionStatus` |
 | Windows 兼容路径 / x86 | `WSAPoll` 就绪数组 | 非阻塞 UDP 回环 socket |
-| Linux 可选 `--uring=y` | io_uring 一次性 poll | 非阻塞 `eventfd` |
+| Linux 可选 `uring = true` | io_uring 一次性 poll | 非阻塞 `eventfd` |
 
 内部轮询器产生带有可读、可写和错误标志的令牌。在 Linux 上，反应器在相继的协程等待之间保留匹配的兴趣，
 并在下一次轮询前调和有变化的订阅。恢复后的读者可以不调用 `epoll_ctl` 就重新等待；真正空闲的方向会在轮询前移除，

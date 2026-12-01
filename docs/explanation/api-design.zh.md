@@ -1,4 +1,4 @@
-<!-- source-hash: c47029673e2a -->
+<!-- source-hash: fdfdad972288 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -24,8 +24,8 @@ worker 池、隐藏的全局上下文或宏 DSL。本页说明简短调用背后
 调用阻塞形式会抛出 `std::logic_error`：在那里阻塞会卡住该反应器上的所有协程，所以协程形式是唯一正确的选择。
 协程形式没有隐含的截止时间，它们从所在的操作边界继承取消和截止时间。
 
-URL 调用持有自己的参数，惰性解析 URL，并按构建配置选择 DNS 和 TLS：主机名需要 `--dns=y`，`https` 需要
-`--tls=y`，数字地址的 `http` URL 在默认构建下即可使用。它们沿用显式 API 的协议限额，不增加重试、重定向、
+URL 调用持有自己的参数，惰性解析 URL，并按构建配置选择 DNS 和 TLS：主机名需要 `dns = true`，`https` 需要
+`tls = true`，数字地址的 `http` URL 在默认的包中即可使用。它们沿用显式 API 的协议限额，不增加重试、重定向、
 cookie 或解压，因此行为与一次交换完全相同。参见[教程](../tutorial/02-http-client.zh.md)和
 [客户端参考](../reference/http/clients.zh.md)。
 

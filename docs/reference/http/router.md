@@ -7,9 +7,9 @@
 `make_handler` turns an ordinary callable into an `http::handler`, and `router` dispatches requests to such
 handlers by exact method and path. Both work with the HTTP/1, HTTP/2 and HTTP/3 servers.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | `pace_http` (header-only) | none; always available |
+| Header | Package config |
+|:--|:--|
+| `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | always included (header-only) |
 
 `<pace/http1.hpp>` includes it too. The router is a small exact-match dispatcher: there are no path parameters,
 wildcards, regular expressions, URL decoding, middleware or automatic `OPTIONS` replies.

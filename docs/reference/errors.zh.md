@@ -1,4 +1,4 @@
-<!-- source-hash: 7199e331ab19 -->
+<!-- source-hash: 4ddd78ef02b0 -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -8,9 +8,9 @@
 PACE 默认用异常报告失败。等待一个任务时，会重新抛出该任务抛出的异常，因此错误像普通 C++ 异常一样沿 `co_await`
 链传递。各模块页面列出各自操作的错误；本页说明它们共同使用的几类错误。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| 标准库 `<system_error>`、`<stdexcept>`；模块特有的类型见 `<pace/http.hpp>`、`<pace/websocket.hpp>`、`<pace/dns.hpp>` | — | — |
+| 头文件 | 包 config |
+|:--|:--|
+| 标准库 `<system_error>`、`<stdexcept>`；模块特有的类型见 `<pace/http.hpp>`、`<pace/websocket.hpp>`、`<pace/dns.hpp>` | — |
 
 ## 类型
 

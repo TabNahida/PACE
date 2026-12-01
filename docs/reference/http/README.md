@@ -7,9 +7,9 @@
 The protocol-independent part of HTTP: the request and response types, the handler type and the router that
 HTTP/1, HTTP/2 and HTTP/3 all use, so one handler serves every protocol version.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http.hpp>` | `pace_http` (header-only) | none; always available |
+| Header | Package config |
+|:--|:--|
+| `<pace/http.hpp>` | always included (header-only) |
 
 The named module is `pace.http`. Everything is in namespace `pace::http`; `pace::http1` is an alias of the same
 namespace. The module has no network code. Each protocol module adds its own server and clients on top of these

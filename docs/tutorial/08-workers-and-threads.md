@@ -3,8 +3,8 @@
 [中文](08-workers-and-threads.zh.md) · [Learning path](README.md) · [Previous: structured concurrency](07-structured-concurrency.md)
 
 So far one thread ran one event loop. This chapter gives independent work to two event loops, then runs a loop on a
-thread your application owns. Save this complete program as `workers.cpp`, with a `workers` target that depends on
-`pace_runtime`:
+thread your application owns. Save this complete program as `workers.cpp`, with a `workers` target that uses
+`add_packages("pace")`:
 
 ```cpp
 #include <pace/runtime.hpp>

@@ -3,7 +3,7 @@
 [中文](09-graceful-shutdown.zh.md) · [Learning path](README.md) · [Previous: workers and threads](08-workers-and-threads.md)
 
 Before writing a long-running server, try a small cancellation experiment. Save this complete program as
-`shutdown.cpp`, with a `shutdown` target that depends on `pace_runtime`, then build and run it:
+`shutdown.cpp`, with a `shutdown` target that uses `add_packages("pace")`, then build and run it:
 
 ```cpp
 #include <pace/runtime.hpp>

@@ -1,4 +1,4 @@
-<!-- source-hash: 3734274784ba -->
+<!-- source-hash: e999605fdb6a -->
 # 运行时
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,12 +9,12 @@
 同步入口 `pace::run`、取消、截止时间、结构化任务组，以及 context 之间的 channel、snapshot 和 `on()`。其他所有模块都构建在它之上，
 它没有第三方依赖。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime.hpp>` | `pace_runtime` | 始终构建 |
-| `<pace/pace.hpp>` | `pace` | 始终构建；包含本次构建启用的模块 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime.hpp>` | 始终包含 |
+| `<pace/pace.hpp>` | 始终包含；包含本次构建启用的模块 |
 
-使用 C++ 命名模块（`--modules=y`）时，`import pace.runtime;` 导出本模块面向应用的名字，`import pace;` 导出所有模块。
+使用 C++ 命名模块（`modules = true`）时，`import pace.runtime;` 导出本模块面向应用的名字，`import pace;` 导出所有模块。
 
 ### 页面
 

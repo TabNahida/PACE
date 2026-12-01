@@ -1,19 +1,19 @@
-<!-- source-hash: 383b1e5cbddd -->
+<!-- source-hash: bb4eb097a1a2 -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
 
 网络地址告诉你连到哪里，TLS 对端名告诉你要校验哪个身份。两者要分开：解析出的 IP 地址并不能代替原来的主机名。
 
-这两个模块都是可选的。开始之前，用它们重新配置 `hello` 项目；xmake 第一次会下载 OpenSSL：
+这两个模块都是可选的。开始之前，在 `hello` 项目的 `xmake.lua` 中启用它们，然后重新配置；xmake 第一次会下载 OpenSSL：
 
-```sh
-xmake f -m release --tests=n --examples=n --dns=y --tls=y -y
+```lua
+add_requires("pace", {configs = {dns = true, tls = true}})
 ```
 
 ## 从确定性的解析开始
 
-把这个完整程序保存为 `resolve.cpp`，并添加一个依赖 `pace_dns` 的 `resolve` 目标：
+把这个完整程序保存为 `resolve.cpp`，并添加一个带 `add_packages("pace")` 的 `resolve` 目标：
 
 ```cpp
 #include <pace/dns.hpp>
@@ -49,7 +49,7 @@ int main()
 
 ## 打开 TLS 流之前配置信任
 
-链接 `pace_tls`（如果做 HTTPS 则链接 `pace_http1`，启用 TLS 时它会一并带上 TLS）。本地练习使用 PACE 源码中公开的测试 CA 和 localhost 证书：
+`tls` config 带来 TLS，以及 HTTP/1 客户端和服务器中的 HTTPS。本地练习使用 PACE 源码中公开的测试 CA 和 localhost 证书，例如第 1 章中克隆的那份源码：
 
 ```cpp
 pace::tls::context server_config(pace::tls::role::server), client_config;
@@ -59,7 +59,7 @@ server_config.set_alpn_protocols({"pace-demo"});
 client_config.set_alpn_protocols({"pace-demo"});
 ```
 
-这些路径相对于 PACE 源码目录。`xmake run` 在构建目录中启动程序，所以请在 `hello` 目录下用 `xmake run -w third_party/PACE <target>` 运行，或者改用绝对路径。部署时请使用你自己的证书链、私钥和信任根。不要为了让示例连通而关闭校验。context 在首次使用之前就要配置完整：某个流使用过它之后，再调用设置函数会抛出异常。在借用 context 的操作完成之前保持它存活；流本身共享其状态的所有权。
+这些路径相对于 PACE 源码目录。`xmake run` 在构建目录中启动程序，所以请在 `hello` 目录下用 `xmake run -w <PACE 源码目录> <target>` 运行，或者改用绝对路径。部署时请使用你自己的证书链、私钥和信任根。不要为了让示例连通而关闭校验。context 在首次使用之前就要配置完整：某个流使用过它之后，再调用设置函数会抛出异常。在借用 context 的操作完成之前保持它存活；流本身共享其状态的所有权。
 
 ## 升级 TCP 连接任务
 
@@ -101,8 +101,7 @@ xmake run tutorial_dns
 
 ## 通过 TLS 发送 DNS 查询
 
-使用 `--dns=y --native_tls=y` 配置，并在目标中添加 `add_deps("pace_dns_encrypted")`。
-在运行于 `io_context` 的任务中构造并复用一个解析器。用 DNS 运营方提供的地址和名称替换示例值。
+在 `add_requires` 中启用 `{dns = true, native_tls = true}`；包随后会包含加密 DNS 传输。在运行于 `io_context` 的任务中构造并复用一个解析器。用 DNS 运营方提供的地址和名称替换示例值。
 
 ```cpp
 pace::dns::resolver resolver(pace::this_context(), {

@@ -1,4 +1,4 @@
-<!-- source-hash: c7a732eccfa4 -->
+<!-- source-hash: 0ec851098a22 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -59,7 +59,7 @@ HTTP/2 配置 ALPN `h2`，HTTP/1 在协商时用 `http/1.1`，裸 TLS 则使用�
 ## HTTP/2 与 HTTP/3
 
 `async_get` 为一次 GET 持有一个连接。要多路复用，就在同一个连接上把多个持有数据的请求一起提交给
-`http2::async_exchange` 或 `http3::async_exchange`（`<pace/http2.hpp>`，目标 `pace_http2`，`--http2=y`）：
+`http2::async_exchange` 或 `http3::async_exchange`（`<pace/http2.hpp>`，`http2 = true`）：
 
 ```cpp
 std::vector<pace::http::request> requests(2);

@@ -8,12 +8,12 @@
 built on nghttp2. Requests and responses are the protocol-independent `http::request` and `http::response` of
 [`<pace/http.hpp>`](../http/README.md); bodies are buffered.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http2.hpp>` | `pace_http2` | `--http2=y`; the TLS forms also need `--tls=y` |
+| Header | Package config |
+|:--|:--|
+| `<pace/http2.hpp>` | `http2 = true`; the TLS forms also need `tls = true` |
 
 The module depends on nghttp2 1.70.0 and defines `PACE_HAS_HTTP2`. It does not use the HTTP/1 module. With
-`--dns=y` the URL client resolves host names; otherwise URLs need numeric addresses. The C++ named module is
+`dns = true` the URL client resolves host names; otherwise URLs need numeric addresses. The C++ named module is
 `pace.http2`.
 
 The module has two kinds of client: a batch client (`async_exchange`, `async_get`) that sends requests over a
@@ -133,11 +133,11 @@ must hold 1 to `max_concurrent_streams` requests and fit `max_requests_per_conne
 reset or is incomplete, the whole call throws: there is no partial result and no retry.
 
 The TCP form speaks HTTP/2 prior knowledge: it starts with the connection preface, with no HTTP/1.1 `Upgrade: h2c`.
-The TLS form (`--tls=y`) needs a stream whose verified handshake negotiated ALPN `h2`: configure the client
+The TLS form (`tls = true`) needs a stream whose verified handshake negotiated ALPN `h2`: configure the client
 `tls::context` with `set_alpn_protocols({"h2"})` before connecting.
 
 ```cpp
-template <class Transport> // tcp::stream, or tls::stream with --tls=y
+template <class Transport> // tcp::stream, or tls::stream with tls = true
 task<http::response> async_get(Transport transport, std::string authority, std::string target = "/",
                                limits bounds = {});
 ```
@@ -185,7 +185,7 @@ http::response get(std::string url, blocking_options wait = {}, limits bounds = 
 http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
                     blocking_options wait = {}, limits bounds = {});
 
-// With --tls=y: the caller's TLS configuration, for https:// only.
+// With tls = true: the caller's TLS configuration, for https:// only.
 task<http::response> async_fetch(io_context&, const tls::context&, std::string url, http::request,
                                  limits bounds = {});
 task<http::response> async_get(io_context& io, const tls::context& trust, std::string url, limits bounds = {});
@@ -195,7 +195,7 @@ http::response get(const tls::context& trust, std::string url, blocking_options 
 ```
 
 Each call opens one connection, sends one request and returns its response. `http://` URLs use prior knowledge;
-`https://` URLs use TLS with the system trust store and ALPN `h2` (an `https://` URL without `--tls=y` throws
+`https://` URLs use TLS with the system trust store and ALPN `h2` (an `https://` URL without `tls = true` throws
 `std::system_error` with `std::errc::not_supported`). A caller-supplied `tls::context` must set ALPN `{"h2"}`
 itself and outlive the call. These calls share their URL, request and deadline rules with the HTTP/1 and HTTP/3
 URL clients; see [URL clients](../http/clients.md). The blocking forms run on a private context and throw

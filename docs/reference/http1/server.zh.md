@@ -1,4 +1,4 @@
-<!-- source-hash: 86b2e9b7ac75 -->
+<!-- source-hash: ba405d3c317b -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -7,9 +7,9 @@
 
 `serve` 在监听器上接受连接，并为每个请求运行处理器；`serve_connection` 服务一条已经打开的连接。处理器有两种形式：缓冲式的 `handler`，以及配合 `server_options` 使用的 `server_handler`，后者增加了读取正文之前的准入、按请求的正文上限、接收与写出截止时间，以及由 `body_source` 流式产生的响应。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http1.hpp>` | `pace_http1` | `--http1=y`（默认）；`tls::stream` 与 `tls::context` 重载需要 `--tls=y` |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http1.hpp>` | `http1`（默认开启）；`tls::stream` 与 `tls::context` 重载需要 `tls = true` |
 
 请求是缓冲的：在限制范围内收齐整个请求（包括正文和 trailer）之后才运行处理器。消息规则和分帧错误见 [HTTP/1 页面](README.zh.md)。
 

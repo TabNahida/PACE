@@ -1,13 +1,13 @@
-<!-- source-hash: 96feda534fe3 -->
+<!-- source-hash: 01a29115f17a -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
 
-`http::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `pace_http1` 提供（HTTP/1 默认启用），声明在 `<pace/gateway.hpp>` 中，而 `<pace/http1.hpp>` 已经包含了它。
+`http::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启），声明在 `<pace/gateway.hpp>` 中，而 `<pace/http1.hpp>` 已经包含了它。
 
 ## 挂载一个目录
 
-创建 `public/index.html`，内容为 `<h1>Hello from PACE</h1>`。保存为 `gateway.cpp`，并添加一个依赖 `pace_http1` 的 `gateway` 目标：
+创建 `public/index.html`，内容为 `<h1>Hello from PACE</h1>`。保存为 `gateway.cpp`，并添加一个使用 `add_packages("pace")` 的 `gateway` 目标：
 
 ```cpp
 #include <pace/http1.hpp>
@@ -24,7 +24,7 @@ int main()
 
 ## 添加反向代理
 
-再运行一个 PACE 程序作为 9000 端口上的 API 服务器（`api.cpp`，另一个依赖 `pace_http1` 的目标）：
+再运行一个 PACE 程序作为 9000 端口上的 API 服务器（`api.cpp`，另一个使用 `add_packages("pace")` 的目标）：
 
 ```cpp
 #include <pace/http1.hpp>

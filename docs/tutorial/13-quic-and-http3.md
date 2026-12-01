@@ -6,12 +6,13 @@ QUIC adds authenticated, reliable streams on top of UDP. HTTP/3 then adds HTTP f
 on those streams. Build one layer at a time: raw UDP datagrams are not QUIC, and arbitrary bytes on a QUIC stream are
 not HTTP/3 messages.
 
-Both modules are optional. `--http3=y` enables QUIC and fetches nghttp3. Select the QUIC backend with
-`--quic_backend=ngtcp2` (the default), `openssl`, or `native`. On Windows select `native`.
+Both modules are optional. `http3 = true` enables QUIC and fetches nghttp3. Select the QUIC backend with the
+`quic_backend` config: `"ngtcp2"` (the default), `"openssl"` or `"native"`. On Windows select `"native"`.
 
 ## Start with one HTTP/3 URL
 
-Configure with `--http3=y` and link `pace_http3`. With an HTTP/3 service whose certificate OpenSSL's default trust store accepts:
+Enable `http3 = true` in `add_requires` and configure again. With an HTTP/3 service whose certificate OpenSSL's
+default trust store accepts:
 
 ```cpp
 #include <pace/http3.hpp>
@@ -31,7 +32,7 @@ service and shows the QUIC streams underneath; a URL request needs none of that 
 
 ## Configure identities and the application protocol
 
-Configure with `--quic=y`, link `pace_quic` and include `<pace/quic.hpp>`. Create a server and a client
+Enable `quic = true` (`http3 = true` already includes it) and include `<pace/quic.hpp>`. Create a server and a client
 `quic::context`, with the test certificate, key and CA from [chapter 10](10-tls-and-dns.md), and set ALPN
 `pace-demo` on both sides:
 
@@ -87,7 +88,7 @@ own copy, try two streams, and check that a FIN on the first does not close the 
 
 ## Let HTTP/3 own the protocol streams
 
-Configure with `--http3=y`, link `pace_http3`, and change both ALPN lists to `h3`. The request, response and router
+Enable `http3 = true` and change both ALPN lists to `h3`. The request, response and router
 types from [chapter 3](03-http-server.md) still apply:
 
 ```cpp
@@ -129,8 +130,8 @@ and ownership rules.
 
 ## Write a complete single-request service
 
-Create `h3_server` and `h3_client` targets as in [chapter 5](05-tcp.md), both depending on `pace_http3`. The test
-certificate paths are relative to the PACE checkout, so start both programs with `xmake run -w third_party/PACE`
+Create `h3_server` and `h3_client` targets as in [chapter 5](05-tcp.md), both with `add_packages("pace")`. The test
+certificate paths are relative to the PACE checkout, so start both programs with `xmake run -w <PACE checkout>`
 from the `hello` directory, as in [chapter 10](10-tls-and-dns.md). First the server:
 
 ```cpp
@@ -196,7 +197,7 @@ int main()
 }
 ```
 
-Start `xmake run -w third_party/PACE h3_server`, then `xmake run -w third_party/PACE h3_client` in another
+Start `xmake run -w <PACE checkout> h3_server`, then `xmake run -w <PACE checkout> h3_client` in another
 terminal. Expect `200 ok` and both programs to exit. Start the server
 again for the next request. To accept connections in a loop, replace
 `serve_connection(co_await listener.accept(), routes)` with `serve(listener, routes)`. The test certificates are for

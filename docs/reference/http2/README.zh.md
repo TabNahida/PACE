@@ -1,4 +1,4 @@
-<!-- source-hash: 4b47e40b3b39 -->
+<!-- source-hash: f33a96ac1d2a -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,11 +9,11 @@
 已验证 TLS 之上。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的 `http::request` 和
 `http::response`；消息体完整缓冲。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http2.hpp>` | `pace_http2` | `--http2=y`；TLS 形式还需要 `--tls=y` |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http2.hpp>` | `http2 = true`；TLS 形式还需要 `tls = true` |
 
-本模块依赖 nghttp2 1.70.0，定义 `PACE_HAS_HTTP2`，不使用 HTTP/1 模块。启用 `--dns=y` 后 URL 客户端会解析主机名，
+本模块依赖 nghttp2 1.70.0，定义 `PACE_HAS_HTTP2`，不使用 HTTP/1 模块。启用 `dns = true` 后 URL 客户端会解析主机名，
 否则 URL 中必须是数字地址。对应的 C++ 命名模块是 `pace.http2`。
 
 本模块有两类客户端：批量客户端（`async_exchange`、`async_get`）在你已打开的连接上发送请求；URL 客户端
@@ -126,11 +126,11 @@ task<std::vector<http::response>> async_exchange(tls::stream transport, std::str
 1 到 `max_concurrent_streams` 个请求，并且不超过 `max_requests_per_connection`。任何一个流失败、被重置或不完整，
 整个调用都会抛出异常：没有部分结果，也不会重试。
 
-TCP 形式使用 HTTP/2 prior knowledge：直接以连接前言开始，不经过 HTTP/1.1 `Upgrade: h2c`。TLS 形式（`--tls=y`）
+TCP 形式使用 HTTP/2 prior knowledge：直接以连接前言开始，不经过 HTTP/1.1 `Upgrade: h2c`。TLS 形式（`tls = true`）
 要求流已完成验证握手并协商出 ALPN `h2`：连接前用 `set_alpn_protocols({"h2"})` 配置客户端 `tls::context`。
 
 ```cpp
-template <class Transport> // tcp::stream, or tls::stream with --tls=y
+template <class Transport> // tcp::stream, or tls::stream with tls = true
 task<http::response> async_get(Transport transport, std::string authority, std::string target = "/",
                                limits bounds = {});
 ```
@@ -177,7 +177,7 @@ http::response get(std::string url, blocking_options wait = {}, limits bounds = 
 http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
                     blocking_options wait = {}, limits bounds = {});
 
-// With --tls=y: the caller's TLS configuration, for https:// only.
+// With tls = true: the caller's TLS configuration, for https:// only.
 task<http::response> async_fetch(io_context&, const tls::context&, std::string url, http::request,
                                  limits bounds = {});
 task<http::response> async_get(io_context& io, const tls::context& trust, std::string url, limits bounds = {});
@@ -187,7 +187,7 @@ http::response get(const tls::context& trust, std::string url, blocking_options 
 ```
 
 每次调用打开一条连接，发送一个请求并返回其响应。`http://` URL 使用 prior knowledge；`https://` URL 使用系统信任库
-和 ALPN `h2` 的 TLS（未启用 `--tls=y` 时，`https://` URL 会抛出 `std::errc::not_supported` 的
+和 ALPN `h2` 的 TLS（未启用 `tls = true` 时，`https://` URL 会抛出 `std::errc::not_supported` 的
 `std::system_error`）。调用方提供的 `tls::context` 必须自行设置 ALPN `{"h2"}`，并比调用活得更久。这些调用与
 HTTP/1、HTTP/3 的 URL 客户端共用 URL、请求和截止时间规则，见 [URL 客户端](../http/clients.zh.md)。阻塞形式在私有
 context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。

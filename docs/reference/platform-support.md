@@ -9,7 +9,7 @@ I/O backend each one uses, and the platform-specific types and behavior of the p
 
 | Platform | Architectures run in CI | Modules | I/O backends |
 |:--|:--|:--|:--|
-| Linux | x86_64, aarch64, i386 (32-bit process) | All | epoll (default), io_uring (`--uring=y`) |
+| Linux | x86_64, aarch64, i386 (32-bit process) | All | epoll (default), io_uring (`uring = true`) |
 | macOS | x86_64, arm64 | All | kqueue |
 | FreeBSD | x86_64 | All | kqueue |
 | Windows (MSVC) | x64, x86, arm64 | All (native QUIC) | IOCP socket notifications, WSAPoll |
@@ -47,7 +47,7 @@ The other workflows build and test with the compilers of their runners:
 | Linux armv7, riscv64, ppc64le, s390x (emulated) | Ubuntu 24.04 cross GCC |
 | Android, iOS (compile only) | NDK 27 Clang, Xcode Clang |
 
-C++ named modules (`--modules=y`) additionally need Clang or GCC 16; see [build options](build-options.md).
+C++ named modules (`modules = true`) additionally need Clang or GCC 16; see [build options](build-options.md).
 
 ## What CI checks
 
@@ -77,7 +77,7 @@ Each `io_context` uses one readiness backend. With `io_backend::automatic` (the 
 
 | Platform | Automatic choice | Other choices |
 |:--|:--|:--|
-| Linux | epoll | io_uring, when built with `--uring=y` |
+| Linux | epoll | io_uring, when built with `uring = true` |
 | macOS, FreeBSD | kqueue | — |
 | Windows, 64-bit | IOCP socket notifications (`ProcessSocketNotifications`) where Windows provides them, otherwise WSAPoll | WSAPoll |
 | Windows, 32-bit | WSAPoll | — |
@@ -89,8 +89,8 @@ the platform does not have throws `std::system_error` with `std::errc::not_suppo
 ## POSIX-only features
 
 - **ngtcp2 and OpenSSL QUIC backends** require Linux, macOS or FreeBSD. On Windows select
-  `--quic_backend=native` for QUIC and HTTP/3 over PACE UDP.
-- **io_uring** is Linux only; `--uring=y` does nothing elsewhere.
+  `quic_backend = "native"` for QUIC and HTTP/3 over PACE UDP.
+- **io_uring** is Linux only; `uring = true` does nothing elsewhere.
 - **Sanitizers** (`--sanitizers=y`) are not applied with MSVC.
 
 ## Native socket handles

@@ -1,4 +1,4 @@
-<!-- source-hash: 3ec0d05d446e -->
+<!-- source-hash: 12522606645e -->
 # `pace::runtime`
 
 [English](runtime.md) · [运行时](README.zh.md)
@@ -7,9 +7,9 @@
 
 `runtime` 持有固定数量、彼此独立的 `io_context`，并让每个 context 在自己的线程上运行。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/runtime.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/runtime.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 这些 context 是分片而不是线程池：task 留在应用交给它的那个 context 上。没有工作窃取，不会自动分发 task，
 不绑定 CPU，也没有单独的阻塞工作池。

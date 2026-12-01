@@ -1,4 +1,4 @@
-<!-- source-hash: 7b28a4c801ae -->
+<!-- source-hash: fce796c69df1 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -7,14 +7,14 @@
 
 `pace::tcp` 提供绑定到 `io_context` 的非阻塞 TCP 客户端与服务器套接字，以及一次调用完成请求/应答的辅助函数。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/net/tcp.hpp>`（由 `<pace/net.hpp>` 包含） | `pace_net` | 无（始终构建） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/net/tcp.hpp>`（由 `<pace/net.hpp>` 包含） | 始终包含 |
 
 端点是数字形式的 IPv4 或 IPv6 地址，不会隐式解析主机名。`tcp::stream` 是一个
 [`pace::byte_stream`](README.zh.md#byte_stream)：它以 `std::byte` span 读写，因此文本要经过
 [`pace::as_bytes` 和 `pace::as_writable_bytes`](README.zh.md#as_bytesas_writable_bytes-与-as_text)，通用的
-[`pace::write` 和 `pace::read_exact`](README.zh.md#函数) 也可用于它。启用 `--modules=y` 时，这些名字由
+[`pace::write` 和 `pace::read_exact`](README.zh.md#函数) 也可用于它。启用 `modules = true` 时，这些名字由
 `import pace.net;` 导出。
 
 ## 原生套接字与连接选项

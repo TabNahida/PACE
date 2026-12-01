@@ -3,7 +3,7 @@
 [中文](06-udp.zh.md) · [Learning path](README.md) · [Previous: TCP](05-tcp.md)
 
 UDP keeps datagram boundaries but promises neither delivery nor order. This chapter builds a UDP client and an echo
-server; both link `pace_net`.
+server; both need only the networking module, which every build of the package includes.
 
 ## Write a direct client
 
@@ -89,7 +89,7 @@ for _, name in ipairs({"udp_client", "udp_server"}) do
     target(name)
         set_kind("binary")
         add_files(name .. ".cpp")
-        add_deps("pace_net")
+        add_packages("pace")
 end
 ```
 

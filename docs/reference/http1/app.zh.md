@@ -1,4 +1,4 @@
-<!-- source-hash: e8e1c765e08e -->
+<!-- source-hash: f41b0e16e301 -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -7,9 +7,9 @@
 
 `http::app` 汇集路由、静态目录和反向代理，然后通过 HTTP/1 提供服务：用 `run` 在调用线程上运行，用 `run_workers` 在多个工作线程上运行，或用 `serve` 作为 task 运行在你已有的 context 上。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http1.hpp>` | `pace_http1` | `--http1=y`（默认） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http1.hpp>` | `http1`（默认开启） |
 
 `app` 只是 [`router`](../http/router.zh.md)、[`static_files`、`reverse_proxy`](../gateway/README.zh.md) 和缓冲式 [`serve`](server.zh.md) 之上的薄层。它不安装信号处理器，不会自行启动后台线程，也没有中间件、路径参数或 URL 解码。
 

@@ -80,27 +80,27 @@ int main()
 
 The client call blocks its thread with a 30-second default deadline and returns an owned response; inside a
 coroutine, `co_await pace::http::async_get(url)` does the same without blocking. The server runs its event loop on
-the calling thread until stopped. Both link one target: `add_deps("pace_http1")`.
+the calling thread until stopped. Both need only the package's default modules.
 [Write them step by step →](docs/tutorial/02-http-client.md)
 
 ## Modules
 
-Link only what you use. Every module has its own umbrella header and xmake target; `pace` and `<pace/pace.hpp>`
-bring in every enabled module.
+Enable only what you use. Every module has its own umbrella header and is a config of the `pace` package, the
+way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 
-| Module | Header | Target | Builds on | Option | Implementation today |
-|:--|:--|:--|:--|:--|:--|
-| [Runtime](docs/reference/runtime/README.md) | `<pace/runtime.hpp>` | `pace_runtime` | — | always | PACE: tasks, timers, epoll / kqueue / IOCP / io_uring reactors |
-| [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | `pace_net` | runtime | always | PACE: TCP, UDP |
-| [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | `pace_tls` | net | `--tls=y` | OpenSSL 3 |
-| [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | `pace_dns` | net | `--dns=y` | — |
-| [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | `pace_quic` | net | `--quic=y` | PACE native, ngtcp2 or OpenSSL QUIC |
-| [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | `pace_http` | runtime | with any HTTP | PACE: messages, routing |
-| [HTTP/1.1](docs/reference/http1/README.md) | `<pace/http1.hpp>` | `pace_http1` | net, http | default on | PACE |
-| [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | `pace_http2` | net, http | `--http2=y` | nghttp2 |
-| [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | `pace_http3` | quic, http | `--http3=y` | nghttp3 |
-| [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | `pace_websocket` | net | default on | PACE |
-| [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | in `pace_http1` | http1 | with HTTP/1.1 | PACE: static files, reverse proxy, cache, balancing |
+| Module | Header | Builds on | Package config | Implementation today |
+|:--|:--|:--|:--|:--|
+| [Runtime](docs/reference/runtime/README.md) | `<pace/runtime.hpp>` | — | always | PACE: tasks, timers, epoll / kqueue / IOCP / io_uring reactors |
+| [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | runtime | always | PACE: TCP, UDP |
+| [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | net | `tls = true` | OpenSSL 3 |
+| [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | net | `dns = true` | PACE |
+| [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | net | `quic = true` | PACE native, ngtcp2 or OpenSSL QUIC |
+| [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | runtime | with any HTTP | PACE: messages, routing |
+| [HTTP/1.1](docs/reference/http1/README.md) | `<pace/http1.hpp>` | net, http | `http1`, default on | PACE |
+| [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | net, http | `http2 = true` | nghttp2 |
+| [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | nghttp3 |
+| [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
+| [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: static files, reverse proxy, cache, balancing |
 
 **On the way to 1.0:** TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are being reimplemented inside PACE, with only
 cryptographic primitives taken from OpenSSL or AWS-LC. The API of each module is documented as it is today and
@@ -110,26 +110,31 @@ updated as each rewrite lands. For QUIC and HTTP/3 on Windows, select the native
 ## Install
 
 You need [xmake](https://xmake.io/) and a C++20 compiler; [platform support](docs/reference/platform-support.md)
-lists the compilers and systems CI tests. Add PACE to your project, for example as `third_party/PACE`, and depend on the modules you use:
+lists the compilers and systems CI tests. This repository is also an xmake package repository: add it, require
+`pace` with the modules you use, and link the package.
 
 ```lua
 set_languages("cxx20")
-includes("third_party/PACE")
+add_rules("mode.debug", "mode.release")
+add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_requires("pace", {configs = {tls = true, dns = true, http2 = true, http3 = true}})
 
 target("app")
     set_kind("binary")
     add_files("main.cpp")
-    add_deps("pace_http1")
+    add_packages("pace")
 ```
 
 ```sh
-xmake f -m release -y                                     # HTTP/1.1 and WebSocket, no third-party dependencies
-xmake f -m release --tls=y --dns=y --http2=y --http3=y -y # every protocol; xmake fetches OpenSSL, …
+xmake f -m release -y
 xmake -y
 ```
 
-C++20 named modules are available with `--modules=y`: `import pace;`, or one module at a time such as
-`import pace.runtime;` and `import pace.net;`. [Build options →](docs/reference/build-options.md)
+Without `configs`, the package has HTTP/1.1 and WebSocket and needs no third-party library; the first build with
+TLS, HTTP/2 or HTTP/3 fetches OpenSSL, nghttp2 and the rest. `add_requires("pace 1.0.0-alpha.5", …)` pins a
+release. xmake's own repository still serves the 0.6 releases; the 1.0 package moves there once the API is frozen.
+C++20 named modules are available with `modules = true`: `import pace;`, or one module at a time such as
+`import pace.runtime;` and `import pace.net;`. [Package configs and build options →](docs/reference/build-options.md)
 
 ## Documentation
 

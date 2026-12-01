@@ -1,0 +1,50 @@
+name: Package
+# Installs this commit through packages/p/pace, as an application following the install guide would, and
+# links one entry point of every enabled module.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  consumer:
+    name: ${{ matrix.id }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {id: linux-default, os: ubuntu-24.04, configs: ''}
+          - {id: linux-ngtcp2, os: ubuntu-24.04, configs: 'tls=true,native_tls=true,dns=true,http2=true,http3=true'}
+          - {id: linux-modules, os: ubuntu-24.04, toolchain: clang, configs: 'tls=true,dns=true,http2=true,http3=true,quic_backend=native,modules=true'}
+          - {id: macos-native-aws-lc, os: macos-15, configs: 'tls=true,dns=true,http2=true,http3=true,quic_backend=native,crypto=aws-lc'}
+          - {id: windows-native, os: windows-2025, configs: 'tls=true,native_tls=true,dns=true,http2=true,http3=true,quic_backend=native'}
+    env:
+      PACE_PACKAGE_SOURCEDIR: ${{ github.workspace }}
+      PACE_PACKAGE_CONFIGS: ${{ matrix.configs }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a compiler with a C++ module scanner
+        if: matrix.toolchain == 'clang'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 clang-tools-18
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+          actions-cache-folder: '.xmake-cache'
+      - name: Install PACE as a package and build the consumer
+        working-directory: tests/package
+        run: |
+          xmake f -P . -c -m release ${{ matrix.toolchain && format('--toolchain={0}', matrix.toolchain) || '' }} -y
+          xmake -P . -y
+      - name: Run the consumers
+        working-directory: tests/package
+        shell: bash
+        run: |
+          xmake run -P . consumer
+          if [[ "$PACE_PACKAGE_CONFIGS" == *modules=true* ]]; then xmake run -P . module_consumer; fi

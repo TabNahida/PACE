@@ -6,13 +6,13 @@
 
 PACE supports verified clients, per-name server certificates, STARTTLS and ClientHello routing over a TCP stream or any other [byte stream](../net/README.md#byte_stream).
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/tls.hpp>` | `pace_tls` | `--tls=y` |
-| `<pace/tls.hpp>` | `pace_tls_native` | `--native_tls=y` |
-| `<pace/crypto.hpp>` | `pace_crypto` | Either TLS option |
+| Header | Package config |
+|:--|:--|
+| `<pace/tls.hpp>` | `tls = true` (OpenSSL stream) |
+| `<pace/tls.hpp>` | `native_tls = true` (native stream) |
+| `<pace/crypto.hpp>` | `tls = true` or `native_tls = true` |
 
-The existing `pace_tls` stream uses libssl and defines `PACE_HAS_TLS`. The native stream implements the TLS protocol in PACE and defines `PACE_HAS_NATIVE_TLS`. Both support TLS 1.2 and 1.3. The build pins OpenSSL 3.5.7 or AWS-LC 5.12.0. With `--modules=y`, the corresponding named modules are `pace.tls` and `pace.crypto`.
+The existing OpenSSL stream (`tls = true`) uses libssl and defines `PACE_HAS_TLS`. The native stream implements the TLS protocol in PACE and defines `PACE_HAS_NATIVE_TLS`. Both support TLS 1.2 and 1.3. The build pins OpenSSL 3.5.7 or AWS-LC 5.12.0. With `modules = true`, the corresponding named modules are `pace.tls` and `pace.crypto`.
 
 The checked-in example `examples/tutorial_tls.cpp` verifies a loopback TLS connection with test certificates from
 `tests/certs`. Those certificates and keys are public test fixtures, never deployment credentials; the test CA is
@@ -28,7 +28,7 @@ xmake run tutorial_tls
 
 Default native clients share a read-only snapshot of platform trust roots initialized on first use. Construct a new `crypto::trust_store` to import updated system roots during the lifetime of a process.
 
-Enable `--native_tls=y` to build `pace_tls_native` and `pace_crypto`. The native engine owns the TLS record and handshake state. `--crypto=openssl` (default) and `--crypto=aws-lc` select its cryptographic provider at build time. The existing `pace_tls` stream remains available with `--tls=y`. The current QUIC transport libraries require the OpenSSL build.
+Enable `native_tls = true` for the native stream; it brings the crypto library (`<pace/crypto.hpp>`) with it. The native engine owns the TLS record and handshake state. The `crypto` config, `"openssl"` (default) or `"aws-lc"`, selects its cryptographic provider at build time. The existing OpenSSL stream remains available with `tls = true`. The current QUIC transport libraries require the OpenSSL build.
 
 ```sh
 xmake f -m release --tls=y --native_tls=y --crypto=openssl --tests=y -y
@@ -36,7 +36,7 @@ xmake build
 xmake test
 ```
 
-`tls::config` defaults to system certificate trust, TLS 1.2/1.3 negotiation and hybrid X25519MLKEM768 plus X25519 key shares. Set `hybrid = false` for classical groups. A server supplies `identity` or `select_identity`. Native credentials accept a PEM/DER private key or a signing callback for an external key. A client can supply a trust store, a certificate or SPKI pin, or a verification callback. `record_size_limit` bounds negotiated incoming protected records. Build with `--certificate_compression=zlib` or `brotli` for TLS 1.3 certificate compression.
+`tls::config` defaults to system certificate trust, TLS 1.2/1.3 negotiation and hybrid X25519MLKEM768 plus X25519 key shares. Set `hybrid = false` for classical groups. A server supplies `identity` or `select_identity`. Native credentials accept a PEM/DER private key or a signing callback for an external key. A client can supply a trust store, a certificate or SPKI pin, or a verification callback. `record_size_limit` bounds negotiated incoming protected records. Set `certificate_compression = "zlib"` or `"brotli"` for TLS 1.3 certificate compression.
 
 ```cpp
 pace::tls::config cfg;

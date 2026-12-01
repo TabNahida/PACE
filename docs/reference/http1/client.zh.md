@@ -1,4 +1,4 @@
-<!-- source-hash: 1dca3cde158a -->
+<!-- source-hash: a3de34cc8f60 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -7,9 +7,9 @@
 
 发送 HTTP/1 请求有三种方式：持久连接的 `client`（TLS 上为 `secure_client`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http1.hpp>` | `pace_http1` | `--http1=y`（默认）；`secure_client`、`https://` 和 `tls::context` 重载需要 `--tls=y`；URL 中的主机名需要 `--dns=y` |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http1.hpp>` | `http1`（默认开启）；`secure_client`、`https://` 和 `tls::context` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true` |
 
 响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不走代理、不保存 Cookie、不解压。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。
 

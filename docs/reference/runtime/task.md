@@ -7,9 +7,9 @@
 `task<T>` is the coroutine type of every PACE asynchronous call: a lazy, move-only result with exactly one
 consumer.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/task.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/task.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 A task does nothing when it is created. Its body starts when it is awaited (`co_await std::move(work)`) or handed
 to a context as a root (`io_context::spawn`, `pace::run`, `task_group::spawn`). It carries no executor of its own:

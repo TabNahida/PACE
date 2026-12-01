@@ -8,13 +8,13 @@
 with ALPN `h3`, using nghttp3 for framing and QPACK. Requests and responses are the protocol-independent
 `http::request` and `http::response` of [`<pace/http.hpp>`](../http/README.md); bodies are buffered.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http3.hpp>` | `pace_http3` | `--http3=y` (enables `--quic=y`) |
+| Header | Package config |
+|:--|:--|
+| `<pace/http3.hpp>` | `http3 = true` (turns QUIC on) |
 
 The module depends on nghttp3 1.18.0 and the QUIC module (any backend), and defines `PACE_HAS_HTTP3`. It does
-not use the HTTP/1, HTTP/2 or TLS modules. On Windows select `--quic_backend=native`. With `--dns=y` the URL client resolves
-host names; otherwise URLs need numeric addresses. The C++ named module is `pace.http3`.
+not use the HTTP/1, HTTP/2 or TLS modules. On Windows select `quic_backend = "native"`. With `dns = true` the URL
+client resolves host names; otherwise URLs need numeric addresses. The C++ named module is `pace.http3`.
 
 The module has a batch client (`async_exchange`, `async_get`) that sends requests over a QUIC connection you have
 established, and a URL client (`fetch`, `get`, `post` and their `async_` forms) that opens one connection per call.
@@ -188,7 +188,7 @@ http::response fetch(const quic::context& trust, std::string url, http::request 
                      blocking_options wait = {}, limits bounds = {});
 http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 
-// A native TLS configuration (--native_tls=y); ALPN is set to {"h3"} and the configuration is copied.
+// A native TLS configuration (native_tls = true); ALPN is set to {"h3"} and the configuration is copied.
 task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
                                  limits bounds = {});
 task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});

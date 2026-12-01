@@ -2,10 +2,55 @@
 
 [简体中文](build-options.zh.md) · [Reference](README.md)
 
+## Package configs
+
+Applications use PACE as an xmake package. This repository is also a package repository; each module is a config
+of the `pace` package, the way Boost's libraries are:
+
+```lua
+set_languages("cxx20")
+add_rules("mode.debug", "mode.release")
+add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_requires("pace", {configs = {tls = true, http2 = true}})
+
+target("app")
+    set_kind("binary")
+    add_files("main.cpp")
+    add_packages("pace")
+```
+
+| Config | Default | Effect |
+|:--|:--|:--|
+| `http1` | `true` | HTTP/1.0 and HTTP/1.1, `http::app` and the gateway services |
+| `websocket` | `true` | WebSocket |
+| `tls` | `false` | TLS streams; also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
+| `native_tls` | `false` | PACE TLS 1.2/1.3 and ECH; with `dns`, DNS over TLS |
+| `dns` | `false` | Native asynchronous DNS; the URL clients then resolve host names |
+| `quic` | `false` | QUIC |
+| `quic_backend` | `"ngtcp2"` | `"ngtcp2"`, `"openssl"` or `"native"`; Windows needs `"native"` |
+| `http2` | `false` | HTTP/2 with nghttp2 |
+| `http3` | `false` | HTTP/3 with nghttp3; turns QUIC on |
+| `crypto` | `"openssl"` | `"openssl"` or `"aws-lc"` |
+| `certificate_compression` | `"none"` | `"zlib"` or `"brotli"` for native TLS 1.3 |
+| `uring` | `false` | Linux io_uring readiness backend |
+| `modules` | `false` | C++ named modules |
+| `profiling` | `false` | Intrusive per-thread stage timings |
+
+`add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order
+and the system libraries. The package installs one static library per enabled module (`libpace_http1.a` and so
+on, as Boost installs `libboost_*`); applications never name them. `add_requires("pace 1.0.0-alpha.5", …)` pins a
+release. The recipe is [`packages/p/pace/xmake.lua`](../../packages/p/pace/xmake.lua), and the
+[package workflow](../../.github/workflows/package.yml) installs every commit through it on Linux, macOS and
+Windows. xmake's own repository still serves the 0.6 releases; the 1.0 recipe moves there once the API is frozen.
+
+The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
+benchmarks.
+
 ## Overview
 
 PACE builds with [xmake](https://xmake.io) 2.9.8 or newer (CI uses 3.0.9 and 3.1.1). Options are set with
-`xmake f` and kept until the next `xmake f`; `-c` clears the previous configuration first.
+`xmake f` and kept until the next `xmake f`; `-c` clears the previous configuration first. The library options
+have the same names as the package configs.
 
 ```sh
 xmake f -c -m release --tls=y --http2=y -y
@@ -86,10 +131,12 @@ xmake fetches these pinned versions the first time an option needs them, which c
 | Asio, libuv | 1.34.2, 1.52.1 | `--benchmarks` (comparison benchmarks only) |
 
 Windows ARM64 and FreeBSD use repository-local package definitions for OpenSSL and ngtcp2 respectively
-(`xmake/openssl_arm64.lua`, `xmake/ngtcp2_bsd.lua`); see
+(`packages/p/pace-openssl3-arm64/xmake.lua`, `packages/p/pace-ngtcp2-bsd/xmake.lua`); see
 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.md).
 
 ## Targets
+
+These are the targets of a source build. Package users link `add_packages("pace")` and never name them.
 
 | Target | Kind | Contents | Depends on | Packages |
 |:--|:--|:--|:--|:--|
@@ -116,10 +163,10 @@ each module it uses and their dependencies.
 Dependencies are public: a target that depends on a module inherits its include paths, defines, packages and
 system libraries (`pthread` on POSIX; `ws2_32` and `bcrypt` on Windows).
 
-## Depending on one module
+## Depending on one module from source
 
-Inside this repository, or in a project that includes it, depend on the narrowest target you use and include
-its umbrella header:
+Inside this repository (tests, examples, benchmarks), or in a project that includes the checkout, depend on the
+narrowest target you use and include its umbrella header:
 
 ```lua
 target("my_application")
@@ -132,8 +179,8 @@ target("my_application")
 #include <pace/http2.hpp>        // or <pace/pace.hpp> for every enabled module
 ```
 
-The module must be enabled when configuring (`--http2=y` here). To build PACE inside another xmake project, keep
-its checkout in your tree and include its root file, which loads its own build files and keeps its paths
+The module must be enabled when configuring (`--http2=y` here). To build PACE as part of another xmake project
+instead of installing the package, keep its checkout in your tree and include its root file, which loads its own build files and keeps its paths
 anchored to the checkout:
 
 ```lua
@@ -183,7 +230,20 @@ and exports nothing. The module interfaces in `modules/` are generated from `mod
 `scripts/generate_modules.py`. They wrap the ordinary headers and libraries, so module and header consumers share
 one ABI and can be mixed in one program.
 
-Depend on `pace_module` instead of `pace`. Named modules need Clang (CI uses Clang 18 and 21) or GCC 16 or newer;
+Depend on `pace_module` instead of `pace`. As a package, set `modules = true` and enable module scanning for the
+target that imports PACE; the package carries every interface file:
+
+```lua
+add_requires("pace", {configs = {modules = true}})
+
+target("app")
+    set_kind("binary")
+    add_files("main.cpp")
+    add_packages("pace")
+    set_policy("build.c++.modules", true)
+```
+
+Named modules need Clang (CI uses Clang 18 and 21) or GCC 16 or newer;
 GCC 15 and older stop with an error, because of a compiler defect with coroutines in modules. Headers remain the
 primary interface; the default build never runs a module scanner.
 

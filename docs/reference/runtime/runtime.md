@@ -6,9 +6,9 @@
 
 A `runtime` owns a fixed set of independent `io_context` objects and runs each on its own thread.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/runtime.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/runtime.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 The contexts are shards, not a pool: a task stays on the context the application gave it to. There is no work
 stealing, no automatic distribution of tasks, no CPU pinning and no separate pool for blocking work.

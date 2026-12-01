@@ -103,7 +103,7 @@ through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
 
 ## Add HTTPS
 
-Serving HTTPS needs a certificate and the `--tls=y` build. [Chapter 10](10-tls-and-dns.md) sets up TLS with local
+Serving HTTPS needs a certificate and the `tls = true` package config. [Chapter 10](10-tls-and-dns.md) sets up TLS with local
 test certificates; [HTTP recipes](../guides/http-recipes.md) then shows the HTTPS server and also covers connection
 reuse, deadlines, body limits, streamed responses and the client close policy, for when your application needs them.
 [HTTP/1](../reference/http1/README.md) and [routing](../reference/http/router.md) list the full contracts.

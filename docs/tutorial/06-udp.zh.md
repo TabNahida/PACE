@@ -1,9 +1,9 @@
-<!-- source-hash: cfd1573ac77d -->
+<!-- source-hash: fa6e96dcf91f -->
 # 6. UDP
 
 [English](06-udp.md) · [学习路线](README.zh.md) · [上一章：TCP](05-tcp.zh.md)
 
-UDP 保留数据报边界，但既不保证送达，也不保证顺序。本章构建一个 UDP 客户端和一个回显服务器，两者都链接 `pace_net`。
+UDP 保留数据报边界，但既不保证送达，也不保证顺序。本章构建一个 UDP 客户端和一个回显服务器，两者只需要网络模块，包的每种构建都包含它。
 
 ## 编写直接客户端
 
@@ -82,7 +82,7 @@ for _, name in ipairs({"udp_client", "udp_server"}) do
     target(name)
         set_kind("binary")
         add_files(name .. ".cpp")
-        add_deps("pace_net")
+        add_packages("pace")
 end
 ```
 

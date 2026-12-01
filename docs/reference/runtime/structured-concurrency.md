@@ -7,11 +7,11 @@
 Task groups run child tasks concurrently inside a scope that joins them; cancellation tokens and deadlines stop
 work cooperatively without stopping the context; operation boundaries attach a token and a deadline to any task.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/task_group.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/operation.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/cancellation.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/task_group.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/operation.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/cancellation.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 Every task carries a `cancellation_token`. Awaiting a task passes the caller's token down; an operation boundary
 (`with_options`, `with_deadline`, `with_cancellation`, `with_task_group`) makes a new token linked to it, with the

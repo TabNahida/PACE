@@ -1,4 +1,4 @@
-<!-- source-hash: 1a3a6b77ade4 -->
+<!-- source-hash: f8776a9789fd -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -7,9 +7,9 @@
 
 HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请求与响应类型、处理器类型和路由器，因此同一个处理器可以服务所有协议版本。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http.hpp>` | `pace_http`（仅头文件） | 无；始终可用 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http.hpp>` | 始终包含（仅头文件） |
 
 具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中；`pace::http1` 是同一命名空间的别名。本模块不含网络代码，各协议模块在这些类型之上提供自己的服务器和客户端：
 

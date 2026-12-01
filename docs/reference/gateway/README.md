@@ -8,14 +8,14 @@ Handlers that turn a PACE HTTP/1 server into a small embedded gateway: `static_f
 `reverse_proxy` forwards to fixed upstream servers with load balancing, and `response_cache` is the bounded,
 sharded cache both use.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/gateway.hpp>` (content in `<pace/gateway/services.hpp>`) | `pace_http1` | `--http1=y` (default) |
+| Header | Package config |
+|:--|:--|
+| `<pace/gateway.hpp>` (content in `<pace/gateway/services.hpp>`) | `http1` (on by default) |
 
 The gateway has no target of its own yet: it is compiled into `pace_http1` and enabled together with HTTP/1,
 because `http::app` uses it and the proxy uses the HTTP/1 client. `<pace/http1.hpp>` also declares it. The named
-module is `pace.gateway`; the names are in namespace `pace::http`. An HTTPS upstream needs `--tls=y`, an upstream
-with a host name `--dns=y`.
+module is `pace.gateway`; the names are in namespace `pace::http`. An HTTPS upstream needs `tls = true`, an upstream
+with a host name `dns = true`.
 
 Both services are ordinary `http::handler` values. Mount them with [`app::mount` and `app::proxy`](../http1/app.md)
 or with [`router::mount`](../http/router.md). Everything is buffered: there is no configuration language, process

@@ -1,4 +1,4 @@
-<!-- source-hash: 213b0a14d616 -->
+<!-- source-hash: 8b92f8029e19 -->
 # `pace::task`
 
 [English](task.md) · [运行时](README.zh.md)
@@ -7,9 +7,9 @@
 
 `task<T>` 是 PACE 所有异步调用使用的协程类型：惰性、只能移动、恰好有一个消费者的结果。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/task.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/task.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 创建 task 时什么都不会执行。只有被 await（`co_await std::move(work)`）或作为根任务交给 context
 （`io_context::spawn`、`pace::run`、`task_group::spawn`）时，协程体才开始运行。task 不自带执行器：

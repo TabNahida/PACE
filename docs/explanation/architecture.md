@@ -21,15 +21,15 @@ flowchart BT
     E --> A
 ```
 
-| Layer | Module | Umbrella header | xmake target | Build option |
+| Layer | Module | Umbrella header | xmake target | Package config |
 |---|---|---|---|---|
-| 0, core | runtime | `<pace/runtime.hpp>` | `pace_runtime` | always built |
-| 1, core | net | `<pace/net.hpp>` | `pace_net` | always built |
-| 2, optional | tls, dns, quic | `<pace/tls.hpp>`, `<pace/dns.hpp>`, `<pace/quic.hpp>` | `pace_tls`, `pace_dns`, `pace_quic` | `--tls=y`, `--dns=y`, `--quic=y` |
-| 3 | http | `<pace/http.hpp>` | `pace_http` (header-only) | always built |
-| 3, default on | http1, gateway | `<pace/http1.hpp>`, `<pace/gateway.hpp>` | `pace_http1` | `--http1=y` |
-| 3, optional | http2, http3 | `<pace/http2.hpp>`, `<pace/http3.hpp>` | `pace_http2`, `pace_http3` | `--http2=y`, `--http3=y` |
-| 3, default on | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `--websocket=y` |
+| 0, core | runtime | `<pace/runtime.hpp>` | `pace_runtime` | always included |
+| 1, core | net | `<pace/net.hpp>` | `pace_net` | always included |
+| 2, optional | tls, dns, quic | `<pace/tls.hpp>`, `<pace/dns.hpp>`, `<pace/quic.hpp>` | `pace_tls`, `pace_dns`, `pace_quic` | `tls = true`, `dns = true`, `quic = true` |
+| 3 | http | `<pace/http.hpp>` | `pace_http` (header-only) | always included |
+| 3, default on | http1, gateway | `<pace/http1.hpp>`, `<pace/gateway.hpp>` | `pace_http1` | `http1` (on by default) |
+| 3, optional | http2, http3 | `<pace/http2.hpp>`, `<pace/http3.hpp>` | `pace_http2`, `pace_http3` | `http2 = true`, `http3 = true` |
+| 3, default on | websocket | `<pace/websocket.hpp>` | `pace_websocket` | `websocket` (on by default) |
 
 Every module follows the same layout. Its public headers are under `include/pace/<module>/`, with one
 umbrella header `<pace/<module>.hpp>` that includes them all; its implementation is compiled only from
@@ -38,8 +38,10 @@ umbrella header `<pace/<module>.hpp>` that includes them all; its implementation
 implementation live next to it in `src/<module>/`; they are not installed and not part of the API, and there is
 no `detail` namespace or directory in the public headers. `<pace/pace.hpp>` includes every module enabled in the
 build, and the header-only target `pace` links all of them and installs `<pace/pace.hpp>`. It does not produce one monolithic `libpace.a`:
-applications link the individual static libraries through xmake's dependency graph. Narrow consumers use, for
-example, `add_deps("pace_net")` with `<pace/net.hpp>`.
+the `pace` package installs one static library per enabled module, and `add_packages("pace")` links them in
+dependency order. Applications choose modules with the package configs and never name these targets; a narrow
+consumer turns the default modules off, for example `{http1 = false, websocket = false}` for the runtime and
+networking alone, and includes `<pace/net.hpp>`.
 
 `pace_http` holds what HTTP/1, HTTP/2 and HTTP/3 share: the messages in `<pace/http/types.hpp>` and the router
 and handler adapters in `<pace/http/router.hpp>`. HTTP/2 and HTTP/3 therefore do not depend on the HTTP/1
@@ -50,14 +52,14 @@ because `http::app`'s `mount()` and `proxy()` call them and the proxy uses the H
 
 HTTP/1 and WebSocket are on by default and can be disabled; all modules that need third-party libraries are
 off by default. TLS uses OpenSSL, HTTP/2 uses nghttp2, and HTTP/3 uses nghttp3 over the QUIC
-module. QUIC uses ngtcp2 with OpenSSL by default; `--quic_backend=openssl` selects OpenSSL's native QUIC
+module. QUIC uses ngtcp2 with OpenSSL by default; `quic_backend = "openssl"` selects OpenSSL's native QUIC
 instead. Both QUIC backends are independent of the TCP TLS module, and HTTP/3 depends on neither HTTP/1 nor
 HTTP/2. QUIC and HTTP/3 require POSIX; Windows builds reject these options. See the
 [platform matrix](../reference/platform-support.md) and the [build options](../reference/build-options.md).
 Core networking has no upward protocol dependencies. Buffer ownership stays explicit through spans, views and
 owning message bodies; there is no separate buffer allocator module.
 
-With `--modules=y`, every module is also a C++20 named module (`import pace.runtime;`, `import pace.net;`,
+With `modules = true`, every module is also a C++20 named module (`import pace.runtime;`, `import pace.net;`,
 `import pace.http;`, `import pace.http1;`, `import pace.gateway;`, `import pace.tls;`, and so on), built into the
 `pace_module` target. Each named module exports only its own names, so code that imports `pace.net` also imports
 `pace.runtime`; `import pace;` imports everything. The module interfaces are generated from
@@ -89,7 +91,7 @@ Cross-thread submissions enter a mutex-protected inbox. The first submission aft
 
 Ready coroutine and posted-function batches are bounded at 256 items so continuously ready application work still gives the loop opportunities to inspect timers, I/O, and shutdown. A task-only loop skips a zero-timeout native poll when it has no registered descriptors. It still checks inbox submissions and timers on every turn. Once a socket has a registration, normal readiness polling continues.
 
-Optional [stage profiling](../../benchmarks/profiling.md) (`--profiling=y`) and [component microbenchmarks](../../benchmarks/components.md) separate operation cost from kernel waiting. Profiling is disabled by default and must remain disabled for comparative performance measurements.
+Optional [stage profiling](../../benchmarks/profiling.md) (`profiling = true`) and [component microbenchmarks](../../benchmarks/components.md) separate operation cost from kernel waiting. Profiling is disabled by default and must remain disabled for comparative performance measurements.
 
 ## Readiness backends
 
@@ -99,7 +101,7 @@ Optional [stage profiling](../../benchmarks/profiling.md) (`--profiling=y`) and 
 | macOS / FreeBSD, 64-bit | `kqueue`, `EV_ONESHOT` read/write filters | `EVFILT_USER` |
 | Windows 64-bit, build 20348+ | IOCP socket state notifications | `PostQueuedCompletionStatus` |
 | Windows compatibility / x86 | `WSAPoll` readiness array | Nonblocking UDP loopback sockets |
-| Linux optional `--uring=y` | io_uring one-shot polls | Nonblocking `eventfd` |
+| Linux optional `uring = true` | io_uring one-shot polls | Nonblocking `eventfd` |
 
 The internal poller emits a token with readable, writable, and error flags. On
 Linux the reactor retains matching interests across successive coroutine waits,

@@ -1,16 +1,15 @@
-<!-- source-hash: 03e2d7810fb5 -->
+<!-- source-hash: 7f1da47213aa -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
 
 QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加入 HTTP 分帧和 QPACK 头部压缩。请一层一层地构建：原始 UDP 数据报不是 QUIC，QUIC 流上的任意字节也不是 HTTP/3 消息。
 
-这两个模块都是可选的。`--http3=y` 会同时启用 QUIC 并获取 nghttp3。`--quic_backend` 可选 `ngtcp2`（默认）、
-`openssl` 或 `native`；Windows 上选择 `native`。
+这两个模块都是可选的。`http3 = true` 会同时启用 QUIC 并获取 nghttp3。用 `quic_backend` config 选择 QUIC 后端：`"ngtcp2"`（默认）、`"openssl"` 或 `"native"`；Windows 上选择 `"native"`。
 
 ## 从一个 HTTP/3 URL 开始
 
-以 `--http3=y` 配置并链接 `pace_http3`。对于证书能被 OpenSSL 默认信任库接受的 HTTP/3 服务：
+在 `add_requires` 中启用 `http3 = true` 并重新配置。对于证书能被 OpenSSL 默认信任库接受的 HTTP/3 服务：
 
 ```cpp
 #include <pace/http3.hpp>
@@ -27,7 +26,7 @@ HTTP/3 URL 总是 `https://`。对于使用测试证书的服务器，创建一�
 
 ## 配置身份和应用协议
 
-以 `--quic=y` 配置，链接 `pace_quic` 并包含 `<pace/quic.hpp>`。用[第 10 章](10-tls-and-dns.zh.md)的测试证书、私钥和 CA 创建服务端与客户端的 `quic::context`，并在两端设置 ALPN `pace-demo`：
+启用 `quic = true`（`http3 = true` 已经包含它），并包含 `<pace/quic.hpp>`。用[第 10 章](10-tls-and-dns.zh.md)的测试证书、私钥和 CA 创建服务端与客户端的 `quic::context`，并在两端设置 ALPN `pace-demo`：
 
 ```cpp
 pace::quic::context server_config(pace::quic::role::server), client_config;
@@ -70,7 +69,7 @@ stream.finish_write();
 
 ## 让 HTTP/3 接管协议流
 
-以 `--http3=y` 配置，链接 `pace_http3`，并把两端的 ALPN 列表都改为 `h3`。[第 3 章](03-http-server.zh.md)的请求、响应和路由器类型依然适用：
+启用 `http3 = true`，并把两端的 ALPN 列表都改为 `h3`。[第 3 章](03-http-server.zh.md)的请求、响应和路由器类型依然适用：
 
 ```cpp
 pace::http::router app;
@@ -103,7 +102,7 @@ xmake run tutorial_http3
 
 ## 编写一个完整的单请求服务
 
-按照[第 5 章](05-tcp.zh.md)的方式建立 `h3_server` 和 `h3_client` 目标，两者都依赖 `pace_http3`。测试证书路径相对于 PACE 源码目录，所以要像[第 10 章](10-tls-and-dns.zh.md)那样，在 `hello` 目录下用 `xmake run -w third_party/PACE` 启动这两个程序。先写服务器：
+按照[第 5 章](05-tcp.zh.md)的方式建立 `h3_server` 和 `h3_client` 目标，两者都使用 `add_packages("pace")`。测试证书路径相对于 PACE 源码目录，所以要像[第 10 章](10-tls-and-dns.zh.md)那样，在 `hello` 目录下用 `xmake run -w <PACE 源码目录>` 启动这两个程序。先写服务器：
 
 ```cpp
 #include <pace/http.hpp>
@@ -167,7 +166,7 @@ int main()
 }
 ```
 
-先运行 `xmake run -w third_party/PACE h3_server`，再在另一个终端运行 `xmake run -w third_party/PACE h3_client`。预期输出 `200 ok`，两个程序随后退出。下一次请求之前要重新启动服务器。要在循环中接受连接，把 `serve_connection(co_await listener.accept(), routes)` 换成 `serve(listener, routes)`。测试证书仅用于这个本地练习。
+先运行 `xmake run -w <PACE 源码目录> h3_server`，再在另一个终端运行 `xmake run -w <PACE 源码目录> h3_client`。预期输出 `200 ok`，两个程序随后退出。下一次请求之前要重新启动服务器。要在循环中接受连接，把 `serve_connection(co_await listener.accept(), routes)` 换成 `serve(listener, routes)`。测试证书仅用于这个本地练习。
 
 在 QUIC 配套程序中，客户端读到回复的 FIN 之后仍保持存活，直到服务器看到它的确认：它会一直等待连接事件，直到两端都结束。收到 FIN 并不意味着远端发送方已经完成。
 

@@ -8,9 +8,9 @@ PACE reports failures with exceptions by default. Awaiting a task rethrows whate
 `co_await` chains like ordinary C++ exceptions. Each module page lists the errors of its own operations; this page
 describes the categories they all use.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| standard `<system_error>`, `<stdexcept>`; `<pace/http.hpp>`, `<pace/websocket.hpp>`, `<pace/dns.hpp>` for the module-specific types | — | — |
+| Header | Package config |
+|:--|:--|
+| standard `<system_error>`, `<stdexcept>`; `<pace/http.hpp>`, `<pace/websocket.hpp>`, `<pace/dns.hpp>` for the module-specific types | — |
 
 ## Types
 

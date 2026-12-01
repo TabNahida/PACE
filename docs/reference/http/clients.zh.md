@@ -1,4 +1,4 @@
-<!-- source-hash: f73feb8851ac -->
+<!-- source-hash: 743b412e67bd -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -7,13 +7,13 @@
 
 接收绝对 `http://` 或 `https://` URL、返回完整响应的一次性 HTTP 调用。HTTP/1、HTTP/2 和 HTTP/3 各自提供同样的六个名字，参数顺序和所有权规则相同；协议由命名空间决定。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http1.hpp>`（命名空间 `pace::http`，别名 `pace::http1`） | `pace_http1` | `--http1=y`（默认） |
-| `<pace/http2.hpp>`（命名空间 `pace::http2`） | `pace_http2` | `--http2=y` |
-| `<pace/http3.hpp>`（命名空间 `pace::http3`） | `pace_http3` | `--http3=y` |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http1.hpp>`（命名空间 `pace::http`，别名 `pace::http1`） | `http1`（默认开启） |
+| `<pace/http2.hpp>`（命名空间 `pace::http2`） | `http2 = true` |
+| `<pace/http3.hpp>`（命名空间 `pace::http3`） | `http3 = true` |
 
-HTTP/1 和 HTTP/2 使用 `https://` 需要 `--tls=y`（HTTP/3 总是使用 QUIC 自带的 TLS），URL 中使用主机名需要 `--dns=y`。使用数字 IPv4 或 IPv6 地址的 URL 两者都不需要。
+HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QUIC 自带的 TLS），URL 中使用主机名需要 `dns = true`。使用数字 IPv4 或 IPv6 地址的 URL 两者都不需要。
 
 | 操作 | 直接调用，阻塞当前线程 | 协程调用，在运行中的 context 上 |
 |:--|:--|:--|
@@ -112,7 +112,7 @@ task<response> async_fetch(std::string url, request outgoing, limits bounds = {}
 ### 使用显式信任配置的调用
 
 ```cpp
-// HTTP/1 and HTTP/2, with --tls=y: Trust is tls::context. HTTP/3: Trust is quic::context.
+// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is quic::context.
 response get(const Trust& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 response fetch(const Trust& trust, std::string url, request outgoing, blocking_options wait = {}, limits bounds = {});
 task<response> async_get(io_context& context, const Trust& trust, std::string url, limits bounds = {});

@@ -3,7 +3,8 @@
 [中文](05-tcp.zh.md) · [Learning path](README.md) · [Previous: tasks and timers](04-tasks-and-timers.md)
 
 This chapter builds a TCP client and an echo server. The protocol is four request bytes and four reply bytes, on a
-numeric loopback address. Both programs link `pace_net`.
+numeric loopback address. Both programs need only the networking module, which every build of the package
+includes.
 
 ## Write the client first
 
@@ -95,7 +96,7 @@ for _, name in ipairs({"tcp_client", "tcp_server"}) do
     target(name)
         set_kind("binary")
         add_files(name .. ".cpp")
-        add_deps("pace_net")
+        add_packages("pace")
 end
 ```
 

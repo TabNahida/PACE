@@ -7,10 +7,10 @@
 An `io_context` is one reactor run by one thread: it owns a native readiness poller, the queues of ready coroutines
 and posted callbacks, and the timers of the tasks it runs.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/io_context.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/platform.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/io_context.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/platform.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 Most programs never create one directly: [`pace::run`](run.md) makes a fresh context for one entry task, and
 [`pace::runtime`](runtime.md) owns one per worker. Create an `io_context` yourself to control its thread and its

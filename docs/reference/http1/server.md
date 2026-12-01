@@ -9,9 +9,9 @@ connection that is already open. Two handler forms exist: the buffered `handler`
 `server_options`, which adds admission before the body is read, a body limit per request, receive and write
 deadlines and responses streamed from a `body_source`.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http1.hpp>` | `pace_http1` | `--http1=y` (default); `--tls=y` for the `tls::stream` and `tls::context` overloads |
+| Header | Package config |
+|:--|:--|
+| `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for the `tls::stream` and `tls::context` overloads |
 
 Requests are buffered: the handler runs once the whole request, body and trailers included, has been received
 within the limits. The message rules and the framing errors are on the [HTTP/1 page](README.md).

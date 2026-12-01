@@ -1,9 +1,9 @@
-<!-- source-hash: 8c064b34d615 -->
+<!-- source-hash: 8d9934b4e8a8 -->
 # 5. TCP
 
 [English](05-tcp.md) · [学习路线](README.zh.md) · [上一章：任务与定时器](04-tasks-and-timers.zh.md)
 
-本章构建一个 TCP 客户端和一个回显服务器。协议是四字节请求、四字节回复，使用数字形式的回环地址。两个程序都链接 `pace_net`。
+本章构建一个 TCP 客户端和一个回显服务器。协议是四字节请求、四字节回复，使用数字形式的回环地址。两个程序只需要网络模块，包的每种构建都包含它。
 
 ## 先写客户端
 
@@ -88,7 +88,7 @@ for _, name in ipairs({"tcp_client", "tcp_server"}) do
     target(name)
         set_kind("binary")
         add_files(name .. ".cpp")
-        add_deps("pace_net")
+        add_packages("pace")
 end
 ```
 

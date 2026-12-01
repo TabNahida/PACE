@@ -1,4 +1,4 @@
-<!-- source-hash: c8090f26ddbc -->
+<!-- source-hash: b33d31bedcc0 -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -8,12 +8,12 @@
 `pace::udp` 提供绑定到 `io_context` 的非阻塞 UDP 套接字、拥有数据的收发辅助函数，以及一次调用完成请求/应答的辅助
 函数。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/net/udp.hpp>`（由 `<pace/net.hpp>` 包含） | `pace_net` | 无（始终构建） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/net/udp.hpp>`（由 `<pace/net.hpp>` 包含） | 始终包含 |
 
 端点是数字形式的 IPv4 或 IPv6 地址；主机名请先用 [DNS 模块](../dns/README.zh.md)解析。UDP 保留消息边界，但不保证
-送达、顺序或不重复。启用 `--modules=y` 时，这些名字由 `import pace.net;` 导出。仓库中的示例是
+送达、顺序或不重复。启用 `modules = true` 时，这些名字由 `import pace.net;` 导出。仓库中的示例是
 `examples/tutorial_udp.cpp`（`xmake run tutorial_udp`）。
 
 ## 接管、数据报元信息与批量收发

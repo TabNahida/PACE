@@ -6,9 +6,9 @@
 
 `io_backend` names the readiness poller an `io_context` uses; the choice changes no socket or protocol code.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/io_backend.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built; io_uring needs `--uring=y` on Linux |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/io_backend.hpp>` (also `<pace/runtime.hpp>`) | always included; io_uring needs `uring = true` on Linux |
 
 All backends are **readiness** backends: they report that a socket can be read or written, and PACE then performs
 the nonblocking socket call itself. The io_uring backend submits `IORING_OP_POLL_ADD`/`POLL_REMOVE`; the Windows
@@ -32,11 +32,10 @@ int main()
 }
 ```
 
-Choosing io_uring for a program that uses the automatic default, without changing its code:
+Choosing io_uring for a program that uses the automatic default, without changing its code: enable `uring = true`
+in `add_requires`, configure and build again, then select the backend at run time:
 
 ```sh
-xmake f -m release --uring=y -y
-xmake -y
 PACE_IO_BACKEND=io_uring ./your-server
 ```
 
@@ -62,7 +61,7 @@ enum class io_backend
 | `epoll` | Linux | default on Linux |
 | `kqueue` | macOS, FreeBSD | default there |
 | `wsapoll` | Windows | fallback when IOCP notifications are unavailable; always used by 32-bit builds |
-| `io_uring` | Linux built with `--uring=y` | explicit choice only |
+| `io_uring` | Linux built with `uring = true` | explicit choice only |
 | `iocp` | 64-bit Windows, build 20348 or later | default on Windows when available |
 
 The value is passed to `io_context`'s and `runtime`'s constructors. `io_context::backend()` reports the backend
@@ -95,7 +94,7 @@ The lower-case name of `value`, the same string `PACE_IO_BACKEND` accepts: `"epo
 | Error | When |
 |:--|:--|
 | `std::invalid_argument` | `PACE_IO_BACKEND` holds an unknown name |
-| `std::system_error(not_supported)` | An explicitly chosen backend is unavailable: io_uring without `--uring=y` or off Linux, a kernel without `IORING_FEAT_NODROP`, IOCP off Windows, in a 32-bit build or before build 20348, or a native backend of another platform |
+| `std::system_error(not_supported)` | An explicitly chosen backend is unavailable: io_uring without `uring = true` or off Linux, a kernel without `IORING_FEAT_NODROP`, IOCP off Windows, in a 32-bit build or before build 20348, or a native backend of another platform |
 | `std::system_error` (native code) | The kernel refused the poller, for example io_uring setup blocked by a container's seccomp policy or a low locked-memory limit |
 
 PACE does not change system limits for you.
@@ -143,7 +142,7 @@ limit for IOCP comes from its result that every 32-bit registration fails with `
 ## See also
 
 - [`io_context`](io-context.md) and [`runtime`](runtime.md): the constructors that take a backend
-- [Build options](../build-options.md): `--uring`
+- [Build options](../build-options.md): `uring`
 - [Platform support](../platform-support.md)
 - [HTTP gateway performance](../../performance/http-gateway.md)
 - Microsoft: [Winsock socket state notifications](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-socket-state-notifications)

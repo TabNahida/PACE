@@ -1,11 +1,11 @@
-<!-- source-hash: e25e5968cfcc -->
+<!-- source-hash: a19f7197f445 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
 
 ## 概览
 
-启用 `--dns=y` 并依赖 `pace_dns`，即可使用 PACE 的异步存根解析器。地址查询优先处理数字地址和 hosts 条目，再向配置的递归服务器发送请求。系统配置和 hosts 文件同步读取，网络 I/O、重试和截止时间由反应器驱动。
+启用 `dns` config（`dns = true`），即可使用 PACE 的异步存根解析器。地址查询优先处理数字地址和 hosts 条目，再向配置的递归服务器发送请求。系统配置和 hosts 文件同步读取，网络 I/O、重试和截止时间由反应器驱动。
 
 ## 示例
 
@@ -74,7 +74,7 @@ Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `nd
 
 ## DNS over TLS
 
-启用 `--dns=y --native_tls=y` 并链接 `pace_dns_encrypted`。在 `options.servers` 中填写上游的数字地址，
+启用 `dns = true` 和 `native_tls = true`，包随后会包含加密传输。在 `options.servers` 中填写上游的数字地址，
 多个地址用逗号分隔。TLS 认证名省略末尾的点，例如 `resolver.example`。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
 见 [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)。
 

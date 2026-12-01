@@ -1,4 +1,4 @@
-<!-- source-hash: aafb0b9c9b04 -->
+<!-- source-hash: 61e84fd2d8bf -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -7,26 +7,26 @@
 
 `pace::quic` 提供 QUIC 连接及其相互独立、可多路复用的流，由 TLS 1.3 保护，客户端强制验证对端。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/quic.hpp>` | `pace_quic` | `--quic=y`（`--http3=y` 也会启用） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/quic.hpp>` | `quic = true`（`http3 = true` 也会启用） |
 
-在配置构建时选择后端。三个后端都实现 `pace/quic/connection.hpp` 中的流 API，定义 `PACE_HAS_QUIC`，并支持 HTTP/3。
+用 `quic_backend` config 选择后端。三个后端都实现 `pace/quic/connection.hpp` 中的流 API，定义 `PACE_HAS_QUIC`，并支持 HTTP/3。
 
-| `--quic_backend=` | 报文处理、丢包恢复、拥塞控制与流量控制 | TLS 与密码学 | 额外的宏 |
+| `quic_backend` | 报文处理、丢包恢复、拥塞控制与流量控制 | TLS 与密码学 | 额外的宏 |
 |:--|:--|:--|:--|
 | `ngtcp2`（默认） | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
 | `openssl` | OpenSSL 3.5.7 原生 QUIC | OpenSSL 3.5.7 | 无 |
 | `native` | PACE QUIC v1 和 v2 | PACE TLS 1.3 与选定的密码提供方 | `PACE_QUIC_NATIVE` |
 
-上表对应仅按角色创建的 `quic::context`。开启 `--native_tls=y` 后，在 ngtcp2 和 OpenSSL 构建中，向监听器或连接传入 `tls::config` 都会选择 PACE TLS 1.3 握手和 ngtcp2 包传输，支持 ECH、PACE 会话票据和 0-RTT。两端须显式启用早期数据。客户端用 `connection::connect_early` 发送可安全重放的首个请求，服务端用 `stream::received_early_data()` 检查该流的实际传输方式。[原生 TLS 配置](../tls/README.zh.md)
+上表对应仅按角色创建的 `quic::context`。开启 `native_tls = true` 后，在 ngtcp2 和 OpenSSL 构建中，向监听器或连接传入 `tls::config` 都会选择 PACE TLS 1.3 握手和 ngtcp2 包传输，支持 ECH、PACE 会话票据和 0-RTT。两端须显式启用早期数据。客户端用 `connection::connect_early` 发送可安全重放的首个请求，服务端用 `stream::received_early_data()` 检查该流的实际传输方式。[原生 TLS 配置](../tls/README.zh.md)
 
 原生后端使用 PACE UDP 套接字。ngtcp2 和 OpenSSL 后端要求 POSIX。所有后端均接受数字 IPv4 或 IPv6 端点。
 对应的 C++ 命名模块是 `pace.quic`。[DNS 解析](../dns/README.zh.md)
 
 ## 原生传输
 
-配置 `--quic=y --quic_backend=native` 会自动构建 PACE TLS 1.3。传入 `tls::config` 可启用 ECH、会话票据和早期数据。
+启用 `quic = true` 并设置 `quic_backend = "native"` 会自动构建 PACE TLS 1.3。传入 `tls::config` 可启用 ECH、会话票据和早期数据。
 多次连接共享同一客户端 `quic::context` 可复用地址验证令牌。`context::set_versions({0x6b3343cf, 1})` 优先选择 v2，也允许 v1。
 使用 `set_versions({0x6b3343cf, 1}, 1)` 可用 v1 发送首个 Initial，同时向服务端声明优先协商 v2。
 服务端调用 `context::require_retry(true)` 后，仅在验证地址后分配连接状态。握手后可用 `negotiated_version()` 读取线上版本。

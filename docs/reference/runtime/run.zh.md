@@ -1,4 +1,4 @@
-<!-- source-hash: cb95a6beac79 -->
+<!-- source-hash: 2ca2b9a7f38b -->
 # `pace::run` 与当前 context
 
 [English](run.md) · [运行时](README.zh.md)
@@ -8,11 +8,11 @@
 `pace::run` 在调用线程上用一个新的 `io_context` 把一个 task 运行到结束并返回其结果；与它并列的辅助函数用于找到
 task 正在运行的 context，以及把异步调用变成阻塞调用。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/run.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/this_context.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/blocking.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/run.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/this_context.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/blocking.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 `run` 不创建线程，也没有全局事件循环：每次调用都有自己的 context，调用返回时它随之结束。
 

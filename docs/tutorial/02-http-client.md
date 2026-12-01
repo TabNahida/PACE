@@ -35,7 +35,7 @@ Add a target for it to `xmake.lua`:
 target("client")
     set_kind("binary")
     add_files("client.cpp")
-    add_deps("pace_http1")
+    add_packages("pace")
 ```
 
 Build it with `xmake -y client` and run `xmake run client`. Expect `200 ok`.
@@ -84,10 +84,10 @@ rejected. Set `request.headers` and `request.body` for anything else the request
 ## Reach hostnames and HTTPS
 
 The URLs so far use a numeric address, which works in the default build. A hostname URL needs DNS and an
-`https://` URL needs TLS. Enable both and configure again; xmake downloads OpenSSL the first time:
+`https://` URL needs TLS. Enable both in `xmake.lua` and configure again; xmake downloads OpenSSL the first time:
 
-```sh
-xmake f -m release --tests=n --examples=n --dns=y --tls=y -y
+```lua
+add_requires("pace", {configs = {dns = true, tls = true}})
 ```
 
 Then the same call reaches a public HTTPS server:
@@ -121,7 +121,7 @@ if (packet.truncated)
 }
 ```
 
-Include `<pace/net.hpp>` and link `pace_net`. Both take the same timeout options as the HTTP calls. TCP needs the
+Include `<pace/net.hpp>`; TCP and UDP are in every build of the package. Both take the same timeout options as the HTTP calls. TCP needs the
 length of the reply, because TCP does not keep message boundaries; UDP returns one datagram and its sender.
 
 ## Move to async when composing work

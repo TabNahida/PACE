@@ -8,9 +8,9 @@ Three ways to send HTTP/1 requests: a persistent `client` (or `secure_client` ov
 after another on a connection you opened; one-shot calls to a numeric endpoint; and URL calls, in a coroutine
 (`async_get`, `async_post`, `async_fetch`) or as a direct blocking call (`get`, `post`, `fetch`).
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http1.hpp>` | `pace_http1` | `--http1=y` (default); `--tls=y` for `secure_client`, `https://` and the `tls::context` overloads; `--dns=y` for host names in URLs |
+| Header | Package config |
+|:--|:--|
+| `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for `secure_client`, `https://` and the `tls::context` overloads; `dns = true` for host names in URLs |
 
 Responses are buffered within the [limits](README.md#limits); a 4xx or 5xx status is a normal response. No call
 follows redirects, retries, uses a proxy, stores cookies or decompresses. The URL calls follow the

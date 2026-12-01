@@ -8,10 +8,10 @@ Readiness waits on descriptors that are not sockets (pipes, terminals, TUN devic
 handles, and process signals (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGUSR1`, `SIGUSR2` and their Windows equivalents) as
 values a coroutine can `co_await`.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/io_context.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/signal.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/io_context.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/signal.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 `io_context::wait_readable`, `wait_writable` and `wait_ready` (see [`io_context`](io-context.md#readiness-waits))
 accept any descriptor the backend can poll, not only sockets. Windows has no such descriptors; there,

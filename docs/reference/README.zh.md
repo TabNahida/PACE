@@ -1,4 +1,4 @@
-<!-- source-hash: 4ebd56cc4c2b -->
+<!-- source-hash: edeb3738d619 -->
 # 参考
 
 [English](README.md) · [文档](../README.zh.md)
@@ -6,26 +6,26 @@
 这里收录 `include/pace/` 下的每一个公开头文件，每个模块一节。各模块页面的顺序相同：概述、概要、类型、函数、
 错误、线程与并发、生命周期与所有权、限制与默认值。`src/` 下的头文件属于内部实现，不在此记录。
 
-| 模块 | 伞头 | Target | 页面 |
+| 模块 | 伞头 | 包 config | 页面 |
 |:--|:--|:--|:--|
-| 运行时 | `<pace/runtime.hpp>` | `pace_runtime` | [概览](runtime/README.zh.md) · [task](runtime/task.zh.md) · [io_context](runtime/io-context.zh.md) · [runtime](runtime/runtime.zh.md) · [run](runtime/run.zh.md) · [结构化并发](runtime/structured-concurrency.zh.md) · [I/O 后端](runtime/io-backends.zh.md) |
-| 网络 | `<pace/net.hpp>` | `pace_net` | [概览](net/README.zh.md) · [TCP](net/tcp.zh.md) · [UDP](net/udp.zh.md) |
-| TLS | `<pace/tls.hpp>` | `pace_tls` | [TLS](tls/README.zh.md) |
-| DNS | `<pace/dns.hpp>` | `pace_dns` | [DNS](dns/README.zh.md) |
-| QUIC | `<pace/quic.hpp>` | `pace_quic` | [QUIC](quic/README.zh.md) |
-| HTTP | `<pace/http.hpp>` | `pace_http` | [概览](http/README.zh.md) · [路由](http/router.zh.md) · [URL 客户端](http/clients.zh.md) |
-| HTTP/1.1 | `<pace/http1.hpp>` | `pace_http1` | [概览](http1/README.zh.md) · [服务端](http1/server.zh.md) · [客户端](http1/client.zh.md) · [`http::app`](http1/app.zh.md) |
-| HTTP/2 | `<pace/http2.hpp>` | `pace_http2` | [HTTP/2](http2/README.zh.md) |
-| HTTP/3 | `<pace/http3.hpp>` | `pace_http3` | [HTTP/3](http3/README.zh.md) |
-| WebSocket | `<pace/websocket.hpp>` | `pace_websocket` | [WebSocket](websocket/README.zh.md) |
-| 网关 | `<pace/gateway.hpp>` | 在 `pace_http1` 中 | [网关](gateway/README.zh.md) |
+| 运行时 | `<pace/runtime.hpp>` | 始终包含 | [概览](runtime/README.zh.md) · [task](runtime/task.zh.md) · [io_context](runtime/io-context.zh.md) · [runtime](runtime/runtime.zh.md) · [run](runtime/run.zh.md) · [结构化并发](runtime/structured-concurrency.zh.md) · [I/O 后端](runtime/io-backends.zh.md) |
+| 网络 | `<pace/net.hpp>` | 始终包含 | [概览](net/README.zh.md) · [TCP](net/tcp.zh.md) · [UDP](net/udp.zh.md) |
+| TLS | `<pace/tls.hpp>` | `tls = true` 或 `native_tls = true` | [TLS](tls/README.zh.md) |
+| DNS | `<pace/dns.hpp>` | `dns = true` | [DNS](dns/README.zh.md) |
+| QUIC | `<pace/quic.hpp>` | `quic = true` | [QUIC](quic/README.zh.md) |
+| HTTP | `<pace/http.hpp>` | 始终包含 | [概览](http/README.zh.md) · [路由](http/router.zh.md) · [URL 客户端](http/clients.zh.md) |
+| HTTP/1.1 | `<pace/http1.hpp>` | `http1`（默认开启） | [概览](http1/README.zh.md) · [服务端](http1/server.zh.md) · [客户端](http1/client.zh.md) · [`http::app`](http1/app.zh.md) |
+| HTTP/2 | `<pace/http2.hpp>` | `http2 = true` | [HTTP/2](http2/README.zh.md) |
+| HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.zh.md) |
+| WebSocket | `<pace/websocket.hpp>` | `websocket`（默认开启） | [WebSocket](websocket/README.zh.md) |
+| 网关 | `<pace/gateway.hpp>` | `http1`（默认开启） | [网关](gateway/README.zh.md) |
 
 `<pace/pace.hpp>` 包含所有已启用模块的伞头。
 
 | 跨模块 | |
 |:--|:--|
 | [错误](errors.zh.md) | 各处通用的异常类型和错误码 |
-| [构建选项](build-options.zh.md) | xmake 选项、target、具名模块、诊断 |
+| [构建选项](build-options.zh.md) | 包 config、源码构建选项与 target、具名模块、诊断 |
 | [平台支持](platform-support.zh.md) | 操作系统、编译器、I/O 后端、原生句柄 |
 
 ## 所有模块共同遵守的规则

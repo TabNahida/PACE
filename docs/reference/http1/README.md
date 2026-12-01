@@ -7,13 +7,13 @@
 HTTP/1.0 and HTTP/1.1 over TCP and TLS: a server, a persistent client, one-shot and URL clients, and the small
 `http::app`. Content-Length and chunked framing, trailers, keep-alive and strict framing validation are built in.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http1.hpp>` (content in `<pace/http1/protocol.hpp>`) | `pace_http1` | `--http1=y` (default) |
+| Header | Package config |
+|:--|:--|
+| `<pace/http1.hpp>` (content in `<pace/http1/protocol.hpp>`) | `http1` (on by default) |
 
 The named module is `pace.http1`. The names are in namespace `pace::http` (also reachable as `pace::http1`),
 next to the protocol-independent [messages and router](../http/README.md) that the module uses. The HTTPS
-overloads exist when the build also has `--tls=y` (`PACE_HAS_TLS`); host names in URLs need `--dns=y`.
+overloads exist when the build also has `tls = true` (`PACE_HAS_TLS`); host names in URLs need `dns = true`.
 `pace_http1` also contains the [gateway services](../gateway/README.md), and `<pace/http1.hpp>` declares them.
 
 | Page | Contents |

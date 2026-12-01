@@ -1,0 +1,49 @@
+// Links one entry point of every enabled module, so a missing or misordered library fails the build.
+#include <pace/pace.hpp>
+
+#include <iostream>
+
+int main()
+{
+    int steps = 0;
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            co_await pace::yield();
+            ++steps;
+        }
+    );
+#ifdef PACE_HAS_HTTP1
+    pace::http::app app;
+    app.get("/", [] { return pace::http::text("ok"); });
+    ++steps;
+#endif
+#ifdef PACE_HAS_TLS
+    pace::tls::context tls_context;
+    ++steps;
+#endif
+#ifdef PACE_HAS_DNS
+    pace::io_context io;
+    pace::dns::resolver resolver(io);
+    ++steps;
+#endif
+#ifdef PACE_HAS_QUIC
+    pace::quic::context quic_context;
+    ++steps;
+#endif
+#ifdef PACE_HAS_HTTP2
+    static pace::task<void> (*volatile http2_serve)(pace::tcp::listener&, pace::http::handler, pace::http2::limits) =
+        &pace::http2::serve;
+    steps += http2_serve != nullptr;
+#endif
+#ifdef PACE_HAS_HTTP3
+    static pace::task<void> (*volatile http3_serve)(
+        pace::http3::transport_listener&,
+        pace::http::handler,
+        pace::http3::limits
+    ) = &pace::http3::serve;
+    steps += http3_serve != nullptr;
+#endif
+    std::cout << "PACE package consumer: " << steps << " modules linked\n";
+    return steps > 0 ? 0 : 1;
+}

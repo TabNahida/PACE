@@ -3,13 +3,13 @@
 [中文](14-gateway.zh.md) · [Learning path](README.md) · [Previous: QUIC and HTTP/3](13-quic-and-http3.md)
 
 `http::app` can also serve a directory and forward a path prefix to other servers. These gateway services come with
-`pace_http1` (HTTP/1 is enabled by default) and are declared in `<pace/gateway.hpp>`, which `<pace/http1.hpp>`
+the `http1` config (on by default) and are declared in `<pace/gateway.hpp>`, which `<pace/http1.hpp>`
 includes.
 
 ## Mount a directory
 
 Create `public/index.html` containing `<h1>Hello from PACE</h1>`. Save this as `gateway.cpp`, with a `gateway`
-target that depends on `pace_http1`:
+target that uses `add_packages("pace")`:
 
 ```cpp
 #include <pace/http1.hpp>
@@ -31,7 +31,7 @@ directory are never served, and no directory listings are generated.
 
 ## Add a reverse proxy
 
-Run a second PACE program as the API server on port 9000 (`api.cpp`, another target with `pace_http1`):
+Run a second PACE program as the API server on port 9000 (`api.cpp`, another target with `add_packages("pace")`):
 
 ```cpp
 #include <pace/http1.hpp>

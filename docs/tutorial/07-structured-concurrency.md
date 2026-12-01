@@ -3,12 +3,12 @@
 [中文](07-structured-concurrency.zh.md) · [Learning path](README.md) · [Previous: UDP](06-udp.md)
 
 A direct `http::get(url)` is still the shortest way to get one response. When several asynchronous operations must
-start together and finish together, put them in a task group. This chapter links `pace_runtime`, and `pace_http1`
-from its second section on.
+start together and finish together, put them in a task group. The first section needs only the runtime, and the
+second adds HTTP/1; the default package has both.
 
 ## Start two tasks and collect their results
 
-Save this complete program as `structured.cpp`, with a `structured` target that depends on `pace_runtime`. It is the
+Save this complete program as `structured.cpp`, with a `structured` target that uses `add_packages("pace")`. It is the
 companion program [`tutorial_structured.cpp`](../../examples/tutorial_structured.cpp):
 
 ```cpp
@@ -75,7 +75,7 @@ cleanup, throws `std::system_error` with `std::errc::timed_out`.
 
 ## Replace timers with network requests
 
-Include `<pace/http1.hpp>` and change the target's dependency to `pace_http1`. With the `hello` server from
+Include `<pace/http1.hpp>`; the target stays the same, since HTTP/1 is on by default. With the `hello` server from
 [chapter 1](01-install-and-first-program.md) running, replace the group body with:
 
 ```cpp

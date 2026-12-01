@@ -1,4 +1,4 @@
-<!-- source-hash: fe9eb8ed4842 -->
+<!-- source-hash: f4ce6057f09b -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -34,7 +34,7 @@ int main()
 target("client")
     set_kind("binary")
     add_files("client.cpp")
-    add_deps("pace_http1")
+    add_packages("pace")
 ```
 
 用 `xmake -y client` 构建，再运行 `xmake run client`。预期输出 `200 ok`。
@@ -75,10 +75,10 @@ auto reply = pace::http::fetch("http://127.0.0.1:8080/health", std::move(request
 
 ## 访问主机名和 HTTPS
 
-前面的 URL 都使用数字地址，默认构建即可支持。主机名 URL 需要 DNS，`https://` URL 需要 TLS。启用两者后重新配置；xmake 第一次会下载 OpenSSL：
+前面的 URL 都使用数字地址，默认构建即可支持。主机名 URL 需要 DNS，`https://` URL 需要 TLS。在 `xmake.lua` 中启用两者后重新配置；xmake 第一次会下载 OpenSSL：
 
-```sh
-xmake f -m release --tests=n --examples=n --dns=y --tls=y -y
+```lua
+add_requires("pace", {configs = {dns = true, tls = true}})
 ```
 
 然后同样的调用就能访问公开的 HTTPS 服务器：
@@ -107,7 +107,7 @@ if (packet.truncated)
 }
 ```
 
-包含 `<pace/net.hpp>` 并链接 `pace_net`。两者都接受与 HTTP 调用相同的超时选项。TCP 需要给出回复的长度，因为 TCP 不保留消息边界；UDP 返回一个数据报及其发送方。
+包含 `<pace/net.hpp>`；TCP 和 UDP 在包的每种构建中都有。两者都接受与 HTTP 调用相同的超时选项。TCP 需要给出回复的长度，因为 TCP 不保留消息边界；UDP 返回一个数据报及其发送方。
 
 ## 组合多项工作时改用异步
 

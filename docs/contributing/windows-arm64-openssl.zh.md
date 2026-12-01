@@ -1,4 +1,4 @@
-<!-- source-hash: 8d97409a4bf1 -->
+<!-- source-hash: 348661c511fe -->
 # Windows ARM64 上 OpenSSL 握手问题的诊断
 
 [English](windows-arm64-openssl.md) · [参与贡献](README.zh.md) · [CI 覆盖范围](ci.zh.md)
@@ -62,7 +62,7 @@ ret
 
 ## 范围受限的构建修正
 
-本地的 `pace-openssl3-arm64` 包（`xmake/openssl_arm64.lua`，仅在为 Windows ARM64 启用 TLS 或 QUIC 构建时由
+本地的 `pace-openssl3-arm64` 包（`packages/p/pace-openssl3-arm64/xmake.lua`，仅在为 Windows ARM64 启用 TLS 或 QUIC 构建时由
 `xmake/packages.lua` 选用）继承上游 OpenSSL 3.5.7 的源码 URL、校验和和安装脚本。在调用安装脚本之前，它把唯一的
 `/Gs0 /GF /Gy` 配置项改为 `/Gs4096 /GF /Gy`。如果上游配置发生了意料之外的变化，替换会直接报错。独立的包标识和
 禁用的预编译包查找，保证不会复用旧的 `/Gs0` 依赖二进制。

@@ -34,15 +34,16 @@ chapter 1 and run from there. The companion programs are complete, self-checking
 
 ## Optional modules
 
-Chapters 10 to 13 need modules that are off by default. Add their options when you configure, both in your project
-and in the PACE checkout for the companions; xmake downloads the third-party libraries the first time.
+Chapters 10 to 13 need modules that are off by default. Enable their configs in your project's `add_requires` and
+configure again. For the companions, configure the PACE checkout with the source-build options of the same names
+(`--tls=y` for `tls = true`). xmake downloads the third-party libraries the first time.
 
-| Chapter | Options | Downloads |
+| Chapter | Package configs | Downloads |
 |:--|:--|:--|
-| 10. TLS and DNS | `--tls=y --dns=y` | OpenSSL |
-| 11. WebSocket | `--websocket=y` (on by default) | |
-| 12. HTTP/2 | `--http2=y`, plus `--tls=y` for HTTPS | nghttp2 |
-| 13. QUIC and HTTP/3 | `--quic=y` for QUIC only, `--http3=y` for both | OpenSSL, ngtcp2, nghttp3 |
+| 10. TLS and DNS | `tls = true, dns = true` | OpenSSL |
+| 11. WebSocket | `websocket` (on by default) | |
+| 12. HTTP/2 | `http2 = true`, plus `tls = true` for HTTPS | nghttp2 |
+| 13. QUIC and HTTP/3 | `quic = true` for QUIC only, `http3 = true` for both | OpenSSL, ngtcp2, nghttp3 |
 
 QUIC and HTTP/3 need a POSIX platform. The TLS and QUIC exercises use the public test certificates in
 `tests/certs`, which are for local practice only. DNS resolves the numeric `127.0.0.1` by default and needs an

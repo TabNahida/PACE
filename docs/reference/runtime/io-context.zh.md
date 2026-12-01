@@ -1,4 +1,4 @@
-<!-- source-hash: 1f464086b780 -->
+<!-- source-hash: a9b810108ac6 -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -8,10 +8,10 @@
 一个 `io_context` 就是由一个线程运行的一个反应器：它拥有原生就绪轮询器、就绪协程队列、投递回调队列，
 以及它所运行的 task 的定时器。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/io_context.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/platform.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/io_context.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/platform.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 大多数程序不需要直接创建它：[`pace::run`](run.zh.md) 为一个入口 task 创建新的 context，
 [`pace::runtime`](runtime.zh.md) 为每个工作线程持有一个。需要自己控制运行线程和生命周期时，再自行创建

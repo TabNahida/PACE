@@ -1,12 +1,54 @@
-<!-- source-hash: d3f8d9a82654 -->
+<!-- source-hash: 14e2d7bd17f9 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
 
+## 包 config
+
+应用以 xmake 包的形式使用 PACE。本仓库同时也是一个包仓库；和 Boost 的各个库一样，每个模块都是 `pace` 包的一个
+config：
+
+```lua
+set_languages("cxx20")
+add_rules("mode.debug", "mode.release")
+add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_requires("pace", {configs = {tls = true, http2 = true}})
+
+target("app")
+    set_kind("binary")
+    add_files("main.cpp")
+    add_packages("pace")
+```
+
+| Config | 默认值 | 作用 |
+|:--|:--|:--|
+| `http1` | `true` | HTTP/1.0 与 HTTP/1.1、`http::app` 和网关服务 |
+| `websocket` | `true` | WebSocket |
+| `tls` | `false` | TLS 流；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
+| `native_tls` | `false` | PACE 自研 TLS 1.2/1.3 与 ECH；同时启用 `dns` 时提供 DNS over TLS |
+| `dns` | `false` | 自研异步 DNS；URL 客户端随之支持主机名解析 |
+| `quic` | `false` | QUIC |
+| `quic_backend` | `"ngtcp2"` | `"ngtcp2"`、`"openssl"` 或 `"native"`；Windows 上必须用 `"native"` |
+| `http2` | `false` | 基于 nghttp2 的 HTTP/2 |
+| `http3` | `false` | 基于 nghttp3 的 HTTP/3；会开启 QUIC |
+| `crypto` | `"openssl"` | `"openssl"` 或 `"aws-lc"` |
+| `certificate_compression` | `"none"` | 自研 TLS 1.3 证书压缩：`"zlib"` 或 `"brotli"` |
+| `uring` | `false` | Linux io_uring 就绪通知后端 |
+| `modules` | `false` | C++ 命名模块 |
+| `profiling` | `false` | 侵入式的每线程阶段计时 |
+
+`add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块
+安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。
+`add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。包定义是
+[`packages/p/pace/xmake.lua`](../../packages/p/pace/xmake.lua)，[包工作流](../../.github/workflows/package.yml)
+在 Linux、macOS 和 Windows 上用它安装每一个提交。xmake 官方仓库目前仍提供 0.6 系列；1.0 的包定义会在 API 冻结后迁入官方仓库。
+
+本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
+
 ## 概述
 
 PACE 使用 [xmake](https://xmake.io) 2.9.8 或更新版本构建（CI 使用 3.0.9 和 3.1.1）。选项通过 `xmake f` 设置，并一直
-保留到下一次 `xmake f`；`-c` 会先清除之前的配置。
+保留到下一次 `xmake f`；`-c` 会先清除之前的配置。库选项与包 config 同名。
 
 ```sh
 xmake f -c -m release --tls=y --http2=y -y
@@ -85,10 +127,12 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
 
-Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定义（`xmake/openssl_arm64.lua`、
-`xmake/ngtcp2_bsd.lua`）；见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
+Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定义（`packages/p/pace-openssl3-arm64/xmake.lua`、
+`packages/p/pace-ngtcp2-bsd/xmake.lua`）；见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
 
 ## 目标
+
+以下是源码构建中的目标。使用包时只需 `add_packages("pace")`，不会用到这些名字。
 
 | 目标 | 类型 | 内容 | 依赖 | 包 |
 |:--|:--|:--|:--|:--|
@@ -114,9 +158,9 @@ DNS 或 HTTP 代码，即使同一项目中的其他目标启用了它们。不�
 依赖是公开的：依赖某个模块的目标会继承它的包含路径、宏定义、包和系统库（POSIX 上为 `pthread`；Windows 上为
 `ws2_32` 和 `bcrypt`）。
 
-## 只依赖一个模块
+## 从源码只依赖一个模块
 
-在本仓库中，或在引入本仓库的项目中，依赖你所用的最窄的目标，并包含其总头文件：
+在本仓库中（测试、示例、基准测试），或在引入了 PACE 检出目录的项目中，依赖你所用的最窄的目标，并包含其总头文件：
 
 ```lua
 target("my_application")
@@ -129,8 +173,8 @@ target("my_application")
 #include <pace/http2.hpp>        // or <pace/pace.hpp> for every enabled module
 ```
 
-配置时必须启用该模块（此处为 `--http2=y`）。要在另一个 xmake 项目中构建 PACE，把它的检出放在你的源码树中并引入
-其根文件；根文件会加载自己的构建文件，并让路径始终相对于 PACE 的检出目录：
+配置时必须启用该模块（此处为 `--http2=y`）。如果不安装包，而是要在另一个 xmake 项目中一起构建 PACE，把它的检出
+放在你的源码树中并引入其根文件；根文件会加载自己的构建文件，并让路径始终相对于 PACE 的检出目录：
 
 ```lua
 set_project("my_pace_application")
@@ -177,7 +221,20 @@ import pace.net;
 模块接口由 `scripts/generate_modules.py` 根据 `modules/exports.json` 生成。它们包装普通的头文件和库，因此模块使用者
 和头文件使用者共享同一 ABI，可以在同一程序中混用。
 
-依赖 `pace_module` 而不是 `pace`。命名模块需要 Clang（CI 使用 Clang 18 和 21）或 GCC 16 及更新版本；GCC 15 及更早
+依赖 `pace_module` 而不是 `pace`。以包的形式使用时，设置 `modules = true`，并为导入 PACE 的目标开启模块扫描；
+包里带有全部模块接口文件：
+
+```lua
+add_requires("pace", {configs = {modules = true}})
+
+target("app")
+    set_kind("binary")
+    add_files("main.cpp")
+    add_packages("pace")
+    set_policy("build.c++.modules", true)
+```
+
+命名模块需要 Clang（CI 使用 Clang 18 和 21）或 GCC 16 及更新版本；GCC 15 及更早
 版本会报错终止，原因是编译器在模块中处理协程时的缺陷。头文件仍是主要接口；默认构建从不运行模块扫描器。
 
 ## 头文件自包含检查

@@ -1,4 +1,4 @@
-<!-- source-hash: da0130ea14c6 -->
+<!-- source-hash: afca8ea98e28 -->
 # 4. 任务与定时器
 
 [English](04-tasks-and-timers.md) · [学习路线](README.zh.md) · [上一章：HTTP 服务器](03-http-server.zh.md)
@@ -9,7 +9,7 @@
 target("tasks")
     set_kind("binary")
     add_files("tasks.cpp")
-    add_deps("pace_runtime")
+    add_packages("pace")
 ```
 
 ## 先返回一个值，再引入等待

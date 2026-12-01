@@ -8,9 +8,9 @@
 thread with `run`, on several worker threads with `run_workers`, or as a task on a context you already run with
 `serve`.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/http1.hpp>` | `pace_http1` | `--http1=y` (default) |
+| Header | Package config |
+|:--|:--|
+| `<pace/http1.hpp>` | `http1` (on by default) |
 
 An `app` is a thin layer over [`router`](../http/router.md), [`static_files`, `reverse_proxy`](../gateway/README.md)
 and the buffered [`serve`](server.md). It installs no signal handler, starts no background thread on its own and

@@ -1,4 +1,4 @@
-<!-- source-hash: 3cdac6eb57f5 -->
+<!-- source-hash: e4ff7b4e2cec -->
 # 结构化并发、取消与截止时间
 
 [English](structured-concurrency.md) · [运行时](README.zh.md)
@@ -8,11 +8,11 @@
 任务组在一个会 join 子任务的作用域内并发运行子任务；取消令牌和截止时间以协作方式停止工作，而不停止 context；
 操作边界为任意 task 附加令牌和截止时间。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/task_group.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/operation.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/cancellation.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/task_group.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/operation.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/cancellation.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 每个 task 都带有一个 `cancellation_token`。await 一个 task 会把调用方的令牌向下传递；操作边界（`with_options`、
 `with_deadline`、`with_cancellation`、`with_task_group`）创建一个与之关联的新令牌，截止时间取继承的与新设的二者中较早者。

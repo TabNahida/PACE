@@ -1,4 +1,4 @@
-<!-- source-hash: 6c3b25348726 -->
+<!-- source-hash: fb2bb8ad4472 -->
 # 句柄与信号
 
 [English](handles-and-signals.md) · [运行时](README.zh.md)
@@ -8,10 +8,10 @@
 在非 socket 描述符（管道、终端、TUN 设备）上等待就绪，在 Windows 内核对象句柄上等待，以及把进程信号（`SIGINT`、
 `SIGTERM`、`SIGHUP`、`SIGUSR1`、`SIGUSR2` 及其 Windows 对应事件）变成协程可以 `co_await` 的值。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/io_context.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/signal.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/io_context.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/signal.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 `io_context::wait_readable`、`wait_writable` 和 `wait_ready`（见 [`io_context`](io-context.zh.md#就绪等待)）接受后端
 能够轮询的任何描述符，不限于 socket。Windows 没有这类描述符；在那里改用 `io_context::wait_handle` 等待事件、进程或其他

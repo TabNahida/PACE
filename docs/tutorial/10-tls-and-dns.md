@@ -5,15 +5,16 @@
 A network address tells you where to connect. A TLS peer name tells you which identity to verify. Keep the two
 apart: a resolved IP address does not replace the original hostname.
 
-Both modules are optional. Configure the `hello` project with them before you start; xmake downloads OpenSSL the first time:
+Both modules are optional. Enable them in the `hello` project's `xmake.lua` before you start, then configure again;
+xmake downloads OpenSSL the first time:
 
-```sh
-xmake f -m release --tests=n --examples=n --dns=y --tls=y -y
+```lua
+add_requires("pace", {configs = {dns = true, tls = true}})
 ```
 
 ## Start with deterministic resolution
 
-Save this complete program as `resolve.cpp`, with a `resolve` target that depends on `pace_dns`:
+Save this complete program as `resolve.cpp`, and add a `resolve` target with `add_packages("pace")`:
 
 ```cpp
 #include <pace/dns.hpp>
@@ -54,8 +55,8 @@ with `--dns=y --examples=y` first.
 
 ## Configure trust before opening a TLS stream
 
-Link `pace_tls` (or `pace_http1` for HTTPS, which brings TLS along when it is enabled). For local practice, use the
-public test CA and localhost certificate in the PACE checkout:
+The `tls` config brings TLS, and HTTPS in the HTTP/1 clients and servers. For local practice, use the public test
+CA and localhost certificate in a PACE checkout, such as the one from chapter 1:
 
 ```cpp
 pace::tls::context server_config(pace::tls::role::server), client_config;
@@ -66,7 +67,7 @@ client_config.set_alpn_protocols({"pace-demo"});
 ```
 
 These paths are relative to the PACE checkout. `xmake run` starts a program in its build directory, so run it with
-`xmake run -w third_party/PACE <target>` from the `hello` directory, or use absolute paths. In
+`xmake run -w <PACE checkout> <target>` from the `hello` directory, or use absolute paths. In
 deployment, use your own certificate chain, key and trust roots. Do not turn verification off to make the example
 connect. Configure a context completely before its first use: after a stream has used it, its setters throw. Keep a
 context alive until the operation that borrows it completes; the streams themselves share ownership of its state.
@@ -127,7 +128,8 @@ server is in
 
 ## Send DNS queries over TLS
 
-Configure with `--dns=y --native_tls=y` and add `add_deps("pace_dns_encrypted")` to your target. In a task running
+Enable `{dns = true, native_tls = true}` in `add_requires`; the package then includes the encrypted DNS
+transports. In a task running
 on an `io_context`, construct and reuse a resolver. Replace the example address and name with those provided by
 your DNS operator.
 

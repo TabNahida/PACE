@@ -1,5 +1,9 @@
 /build/
 /.xmake/
+# Package installs from this checkout (tests/package) build beside the sources.
+/build_*/
+/tests/package/.xmake/
+/tests/package/build/
 /benchmark-results/
 *.core
 *.dmp

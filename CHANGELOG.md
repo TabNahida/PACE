@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Applications install PACE as an xmake package: this repository is also a package repository, and each module is
+  a config of the `pace` package (`add_requires("pace", {configs = {tls = true}})`, then `add_packages("pace")`).
+  The documentation no longer asks applications to include a checkout or name `pace_*` targets.
+  [Package configs](docs/reference/build-options.md#package-configs)
+- The C++ named module interfaces of disabled modules no longer need those modules' headers, so `import pace`
+  works from an installed package.
 - The ngtcp2 QUIC backend no longer stops sending stream data until the 30-second idle timeout when its pacing
   deadline passes between two writes of one flush. Transfers stalled this way failed with `ERR_IDLE_CLOSE`.
 - The ngtcp2 QUIC backend sends the raised stream and connection limits when an application releases a stream

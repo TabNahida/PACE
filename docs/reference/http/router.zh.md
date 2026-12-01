@@ -1,4 +1,4 @@
-<!-- source-hash: bde07c5cbe44 -->
+<!-- source-hash: 6d17729606b9 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -7,9 +7,9 @@
 
 `make_handler` 把普通的可调用对象转换为 `http::handler`，`router` 按精确的方法和路径把请求分派给这类处理器。两者都可用于 HTTP/1、HTTP/2 和 HTTP/3 服务器。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http.hpp>`（内容在 `<pace/http/router.hpp>`） | `pace_http`（仅头文件） | 无；始终可用 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http.hpp>`（内容在 `<pace/http/router.hpp>`） | 始终包含（仅头文件） |
 
 `<pace/http1.hpp>` 也包含它。这个路由器只是一个精确匹配的分派器：没有路径参数、通配符、正则表达式、URL 解码、中间件，也不会自动应答 `OPTIONS`。
 

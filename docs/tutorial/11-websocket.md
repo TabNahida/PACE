@@ -2,9 +2,9 @@
 
 [中文](11-websocket.zh.md) · [Learning path](README.md) · [Previous: TLS and DNS](10-tls-and-dns.md)
 
-WebSocket is enabled by default (`--websocket=y`); link `pace_websocket`. Set up two targets, `ws_server` and
-`ws_client`, the same way as the TCP pair in [chapter 5](05-tcp.md). This exercise accepts **one connection**, then
-both programs exit.
+WebSocket is enabled by default (the `websocket` config), so the default package has it. Set up two targets,
+`ws_server` and `ws_client`, the same way as the TCP pair in [chapter 5](05-tcp.md). This exercise accepts
+**one connection**, then both programs exit.
 
 ## Accept an upgrade
 

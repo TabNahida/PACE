@@ -2,9 +2,9 @@
 
 [简体中文](http-recipes.zh.md) · [Guides](README.md) · [HTTP server tutorial](../tutorial/03-http-server.md)
 
-These recipes use the HTTP/1 module: include `<pace/http1.hpp>` and link `pace_http1`, which is built by default
-(`--http1=y`). The HTTPS recipes also need `--tls=y`. The snippets run inside a coroutine or before `io.run()`;
-`io` is the `pace::io_context` that owns the sockets.
+These recipes use the HTTP/1 module: include `<pace/http1.hpp>` and use `add_packages("pace")`; HTTP/1 is on by
+default (the `http1` config). The HTTPS recipes also need `tls = true`. The snippets run inside a coroutine or
+before `io.run()`; `io` is the `pace::io_context` that owns the sockets.
 
 ## Response completion and close
 
@@ -58,7 +58,7 @@ so keep shared mutable state synchronized. Read the
 
 ## Add HTTPS
 
-Build with `--tls=y`. The shape of the HTTP call is the same; add a TLS
+Enable `tls = true`. The shape of the HTTP call is the same; add a TLS
 configuration and the peer name to verify:
 
 ```cpp

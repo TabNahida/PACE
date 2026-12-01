@@ -1,0 +1,32 @@
+-- An application that installs PACE through packages/p/pace, as the install guide describes.
+-- PACE_PACKAGE_SOURCEDIR builds the checked-out commit; PACE_PACKAGE_CONFIGS selects modules, for
+-- example "tls=true,dns=true,quic_backend=native".
+set_project("pace_package_consumer")
+set_languages("cxx20")
+add_rules("mode.release")
+add_repositories("pace-local " .. path.join(os.scriptdir(), "../.."))
+
+local configs = {}
+for item in (os.getenv("PACE_PACKAGE_CONFIGS") or ""):gmatch("[^,]+") do
+    local name, value = item:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+    if value == "true" or value == "false" then
+        configs[name] = value == "true"
+    else
+        configs[name] = value
+    end
+end
+add_requires("pace", {configs = configs})
+
+target("consumer")
+    set_kind("binary")
+    add_files("main.cpp")
+    add_packages("pace")
+    if is_plat("windows") then add_cxxflags("/utf-8") end
+
+if configs.modules then
+    target("module_consumer")
+        set_kind("binary")
+        add_files("module_main.cpp")
+        add_packages("pace")
+        set_policy("build.c++.modules", true)
+end

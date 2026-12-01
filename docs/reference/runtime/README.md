@@ -8,12 +8,12 @@ The runtime module runs PACE's coroutines: lazy tasks, the single-threaded `io_c
 readiness waits, multi-threaded runtimes, the synchronous `pace::run` entry, cancellation, deadlines, structured
 task groups, and channels, snapshots and `on()` between contexts. Every other module builds on it, and it has no third-party dependency.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime.hpp>` | `pace_runtime` | always built |
-| `<pace/pace.hpp>` | `pace` | always built; includes the modules enabled in the build |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime.hpp>` | always included |
+| `<pace/pace.hpp>` | always included; includes the modules enabled in the build |
 
-With C++ named modules (`--modules=y`), `import pace.runtime;` exports the application-facing names of this module,
+With C++ named modules (`modules = true`), `import pace.runtime;` exports the application-facing names of this module,
 and `import pace;` exports every module.
 
 ### Pages

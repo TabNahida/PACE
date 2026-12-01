@@ -1,10 +1,10 @@
-<!-- source-hash: fabb23a39b47 -->
+<!-- source-hash: ad99b12b70bf -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
 
-本页的用法都基于 HTTP/1 模块：包含 `<pace/http1.hpp>`，链接 `pace_http1`；该模块默认构建（`--http1=y`）。
-HTTPS 部分还需要 `--tls=y`。代码片段运行在协程内或 `io.run()` 之前，`io` 是持有这些 socket 的
+本页的用法都基于 HTTP/1 模块：包含 `<pace/http1.hpp>`，并使用 `add_packages("pace")`；HTTP/1 默认开启（`http1` config）。
+HTTPS 部分还需要 `tls = true`。代码片段运行在协程内或 `io.run()` 之前，`io` 是持有这些 socket 的
 `pace::io_context`。
 
 ## 完整响应与连接关闭
@@ -53,7 +53,7 @@ router（`<pace/http/router.hpp>`，包含在 `<pace/http.hpp>` 中）同时也�
 
 ## 启用 HTTPS
 
-用 `--tls=y` 构建。HTTP 调用的形式不变，只需加上 TLS 配置和要验证的对端名称：
+启用 `tls = true`。HTTP 调用的形式不变，只需加上 TLS 配置和要验证的对端名称：
 
 ```cpp
 pace::tls::context trust; // OpenSSL 默认信任路径，验证对端。

@@ -1,9 +1,9 @@
-<!-- source-hash: b2b87554fdc2 -->
+<!-- source-hash: 0429b320fd21 -->
 # 12. HTTP/2
 
 [English](12-http2.md) · [学习路线](README.zh.md) · [上一章：WebSocket](11-websocket.zh.md)
 
-HTTP/2 是可选模块：用 `--http2=y` 配置 `hello` 项目（xmake 第一次会下载 nghttp2），并链接 `pace_http2`。按照[第 5 章](05-tcp.zh.md) TCP 那对程序的方式，建立 `h2_server` 和 `h2_client` 两个目标。本章从基于先验知识的明文 HTTP/2 开始：没有 HTTP/1 升级步骤。
+HTTP/2 是可选模块：在 `hello` 项目的 `add_requires` 中启用 `http2 = true` 并重新配置（xmake 第一次会下载 nghttp2）。按照[第 5 章](05-tcp.zh.md) TCP 那对程序的方式，建立 `h2_server` 和 `h2_client` 两个目标。本章从基于先验知识的明文 HTTP/2 开始：没有 HTTP/1 升级步骤。
 
 ## 路由不变，协议更换
 
@@ -62,7 +62,7 @@ int main()
 }
 ```
 
-`http2::get(url)` 直接返回响应，默认预算与 HTTP/1 调用一样是 30 秒。在协程中写作 `co_await pace::http2::async_get(url)`。主机名需要 `--dns=y`；`https://` URL 需要 `--tls=y`。见 [URL 客户端](../reference/http/clients.zh.md)。
+`http2::get(url)` 直接返回响应，默认预算与 HTTP/1 调用一样是 30 秒。在协程中写作 `co_await pace::http2::async_get(url)`。主机名需要 `dns = true`；`https://` URL 需要 `tls = true`。见 [URL 客户端](../reference/http/clients.zh.md)。
 
 ## 先验证，再增加请求
 

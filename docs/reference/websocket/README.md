@@ -8,9 +8,9 @@
 verified TLS (`wss`): the HTTP/1.1 Upgrade handshake, text and binary messages, fragmentation, subprotocol
 selection, ping/pong and the closing handshake.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/websocket.hpp>` | `pace_websocket` | `--websocket=y` (on by default); `secure_stream` also needs `--tls=y` |
+| Header | Package config |
+|:--|:--|
+| `<pace/websocket.hpp>` | `websocket` (on by default); `secure_stream` also needs `tls = true` |
 
 The module defines `PACE_HAS_WEBSOCKET`. Plain `ws` has no OpenSSL dependency and does not use the HTTP/1 module:
 a WebSocket stream parses its own Upgrade request or response. Nonces and masking keys come from the operating
@@ -183,7 +183,7 @@ public:
 };
 
 using stream = basic_stream<tcp::stream>;
-using secure_stream = basic_stream<tls::stream>; // with --tls=y
+using secure_stream = basic_stream<tls::stream>; // with tls = true
 ```
 
 A WebSocket over an owned transport: a connected `tcp::stream`, or a `tls::stream` whose handshake has completed

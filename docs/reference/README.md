@@ -6,26 +6,26 @@ Every public header under `include/pace/`, one section per module. Each module p
 overview, synopsis, types, functions, errors, threads and concurrency, lifetime and ownership, limits and
 defaults. Headers under `src/` are internal and not documented here.
 
-| Module | Umbrella header | Target | Pages |
+| Module | Umbrella header | Package config | Pages |
 |:--|:--|:--|:--|
-| Runtime | `<pace/runtime.hpp>` | `pace_runtime` | [overview](runtime/README.md) · [task](runtime/task.md) · [io_context](runtime/io-context.md) · [runtime](runtime/runtime.md) · [run](runtime/run.md) · [structured concurrency](runtime/structured-concurrency.md) · [I/O backends](runtime/io-backends.md) |
-| Networking | `<pace/net.hpp>` | `pace_net` | [overview](net/README.md) · [TCP](net/tcp.md) · [UDP](net/udp.md) |
-| TLS | `<pace/tls.hpp>` | `pace_tls` | [TLS](tls/README.md) |
-| DNS | `<pace/dns.hpp>` | `pace_dns` | [DNS](dns/README.md) |
-| QUIC | `<pace/quic.hpp>` | `pace_quic` | [QUIC](quic/README.md) |
-| HTTP | `<pace/http.hpp>` | `pace_http` | [overview](http/README.md) · [routing](http/router.md) · [URL clients](http/clients.md) |
-| HTTP/1.1 | `<pace/http1.hpp>` | `pace_http1` | [overview](http1/README.md) · [server](http1/server.md) · [client](http1/client.md) · [`http::app`](http1/app.md) |
-| HTTP/2 | `<pace/http2.hpp>` | `pace_http2` | [HTTP/2](http2/README.md) |
-| HTTP/3 | `<pace/http3.hpp>` | `pace_http3` | [HTTP/3](http3/README.md) |
-| WebSocket | `<pace/websocket.hpp>` | `pace_websocket` | [WebSocket](websocket/README.md) |
-| Gateway | `<pace/gateway.hpp>` | in `pace_http1` | [gateway](gateway/README.md) |
+| Runtime | `<pace/runtime.hpp>` | always included | [overview](runtime/README.md) · [task](runtime/task.md) · [io_context](runtime/io-context.md) · [runtime](runtime/runtime.md) · [run](runtime/run.md) · [structured concurrency](runtime/structured-concurrency.md) · [I/O backends](runtime/io-backends.md) |
+| Networking | `<pace/net.hpp>` | always included | [overview](net/README.md) · [TCP](net/tcp.md) · [UDP](net/udp.md) |
+| TLS | `<pace/tls.hpp>` | `tls = true` or `native_tls = true` | [TLS](tls/README.md) |
+| DNS | `<pace/dns.hpp>` | `dns = true` | [DNS](dns/README.md) |
+| QUIC | `<pace/quic.hpp>` | `quic = true` | [QUIC](quic/README.md) |
+| HTTP | `<pace/http.hpp>` | always included | [overview](http/README.md) · [routing](http/router.md) · [URL clients](http/clients.md) |
+| HTTP/1.1 | `<pace/http1.hpp>` | `http1` (on by default) | [overview](http1/README.md) · [server](http1/server.md) · [client](http1/client.md) · [`http::app`](http1/app.md) |
+| HTTP/2 | `<pace/http2.hpp>` | `http2 = true` | [HTTP/2](http2/README.md) |
+| HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.md) |
+| WebSocket | `<pace/websocket.hpp>` | `websocket` (on by default) | [WebSocket](websocket/README.md) |
+| Gateway | `<pace/gateway.hpp>` | `http1` (on by default) | [gateway](gateway/README.md) |
 
 `<pace/pace.hpp>` includes the umbrella header of every enabled module.
 
 | Across modules | |
 |:--|:--|
 | [Errors](errors.md) | Exception types and error codes used everywhere |
-| [Build options](build-options.md) | xmake options, targets, named modules, diagnostics |
+| [Build options](build-options.md) | Package configs, source-build options and targets, named modules, diagnostics |
 | [Platform support](platform-support.md) | Systems, compilers, I/O backends, native handles |
 
 ## Rules every module shares

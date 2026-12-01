@@ -8,11 +8,11 @@ Tools for work that spans contexts: a bounded channel that any thread can send i
 a snapshot that publishes an immutable value to every context, `on()` to await work on another context, and a fixed
 key-to-context mapping on `runtime`.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/runtime/channel.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/snapshot.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
-| `<pace/runtime/on.hpp>` (also `<pace/runtime.hpp>`) | `pace_runtime` | always built |
+| Header | Package config |
+|:--|:--|
+| `<pace/runtime/channel.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/snapshot.hpp>` (also `<pace/runtime.hpp>`) | always included |
+| `<pace/runtime/on.hpp>` (also `<pace/runtime.hpp>`) | always included |
 
 Each context still runs its own coroutines on its own thread. These tools move values and resumptions between
 contexts; they never move a coroutine. A sender, a reader or a caller always resumes on the context it was running

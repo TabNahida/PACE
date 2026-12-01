@@ -7,9 +7,9 @@
 The net module provides nonblocking TCP and UDP sockets over the PACE reactor, the `pace::byte_stream` concept that
 TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-copy views between text and bytes.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/net.hpp>` | `pace_net` | none (always built) |
+| Header | Package config |
+|:--|:--|
+| `<pace/net.hpp>` | always included |
 
 `<pace/net.hpp>` includes every header of the module:
 
@@ -22,7 +22,7 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 | `<pace/net/udp.hpp>` | `pace::udp`: `endpoint`, `socket`, `datagram`, `packet`, `open`, `bind`, `exchange`, `send` | [UDP](udp.md) |
 
 `pace_net` depends on `pace_runtime` and on nothing outside the C++ standard library and the operating system's
-socket API. With `--modules=y`, `import pace.net;` exports the names on these pages; also `import pace.runtime;`
+socket API. With `modules = true`, `import pace.net;` exports the names on these pages; also `import pace.runtime;`
 for `io_context`, `task` and `run`, or `import pace;` for everything.
 
 Rules shared by every page of the module:

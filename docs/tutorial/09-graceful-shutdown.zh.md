@@ -1,9 +1,9 @@
-<!-- source-hash: f1394cd7ba2e -->
+<!-- source-hash: f53d4355c718 -->
 # 9. 有序关闭
 
 [English](09-graceful-shutdown.md) · [学习路线](README.zh.md) · [上一章：工作线程与线程](08-workers-and-threads.zh.md)
 
-编写长期运行的服务器之前，先做一个小小的取消实验。把这个完整程序保存为 `shutdown.cpp`，添加一个依赖 `pace_runtime` 的 `shutdown` 目标，然后构建并运行：
+编写长期运行的服务器之前，先做一个小小的取消实验。把这个完整程序保存为 `shutdown.cpp`，添加一个使用 `add_packages("pace")` 的 `shutdown` 目标，然后构建并运行：
 
 ```cpp
 #include <pace/runtime.hpp>

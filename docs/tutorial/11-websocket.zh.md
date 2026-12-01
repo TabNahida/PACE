@@ -1,9 +1,9 @@
-<!-- source-hash: 696905539b16 -->
+<!-- source-hash: 0bf78e4b724f -->
 # 11. WebSocket
 
 [English](11-websocket.md) · [学习路线](README.zh.md) · [上一章：TLS 与 DNS](10-tls-and-dns.zh.md)
 
-WebSocket 默认启用（`--websocket=y`）；链接 `pace_websocket`。按照[第 5 章](05-tcp.zh.md) TCP 那对程序的方式，建立 `ws_server` 和 `ws_client` 两个目标。这个练习只接受**一个连接**，之后两个程序都退出。
+WebSocket 默认启用（`websocket` config），所以默认的包就有它。按照[第 5 章](05-tcp.zh.md) TCP 那对程序的方式，建立 `ws_server` 和 `ws_client` 两个目标。这个练习只接受**一个连接**，之后两个程序都退出。
 
 ## 接受升级
 

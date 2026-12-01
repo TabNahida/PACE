@@ -1,4 +1,4 @@
-<!-- source-hash: 73864897d3fa -->
+<!-- source-hash: d09082e138fe -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,12 +9,12 @@
 连接之上，用 nghttp3 处理分帧和 QPACK。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的
 `http::request` 和 `http::response`；消息体完整缓冲。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/http3.hpp>` | `pace_http3` | `--http3=y`（同时启用 `--quic=y`） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http3.hpp>` | `http3 = true`（同时启用 QUIC） |
 
 本模块依赖 nghttp3 1.18.0 和 QUIC 模块（任一后端），定义 `PACE_HAS_HTTP3`，不使用 HTTP/1、HTTP/2 或 TLS 模块。Windows 上选择
-`--quic_backend=native`。启用 `--dns=y` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
+`quic_backend = "native"`。启用 `dns = true` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
 是 `pace.http3`。
 
 本模块有批量客户端（`async_exchange`、`async_get`），在你已建立的 QUIC 连接上发送请求；以及 URL 客户端（`fetch`、
@@ -180,7 +180,7 @@ http::response fetch(const quic::context& trust, std::string url, http::request 
                      blocking_options wait = {}, limits bounds = {});
 http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 
-// A native TLS configuration (--native_tls=y); ALPN is set to {"h3"} and the configuration is copied.
+// A native TLS configuration (native_tls = true); ALPN is set to {"h3"} and the configuration is copied.
 task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
                                  limits bounds = {});
 task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});

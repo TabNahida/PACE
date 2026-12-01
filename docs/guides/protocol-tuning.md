@@ -75,7 +75,7 @@ graceful closing only when you need that trade-off. [HTTP recipes](http-recipes.
 
 `async_get` owns a connection for one GET. To multiplex, submit several owned
 requests to `http2::async_exchange` or `http3::async_exchange` on one connection
-(`<pace/http2.hpp>`, target `pace_http2`, `--http2=y`):
+(`<pace/http2.hpp>`, `http2 = true`):
 
 ```cpp
 std::vector<pace::http::request> requests(2);

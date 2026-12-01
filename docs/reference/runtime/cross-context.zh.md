@@ -1,4 +1,4 @@
-<!-- source-hash: 120075cd102d -->
+<!-- source-hash: dfe03cc33ee9 -->
 # 跨 context 通信
 
 [English](cross-context.md) · [运行时](README.zh.md)
@@ -8,11 +8,11 @@
 用于跨越多个 context 的工作：任意线程都能发送、由一个 context 接收的有界 channel，把不可变值发布到每个 context 的
 snapshot，在另一个 context 上等待工作结果的 `on()`，以及 `runtime` 上固定的键到 context 映射。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/channel.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/snapshot.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
-| `<pace/runtime/on.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建 |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/channel.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/snapshot.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
+| `<pace/runtime/on.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含 |
 
 每个 context 仍然在自己的线程上运行自己的协程。这些工具在 context 之间传递值和恢复，从不搬动协程：发送方、
 读者和调用方总是在它原来所在的 context 上恢复。

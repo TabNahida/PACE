@@ -1,4 +1,4 @@
-<!-- source-hash: 9cac61c64482 -->
+<!-- source-hash: 4166d1f01071 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -8,9 +8,9 @@
 `pace::websocket` 提供 RFC 6455 WebSocket 客户端和服务端，运行在 TCP（`ws`）之上，启用 TLS 后也可运行在已验证的
 TLS（`wss`）之上：HTTP/1.1 Upgrade 握手、文本与二进制消息、分片、子协议选择、ping/pong 以及关闭握手。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/websocket.hpp>` | `pace_websocket` | `--websocket=y`（默认开启）；`secure_stream` 还需要 `--tls=y` |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/websocket.hpp>` | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true` |
 
 本模块定义 `PACE_HAS_WEBSOCKET`。普通 `ws` 不依赖 OpenSSL，也不使用 HTTP/1 模块：WebSocket 流自行解析 Upgrade 请求
 或响应。nonce 和掩码密钥来自操作系统的密码学安全随机数生成器。对应的 C++ 命名模块是 `pace.websocket`。
@@ -178,7 +178,7 @@ public:
 };
 
 using stream = basic_stream<tcp::stream>;
-using secure_stream = basic_stream<tls::stream>; // with --tls=y
+using secure_stream = basic_stream<tls::stream>; // with tls = true
 ```
 
 运行在自有传输层之上的 WebSocket：传输层是已连接的 `tcp::stream`，或已完成握手且未协商 ALPN 或协商为

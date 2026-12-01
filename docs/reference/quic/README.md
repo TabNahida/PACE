@@ -7,27 +7,27 @@
 `pace::quic` provides QUIC connections with independent, multiplexed streams, secured by TLS 1.3 with
 mandatory peer verification on the client.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/quic.hpp>` | `pace_quic` | `--quic=y` (also enabled by `--http3=y`) |
+| Header | Package config |
+|:--|:--|
+| `<pace/quic.hpp>` | `quic = true` (also enabled by `http3 = true`) |
 
-Choose the backend at configure time. All three implement the stream API in `pace/quic/connection.hpp`,
+Choose the backend with the `quic_backend` config. All three implement the stream API in `pace/quic/connection.hpp`,
 define `PACE_HAS_QUIC` and support HTTP/3.
 
-| `--quic_backend=` | Packet processing, loss recovery, congestion and flow control | TLS and cryptography | Extra define |
+| `quic_backend` | Packet processing, loss recovery, congestion and flow control | TLS and cryptography | Extra define |
 |:--|:--|:--|:--|
 | `ngtcp2` (default) | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
 | `openssl` | OpenSSL 3.5.7 native QUIC | OpenSSL 3.5.7 | none |
 | `native` | PACE QUIC v1 and v2 | PACE TLS 1.3 with the selected crypto provider | `PACE_QUIC_NATIVE` |
 
-The table describes role-only `quic::context` instances. With `--native_tls=y`, supplying a `tls::config` to a listener or connection selects PACE TLS 1.3 and ngtcp2 packet processing in the ngtcp2 and OpenSSL builds. This path supports ECH, PACE session tickets and 0-RTT. Both peers must enable early data. Use `connection::connect_early` for a replay-safe first request and `stream::received_early_data()` to inspect its delivery on the server. [Native TLS configuration](../tls/README.md#native-tls)
+The table describes role-only `quic::context` instances. With `native_tls = true`, supplying a `tls::config` to a listener or connection selects PACE TLS 1.3 and ngtcp2 packet processing in the ngtcp2 and OpenSSL builds. This path supports ECH, PACE session tickets and 0-RTT. Both peers must enable early data. Use `connection::connect_early` for a replay-safe first request and `stream::received_early_data()` to inspect its delivery on the server. [Native TLS configuration](../tls/README.md#native-tls)
 
 The native backend uses PACE UDP sockets. The ngtcp2 and OpenSSL drivers require POSIX. All backends accept
 numeric IPv4 and IPv6 endpoints. The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
 
 ## Native transport
 
-Configure with `--quic=y --quic_backend=native`. This builds PACE TLS 1.3 automatically. Supply a
+Enable `quic = true` with `quic_backend = "native"`. This builds PACE TLS 1.3 automatically. Supply a
 `tls::config` for ECH, tickets or early data. Share a client `quic::context` across connections to reuse
 address validation tokens. `context::set_versions({0x6b3343cf, 1})` prefers v2 and allows v1.
 Use `set_versions({0x6b3343cf, 1}, 1)` to send a v1 Initial and advertise a preference for upgrading to v2.

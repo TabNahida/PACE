@@ -1,4 +1,4 @@
-<!-- source-hash: 4ebde132413a -->
+<!-- source-hash: 8b80113694af -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -81,6 +81,6 @@ app.get(
 
 ## 添加 HTTPS
 
-提供 HTTPS 需要证书和 `--tls=y` 构建。[第 10 章](10-tls-and-dns.zh.md)用本地测试证书配置 TLS；之后 [HTTP 实用配方](../guides/http-recipes.zh.md)给出 HTTPS 服务器，并涵盖连接复用、截止时间、body 限制、流式响应和客户端关闭策略，供应用需要时查阅。完整约定见 [HTTP/1](../reference/http1/README.zh.md) 和[路由](../reference/http/router.zh.md)。
+提供 HTTPS 需要证书和 `tls = true` 包 config。[第 10 章](10-tls-and-dns.zh.md)用本地测试证书配置 TLS；之后 [HTTP 实用配方](../guides/http-recipes.zh.md)给出 HTTPS 服务器，并涵盖连接复用、截止时间、body 限制、流式响应和客户端关闭策略，供应用需要时查阅。完整约定见 [HTTP/1](../reference/http1/README.zh.md) 和[路由](../reference/http/router.zh.md)。
 
 下一章：[4. 任务与定时器](04-tasks-and-timers.zh.md)

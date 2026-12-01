@@ -1,4 +1,4 @@
-<!-- source-hash: 470962b5aaa2 -->
+<!-- source-hash: 56dd5af38774 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -7,11 +7,11 @@
 
 把 PACE 的 HTTP/1 服务器变成小型嵌入式网关的处理器：`static_files` 提供目录中的文件，`reverse_proxy` 带负载均衡地转发到固定的上游服务器，`response_cache` 是二者共用的有界分片缓存。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/gateway.hpp>`（内容在 `<pace/gateway/services.hpp>`） | `pace_http1` | `--http1=y`（默认） |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/gateway.hpp>`（内容在 `<pace/gateway/services.hpp>`） | `http1`（默认开启） |
 
-网关目前没有自己的目标：它编译在 `pace_http1` 中，随 HTTP/1 一起启用，因为 `http::app` 使用它，而代理又使用 HTTP/1 客户端。`<pace/http1.hpp>` 也声明了它。具名模块为 `pace.gateway`；名字位于命名空间 `pace::http`。HTTPS 上游需要 `--tls=y`，以主机名表示的上游需要 `--dns=y`。
+网关目前没有自己的目标：它编译在 `pace_http1` 中，随 HTTP/1 一起启用，因为 `http::app` 使用它，而代理又使用 HTTP/1 客户端。`<pace/http1.hpp>` 也声明了它。具名模块为 `pace.gateway`；名字位于命名空间 `pace::http`。HTTPS 上游需要 `tls = true`，以主机名表示的上游需要 `dns = true`。
 
 两个服务都是普通的 `http::handler` 值。可以用 [`app::mount` 和 `app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)。一切都是缓冲的：没有配置语言、进程监管、压缩、磁盘缓存、证书管理、主动健康检查，也没有 WebSocket/`CONNECT` 隧道。
 

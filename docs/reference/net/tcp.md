@@ -7,14 +7,14 @@
 `pace::tcp` provides nonblocking TCP client and server sockets bound to an `io_context`, and one-call
 request/reply helpers.
 
-| Header | Target | Build option |
-|:--|:--|:--|
-| `<pace/net/tcp.hpp>` (included by `<pace/net.hpp>`) | `pace_net` | none (always built) |
+| Header | Package config |
+|:--|:--|
+| `<pace/net/tcp.hpp>` (included by `<pace/net.hpp>`) | always included |
 
 Endpoints are numeric IPv4 or IPv6 addresses; there is no implicit name lookup. `tcp::stream` is a
 [`pace::byte_stream`](README.md#byte_stream): it reads and writes `std::byte` spans, so text goes through
 [`pace::as_bytes` and `pace::as_writable_bytes`](README.md#as_bytes-as_writable_bytes-and-as_text), and the generic
-[`pace::write` and `pace::read_exact`](README.md#functions) helpers work on it. With `--modules=y` the names are
+[`pace::write` and `pace::read_exact`](README.md#functions) helpers work on it. With `modules = true` the names are
 exported by `import pace.net;`.
 
 ## Native sockets and connection options

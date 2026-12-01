@@ -1,4 +1,4 @@
-<!-- source-hash: f589016e2471 -->
+<!-- source-hash: 7864117c3eb1 -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
@@ -10,7 +10,7 @@ PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上。Windows 上的 QUIC 和
 
 | 平台 | CI 中运行的架构 | 模块 | I/O 后端 |
 |:--|:--|:--|:--|
-| Linux | x86_64、aarch64、i386（32 位进程） | 全部 | epoll（默认）、io_uring（`--uring=y`） |
+| Linux | x86_64、aarch64、i386（32 位进程） | 全部 | epoll（默认）、io_uring（`uring = true`） |
 | macOS | x86_64、arm64 | 全部 | kqueue |
 | FreeBSD | x86_64 | 全部 | kqueue |
 | Windows（MSVC） | x64、x86、arm64 | 全部（自研 QUIC） | IOCP 套接字通知、WSAPoll |
@@ -47,7 +47,7 @@ GCC 12 能编译 PACE，但异常穿过协程挂起点时会让程序终止；Ap
 | Linux armv7、riscv64、ppc64le、s390x（模拟） | Ubuntu 24.04 交叉编译 GCC |
 | Android、iOS（仅编译） | NDK 27 Clang、Xcode Clang |
 
-C++ 命名模块（`--modules=y`）还需要 Clang 或 GCC 16；见[构建选项](build-options.zh.md)。
+C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选项](build-options.zh.md)。
 
 ## CI 检查的内容
 
@@ -75,7 +75,7 @@ C++ 命名模块（`--modules=y`）还需要 Clang 或 GCC 16；见[构建选项
 
 | 平台 | 自动选择 | 其他选择 |
 |:--|:--|:--|
-| Linux | epoll | io_uring，需以 `--uring=y` 构建 |
+| Linux | epoll | io_uring，需以 `uring = true` 构建 |
 | macOS、FreeBSD | kqueue | — |
 | Windows，64 位 | Windows 提供时用 IOCP 套接字通知（`ProcessSocketNotifications`），否则用 WSAPoll | WSAPoll |
 | Windows，32 位 | WSAPoll | — |
@@ -85,9 +85,9 @@ C++ 命名模块（`--modules=y`）还需要 Clang 或 GCC 16；见[构建选项
 
 ## 仅限 POSIX 的功能
 
-- **ngtcp2 和 OpenSSL QUIC 后端**需要 Linux、macOS 或 FreeBSD。Windows 上选择 `--quic_backend=native`，
+- **ngtcp2 和 OpenSSL QUIC 后端**需要 Linux、macOS 或 FreeBSD。Windows 上选择 `quic_backend = "native"`，
   即可通过 PACE UDP 使用 QUIC 和 HTTP/3。
-- **io_uring** 仅限 Linux；在其他平台上 `--uring=y` 不起作用。
+- **io_uring** 仅限 Linux；在其他平台上 `uring = true` 不起作用。
 - **Sanitizer**（`--sanitizers=y`）不用于 MSVC。
 
 ## 原生套接字句柄

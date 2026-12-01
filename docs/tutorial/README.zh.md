@@ -1,4 +1,4 @@
-<!-- source-hash: 3494b54383ce -->
+<!-- source-hash: def898ee6a7d -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -28,14 +28,14 @@
 
 ## 可选模块
 
-第 10 到 13 章需要默认关闭的模块。配置时加上它们的选项，你的项目和用于运行配套程序的 PACE 源码目录都要加；xmake 第一次会下载第三方库。
+第 10 到 13 章需要默认关闭的模块。在你项目的 `add_requires` 中启用它们的 config 并重新配置。对于配套程序，用同名的源码构建选项配置 PACE 源码目录（`tls = true` 对应 `--tls=y`）。xmake 第一次会下载第三方库。
 
-| 章节 | 选项 | 下载 |
+| 章节 | 包 config | 下载 |
 |:--|:--|:--|
-| 10. TLS 与 DNS | `--tls=y --dns=y` | OpenSSL |
-| 11. WebSocket | `--websocket=y`（默认开启） | |
-| 12. HTTP/2 | `--http2=y`，HTTPS 另加 `--tls=y` | nghttp2 |
-| 13. QUIC 与 HTTP/3 | 只用 QUIC 时 `--quic=y`，两者都用时 `--http3=y` | OpenSSL、ngtcp2、nghttp3 |
+| 10. TLS 与 DNS | `tls = true, dns = true` | OpenSSL |
+| 11. WebSocket | `websocket`（默认开启） | |
+| 12. HTTP/2 | `http2 = true`，HTTPS 另加 `tls = true` | nghttp2 |
+| 13. QUIC 与 HTTP/3 | 只用 QUIC 时 `quic = true`，两者都用时 `http3 = true` | OpenSSL、ngtcp2、nghttp3 |
 
 QUIC 和 HTTP/3 需要 POSIX 平台。TLS 和 QUIC 练习使用 `tests/certs` 中公开的测试证书，它们仅供本地练习。DNS 默认解析数字形式的 `127.0.0.1`，只有解析真实主机名时才需要外部网络。具体配置见[构建选项](../reference/build-options.zh.md)和[平台支持](../reference/platform-support.zh.md)。
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 30b834b548e0 -->
+<!-- source-hash: 334b7de71ded -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -7,9 +7,9 @@
 
 `io_backend` 指定 `io_context` 使用的就绪轮询器；选择哪个后端不影响任何 socket 或协议代码。
 
-| 头文件 | 目标 | 构建选项 |
-|:--|:--|:--|
-| `<pace/runtime/io_backend.hpp>`（也可用 `<pace/runtime.hpp>`） | `pace_runtime` | 始终构建；Linux 上的 io_uring 需要 `--uring=y` |
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/runtime/io_backend.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含；Linux 上的 io_uring 需要 `uring = true` |
 
 所有后端都是**就绪**后端：它们报告 socket 可读或可写，随后由 PACE 自己执行非阻塞 socket 调用。io_uring 后端提交
 `IORING_OP_POLL_ADD`/`POLL_REMOVE`；Windows IOCP 后端使用 `ProcessSocketNotifications` 和完成端口。
@@ -32,11 +32,9 @@ int main()
 }
 ```
 
-不修改代码，为使用自动默认值的程序选择 io_uring：
+不修改代码，为使用自动默认值的程序选择 io_uring：在 `add_requires` 中启用 `uring = true`，重新配置并构建，然后在运行时选择后端：
 
 ```sh
-xmake f -m release --uring=y -y
-xmake -y
 PACE_IO_BACKEND=io_uring ./your-server
 ```
 
@@ -62,7 +60,7 @@ enum class io_backend
 | `epoll` | Linux | Linux 上的默认值 |
 | `kqueue` | macOS、FreeBSD | 这些平台上的默认值 |
 | `wsapoll` | Windows | IOCP 通知不可用时的后备；32 位构建总是使用它 |
-| `io_uring` | 以 `--uring=y` 构建的 Linux | 只能显式选择 |
+| `io_uring` | 以 `uring = true` 构建的 Linux | 只能显式选择 |
 | `iocp` | 64 位 Windows，build 20348 或更新 | 可用时为 Windows 上的默认值 |
 
 该值传给 `io_context` 和 `runtime` 的构造函数。`io_context::backend()` 报告实际使用的后端，不会是 `automatic`。
@@ -92,7 +90,7 @@ inline const char* backend_name(io_backend value) noexcept;
 | 错误 | 时机 |
 |:--|:--|
 | `std::invalid_argument` | `PACE_IO_BACKEND` 是未知名称 |
-| `std::system_error(not_supported)` | 显式选择的后端不可用：未使用 `--uring=y` 或不在 Linux 上的 io_uring、内核不支持 `IORING_FEAT_NODROP`、不在 Windows 上或 32 位构建或早于 build 20348 的 IOCP，或其他平台的原生后端 |
+| `std::system_error(not_supported)` | 显式选择的后端不可用：未使用 `uring = true` 或不在 Linux 上的 io_uring、内核不支持 `IORING_FEAT_NODROP`、不在 Windows 上或 32 位构建或早于 build 20348 的 IOCP，或其他平台的原生后端 |
 | `std::system_error`（原生错误码） | 内核拒绝创建轮询器，例如容器的 seccomp 策略或过低的锁定内存上限阻止了 io_uring 初始化 |
 
 PACE 不会替你修改系统限制。
@@ -137,7 +135,7 @@ io_uring 不是 Linux 的默认值：在测量结果证明值得改变之前，�
 ## 参见
 
 - [`io_context`](io-context.zh.md) 与 [`runtime`](runtime.zh.md)：接受后端参数的构造函数
-- [构建选项](../build-options.zh.md)：`--uring`
+- [构建选项](../build-options.zh.md)：`uring`
 - [平台支持](../platform-support.zh.md)
 - [HTTP 网关性能](../../performance/http-gateway.zh.md)
 - Microsoft：[Winsock socket 状态通知](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-socket-state-notifications)

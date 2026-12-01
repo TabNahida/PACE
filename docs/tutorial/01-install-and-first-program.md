@@ -2,8 +2,8 @@
 
 [中文](01-install-and-first-program.zh.md) · [Learning path](README.md)
 
-In this chapter you set up a project of your own that builds PACE from source, write a small HTTP server and
-check it with curl. The following chapters add programs to the same project.
+In this chapter you set up a project of your own that installs PACE as an xmake package, write a small HTTP server
+and check it with curl. The following chapters add programs to the same project.
 
 ## Install xmake and a compiler
 
@@ -18,7 +18,8 @@ exact configurations.
 - FreeBSD: install **xmake-io** from upstream. The FreeBSD package named `xmake` is a different tool. The
   [CI workflow](../../.github/workflows/ci.yml) shows a pinned source install.
 
-Check the installation with `xmake --version`. You also need git, and curl to try the server below.
+Check the installation with `xmake --version`. You also need git, which xmake uses to fetch the package
+description, and curl to try the server below.
 
 ## Create the project
 
@@ -28,13 +29,6 @@ Make a directory with this layout:
 hello/
   xmake.lua
   main.cpp
-  third_party/PACE/
-```
-
-From `hello`, put the PACE sources into `third_party/PACE`:
-
-```sh
-git clone https://github.com/TabNahida/PACE.git third_party/PACE
 ```
 
 Write `xmake.lua`:
@@ -43,18 +37,19 @@ Write `xmake.lua`:
 set_project("hello")
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-includes("third_party/PACE")
+add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_requires("pace")
 
 target("hello")
     set_kind("binary")
     add_files("main.cpp")
-    add_deps("pace_http1")
+    add_packages("pace")
 ```
 
-`includes` loads PACE's build description, so its options and library targets become part of your project.
-`add_deps("pace_http1")` links the HTTP/1 module and, through it, the modules it depends on (runtime, net and the
-shared HTTP types). It also supplies the include path, the feature definitions and the platform libraries. Do not
-copy PACE's `.cpp` files into your target or write a link order by hand.
+`add_repositories` adds the PACE repository, which is also an xmake package repository. `add_requires("pace")`
+asks for the package with its default modules: the runtime, TCP and UDP, HTTP/1.1 and WebSocket.
+`add_packages("pace")` gives the target the include path, the feature definitions, the libraries in link order
+and the platform libraries. Do not copy PACE's `.cpp` files into your target or write a link line by hand.
 
 ## Write the first program
 
@@ -92,12 +87,13 @@ coroutine in this program; [chapter 3](03-http-server.md) shows where coroutines
 From `hello`:
 
 ```sh
-xmake f -m release --tests=n --examples=n -y
-xmake -y hello
+xmake f -m release -y
+xmake -y
 xmake run hello
 ```
 
-`xmake f` configures the project; `--tests=n --examples=n` keeps PACE's own tests and examples out of your build.
+`xmake f` configures the project. The first time, xmake downloads PACE and builds it as a package; later projects
+with the same configs reuse the installed copy.
 In a second terminal:
 
 ```sh
@@ -108,60 +104,71 @@ curl --data-binary hello http://127.0.0.1:8080/echo
 Expect status 200 with `ok`, then `hello`. Stop the server with Ctrl-C. Keep this project: the next chapter sends
 requests to this server from a program of your own.
 
-If a PACE header cannot be found, check the `includes` path and the `add_deps` line. If xmake reports an unknown
-target such as `pace_tls`, enable its build option (next section) and configure again. If curl cannot connect, the
+If a PACE header cannot be found, check the `add_packages` line. If a header such as `<pace/tls.hpp>` compiles but
+its types are missing, enable that module's config (next section) and configure again. If curl cannot connect, the
 server is not running or another program already uses port 8080; the server then reports the bind error.
 
-## Depend on the module you need
+## Enable the modules you need
 
-Each module is its own library target. Depend on the one your program uses; its dependencies come with it.
+Each module is a config of the `pace` package. Enable the ones your program uses; the modules they build on come
+with them.
 
-| Your program uses | Build option | Target |
-|:--|:--|:--|
-| Tasks, timers, runtime | always built | `pace_runtime` |
-| TCP and UDP | always built | `pace_net` |
-| HTTP/1 clients and servers, `http::app`, static files and proxy | `--http1=y` (default) | `pace_http1` |
-| WebSocket | `--websocket=y` (default) | `pace_websocket` |
-| TLS | `--tls=y` | `pace_tls` |
-| DNS | `--dns=y` | `pace_dns` |
-| QUIC | `--quic=y` | `pace_quic` |
-| HTTP/2 | `--http2=y` (add `--tls=y` for HTTPS) | `pace_http2` |
-| HTTP/3 | `--http3=y` (enables QUIC) | `pace_http3` |
-| Everything enabled in this build | | `pace` |
+| Your program uses | Config |
+|:--|:--|
+| Tasks, timers, runtime | always included |
+| TCP and UDP | always included |
+| HTTP/1 clients and servers, `http::app`, static files and proxy | `http1` (on by default) |
+| WebSocket | `websocket` (on by default) |
+| TLS | `tls = true` |
+| DNS | `dns = true` |
+| QUIC | `quic = true` |
+| HTTP/2 | `http2 = true` (add `tls = true` for HTTPS) |
+| HTTP/3 | `http3 = true` (enables QUIC) |
 
-Change `add_deps` and configure again before building. An option that enables a module also adds it to HTTP/1
-where it applies: with `--dns=y` the URL clients accept hostnames, and with `--tls=y` they accept `https://`.
-Optional modules download their third-party libraries (OpenSSL, nghttp2, ngtcp2, nghttp3) through xmake
-the first time you configure them. QUIC and HTTP/3 need a POSIX platform. `--http1=n --websocket=n` gives a build
-with only the runtime, TCP/UDP and the shared HTTP types, without any optional dependency.
+```lua
+add_requires("pace", {configs = {tls = true, dns = true}})
+```
 
-[Build options](../reference/build-options.md) covers every flag, the C++ standard, sanitizers, the QUIC backend
-and the I/O backends.
+Change the configs and configure again before building; xmake installs a matching build of the package. Include
+`<pace/pace.hpp>` for every enabled module, or the umbrella header of one module such as `<pace/http1.hpp>`. A
+config that enables a module also adds it to HTTP/1 where it applies: with `dns = true` the URL clients accept
+hostnames, and with `tls = true` they accept `https://`. Optional modules bring their third-party libraries
+(OpenSSL, nghttp2, ngtcp2, nghttp3), which xmake fetches the first time. On Windows, QUIC and HTTP/3 need
+`quic_backend = "native"`. `{http1 = false, websocket = false}` gives a package with only the runtime, TCP/UDP and
+the shared HTTP types, without any optional dependency.
+
+[Build options](../reference/build-options.md#package-configs) lists every config.
 
 ## Build the companion programs
 
 Most chapters name a companion program in PACE's `examples/` directory. It is a complete, self-checking version of
-the chapter's exercise. From the PACE checkout (`third_party/PACE`):
+the chapter's exercise. Build them in a checkout of PACE, separate from your project:
 
 ```sh
+git clone https://github.com/TabNahida/PACE.git
+cd PACE
 xmake f -m release --examples=y -y
 xmake -y
 xmake run tutorial_tasks
 ```
 
 `tutorial_tasks` prints `Hello, PACE` and exits. `xmake test` runs PACE's correctness tests. Chapters about
-optional modules give the extra options to add to `xmake f`.
+optional modules give the extra options to add to `xmake f`; a source build's options have the same names as the
+package configs (`--tls=y` for `tls = true`).
 
 ## C++ named module (`import pace`)
 
-PACE can also be used through C++20 named modules instead of headers. Modules are off by default; configure
-`--modules=y` and depend on `pace_module` instead of a library target:
+PACE can also be used through C++20 named modules instead of headers. Modules are off by default; enable the
+`modules` config and module scanning for the target:
 
 ```lua
+add_requires("pace", {configs = {modules = true}})
+
 target("hello_module")
     set_kind("binary")
     add_files("module_main.cpp")
-    add_deps("pace_module")
+    add_packages("pace")
+    set_policy("build.c++.modules", true)
 ```
 
 `import pace;` brings in every module enabled in the build, like `#include <pace/pace.hpp>`. Each library module
@@ -189,7 +196,7 @@ int main()
 
 Replace `import pace.runtime;` with `import pace;` to import everything. Include the standard headers a source file
 uses before the `import`; it needs no PACE header. Modules do not export macros, and xmake still passes the
-feature definitions and link dependencies through `pace_module`.
+feature definitions and link dependencies through `add_packages("pace")`.
 
 The modules are an import interface over the same static libraries: a translation unit that includes PACE headers
 and one that imports PACE modules use the same types and link together. Build the module with Clang and a matching
