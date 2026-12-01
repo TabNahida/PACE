@@ -652,14 +652,11 @@ pace::task<void> validation(fixture& test, bool& complete)
                 break;
         }
         bool rejected = false;
+        // A named connection: the MSVC x64 optimizer crashed on the temporary inside this co_await.
+        pace::quic::connection connection(test.io, test.client);
         try
         {
-            (void)co_await pace::http3::async_exchange(
-                pace::quic::connection(test.io, test.client),
-                "localhost",
-                std::move(batch),
-                limits
-            );
+            (void)co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(batch), limits);
         }
         catch (const std::invalid_argument&)
         {

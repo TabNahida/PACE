@@ -967,6 +967,8 @@ TEST_CASE("native ECN validates UDP markings and falls back without interrupting
             else
             {
                 co_await wait_for("\"new\":\"capable\"");
+#if !defined(_WIN32)
+                // Windows delivers ECT marks but does not send an application-supplied CE codepoint.
                 network_log::traffic = mode::congestion;
                 co_await out.write_all(pace::as_bytes("b"));
                 REQUIRE(co_await pace::read_exact(in, 1) == "b");
@@ -977,6 +979,7 @@ TEST_CASE("native ECN validates UDP markings and falls back without interrupting
                 }
                 REQUIRE(client.congestion().ce_events > 0);
                 CHECK(client.congestion().losses == 0);
+#endif
                 network_log::traffic = change;
                 co_await out.write_all(pace::as_bytes("c"));
                 REQUIRE(co_await pace::read_exact(in, 1) == "c");
