@@ -4,6 +4,8 @@
 
 - The ngtcp2 QUIC backend no longer stops sending stream data until the 30-second idle timeout when its pacing
   deadline passes between two writes of one flush. Transfers stalled this way failed with `ERR_IDLE_CLOSE`.
+- The ngtcp2 QUIC backend sends the raised stream and connection limits when an application releases a stream
+  that has already closed. A peer waiting to open a stream no longer idles out with `ERR_IDLE_CLOSE`.
 
 ## 1.0.0-alpha.5 — 2026-12-01
 

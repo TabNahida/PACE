@@ -402,12 +402,14 @@ struct connection_state : std::enable_shared_from_this<connection_state>
 
     void collect()
     {
+        bool credited = false;
         for (auto it = streams.begin(); it != streams.end();)
         {
             if (it->second->closed && !it->second->retained && !it->second->queued)
             {
                 if (conn && open)
                 {
+                    credited = true;
                     ngtcp2_conn_extend_max_offset(conn, it->second->unread);
                     if ((it->first & 1) != server())
                     {
@@ -426,6 +428,20 @@ struct connection_state : std::enable_shared_from_this<connection_state>
             else
             {
                 ++it;
+            }
+        }
+        // The new MAX_STREAMS and MAX_DATA limits leave only with a flush. A handle released after its stream
+        // closed schedules nothing else, so a peer waiting for stream credit would otherwise idle out.
+        if (credited)
+        {
+            try
+            {
+                schedule();
+            }
+            catch (...)
+            {
+                failure = std::current_exception();
+                stop();
             }
         }
     }
