@@ -10,6 +10,9 @@
 #include "net/socket_result.hpp"
 #include "net/udp_message.hpp"
 
+#if defined(_WIN32)
+#include <mstcpip.h>
+#endif
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -49,6 +52,21 @@ void check(io_context& context, native_socket_type fd, bool asynchronous = false
     }
 }
 
+#if defined(_WIN32)
+// Windows reports an ICMP port unreachable for an earlier send as WSAECONNRESET (or WSAENETRESET for
+// TTL expiry) on the next receive. One datagram socket serves many peers, so one departed peer must
+// not fail it. Best effort: older stacks without these controls keep their behavior.
+void ignore_peer_resets(native_socket_type fd)
+{
+    BOOL report = FALSE;
+    DWORD returned = 0;
+    (void)::WSAIoctl(fd, SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &returned, nullptr, nullptr);
+#if defined(SIO_UDP_NETRESET)
+    (void)::WSAIoctl(fd, SIO_UDP_NETRESET, &report, sizeof(report), nullptr, 0, &returned, nullptr, nullptr);
+#endif
+}
+#endif
+
 native_socket_type create_socket(address_family family, std::optional<bool> dont_fragment = {})
 {
     initialize_sockets();
@@ -68,6 +86,9 @@ native_socket_type create_socket(address_family family, std::optional<bool> dont
     {
 #if !defined(__linux__)
         net::configure_socket(fd);
+#endif
+#if defined(_WIN32)
+        ignore_peer_resets(fd);
 #endif
         if (dont_fragment)
         {
@@ -157,6 +178,9 @@ socket socket::adopt(io_context& context, native_socket_type fd)
     const bool only = family == address_family::ipv4 || net::socket_option(fd, IPPROTO_IPV6, IPV6_V6ONLY) != 0;
     const bool coalescing = receive_coalescing_enabled(fd);
     net::configure_socket(fd);
+#if defined(_WIN32)
+    ignore_peer_resets(fd);
+#endif
     socket result(context, fd, family, only);
     result.coalescing_ = coalescing;
     return result;
