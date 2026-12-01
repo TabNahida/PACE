@@ -336,6 +336,48 @@ struct framed_policy : quic::default_policies
     using packet_transform = framed_packets;
 };
 
+TEST_CASE("native QUIC coalesces small frames that are ready together into shared packets")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<quic::default_policies> server(io, {"127.0.0.1", 0}, config.server);
+            quic::basic_connection<quic::default_policies> client(io, config.client);
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await server.accept();
+            constexpr int count = 40;
+            std::vector<quic::stream> requests;
+            for (int i = 0; i < count; ++i)
+            {
+                auto stream = co_await client.open_stream();
+                co_await stream.write_all(pace::as_bytes("GET"));
+                stream.finish_write();
+                requests.push_back(std::move(stream));
+            }
+            std::vector<quic::stream> responses;
+            for (int i = 0; i < count; ++i)
+            {
+                responses.push_back(co_await peer.accept_stream());
+                CHECK(co_await pace::read_exact(responses.back(), 3) == "GET");
+            }
+            const auto before = peer.statistics().packets_sent;
+            // Forty 32-byte responses become ready in one turn of the event loop.
+            for (auto& stream : responses)
+            {
+                co_await stream.write_all(pace::as_bytes(std::string(32, 'r')));
+                stream.finish_write();
+            }
+            for (auto& stream : requests)
+            {
+                CHECK(co_await pace::read_exact(stream, 32) == std::string(32, 'r'));
+            }
+            // One packet per response was the old behaviour; a handful of shared packets carry them now.
+            CHECK(peer.statistics().packets_sent - before < count / 4);
+        }
+    );
+}
+
 TEST_CASE("native listener rejects unusable TLS settings before the first Initial")
 {
     pace::io_context io;

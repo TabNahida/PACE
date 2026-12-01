@@ -171,6 +171,15 @@ namespace
 {
 void retransmit(packet_space& s, const item& content)
 {
+    if (content && !content->parts.empty())
+    {
+        // Requeue the parts in their original order, each on its own merits.
+        for (const auto& part : std::views::reverse(content->parts))
+        {
+            retransmit(s, part);
+        }
+        return;
+    }
     if (content && !content->unreliable && !content->done && !content->queued)
     {
         content->queued = true;
@@ -185,7 +194,7 @@ item packet_space::outstanding_payload(kind level) const
     {
         const auto& data = packet.content;
         if (data && !data->done && !data->queued && !data->unreliable && data->latest_packet == pn
-            && (level == kind::application ? (data->bytes || data->fin) : data->data.front() == 6))
+            && (level == kind::application ? data->carries_stream_data() : data->data.front() == 6))
         {
             return data;
         }
@@ -423,23 +432,69 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
             {
                 phase_acked = true;
             }
-            if (auto& content = p.content; content && !std::exchange(content->done, true))
-            {
-                buffered_send -= content->bytes;
-                if (auto stream = content->stream.lock())
-                {
-                    stream->acknowledge(content->offset, content->bytes);
-                    stream->fin_acked |= content->fin;
-                    if (stream->released)
-                    {
-                        consumed(*stream, 0);
-                    }
-                }
-            }
+            settle(p.content);
             it = s.sent.erase(it);
         }
     }
     detect_loss<tracing>(s, now, id);
+}
+
+void connection_state::settle(const item& content)
+{
+    if (!content || std::exchange(content->done, true))
+    {
+        return;
+    }
+    for (const auto& part : content->parts)
+    {
+        settle(part);
+    }
+    buffered_send -= content->bytes;
+    if (auto stream = content->stream.lock())
+    {
+        stream->acknowledge(content->offset, content->bytes);
+        stream->fin_acked |= content->fin;
+        if (stream->released)
+        {
+            consumed(*stream, 0);
+        }
+    }
+}
+
+std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std::size_t room) const
+{
+    // Coalesce the reliable frames at the front of the queue that fit one packet. Every frame
+    // but DATAGRAM without a length is self-delimiting, and those stay out of bundles.
+    const auto& first = s.pending.front();
+    std::size_t size = first->data.size();
+    std::size_t count = 1;
+    std::vector<item> parts{first};
+    for (; count < s.pending.size(); ++count)
+    {
+        const auto& next = s.pending[count];
+        if (next->done)
+        {
+            continue;
+        }
+        if (next->unreliable || size + next->data.size() > room)
+        {
+            break;
+        }
+        size += next->data.size();
+        parts.push_back(next);
+    }
+    if (parts.size() == 1)
+    {
+        return {first, 1};
+    }
+    auto combined = std::make_shared<transmission>();
+    combined->data.reserve(size);
+    for (const auto& part : parts)
+    {
+        wire::append(combined->data, part->data);
+    }
+    combined->parts = std::move(parts);
+    return {std::move(combined), count};
 }
 
 void connection_state::schedule()
@@ -578,16 +633,26 @@ void connection_state::flush()
                 {
                     continue;
                 }
+                auto [sending, count] = tx_level == kind::application && !content->unreliable
+                                            ? bundle(s, send_mtu(0) - short_header_budget)
+                                            : std::pair<item, std::size_t>{content, 1};
                 if (!probe_budget
-                    && (in_flight() + packet_budget(tx_level, content) > path.window(path.controller)
+                    && (in_flight() + packet_budget(tx_level, sending) > path.window(path.controller)
                         || (paced && next_send > now)))
                 {
                     break;
                 }
-                if (!send_packet<tracing>(tx_level, content->data, content))
+                if (!send_packet<tracing>(tx_level, sending->data, sending))
                 {
                     break;
                 }
+                // Release the frames that joined the bundle; the front one is released below.
+                for (std::size_t i = 1; i < count; ++i)
+                {
+                    s.pending[1]->queued = false;
+                    s.pending.erase(s.pending.begin() + 1);
+                }
+                sending->queued = false;
             }
             s.pending.pop_front();
             content->queued = false;

@@ -147,6 +147,14 @@ struct transmission
     std::uint64_t offset{};
     bool fin{}, done{}, queued = true, unreliable{};
     std::optional<std::uint64_t> latest_packet{};
+    // A bundle carries several queued frames in one packet. Its parts are acknowledged and
+    // retransmitted individually; the bundle itself only holds the concatenated frames.
+    std::vector<std::shared_ptr<transmission>> parts;
+
+    bool carries_stream_data() const
+    {
+        return bytes || fin || std::ranges::any_of(parts, [](const auto& part) { return part->carries_stream_data(); });
+    }
 };
 
 using item = std::shared_ptr<transmission>;
@@ -540,6 +548,8 @@ struct connection_state
     }
 
     bool fit_application_frame(packet_space&, const item&, std::size_t mtu);
+    std::pair<item, std::size_t> bundle(const packet_space&, std::size_t room) const;
+    void settle(const item&);
 
     wire::parameters local, remote;
     buffer original, source, destination, first_peer, retry_id, token;

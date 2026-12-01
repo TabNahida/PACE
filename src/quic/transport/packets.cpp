@@ -227,6 +227,10 @@ bool connection_state::send_packet(
             idle_restart = false;
         }
         content->latest_packet = pn;
+        for (const auto& part : content->parts)
+        {
+            part->latest_packet = pn;
+        }
         s.sent.emplace(
             pn,
             sent_packet{
