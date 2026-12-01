@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 
@@ -100,6 +101,11 @@ struct lb_config::parameters
         }
     }
 
+    parameters(const parameters&) = delete;
+    parameters(parameters&&) = delete;
+    parameters& operator=(const parameters&) = delete;
+    parameters& operator=(parameters&&) = delete;
+
     ~parameters()
     {
         if (key)
@@ -109,8 +115,14 @@ struct lb_config::parameters
     }
 };
 
-lb_config::lb_config(unsigned slot, std::size_t sid, std::size_t nonce, bytes key, bool length)
-    : params_(std::make_shared<parameters>(slot, sid, nonce, key, length))
+lb_config::lb_config(
+    unsigned rotation,
+    std::size_t server_id_size,
+    std::size_t nonce_size,
+    bytes key,
+    bool encode_length
+)
+    : params_(std::make_shared<parameters>(rotation, server_id_size, nonce_size, key, encode_length))
 {
 }
 
@@ -194,6 +206,11 @@ struct quic_lb::state
             }
         }
 
+        sequence(const sequence&) = delete;
+        sequence(sequence&&) = delete;
+        sequence& operator=(const sequence&) = delete;
+        sequence& operator=(sequence&&) = delete;
+
         ~sequence()
         {
             crypto::erase(nonce_key);
@@ -219,9 +236,9 @@ struct quic_lb::state
                 permute(nonce, nonce_key, direction::encrypt);
             }
             auto result = config.encode(server_id, nonce);
-            for (auto it = next.rbegin(); it != next.rend(); ++it)
+            for (auto& byte : std::views::reverse(next))
             {
-                if (++*it != 0)
+                if (++byte != 0)
                 {
                     break;
                 }
@@ -247,22 +264,22 @@ quic_lb::quic_lb(lb_config config, buffer server_id)
 
 buffer quic_lb::operator()() const
 {
-    std::lock_guard lock(state_->mutex);
+    std::scoped_lock lock(state_->mutex);
     return state_->active->issue();
 }
 
-void quic_lb::rotate(lb_config config, buffer server_id)
+void quic_lb::rotate(lb_config next, buffer server_id)
 {
-    std::lock_guard lock(state_->mutex);
+    std::scoped_lock lock(state_->mutex);
     const auto& old = state_->active->config;
-    if (config.cid_size() != old.cid_size() || config.rotation() == old.rotation())
+    if (next.cid_size() != old.cid_size() || next.rotation() == old.rotation())
     {
         throw std::invalid_argument("QUIC-LB rotation requires a different slot and the same CID length");
     }
-    if (config.params_->key && config.params_->key == old.params_->key)
+    if (next.params_->key && next.params_->key == old.params_->key)
     {
         throw std::invalid_argument("QUIC-LB encrypted rotation requires a fresh key");
     }
-    state_->active = std::make_unique<state::sequence>(std::move(config), std::move(server_id));
+    state_->active = std::make_unique<state::sequence>(std::move(next), std::move(server_id));
 }
 } // namespace pace::quic::cid

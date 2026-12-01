@@ -770,6 +770,7 @@ struct session
     std::vector<quic::stream> take_streams()
     {
         std::vector<quic::stream> retained;
+        retained.reserve(transports.size());
         for (auto& [id, wire] : transports)
         {
             retained.push_back(std::move(wire.stream));
@@ -910,7 +911,8 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
 {
     require_h3(transport);
     const auto& bounds = state.bounds;
-    bool dispatched = false, accepted = false;
+    bool dispatched = false;
+    bool accepted = false;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
         transport.context(),
         std::move(handle),

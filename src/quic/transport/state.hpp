@@ -261,8 +261,8 @@ struct path_validation
 
     struct probe
     {
-        std::array<std::uint8_t, 8> token;
-        bool padded;
+        std::array<std::uint8_t, 8> token{};
+        bool padded{};
         stamp sent;
     };
 
@@ -377,7 +377,7 @@ struct engine : std::enable_shared_from_this<engine>
         std::weak_ptr<connection_state> connection = {},
         std::uint32_t path_id = 0
     );
-    template <bool Trace>
+    template <bool tracing>
     void receive(const socket_binding&, const udp::endpoint&, bytes, unsigned);
     void socket_failed(const socket_binding&);
     buffer cid();
@@ -388,6 +388,7 @@ struct engine : std::enable_shared_from_this<engine>
     buffer reset_token(bytes id) const;
 };
 
+// NOLINTNEXTLINE(misc-multiple-inheritance): path zero's recovery state is the connection's own
 struct connection_state
     : std::enable_shared_from_this<connection_state>
     , path_recovery
@@ -438,8 +439,8 @@ struct connection_state
     void switch_path(std::uint32_t id, std::string_view reason);
     void retire_data_path(std::uint32_t id, std::string_view reason);
     void evacuate(std::uint32_t id);
-    template <bool Trace>
-    bool send_on(std::uint32_t id, bytes payload, item content = {}, packet_probe probe = packet_probe::none);
+    template <bool tracing>
+    bool send_on(std::uint32_t id, bytes payload, item content = {}, packet_probe purpose = packet_probe::none);
 
     bool multipath() const
     {
@@ -460,7 +461,7 @@ struct connection_state
 
     const socket_binding& primary_port() const
     {
-        return using_preferred_port ? owner->preferred_port.value() : owner->port;
+        return using_preferred_port && owner->preferred_port ? *owner->preferred_port : owner->port;
     }
 
     bool active(path_view r) const
@@ -502,7 +503,7 @@ struct connection_state
     void sent_marked(std::uint32_t id = 0);
     void validate_ecn(std::uint32_t id, packet_space&, const wire::frame&, stamp);
     void start_mtu(std::uint32_t id = 0, bool same_path = false, bool base_validated = false);
-    template <bool Trace>
+    template <bool tracing>
     void probe_mtu(std::uint32_t id, stamp now);
     void ack_mtu(std::uint32_t id, const wire::frame&, stamp);
     void lost_large_packet(std::uint32_t id, std::size_t);
@@ -593,7 +594,7 @@ struct connection_state
     void check(bool established = true) const;
     void stop();
     void finish_log(
-        std::string_view initiator,
+        std::string_view side,
         std::string_view trigger,
         std::optional<std::uint64_t> code = {},
         bool app = false
@@ -602,10 +603,10 @@ struct connection_state
     void close(std::uint64_t code, bool application);
     void fail(const std::exception_ptr&);
     void schedule();
-    template <bool Trace>
+    template <bool tracing>
     void flush();
     void refresh();
-    template <bool Trace>
+    template <bool tracing>
     void timeout();
     void start(std::string name);
     void initial_keys(bytes dcid);
@@ -614,13 +615,13 @@ struct connection_state
     void sync();
     void apply_parameters(bytes encoded);
     void submit(const tls::handshake_message&);
-    template <bool Trace>
+    template <bool tracing>
     void receive(const wire::header&, bytes, path_view);
-    template <bool Trace>
+    template <bool tracing>
     void frames(kind, const wire::plaintext&, std::size_t packet_size, path_view);
-    template <bool Trace>
+    template <bool tracing>
     void handle(kind, const wire::frame&);
-    template <bool Trace>
+    template <bool tracing>
     bool send_packet(
         kind,
         bytes,
@@ -637,9 +638,9 @@ struct connection_state
         bool fin = false,
         std::uint64_t offset = 0
     );
-    template <bool Trace>
+    template <bool tracing>
     void ack(kind, const wire::frame&, bool on_active_path, std::uint32_t id = 0);
-    template <bool Trace>
+    template <bool tracing>
     void detect_loss(packet_space&, stamp, std::uint32_t id = 0);
     void resolve(const sent_packet&, loss_history::outcome, stamp, std::uint32_t id = 0);
     void discard(kind);

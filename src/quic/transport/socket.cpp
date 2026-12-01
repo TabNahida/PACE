@@ -22,7 +22,7 @@ std::uint64_t seconds_now()
     );
 }
 
-template <bool Trace>
+template <bool tracing>
 task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
 {
     buffer storage(65536);
@@ -44,7 +44,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
             buffer data(storage.begin(), storage.begin() + static_cast<std::ptrdiff_t>(result.size));
             if (port.decode(port.state.get(), data))
             {
-                owner->receive<Trace>(port, result.sender, data, info.ecn.value_or(0));
+                owner->receive<tracing>(port, result.sender, data, info.ecn.value_or(0));
             }
         }
     }
@@ -103,7 +103,7 @@ task<void> send_packets(std::shared_ptr<engine> owner)
 engine::engine(io_context& io_context, udp::endpoint local, std::shared_ptr<configuration> cfg, policy_factory factory)
     : io(io_context)
     , config(std::move(cfg))
-    , policies(factory)
+    , policies(std::move(factory))
     , port(policies.socket(io, std::move(local)))
     , events(io)
 {
@@ -170,7 +170,7 @@ void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, cons
     {
         return;
     }
-    auto input = reinterpret_cast<const std::uint8_t*>(payload.data());
+    const auto* input = reinterpret_cast<const std::uint8_t*>(payload.data());
     buffer data(input, input + payload.size());
     if (!port.decode(port.state.get(), data))
     {
@@ -443,7 +443,7 @@ void engine::retain_terminal(const connection_state& c, buffer response)
     );
 }
 
-template <bool Trace>
+template <bool tracing>
 void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, bytes datagram, unsigned ecn)
 {
     const auto received = datagram.size();
@@ -619,7 +619,7 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
         path_view route{ingress, peer, ecn, cid == c->path_cids.end() ? 0U : cid->second};
         if (!c->allow(route, h.type))
         {
-            if constexpr (Trace)
+            if constexpr (tracing)
             {
                 if (c->log)
                 {
@@ -638,7 +638,7 @@ void engine::receive(const socket_binding& ingress, const udp::endpoint& peer, b
         }
         try
         {
-            c->receive<Trace>(h, packet, route);
+            c->receive<tracing>(h, packet, route);
         }
         catch (...)
         {
@@ -722,9 +722,9 @@ void connection_state::finish_log(
             closing_log->flush_counters(*this);
             closing_log->closed(side, trigger, code, app);
         }
-        catch (...)
+        catch (...) // NOLINT(bugprone-empty-catch): closing a trace also runs during destruction
         {
-        } // Closing a trace also runs during destruction.
+        }
     }
 }
 

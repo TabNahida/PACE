@@ -17,7 +17,7 @@ class qlog_trace
 public:
     static std::unique_ptr<qlog_trace> start(const connection_state&);
     void packet(
-        std::string_view event,
+        std::string_view name,
         wire::kind,
         std::optional<std::uint64_t> number,
         std::size_t size,
@@ -65,7 +65,7 @@ public:
 
 private:
     void record(std::string);
-    void event(std::string_view name, std::string data, std::optional<std::size_t> tuple = {});
+    void event(std::string_view name, std::string_view data, std::optional<std::size_t> tuple = {});
     bool multipath_negotiated_{};
     bool multipath_schema_{};
     trace::qlog::writer write_;

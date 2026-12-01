@@ -63,7 +63,8 @@ bool connection_state::observe(path_view route, std::size_t size, const wire::pl
         {
             // Keep delayed STREAM data. A delayed challenge still needs a response on
             // its original tuple, but only newer non-probing traffic can displace a probe.
-            bool challenge = false, nonprobing = false;
+            bool challenge = false;
+            bool nonprobing = false;
             wire::reader reader{plain.payload};
             while (!reader.rest.empty())
             {
@@ -389,7 +390,7 @@ void connection_state::activate_path()
 udp::endpoint connection::local_endpoint() const
 {
     state_->check(false);
-    auto& socket = state_->route_for(state_->zero_abandoned ? state_->selected_path : 0).socket;
+    const auto& socket = state_->route_for(state_->zero_abandoned ? state_->selected_path : 0).socket;
     return socket.local(socket.state.get());
 }
 

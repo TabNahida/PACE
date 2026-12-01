@@ -6,8 +6,8 @@
 
 namespace pace::quic::trace
 {
-qlog::qlog(writer_factory factory)
-    : factory_(std::move(factory))
+qlog::qlog(writer_factory open)
+    : factory_(std::move(open))
 {
 }
 
@@ -141,13 +141,13 @@ std::string wall_clock_time()
         iso.data(),
         iso.size(),
         "%04d-%02u-%02uT%02d:%02d:%02d.%03dZ",
-        int(date.year()),
-        unsigned(date.month()),
-        unsigned(date.day()),
-        int(time.hours().count()),
-        int(time.minutes().count()),
-        int(time.seconds().count()),
-        int(time.subseconds().count())
+        static_cast<int>(date.year()),
+        static_cast<unsigned>(date.month()),
+        static_cast<unsigned>(date.day()),
+        static_cast<int>(time.hours().count()),
+        static_cast<int>(time.minutes().count()),
+        static_cast<int>(time.seconds().count()),
+        static_cast<int>(time.subseconds().count())
     );
     return iso.data();
 }
@@ -155,13 +155,15 @@ std::string wall_clock_time()
 class object
 {
 public:
-    void field(std::string_view key, std::string json)
+    void field(std::string_view key, std::string_view json)
     {
         if (!fields_.empty())
         {
             fields_ += ',';
         }
-        fields_ += json_quote(key) + ':' + json;
+        fields_ += json_quote(key);
+        fields_ += ':';
+        fields_ += json;
     }
 
     void number(std::string_view key, std::uint64_t n)
@@ -195,7 +197,8 @@ void path_counters(object& data, std::uint32_t id, const packet_counts& counts)
 
 std::string endpoint(const udp::endpoint& ep, bytes cid)
 {
-    object addr, info;
+    object addr;
+    object info;
     addr.string("ip", ep.address);
     addr.number("port", ep.port);
     info.field(ep.address.find(':') == std::string::npos ? "address_v4" : "address_v6", addr.json());
@@ -245,7 +248,8 @@ void error_code(object& data, std::string_view field, std::uint64_t code, bool a
 
 std::string frame_json(const wire::frame& f, std::size_t size)
 {
-    object frame, raw;
+    object frame;
+    object raw;
     raw.number("length", size);
     std::string_view type;
     if (wire::multipath_frame(f.type))
@@ -311,7 +315,7 @@ std::string frame_json(const wire::frame& f, std::size_t size)
                 break;
             case 7:
                 type = "new_token";
-                frame.field("token", "{\"type\":\"resumption\"}");
+                frame.field("token", R"({"type":"resumption"})");
                 break;
             case 0x10:
             case 0x11:
@@ -422,7 +426,9 @@ std::unique_ptr<qlog_trace> qlog_trace::start(const connection_state& c)
     {
         return {};
     }
-    object common, trace, file;
+    object common;
+    object trace;
+    object file;
     common.string("group_id", group);
     common.string("time_format", "relative_to_epoch");
     object reference;
@@ -544,12 +550,12 @@ void qlog_trace::record(std::string json)
     } // A failing diagnostic sink must not close a QUIC connection.
 }
 
-void qlog_trace::event(std::string_view name, std::string data, std::optional<std::size_t> tuple)
+void qlog_trace::event(std::string_view name, std::string_view data, std::optional<std::size_t> tuple)
 {
     object e;
     e.field("time", milliseconds(std::chrono::duration_cast<micros>(clock::now() - epoch_)));
     e.string("name", (name.starts_with("pace:") ? "" : "quic:") + std::string(name));
-    e.field("data", std::move(data));
+    e.field("data", data);
     if (tuple)
     {
         e.string("tuple", std::to_string(*tuple));
@@ -570,7 +576,9 @@ void qlog_trace::packet(
 )
 {
     constexpr std::array types{"initial", "0RTT", "handshake", "retry", "1RTT", "version_negotiation", "unknown"};
-    object data, header, raw;
+    object data;
+    object header;
+    object raw;
     header.string("packet_type", types[static_cast<unsigned>(level)]);
     if (level == kind::application && multipath_negotiated_)
     {
@@ -616,9 +624,9 @@ void qlog_trace::packet(
                 frames += frame_json(f, before - reader.rest.size());
             }
         }
-        catch (const wire::error&)
+        catch (const wire::error&) // NOLINT(bugprone-empty-catch): keep the frames parsed before the malformed one
         {
-        } // Preserve successfully parsed frames in malformed packets.
+        }
         data.field("frames", frames + ']');
     }
     event(name, data.json(), tuple);

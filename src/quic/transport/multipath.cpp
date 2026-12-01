@@ -123,7 +123,7 @@ sched::path_candidate connection_state::select_path(std::size_t budget, stamp no
             return;
         }
         auto& r = recovery_for(id);
-        auto& cc = controller_for(id);
+        const auto& cc = controller_for(id);
         const auto packet_bytes = std::min(budget, send_mtu(id));
         auto ready = r.next_send <= now ? stamp{} : r.next_send;
         if (budget && r.in_flight() + packet_bytes > cc.window(cc.controller))
@@ -293,7 +293,7 @@ void connection_state::multipath_control(const wire::frame& f)
 {
     if (f.type == wire::max_path_id)
     {
-        if (f.path_id > UINT32_MAX || f.path_id < *remote.initial_max_path_id)
+        if (f.path_id > UINT32_MAX || f.path_id < remote.initial_max_path_id.value_or(0))
         {
             throw wire::error(10, "MAX_PATH_ID out of range");
         }

@@ -148,11 +148,11 @@ public:
     /// Establish and validate an additional path.
     task<std::uint32_t> add_path(
         udp::endpoint local,
-        udp::endpoint peer,
+        udp::endpoint remote,
         std::chrono::milliseconds timeout = std::chrono::seconds(5)
     );
     /// Bind the new path's UDP socket to a specific OS interface in addition to its local address.
-    task<std::uint32_t> add_path(udp::endpoint local, udp::endpoint peer, unsigned interface_index,
+    task<std::uint32_t> add_path(udp::endpoint local, udp::endpoint remote, unsigned interface_index,
                                  std::chrono::milliseconds timeout = std::chrono::seconds(5));
     /// Validate a new local socket before moving the connection. Port zero selects an ephemeral port.
     task<void> rebind(udp::endpoint local, std::chrono::milliseconds timeout = std::chrono::seconds(5));
@@ -163,7 +163,7 @@ public:
     /// Probe an alternative route to the same server. Client only, after handshake confirmation.
     task<void> migrate(
         udp::endpoint local,
-        udp::endpoint peer,
+        udp::endpoint remote,
         std::chrono::milliseconds timeout = std::chrono::seconds(5)
     );
 #else

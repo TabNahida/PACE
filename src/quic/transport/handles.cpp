@@ -211,7 +211,7 @@ connection::connection(io_context& io, const context_type& cfg, policy_factory f
         throw std::invalid_argument("expected QUIC client configuration");
     }
     state_ = std::make_shared<connection_state>(
-        std::make_shared<engine>(io, udp::endpoint{"0.0.0.0", 0}, cfg.state_, factory)
+        std::make_shared<engine>(io, udp::endpoint{"0.0.0.0", 0}, cfg.state_, std::move(factory))
     );
 }
 
@@ -346,6 +346,7 @@ task<std::vector<stream>> connection::connect_early_batch(
     }
     state->early_requests.clear();
     std::vector<stream> accepted;
+    accepted.reserve(state->early_stream_count);
     for (std::size_t i = 0; i < state->early_stream_count; ++i)
     {
         accepted.push_back(stream(handle(state, state->streams.at(4 * i))));
@@ -460,7 +461,7 @@ void connection::send_datagram(std::span<const std::byte> data)
     {
         throw std::length_error("QUIC DATAGRAM too large");
     }
-    if (state_->queued_datagrams >= state_->datagram_queue_limit)
+    if (state_->queued_datagrams >= connection_state::datagram_queue_limit)
     {
         throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
     }
@@ -578,7 +579,7 @@ listener::listener(io_context& io, udp::endpoint local, const context_type& cfg,
     {
         throw std::invalid_argument("expected QUIC server configuration");
     }
-    state_ = std::make_shared<engine>(io, std::move(local), cfg.state_, factory);
+    state_ = std::make_shared<engine>(io, std::move(local), cfg.state_, std::move(factory));
     state_->start();
 }
 

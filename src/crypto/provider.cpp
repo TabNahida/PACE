@@ -117,7 +117,7 @@ detail::block detail::aes_block::operator()(const block& input)
     block output;
     int size{};
     check(EVP_CipherUpdate(context_.get(), output.data(), &size, input.data(), static_cast<int>(input.size())));
-    if (size != static_cast<int>(output.size()))
+    if (std::cmp_not_equal(size, output.size()))
     {
         throw std::runtime_error("incomplete AES block");
     }

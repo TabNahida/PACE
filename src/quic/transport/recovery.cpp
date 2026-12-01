@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iterator>
+#include <ranges>
 
 namespace pace::quic::native
 {
@@ -196,17 +197,16 @@ void connection_state::evacuate(std::uint32_t id)
 {
     auto& s = application_space(id);
     auto& r = recovery_for(id);
-    auto& cc = controller_for(id);
-    for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
+    const auto& cc = controller_for(id);
+    for (const auto& [number, packet] : std::views::reverse(s.sent))
     {
-        const auto& packet = it->second;
         r.flight -= packet.size;
         cc.loss(cc.controller, cc::sample{clock::now(), packet.time, packet.size, r.flight});
         ++r.traffic.packets_lost;
         retransmit(spaces[2], packet.content);
         if (log)
         {
-            log->packet("packet_lost", kind::application, it->first, 0, {}, {}, r.qlog_tuple, false, id);
+            log->packet("packet_lost", kind::application, number, 0, {}, {}, r.qlog_tuple, false, id);
             log->metrics(*this, id, packet.time);
         }
     }
@@ -248,7 +248,7 @@ void connection_state::restart_recovery()
 void connection_state::resolve(const sent_packet& p, loss_history::outcome result, stamp now, std::uint32_t id)
 {
     auto& transport = recovery_for(id);
-    auto& binding = controller_for(id);
+    const auto& binding = controller_for(id);
     const auto duration = 3 * (pto(false, id) + micros(remote.ack_delay * 1000));
     if (transport.history.resolve(p.send_order, result, duration))
     {
@@ -256,11 +256,11 @@ void connection_state::resolve(const sent_packet& p, loss_history::outcome resul
     }
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
 {
     auto& transport = recovery_for(id);
-    auto& binding = controller_for(id);
+    const auto& binding = controller_for(id);
     s.loss_at = never;
     if (!s.largest_ack)
     {
@@ -279,7 +279,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         transport.flight -= p.size;
         cc::sample event{now, p.time, p.size, transport.flight};
         ++transport.traffic.packets_lost;
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -314,7 +314,7 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
             }
         }
         resolve(p, loss_history::outcome::lost, now, id);
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -326,12 +326,12 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     }
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::ack(kind level, const wire::frame& f, bool on_active_path, std::uint32_t id)
 {
     auto& s = id ? paths.at(id).packets : space(level);
     auto& transport = recovery_for(id);
-    auto& binding = controller_for(id);
+    const auto& binding = controller_for(id);
     const auto largest = f.ranges.front().last;
     if (largest >= s.next)
     {
@@ -409,7 +409,7 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
                     p.limited
                 };
                 binding.ack(binding.controller, event);
-                if constexpr (Trace)
+                if constexpr (tracing)
                 {
                     if (log)
                     {
@@ -439,7 +439,7 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
             it = s.sent.erase(it);
         }
     }
-    detect_loss<Trace>(s, now, id);
+    detect_loss<tracing>(s, now, id);
 }
 
 void connection_state::schedule()
@@ -476,7 +476,7 @@ void connection_state::schedule()
     );
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::flush()
 {
     auto now = clock::now();
@@ -492,12 +492,12 @@ void connection_state::flush()
             pmtu.due = now + (early_sent ? 3 : 1) * pto(true);
         }
     }
-    probe_mtu<Trace>(0, now);
+    probe_mtu<tracing>(0, now);
     for (const auto& [id, p] : paths)
     {
         if (usable(id))
         {
-            probe_mtu<Trace>(id, now);
+            probe_mtu<tracing>(id, now);
         }
     }
     for (auto level : {kind::initial, kind::handshake, kind::application})
@@ -511,7 +511,7 @@ void connection_state::flush()
         auto send_due_ack = [&]
         {
             if (s.ack_at <= now && tx_level != kind::early
-                && send_packet<Trace>(
+                && send_packet<tracing>(
                     level,
                     s.ack_frame(
                         now,
@@ -556,19 +556,19 @@ void connection_state::flush()
                     continue;
                 }
                 auto pn = application_space(choice.id).next;
-                if (!send_on<Trace>(choice.id, content->data, content))
+                if (!send_on<tracing>(choice.id, content->data, content))
                 {
                     break;
                 }
                 switch_path(choice.id, "scheduler");
-                if constexpr (Trace)
+                if constexpr (tracing)
                 {
                     log->selection(
                         choice.id,
                         pn,
                         choice.smoothed_rtt,
                         path.policy_name,
-                        *recovery_for(choice.id).qlog_tuple
+                        recovery_for(choice.id).qlog_tuple.value_or(0)
                     );
                 }
             }
@@ -584,7 +584,7 @@ void connection_state::flush()
                 {
                     break;
                 }
-                if (!send_packet<Trace>(tx_level, content->data, content))
+                if (!send_packet<tracing>(tx_level, content->data, content))
                 {
                     break;
                 }
@@ -612,7 +612,7 @@ void connection_state::flush()
             send_due_ack();
         }
     }
-    if constexpr (Trace)
+    if constexpr (tracing)
     {
         if (log)
         {
@@ -708,7 +708,7 @@ void connection_state::refresh()
             {
                 when = std::min(when, s.last_sent + pto(level == kind::application) * (1U << std::min(backoff, 16U)));
             }
-            if (!(level == kind::application && has_validated_extra()) && !s.pending.empty()
+            if ((level != kind::application || !has_validated_extra()) && !s.pending.empty()
                 && in_flight() + packet_budget(level, s.pending.front()) <= path.window(path.controller))
             {
                 when = std::min(when, std::max(now, next_send));
@@ -754,7 +754,7 @@ void connection_state::refresh()
     );
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::timeout()
 {
     auto now = clock::now();
@@ -787,7 +787,7 @@ void connection_state::timeout()
     if (now >= idle_deadline())
     {
         failure = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::connection_aborted)));
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             finish_log("local", "idle_timeout");
         }
@@ -843,7 +843,7 @@ void connection_state::timeout()
             auto& r = recovery_for(id);
             if (s.loss_at <= now)
             {
-                detect_loss<Trace>(s, now, id);
+                detect_loss<tracing>(s, now, id);
             }
             if (probe_time(s, pto(true, id), r.backoff) > now)
             {
@@ -859,7 +859,7 @@ void connection_state::timeout()
             ping->data = control({1});
             ping->queued = false;
             ++r.backoff;
-            send_on<Trace>(id, ping->data, ping, packet_probe::pto);
+            send_on<tracing>(id, ping->data, ping, packet_probe::pto);
         };
         service(0);
         for (const auto& [id, p] : paths)
@@ -876,7 +876,7 @@ void connection_state::timeout()
         auto& s = space(level);
         if (s.loss_at <= now)
         {
-            detect_loss<Trace>(s, now);
+            detect_loss<tracing>(s, now);
         }
         else if (
             !s.sent.empty() && (level != kind::application || confirmed)
@@ -896,7 +896,7 @@ void connection_state::timeout()
                 // when possible within the two-datagram PTO budget (RFC 9002 section 6.2.4).
                 auto other = level == kind::initial ? kind::handshake : kind::initial;
                 if (auto crypto = space(other).outstanding_payload(other);
-                    crypto && send_packet<Trace>(other, crypto->data, crypto, nullptr, {}, packet_probe::pto))
+                    crypto && send_packet<tracing>(other, crypto->data, crypto, nullptr, {}, packet_probe::pto))
                 {
                     --limit;
                 }
@@ -929,7 +929,7 @@ void connection_state::timeout()
             {
                 // Both handshake PTO probes can carry the one remaining CRYPTO range.
                 // Either ACK completes the same transmission. Each send checks amplification credit.
-                send_packet<Trace>(level, selected[0]->data, selected[0], nullptr, {}, packet_probe::pto);
+                send_packet<tracing>(level, selected[0]->data, selected[0], nullptr, {}, packet_probe::pto);
             }
             for (auto i = probes; i > 0; --i)
             {
@@ -944,7 +944,7 @@ void connection_state::timeout()
             break;
         }
     }
-    flush<Trace>();
+    flush<tracing>();
     events.notify();
 }
 

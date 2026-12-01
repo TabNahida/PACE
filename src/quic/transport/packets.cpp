@@ -10,15 +10,15 @@ bool same(bytes a, bytes b)
     return std::ranges::equal(a, b);
 }
 
-template <bool Trace>
+template <bool tracing>
 bool connection_state::send_on(std::uint32_t id, bytes payload, item content, packet_probe purpose)
 {
     if (!id)
     {
-        return send_packet<Trace>(kind::application, payload, std::move(content), nullptr, {}, purpose);
+        return send_packet<tracing>(kind::application, payload, std::move(content), nullptr, {}, purpose);
     }
     const auto route = route_for(id);
-    return send_packet<Trace>(
+    return send_packet<tracing>(
         kind::application,
         payload,
         std::move(content),
@@ -31,7 +31,7 @@ bool connection_state::send_on(std::uint32_t id, bytes payload, item content, pa
 template bool connection_state::send_on<true>(std::uint32_t, bytes, item, packet_probe);
 template bool connection_state::send_on<false>(std::uint32_t, bytes, item, packet_probe);
 
-template <bool Trace>
+template <bool tracing>
 bool connection_state::send_packet(
     kind level,
     bytes payload,
@@ -157,7 +157,7 @@ bool connection_state::send_packet(
     auto target = probe ? probe->peer : path.destination(path.state.get(), peer);
     const auto& socket = probe ? probe->socket : primary_port();
     std::optional<std::size_t> tuple;
-    if constexpr (Trace)
+    if constexpr (tracing)
     {
         if (log)
         {
@@ -189,7 +189,7 @@ bool connection_state::send_packet(
     {
         sent_marked(path_id);
     }
-    if constexpr (Trace)
+    if constexpr (tracing)
     {
         if (log)
         {
@@ -209,7 +209,7 @@ bool connection_state::send_packet(
     }
     if (content)
     {
-        auto& binding = controller_for(path_id);
+        const auto& binding = controller_for(path_id);
         const auto now = clock::now();
         if (idle_restart)
         {
@@ -228,7 +228,7 @@ bool connection_state::send_packet(
                 r.flight ? r.last_delivery_sent : now,
                 space(level).pending.size() <= 1,
                 sent_phase,
-                Trace ? level : kind::initial,
+                tracing ? level : kind::initial,
                 on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
                 on_candidate ? candidate->id : active_route_id,
                 marked
@@ -240,7 +240,7 @@ bool connection_state::send_packet(
         {
             binding.sent(binding.controller, cc::sample{now, now, size, r.flight});
         }
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -282,12 +282,12 @@ void connection_state::change_keys(bool peer_update)
     tx_generation_count = 0;
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::receive(const wire::header& h, bytes packet, path_view route)
 {
     auto dropped = [&](std::string_view reason)
     {
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -319,7 +319,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             dropped("invalid");
             return;
         }
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -385,7 +385,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         {
             throw wire::error(0x11, "no supported QUIC version");
         }
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -400,7 +400,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                 );
             }
         }
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             finish_log("remote", "version_mismatch");
         }
@@ -534,7 +534,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                 crypto::erase(rx_secret);
                 rx_secret = std::move(next_secret);
                 received_phase = !received_phase;
-                if constexpr (Trace)
+                if constexpr (tracing)
                 {
                     if (log)
                     {
@@ -601,7 +601,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
     auto& r = recovery_for(route.path_id);
     ++r.traffic.packets_received;
     r.traffic.bytes_received += packet.size();
-    if constexpr (Trace)
+    if constexpr (tracing)
     {
         if (log && !r.qlog_tuple)
         {
@@ -622,7 +622,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         }
     }
     packet_destination.assign(h.destination.begin(), h.destination.end());
-    frames<Trace>(h.type, *plain, packet.size(), route);
+    frames<tracing>(h.type, *plain, packet.size(), route);
     if (confirmed && server() && h.type == kind::handshake)
     {
         discard(kind::handshake);
@@ -631,7 +631,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
     events.notify();
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::frames(kind level, const wire::plaintext& plain, std::size_t packet_size, path_view route)
 {
     if (plain.payload.empty())
@@ -655,7 +655,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
     }
     if (!s.remember(plain.number, now, route.ecn))
     {
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             if (log)
             {
@@ -674,7 +674,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
         }
         return;
     }
-    if constexpr (Trace)
+    if constexpr (tracing)
     {
         if (log)
         {
@@ -696,7 +696,9 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
         observe_extra(route, packet_size);
     }
     wire::reader reader{plain.payload};
-    bool eliciting = false, nonprobing = false, initial_probe = false;
+    bool eliciting = false;
+    bool nonprobing = false;
+    bool initial_probe = false;
     while (!reader.rest.empty() && open)
     {
         auto frame = wire::read_frame(reader, level);
@@ -732,7 +734,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
                     }
                     if (!it->second.abandoned)
                     {
-                        ack<Trace>(level, frame, route.path_id == id, id);
+                        ack<tracing>(level, frame, route.path_id == id, id);
                     }
                     continue;
                 }
@@ -762,7 +764,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
         {
             if (level != kind::application || !zero_abandoned)
             {
-                ack<Trace>(level, frame, active(route));
+                ack<tracing>(level, frame, active(route));
             }
         }
         else
@@ -773,7 +775,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
             }
             else
             {
-                handle<Trace>(level, frame);
+                handle<tracing>(level, frame);
             }
         }
     }
@@ -796,7 +798,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
     {
         // Once validated, return feedback on the same path so its RTT sample measures that route.
         const auto via = usable(route.path_id) ? route.path_id : selected_path;
-        send_on<Trace>(via, s.ack_frame(now, route.path_id));
+        send_on<tracing>(via, s.ack_frame(now, route.path_id));
         return;
     }
     if (eliciting)
@@ -809,7 +811,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
     }
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::handle(kind level, const wire::frame& f)
 {
     if (zero_abandoned && (f.type == 0x18 || f.type == 0x19))
@@ -1006,7 +1008,7 @@ void connection_state::handle(kind level, const wire::frame& f)
                     std::make_error_code(connected ? std::errc::connection_aborted : std::errc::protocol_error)
                 )
             );
-            if constexpr (Trace)
+            if constexpr (tracing)
             {
                 finish_log("remote", "unspecified", f.value, f.type == 0x1d);
             }

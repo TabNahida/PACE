@@ -194,7 +194,7 @@ void connection_state::validate_ecn(std::uint32_t id, packet_space& s, const wir
     {
         cc::sample event{now, newest, 0, r.in_flight()};
         event.ecn = r.validated_ecn;
-        auto& binding = controller_for(id);
+        const auto& binding = controller_for(id);
         binding.ce(binding.controller, event);
         if (log)
         {

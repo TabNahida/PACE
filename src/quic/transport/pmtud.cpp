@@ -111,7 +111,7 @@ void connection_state::lost_large_packet(std::uint32_t id, std::size_t size)
     }
 }
 
-template <bool Trace>
+template <bool tracing>
 void connection_state::probe_mtu(std::uint32_t id, stamp now)
 {
     if (mtu_deadline(id) > now)
@@ -122,16 +122,16 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
     auto& mtu = r.pmtu;
     if (mtu.packet_number)
     {
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             const auto route = route_for(id);
             const auto& port = route.socket;
             const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
-            log->packet("packet_lost", kind::application, *mtu.packet_number, 0, {}, "time_threshold", tuple, true, id);
+            log->packet("packet_lost", kind::application, mtu.packet_number, 0, {}, "time_threshold", tuple, true, id);
         }
         ++r.traffic.packets_lost;
         mtu.packet_number.reset();
-        if constexpr (Trace)
+        if constexpr (tracing)
         {
             log->metrics(*this, id);
         }
@@ -168,19 +168,19 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
     const auto cid_size = id ? paths.at(id).peer_ids.begin()->second.id.size() : destination.size();
     buffer payload(mtu.target - (1 + cid_size + 4 + 16));
     payload.front() = 1; // PING followed by PADDING. Never carry retransmittable data in a probe.
-    if (!send_on<Trace>(id, payload, {}, packet_probe::mtu))
+    if (!send_on<tracing>(id, payload, {}, packet_probe::mtu))
     {
         mtu.due = now + std::chrono::seconds(1);
         return;
     }
     mtu.packet_number = number;
-    if constexpr (Trace)
+    if constexpr (tracing)
     {
         log->metrics(*this, id);
     }
     ++mtu.attempts;
     mtu.due = now + std::max(micros(std::chrono::seconds(1)), 3 * pto(true, id));
-    auto& binding = controller_for(id);
+    const auto& binding = controller_for(id);
     const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
     r.next_send = now + micros(mtu.target * 1000000 / rate);
 }
