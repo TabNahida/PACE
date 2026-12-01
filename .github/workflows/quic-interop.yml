@@ -47,6 +47,20 @@ jobs:
         with:
           name: pace-qir-image
           path: ${{ runner.temp }}
+      # The pinned runner names the simulator's interfaces, which needs Docker Engine 28.1 or later.
+      - name: Upgrade Docker Engine
+        run: |
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+          python3 - "$(docker version --format '{{.Server.Version}}')" <<'PY'
+          import sys
+          major, minor = map(int, sys.argv[1].split(".")[:2])
+          sys.exit(0 if (major, minor) >= (28, 1) else f"Docker Engine {sys.argv[1]} is older than 28.1")
+          PY
       - name: Prepare simulator and capture tools
         run: |
           docker load -i "$RUNNER_TEMP/pace-qir.tar.gz"
