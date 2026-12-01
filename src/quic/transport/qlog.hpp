@@ -72,12 +72,14 @@ private:
     std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
     using endpoint_key = std::tuple<std::string, std::uint16_t, std::uint32_t>;
     std::map<std::pair<endpoint_key, endpoint_key>, std::size_t> tuples_;
+
     struct path_history
     {
         std::chrono::steady_clock::time_point latest_processed_send{};
         std::string state;
         packet_counts last_counts;
     };
+
     std::map<std::uint32_t, path_history> path_history_;
     std::array<std::uint64_t, 2> generation_{};
 };
