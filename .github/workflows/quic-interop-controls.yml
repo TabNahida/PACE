@@ -1,0 +1,88 @@
+name: Native QUIC interop controls
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  endpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native PACE endpoint
+        run: |
+          docker build -f tests/interop/quic/Dockerfile -t pace-qir:local .
+          docker save pace-qir:local | gzip -1 > "$RUNNER_TEMP/pace-qir.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pace-qir-image
+          path: ${{ runner.temp }}/pace-qir.tar.gz
+          retention-days: 1
+  group:
+    needs: endpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each group runs in one runner invocation, so the runner marks a case unsupported for a peer
+          # that fails it against every opponent. PACE is exempt from that rule.
+          - {id: migrating-clients, servers: 'pace,quic-go,ngtcp2,quiche,msquic,picoquic', clients: 'quic-go,quiche,msquic', tests: connectionmigration}
+          - {id: ngtcp2-migration-server, servers: ngtcp2, clients: 'pace,quic-go,ngtcp2,quiche,msquic,picoquic', tests: connectionmigration}
+          - {id: quiche-rebinding-server, servers: quiche, clients: 'pace,quic-go,ngtcp2,quiche,msquic,picoquic', tests: 'rebind-port,rebind-addr'}
+          - {id: msquic-zerortt, servers: 'pace,quic-go,ngtcp2,quiche,picoquic', clients: msquic, tests: zerortt}
+    name: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read pinned runner revision
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          peers = json.load(open("tests/interop/peers.json"))["peers"]
+          print("QIR_REV=" + next(p["version"] for p in peers if p["name"] == "quic-interop-runner"))
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: quic-interop/quic-interop-runner
+          ref: ${{ env.QIR_REV }}
+          path: build/quic-interop-runner
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pace-qir-image
+          path: ${{ runner.temp }}
+      # The pinned runner names the simulator's interfaces, which needs Docker Engine 28.1 or later.
+      - name: Upgrade Docker Engine
+        run: |
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+            | sudo tee /etc/apt/sources.list.d/docker.list
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+          python3 - "$(docker version --format '{{.Server.Version}}')" <<'PY'
+          import sys
+          major, minor = map(int, sys.argv[1].split(".")[:2])
+          sys.exit(0 if (major, minor) >= (28, 1) else f"Docker Engine {sys.argv[1]} is older than 28.1")
+          PY
+      - name: Prepare simulator and capture tools
+        run: |
+          docker load -i "$RUNNER_TEMP/pace-qir.tar.gz"
+          sudo modprobe ip6table_filter
+          sudo add-apt-repository -y ppa:wireshark-dev/stable
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tshark
+          python3 -m venv "$RUNNER_TEMP/qir-venv"
+          "$RUNNER_TEMP/qir-venv/bin/pip" install -r build/quic-interop-runner/requirements.txt
+      - name: Run the group in one runner invocation
+        run: |
+          "$RUNNER_TEMP/qir-venv/bin/python" tests/interop/quic/run_group.py \
+            --runner build/quic-interop-runner --servers "${{ matrix.servers }}" --clients "${{ matrix.clients }}" \
+            --tests "${{ matrix.tests }}" --output qir-group
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qir-group-${{ matrix.id }}
+          path: |
+            qir-group/result.json
+            qir-group/logs/*/*/output.txt
