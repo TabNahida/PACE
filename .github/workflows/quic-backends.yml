@@ -90,7 +90,7 @@ jobs:
           "$RUNNER_TEMP/qlog-venv/bin/pip" install pycddl==0.6.4 cbor2==5.9.0
           "$RUNNER_TEMP/qlog-venv/bin/python" tests/quic/check_qlog.py build/linux/x86_64/release/pace_quic_tests build/qlog-schemas
       - uses: actions/upload-artifact@v4
-        if: matrix.compiler == 'clang-21'
+        if: matrix.compiler == 'clang-21' && matrix.http2_backend == 'native'
         with:
           name: quic-peer-${{ matrix.compiler }}-${{ matrix.backend }}
           path: build/linux/x86_64/release/pace_quic_tests

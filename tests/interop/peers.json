@@ -4,7 +4,7 @@
   "peers": [
     {"name": "curl", "version": "distribution", "source": "ubuntu-24.04 package", "suite": ["curl-http1", "curl-https1", "curl-h2c", "curl-h2", "curl-h3"], "phase": "P0"},
     {"name": "openssl s_client", "version": "distribution", "source": "ubuntu-24.04 package", "suite": ["openssl-tls"], "phase": "P0"},
-    {"name": "h2spec", "version": "2.6.0", "source": "https://github.com/summerwind/h2spec/releases/tag/v2.6.0", "suite": ["h2spec"], "phase": "P0"},
+    {"name": "h2spec", "version": "2.6.0", "source": "https://github.com/summerwind/h2spec/tree/70ac2294010887f48b18e2d64f5cccd48421fad1", "go_version": "1.27.4", "suite": ["h2spec"], "phase": "P0"},
     {"name": "BoringSSL BoGo runner", "version": "a003590712db258f80de823b660ee788589c98cf", "source": "https://boringssl.googlesource.com/boringssl/+/a003590712db258f80de823b660ee788589c98cf/ssl/test/", "suite": ["native_tls.py --bogo"], "phase": "P4"},
     {"name": "BoringSSL bssl", "version": "a003590712db258f80de823b660ee788589c98cf", "source": "https://boringssl.googlesource.com/boringssl/", "suite": ["native_library_peers.py --bssl"], "phase": "P4"},
     {"name": "NSS", "version": "3.134", "source": "https://firefox-source-docs.mozilla.org/security/nss/", "suite": ["native_library_peers.py --nss-bin"], "phase": "P4"},

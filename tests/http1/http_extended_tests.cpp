@@ -1398,8 +1398,8 @@ pace::task<void> consume_large(pace::io_context& io, const http_fixture& fixture
 template <class Transport>
 pace::task<void> streaming_scenarios(pace::io_context& io)
 {
-    // Checking every streamed byte shares the case budget on slower runners.
-    auto fixture = start_admitted_server<Transport>(io, case_timeout, case_timeout);
+    // The test watchdog bounds these transfers. Per-phase deadlines are exercised in deadline_scenarios.
+    auto fixture = start_admitted_server<Transport>(io, 0ms, 0ms);
     for (const auto* target : {"/generated", "/file"})
     {
         const auto destroyed = fixture.state->destroyed;
@@ -1444,7 +1444,7 @@ pace::task<void> streaming_scenarios(pace::io_context& io)
     }
     // Oversized local buffer configuration produces length_error, not an actual
     // allocation. It must only terminate this response, retaining accept service.
-    auto huge = start_admitted_server<Transport>(io, 1s, 2s, std::numeric_limits<std::size_t>::max());
+    auto huge = start_admitted_server<Transport>(io, 0ms, 0ms, std::numeric_limits<std::size_t>::max());
     const auto failed = co_await admitted_raw<Transport>(
         io,
         huge,

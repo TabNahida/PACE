@@ -120,13 +120,26 @@ jobs:
           actions-cache-folder: '.xmake-cache'
           package-cache: true
           package-cache-key: interop
-      - name: Install h2spec 2.6.0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/checkout@v4
+        with:
+          repository: summerwind/h2spec
+          ref: 70ac2294010887f48b18e2d64f5cccd48421fad1 # v2.6.0
+          path: build/h2spec-source
+          persist-credentials: false
+      - name: Build h2spec 2.6.0
+        working-directory: build/h2spec-source
         run: |
-          curl -fsSL -o /tmp/h2spec.tar.gz https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz
-          sha256sum /tmp/h2spec.tar.gz
-          tar -xzf /tmp/h2spec.tar.gz -C /tmp h2spec
-          sudo install /tmp/h2spec /usr/local/bin/h2spec
-          h2spec --version
+          # The release binary uses Go 1.12 TLS, which defaults to TLS 1.2 without EMS.
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -mod=readonly \
+            -ldflags "-X main.VERSION=2.6.0 -X main.COMMIT=$(git rev-parse HEAD)" \
+            -o "$RUNNER_TEMP/bin/h2spec" ./cmd/h2spec
+          "$RUNNER_TEMP/bin/h2spec" --version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Build the interop server
         run: |
           xmake f -P . -c -m release --http2_backend=native --http1=y --websocket=y --tls=y --dns=y --quic=y --http2=y --http3=y --tests=y --examples=n -o build/interop -y

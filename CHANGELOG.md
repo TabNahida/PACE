@@ -8,6 +8,7 @@
 - HTTP/2 supports extended CONNECT and carries WebSocket client and server streams on the same connection.
 - HTTPS connection pools and one-shot URL helpers offer HTTP/2 by default when it is built alongside HTTP/1.
   They retain HTTP/1 keep-alive when the peer selects HTTP/1.
+- Native QUIC includes the peer's maximum ACK delay in ECN validation before handshake confirmation.
 
 - The shared HTTP router accepts streaming handlers that read request chunks while writing a response over HTTP/1, HTTP/2 or HTTP/3.
 - `http::client` pools connections by origin, with HTTP/1 keep-alive and independent HTTP/2 and HTTP/3 streams. URL helpers accept an explicit protocol. The connected TCP client is now `http::connection_client`.
