@@ -1,3 +1,4 @@
+#include <pace/http/router.hpp>
 #include <pace/http3/protocol.hpp>
 #include <pace/http_client/client.hpp>
 #include <pace/runtime/channel.hpp>

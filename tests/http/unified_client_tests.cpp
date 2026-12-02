@@ -548,12 +548,12 @@ pace::task<void> check_unsolicited(unsigned mode)
     auto listener = pace::tcp::listen({"127.0.0.1", 0});
     auto& io = pace::this_context();
     auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
-    pace::channel<bool> sent(io, 1);
-    pace::http::client pool(io);
+    pace::channel<bool> response_read(io, 1);
+    pace::http::client pool(io, {.idle_timeout = 0ms});
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
-            (void)group.spawn(
+            auto closed = group.spawn(
                 [&]() -> pace::task<void>
                 {
                     auto old = co_await listener.accept();
@@ -566,7 +566,7 @@ pace::task<void> check_unsolicited(unsigned mode)
                     co_await old.write_all(pace::as_bytes(wire));
                     if (mode != 0)
                     {
-                        co_await pace::sleep_for(20ms);
+                        (void)co_await response_read.receive();
                         if (mode == 1)
                         {
                             co_await old.write_all(pace::as_bytes(unsolicited));
@@ -576,10 +576,13 @@ pace::task<void> check_unsolicited(unsigned mode)
                             co_await old.shutdown_write();
                         }
                     }
-                    sent.try_send(true);
-                    auto fresh = co_await listener.accept();
-                    co_await read_request_head(fresh);
-                    co_await fresh.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfresh"));
+                    // A close with unread unsolicited bytes can arrive as a TCP reset.
+                    std::array<std::byte, 1> byte{};
+                    const auto result = co_await old.read_some(pace::as_result, byte);
+                    require(
+                        result ? result.value() == 0 : mode == 1 && result.error() == std::errc::connection_reset,
+                        "pool sent bytes on the old connection or failed to close it"
+                    );
                 }
             );
             const auto first = co_await pool.get(url);
@@ -588,8 +591,20 @@ pace::task<void> check_unsolicited(unsigned mode)
             {
                 require(first.close, "coalesced surplus did not immediately retire the connection");
             }
-            (void)co_await sent.receive();
-            co_await pace::sleep_for(20ms);
+            else
+            {
+                response_read.try_send(true);
+            }
+            // Wait for retirement before issuing another request. A completed peer write only queues data in TCP.
+            co_await closed;
+            (void)group.spawn(
+                [&]() -> pace::task<void>
+                {
+                    auto fresh = co_await listener.accept();
+                    co_await read_request_head(fresh);
+                    co_await fresh.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfresh"));
+                }
+            );
             const auto fresh = co_await pool.get(url);
             require(fresh.body == "fresh", "pooled HTTP/1 call used a contaminated or closed connection");
         },
