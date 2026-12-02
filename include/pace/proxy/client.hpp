@@ -61,6 +61,7 @@ public:
 
 private:
     friend class chain;
+    friend struct udp_association_access;
     static task<udp_association> attach(
         std::vector<connection> controls,
         bool resolve_local,

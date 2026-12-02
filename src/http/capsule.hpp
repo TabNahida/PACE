@@ -11,6 +11,11 @@ namespace pace::http
 inline constexpr std::size_t capsule_payload_limit = 65528;
 inline constexpr std::uint64_t datagram_capsule = 0;
 
+struct capsule_error : protocol_error
+{
+    using protocol_error::protocol_error;
+};
+
 inline std::size_t varint_size(std::uint64_t value)
 {
     if (value < (1ULL << 6))
@@ -94,15 +99,15 @@ public:
                     phase_ = phase::length;
                     continue;
                 }
-                if (value > capsule_payload_limit)
-                {
-                    throw protocol_error("HTTP capsule exceeds the payload limit");
-                }
-                remaining_ = static_cast<std::size_t>(value);
                 collect_ = accepts_(type_);
+                if (collect_ && value > capsule_payload_limit)
+                {
+                    throw capsule_error("HTTP capsule exceeds the payload limit");
+                }
+                remaining_ = value;
                 phase_ = phase::value;
             }
-            const auto count = std::min(remaining_, input.size());
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining_, input.size()));
             if (collect_)
             {
                 value_.append(input.substr(0, count));
@@ -124,7 +129,7 @@ public:
     {
         if (phase_ != phase::type || used_)
         {
-            throw protocol_error("truncated HTTP capsule");
+            throw capsule_error("truncated HTTP capsule");
         }
     }
 
@@ -144,8 +149,8 @@ private:
     };
     phase phase_ = phase::type;
     std::array<char, 8> header_{};
-    std::size_t used_ = 0, remaining_ = 0;
-    std::uint64_t type_ = 0;
+    std::size_t used_ = 0;
+    std::uint64_t type_ = 0, remaining_ = 0;
     std::string value_;
 };
 } // namespace pace::http

@@ -125,7 +125,7 @@ struct stream_state
     std::uint64_t received = 0;
     std::size_t buffered = 0;
     bool incoming_complete = false, final_status = false, supplied = false;
-    bool tunnel = false;
+    bool tunnel = false, datagram_semantics = false;
     bool replied = false, no_body = false, reset_pending = false, slot = false;
 
     std::string_view output_body() const noexcept
@@ -178,7 +178,14 @@ struct session
     std::exception_ptr refused;
     std::size_t accepted = 0, completed = 0, buffered = 0;
     std::size_t request_slots = 0;
-    std::map<wire::stream_id, std::uint64_t> resets;
+
+    struct pending_reset
+    {
+        std::uint64_t code;
+        bool peer_induced;
+    };
+
+    std::map<wire::stream_id, pending_reset> resets;
     std::chrono::steady_clock::time_point reset_window{};
     std::size_t reset_count = 0;
     wire::stream_id highest_accepted = -4;
@@ -246,7 +253,7 @@ struct session
         {
             if (state.flow && state.flow->datagrams && state.flow->datagrams->active)
             {
-                schedule_reset(this, id, wire::request_cancelled);
+                queue_reset(id, wire::request_cancelled, false);
             }
         }
     }
@@ -262,6 +269,12 @@ struct session
                     return {};
                 }
                 const auto limit = datagram_transport->max_datagram_size();
+                const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
+                return limit > prefix ? limit - prefix : 0;
+            };
+            inbox.quic_receive_limit = [this, id]
+            {
+                const auto limit = quic::quic_driver::max_receive_datagram_size(*datagram_transport);
                 const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
                 return limit > prefix ? limit - prefix : 0;
             };
@@ -327,17 +340,17 @@ struct session
                 continue;
             }
             const auto& stream = found->second;
-            if (stream.flow && stream.flow->datagrams)
+            if (!stream.datagram_semantics && !(stream.flow && stream.flow->datagram_protocol))
+            {
+                queue_reset(header->stream, wire::datagram_error, true);
+            }
+            else if (stream.flow && stream.flow->datagrams)
             {
                 auto& inbox = *stream.flow->datagrams;
                 if (inbox.active && !inbox.ended && (server || stream.tunnel))
                 {
                     inbox.incoming.try_send(std::string(header->payload));
                 }
-            }
-            else
-            {
-                schedule_reset(this, header->stream, wire::datagram_error);
             }
         }
         return progress;
@@ -363,10 +376,14 @@ struct session
 
     static void schedule_reset(void* pointer, wire::stream_id id, std::uint64_t code)
     {
-        auto& self = *static_cast<session*>(pointer);
-        if (self.resets.try_emplace(id, code).second)
+        static_cast<session*>(pointer)->queue_reset(id, code, code != wire::internal_error);
+    }
+
+    void queue_reset(wire::stream_id id, std::uint64_t code, bool peer_induced)
+    {
+        if (resets.try_emplace(id, pending_reset{code, peer_induced}).second)
         {
-            if (auto found = self.streams.find(id); found != self.streams.end())
+            if (auto found = streams.find(id); found != streams.end())
             {
                 found->second.reset_pending = true;
             }
@@ -563,6 +580,7 @@ struct session
         self.decode_head(stream, std::move(block), trailers);
         if (!trailers && self.server)
         {
+            stream.datagram_semantics = stream.request.connect_protocol == "connect-udp";
             ++self.accepted;
             self.highest_accepted = std::max(id, self.highest_accepted);
             if (!self.handoff && self.accepted == self.bounds.max_requests_per_connection)
@@ -585,8 +603,7 @@ struct session
                             // The handler may run after the peer already ended its request stream.
                             if (flow->eof)
                             {
-                                flow->datagrams->parser.finish();
-                                flow->datagrams->finish();
+                                flow->datagrams->end_input();
                             }
                         };
                         self.bind_datagrams(id, *stream.flow->datagrams);
@@ -609,6 +626,10 @@ struct session
                 if (stream.request.method == "CONNECT" && stream.response.status < 300)
                 {
                     stream.flow->accept_tunnel();
+                    if (stream.flow->datagrams)
+                    {
+                        stream.flow->datagrams->active = true;
+                    }
                 }
                 channel.try_send(http::response(stream.response));
             }
@@ -628,17 +649,25 @@ struct session
             throw wire::stream_error{wire::message_error};
         }
         state.received += bytes.size();
-        if (state.flow && state.flow->datagrams && state.flow->datagrams->active)
+        if (state.flow && state.flow->datagrams)
         {
-            try
+            if (state.flow->datagrams->active)
             {
-                state.flow->datagrams->feed(bytes);
+                try
+                {
+                    state.flow->datagrams->feed(bytes);
+                }
+                catch (const http::capsule_error&)
+                {
+                    throw wire::stream_error{wire::message_error};
+                }
+                return bytes.size();
             }
-            catch (const http::protocol_error&)
+            if (!self.server)
             {
-                throw wire::stream_error{wire::message_error};
+                // A failed CONNECT response can carry ordinary HTTP content. open_datagrams reports its status.
+                return bytes.size();
             }
-            return bytes.size();
         }
         if (state.flow)
         {
@@ -831,16 +860,17 @@ struct session
         while (!resets.empty())
         {
             auto entry = resets.extract(resets.begin());
-            if ((entry.key() & 2) && entry.mapped() != wire::stream_creation_error)
+            const auto [code, peer_induced] = entry.mapped();
+            if ((entry.key() & 2) && code != wire::stream_creation_error)
             {
-                throw wire::connection_error(entry.mapped(), "HTTP/3 unidirectional stream failure");
+                throw wire::connection_error(code, "HTTP/3 unidirectional stream failure");
             }
             reset(
                 entry.key(),
-                !server && entry.mapped() == wire::request_rejected ? wire::request_cancelled : entry.mapped(),
+                !server && code == wire::request_rejected ? wire::request_cancelled : code,
                 "HTTP/3 request stream rejected or malformed",
-                entry.mapped() != wire::internal_error,
-                !server && entry.mapped() == wire::request_rejected
+                peer_induced,
+                !server && code == wire::request_rejected
             );
         }
         return progress;
@@ -853,7 +883,7 @@ struct session
             const auto& [id, state] = *it++;
             if (!state.incoming_complete)
             {
-                reset(id, wire::request_cancelled, "HTTP/3 request refused by GOAWAY", true, true);
+                reset(id, wire::request_cancelled, "HTTP/3 request refused by GOAWAY", false, true);
             }
         }
     }
@@ -873,7 +903,8 @@ struct session
             {
                 if (state.tunnel && !flow.outgoing_trailers.empty())
                 {
-                    throw wire::stream_error{wire::frame_unexpected};
+                    self.queue_reset(id, wire::frame_unexpected, false);
+                    return {};
                 }
                 try
                 {
@@ -881,7 +912,8 @@ struct session
                 }
                 catch (const std::exception&)
                 {
-                    throw wire::stream_error{wire::message_error};
+                    self.queue_reset(id, wire::message_error, false);
+                    return {};
                 }
                 return {{}, state.trailers.empty() ? nullptr : &state.trailers, true};
             }
@@ -1031,8 +1063,10 @@ struct session
         state.job = job;
         state.flow = job ? job->flow : nullptr;
         state.request.method = request.method;
+        state.datagram_semantics = request.connect_protocol == "connect-udp";
         if (state.flow && state.flow->datagrams)
         {
+            state.datagram_semantics = true;
             bind_datagrams(id, *state.flow->datagrams);
         }
         if (!job)
@@ -1105,11 +1139,11 @@ struct session
         }
         catch (const wire::stream_error& error)
         {
-            schedule_reset(this, id, error.code);
+            queue_reset(id, error.code, false);
         }
         catch (const std::logic_error&)
         {
-            schedule_reset(this, id, wire::internal_error);
+            queue_reset(id, wire::internal_error, false);
         }
     }
 
@@ -1135,7 +1169,10 @@ struct session
             }
             if (!stream->is_unidirectional() && (draining || full))
             {
-                charge_reset();
+                if (full && !draining)
+                {
+                    charge_reset();
+                }
                 stream->reset(wire::request_rejected);
                 engine.close(id, wire::request_rejected);
             }
@@ -1196,7 +1233,7 @@ struct session
             }
             if (draining && !transport.stream.is_unidirectional() && !streams.contains(id))
             {
-                reset(id, wire::request_rejected, "HTTP/3 connection draining", true);
+                reset(id, wire::request_rejected, "HTTP/3 connection draining");
                 progress = true;
                 continue;
             }
@@ -1583,6 +1620,12 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                     continue;
                 }
                 auto& stream = found->second;
+                if (result.malformed_capsule)
+                {
+                    state.reset(result.id, wire::message_error, "HTTP/3 malformed capsule", true);
+                    progress = true;
+                    continue;
+                }
                 if (result.cancelled)
                 {
                     state.reset(result.id, wire::request_cancelled, "HTTP/3 handler cancelled");
@@ -1592,6 +1635,12 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 if (result.error && stream.replied)
                 {
                     state.reset(result.id, wire::internal_error, "HTTP/3 streamed response interrupted");
+                    progress = true;
+                    continue;
+                }
+                if (!result.error && stream.flow && stream.flow->datagram_protocol && !stream.incoming_complete)
+                {
+                    state.reset(result.id, wire::request_cancelled, "HTTP/3 datagram tunnel ended");
                     progress = true;
                     continue;
                 }
@@ -2120,7 +2169,6 @@ struct connection::impl : http::pool_connection
         if (datagrams)
         {
             job->flow->datagrams = std::make_shared<http::datagram_inbox>(self->io);
-            job->flow->datagrams->active = true;
         }
         self->jobs.push_back(job);
         ++self->issued;

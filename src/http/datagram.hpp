@@ -14,22 +14,60 @@ struct datagram_inbox
     }
 
     capsule_parser parser;
+    std::exception_ptr failure;
     channel<std::string> incoming;
     std::function<void()> on_accept;
     std::function<std::optional<std::size_t>()> quic_limit;
     std::function<bool(std::span<const std::byte>)> quic_send;
+    std::function<std::size_t()> quic_receive_limit;
     bool active = false, ended = false;
 
     void feed(std::string_view bytes)
     {
-        parser.feed(bytes, [this](std::uint64_t, std::string value) { incoming.try_send(std::move(value)); });
+        try
+        {
+            parser.feed(bytes, [this](std::uint64_t, std::string value) { incoming.try_send(std::move(value)); });
+        }
+        catch (const capsule_error&)
+        {
+            finish(std::current_exception());
+            throw;
+        }
     }
 
-    void finish() noexcept
+    void end_input()
     {
+        try
+        {
+            parser.finish();
+        }
+        catch (const capsule_error&)
+        {
+            finish(std::current_exception());
+            throw;
+        }
+        finish();
+    }
+
+    void check_failure() const
+    {
+        if (failure)
+        {
+            std::rethrow_exception(failure);
+        }
+    }
+
+    void finish(std::exception_ptr error = {}) noexcept
+    {
+        if (ended)
+        {
+            return;
+        }
+        failure = std::move(error);
         ended = true;
         on_accept = {};
         quic_limit = {};
+        quic_receive_limit = {};
         quic_send = {};
         incoming.close();
     }
@@ -42,6 +80,7 @@ struct datagram_access
         return {std::move(stream), inbox};
     }
 
+    static std::size_t max_receive_payload_size(const datagram_tunnel& tunnel);
     static void prepare(request& outgoing);
     static void validate(const response& incoming, bool require_header = false);
 };

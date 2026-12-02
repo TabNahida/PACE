@@ -372,5 +372,8 @@ Set `.proxy = &chain` in the URL client limits to use HTTP/2 over a tunneled TCP
 
 `connection::open_datagrams(request)` opens an extended CONNECT after the peer enables
 `SETTINGS_ENABLE_CONNECT_PROTOCOL`. The streaming handler accepts it with `body_writer::accept_datagrams()`.
-HTTP/2 carries each HTTP Datagram in a DATAGRAM capsule on the request stream. Each capsule value is bounded
-to 65,528 bytes and unknown capsule types are skipped. See [CONNECT-UDP](../../guides/connect-udp.md).
+HTTP/2 carries each HTTP Datagram in a DATAGRAM capsule on the request stream. DATAGRAM capsule values
+are bounded to 65,528 bytes. Unknown capsule types are skipped incrementally. A malformed capsule
+fails `datagram_tunnel::receive()` with `http::protocol_error`. The server resets the stream with
+`PROTOCOL_ERROR`. When a datagram handler ends with the request side still open, HTTP/2 resets the
+stream with `CANCEL`. See [CONNECT-UDP](../../guides/connect-udp.md).

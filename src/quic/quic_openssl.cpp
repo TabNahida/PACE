@@ -708,6 +708,16 @@ bool connection::datagrams_negotiated() const noexcept
     return false;
 }
 
+std::size_t connection::max_receive_datagram_size() const noexcept
+{
+    return 0;
+}
+
+udp::endpoint connection::bound_endpoint() const
+{
+    return state_->owner->socket.local_endpoint();
+}
+
 std::size_t connection::max_datagram_size() const
 {
     return 0;

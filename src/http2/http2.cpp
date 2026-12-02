@@ -2068,8 +2068,16 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
                 state.streams.erase(found);
                 continue;
             }
-            if (result.cancelled)
+            if (result.malformed_capsule)
             {
+                state.reset(id, stream, wire::protocol_error);
+            }
+            else if (
+                result.cancelled
+                || (!result.error && stream.flow && stream.flow->datagram_protocol && !stream.incoming_complete)
+            )
+            {
+                // HTTP/2 has no way to stop only the request direction.
                 state.reset(id, stream, wire::cancel);
             }
             else if (result.tunnel_transport_failure)

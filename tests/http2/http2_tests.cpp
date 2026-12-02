@@ -3161,6 +3161,46 @@ TEST_CASE("HTTP/2 CONNECT requires a destination port and signals tunnel transpo
     );
 }
 
+TEST_CASE("HTTP/2 resets a malformed request capsule with PROTOCOL_ERROR")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            http::router routes;
+            routes.add(
+                "CONNECT",
+                "/",
+                [](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+                {
+                    auto tunnel = co_await writer.accept_datagrams();
+                    (void)co_await tunnel.receive();
+                }
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn([&] { return http2::serve(listener, routes); });
+                    auto peer = co_await tcp::connect(listener.local_endpoint());
+                    const auto connect = literal(":method", "CONNECT") + literal(":scheme", "http")
+                                         + literal(":path", "/") + literal(":authority", "host.example")
+                                         + literal(":protocol", "connect-udp");
+                    const auto setup = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0);
+                    co_await write(peer, setup + frame(1, 4, 1, connect));
+                    while ((co_await next_frame(peer)).id != 1)
+                    {
+                    }
+                    co_await write(peer, frame(0, 1, 1, std::string("\0\x02x", 3)));
+                    co_await read_reset(peer, 1);
+                    group.cancel();
+                },
+                {.deadline = deadline::after(3s)}
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 client tunnel reads and writes report a peer reset")
 {
     using namespace pace;

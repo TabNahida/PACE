@@ -669,8 +669,12 @@ context before connecting or listening.
 ## QUIC through CONNECT-UDP
 
 An HTTP/3 URL client can send QUIC packets to the origin through a `proxy::chain` ending with a CONNECT-UDP
-hop. The native QUIC transport uses injected packet I/O, while the other backends use a context-local UDP
-bridge. PACE fails the connection with `message_size` if the tunnel cannot carry a 1,200-byte UDP payload.
+hop. The native QUIC transport uses injected packet I/O. The other backends use a context-local UDP bridge
+that accepts packets only from the inner client's bound loopback endpoint.
+
+Before the inner handshake, PACE checks the outbound path and the advertised DATAGRAM frame limits in both
+directions, accounting for framing. An insufficient limit fails with `message_size`. ngtcp2 probes intermediate
+UDP payload sizes, including 1,252 bytes to fit a 1,200-byte inner packet on a 1,280-byte IPv4 path.
 
 The native and ngtcp2 transports support RFC 9221 DATAGRAM. The OpenSSL 3.5 transport uses HTTP capsules
 for CONNECT-UDP and leaves the accepted connection's peer address unavailable to the authorization callback.

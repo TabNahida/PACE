@@ -469,6 +469,12 @@ std::size_t connection::max_datagram_size() const
                  : 0;
 }
 
+std::size_t connection::max_receive_datagram_size() const noexcept
+{
+    const auto limit = state_->local.max_datagram_frame_size;
+    return limit ? static_cast<std::size_t>(limit - 1) : 0;
+}
+
 void connection::send_datagram(std::span<const std::byte> data)
 {
     const auto max_size = max_datagram_size();

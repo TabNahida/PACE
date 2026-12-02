@@ -329,7 +329,7 @@ before sending its head returns 500 on that stream. After the head, a failure re
 DATA frames. A later HEADERS frame is a protocol error. Use
 [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex connections across calls.
 
-The server accepts MAX_PUSH_ID. Server push, HTTP Datagrams and WebTransport are unsupported.
+The server accepts MAX_PUSH_ID. Server push and WebTransport are unsupported.
 
 ## See also
 
@@ -344,10 +344,16 @@ The server accepts MAX_PUSH_ID. Server push, HTTP Datagrams and WebTransport are
 ## Proxy connections
 
 Set `.proxy = &chain` in the URL client limits to carry QUIC packets through SOCKS5 UDP ASSOCIATE or
-CONNECT-UDP. The tunnel must carry at least 1,200 bytes of UDP payload. [Proxy options](../proxy/README.md)
+CONNECT-UDP. The tunnel must carry at least 1,200 bytes of UDP payload in each direction. [Proxy options](../proxy/README.md)
 
 `connection::open_datagrams(request)` opens an extended CONNECT that carries RFC 9297 HTTP Datagrams.
 Use `body_writer::accept_datagrams()` in the streaming handler. Both HTTP/3 engines negotiate
 `SETTINGS_H3_DATAGRAM` with the peer when the QUIC transport supports DATAGRAM. Set
 `limits::enable_datagrams = false` to use capsules. Both sides can receive DATAGRAM capsules on the stream.
-`max_payload_size()` accounts for the Quarter Stream ID on QUIC DATAGRAM. See [CONNECT-UDP](../../guides/connect-udp.md).
+`max_payload_size()` accounts for the Quarter Stream ID on QUIC DATAGRAM. Capsule parsing starts after
+a successful CONNECT response. When the extension requires a `Capsule-Protocol` advertisement, the header must
+be a valid Structured Field Boolean true. The parser ignores well-formed parameters and skips unknown capsule
+types incrementally. A malformed capsule fails `datagram_tunnel::receive()` with `http::protocol_error`
+and resets the affected stream with `H3_MESSAGE_ERROR`. A datagram for an active request without datagram
+semantics resets that stream with `H3_DATAGRAM_ERROR`. GOAWAY closes active datagram tunnels without
+counting the resulting local resets against the peer budget. See [CONNECT-UDP](../../guides/connect-udp.md).

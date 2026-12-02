@@ -1,4 +1,4 @@
-<!-- source-hash: 8cbf205afc42 -->
+<!-- source-hash: 6b2622e79bd9 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -138,6 +138,9 @@ handler make_handler(Function&& function);
 HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。请求到达路由器后，缺少或无效的 authority 得到
 400。没有匹配主机且没有默认表时，加密连接得到 421，明文连接得到 404。HTTP/2 和 HTTP/3 还会按各自协议检查
 伪字段和消息格式。
+
+对于 HTTP/1 的绝对形式请求目标，路由器用 URI 的 authority 和 scheme 的默认端口选择虚拟主机，
+用路径匹配路由，并将路径和查询串传给处理器。
 
 在 TCP TLS 监听器上，用 `tls::context::add_server_name` 按相同的域名模式配置证书 context。SNI 只包含域名，
 不携带端口。请求 authority 与 TLS 名称选中不同虚拟主机时，路由器返回 421。HTTP/1 和 HTTP/2 的请求头通过

@@ -1,4 +1,4 @@
-<!-- source-hash: f340a71ecb55 -->
+<!-- source-hash: fa59f2b263fe -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -106,6 +106,9 @@ struct request_head
 ```
 
 传给 `admit` 的、已经过校验的请求头。请求行、头部字段和分帧已经通过 [HTTP/1 页面](README.zh.md#错误)中的检查；格式错误的输入永远不会进入准入。`content_length` 是声明的长度，chunked 请求或没有长度的请求为空。`header(name)` 返回第一个名字在忽略 ASCII 大小写时匹配的字段值，没有则返回空视图。所有视图和 span 只在 `admit` 调用期间有效，需要保留的内容请复制。此时还没有消费任何正文字节，但最后一次套接字读取（最多 8 KiB）可能已经包含部分正文或流水线中的后续字节。
+
+对于绝对形式的 HTTP 请求目标，准入回调和处理器收到的目标是 URI 的路径和查询串，`Host` 取自 URI 的 authority。
+服务端根据 URI 的 scheme 确定默认端口。
 
 ### `admission`
 

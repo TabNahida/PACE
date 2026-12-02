@@ -191,13 +191,20 @@ std::string bytes(std::initializer_list<unsigned> values)
     return result;
 }
 
-pace::task<std::vector<pace::quic::stream>> raw_controls(pace::quic::connection& connection)
+pace::task<std::vector<pace::quic::stream>> raw_controls(
+    pace::quic::connection& connection,
+    std::string_view settings = {}
+)
 {
     std::vector<pace::quic::stream> streams;
     for (const auto type : {0u, 2u, 3u})
     {
         streams.push_back(co_await connection.open_stream(pace::quic::stream_type::unidirectional));
-        const auto wire = type == 0 ? bytes({0, 4, 0}) : bytes({type});
+        auto wire = bytes({type});
+        if (type == 0)
+        {
+            pace::http3::wire::append_frame(wire, 4, settings);
+        }
         co_await streams.back().write_all(pace::as_bytes(wire));
     }
     co_return streams;
@@ -1848,6 +1855,214 @@ TEST_CASE("HTTP/3 DATAGRAM requires both SETTINGS and rejects a value greater th
     conn.bind({3, 7, 11});
     CHECK(frame_error_for(conn, 2, bytes({0, 4, 2, 0x33, 2})) == settings_error);
 }
+
+TEST_CASE("HTTP/3 rejected datagram CONNECT carries an ordinary response body")
+{
+    using namespace pace;
+    fixture test(certificates());
+    bool complete = false;
+    const auto settings = bytes({8, 1});
+    auto peer = [&]() -> task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto controls = co_await raw_controls(connection, settings);
+        std::vector<quic::stream> incoming_controls;
+        auto stream = co_await connection.accept_stream();
+        while (stream.is_unidirectional())
+        {
+            incoming_controls.push_back(std::move(stream));
+            stream = co_await connection.accept_stream();
+        }
+        std::string response;
+        append_frame(response, 1, bytes({0, 0, 0x27, 0}) + ":status" + bytes({3}) + "407");
+        append_frame(response, 0, "proxy credentials required");
+        co_await stream.write_all(as_bytes(response));
+        stream.finish_write();
+        while (!quic::quic_driver::peer_reset(stream))
+        {
+            co_await quic::quic_driver::wait_events(stream);
+        }
+        require(
+            quic::quic_driver::peer_reset(stream) == http3::wire::request_cancelled,
+            "the rejection body was parsed as a capsule"
+        );
+        complete = true;
+        test.io.stop();
+    };
+    auto run = [&]() -> task<void>
+    {
+        auto transport = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        http3::connection client(std::move(transport), "localhost");
+        try
+        {
+            (void)co_await client.open_datagrams(
+                {.method = "CONNECT", .target = "/", .version = {}, .body = {}, .connect_protocol = "connect-udp"}
+            );
+            throw test::failure("HTTP/3 accepted a rejected tunnel");
+        }
+        catch (const std::system_error& error)
+        {
+            require(
+                error.code() == std::errc::permission_denied
+                    && std::string_view(error.what()).find("407") != std::string_view::npos,
+                error.what()
+            );
+        }
+        // Keep the client transport alive while the peer checks the stream error code.
+        co_await test.io.sleep_for(10s);
+    };
+    test.io.spawn(with_deadline(deadline::after(3s), peer()));
+    test.io.spawn(run());
+    test.io.run();
+    CHECK(complete);
+}
+
+TEST_CASE("HTTP/3 GOAWAY closes two datagram tunnels without charging the peer reset budget")
+{
+    using namespace pace;
+    fixture test(certificates());
+    const auto settings = bytes({8, 1});
+    bool complete = false;
+    auto peer = [&]() -> task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto controls = co_await raw_controls(connection, settings);
+        std::vector<quic::stream> retained;
+        for (;;)
+        {
+            auto stream = co_await connection.accept_stream();
+            if (stream.is_unidirectional())
+            {
+                retained.push_back(std::move(stream));
+                continue;
+            }
+            auto response = bytes({1, 3, 0, 0, 0xd9});
+            if (stream.id() == 8)
+            {
+                co_await controls.front().write_all(as_bytes(bytes({7, 1, 12})));
+                append_frame(response, 0, "completed during drain");
+                co_await stream.write_all(as_bytes(response));
+                stream.finish_write();
+                co_await test.io.sleep_for(10s);
+                co_return;
+            }
+            co_await stream.write_all(as_bytes(response));
+            retained.push_back(std::move(stream));
+        }
+    };
+    auto run = [&]() -> task<void>
+    {
+        auto transport = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        http3::connection client(std::move(transport), "localhost", {.max_peer_resets_per_second = 1});
+        http::request
+            connect{.method = "CONNECT", .target = "/", .version = {}, .body = {}, .connect_protocol = "connect-udp"};
+        auto first = co_await client.open_datagrams(connect);
+        auto second = co_await client.open_datagrams(std::move(connect));
+        const auto response = co_await client.request({.method = "GET", .target = "/", .version = {}, .body = {}});
+        require(response.body == "completed during drain", "GOAWAY broke an unrelated request");
+        for (auto* tunnel : {&first, &second})
+        {
+            try
+            {
+                require(!(co_await tunnel->receive()), "peer sent an unexpected datagram");
+            }
+            catch (const http::protocol_error& error)
+            {
+                require(std::string_view(error.what()) == "HTTP/3 request stream rejected or malformed", error.what());
+            }
+        }
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(peer());
+    test.io.spawn(with_deadline(deadline::after(3s), run()));
+    test.io.run();
+    CHECK(complete);
+}
+
+TEST_CASE("HTTP/3 resets a malformed request capsule with H3_MESSAGE_ERROR")
+{
+    using namespace pace;
+    fixture test(certificates());
+    const auto routes = http::make_handler(
+        [](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+        {
+            auto tunnel = co_await writer.accept_datagrams();
+            (void)co_await tunnel.receive();
+        }
+    );
+    std::optional<std::uint64_t> reset;
+    auto run = [&]() -> task<void>
+    {
+        auto connection = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(connection);
+        auto stream = co_await connection.open_stream();
+        const auto fields = bytes({0, 0, 0xcf, 0xd7, 0xc1, 0x50, 9}) + "localhost" + bytes({0x27, 2}) + ":protocol"
+                            + bytes({11}) + "connect-udp";
+        std::string request;
+        append_frame(request, 1, fields);
+        co_await stream.write_all(as_bytes(request));
+        std::array<std::byte, 32> response{};
+        require(co_await stream.read_some(response) != 0, "the datagram tunnel was not established");
+        std::string broken_capsule;
+        append_frame(broken_capsule, 0, bytes({0, 2, 'x'}));
+        co_await stream.write_all(as_bytes(broken_capsule));
+        stream.finish_write();
+        while (!(reset = quic::quic_driver::peer_reset(stream)))
+        {
+            co_await quic::quic_driver::wait_events(stream);
+        }
+        test.io.stop();
+    };
+    test.io.spawn(http3::serve(*test.listener, routes));
+    test.io.spawn(with_deadline(deadline::after(3s), run()));
+    test.io.run();
+    CHECK(reset == http3::wire::message_error);
+}
+
+#if defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
+TEST_CASE("HTTP/3 rejects a datagram associated with a byte-only extended CONNECT")
+{
+    using namespace pace;
+    fixture test(certificates());
+    http::router router;
+    router.add(
+        "CONNECT",
+        "/",
+        [](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+        {
+            auto stream = co_await writer.accept_tunnel(http::response{.body = {}, .content_type = {}});
+            std::array<std::byte, 1> data{};
+            (void)co_await stream.read_some(data);
+        }
+    );
+    std::optional<std::uint64_t> reset;
+    const auto settings = bytes({0x33, 1});
+    auto run = [&]() -> task<void>
+    {
+        auto connection = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(connection, settings);
+        auto stream = co_await connection.open_stream();
+        auto fields = bytes({0, 0, 0xcf, 0xd7, 0xc1, 0x50, 9}) + "localhost" + bytes({0x27, 2}) + ":protocol"
+                      + bytes({9}) + "websocket";
+        std::string request;
+        append_frame(request, 1, fields);
+        co_await stream.write_all(as_bytes(request));
+        std::array<std::byte, 32> response{};
+        require(co_await stream.read_some(response) != 0, "the byte tunnel was not established");
+        connection.send_datagram(as_bytes(bytes({0, 0})));
+        while (!(reset = quic::quic_driver::peer_reset(stream)))
+        {
+            co_await quic::quic_driver::wait_events(stream);
+        }
+        test.io.stop();
+    };
+    test.io.spawn(http3::serve(*test.listener, router));
+    test.io.spawn(with_deadline(deadline::after(3s), run()));
+    test.io.run();
+    CHECK(reset == http3::wire::datagram_error);
+}
+#endif
 
 TEST_CASE("HTTP/3 ignores delayed priorities for retired requests and validates future IDs")
 {

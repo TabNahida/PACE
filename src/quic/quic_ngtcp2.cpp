@@ -314,7 +314,7 @@ struct connection_state : std::enable_shared_from_this<connection_state>
     std::deque<int64_t> incoming;
     std::deque<std::vector<std::byte>> received_datagrams, sending_datagrams;
     std::size_t udp_payload_limit = packet_size;
-    std::uint16_t mtu_probe = packet_size;
+    std::array<std::uint16_t, 4> mtu_probes{};
     bool reading_datagram = false;
     uint64_t pending_bytes = 0, remote_bidi_limit = 64;
     int64_t last_stream = -1;
@@ -729,9 +729,19 @@ void connection_state::init(
         try
         {
             owner->socket.set_dont_fragment(true);
-            mtu_probe = static_cast<std::uint16_t>(udp_payload_limit);
-            settings.pmtud_probes = &mtu_probe;
-            settings.pmtud_probeslen = 1;
+            // Probe the UDP payloads of 1280-byte IPv4/IPv6 paths before trying larger packets.
+            // The IPv4 probe leaves room for a tunneled QUIC Initial and DATAGRAM framing.
+            std::size_t count = 0;
+            for (const auto probe : {std::size_t{1252}, std::size_t{1232}, std::size_t{1268}})
+            {
+                if (probe < udp_payload_limit)
+                {
+                    mtu_probes[count++] = static_cast<std::uint16_t>(probe);
+                }
+            }
+            mtu_probes[count++] = static_cast<std::uint16_t>(udp_payload_limit);
+            settings.pmtud_probes = mtu_probes.data();
+            settings.pmtud_probeslen = count;
             settings.no_pmtud = 0;
         }
         catch (const std::system_error& error)
@@ -1789,9 +1799,21 @@ std::size_t connection::max_datagram_size() const
         return 0;
     }
     // Allow for the short header, packet number, tag and DATAGRAM type and length.
-    constexpr std::size_t packet_overhead = 64;
+    constexpr std::size_t packet_overhead = 1 + 20 + 4 + 16 + 3;
     const auto limit = ngtcp2_conn_get_path_max_tx_udp_payload_size2(state_->conn);
     return std::min<std::uint64_t>(limit - packet_overhead, peer->max_datagram_frame_size - 3);
+}
+
+std::size_t connection::max_receive_datagram_size() const noexcept
+{
+    const auto* local = ngtcp2_conn_get_local_transport_params2(state_->conn);
+    const auto limit = local->max_datagram_frame_size;
+    return limit > 3 ? static_cast<std::size_t>(limit - 3) : 0;
+}
+
+udp::endpoint connection::bound_endpoint() const
+{
+    return state_->owner->socket.local_endpoint();
 }
 
 void connection::send_datagram(std::span<const std::byte> data)

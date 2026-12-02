@@ -104,6 +104,12 @@ struct quic_driver
     }
 
     template <class Connection>
+    static std::size_t max_receive_datagram_size(const Connection& c) noexcept
+    {
+        return c.max_receive_datagram_size();
+    }
+
+    template <class Connection>
     static auto try_receive_datagram(Connection& c)
     {
         return c.try_receive_datagram();
@@ -114,6 +120,12 @@ struct quic_driver
     static auto observed_peer(const Connection& c)
     {
         return c.observed_peer();
+    }
+
+    template <class Connection>
+    static auto bound_endpoint(const Connection& c)
+    {
+        return c.bound_endpoint();
     }
 
     template <class Connection>

@@ -1,6 +1,7 @@
 #include "http/datagram.hpp"
 
 #include <pace/runtime/ascii.hpp>
+#include "http/multiplex_fields.hpp"
 
 #include <deque>
 
@@ -136,7 +137,7 @@ task<bool> datagram_tunnel::send(std::span<const std::byte> bytes)
 
 task<std::optional<std::string>> datagram_tunnel::receive()
 {
-    if (!state_ || !state_->stream.is_open())
+    if (!state_)
     {
         co_return std::nullopt;
     }
@@ -147,7 +148,15 @@ task<std::optional<std::string>> datagram_tunnel::receive()
     const pending_operation guard(state_->receiving);
     if (state_->inbox)
     {
-        co_return co_await state_->inbox->incoming.receive();
+        auto& inbox = *state_->inbox;
+        inbox.check_failure();
+        auto packet = co_await inbox.incoming.receive();
+        inbox.check_failure();
+        co_return packet;
+    }
+    if (!state_->stream.is_open())
+    {
+        co_return std::nullopt;
     }
     std::array<char, 2048> buffer{};
     while (state_->pending.empty())
@@ -225,6 +234,19 @@ task<datagram_tunnel> body_writer::accept_datagrams(response head) const
     co_return datagram_access::bind(std::move(transport), datagrams_);
 }
 
+std::size_t datagram_access::max_receive_payload_size(const datagram_tunnel& tunnel)
+{
+    if (!tunnel.state_ || !tunnel.state_->stream.is_open() || (tunnel.state_->inbox && tunnel.state_->inbox->ended))
+    {
+        return 0;
+    }
+    if (tunnel.uses_quic_datagrams())
+    {
+        return tunnel.state_->inbox->quic_receive_limit();
+    }
+    return capsule_payload_limit;
+}
+
 void datagram_access::prepare(request& outgoing)
 {
     if (outgoing.method != "CONNECT" || outgoing.connect_protocol.empty() || !outgoing.body.empty()
@@ -238,10 +260,116 @@ void datagram_access::prepare(request& outgoing)
 
 namespace
 {
+bool consume_sf_string(std::string_view& value)
+{
+    value.remove_prefix(1);
+    while (!value.empty())
+    {
+        const auto byte = static_cast<unsigned char>(value.front());
+        value.remove_prefix(1);
+        if (byte == '\\')
+        {
+            if (!value.starts_with('"') && !value.starts_with('\\'))
+            {
+                return false;
+            }
+            value.remove_prefix(1);
+        }
+        else if (byte == '"')
+        {
+            return true;
+        }
+        else if (byte < 0x20 || byte > 0x7e)
+        {
+            return false;
+        }
+    }
+    return false;
+}
+
+bool sf_binary(std::string_view value)
+{
+    if (value.size() < 2 || value.back() != ':')
+    {
+        return false;
+    }
+    value.remove_prefix(1);
+    value.remove_suffix(1);
+    const auto encoded = value.substr(0, value.find('='));
+    const auto padding = value.size() - encoded.size();
+    return encoded.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+               == std::string_view::npos
+           && encoded.size() % 4 != 1
+           && (!padding
+               || (value.size() % 4 == 0
+                   && (value.substr(encoded.size()) == "=" || value.substr(encoded.size()) == "==")));
+}
+
+bool sf_number(std::string_view value)
+{
+    if (value.starts_with('-'))
+    {
+        value.remove_prefix(1);
+    }
+    const auto dot = value.find('.');
+    const auto whole = value.substr(0, dot);
+    if (whole.empty() || whole.size() > (dot == std::string_view::npos ? 15 : 12)
+        || !std::ranges::all_of(whole, multiplex_fields::digit))
+    {
+        return false;
+    }
+    if (dot == std::string_view::npos)
+    {
+        return true;
+    }
+    const auto fraction = value.substr(dot + 1);
+    return !fraction.empty() && fraction.size() <= 3 && std::ranges::all_of(fraction, multiplex_fields::digit);
+}
+
+bool consume_sf_value(std::string_view& input)
+{
+    if (input.starts_with('"'))
+    {
+        return consume_sf_string(input);
+    }
+    auto value = input.substr(0, input.find(';'));
+    input.remove_prefix(value.size());
+    if (value.empty())
+    {
+        return false;
+    }
+    switch (value.front())
+    {
+        case ':':
+            return sf_binary(value);
+        case '?':
+            return value == "?0" || value == "?1";
+        default:
+            if (value.starts_with('-') || multiplex_fields::digit(value.front()))
+            {
+                return sf_number(value);
+            }
+            if (!multiplex_fields::alpha(value.front()) && !value.starts_with('*'))
+            {
+                return false;
+            }
+            while (!value.empty())
+            {
+                const auto part = value.substr(0, value.find_first_of(":/"));
+                if (!part.empty() && !multiplex_fields::valid_token(part))
+                {
+                    return false;
+                }
+                value.remove_prefix(std::min(value.size(), part.size() + 1));
+            }
+            return true;
+    }
+}
+
 bool advertises_capsules(const header_map& headers)
 {
     const auto* field = headers.find("Capsule-Protocol");
-    if (field == headers.end() || !std::string_view(field->value).starts_with("?1"))
+    if (field == headers.end())
     {
         return false;
     }
@@ -253,30 +381,39 @@ bool advertises_capsules(const header_map& headers)
     {
         return false;
     }
-    auto parameters = std::string_view(field->value).substr(2);
-    if (!parameters.empty() && !parameters.starts_with(';'))
+    const auto value = std::string_view(field->value);
+    const auto first = value.find_first_not_of(' ');
+    if (first == std::string_view::npos)
     {
         return false;
     }
-    bool quoted = false;
-    while (!parameters.empty())
+    auto parameters = value.substr(first, value.find_last_not_of(' ') - first + 1);
+    if (!parameters.starts_with("?1"))
     {
-        const auto next = parameters.front();
+        return false;
+    }
+    parameters.remove_prefix(2);
+    constexpr std::string_view key_start = "abcdefghijklmnopqrstuvwxyz*";
+    constexpr std::string_view key_characters = "abcdefghijklmnopqrstuvwxyz*0123456789_-.";
+    while (parameters.starts_with(';'))
+    {
         parameters.remove_prefix(1);
-        if (next == '\\' && quoted && !parameters.empty())
-        {
-            parameters.remove_prefix(1);
-        }
-        else if (next == '"')
-        {
-            quoted = !quoted;
-        }
-        else if (next == ',' && !quoted)
+        parameters.remove_prefix(std::min(parameters.size(), parameters.find_first_not_of(' ')));
+        if (parameters.empty() || key_start.find(parameters.front()) == std::string_view::npos)
         {
             return false;
         }
+        parameters.remove_prefix(std::min(parameters.size(), parameters.find_first_not_of(key_characters)));
+        if (parameters.starts_with('='))
+        {
+            parameters.remove_prefix(1);
+            if (!consume_sf_value(parameters))
+            {
+                return false;
+            }
+        }
     }
-    return !quoted;
+    return parameters.empty();
 }
 } // namespace
 

@@ -4,7 +4,8 @@
 
 Enable `proxy = true` in the PACE package. Use `http3 = true` for a `masque://` hop, or enable `tls = true`
 and `http2 = true` for an `https://` hop that selects HTTP/2 by ALPN. An HTTP/1.1 proxy uses Upgrade and the
-Capsule Protocol. Enable `http1 = true` to serve that version with PACE.
+Capsule Protocol and sends the proxy URI as an absolute-form request target. Enable `http1 = true` to
+serve that version with PACE.
 
 ```lua
 add_requires("pace", {configs = {proxy = true, http3 = true}})
@@ -28,15 +29,16 @@ can change with the QUIC path. HTTP/3 uses QUIC DATAGRAM when both peers enable 
 `uses_quic_datagrams()` reports the transport. A full send queue can drop a datagram.
 
 The default request path is `/.well-known/masque/udp/{target_host}/{target_port}/`. Set `route.connect_udp_path`
-to use a different path and optional query with the two RFC 6570 simple variables. PACE percent-encodes IPv6
-colons. User information in the proxy URL provides Basic proxy credentials. HTTPS and MASQUE verify the proxy
+to use a different path and optional query with the two RFC 6570 simple variables. For example,
+`/relay/{target_host,target_port}` expands to `/relay/192.0.2.53,53`. PACE percent-encodes IPv6 colons
+and accepts ports with leading zeros. User information in the proxy URL provides Basic proxy credentials. HTTPS and MASQUE verify the proxy
 certificate using system trust by default. Set `route.trust` for HTTPS or `route.quic_trust` for MASQUE to use
 application trust. Keep those trust contexts alive while the route is in use.
 
 To use your DNS resolver through the route, set `dns::options::servers` to an explicit numeric DNS endpoint
 and `dns::options::upstream = proxy::udp_dns_transport(route)`. For an HTTP/3 origin, pass `.proxy = &route`
 in the HTTP/3 URL options and keep the origin's QUIC trust configuration separate. The tunnel must carry at
-least 1,200 bytes per UDP payload before starting the inner QUIC handshake.
+least 1,200 bytes per UDP payload in each direction before the inner QUIC handshake starts.
 
 ## Serve a UDP proxy
 
@@ -55,8 +57,10 @@ pace::http::router routes;
 routes.mount("/.well-known/masque/udp", pace::proxy::connect_udp(std::move(options)));
 ```
 
-`authorize` sees the requested target, client address when available, and user. `authenticate` can verify the
-request's credentials and supply the user. If authorization allows hostnames, use `authorize_endpoint` to
-validate the numeric destination after DNS resolution. The handler binds one UDP socket per session, accepts up
-to 256 sessions by default, and closes sessions after two minutes of inactivity. Copies of the handler share the
-session limit. See the [proxy reference](../reference/proxy/README.md).
+`authorize` sees the requested target with numeric addresses normalized, the client address when available, and
+the user. `authenticate` can verify the request's credentials and supply the user. The proxy checks candidate
+numeric destinations with `authorize_endpoint`, or calls `authorize` again when that callback is unset.
+
+The handler binds one UDP socket per session and accepts up to 256 sessions by default. After two minutes of
+inactivity it closes the session and releases the HTTP stream, even if the client has left its request side open.
+Copies of the handler share the session limit. See the [proxy reference](../reference/proxy/README.md).

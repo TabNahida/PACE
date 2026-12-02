@@ -667,6 +667,7 @@ struct parsed_request
 {
     request message;
     framing frame;
+    std::uint16_t authority_default_port = 0;
 };
 
 template <class Transport>
@@ -714,13 +715,34 @@ task<std::optional<parsed_request>> read_request_head(
     }
     parse_fields(result.headers, std::string_view(*head).substr(line_end + 2), bounds.max_header_fields);
     auto frame = parse_framing(result.headers, result.version, true);
+    std::uint16_t authority_default_port = 0;
+    if (result.method != "CONNECT" && !result.target.starts_with('/') && result.target != "*")
+    {
+        try
+        {
+            if (result.target.find('#') != std::string::npos)
+            {
+                throw parse_failure{400};
+            }
+            auto url = http_url::parse_url(result.target);
+            result.headers.erase_if([](const auto& field) { return iequals(field.name, "host"); });
+            result.headers.push_back({"Host", std::move(url.authority)});
+            result.target = std::move(url.target);
+            authority_default_port = url.secure ? 443 : 80;
+        }
+        catch (const std::invalid_argument&)
+        {
+            throw parse_failure{400};
+        }
+    }
+
     if (result.method == "CONNECT" && (frame.chunked || frame.length.value_or(0)))
     {
         throw parse_failure{400};
     }
     result.keep_alive = frame.keep_alive;
     result.chunked = frame.chunked;
-    co_return parsed_request{std::move(result), std::move(frame)};
+    co_return parsed_request{std::move(result), std::move(frame), authority_default_port};
 }
 
 void validate_output_field(const header_field& field)
@@ -1647,6 +1669,12 @@ task<void> process_connection(
                 connection = describe_connection(stream);
             }
             message.connection = connection;
+            if (incoming->authority_default_port && incoming->authority_default_port != (connection->secure ? 443 : 80))
+            {
+                auto absolute = std::make_shared<connection_info>(*connection);
+                absolute->authority_default_port = incoming->authority_default_port;
+                message.connection = std::move(absolute);
+            }
             head_request = message.method == "HEAD";
             http10 = message.version == "HTTP/1.0";
             auto selected_bounds = bounds;

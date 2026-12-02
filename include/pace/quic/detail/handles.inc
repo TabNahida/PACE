@@ -263,9 +263,11 @@ private:
     friend struct ::pace::quic::quic_driver;
     std::string server_name() const;
     bool datagrams_negotiated() const noexcept;
+    std::size_t max_receive_datagram_size() const noexcept;
     std::optional<std::vector<std::byte>> try_receive_datagram();
 #ifndef PACE_QUIC_NATIVE
     std::optional<udp::endpoint> observed_peer() const;
+    udp::endpoint bound_endpoint() const;
     void limit_udp_payload(std::size_t size);
 #endif
     std::uint64_t peer_bidi_limit() const;

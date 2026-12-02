@@ -2,7 +2,7 @@
 
 #include <pace/http/datagram.hpp>
 #include <pace/proxy/connect_udp.hpp>
-#include "http/capsule.hpp"
+#include "http/datagram.hpp"
 
 namespace pace::proxy
 {
@@ -13,13 +13,17 @@ inline constexpr std::size_t udp_payload_limit = 65507;
 inline std::optional<std::string_view> udp_payload(std::string_view datagram)
 {
     const auto context = http::take_varint(datagram);
-    if (!context || *context != 0)
+    if (!context)
+    {
+        throw http::capsule_error("missing or truncated CONNECT-UDP Context ID");
+    }
+    if (*context != 0)
     {
         return {};
     }
     if (datagram.size() > 65527)
     {
-        throw http::protocol_error("oversized CONNECT-UDP payload");
+        throw http::capsule_error("oversized CONNECT-UDP payload");
     }
     return datagram;
 }
@@ -54,12 +58,33 @@ struct udp_association::masque_state
     {
         while (auto datagram = co_await tunnel.receive())
         {
-            if (const auto payload = udp_payload(*datagram))
+            try
             {
-                co_return proxy::datagram{target, std::string(*payload)};
+                if (const auto payload = udp_payload(*datagram))
+                {
+                    co_return proxy::datagram{target, std::string(*payload)};
+                }
+            }
+            catch (const http::capsule_error&)
+            {
+                tunnel.close();
+                throw;
             }
         }
         throw std::system_error(std::make_error_code(std::errc::connection_aborted), "CONNECT-UDP stream closed");
+    }
+};
+
+struct udp_association_access
+{
+    static std::size_t max_receive_payload_size(const udp_association& association)
+    {
+        if (!association.masque_)
+        {
+            return udp_payload_limit;
+        }
+        const auto limit = http::datagram_access::max_receive_payload_size(association.masque_->tunnel);
+        return limit ? std::min(udp_payload_limit, limit - 1) : 0;
     }
 };
 } // namespace pace::proxy

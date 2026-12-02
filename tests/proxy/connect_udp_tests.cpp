@@ -13,8 +13,8 @@ TEST_CASE("Capsules preserve empty datagrams, skip unknown capsules and reject t
 {
     std::string wire;
     http::append_varint(wire, 0x410);
-    http::append_varint(wire, 4);
-    wire += "skip";
+    http::append_varint(wire, 65536);
+    wire.append(65536, 'x');
     http::append_varint(wire, 0);
     http::append_varint(wire, 0);
     http::append_varint(wire, 0);
@@ -40,18 +40,43 @@ TEST_CASE("Capsules preserve empty datagrams, skip unknown capsules and reject t
     http::append_varint(too_large, 0);
     http::append_varint(too_large, 1ULL << 32);
     CHECK_THROWS_AS(parser.feed(too_large, dispatch), http::protocol_error);
+
+    std::string huge_unknown;
+    http::append_varint(huge_unknown, 77);
+    http::append_varint(huge_unknown, 1ULL << 32);
+    http::capsule_parser skipping;
+    skipping.feed(huge_unknown, dispatch);
+    CHECK_THROWS_AS(skipping.finish(), http::protocol_error);
 }
 
 TEST_CASE("Capsule Protocol recognizes a Boolean item and ignores unknown parameters")
 {
     http::response response{};
-    response.headers.push_back({"Capsule-Protocol", "?1;new=\"one,two\""});
+    response.headers.push_back(
+        {"Capsule-Protocol", "?1; new=\"one,two;three\";flag;bool=?0;n=-12.3;t=app/json;b=:YQ==:"}
+    );
     CHECK_NOTHROW(http::datagram_access::validate(response, true));
     response.headers.push_back({"capsule-protocol", "?1"});
     CHECK_THROWS_AS(http::datagram_access::validate(response, true), http::protocol_error);
     response.headers.clear();
     response.headers.push_back({"Capsule-Protocol", "?0"});
     CHECK_THROWS_AS(http::datagram_access::validate(response, true), http::protocol_error);
+    for (const auto* invalid :
+         {"?1;=x",
+          "?1;;a",
+          "?1;A=?0",
+          "?1;n=1.",
+          "?1;n=1234567890123456",
+          "?1;b=:A:",
+          "?1;v=?2",
+          "?1;v=(x)",
+          "?1;v=\"bad\\q\"",
+          "?1;v=x, ?0"})
+    {
+        response.headers.clear();
+        response.headers.push_back({"Capsule-Protocol", invalid});
+        CHECK_THROWS_AS(http::datagram_access::validate(response, true), http::protocol_error);
+    }
     CHECK_NOTHROW(http::datagram_access::validate(response));
 }
 
@@ -68,7 +93,8 @@ TEST_CASE("CONNECT-UDP accepts context zero and skips unknown contexts")
             )
         )
     );
-    CHECK_FALSE(proxy::udp_payload(std::string_view("\x40", 1)));
+    CHECK_THROWS_AS(proxy::udp_payload({}), http::protocol_error);
+    CHECK_THROWS_AS(proxy::udp_payload(std::string_view("\x40", 1)), http::protocol_error);
 }
 
 TEST_CASE("HTTP/3 Datagram framing accepts the largest Quarter Stream ID and rejects invalid prefixes")
@@ -97,6 +123,12 @@ TEST_CASE("CONNECT-UDP expands and parses level-1 templates")
     CHECK_FALSE(standard.parse("/.well-known/masque/udp/test%2Fname/53/"));
     const proxy::connect_udp_template custom("/relay?port={target_port}&host={target_host}");
     CHECK(custom.parse("/relay?port=53&host=localhost") == proxy::address{"localhost", 53});
+    const proxy::connect_udp_template joined("/relay/{target_host,target_port}");
+    CHECK(joined.expand(ip) == "/relay/2001%3Adb8%3A%3A1,65535");
+    CHECK(joined.parse("/relay/localhost,000053") == proxy::address{"localhost", 53});
+    CHECK_FALSE(joined.parse("/relay/localhost,00065536"));
+    const proxy::connect_udp_template reversed("/relay/{target_port,target_host}");
+    CHECK(reversed.parse("/relay/000053,localhost") == proxy::address{"localhost", 53});
     CHECK_THROWS_AS(proxy::connect_udp_template("/relay/{+target_host}/{target_port}/"), std::invalid_argument);
 }
 
@@ -150,10 +182,14 @@ proxy::connect_udp_options loopback_policy(bool missing_source_allowed = false)
     };
     options.authorize = [missing_source_allowed](const proxy::access_request& req)
     {
-        const bool allowed_target = req.target.host == "127.0.0.1" || req.target.host == "test.onion";
+        const bool allowed_target =
+            req.target.host == "127.0.0.1" || req.target.host == "blocked.localhost" || req.target.host == "test.onion";
         const bool allowed_source =
             req.source.address == "127.0.0.1" || (missing_source_allowed && req.source.address.empty());
-        return proxy::access_decision{.allow = req.user == "alice" && allowed_target && allowed_source};
+        const bool allowed_endpoint = req.target.port != 9 || req.target.host != "127.0.0.1";
+        return proxy::access_decision{
+            .allow = req.user == "alice" && allowed_target && allowed_source && allowed_endpoint
+        };
     };
     return options;
 }
@@ -178,7 +214,6 @@ task<void> exercise_udp(proxy::chain& route, bool native)
     auto echo = udp::bind(io, {"127.0.0.1", 0});
     auto dns = udp::bind(io, {"127.0.0.1", 0});
     const proxy::address target{"127.0.0.1", echo.local_endpoint().port};
-    route.connect_udp_path = "/udp/{target_port}/{target_host}/";
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
@@ -186,20 +221,23 @@ task<void> exercise_udp(proxy::chain& route, bool native)
             (void)group.spawn(answer_dns(dns));
             const proxy::address denied{"192.0.2.2", 9};
             const proxy::address unresolvable{"test.onion", 9};
+            const proxy::address blocked_name{"blocked.localhost", 9};
             co_await expect_rejection(route, denied, "403");
+            co_await expect_rejection(route, blocked_name, "403");
             co_await expect_rejection(route, unresolvable, "502");
 
             {
-                auto session = co_await route.associate(target);
+                const proxy::address mapped{"::ffff:127.0.0.1", target.port};
+                auto session = co_await route.associate(mapped);
                 test::require(session.uses_quic_datagrams() == native, "incorrect HTTP datagram transport");
                 std::string data("echo\0", 5);
-                test::require(co_await session.send_to(as_bytes(data), target) == data.size(), "send echo");
+                test::require(co_await session.send_to(as_bytes(data), mapped) == data.size(), "send echo");
                 const auto reply = co_await session.receive_from();
-                test::require(reply.target == target && reply.data == data, "receive echo");
+                test::require(reply.target == mapped && reply.data == data, "receive echo");
                 try
                 {
                     std::string oversized(session.max_payload_size() + 1, 'x');
-                    (void)co_await session.send_to(as_bytes(oversized), target);
+                    (void)co_await session.send_to(as_bytes(oversized), mapped);
                     throw test::failure("oversized datagram was accepted");
                 }
                 catch (const std::length_error&)
@@ -239,6 +277,70 @@ task<void> exercise_udp(proxy::chain& route, bool native)
     );
 }
 
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+http::router expiring_tunnel()
+{
+    auto policy = loopback_policy(true);
+    policy.idle_timeout = 25ms;
+    http::router router;
+    router.mount("/udp", proxy::connect_udp(std::move(policy)));
+    router.get("/health", [] { return http::text("ok"); });
+    return router;
+}
+
+template <class Connection>
+task<void> check_idle_stream_slot(Connection& connection)
+{
+    http::request request{
+        .method = "CONNECT",
+        .target = "/udp/53/127.0.0.1/",
+        .version = {},
+        .headers = {{"Proxy-Authorization", "Basic dTpw"}},
+        .body = {},
+        .connect_protocol = "connect-udp"
+    };
+    auto tunnel = co_await connection.open_datagrams(std::move(request));
+    co_await this_context().sleep_for(100ms);
+    // The first tunnel stays alive with its request side open. The server must release the slot.
+    const auto reply = co_await connection.request({.method = "GET", .target = "/health", .version = {}, .body = {}});
+    test::require(reply.body == "ok", "idle tunnel retained the only stream slot");
+}
+
+http::router malformed_capsule_response(std::string_view capsule)
+{
+    http::router router;
+    router.add(
+        "CONNECT",
+        "/capsule",
+        [capsule](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+        {
+            http::response response{.body = {}, .content_type = {}};
+            auto tunnel = co_await writer.accept_tunnel(std::move(response));
+            co_await tunnel.write_all(as_bytes(capsule));
+            co_await tunnel.shutdown_write();
+        }
+    );
+    return router;
+}
+
+template <class Connection>
+task<void> check_malformed_capsule(Connection& connection, std::string_view expected)
+{
+    auto tunnel = co_await connection.open_datagrams(
+        {.method = "CONNECT", .target = "/capsule", .version = {}, .body = {}, .connect_protocol = "connect-udp"}
+    );
+    try
+    {
+        (void)co_await tunnel.receive();
+        throw test::failure("malformed capsule was treated as clean EOF");
+    }
+    catch (const http::protocol_error& error)
+    {
+        test::require(std::string_view(error.what()) == expected, error.what());
+    }
+}
+#endif
+
 #ifdef PACE_HAS_HTTP3
 struct quic_configs
 {
@@ -269,6 +371,90 @@ task<void> exercise_inner_quic(
 }
 #endif
 
+#ifdef PACE_HAS_HTTP1
+TEST_CASE("HTTP/1.1 routes absolute targets by URI authority and path")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            http::router service, other, router;
+            service.get("/health", [](http::request req) { return http::text(req.target); });
+            other.get("/health", [] { return http::text("wrong host"); });
+            router.host("proxy.example:443", std::move(service));
+            router.host("other.example", std::move(other));
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http::serve(listener, router));
+                    auto client = co_await tcp::connect(listener.local_endpoint());
+                    co_await write(
+                        client,
+                        "GET https://proxy.example/health?check=1 HTTP/1.1\r\n"
+                        "Host: other.example\r\nConnection: close\r\n\r\n"
+                    );
+                    std::string reply;
+                    std::array<std::byte, 512> buffer{};
+                    while (const auto size = co_await client.read_some(buffer))
+                    {
+                        reply.append(reinterpret_cast<const char*>(buffer.data()), size);
+                    }
+                    test::require(reply.starts_with("HTTP/1.1 200") && reply.ends_with("/health?check=1"), reply);
+                    group.cancel();
+                },
+                {.deadline = deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("HTTP/2 idle CONNECT-UDP releases the only stream slot")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http2::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}));
+                    auto transport = co_await tcp::connect(listener.local_endpoint());
+                    http2::connection connection(std::move(transport), "localhost");
+                    co_await check_idle_stream_slot(connection);
+                    group.cancel();
+                },
+                {.deadline = deadline::after(3s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 datagram receive reports truncated capsules")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(
+                        http2::serve(listener, malformed_capsule_response(std::string_view("\0\x02x", 3)))
+                    );
+                    auto transport = co_await tcp::connect(listener.local_endpoint());
+                    http2::connection connection(std::move(transport), "localhost");
+                    co_await check_malformed_capsule(connection, "truncated HTTP capsule");
+                    group.cancel();
+                },
+                {.deadline = deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
+
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
 TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule framing")
 {
@@ -284,7 +470,9 @@ TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule frami
             proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.trust = &trust;
             http::router router;
-            router.mount("/udp", proxy::connect_udp(loopback_policy()));
+            auto options = loopback_policy();
+            options.uri = proxy::connect_udp_template{};
+            router.mount("/.well-known/masque/udp", proxy::connect_udp(std::move(options)));
 #ifdef PACE_HAS_HTTP3
             quic_configs config;
             quic::listener origin(io, {"127.0.0.1", 0}, config.server);
@@ -318,6 +506,7 @@ TEST_CASE("CONNECT-UDP over HTTP/2 relays UDP, DNS and QUIC with capsule framing
             security.set_alpn_protocols({"h2"});
             trust.load_verify_file((certs / "ca.pem").string());
             proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.connect_udp_path = "/udp/{target_port}/{target_host}/";
             route.trust = &trust;
             http::router router;
             router.mount("/udp", proxy::connect_udp(loopback_policy()));
@@ -342,6 +531,65 @@ TEST_CASE("CONNECT-UDP over HTTP/2 relays UDP, DNS and QUIC with capsule framing
 #endif
 
 #ifdef PACE_HAS_HTTP3
+TEST_CASE("HTTP/3 idle CONNECT-UDP releases the only stream slot")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            auto listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http3::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}));
+                    auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
+                    http3::connection connection(std::move(transport), "localhost");
+                    co_await check_idle_stream_slot(connection);
+                    group.cancel();
+                },
+                {.deadline = deadline::after(3s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/3 datagram receive reports malformed capsules")
+{
+    bool truncated = true;
+    SUBCASE("truncated value at FIN")
+    {
+    }
+    SUBCASE("oversized DATAGRAM capsule")
+    {
+        truncated = false;
+    }
+    pace::run(
+        [truncated](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            auto listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
+            std::string capsule(1, '\0');
+            http::append_varint(capsule, truncated ? 4 : http::capsule_payload_limit + 1);
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http3::serve(listener, malformed_capsule_response(capsule)));
+                    auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
+                    http3::connection connection(std::move(transport), "localhost");
+                    co_await check_malformed_capsule(
+                        connection,
+                        truncated ? "truncated HTTP capsule" : "HTTP capsule exceeds the payload limit"
+                    );
+                    group.cancel();
+                },
+                {.deadline = deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
 TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
 {
     bool enabled = true;
@@ -359,6 +607,7 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
             quic::listener listener(io, {"127.0.0.1", 0}, config.server);
             quic::listener origin(io, {"127.0.0.1", 0}, config.server);
             proxy::chain route({"masque://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
+            route.connect_udp_path = "/udp/{target_port}/{target_host}/";
             route.quic_trust = &config.client;
 #if defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
             auto options = loopback_policy();
@@ -391,11 +640,19 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
 #if defined(PACE_HAS_HTTP3) && (defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2))
 TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less than 1200 bytes for inner QUIC")
 {
+    bool reverse = false;
+    SUBCASE("proxy receive ceiling")
+    {
+    }
+    SUBCASE("client receive ceiling")
+    {
+        reverse = true;
+    }
     pace::run(
-        [](pace::io_context& io) -> pace::task<void>
+        [reverse](pace::io_context& io) -> pace::task<void>
         {
             quic_configs config;
-            config.server.set_max_datagram_frame_size(1200);
+            (reverse ? config.client : config.server).set_max_datagram_frame_size(1200);
             auto listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
             proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.quic_trust = &config.client;
@@ -420,6 +677,64 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
                     }
                     group.cancel();
                 }
+            );
+        }
+    );
+}
+#endif
+#if defined(PACE_HAS_HTTP3) && defined(PACE_QUIC_NGTCP2)
+task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dropped)
+{
+    std::optional<udp::endpoint> client;
+    for (;;)
+    {
+        auto packet = co_await socket.receive();
+        if (packet.data.size() > 1252)
+        {
+            dropped = true;
+            continue;
+        }
+        if (packet.sender.port == proxy.port)
+        {
+            if (client)
+            {
+                co_await socket.send(std::move(packet.data), *client);
+            }
+        }
+        else
+        {
+            client = packet.sender;
+            co_await socket.send(std::move(packet.data), proxy);
+        }
+    }
+}
+
+TEST_CASE("ngtcp2 discovers the DATAGRAM capacity of a 1280-byte IPv4 path")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            quic_configs config;
+            auto proxy_listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
+            auto origin = quic::listen(io, {"127.0.0.1", 0}, config.server);
+            auto link = udp::bind(io, {"127.0.0.1", 0});
+            const auto proxy_endpoint = proxy_listener.local_endpoint();
+            proxy::chain route({"masque://127.0.0.1:" + std::to_string(link.local_endpoint().port)});
+            route.quic_trust = &config.client;
+            proxy::connect_udp_options options;
+            options.authorize = [](const proxy::access_request& req)
+            { return proxy::access_decision{.allow = req.target.host == "127.0.0.1"}; };
+            bool dropped = false;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http3::serve(proxy_listener, proxy::connect_udp(std::move(options))));
+                    (void)group.spawn(limit_path(link, proxy_endpoint, dropped));
+                    co_await exercise_inner_quic(group, origin, config.client, route);
+                    test::require(dropped, "the path did not drop a probe above its MTU");
+                    group.cancel();
+                },
+                {.deadline = deadline::after(5s)}
             );
         }
     );

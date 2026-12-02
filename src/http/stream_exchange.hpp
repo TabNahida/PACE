@@ -76,8 +76,7 @@ struct stream_exchange
         eof = true;
         if (datagrams && datagrams->active)
         {
-            datagrams->parser.finish();
-            datagrams->finish();
+            datagrams->end_input();
         }
         readable.close();
     }

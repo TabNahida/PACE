@@ -1,4 +1,4 @@
-<!-- source-hash: 9e377a654a8e -->
+<!-- source-hash: 09dfb1c75ed4 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -300,7 +300,7 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议错误。
 使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
 
-服务端接受 MAX_PUSH_ID。暂不支持服务器推送、HTTP Datagram 和 WebTransport。
+服务端接受 MAX_PUSH_ID。暂不支持服务器推送和 WebTransport。
 
 ## 参见
 
@@ -315,10 +315,14 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 ## 代理连接
 
 在 URL 客户端的 limits 中设置 `.proxy = &chain`，可通过 SOCKS5 UDP ASSOCIATE 或 CONNECT-UDP 承载 QUIC 数据包。
-隧道的 UDP 载荷上限须达到 1200 字节。 [代理选项](../proxy/README.zh.md)
+隧道两个方向的 UDP 载荷上限都须达到 1200 字节。[代理选项](../proxy/README.zh.md)
 
 `connection::open_datagrams(request)` 打开承载 RFC 9297 HTTP 数据报的扩展 CONNECT。
 在流式处理器中用 `body_writer::accept_datagrams()` 接受隧道。在 QUIC 传输支持 DATAGRAM 时，
 两套 HTTP/3 引擎都与对端协商 `SETTINGS_H3_DATAGRAM`。将 `limits::enable_datagrams` 设为 `false`
 可使用 Capsule。双方都可以在请求流上接收 DATAGRAM Capsule。`max_payload_size()` 已扣除 QUIC DATAGRAM 中
-四分之一流 ID 的长度。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。
+四分之一流 ID 的长度。CONNECT 响应成功后才开始解析 Capsule。如果扩展要求通告 `Capsule-Protocol`，
+该字段必须是有效的结构化字段布尔真值。解析器忽略格式正确的参数，并分段跳过未知类型的 Capsule。Capsule 格式有误时，
+`datagram_tunnel::receive()` 抛出 `http::protocol_error`，并用 `H3_MESSAGE_ERROR` 重置受影响的流。
+收到属于在用请求的数据报，而该请求没有定义数据报语义时，用 `H3_DATAGRAM_ERROR` 重置该流。
+GOAWAY 会关闭在用的数据报隧道，此时本端发出的重置不计入对端重置预算。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

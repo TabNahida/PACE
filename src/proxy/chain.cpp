@@ -512,7 +512,7 @@ task<http::datagram_tunnel> chain::upgrade_udp(
     const http::request& request
 )
 {
-    auto wire = "GET " + request.target + " HTTP/1.1\r\nHost: " + authority
+    auto wire = "GET https://" + authority + request.target + " HTTP/1.1\r\nHost: " + authority
                 + "\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n";
     if (const auto auth = request.header("Proxy-Authorization"); !auth.empty())
     {

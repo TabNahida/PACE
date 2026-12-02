@@ -140,8 +140,13 @@ For SOCKS chains, `associate(target)` and `associate()` both open a UDP ASSOCIAT
 association preserves `send_to`, `receive_from`, and `close`, and `send_to` requires the original target.
 `max_payload_size()` reports the tunnel's limit and oversize sends throw `std::length_error`.
 
-`connect_udp_template` expands and parses the configured path and query. The server uses
-`connect_udp(options)` and shares its session limit across handler copies. It returns 400 for malformed
+`connect_udp_template` expands and parses the configured path and query, including comma-separated simple
+expressions such as `{target_host,target_port}`. Decimal ports can have leading zeros.
+
+The server uses `connect_udp(options)` and shares its session limit across handler copies. It normalizes numeric
+literals, including IPv4-mapped IPv6, before calling `authorize`. Candidate numeric endpoints must pass
+`authorize_endpoint` or, when unset, the allow decision from `authorize`. The endpoint check uses only the allow decision. Idle expiry or a terminal UDP error ends the session and releases its HTTP stream.
+A missing or truncated Context ID is a protocol error. Unrecognized nonzero Context IDs are ignored. It returns 400 for malformed
 targets, 403 for policy rejection, 407 for failed authentication, 502 for unavailable destinations or
 DNS failures, and 503 when the session limit is reached. Authorization denies by default.
 `udp_dns_transport(chain)` supplies a UDP upstream for a DNS resolver with explicitly configured servers.

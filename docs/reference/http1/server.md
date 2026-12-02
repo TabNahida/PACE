@@ -129,6 +129,9 @@ whose name matches ignoring ASCII case, or an empty view. Every view and the spa
 `admit` call; copy what you need to keep. No body bytes have been consumed yet, but the last socket read (at most
 8 KiB) may already hold some body or pipelined bytes.
 
+For an absolute-form HTTP request target, admission and handlers receive the URI path and query as the target
+and the URI authority as `Host`. The server uses the URI scheme to choose the default authority port.
+
 ### `admission`
 
 ```cpp

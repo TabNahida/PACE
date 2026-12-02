@@ -46,6 +46,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         std::size_t buffered_body = 0;
         bool cancelled = false;
         bool tunnel_transport_failure = false;
+        bool malformed_capsule = false;
     };
 
     static constexpr auto no_slot = std::numeric_limits<std::size_t>::max();
@@ -353,6 +354,11 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             {
                 finished.response = co_await self->handle(std::move(request));
             }
+        }
+        catch (const capsule_error&)
+        {
+            finished.error = std::current_exception();
+            finished.malformed_capsule = true;
         }
         catch (const std::system_error& error)
         {

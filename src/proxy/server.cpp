@@ -30,13 +30,7 @@ access_decision authorize(const server_options& options, access_request& req)
 
 bool permits_endpoint(const server_options& options, const access_request& req, const address& endpoint)
 {
-    if (!options.authorize_endpoint && !options.authorize)
-    {
-        return true;
-    }
-    const access_request numeric_request{req.source, req.user, req.cmd, endpoint};
-    return options.authorize_endpoint ? options.authorize_endpoint(numeric_request)
-                                      : options.authorize(numeric_request).allow;
+    return permits_endpoint(options, {req.source, req.user, req.cmd, endpoint});
 }
 
 task<void> respond(stream& control, std::size_t maximum, reply status, const address& bound = {})

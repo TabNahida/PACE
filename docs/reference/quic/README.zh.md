@@ -1,4 +1,4 @@
-<!-- source-hash: 8658945cbaa5 -->
+<!-- source-hash: ef1e7e319c6e -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -597,8 +597,12 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 ## 经 CONNECT-UDP 传输 QUIC
 
 HTTP/3 URL 客户端可以经由以 CONNECT-UDP 结尾的 `proxy::chain` 向源站发送 QUIC 数据包。
-自研 QUIC 传输使用注入式数据包 I/O，其他后端使用同一上下文中的 UDP 桥接。
-隧道无法承载 1200 字节 UDP 载荷时，PACE 返回 `message_size`。
+自研 QUIC 传输使用注入式数据包 I/O。其他后端使用同一上下文中的 UDP 桥接，只接收来自内层客户端
+已绑定回环端点的数据包。
+
+内层握手前，PACE 检查发送路径和两个方向通告的 DATAGRAM 帧上限，并扣除帧开销。载荷上限不足时，
+PACE 返回 `message_size`。ngtcp2 会探测若干中间大小，包括 1252 字节的 UDP 载荷，以便在 MTU 为
+1280 字节的 IPv4 路径上传输 1200 字节的内层数据包。
 
 自研和 ngtcp2 传输支持 RFC 9221 DATAGRAM。OpenSSL 3.5 传输通过 HTTP Capsule 承载 CONNECT-UDP，
 授权回调无法取得已接受连接的对端地址。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

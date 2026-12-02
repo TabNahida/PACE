@@ -1,4 +1,4 @@
-<!-- source-hash: 2cc919c1242a -->
+<!-- source-hash: 389febfb6dd7 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -121,8 +121,13 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 关联同样支持 `send_to`、`receive_from` 和 `close`，调用 `send_to` 时须指定原目标。
 `max_payload_size()` 返回隧道上限，发送超限时抛出 `std::length_error`。
 
-`connect_udp_template` 展开和解析配置的路径和查询串。服务端使用 `connect_udp(options)`，
-处理器副本共享会话上限。目标有误时返回 400，策略拒绝时返回 403，认证失败时返回 407，
+`connect_udp_template` 展开和解析配置的路径和查询串，支持 `{target_host,target_port}` 等用逗号
+分隔变量的简单表达式。十进制端口号可以有前导零。
+
+服务端使用 `connect_udp(options)`，处理器副本共享会话上限。调用 `authorize` 前会规范化数字地址，
+包括 IPv4 映射的 IPv6 地址。候选数字端点必须通过 `authorize_endpoint`。未设置该回调时，
+以 `authorize` 的允许决定为准。端点检查只使用允许决定。空闲超时或 UDP 发生不可恢复的错误时，
+会话结束，并释放 HTTP 流。缺失或截断的 Context ID 属于协议错误，未知的非零 Context ID 会被忽略。目标有误时返回 400，策略拒绝时返回 403，认证失败时返回 407，
 目标不可用或 DNS 解析失败时返回 502，达到会话上限时返回 503。默认拒绝授权。
 `udp_dns_transport(chain)` 可为显式配置服务器地址的 DNS 解析器提供 UDP 上游。
 见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

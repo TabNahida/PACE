@@ -353,6 +353,16 @@ std::size_t connection::max_datagram_size() const
     return state_->visit([](const auto& impl) { return impl.max_datagram_size(); });
 }
 
+std::size_t connection::max_receive_datagram_size() const noexcept
+{
+    return state_->visit([](const auto& impl) { return quic_driver::max_receive_datagram_size(impl); });
+}
+
+udp::endpoint connection::bound_endpoint() const
+{
+    return state_->visit([](const auto& impl) { return quic_driver::bound_endpoint(impl); });
+}
+
 void connection::send_datagram(std::span<const std::byte> data)
 {
     state_->visit([&](auto& impl) { impl.send_datagram(data); });

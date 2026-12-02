@@ -3,7 +3,6 @@
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
-#include "http/url.hpp"
 #include "proxy/endpoints.hpp"
 
 #include <atomic>
@@ -109,7 +108,7 @@ bool valid_host(const std::string& host)
 
 std::optional<address> decode_target(std::string_view encoded, std::string_view port)
 {
-    if (port.empty() || port.size() > 5 || encoded.empty() || encoded.size() > encoded_host_limit)
+    if (port.empty() || encoded.empty() || encoded.size() > encoded_host_limit)
     {
         return {};
     }
@@ -123,31 +122,6 @@ std::optional<address> decode_target(std::string_view encoded, std::string_view 
         return {};
     }
     return address{std::move(*host), static_cast<std::uint16_t>(value)};
-}
-
-std::optional<std::string> request_path(const http::request& request)
-{
-    if (request.target.starts_with('/'))
-    {
-        return request.target;
-    }
-    if (request.version != "HTTP/1.1")
-    {
-        return {};
-    }
-    try
-    {
-        const auto url = http::http_url::parse_url(request.target);
-        if (request.target.find('#') == std::string::npos && ascii::iequals(url.authority, request.header("Host")))
-        {
-            return url.target;
-        }
-    }
-    catch (const std::invalid_argument&)
-    {
-        return {};
-    }
-    return {};
 }
 
 } // namespace
@@ -311,12 +285,15 @@ task<void> stop_on_exit(task_group& group, task<void> work)
         group.cancel();
         co_return;
     }
-    catch (const http::protocol_error&)
-    {
-        group.cancel();
-        co_return;
-    }
     group.cancel();
+}
+
+task<void> run_relay(task_group& group, udp_relay& relay, std::chrono::milliseconds timeout)
+{
+    (void)group.spawn(stop_on_exit(group, relay.to_target()));
+    (void)group.spawn(stop_on_exit(group, relay.to_client()));
+    (void)group.spawn(stop_on_exit(group, relay.idle(timeout)));
+    return group.join();
 }
 
 task<unsigned> relay_target(
@@ -349,7 +326,7 @@ task<unsigned> relay_target(
     for (auto& host : resolved)
     {
         access.target.host = normalize_host(std::move(host));
-        if (options.authorize_endpoint && !options.authorize_endpoint(access))
+        if (!permits_endpoint(options, access))
         {
             continue;
         }
@@ -391,15 +368,7 @@ task<unsigned> relay_target(
     }
     auto tunnel = co_await writer.accept_datagrams(std::move(head));
     udp_relay relay{tunnel, *socket, std::move(destination)};
-    co_await with_task_group(
-        [&](task_group& group) -> task<void>
-        {
-            (void)group.spawn(stop_on_exit(group, relay.to_target()));
-            (void)group.spawn(stop_on_exit(group, relay.to_client()));
-            (void)group.spawn(stop_on_exit(group, relay.idle(options.idle_timeout)));
-            co_await group.join();
-        }
-    );
+    co_await with_task_group([&](task_group& group) { return run_relay(group, relay, options.idle_timeout); });
     co_return 0;
 }
 
@@ -415,8 +384,7 @@ struct connect_udp_handler
 
     task<unsigned> handle(http::request& req, http::body_writer& writer)
     {
-        const auto path = request_path(req);
-        auto target = path ? options.uri.parse(*path) : std::nullopt;
+        auto target = options.uri.parse(req.target);
         if (!target || !valid_request(req))
         {
             co_return 400;
@@ -437,6 +405,7 @@ struct connect_udp_handler
             command::udp_associate,
             std::move(*target)
         };
+        access.target.host = normalize_host(std::move(access.target.host));
         const auto decision = options.authorize ? options.authorize(access) : access_decision{.allow = false};
         if (!decision.allow)
         {
@@ -462,21 +431,38 @@ struct connect_udp_handler
 
 connect_udp_template::connect_udp_template(std::string_view pattern)
 {
-    const auto host = pattern.find(host_variable);
-    const auto port = pattern.find(port_variable);
-    if (host == std::string_view::npos || port == std::string_view::npos || !pattern.starts_with('/')
-        || pattern.find_first_of("#\\") != std::string_view::npos || pattern.size() > 4096
+    if (!pattern.starts_with('/') || pattern.find_first_of("#\\") != std::string_view::npos || pattern.size() > 4096
         || std::ranges::any_of(pattern, [](unsigned char c) { return c <= 0x20 || c >= 0x7f; }))
     {
         throw std::invalid_argument("invalid CONNECT-UDP URI template");
     }
-    host_first_ = host < port;
-    const auto first = std::min(host, port);
-    const auto second = std::max(host, port);
-    const auto end_first = first + (host_first_ ? host_variable.size() : port_variable.size());
+    const auto first = pattern.find('{');
+    if (first == std::string_view::npos)
+    {
+        throw std::invalid_argument("CONNECT-UDP template needs both target variables");
+    }
     prefix_ = pattern.substr(0, first);
-    delimiter_ = pattern.substr(end_first, second - end_first);
-    suffix_ = pattern.substr(second + (host_first_ ? port_variable.size() : host_variable.size()));
+    pattern.remove_prefix(first);
+    host_first_ = pattern.starts_with("{target_host");
+    const auto combined =
+        host_first_ ? std::string_view("{target_host,target_port}") : std::string_view("{target_port,target_host}");
+    if (pattern.starts_with(combined))
+    {
+        delimiter_ = ",";
+        suffix_ = pattern.substr(combined.size());
+    }
+    else
+    {
+        const auto leading = host_first_ ? host_variable : port_variable;
+        const auto trailing = host_first_ ? port_variable : host_variable;
+        const auto second = pattern.find(trailing, leading.size());
+        if (!pattern.starts_with(leading) || second == std::string_view::npos)
+        {
+            throw std::invalid_argument("CONNECT-UDP template needs both target variables");
+        }
+        delimiter_ = pattern.substr(leading.size(), second - leading.size());
+        suffix_ = pattern.substr(second + trailing.size());
+    }
     for (const auto* literal : {&prefix_, &delimiter_, &suffix_})
     {
         if (literal->find_first_of("{}") != std::string::npos)
@@ -505,12 +491,10 @@ std::optional<address> connect_udp_template::parse(std::string_view path) const
     }
     path.remove_prefix(prefix_.size());
     path.remove_suffix(suffix_.size());
-    if (path.size() > delimiter_.size() + encoded_host_limit + 5)
-    {
-        return {};
-    }
+    const auto first = host_first_ ? 1 : path.size() - std::min(path.size(), encoded_host_limit + delimiter_.size());
+    const auto last = host_first_ ? std::min(path.size(), encoded_host_limit + 1) : path.size();
     std::optional<address> result;
-    for (auto middle = path.find(delimiter_, 1); middle < path.size(); middle = path.find(delimiter_, middle + 1))
+    for (auto middle = path.find(delimiter_, first); middle < last; middle = path.find(delimiter_, middle + 1))
     {
         const auto left = path.substr(0, middle);
         const auto right = path.substr(middle + delimiter_.size());

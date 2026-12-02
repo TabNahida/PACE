@@ -168,6 +168,9 @@ HTTP/1 reads `Host`. The multiplexed servers use the authority received in the r
 and 404 for the corresponding cleartext request. HTTP/2 and HTTP/3 also enforce their own pseudo-field and
 message validation.
 
+For HTTP/1 absolute-form request targets, the router uses the URI authority and its scheme's default port for
+virtual-host selection. It matches routes using the path and passes the path and query to the handler.
+
 On a TCP TLS listener, configure the certificate contexts with the same DNS suffixes in
 `tls::context::add_server_name`. SNI contains a DNS name without a port. When the request authority and the
 TLS name identify different virtual hosts, the router answers 421. HTTP/1 and HTTP/2 request heads expose their

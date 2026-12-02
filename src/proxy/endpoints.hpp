@@ -1,6 +1,6 @@
 #pragma once
 #include <pace/dns.hpp>
-#include <pace/proxy/protocol.hpp>
+#include <pace/proxy/server.hpp>
 #include "net/socket_address.hpp"
 
 #include <array>
@@ -54,6 +54,13 @@ inline std::string normalize_host(std::string host)
         host = canonical.data();
     }
     return host;
+}
+
+template <class Options>
+bool permits_endpoint(const Options& options, const access_request& request)
+{
+    return options.authorize_endpoint ? options.authorize_endpoint(request)
+                                      : !options.authorize || options.authorize(request).allow;
 }
 
 inline task<std::vector<std::string>> resolve_addresses(std::string host)
