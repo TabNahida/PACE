@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-alpha.6 — 2026-12-02
+
+Sixth pre-release: HTTP semantics, native HTTP/2, the proxy module and the edge gateway (P7). HTTP/2 runs on PACE's
+own frame engine and HPACK by default, with nghttp2 kept as an option, and multiplexes duplex streams, extended
+CONNECT and WebSocket. The proxy module adds a SOCKS5 server and SOCKS5/HTTP CONNECT client chains. The gateway
+routes by virtual host, relays Upgrade and CONNECT tunnels and accepts PROXY protocol v1/v2. See the
+[edge gateway tutorial](docs/tutorial/16-edge-gateway.md) and the [migration guide](docs/migration/0.6-to-1.0.md).
 
 - Route HTTP requests by virtual host and path. TLS supports wildcard SNI and answers 421 when SNI and authority select different hosts.
 - Relay HTTP/1 Upgrade and HTTP/2 WebSocket CONNECT through HTTP/1 upstreams, including ordinary upstream refusals.
