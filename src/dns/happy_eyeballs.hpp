@@ -17,30 +17,53 @@ namespace pace::dns::detail
 using namespace std::chrono_literals;
 using clock_type = std::chrono::steady_clock;
 
-template <class Stream, class Connect>
+struct accept_address
+{
+    bool operator()(const std::string&) const noexcept
+    {
+        return true;
+    }
+};
+
+template <class Stream, class Connect, class Filter = accept_address>
 struct address_race
 {
     io_context& io;
     const std::string& hostname;
     resolver& lookup;
     Connect& connect;
+    Filter filter;
     deadline expires;
     channel<int> changed{io, 1};
     std::deque<std::string> addresses[2]; // IPv6 then IPv4, preserving order within each family.
     bool resolved[2]{};
+    bool rejected = false;
     unsigned connecting = 0;
     std::optional<Stream> winner;
     std::exception_ptr resolution_error, connect_error;
     clock_type::time_point first_v4{}, last_attempt{};
     unsigned preferred = 0;
 
-    address_race(resolver& source, const std::string& name, Connect& dial, deadline budget)
+    address_race(resolver& source, const std::string& name, Connect& dial, deadline budget, Filter accept = {})
         : io(source.context())
         , hostname(name)
         , lookup(source)
         , connect(dial)
+        , filter(std::move(accept))
         , expires(budget)
     {
+    }
+
+    void queue(std::string address, unsigned index)
+    {
+        if (filter(address))
+        {
+            addresses[index].push_back(std::move(address));
+        }
+        else
+        {
+            rejected = true;
+        }
     }
 
     task<void> resolve(unsigned index)
@@ -52,7 +75,7 @@ struct address_race
             auto result = address_records(std::move(response), index ? family::ipv4 : family::ipv6);
             for (auto& address : result.addresses)
             {
-                addresses[index].push_back(std::move(address.text));
+                queue(std::move(address.text), index);
             }
             if (index == 1)
             {
@@ -102,7 +125,7 @@ struct address_race
         {
             for (const auto& address : local->addresses)
             {
-                addresses[address.type == family::ipv4 ? 1 : 0].push_back(address.text);
+                queue(address.text, address.type == family::ipv4 ? 1 : 0);
             }
             resolved[0] = resolved[1] = true;
         }
@@ -142,9 +165,17 @@ struct address_race
             }
             else if (resolved[0] && resolved[1] && !connecting)
             {
-                if (auto failure = connect_error ? connect_error : resolution_error)
+                if (connect_error)
                 {
-                    std::rethrow_exception(failure);
+                    std::rethrow_exception(connect_error);
+                }
+                if (rejected)
+                {
+                    throw std::system_error(std::make_error_code(std::errc::permission_denied));
+                }
+                if (resolution_error)
+                {
+                    std::rethrow_exception(resolution_error);
                 }
                 throw std::system_error(std::make_error_code(std::errc::host_unreachable));
             }
@@ -153,14 +184,20 @@ struct address_race
     }
 };
 
-template <class Stream, class Connect>
-task<Stream> connect_candidates(resolver& lookup, const std::string& hostname, address_search search, Connect& connect)
+template <class Stream, class Connect, class Filter = accept_address>
+task<Stream> connect_candidates(
+    resolver& lookup,
+    const std::string& hostname,
+    address_search search,
+    Connect& connect,
+    Filter filter = {}
+)
 {
     std::error_code last = std::make_error_code(std::errc::host_unreachable);
     for (const auto& name : search.names)
     {
         auto absolute = name.ends_with('.') ? name : name + ".";
-        address_race<Stream, Connect> state{lookup, absolute, connect, search.expires};
+        address_race<Stream, Connect, Filter> state{lookup, absolute, connect, search.expires, filter};
         try
         {
             if (!search.local)
@@ -181,14 +218,15 @@ task<Stream> connect_candidates(resolver& lookup, const std::string& hostname, a
     throw std::system_error(last);
 }
 
-template <class Stream, class Connect>
-task<Stream> connect_hostname(resolver& lookup, const std::string& hostname, Connect connect)
+template <class Stream, class Connect, class Filter = accept_address>
+task<Stream> connect_hostname(resolver& lookup, const std::string& hostname, Connect connect, Filter filter = {})
 {
     co_return co_await connect_candidates<Stream>(
         lookup,
         hostname,
         resolver_access::connection_search(lookup, hostname),
-        connect
+        connect,
+        filter
     );
 }
 } // namespace pace::dns::detail

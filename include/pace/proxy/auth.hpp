@@ -50,12 +50,19 @@ template <authentication_method... Methods>
 class authentication
 {
 public:
+    static constexpr bool requires_authentication = ((Methods::id != no_auth::id) && ...);
+
     explicit authentication(Methods... methods)
         : methods_(std::move(methods)...)
     {
     }
 
-    task<std::string> negotiate(stream& conn, side role, handshake_limits limits = {}) const
+    task<std::string> negotiate(
+        stream& conn,
+        side role,
+        handshake_limits limits = {},
+        command cmd = command::connect
+    ) const
     {
         const std::string ids{static_cast<char>(Methods::id)...};
         auto selected = co_await with_deadline(
@@ -67,7 +74,14 @@ public:
         {
             if (selected == std::remove_cvref_t<decltype(method)>::id)
             {
-                work = method.authenticate(conn, role, limits.auth_bytes);
+                if constexpr (requires { method.authenticate(conn, role, limits.auth_bytes, cmd); })
+                {
+                    work = method.authenticate(conn, role, limits.auth_bytes, cmd);
+                }
+                else
+                {
+                    work = method.authenticate(conn, role, limits.auth_bytes);
+                }
             }
         };
         std::apply([&](const auto&... method) { (choose(method), ...); }, methods_);

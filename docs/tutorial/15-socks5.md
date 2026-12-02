@@ -14,6 +14,10 @@ target("app")
 
 ## Start a local listener
 
+With the default `no_auth` policy and no authorization callback, `serve` requires a loopback listener.
+To accept clients on another interface, configure authorization or require authentication. Set
+`allow_open_relay = true` only when you intend to provide an unrestricted relay.
+
 This server accepts connections on loopback and permits CONNECT only to a local HTTP service on port 8080.
 The access callback sees the authenticated username when an authentication policy is supplied.
 
@@ -38,6 +42,11 @@ int main()
 }
 ```
 
+When accepting hostnames, check the requested name in `authorize` and the numeric destination in
+`authorize_endpoint`. For example, you can allow a service name in the first callback and allow its subnet
+in the second. The numeric check runs after any rewrite and DNS resolution. Without a separate endpoint
+callback, `authorize` also checks each numeric endpoint.
+
 ## Fetch through the proxy
 
 Run an HTTP service on loopback port 8080. In a second program, pass a chain to the HTTP client. A second URL
@@ -58,3 +67,21 @@ For a hostname, choose `socks5h://` to resolve it at the proxy or `socks5://` to
 The server above restricts the target to a numeric loopback address. To receive a stream for another protocol,
 use `co_await pace::tcp::connect(host, port, {.proxy = route})` in a coroutine. For BIND, UDP and Kerberos,
 see the [proxy reference](../reference/proxy/README.md).
+
+## Declare a UDP client endpoint
+
+Bind the UDP socket before sending UDP ASSOCIATE, then move that socket into the association.
+This example uses the same loopback proxy address with a server that allows UDP ASSOCIATE.
+
+```cpp
+pace::udp::socket socket(pace::this_context(), {"127.0.0.1", 0});
+auto local = socket.local_endpoint();
+auto control = co_await pace::proxy::open(
+    {"127.0.0.1", 1080}, pace::proxy::command::udp_associate, {local.address, local.port}
+);
+auto association = co_await pace::proxy::udp_association::attach(std::move(control), std::move(socket));
+```
+
+When the proxy sees a translated source port, use the wildcard request `{}` with
+`udp_association::attach(connection)`. The proxy learns the source port after forwarding the first authorized
+datagram.

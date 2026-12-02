@@ -109,6 +109,11 @@ connections in a loop. `xmake run tutorial_websocket` prints `WebSocket echo ver
 
 To encrypt the connection, open a verified TLS stream with `tls::connect` from [chapter 10](10-tls-and-dns.md) and
 pass it to `websocket::upgrade`; on the server, `websocket::accept` also takes a TLS stream.
+
+For a proxied connection, pass `{.proxy = route, .client = {.timeout = std::chrono::seconds(5)}}` as the third
+argument to `websocket::connect`. The five seconds cover the proxy tunnel and the WebSocket Upgrade together.
+[SOCKS5 tutorial](15-socks5.md)
+
 [WebSocket reference](../reference/websocket/README.md) · [Protocol tuning](../guides/protocol-tuning.md) for
 fragments, limits and close budgets.
 

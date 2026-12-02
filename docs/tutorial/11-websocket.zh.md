@@ -1,4 +1,4 @@
-<!-- source-hash: 0bf78e4b724f -->
+<!-- source-hash: 1e3feb725e50 -->
 # 11. WebSocket
 
 [English](11-websocket.md) · [学习路线](README.zh.md) · [上一章：TLS 与 DNS](10-tls-and-dns.zh.md)
@@ -95,5 +95,9 @@ int main()
 配套程序 [`tutorial_websocket.cpp`](../../examples/tutorial_websocket.cpp) 在一个进程中运行两端。它的客户端还会发送一个 ping，并把文本拆成 4 字节的分片发送，由 `receive` 重新拼装；它的服务器在循环中接受连接。`xmake run tutorial_websocket` 输出 `WebSocket echo verified: Hello from PACE`；`xmake run tutorial_websocket serve` 在 9092 端口上保持服务器直到按下 Ctrl-C，`xmake run tutorial_websocket client` 连接它。
 
 要加密连接，用[第 10 章](10-tls-and-dns.zh.md)的 `tls::connect` 打开一个经过校验的 TLS 流，再把它交给 `websocket::upgrade`；在服务端，`websocket::accept` 同样接受 TLS 流。分片、限制和关闭预算见 [WebSocket 参考](../reference/websocket/README.zh.md) · [协议调优](../guides/protocol-tuning.zh.md)。
+
+通过代理连接时，可将 `{.proxy = route, .client = {.timeout = std::chrono::seconds(5)}}` 作为
+`websocket::connect` 的第三个参数。这 5 秒同时涵盖建隧道和 WebSocket Upgrade 握手。
+[SOCKS5 教程](15-socks5.zh.md)
 
 下一章：[12. HTTP/2](12-http2.zh.md)

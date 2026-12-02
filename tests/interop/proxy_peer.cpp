@@ -56,6 +56,41 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
     }
 }
 
+#ifdef PACE_HAS_SOCKS5_GSSAPI
+task<void> exercise_udp_order(address proxy, const authentication<gss_method>& auth)
+{
+    auto binding = co_await open(proxy, command::udp_associate, {}, auth);
+    udp::socket socket(this_context(), {"127.0.0.1", 0});
+    udp::socket echo(this_context(), {"127.0.0.1", 0});
+    const address target{"127.0.0.1", echo.local_endpoint().port};
+    const auto wildcard = binding.bound.host == "0.0.0.0" || binding.bound.host == "::";
+    const udp::endpoint relay{wildcard ? proxy.host : binding.bound.host, binding.bound.port};
+    auto request = binding.transport.protect_packet(encode_udp(target, "request").front());
+    co_await socket.send(std::move(request), relay);
+    auto forwarded = co_await with_deadline(deadline::after(3s), echo.receive());
+    expect(forwarded.data == "request");
+
+    for (const auto* payload : {"lost", "early", "late"})
+    {
+        co_await echo.send(payload, forwarded.sender);
+    }
+    (void)co_await with_deadline(deadline::after(3s), socket.receive());
+    const auto early = co_await with_deadline(deadline::after(3s), socket.receive());
+    const auto late = co_await with_deadline(deadline::after(3s), socket.receive());
+    expect(decode_udp(binding.transport.unprotect_packet(late.data)).data == "late");
+    expect(decode_udp(binding.transport.unprotect_packet(early.data)).data == "early");
+    try
+    {
+        (void)binding.transport.unprotect_packet(late.data);
+    }
+    catch (const std::system_error&)
+    {
+        co_return;
+    }
+    expect(false);
+}
+#endif
+
 task<void> peer(std::span<char*> args)
 {
     const std::string mode = args[1];
@@ -89,17 +124,18 @@ task<void> peer(std::span<char*> args)
             co_return;
         }
 #endif
-        co_await serve(listener);
+        co_await serve(listener, {.allow_open_relay = mode == "nat-server"});
         co_return;
     }
     if (args.size() < 5)
     {
-        throw std::invalid_argument("client PROXY_PORT HTTP_PORT connect|all [level]");
+        throw std::invalid_argument("client PROXY_PORT HTTP_PORT connect|all|fragments|reorder [level]");
     }
     address proxy{"127.0.0.1", static_cast<std::uint16_t>(std::stoi(args[2]))};
     address origin{"127.0.0.1", static_cast<std::uint16_t>(std::stoi(args[3]))};
-    bool fragments = std::string_view(args[4]) == "fragments";
-    bool all = fragments || std::string_view(args[4]) == "all";
+    const std::string_view commands = args[4];
+    const bool fragments = commands == "fragments";
+    const bool all = fragments || commands == "all" || commands == "reorder";
 #ifdef PACE_HAS_SOCKS5_GSSAPI
     if (args.size() == 6)
     {
@@ -109,7 +145,12 @@ task<void> peer(std::span<char*> args)
 #else
         const std::string service = "socks@localhost";
 #endif
-        co_await exercise(proxy, authentication{gss_method{service, level, {}}}, origin, all, fragments);
+        const authentication auth{gss_method{service, level, {}}};
+        co_await exercise(proxy, auth, origin, all, fragments);
+        if (commands == "reorder")
+        {
+            co_await exercise_udp_order(proxy, auth);
+        }
         co_return;
     }
 #endif

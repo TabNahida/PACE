@@ -9,8 +9,12 @@ namespace
     throw std::system_error(make_error_code(reply::denied), "SOCKS5 authentication");
 }
 
-task<void> send_pair(stream& conn, char version, char status)
+task<void> send_pair(stream& conn, char version, char status, std::size_t maximum)
 {
+    if (maximum < 2)
+    {
+        throw std::system_error(std::make_error_code(std::errc::message_size));
+    }
     return pace::write(conn, std::string{version, status});
 }
 } // namespace
@@ -31,7 +35,7 @@ task<std::uint8_t> negotiate_method(stream& conn, side role, const std::string& 
                 throw;
             }
         }
-        co_await send_pair(conn, 5, static_cast<char>(selected));
+        co_await send_pair(conn, 5, static_cast<char>(selected), maximum);
     }
     else
     {
@@ -85,7 +89,7 @@ task<std::string> password_method::authenticate(stream& conn, side role, std::si
             throw;
         }
     }
-    co_await send_pair(conn, 1, accepted ? 0 : 1);
+    co_await send_pair(conn, 1, accepted ? 0 : 1, maximum);
     if (!accepted)
     {
         denied();

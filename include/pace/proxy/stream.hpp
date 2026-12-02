@@ -42,7 +42,7 @@ private:
     io_context* io_;
     void protect(
         std::function<std::string(std::string_view)> wrap,
-        std::function<std::string(std::string_view)> unwrap,
+        std::function<std::string(std::string_view, bool datagram)> unwrap,
         std::function<std::size_t(std::size_t)> capacity
     );
 };

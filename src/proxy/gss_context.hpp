@@ -15,7 +15,7 @@ namespace pace::proxy
 class gss_context
 {
 public:
-    explicit gss_context(side role, const std::string& service);
+    gss_context(side role, const std::string& service, bool datagram);
     ~gss_context();
     gss_context(const gss_context&) = delete;
     gss_context& operator=(const gss_context&) = delete;
@@ -24,11 +24,18 @@ public:
     std::pair<bool, std::string> step(std::string token);
     std::size_t capacity(std::size_t wire, bool encrypt);
     std::string wrap(std::string plain, bool encrypt);
-    std::pair<bool, std::string> unwrap(std::string token);
+    std::pair<bool, std::string> unwrap(std::string token, bool datagram = false);
     std::string user;
 
 private:
     side role_;
+    bool datagram_;
+    bool sequence_ = false;
+    bool replay_ = false;
+    std::optional<std::uint64_t> last_stream_sequence_;
+    std::optional<std::uint64_t> newest_packet_;
+    std::uint64_t packet_window_ = 0;
+    void check_sequence(const std::optional<std::uint64_t>& sequence, bool datagram);
 #ifdef _WIN32
     CredHandle credentials_{};
     CtxtHandle context_{};

@@ -266,24 +266,14 @@ inline task<stream> connect(
 }
 
 #ifdef PACE_HAS_PROXY
-inline task<basic_stream<proxy::stream>> connect(
+task<basic_stream<proxy::stream>> connect(
     tcp::endpoint peer,
     std::string authority,
     proxy::connect_options options,
     std::string target = "/",
     std::vector<std::string> protocols = {},
     limits bounds = {}
-)
-{
-    auto transport = co_await tcp::connect(std::move(peer), std::move(options));
-    co_return co_await upgrade(
-        std::move(transport),
-        std::move(authority),
-        std::move(target),
-        std::move(protocols),
-        bounds
-    );
-}
+);
 #endif
 
 /// connect() on the current context.

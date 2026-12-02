@@ -45,8 +45,11 @@ jobs:
           (cd tests/interop/socks_go && go build -buildvcs=false -o ../../../build/socks-go .)
           xmake f -P . -m debug --proxy=y --socks5_gssapi=y --http1=n --websocket=n --examples=n -o build/socks -y
           xmake -P . pace_proxy_peer
+          xmake -P . pace_proxy_tests
       - name: Verify CONNECT, BIND, UDP and message protection
-        run: python3 tests/interop/socks_peers.py build/socks/linux/x86_64/debug/pace_proxy_peer build/socks-go --linux
+        run: >-
+          python3 tests/interop/socks_peers.py build/socks/linux/x86_64/debug/pace_proxy_peer build/socks-go
+          --linux --doctest build/socks/linux/x86_64/debug/pace_proxy_tests
   socks-sspi:
     name: Windows SSPI to Linux Dante
     runs-on: windows-2025
@@ -70,7 +73,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y krb5-kdc krb5-admin-server krb5-user libkrb5-dev build-essential curl ca-certificates python3-socks
-          sh tests/interop/build_dante.sh
+          sh tests/interop/build_dante.sh --wsl1
           service krb5-kdc stop || true
       - name: Stage MIT kinit for the Windows fixture logon
         run: |

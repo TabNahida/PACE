@@ -12,6 +12,7 @@ local mode = get_config("fuzz")
 if mode == "libfuzzer" or mode == "replay" then
     local fuzzers = {header_map = "pace_http"}
     if has_config("proxy") or has_config("socks5_gssapi") then
+        fuzzers.http_connect = "pace_proxy"
         for _, name in ipairs({"methods","password","request","udp","reassembly","gss"}) do
             fuzzers["socks_" .. name] = "pace_proxy"
         end
@@ -41,6 +42,7 @@ if mode == "libfuzzer" or mode == "replay" then
             set_default(true)
             add_files(path.join(pace_root, "tests/fuzz", name .. ".cpp"))
             add_includedirs(path.join(pace_root, "tests"))
+            if name == "http_connect" or name == "socks_gss" then add_includedirs(path.join(pace_root, "src")) end
             add_deps(dependency)
             if mode == "libfuzzer" then
                 add_ldflags("-fsanitize=fuzzer", {force = true})

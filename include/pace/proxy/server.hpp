@@ -32,18 +32,37 @@ struct server_options
     /// Owns the TCP socket and every consumed byte when the listener receives another protocol.
     std::function<task<void>(tcp::stream, std::string)> handoff{};
     relay_options relay{};
+    /// Opt in to serving a non-loopback listener without authentication or an authorization policy.
+    bool allow_open_relay = false;
+    /// Checks numeric endpoints after rewriting and resolution, or the accepted BIND peer.
+    /// An empty callback uses the allow result from authorize.
+    std::function<bool(const access_request&)> authorize_endpoint{};
 };
 
-task<void> serve_listener(tcp::listener& listener, server_options options, authenticator auth);
+task<void> serve_listener(
+    tcp::listener& listener,
+    server_options options,
+    authenticator auth,
+    bool requires_authentication = false
+);
 
 template <class Auth = authentication<no_auth>>
 task<void> serve(tcp::listener& listener, server_options options = {}, Auth auth = Auth(no_auth{}))
 {
+    constexpr bool requires_authentication = []
+    {
+        if constexpr (requires { std::bool_constant<Auth::requires_authentication>{}; })
+        {
+            return Auth::requires_authentication;
+        }
+        return false;
+    }();
     return serve_listener(
         listener,
         std::move(options),
         [auth = std::move(auth)](stream& conn, side role, handshake_limits limits)
-        { return auth.negotiate(conn, role, limits); }
+        { return auth.negotiate(conn, role, limits); },
+        requires_authentication
     );
 }
 } // namespace pace::proxy

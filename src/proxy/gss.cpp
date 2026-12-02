@@ -4,9 +4,9 @@ namespace pace::proxy
 {
 namespace
 {
-std::string frame(char type, const std::string& token)
+std::string frame(char type, const std::string& token, std::size_t maximum = 65539)
 {
-    if (token.size() > 65535)
+    if (token.size() > 65535 || token.size() + 4 > maximum)
     {
         throw std::system_error(std::make_error_code(std::errc::message_size));
     }
@@ -34,7 +34,7 @@ task<void> establish(gss_context& ctx, stream& conn, side role, std::size_t maxi
         auto [done, out] = ctx.step(std::exchange(token, {}));
         if (!out.empty() || role == side::server)
         {
-            co_await pace::write(conn, frame(1, out));
+            co_await pace::write(conn, frame(1, out, maximum));
             if (role == side::client)
             {
                 token = payload(co_await read_frame(conn, phase::gss, maximum), 1);
@@ -52,13 +52,51 @@ task<void> establish(gss_context& ctx, stream& conn, side role, std::size_t maxi
 }
 } // namespace
 
-task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t maximum) const
+void gss_context::check_sequence(const std::optional<std::uint64_t>& sequence, bool datagram)
+{
+    if (!datagram)
+    {
+        if (!sequence_ && (!sequence || (last_stream_sequence_ && *sequence != *last_stream_sequence_ + 1)))
+        {
+            throw std::system_error(make_error_code(reply::denied), "invalid GSS stream sequence");
+        }
+        last_stream_sequence_ = sequence;
+        return;
+    }
+    if (!sequence)
+    {
+        if (!replay_)
+        {
+            throw std::system_error(make_error_code(reply::denied), "missing GSS replay protection");
+        }
+        return;
+    }
+    if (last_stream_sequence_ && *sequence <= *last_stream_sequence_)
+    {
+        throw std::system_error(make_error_code(reply::denied), "invalid GSS datagram sequence");
+    }
+    if (!newest_packet_ || *sequence > *newest_packet_)
+    {
+        const auto advance = newest_packet_ ? *sequence - *newest_packet_ : 64;
+        packet_window_ = (advance < 64 ? packet_window_ << advance : 0) | 1;
+        newest_packet_ = sequence;
+        return;
+    }
+    const auto age = *newest_packet_ - *sequence;
+    if (age >= 64 || ((packet_window_ >> age) & 1U))
+    {
+        throw std::system_error(make_error_code(reply::denied), "stale GSS datagram");
+    }
+    packet_window_ |= std::uint64_t{1} << age;
+}
+
+task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t maximum, command cmd) const
 {
     std::shared_ptr<gss_context> ctx;
     std::exception_ptr failure;
     try
     {
-        ctx = std::make_shared<gss_context>(role, service);
+        ctx = std::make_shared<gss_context>(role, service, cmd == command::udp_associate);
         co_await establish(*ctx, conn, role, maximum);
     }
     catch (...)
@@ -67,14 +105,14 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
     }
     if (failure)
     {
-        if (role == side::server)
+        if (role == side::server && maximum >= 2)
         {
             co_await pace::write(conn, std::string{1, static_cast<char>(255)});
         }
         std::rethrow_exception(failure);
     }
     const auto choice = static_cast<char>(level);
-    auto send = [&]() { return pace::write(conn, frame(2, ctx->wrap(std::string(1, choice), false))); };
+    auto send = [&]() { return pace::write(conn, frame(2, ctx->wrap(std::string(1, choice), false), maximum)); };
     if (role == side::client)
     {
         co_await send();
@@ -101,9 +139,9 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
                             || (mode == protection::selective && (!select || select(plain)));
                 return frame(3, ctx->wrap(std::string(plain), conf));
             },
-            [ctx, mode = level](std::string_view wire)
+            [ctx, mode = level](std::string_view wire, bool datagram)
             {
-                auto [conf, plain] = ctx->unwrap(payload(wire, 3));
+                auto [conf, plain] = ctx->unwrap(payload(wire, 3), datagram);
                 if (mode != protection::selective && conf != (mode == protection::confidentiality))
                 {
                     throw std::system_error(make_error_code(reply::denied));

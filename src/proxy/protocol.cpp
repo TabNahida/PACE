@@ -1,6 +1,6 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/proxy/protocol.hpp>
-#include "net/socket_address.hpp"
+#include "proxy/endpoints.hpp"
 
 #include <algorithm>
 #include <array>
@@ -159,25 +159,28 @@ bool in_subnet(const std::string& host, std::string_view cidr)
     {
         throw std::invalid_argument("invalid CIDR prefix length");
     }
-    std::array<unsigned char, 16> base{};
-    std::array<unsigned char, 16> candidate{};
-    if (network.find('\0') != std::string_view::npos || ::inet_pton(family, network.c_str(), base.data()) != 1)
+    const auto base = parse_ip(network, false);
+    if (base.family == AF_UNSPEC)
     {
         throw std::invalid_argument("invalid CIDR address");
     }
-    const auto parsed = net::parse_socket_address(host, 0);
-    if (family != parsed.native_family())
+    // Retain explicit mapped IPv6 CIDRs while also matching mapped hosts against IPv4 rules.
+    auto candidate = parse_ip(host, family == AF_INET);
+    if (candidate.family == AF_UNSPEC)
+    {
+        throw std::invalid_argument("invalid CIDR candidate");
+    }
+    if (family != candidate.family)
     {
         return false;
     }
-    (void)::inet_pton(family, host.c_str(), candidate.data());
     auto bytes = bits / 8;
-    if (!std::equal(base.begin(), base.begin() + bytes, candidate.begin()))
+    if (!std::equal(base.bytes.begin(), base.bytes.begin() + bytes, candidate.bytes.begin()))
     {
         return false;
     }
     const auto remainder = bits % 8;
-    return !remainder || ((base[bytes] ^ candidate[bytes]) >> (8 - remainder)) == 0;
+    return !remainder || ((base.bytes[bytes] ^ candidate.bytes[bytes]) >> (8 - remainder)) == 0;
 }
 
 std::error_code make_error_code(reply value) noexcept

@@ -1,4 +1,4 @@
-<!-- source-hash: ac951ec38b05 -->
+<!-- source-hash: af3b83edcf78 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -13,16 +13,19 @@
 连接首个代理。两种 SOCKS URL 的默认端口都是 1080。`http://` 和 `https://` 通过 HTTP/1.1 CONNECT 建立隧道，
 默认端口分别是 80 和 443。URL 中可用百分号编码提供用户名和密码，供 SOCKS 或 HTTP Basic 代理认证使用。
 每一跳 HTTPS 都验证该代理的主机名。`chain.trust` 指定借用的代理 TLS 信任配置，源站 TLS 有自己的配置。
+CONNECT 校验状态行与全部头字段。临时应答与最终应答的头部合计不得超过 16 KiB。最终成功应答的头部读完后即为隧道数据。
 
 `co_await chain.connect(target)` 返回只能移动、满足 `pace::byte_stream` 的 `proxy::stream`。
 `tcp::connect(host, port, {.proxy = chain})` 返回相同类型。TLS 重载接受目标、预期证书名称和 `{.proxy = chain}`。
 嵌套的 `client` 字段可设置上下文、截止时间、取消、TLS 信任和首跳套接字选项。HTTP/1 客户端选项和 HTTP/2、
 HTTP/3 的 URL limits 均接受 `.proxy = &chain`。WebSocket 可调用 `websocket::connect(peer, authority, {.proxy = chain})`。
+客户端的超时、截止时间和取消令牌同时覆盖建隧道和 Upgrade 握手。
 HTTP/3 通过 SOCKS UDP 关联通信，沿途各跳都必须支持 UDP ASSOCIATE。
 
 空链表示直连。只有显式调用 `chain::from_environment(destination, secure)` 才读取环境变量。HTTPS 目标先查
 HTTPS_PROXY，再查 ALL_PROXY，其余目标查 ALL_PROXY。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
-或通配符 `*`，各项用逗号分隔。小写环境变量优先。链、信任配置和反应器必须在使用期间保持有效。
+或通配符 `*`，各项用逗号分隔。数字地址按字节匹配，IPv4 映射的 IPv6 地址也可匹配 IPv4 规则。域名后缀按标签边界
+匹配，忽略 ASCII 大小写，也接受末尾的根域点号。小写环境变量优先。链、信任配置和反应器必须在使用期间保持有效。
 
 ## 命令与认证
 
@@ -32,6 +35,10 @@ HTTPS_PROXY，再查 ALL_PROXY，其余目标查 ALL_PROXY。NO_PROXY 可包含�
 将控制连接传给 `udp_association::attach`，也可以直接等待 `chain.associate()`。用 `send_to(bytes, target, mtu)`
 与 `receive_from()` 收发完整数据报。关联拥有控制连接和本地套接字，任一控制连接关闭时，关联随之结束。
 原生 QUIC 的注入式收发策略可以通过 `send_to` 发送，并把收到的数据报交给 `inject`。`local_endpoint()` 返回绑定的端口。
+若要声明具体的客户端端点，先在控制连接所在的反应器上绑定 UDP 套接字，再将其地址和端口传给 `open`。
+调用 `udp_association::attach(connection, socket)` 时移入同一个套接字。
+多跳链路的 `send_to` 会算入每跳 SOCKS 头和保护封装的开销，然后在最后一跳分片。每次发送最多 127 个包，
+按包数乘以 MTU 预留的线上字节数最多为 1 MiB。MTU 容不下头部或发送超限时抛出 `std::length_error`。
 
 `authentication{method1, method2}` 按构造顺序确定服务端优先级。两端默认使用 `no_auth`。自定义方法声明单字节
 静态 `id`，其 const 成员 `authenticate(stream&, side, std::size_t maximum)` 返回 `task<std::string>`，其中包含
@@ -43,17 +50,31 @@ HTTPS_PROXY，再查 ALL_PROXY，其余目标查 ALL_PROXY。NO_PROXY 可包含�
 Linux、BSD 使用系统 GSS 库，macOS 使用 GSS.framework，Windows 使用 Kerberos SSPI。
 可选择仅认证（明文数据扩展）、完整性、机密性或选择性保护。客户端要求对端采用指定级别。
 选择性模式通过 `encrypt` 决定每条出站记录是否加密，默认加密。保护范围包括命令、应答、中继字节流和 UDP 包。
+TCP 按顺序验证记录。使用 UDP ASSOCIATE 时，客户端请求重放保护并允许乱序收取，在重放窗口内接受通过认证的跳号
+和乱序数据报。手动调用 `authentication::negotiate` 时，传入第四个参数 `command::udp_associate` 可选择此模式。
+如果对端为 UDP 请求严格顺序检测，而系统库在验证前就拒绝乱序令牌，乱序数据报仍可能被丢弃。
 
 ## 服务端策略
 
 `serve(listener, options, authentication)` 在监听器的反应器上接受连接，并等待子任务结束。
-`authorize` 接收 TCP 来源、认证用户、命令和目标。返回 `access_decision` 可拒绝请求、改写目标或选择出站接口。
-`in_subnet` 根据 CIDR 匹配数字地址。UDP 在建立关联时以及每个完整数据报发出前进行授权。若来源为通配地址，
-使用 TCP 对端 IP，从第一个有效数据报学习 UDP 端口。BIND 在发送第二次成功应答前检查请求的地址和非零端口。
 
-`bytes_per_second` 对同一用户的所有连接、两个方向共用一个速率预算。`before_write` 可挂起以执行自定义限速。
+`no_auth` 与空的 `authorize` 回调同时使用时，**监听器必须绑定环回地址**。在此配置下监听通配地址或非环回地址，
+启动会失败。若需监听其他接口，请提供授权策略、只使用要求认证的方法，或显式设置 `allow_open_relay = true`。
+
+`authorize` 接收 TCP 来源、认证用户、命令和请求中的目标。返回 `access_decision` 可拒绝请求、改写目标或选择出站接口。
+改写和解析后，`authorize_endpoint` 检查每个 CONNECT 或 UDP 数字目标，以及 BIND 接受的对端。
+若未设置此回调，PACE 会将数字端点传给 `authorize`，只采用其 `allow` 结果。两个阶段都把 IPv4 映射的
+IPv6 地址转换成 IPv4。`in_subnet` 根据 CIDR 匹配数字地址。
+
+UDP 在建立关联时以及每个完整数据报发出前进行授权。入口数据报必须符合声明的来源地址与非零端口。
+通配地址使用 TCP 对端 IP。端口未指定时，转发首个已授权的完整数据报后才固定来源端口。
+BIND 在第二次应答前检查已接受的对端，控制连接关闭时会关闭临时监听器。
+
+`bytes_per_second` 对同一用户的所有连接、两个方向共用一个速率预算。取消等待会退出队列。每个用户最多可有 64 次
+待写入操作。超出时，TCP 写入返回 `no_buffer_space` 错误，UDP 写入被丢弃。`before_write` 可挂起以执行自定义限速。
 `report` 接收请求、传输完成后的字节计数和错误。`handoff` 接管非 SOCKS 的 TCP 连接及已读首字节。
-可将套接字与前缀交给四参数的 HTTP/1 `serve_connection` 重载。
+可将套接字与前缀交给四参数的 HTTP/1 `serve_connection` 重载。协商时限从读取首字节前开始计时；请求阶段涵盖读取
+命令、准备连接（包括 DNS 查询）和发送应答。BIND 在第一次应答后使用独立的等待时限。读写都受帧大小限制。
 
 | 默认限制 | 值 |
 |:--|:--|

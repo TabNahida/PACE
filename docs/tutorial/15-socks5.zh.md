@@ -1,4 +1,4 @@
-<!-- source-hash: a0a9aa3b70e6 -->
+<!-- source-hash: 2ee7cae3a8d0 -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -14,6 +14,10 @@ target("app")
 ```
 
 ## 启动本地监听器
+
+使用默认的 `no_auth` 策略且未设置授权回调时，`serve` 要求监听器绑定到环回地址。
+若需在其他接口上接受连接，请配置授权策略或要求客户端认证。只有明确需要开放中继时，才设置
+`allow_open_relay = true`。
 
 服务端监听环回地址，只允许 CONNECT 到本机 8080 端口上的 HTTP 服务。传入认证策略后，
 访问控制回调可以读取已认证的用户名。
@@ -39,6 +43,10 @@ int main()
 }
 ```
 
+接受主机名时，可在 `authorize` 中检查请求的名称，在 `authorize_endpoint` 中检查数字目标。
+例如，在第一个回调允许服务域名，在第二个回调允许服务所在的网段。数字地址检查在改写和 DNS 解析后执行。
+未提供单独的端点回调时，`authorize` 也会检查每个数字端点。
+
 ## 通过代理访问服务
 
 在环回地址的 8080 端口运行一个 HTTP 服务。在第二个程序中将代理链传给 HTTP 客户端。
@@ -58,3 +66,19 @@ int main()
 对于主机名，使用 `socks5h://` 可让代理解析，使用 `socks5://` 则在客户端解析。
 上面的服务端只允许数字形式的环回地址。若要在其他协议中使用字节流，可在协程中调用
 `co_await pace::tcp::connect(host, port, {.proxy = route})`。BIND、UDP 与 Kerberos 的用法见[代理参考](../reference/proxy/README.zh.md)。
+
+## 声明 UDP 客户端端点
+
+发送 UDP ASSOCIATE 前先绑定 UDP 套接字，再将该套接字移入关联。这个示例连接同一环回地址上允许 UDP ASSOCIATE 的服务端。
+
+```cpp
+pace::udp::socket socket(pace::this_context(), {"127.0.0.1", 0});
+auto local = socket.local_endpoint();
+auto control = co_await pace::proxy::open(
+    {"127.0.0.1", 1080}, pace::proxy::command::udp_associate, {local.address, local.port}
+);
+auto association = co_await pace::proxy::udp_association::attach(std::move(control), std::move(socket));
+```
+
+如果代理看到的是经转换后的源端口，发送通配请求 `{}`，然后调用 `udp_association::attach(connection)`。
+代理在转发首个已授权的数据报后记录该源端口。

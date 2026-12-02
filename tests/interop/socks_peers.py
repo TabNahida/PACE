@@ -78,16 +78,16 @@ def check_server(args, port, peer, origin, commands, *level):
         subprocess.run([peer, "client", str(port), str(origin), commands, *level], check=True, timeout=30)
 
 
-def linux_peers(peer, origin, root):
+def linux_peers(peer, origin, root, doctest=None):
     port = free_port()
     config = root / "3proxy.cfg"
     config.write_text(f"auth none\nallow *\nsocks -p{port} -i127.0.0.1 -e127.0.0.1\n")
     check_server(["3proxy", config], port, peer, origin, "connect")
 
-    dante(peer, origin, root)
+    dante(peer, origin, root, doctest=doctest)
 
 
-def dante(peer, origin, root, sspi=None):
+def dante(peer, origin, root, sspi=None, doctest=None):
     import pwd
 
     port = free_port()
@@ -120,10 +120,11 @@ client pass {{
     gssapi.enctype: {enctype}
 }}
 """ + rules)
-            check_server(server, port, peer, origin, "all", str(level))
+            commands = "reorder" if sspi and level else "all"
+            check_server(server, port, peer, origin, commands, str(level))
             print(f"Dante {enctype}: CONNECT, BIND and UDP passed", flush=True)
         if not sspi:
-            gss_server(peer, origin)
+            gss_server(peer, origin, doctest)
 
 
 def sspi_login(kinit, root):
@@ -142,12 +143,15 @@ def sspi_login(kinit, root):
                         "-S", "socks/localhost@PACE.TEST", "client@PACE.TEST"], env=env, check=True)
 
 
-def gss_server(peer, origin):
+def gss_server(peer, origin, doctest=None):
     for level in range(4):
         with process([peer, "server", str(level)], stdout=subprocess.PIPE, text=True) as proc:
             port = int(proc.stdout.readline())
             subprocess.run([peer, "client", str(port), str(origin), "fragments", str(level)], check=True, timeout=30)
             print(f"GSS protection {level}: CONNECT, BIND and UDP passed", flush=True)
+    if doctest:
+        subprocess.run([doctest.resolve(), "--test-case=Kerberos*"],
+                       env=dict(os.environ, PACE_TEST_KERBEROS="1"), check=True, timeout=30)
 
 
 @contextlib.contextmanager
@@ -200,6 +204,7 @@ def main():
     parser.add_argument("--sspi", type=Path, metavar="WINDOWS_KINIT")
     parser.add_argument("--linux", action="store_true")
     parser.add_argument("--gss", action="store_true")
+    parser.add_argument("--doctest", type=Path)
     args = parser.parse_args()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin:
         threading.Thread(target=origin.serve_forever, daemon=True).start()
@@ -211,10 +216,10 @@ def main():
                 if args.sspi:
                     dante(args.peer.resolve(), port, Path(tmp), sspi=args.sspi)
                 elif args.linux:
-                    linux_peers(args.peer.resolve(), port, Path(tmp))
+                    linux_peers(args.peer.resolve(), port, Path(tmp), args.doctest)
                 elif args.gss:
                     with kdc(Path(tmp), free_port()):
-                        gss_server(args.peer.resolve(), port)
+                        gss_server(args.peer.resolve(), port, args.doctest)
         finally:
             origin.shutdown()
 

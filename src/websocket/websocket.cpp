@@ -1,6 +1,7 @@
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/websocket/stream.hpp>
+#include "net/client_operation.hpp"
 #include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
 #include "runtime/reactor_signal.hpp"
@@ -1408,6 +1409,30 @@ template class message_stream<tls::stream>;
 #endif
 template class basic_stream<tcp::stream>;
 #ifdef PACE_HAS_PROXY
+task<basic_stream<proxy::stream>> connect(
+    tcp::endpoint peer,
+    std::string authority,
+    proxy::connect_options options,
+    std::string target,
+    std::vector<std::string> protocols,
+    limits bounds
+)
+{
+    auto work = [&]() -> task<basic_stream<proxy::stream>>
+    {
+        auto transport =
+            co_await options.proxy.connect({std::move(peer.address), peer.port}, std::move(options.client.transport));
+        co_return co_await upgrade(
+            std::move(transport),
+            std::move(authority),
+            std::move(target),
+            std::move(protocols),
+            bounds
+        );
+    };
+    co_return co_await net::client_operation(options.client, work());
+}
+
 template class basic_stream<proxy::stream>;
 template class message_stream<proxy::stream>;
 #endif

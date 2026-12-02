@@ -318,4 +318,6 @@ reconnection, streaming delivery of partial messages, and simultaneous reading a
 
 ## Proxy connections
 
-Use `websocket::connect(peer, authority, {.proxy = chain})` to open a WebSocket over a proxy chain. The opening handshake carries the origin authority. [Proxy options](../proxy/README.md)
+Use `websocket::connect(peer, authority, {.proxy = chain})` to open a WebSocket over a proxy chain. The opening
+handshake carries the origin authority. Set the timeout, deadline or cancellation token in the nested `client`
+options to give tunnel setup and the HTTP Upgrade one operation budget. [Proxy options](../proxy/README.md)

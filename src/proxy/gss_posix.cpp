@@ -1,4 +1,5 @@
 #include "proxy/gss_context.hpp"
+#include "proxy/gss_token.hpp"
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && !defined(_WIN32)
 namespace pace::proxy
 {
@@ -34,8 +35,9 @@ struct buffer
 };
 } // namespace
 
-gss_context::gss_context(side role, const std::string& service)
+gss_context::gss_context(side role, const std::string& service, bool datagram)
     : role_(role)
+    , datagram_(datagram)
 {
     if (role == side::client)
     {
@@ -60,7 +62,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     OM_uint32 minor{};
     OM_uint32 flags{};
     OM_uint32 status{};
-    constexpr OM_uint32 required = GSS_C_MUTUAL_FLAG | GSS_C_INTEG_FLAG | GSS_C_REPLAY_FLAG | GSS_C_SEQUENCE_FLAG;
+    constexpr OM_uint32 required = GSS_C_MUTUAL_FLAG | GSS_C_INTEG_FLAG | GSS_C_REPLAY_FLAG;
     if (role_ == side::client)
     {
         status = gss_init_sec_context(
@@ -69,7 +71,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
             &context_,
             principal_,
             GSS_C_NO_OID,
-            required | GSS_C_CONF_FLAG,
+            required | GSS_C_CONF_FLAG | (datagram_ ? 0U : GSS_C_SEQUENCE_FLAG),
             0,
             GSS_C_NO_CHANNEL_BINDINGS,
             token.empty() ? GSS_C_NO_BUFFER : &input,
@@ -100,6 +102,8 @@ std::pair<bool, std::string> gss_context::step(std::string token)
         return {false, output.text()};
     }
     check(status);
+    sequence_ = (flags & GSS_C_SEQUENCE_FLAG) != 0;
+    replay_ = (flags & GSS_C_REPLAY_FLAG) != 0;
     if ((flags & required) != required)
     {
         throw std::system_error(make_error_code(reply::denied), "missing GSS context flags");
@@ -136,13 +140,20 @@ std::string gss_context::wrap(std::string plain, bool encrypt)
     return out.text();
 }
 
-std::pair<bool, std::string> gss_context::unwrap(std::string token)
+std::pair<bool, std::string> gss_context::unwrap(std::string token, bool datagram)
 {
+    const auto sequence = gss_token_sequence(token);
     gss_buffer_desc input{token.size(), token.data()};
     buffer out;
     OM_uint32 minor{};
     int conf{};
-    check(gss_unwrap(&minor, context_, &input, &out.value, &conf, nullptr));
+    const auto status = gss_unwrap(&minor, context_, &input, &out.value, &conf, nullptr);
+    // Some providers report ordering before authenticating and return no plaintext in that case.
+    if (!datagram || !out.value.length || (status != GSS_S_GAP_TOKEN && (status != GSS_S_UNSEQ_TOKEN || !sequence)))
+    {
+        check(status);
+    }
+    check_sequence(sequence, datagram);
     return {conf != 0, out.text()};
 }
 } // namespace pace::proxy

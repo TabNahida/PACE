@@ -26,7 +26,14 @@ task<connection> open(
 )
 {
     auto control = co_await dial(std::move(proxy));
-    co_await auth.negotiate(control, side::client, limits);
+    if constexpr (requires { auth.negotiate(control, side::client, limits, cmd); })
+    {
+        co_await auth.negotiate(control, side::client, limits, cmd);
+    }
+    else
+    {
+        co_await auth.negotiate(control, side::client, limits);
+    }
     auto bound = co_await request_command(control, cmd, std::move(target), limits);
     co_return connection{std::move(control), std::move(bound)};
 }
@@ -36,6 +43,8 @@ class udp_association
 public:
     /// Takes an established UDP ASSOCIATE control connection and its first reply.
     static task<udp_association> attach(connection control);
+    /// Uses an already bound socket on the same context, for example the endpoint declared in the request.
+    static task<udp_association> attach(connection control, udp::socket socket);
     ~udp_association();
     udp_association(udp_association&&) noexcept = default;
     udp_association& operator=(udp_association&&) noexcept;
@@ -48,7 +57,11 @@ public:
 
 private:
     friend class chain;
-    static task<udp_association> attach(std::vector<connection> controls, bool resolve_local);
+    static task<udp_association> attach(
+        std::vector<connection> controls,
+        bool resolve_local,
+        std::optional<udp::socket> socket
+    );
     udp_association(std::vector<connection> controls, bool resolve_local, udp::socket socket, udp::endpoint relay);
     struct state;
     std::shared_ptr<state> state_;

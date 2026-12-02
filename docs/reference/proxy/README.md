@@ -13,18 +13,23 @@ to the proxy. PACE connects to the first proxy with Happy Eyeballs. Both SOCKS s
 `http://` and `https://` use HTTP/1.1 CONNECT, with default ports 80 and 443. Percent-encoded user information
 supplies SOCKS credentials or HTTP Basic proxy authorization. Each HTTPS hop verifies its own proxy hostname.
 `chain.trust` selects a borrowed TLS trust context for those hops. Origin TLS uses its own configuration.
+CONNECT validates the status line and all header fields within 16 KiB across informational and final replies.
+Bytes after the final successful response head belong to the tunnel.
 
 `co_await chain.connect(target)` returns a move-only `proxy::stream` satisfying `pace::byte_stream`.
 `tcp::connect(host, port, {.proxy = chain})` returns the same type. The TLS overload accepts the destination,
 expected certificate name and `{.proxy = chain}`. The nested `client` field carries the usual context, deadline,
 cancellation, TLS trust and first-hop socket options. HTTP/1 client options, HTTP/2 and HTTP/3 URL limits accept
-`.proxy = &chain`. WebSocket accepts `websocket::connect(peer, authority, {.proxy = chain})`.
+`.proxy = &chain`. WebSocket accepts `websocket::connect(peer, authority, {.proxy = chain})`. Its client timeout,
+deadline and cancellation cover both the tunnel setup and the Upgrade.
 HTTP/3 uses a SOCKS UDP association. Every hop on that route must support UDP ASSOCIATE.
 
 An empty chain connects directly. Only `chain::from_environment(destination, secure)` consults the environment.
 HTTPS destinations try HTTPS_PROXY, then ALL_PROXY. Other destinations use ALL_PROXY. NO_PROXY accepts a
 comma-separated list of domain suffixes, IP literals, optional ports, CIDR networks and the wildcard `*`.
-Lowercase variable names take precedence. Keep the chain, its trust context and the reactor alive through use.
+Numeric rules compare address bytes and match IPv4-mapped IPv6 against IPv4 rules. DNS suffix rules match on
+label boundaries, ignore ASCII case and accept a trailing root dot. Lowercase variable names take precedence.
+Keep the chain, its trust context and the reactor alive through use.
 
 ## Commands and authentication
 
@@ -36,6 +41,11 @@ or await `chain.associate()`. Use `send_to(bytes, target, mtu)` and `receive_fro
 The association owns its control connections and its local socket. Closing either end of a control connection
 ends the association. The native QUIC injected packet policy can send via `send_to` and feed received datagrams
 to `inject`. `local_endpoint()` supplies the bound UDP port.
+To declare a concrete client endpoint, bind a socket on the control connection's context before calling `open`.
+Pass its address and port to `open` and move the same socket into `udp_association::attach(connection, socket)`.
+For a chain, `send_to` accounts for the SOCKS headers and protection at every hop before fragmenting at the final
+hop. It uses at most 127 packets per send and reserves at most 1 MiB of wire bytes (packet count × MTU).
+An MTU too small for the headers or a send above either limit throws `std::length_error`.
 
 `authentication{method1, method2}` gives the first matching method server priority. Both peers default to
 `no_auth`. A custom method declares a static one-byte `id` and a const
@@ -49,20 +59,39 @@ acceptor credentials. Linux and BSD use the system GSS library, macOS uses GSS.f
 Kerberos SSPI. Choose authentication only (the clear-data extension), integrity, confidentiality or selective
 protection. The client requires the configured level. Selective mode calls `encrypt` for each outgoing record
 and encrypts by default. Protection applies to commands, replies, relayed bytes and UDP packets.
+TCP checks records in order. For UDP ASSOCIATE, the client requests replay protection with unordered delivery
+and accepts authenticated gaps and reordered packets within the replay window. When negotiating manually with
+`authentication::negotiate`, pass `command::udp_associate` as the fourth argument for this mode.
+Peers that request strict sequence detection for UDP can still lose reordered packets on providers that
+reject out-of-order tokens before verifying them.
 
 ## Server policies
 
 `serve(listener, options, authentication)` accepts and joins connections on the listener's reactor.
-`authorize` receives the TCP source, authenticated user, command and destination. Return an `access_decision` to
-deny, rewrite the destination or select an outbound interface. `in_subnet` matches numeric addresses against CIDR.
-For UDP, authorization runs on association setup and again for each complete outbound datagram. A wildcard source
-uses the TCP peer IP and learns its UDP port from the first valid packet. BIND checks the requested address and
-any nonzero port before the second success reply.
 
-`bytes_per_second` shares a transfer budget across a user's connections and both directions. `before_write` may
-suspend for application-specific throttling. `report` receives the request, completed transfer counters and error.
+**With `no_auth` and no `authorize` callback, the listener must be bound to loopback.** A wildcard or non-loopback
+listener in this configuration fails at startup. To serve other interfaces, supply an authorization policy, use
+only authenticated methods, or deliberately set `allow_open_relay = true`.
+
+`authorize` receives the TCP source, authenticated user, command and requested target. Return an
+`access_decision` to deny the request, rewrite its target or select an outbound interface. After rewriting and
+resolution, `authorize_endpoint` checks each numeric CONNECT or UDP destination and the accepted BIND peer.
+If omitted, PACE calls `authorize` on these endpoints and uses only its `allow` result. Both checks see
+IPv4-mapped IPv6 addresses in IPv4 form. `in_subnet` matches numeric addresses against CIDR.
+
+UDP runs authorization at association setup and for each complete outbound datagram. The declared source address
+and any nonzero port constrain packet admission. A wildcard address uses the TCP peer IP. An unspecified port is
+learned only after a complete, authorized datagram is forwarded. BIND checks the accepted peer before the
+second reply and closes the temporary listener when the control connection closes.
+
+`bytes_per_second` shares a transfer budget across a user's connections and both directions. Cancelled waits
+release their place in the queue. The limiter admits at most 64 pending writes per user. Excess TCP writes
+fail with `no_buffer_space` and excess UDP writes are dropped. `before_write` may suspend for application-specific
+throttling. `report` receives the request, completed transfer counters and error.
 `handoff` receives non-SOCKS TCP connections with the consumed first byte. Pass the socket and prefix to the
-four-argument HTTP/1 `serve_connection` overload.
+four-argument HTTP/1 `serve_connection` overload. Negotiation starts before the first byte. The request phase
+covers reading the command, setup (including any DNS lookup) and writing the reply. BIND uses its separate
+accept timeout after the first reply. Frame limits apply to reads and writes.
 
 | Default limit | Value |
 |:--|:--|

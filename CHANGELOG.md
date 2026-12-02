@@ -21,6 +21,16 @@
 - Route TCP, TLS, WebSocket and HTTP clients through SOCKS5 or HTTP CONNECT chains. HTTP/3 uses SOCKS UDP associations.
   [Proxy reference](docs/reference/proxy/README.md)
 - Replay a shared listener’s pre-read bytes when handing a connection to the HTTP/1 server.
+- Require loopback for unauthenticated SOCKS5 listeners that lack an authorization policy, with explicit opt-in
+  for an open relay. Apply policy to numeric destinations after rewrites and DNS and normalize mapped IPv4 addresses.
+- Learn a SOCKS5 UDP source only after forwarding an authorized datagram. Support attaching the client socket
+  that declared its endpoint, and bound the packet count and wire size of each send through nested UDP tunnels.
+- Release SOCKS5 BIND listeners on control disconnect, reclaim cancelled rate-limit waits, and cap each user's
+  pending writes.
+- Apply SOCKS5 stage deadlines from the first operation through the reply and enforce handshake frame limits
+  on writes. Allow authenticated UDP gaps and reordering under Kerberos while rejecting replays.
+- Share one deadline and cancellation token across proxied WebSocket tunnel setup and Upgrade.
+- Match numeric `NO_PROXY` rules by address value and validate complete HTTP CONNECT response heads.
 
 - Applications install PACE as an xmake package: this repository is also a package repository, and each module is
   a config of the `pace` package (`add_requires("pace", {configs = {tls = true}})`, then `add_packages("pace")`).

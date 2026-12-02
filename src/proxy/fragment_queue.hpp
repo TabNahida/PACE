@@ -7,7 +7,7 @@ namespace pace::proxy
 /// Own the reactor timer alongside the queue so an idle peer cannot retain an expired fragment.
 struct fragment_queue
 {
-    reassembler assembly;
+    reassembler assembly{};
     io_context::timer_handle expiry;
 
     std::optional<datagram> push(io_context& io, const udp_fragment& fragment)

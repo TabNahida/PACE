@@ -5,3 +5,6 @@ benchmarks/results/**/*.patch -text whitespace=-blank-at-eol
 
 # WSL runs this script directly from the Windows checkout.
 tests/interop/build_dante.sh text eol=lf
+
+# HTTP CONNECT wire seeds include literal CRLF delimiters.
+tests/fuzz/corpus/http_connect/* binary

@@ -23,8 +23,8 @@ public:
     {
         append(
             url,
-            [auth = std::move(policy)](stream& conn, side role, handshake_limits limits)
-            { return auth.negotiate(conn, role, limits); }
+            [auth = std::move(policy)](stream& conn, handshake_limits limits, command cmd)
+            { return auth.negotiate(conn, side::client, limits, cmd); }
         );
     }
 
@@ -35,15 +35,17 @@ public:
     handshake_limits limits{};
 
 private:
+    using client_authenticator = std::function<task<std::string>(stream&, handshake_limits, command)>;
+
     struct hop
     {
         std::string scheme;
         address proxy;
         std::optional<credentials> login;
-        authenticator auth;
+        client_authenticator auth;
     };
 
-    void append(std::string_view url, authenticator auth);
+    void append(std::string_view url, client_authenticator auth);
     std::vector<hop> hops_;
     task<connection> establish(std::size_t count, command cmd, address target, tcp::connect_options options) const;
 };

@@ -1,4 +1,4 @@
-<!-- source-hash: 307f39f29da0 -->
+<!-- source-hash: 111091640099 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -299,4 +299,6 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 
 ## 代理连接
 
-调用 `websocket::connect(peer, authority, {.proxy = chain})` 即可经代理链建立 WebSocket 连接。开启握手携带源站的 authority。 [代理选项](../proxy/README.zh.md)
+调用 `websocket::connect(peer, authority, {.proxy = chain})` 即可经代理链建立 WebSocket 连接。开启握手携带源站的
+authority。可在嵌套的 `client` 选项中设置超时、截止时间或取消令牌，同时覆盖建隧道与 HTTP Upgrade 握手。
+[代理选项](../proxy/README.zh.md)

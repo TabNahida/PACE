@@ -19,7 +19,8 @@ struct stream::implementation
         >;
     transport socket;
     tcp::endpoint local, peer;
-    std::function<std::string(std::string_view)> wrap, unwrap;
+    std::function<std::string(std::string_view)> wrap;
+    std::function<std::string(std::string_view, bool datagram)> unwrap;
     std::function<std::size_t(std::size_t)> capacity;
     std::string pending;
     std::size_t offset{};
@@ -119,7 +120,7 @@ std::string stream::protect_packet(std::string_view plain)
 
 std::string stream::unprotect_packet(std::string_view wire)
 {
-    return impl_->unwrap ? impl_->unwrap(wire) : std::string(wire);
+    return impl_->unwrap ? impl_->unwrap(wire, true) : std::string(wire);
 }
 
 std::size_t stream::packet_capacity(std::size_t mtu) const
@@ -133,7 +134,7 @@ std::size_t stream::packet_capacity(std::size_t mtu) const
 
 void stream::protect(
     std::function<std::string(std::string_view)> wrap,
-    std::function<std::string(std::string_view)> unwrap,
+    std::function<std::string(std::string_view, bool datagram)> unwrap,
     std::function<std::size_t(std::size_t)> capacity
 )
 {
@@ -170,7 +171,7 @@ task<std::size_t> stream::read_some(std::span<std::byte> bytes)
         }
         record.resize(frame_size(phase::gss, record));
         co_await state.read_raw(as_writable_bytes(record).subspan(4));
-        state.pending = state.unwrap(record);
+        state.pending = state.unwrap(record, false);
         state.offset = 0;
     }
     auto count = std::min(bytes.size(), state.pending.size() - state.offset);

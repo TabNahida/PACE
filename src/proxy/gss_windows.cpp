@@ -1,4 +1,5 @@
 #include "proxy/gss_context.hpp"
+#include "proxy/gss_token.hpp"
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
 #include <array>
 
@@ -25,8 +26,9 @@ std::string copy_buffer(const SecBuffer& data)
 }
 } // namespace
 
-gss_context::gss_context(side role, const std::string& service)
+gss_context::gss_context(side role, const std::string& service, bool datagram)
     : role_(role)
+    , datagram_(datagram)
     , principal_(service)
 {
     if (auto split = principal_.find('@'); split != std::string_view::npos && principal_.find('/') == std::string::npos)
@@ -69,8 +71,9 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     SECURITY_STATUS status{};
     if (role_ == side::client)
     {
-        constexpr auto request = ISC_REQ_MUTUAL_AUTH | ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT
-                                 | ISC_REQ_INTEGRITY | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY;
+        const unsigned long request = ISC_REQ_MUTUAL_AUTH | ISC_REQ_REPLAY_DETECT | ISC_REQ_INTEGRITY
+                                      | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY
+                                      | (datagram_ ? 0UL : ISC_REQ_SEQUENCE_DETECT);
         status = InitializeSecurityContextA(
             &credentials_,
             old,
@@ -88,8 +91,8 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     }
     else
     {
-        constexpr auto request = ASC_REQ_MUTUAL_AUTH | ASC_REQ_REPLAY_DETECT | ASC_REQ_SEQUENCE_DETECT
-                                 | ASC_REQ_INTEGRITY | ASC_REQ_CONFIDENTIALITY | ASC_REQ_ALLOCATE_MEMORY;
+        constexpr auto request = ASC_REQ_MUTUAL_AUTH | ASC_REQ_REPLAY_DETECT | ASC_REQ_INTEGRITY
+                                 | ASC_REQ_CONFIDENTIALITY | ASC_REQ_ALLOCATE_MEMORY;
         status = AcceptSecurityContext(
             &credentials_,
             old,
@@ -113,6 +116,8 @@ std::pair<bool, std::string> gss_context::step(std::string token)
         {
             throw std::system_error(make_error_code(reply::denied));
         }
+        sequence_ = (flags & (role_ == side::client ? ISC_RET_SEQUENCE_DETECT : ASC_RET_SEQUENCE_DETECT)) != 0;
+        replay_ = (flags & (role_ == side::client ? ISC_RET_REPLAY_DETECT : ASC_RET_REPLAY_DETECT)) != 0;
         if (role_ == side::server)
         {
             SecPkgContext_NamesA names{};
@@ -147,12 +152,15 @@ std::string gss_context::wrap(std::string plain, bool encrypt)
     return copy_buffer(buffers[0]) + copy_buffer(buffers[1]) + copy_buffer(buffers[2]);
 }
 
-std::pair<bool, std::string> gss_context::unwrap(std::string token)
+std::pair<bool, std::string> gss_context::unwrap(std::string token, bool datagram)
 {
+    const auto sequence = gss_token_sequence(token);
     std::array buffers{buffer(token, SECBUFFER_STREAM), SecBuffer{0, SECBUFFER_DATA, nullptr}};
     SecBufferDesc message{SECBUFFER_VERSION, 2, buffers.data()};
     unsigned long qop{};
+    // An SSPI failure does not return authenticated plaintext.
     check(DecryptMessage(&context_, &message, 0, &qop));
+    check_sequence(sequence, datagram);
     return {qop != SECQOP_WRAP_NO_ENCRYPT, copy_buffer(buffers[1])};
 }
 } // namespace pace::proxy

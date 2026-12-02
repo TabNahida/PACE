@@ -3,6 +3,7 @@
 #include "http/url.hpp"
 #include "net/client_operation.hpp"
 #include "proxy/endpoints.hpp"
+#include "proxy/http_connect.hpp"
 
 #include <array>
 #include <charconv>
@@ -90,28 +91,45 @@ task<void> http_connect(stream& conn, const address& dest, const std::optional<c
         {
             continue;
         }
-        if ((!head.starts_with("HTTP/1.1 ") && !head.starts_with("HTTP/1.0 ")) || head.size() < 16
-            || (head[12] != ' ' && head[12] != '\r') || head[10] < '0' || head[10] > '9' || head[11] < '0'
-            || head[11] > '9')
-        {
-            throw std::system_error(std::make_error_code(std::errc::protocol_error), "invalid CONNECT response");
-        }
-        if (head[9] == '2')
+        const auto status = connect_status(head);
+        if (status / 100 == 2)
         {
             co_return;
         }
-        if (head[9] != '1' || head.substr(9, 3) == "101")
+        if (status / 100 != 1 || status == 101)
         {
-            throw std::system_error(make_error_code(reply::denied), "proxy returned " + head.substr(9, 3));
+            throw std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(status));
         }
         head.clear();
     }
     throw std::system_error(std::make_error_code(std::errc::message_size), "CONNECT response exceeds 16 KiB");
 }
 
+std::string bypass_host(std::string_view host)
+{
+    if (host.starts_with('[') && host.ends_with(']'))
+    {
+        host = host.substr(1, host.size() - 2);
+    }
+    if (host.ends_with('.'))
+    {
+        host.remove_suffix(1);
+    }
+    return ascii::to_lower(std::string(host));
+}
+
+bool dns_name(std::string_view host)
+{
+    constexpr std::string_view characters = "abcdefghijklmnopqrstuvwxyz0123456789-_.";
+    return !host.empty() && host.front() != '.' && host.back() != '.' && host.find("..") == std::string_view::npos
+           && host.find_first_not_of(characters) == std::string_view::npos;
+}
+
 bool bypass(std::string_view list, const address& destination)
 {
-    auto host = ascii::to_lower(destination.host);
+    const auto host = bypass_host(destination.host);
+    const auto ip = parse_ip(host);
+    const auto host_is_dns = ip.family == AF_UNSPEC && dns_name(host);
     while (!list.empty())
     {
         auto comma = list.find(',');
@@ -129,7 +147,7 @@ bool bypass(std::string_view list, const address& destination)
         }
         if (item.find('/') != std::string_view::npos)
         {
-            if (numeric(host) && in_subnet(host, item))
+            if (ip.family != AF_UNSPEC && in_subnet(host, item))
             {
                 return true;
             }
@@ -144,16 +162,21 @@ bool bypass(std::string_view list, const address& destination)
             }
             item = item.substr(0, end);
         }
-        if (item.starts_with('[') && item.ends_with(']'))
-        {
-            item = item.substr(1, item.size() - 2);
-        }
         if (item.starts_with('.'))
         {
             item.remove_prefix(1);
         }
-        auto suffix = ascii::to_lower(std::string(item));
-        if (!suffix.empty() && (host == suffix || host.ends_with("." + suffix)))
+        const auto suffix = bypass_host(item);
+        const auto rule = parse_ip(suffix);
+        if (ip.family != AF_UNSPEC || rule.family != AF_UNSPEC)
+        {
+            if (ip.family != AF_UNSPEC && ip == rule)
+            {
+                return true;
+            }
+            continue;
+        }
+        if (host_is_dns && dns_name(suffix) && (host == suffix || host.ends_with("." + suffix)))
         {
             return true;
         }
@@ -172,10 +195,10 @@ chain::chain(const std::vector<std::string>& urls)
 
 void chain::append(std::string_view url)
 {
-    append(url, authenticator{});
+    append(url, client_authenticator{});
 }
 
-void chain::append(std::string_view url, authenticator auth)
+void chain::append(std::string_view url, client_authenticator auth)
 {
     auto split = url.find("://");
     if (split == std::string_view::npos)
@@ -281,7 +304,7 @@ task<connection> chain::establish(std::size_t count, command cmd, address target
         {
             if (hop.auth)
             {
-                co_await hop.auth(transport, side::client, limits);
+                co_await hop.auth(transport, limits, operation);
             }
             else if (hop.login)
             {
@@ -326,7 +349,7 @@ task<udp_association> chain::associate() const
         }
         controls.emplace_back(std::move(ctl));
     }
-    co_return co_await udp_association::attach(std::move(controls), hops_.back().scheme == "socks5");
+    co_return co_await udp_association::attach(std::move(controls), hops_.back().scheme == "socks5", std::nullopt);
 }
 } // namespace pace::proxy
 

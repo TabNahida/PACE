@@ -1,4 +1,5 @@
 #include <pace/proxy/protocol.hpp>
+#include "proxy/gss_token.hpp"
 
 #include <cstdlib>
 
@@ -15,6 +16,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             if (size > remaining.size())
             {
                 break;
+            }
+            if (size >= 4 && remaining[1] == 3)
+            {
+                (void)gss_token_sequence(remaining.substr(4, size - 4));
             }
             offset += size;
         }

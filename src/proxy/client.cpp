@@ -124,12 +124,27 @@ task<udp_association> udp_association::attach(connection control)
 {
     std::vector<connection> controls;
     controls.push_back(std::move(control));
-    co_return co_await attach(std::move(controls), false);
+    co_return co_await attach(std::move(controls), false, std::nullopt);
 }
 
-task<udp_association> udp_association::attach(std::vector<connection> controls, bool resolve_local)
+task<udp_association> udp_association::attach(connection control, udp::socket socket)
+{
+    std::vector<connection> controls;
+    controls.push_back(std::move(control));
+    co_return co_await attach(std::move(controls), false, std::move(socket));
+}
+
+task<udp_association> udp_association::attach(
+    std::vector<connection> controls,
+    bool resolve_local,
+    std::optional<udp::socket> socket
+)
 {
     auto& control = controls.front();
+    if (socket && (&socket->context() != &control.transport.context() || !socket->local_endpoint().port))
+    {
+        throw std::invalid_argument("UDP ASSOCIATE needs a bound socket on the control context");
+    }
     auto bound = control.bound;
     if (bound.host == "0.0.0.0" || bound.host == "::")
     {
@@ -137,11 +152,14 @@ task<udp_association> udp_association::attach(std::vector<connection> controls, 
     }
     auto addresses = co_await resolve_addresses(std::move(bound.host));
     const bool ipv6 = addresses.front().find(':') != std::string::npos;
-    udp::socket socket(control.transport.context(), {ipv6 ? "::" : "0.0.0.0", 0});
+    if (!socket)
+    {
+        socket.emplace(control.transport.context(), udp::endpoint{ipv6 ? "::" : "0.0.0.0", 0});
+    }
     co_return udp_association(
         std::move(controls),
         resolve_local,
-        std::move(socket),
+        std::move(*socket),
         {std::move(addresses.front()), bound.port}
     );
 }
@@ -154,29 +172,45 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         auto hosts = co_await resolve_addresses(target.host);
         target.host = std::move(hosts.front());
     }
-    auto packets = encode_udp(target, data, state_->controls.back().transport.packet_capacity(mtu));
-    for (std::size_t i = state_->controls.size(); i-- > 0;)
+    if (mtu > 65535)
     {
-        std::vector<std::string> outer;
-        for (const auto& part : packets)
+        throw std::length_error("invalid SOCKS5 packet MTU");
+    }
+    mtu = std::min<std::size_t>(mtu, 65507);
+    auto capacity = mtu;
+    std::vector<std::string> headers;
+    for (std::size_t i = 0; i + 1 < state_->controls.size(); ++i)
+    {
+        capacity = state_->controls[i].transport.packet_capacity(capacity);
+        auto header = encode_udp(state_->controls[i + 1].bound, {});
+        if (capacity < header.front().size())
         {
-            auto wire = state_->controls[i].transport.protect_packet(part);
-            if (!i)
-            {
-                co_await state_->socket.send(std::move(wire), state_->relay);
-            }
-            else
-            {
-                auto nested =
-                    encode_udp(state_->controls[i].bound, wire, state_->controls[i - 1].transport.packet_capacity(mtu));
-                outer.insert(
-                    outer.end(),
-                    std::make_move_iterator(nested.begin()),
-                    std::make_move_iterator(nested.end())
-                );
-            }
+            throw std::length_error("MTU cannot hold SOCKS5 UDP chain headers");
         }
-        packets = std::move(outer);
+        capacity -= header.front().size();
+        headers.push_back(std::move(header.front()));
+    }
+    auto& last = state_->controls.back().transport;
+    auto packets = encode_udp(target, data, last.packet_capacity(capacity));
+    constexpr std::size_t max_wire_bytes = std::size_t{1024} * 1024;
+    if (packets.size() * mtu > max_wire_bytes)
+    {
+        throw std::length_error("SOCKS5 UDP send exceeds wire budget");
+    }
+    for (const auto& part : packets)
+    {
+        auto wire = last.protect_packet(part);
+        for (std::size_t i = headers.size(); i > 0; --i)
+        {
+            auto packet = headers[i - 1];
+            packet += wire;
+            wire = state_->controls[i - 1].transport.protect_packet(packet);
+        }
+        if (wire.size() > mtu)
+        {
+            throw std::length_error("protected SOCKS5 packet exceeds MTU");
+        }
+        co_await state_->socket.send(std::move(wire), state_->relay);
     }
     co_return bytes.size();
 }
