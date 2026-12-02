@@ -3,8 +3,8 @@
 ## Unreleased
 
 - HTTP/2 servers drain accepted requests after reaching the connection quota and refuse new streams with `REFUSED_STREAM`.
-- HTTP/2 clients wait for buffered response capacity and honor raised body limits on HTTPS upgrades. Servers use
-  `REFUSED_STREAM` when the aggregate request-body budget is exhausted before dispatch.
+- HTTP/2 clients multiplex buffered requests up to the stream limit and honor raised body limits on HTTPS upgrades.
+  Servers use `REFUSED_STREAM` when the aggregate request-body budget is exhausted before dispatch.
 - HTTP/2 graceful close sends GOAWAY after the last streamed response is consumed. Completed server exchanges
   survive a TCP reset during shutdown after a graceful peer GOAWAY.
 - HTTP/3 batches available QUIC input for streaming handlers, reducing ACK waits during streamed uploads and echoes.
@@ -13,7 +13,7 @@
 - HTTP/1, HTTP/2 and HTTP/3 support an optional per-direction total for streamed bodies. HTTP/2 WebSocket
   tunnels can exceed the buffered-body limit, and an incomplete WebSocket close handshake cancels the tunnel.
 - HTTP/2 advertises larger configurable receive windows, returns streaming credit on consumption or discard,
-  and bounds buffered input across a connection. Oversized bodies and invalid trailers reset only their stream.
+  and bounds buffered request bodies across a server connection. Oversized bodies and invalid trailers reset only their stream.
 - HTTP/2 sends bodyless streaming response heads while uploads continue, completes zero-credit uploads and
   trailers, and prevents queued requests from opening after GOAWAY. Closing a retired connection cancels its driver.
 - HTTP/2 bounds queued control output and counts peer-induced resets. The native engine validates request URI

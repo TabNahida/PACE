@@ -329,12 +329,6 @@ struct request_fields
     fields headers, trailers;
 };
 
-struct batch_request
-{
-    http::request request;
-    request_fields fields;
-};
-
 struct session
 {
     wire::session* native = nullptr;
@@ -345,7 +339,7 @@ struct session
     std::deque<int32_t> ready;
     std::vector<http::response> responses;
     std::exception_ptr failure, refused;
-    std::size_t accepted = 0, completed = 0, buffered = 0, buffered_streams = 0;
+    std::size_t accepted = 0, completed = 0, buffered = 0;
     bool goaway = false, peer_settings = false, settings_acknowledged = false;
     std::uint32_t peer_error = wire::no_error, local_error = wire::no_error;
 #ifdef PACE_HTTP2_NGHTTP2
@@ -923,10 +917,6 @@ struct session
                 auto& state = found->second;
                 if (!self.server)
                 {
-                    if (!state.flow)
-                    {
-                        --self.buffered_streams;
-                    }
                     if (error != wire::no_error || !state.incoming_complete || !state.final_status)
                     {
                         auto failure = std::make_exception_ptr(
@@ -1144,18 +1134,7 @@ struct session
         }
     }
 
-    bool can_open_buffered() const
-    {
-        // Reserve a full body's capacity per stream. An unknown response size or slow response cannot
-        // strand other streams with partially buffered bodies and no space left to finish them.
-        return bounds.max_body_bytes == 0 || buffered_streams < bounds.max_buffered_body_bytes / bounds.max_body_bytes;
-    }
-
-    std::deque<batch_request> prepare_batch(
-        const std::string& authority,
-        std::vector<http::request>& pending,
-        const std::string& scheme
-    )
+    void submit_batch(const std::string& authority, std::vector<http::request>& pending, const std::string& scheme)
     {
         if (authority.empty() || !valid_value(authority) || authority.find_first_of(" /\t") != std::string::npos)
         {
@@ -1168,33 +1147,12 @@ struct session
             throw std::invalid_argument("HTTP/2 batch exceeds configured stream limit");
         }
         responses.resize(requests.size());
-        std::deque<batch_request> batch;
-        for (auto& request : requests)
+        for (std::size_t index = 0; index < requests.size(); ++index)
         {
+            auto& request = requests[index];
             auto fields = prepare_request(authority, request, scheme, nullptr);
-            batch.push_back({std::move(request), std::move(fields)});
+            open_request(request, std::move(fields), index, {});
         }
-        return batch;
-    }
-
-    bool advance_batch(std::deque<batch_request>& batch)
-    {
-        if (goaway && !batch.empty())
-        {
-            completed += batch.size();
-            batch.clear();
-            refused = std::make_exception_ptr(http::protocol_error("HTTP/2 request refused before HEADERS"));
-            return true;
-        }
-        bool progress = false;
-        while (!batch.empty() && can_open_buffered())
-        {
-            auto& next = batch.front();
-            open_request(next.request, std::move(next.fields), responses.size() - batch.size(), {});
-            batch.pop_front();
-            progress = true;
-        }
-        return progress;
     }
 
     request_fields prepare_request(
@@ -1278,10 +1236,6 @@ struct session
 #endif
         const auto id = wire::submit_request(native, std::move(fields.headers), has_provider ? &provider : nullptr);
         check(id);
-        if (!streaming)
-        {
-            ++buffered_streams;
-        }
         if (streaming ? state.flow->finished && state.flow->output.empty() : state.outgoing.empty())
         {
             finish_data(id, state);
@@ -1622,8 +1576,7 @@ task<std::vector<http::response>> exchange_impl(
 )
 {
     session state(false, bounds);
-    auto batch = state.prepare_batch(authority, requests, scheme);
-    state.advance_batch(batch);
+    state.submit_batch(authority, requests, scheme);
     try
     {
         {
@@ -1632,14 +1585,10 @@ task<std::vector<http::response>> exchange_impl(
             bool terminating = false;
             for (;;)
             {
-                bool progress = pending.step();
+                const bool progress = pending.step();
                 if (state.protocol_failure() != wire::no_error && pending.drained())
                 {
                     break;
-                }
-                if (state.protocol_failure() == wire::no_error)
-                {
-                    progress = state.advance_batch(batch) || progress;
                 }
                 if (state.completed == state.responses.size() && !terminating)
                 {
@@ -1755,8 +1704,7 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
                 {
                     break;
                 }
-                if (!job->submitted && !job->done && !job->abandoned && (job->flow || state.can_open_buffered())
-                    && wire::can_submit(state.native))
+                if (!job->submitted && !job->done && !job->abandoned && wire::can_submit(state.native))
                 {
                     job->submit(
                         [&]
@@ -2333,7 +2281,7 @@ task<std::vector<http::response>> async_exchange(
         throw std::runtime_error("HTTP/2 requires negotiated ALPN h2");
     }
     session state(false, bounds);
-    state.submit(std::move(authority), std::move(requests), secure ? "https" : "http");
+    state.submit_batch(authority, requests, secure ? "https" : "http");
     // A proxied stream may wrap TLS or GSS-API protection, so it is driven with ordinary awaits
     // instead of the native-socket pump.
     std::string output;

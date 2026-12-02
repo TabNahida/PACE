@@ -47,8 +47,7 @@ struct limits
     /// Receive flow-control windows. The connection window must be at least 65535.
     std::uint32_t initial_stream_receive_window = 1024U * 1024;
     std::uint32_t connection_receive_window = 8U * 1024 * 1024;
-    /// Aggregate receive budget on one connection, raised to at least max_body_bytes.
-    /// Clients reserve max_body_bytes per active buffered stream and wait for space before opening more.
+    /// Aggregate budget for buffered request bodies on a server connection, raised to at least max_body_bytes.
     std::size_t max_buffered_body_bytes = std::size_t{8} * 1024 * 1024;
     /// Outstanding native control replies and serialized native output bytes.
     std::size_t max_queued_control_frames = 1024;
@@ -106,7 +105,7 @@ private:
 
 /// Sends `requests` as one batch of streams over HTTP/2 prior knowledge on cleartext TCP and returns the
 /// responses in request order. Owns `transport` and closes it after the batch. `authority` becomes `:authority`.
-/// Bodies are buffered. Stream openings wait for buffer capacity.
+/// Bodies are buffered and stream openings honor the peer's concurrent stream limit.
 /// Throws std::invalid_argument for an empty authority, an empty or oversized batch, or an
 /// invalid request (including CONNECT); throws if any stream fails, is reset or is incomplete (no partial batch).
 task<std::vector<http::response>> async_exchange(

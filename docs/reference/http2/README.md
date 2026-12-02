@@ -108,7 +108,7 @@ callback returns.
 | `max_streamed_body_bytes` | Unset | Optional total per direction for streamed bodies and CONNECT tunnels |
 | `initial_stream_receive_window` | 1 MiB | Initial DATA receive credit per stream, sent in SETTINGS |
 | `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
-| `max_buffered_body_bytes` | 8 MiB | Aggregate receive budget for buffered bodies on a connection, raised to at least `max_body_bytes` |
+| `max_buffered_body_bytes` | 8 MiB | Aggregate budget for buffered request bodies on a server connection, raised to at least `max_body_bytes` |
 | `max_trailer_bytes`, `max_trailer_fields` | Unbounded individually | Additional inbound trailer bounds within the overall header budget |
 | `max_informational_responses` | Unbounded individually | Informational responses received before the final response on a stream |
 | `max_queued_control_frames` | 1,024 | Outstanding native control frames and nghttp2 ACKs |
@@ -137,16 +137,16 @@ as never-indexed literals. Both preserve the flag on receive.
 A receive window must fit in 31 bits. The connection window starts at 65,535 bytes or higher. Streaming
 DATA earns receive credit when the application consumes it or when the stream discards it.
 
-The effective buffered receive budget is the larger of `max_body_bytes` and `max_buffered_body_bytes`.
-Clients reserve `max_body_bytes` for each active buffered stream and wait for capacity before opening more.
-This applies to individual requests, pooled requests and batch exchanges. Completed responses leave the
-budget and are retained by the caller or the batch result. One-shot HTTP/1 URL calls that negotiate HTTP/2
-carry over `max_body_bytes` and use it as the minimum aggregate budget.
+Clients can open up to `max_concurrent_streams` streams per connection, subject to the peer's stream limit.
+Each buffered response is capped by `max_body_bytes`. One-shot HTTP/1 URL calls that negotiate HTTP/2
+carry over the configured `max_body_bytes`.
 
-Servers count buffered request bytes until the stream completes or resets. If the aggregate budget runs out
-while buffering an otherwise valid request, the server resets that stream with `REFUSED_STREAM` before it
-dispatches the request. Clients can retry the refused request on another stream. Oversized bodies and invalid
-trailers reset their stream with `PROTOCOL_ERROR`. See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113#section-8.7).
+On a server connection, the effective buffered request receive budget is the larger of `max_body_bytes` and
+`max_buffered_body_bytes`. The server counts buffered request bytes until the stream completes or resets. If
+the aggregate budget runs out while buffering an otherwise valid request, the server resets that stream with
+`REFUSED_STREAM` before it dispatches the request. Clients can retry the refused request on another stream.
+Oversized bodies and invalid trailers reset their stream with `PROTOCOL_ERROR`.
+See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113#section-8.7).
 
 When a request exceeds the lifetime quota, the server sends `GOAWAY(NO_ERROR)` and refuses new streams
 with `REFUSED_STREAM` while accepted streams finish. Exceeding the reset budget or filling the control queue
@@ -187,9 +187,9 @@ task<std::vector<http::response>> async_exchange(tls::stream transport, std::str
 Send the batch with one request per stream and return the responses in request order,
 whatever order the streams complete in. The call owns `transport` and closes it after the batch. `authority` is
 the HTTP authority (host and optional port), independent of the address the transport is connected to. The batch
-must hold 1 to `max_concurrent_streams` requests and fit `max_requests_per_connection`. Stream openings may be
-staggered to fit the buffered receive budget. If any stream fails, is
-reset or is incomplete, the whole call throws: there is no partial result and no retry.
+must hold 1 to `max_concurrent_streams` requests and fit `max_requests_per_connection`. Stream openings honor
+the peer's concurrent stream limit. If any stream fails, is reset or is incomplete, the whole call throws
+without returning partial results or retrying.
 
 The TCP form speaks HTTP/2 prior knowledge: it starts with the connection preface, with no HTTP/1.1 `Upgrade: h2c`.
 The TLS form (`tls = true`) needs a stream whose verified handshake negotiated ALPN `h2`: configure the client

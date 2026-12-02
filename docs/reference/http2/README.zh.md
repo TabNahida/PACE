@@ -1,4 +1,4 @@
-<!-- source-hash: e08bbb2a3902 -->
+<!-- source-hash: d58f71ab0231 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -103,7 +103,7 @@ struct request_stream
 | `max_streamed_body_bytes` | 未设置 | 流式正文和 CONNECT 隧道在每个方向的可选总上限 |
 | `initial_stream_receive_window` | 1 MiB | 每条流的初始 DATA 接收额度，通过 SETTINGS 通告 |
 | `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
-| `max_buffered_body_bytes` | 8 MiB | 单条连接接收缓冲正文的总预算，实际值至少为 `max_body_bytes` |
+| `max_buffered_body_bytes` | 8 MiB | 单条服务端连接接收缓冲请求正文的总预算，实际值至少为 `max_body_bytes` |
 | `max_trailer_bytes`、`max_trailer_fields` | 无单独限制 | 在总体字段预算内对接收尾字段的额外限制 |
 | `max_informational_responses` | 无单独限制 | 一条流在最终响应之前收到的信息性响应数 |
 | `max_queued_control_frames` | 1,024 | 原生后端待发的控制帧和 nghttp2 待发的 ACK |
@@ -131,12 +131,11 @@ struct request_stream
 接收窗口必须能用 31 位表示。连接窗口最小为 65,535 字节。应用读取或流丢弃 DATA 后才返还流式正文的
 接收额度。
 
-接收缓冲正文的实际总预算取 `max_body_bytes` 和 `max_buffered_body_bytes` 中的较大值。客户端为每条活跃的
-缓冲流预留 `max_body_bytes`，预算不足时等待有空余再打开新流。此规则适用于单个请求、连接池请求和批量交换。
-已完成的响应由调用方或批量结果持有，不再占用预算。HTTP/1 的一次性 URL 调用协商为 HTTP/2 时会沿用
-`max_body_bytes`，并将它用作总预算的下限。
+客户端在每条连接上最多可打开 `max_concurrent_streams` 条流，同时受对端的流数限制。每个缓冲响应的正文上限为
+`max_body_bytes`。HTTP/1 的一次性 URL 调用协商为 HTTP/2 时会沿用配置的 `max_body_bytes`。
 
-服务端收到的缓冲请求正文占用总预算，直到流完成或被重置。缓冲合法请求时若总预算耗尽，服务端会在调用
+服务端连接接收缓冲请求正文的实际总预算取 `max_body_bytes` 和 `max_buffered_body_bytes` 中的较大值。
+请求正文占用预算，直到流完成或被重置。缓冲合法请求时若总预算耗尽，服务端会在调用
 处理器前以 `REFUSED_STREAM` 重置该流。客户端可以在其他流上重试该请求。正文超出单流上限或尾字段无效时，
 服务端以 `PROTOCOL_ERROR` 重置该流。参见 [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113#section-8.7)。
 
@@ -174,9 +173,8 @@ task<std::vector<http::response>> async_exchange(tls::stream transport, std::str
 
 批量发送请求，每个请求占用一个流，并按请求顺序返回响应，与各流完成的顺序无关。调用接管 `transport`，并在
 这批请求结束后关闭它。`authority` 是 HTTP authority（主机及可选端口），与传输层所连接的地址无关。一批必须包含
-1 到 `max_concurrent_streams` 个请求，并且不超过 `max_requests_per_connection`。客户端可能分批打开流以符合
-缓冲接收预算。任何一个流失败、被重置或不完整，
-整个调用都会抛出异常：没有部分结果，也不会重试。
+1 到 `max_concurrent_streams` 个请求，并且不超过 `max_requests_per_connection`。打开流时遵守对端的并发流数限制。
+任何一个流失败、被重置或不完整，整个调用都会抛出异常，不返回部分结果，也不会重试。
 
 TCP 形式使用 HTTP/2 prior knowledge：直接以连接前言开始，不经过 HTTP/1.1 `Upgrade: h2c`。TLS 形式（`tls = true`）
 要求流已完成验证握手并协商出 ALPN `h2`：连接前用 `set_alpn_protocols({"h2"})` 配置客户端 `tls::context`。

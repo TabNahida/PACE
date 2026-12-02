@@ -1910,7 +1910,7 @@ pace::task<void> buffered_download_peer(pace::tcp::stream peer)
     const auto setup = frame(4, 0, 0) + frame(4, 1, 0);
     co_await peer.write_all(pace::as_bytes(setup));
     unsigned last_request = 0;
-    while (last_request < 15)
+    while (last_request < 19)
     {
         const auto incoming = co_await next_frame(peer);
         if (incoming.type == 1)
@@ -1918,8 +1918,8 @@ pace::task<void> buffered_download_peer(pace::tcp::stream peer)
             last_request = incoming.id;
         }
     }
-    // Keep eight full bodies buffered. Returned connection credit lets the peer
-    // send more DATA even while all eight responses still await END_STREAM.
+    // Fill the initial connection window, then use the returned credit to send
+    // the remaining bodies while every response still awaits END_STREAM.
     for (unsigned id = 1; id <= 15; id += 2)
     {
         co_await send_full_buffered_body(peer, id);
@@ -1927,37 +1927,21 @@ pace::task<void> buffered_download_peer(pace::tcp::stream peer)
     for (;;)
     {
         const auto incoming = co_await next_frame(peer);
-        if (incoming.type == 1)
-        {
-            last_request = incoming.id;
-        }
         if (incoming.type == 8 && incoming.id == 0)
         {
             break;
         }
     }
-    // If excess streams opened, the first DATA on stream 17 exceeds the budget.
     for (unsigned id = 17; id <= last_request; id += 2)
     {
         co_await send_full_buffered_body(peer, id);
     }
-    require(last_request == 15, "a buffered stream opened without capacity");
     std::string ends;
     for (unsigned id = 1; id <= last_request; id += 2)
     {
         ends += frame(0, 1, id);
     }
     co_await peer.write_all(pace::as_bytes(ends));
-    while (last_request < 19)
-    {
-        const auto incoming = co_await next_frame(peer);
-        if (incoming.type == 1)
-        {
-            last_request = incoming.id;
-            co_await send_full_buffered_body(peer, last_request);
-            co_await peer.write_all(pace::as_bytes(frame(0, 1, last_request)));
-        }
-    }
     while ((co_await next_frame(peer)).type != 7)
     {
     }
@@ -1965,7 +1949,7 @@ pace::task<void> buffered_download_peer(pace::tcp::stream peer)
 }
 } // namespace
 
-TEST_CASE("HTTP/2 schedules ten full-size buffered downloads on one connection")
+TEST_CASE("HTTP/2 completes ten concurrent full-size buffered downloads on one connection")
 {
     bool batch = false;
     SUBCASE("connection")
@@ -2020,6 +2004,48 @@ TEST_CASE("HTTP/2 schedules ten full-size buffered downloads on one connection")
                     co_await server;
                 },
                 {.deadline = pace::deadline::after(10s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 opens a full batch of buffered requests before receiving responses")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            constexpr std::size_t stream_count = 100;
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto& io = pace::this_context();
+            std::size_t received = 0;
+            const auto handler = [&](pace::http::request) -> pace::task<pace::http::response>
+            {
+                ++received;
+                while (received < stream_count)
+                {
+                    co_await io.sleep_for(1ms);
+                }
+                co_return pace::http::response{.body = "ok"};
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), handler); }
+                    );
+                    auto transport = co_await pace::tcp::connect(listener.local_endpoint());
+                    std::vector<pace::http::request> requests(stream_count, {.method = "GET", .target = "/"});
+                    const auto responses =
+                        co_await pace::http2::async_exchange(std::move(transport), "localhost", std::move(requests));
+                    require(responses.size() == stream_count, "buffered batch did not finish");
+                    for (const auto& reply : responses)
+                    {
+                        require(reply.status == 200 && reply.body == "ok", "incomplete batch response");
+                    }
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(3s)}
             );
         }
     );
