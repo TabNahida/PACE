@@ -1,0 +1,95 @@
+#include <pace/proxy/auth.hpp>
+
+namespace pace::proxy
+{
+namespace
+{
+[[noreturn]] void denied()
+{
+    throw std::system_error(make_error_code(reply::denied), "SOCKS5 authentication");
+}
+
+task<void> send_pair(stream& conn, char version, char status)
+{
+    return pace::write(conn, std::string{version, status});
+}
+} // namespace
+
+task<std::uint8_t> negotiate_method(stream& conn, side role, const std::string& ids, std::size_t maximum)
+{
+    std::uint8_t selected = 255;
+    if (role == side::server)
+    {
+        try
+        {
+            selected = select_method(co_await read_frame(conn, phase::greeting, maximum), ids);
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::protocol_error && error.code() != std::errc::message_size)
+            {
+                throw;
+            }
+        }
+        co_await send_pair(conn, 5, static_cast<char>(selected));
+    }
+    else
+    {
+        auto wire = greeting(ids);
+        if (wire.size() > maximum)
+        {
+            throw std::length_error("SOCKS5 greeting exceeds limit");
+        }
+        co_await pace::write(conn, std::move(wire));
+        auto selection = co_await read_frame(conn, phase::selection, maximum);
+        selected = static_cast<std::uint8_t>(selection[1]);
+    }
+    if (selected == 255 || ids.find(static_cast<char>(selected)) == std::string_view::npos)
+    {
+        denied();
+    }
+    co_return selected;
+}
+
+task<std::string> password_method::authenticate(stream& conn, side role, std::size_t maximum) const
+{
+    if (role == side::client)
+    {
+        auto wire = encode_credentials(login);
+        if (wire.size() > maximum)
+        {
+            throw std::length_error("SOCKS5 credentials exceed limit");
+        }
+        co_await pace::write(conn, std::move(wire));
+        auto status = co_await read_frame(conn, phase::auth_status, maximum);
+        if (status[1])
+        {
+            denied();
+        }
+        co_return login.username;
+    }
+    bool accepted = false;
+    credentials supplied;
+    try
+    {
+        supplied = decode_credentials(co_await read_frame(conn, phase::credentials, maximum));
+        if (verify)
+        {
+            accepted = co_await verify(supplied);
+        }
+    }
+    catch (const std::system_error& e)
+    {
+        if (e.code() == std::errc::operation_canceled || e.code() == std::errc::timed_out)
+        {
+            throw;
+        }
+    }
+    co_await send_pair(conn, 1, accepted ? 0 : 1);
+    if (!accepted)
+    {
+        denied();
+    }
+    co_return std::move(supplied.username);
+}
+} // namespace pace::proxy

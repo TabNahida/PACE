@@ -24,6 +24,8 @@ package("pace")
     add_configs("tls", {description = "TLS streams over the selected crypto provider.", default = false, type = "boolean"})
     add_configs("native_tls", {description = "PACE's own TLS 1.2/1.3 engine, ECH and encrypted DNS.", default = false, type = "boolean"})
     add_configs("dns", {description = "Native asynchronous DNS resolver.", default = false, type = "boolean"})
+    add_configs("proxy", {description = "SOCKS5 and outbound proxy chains.", default = false, type = "boolean"})
+    add_configs("socks5_gssapi", {description = "SOCKS5 GSS-API.", default = false, type = "boolean"})
     add_configs("quic", {description = "QUIC (http3 enables it too).", default = false, type = "boolean"})
     add_configs("quic_backend", {description = "QUIC transport; native also runs on Windows.", default = "ngtcp2", values = {"ngtcp2", "openssl", "native"}})
     add_configs("http2", {description = "HTTP/2 with nghttp2.", default = false, type = "boolean"})
@@ -83,6 +85,7 @@ package("pace")
         end
 
         -- Dependents before their dependencies, as xmake/targets.lua links them.
+        local proxy = package:config("proxy") or package:config("socks5_gssapi")
         local enabled = {
             module = package:config("modules"),
             http_client = package:config("http_client") and (package:config("http1") or package:config("http2") or package:config("http3")),
@@ -92,12 +95,13 @@ package("pace")
             websocket = package:config("websocket"),
             quic = quic,
             dns_encrypted = package:config("dns") and package:config("native_tls"),
-            dns = package:config("dns"),
+            proxy = proxy,
+            dns = package:config("dns") or proxy,
             tls = package:config("tls"),
             tls_native = native_tls,
             crypto = crypto,
         }
-        for _, name in ipairs({"module", "http_client", "http3", "http2", "http1", "websocket", "quic", "dns_encrypted", "dns", "tls",
+        for _, name in ipairs({"module", "http_client", "http3", "http2", "http1", "websocket", "quic", "dns_encrypted", "proxy", "dns", "tls",
                                "tls_native", "crypto"}) do
             if enabled[name] then
                 package:add("links", "pace_" .. name)
@@ -114,6 +118,13 @@ package("pace")
         elseif native_quic then
             package:add("defines", "PACE_QUIC_NATIVE")
         end
+        if package:config("socks5_gssapi") then
+            package:add("defines", "PACE_HAS_SOCKS5_GSSAPI")
+            if package:is_plat("macosx") then package:add("frameworks", "GSS")
+            elseif package:is_plat("windows", "mingw") then package:add("syslinks", "secur32")
+            elseif package:is_plat("bsd") then package:add("syslinks", "gssapi")
+            else package:add("syslinks", "gssapi_krb5") end
+        end
         if package:config("profiling") then
             package:add("defines", "PACE_ENABLE_PROFILING")
         end
@@ -122,7 +133,7 @@ package("pace")
             if crypto then
                 package:add("frameworks", "Security", "CoreFoundation")
             end
-            if package:config("dns") then
+            if enabled.dns then
                 package:add("frameworks", "SystemConfiguration", "CoreFoundation")
             end
         end
@@ -130,7 +141,7 @@ package("pace")
             if crypto then
                 package:add("syslinks", "crypt32")
             end
-            if package:config("dns") then
+            if enabled.dns then
                 package:add("syslinks", "iphlpapi", "advapi32")
             end
             package:add("syslinks", "ws2_32", "bcrypt")
@@ -150,7 +161,7 @@ package("pace")
             scaling = false,
         }
         for _, name in ipairs({"http_client", "http1", "websocket", "tls", "native_tls", "dns", "quic", "quic_backend", "http2", "http3",
-                               "crypto", "certificate_compression", "uring", "modules", "profiling"}) do
+                               "proxy", "socks5_gssapi", "crypto", "certificate_compression", "uring", "modules", "profiling"}) do
             configs[name] = package:config(name)
         end
         import("package.tools.xmake").install(package, configs)

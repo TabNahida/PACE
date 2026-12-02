@@ -100,10 +100,20 @@ end
 if has_config("tls") then
     module("tls", {files = "src/tls/tls.cpp", deps = {"net", "crypto"}, feature = "TLS"})
 end
-if has_config("dns") then
+local proxy = has_config("proxy") or has_config("socks5_gssapi")
+if has_config("dns") or proxy then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, feature = "DNS",
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
                    syslinks = when(is_plat("windows", "mingw"), "iphlpapi", "advapi32")})
+end
+if proxy then
+    local gss = has_config("socks5_gssapi")
+    module("proxy", {files = "src/proxy/*.cpp", deps = join({"net", "dns"}, when(has_config("tls"), "tls")),
+                     feature = "PROXY", defines = when(gss, "PACE_HAS_SOCKS5_GSSAPI"),
+                     frameworks = when(gss and is_plat("macosx"), "GSS"),
+                     syslinks = join(when(gss and is_plat("linux"), "gssapi_krb5"),
+                                     when(gss and is_plat("bsd"), "gssapi"),
+                                     when(gss and is_plat("windows", "mingw"), "secur32"))})
 end
 if has_config("dns") and has_config("native_tls") then
     module("dns_encrypted", {files = "src/dns_encrypted/*.cpp", deps = {"dns", "tls_native"}, feature = "DNS_ENCRYPTED"})
@@ -120,6 +130,7 @@ if has_config("quic") or has_config("http3") then
         feature = "QUIC",
     })
 end
+local outbound = when(proxy, "proxy")
 local tls = when(has_config("tls"), "tls")
 local dns = when(has_config("dns"), "dns")
 if has_config("http1") then
@@ -128,16 +139,16 @@ if has_config("http1") then
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},
         headers = {"gateway"},
-        deps = join({"net", "http"}, tls, dns, when(native_tls, "tls_native")),
+        deps = join({"net", "http"}, outbound, tls, dns, when(native_tls, "tls_native")),
         feature = "HTTP1",
     })
 end
 if has_config("http2") then
-    module("http2", {files = "src/http2/*.cpp", deps = join({"net", "http"}, tls, dns), packages = {"nghttp2"},
+    module("http2", {files = "src/http2/*.cpp", deps = join({"net", "http"}, outbound, tls, dns), packages = {"nghttp2"},
                      feature = "HTTP2"})
 end
 if has_config("http3") then
-    module("http3", {files = "src/http3/*.cpp", deps = join({"net", "http", "quic"}, dns), packages = {"nghttp3"},
+    module("http3", {files = "src/http3/*.cpp", deps = join({"net", "http", "quic"}, outbound, dns), packages = {"nghttp3"},
                      feature = "HTTP3"})
 end
 if has_config("http_client") and (has_config("http1") or has_config("http2") or has_config("http3")) then
@@ -146,7 +157,7 @@ if has_config("http_client") and (has_config("http1") or has_config("http2") or 
                     when(has_config("http3"), "http3"), dns, tls), feature = "HTTP_CLIENT"})
 end
 if has_config("websocket") then
-    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, tls), feature = "WEBSOCKET"})
+    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls), feature = "WEBSOCKET"})
 end
 
 -- Every enabled module: add_deps("pace").

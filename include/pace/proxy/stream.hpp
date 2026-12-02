@@ -1,0 +1,51 @@
+#pragma once
+#include <pace/net/tcp.hpp>
+#include <pace/proxy/protocol.hpp>
+
+#include <functional>
+#include <memory>
+
+namespace pace::proxy
+{
+/// Connected SOCKS or CONNECT tunnel. Move only while idle. TLS tunnels serialize operations.
+class stream
+{
+public:
+    explicit stream(tcp::stream socket, std::string pre_read = {});
+    ~stream();
+    stream(stream&&) noexcept;
+    stream& operator=(stream&&) noexcept;
+    stream(const stream&) = delete;
+    stream& operator=(const stream&) = delete;
+    task<std::size_t> read_some(std::span<std::byte> bytes);
+    task<void> write_all(std::span<const std::byte> bytes);
+    task<void> shutdown_write();
+    task<void> close_gracefully(std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
+    void close() noexcept;
+    bool is_open() const noexcept;
+    bool supports_concurrent_io() const noexcept;
+    io_context& context() const noexcept;
+    std::string selected_protocol() const;
+    tcp::endpoint peer_endpoint() const;
+    tcp::endpoint local_endpoint() const;
+    /// TLS handshake on the current tunnel, including certificate and hostname verification.
+    task<void> start_tls(std::string peer, const tls::context* trust = nullptr);
+    /// RFC 1961 protection for datagrams attached to this control stream.
+    std::size_t packet_capacity(std::size_t mtu) const;
+    std::string protect_packet(std::string_view plain);
+    std::string unprotect_packet(std::string_view wire);
+
+private:
+    friend struct gss_method;
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+    io_context* io_;
+    void protect(
+        std::function<std::string(std::string_view)> wrap,
+        std::function<std::string(std::string_view)> unwrap,
+        std::function<std::size_t(std::size_t)> capacity
+    );
+};
+
+task<std::string> read_frame(stream& transport, phase kind, std::size_t maximum = 65539);
+} // namespace pace::proxy

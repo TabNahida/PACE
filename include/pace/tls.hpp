@@ -11,3 +11,7 @@
 #include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>
 #endif
+
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
