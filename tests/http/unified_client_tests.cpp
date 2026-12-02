@@ -1145,6 +1145,7 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
             auto tcp = pace::tcp::listen({"127.0.0.1", 0});
             auto h3_config = upgrade_quic_server();
             auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, h3_config);
+            constexpr std::uint32_t v2 = 0x6b3343cf;
             const auto url = "https://127.0.0.1:" + std::to_string(tcp.local_endpoint().port);
             const auto authority = "127.0.0.1:" + std::to_string(quic.local_endpoint().port);
             const auto advertisement = "h2=\":1\", h3=\":" + std::to_string(quic.local_endpoint().port) + "\"";
@@ -1198,6 +1199,7 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                             for (;;)
                             {
                                 auto connection = co_await quic.accept();
+                                CHECK(connection.negotiated_version() == v2);
                                 ++handshakes;
                                 (void)group.spawn(pace::http3::serve_connection(std::move(connection), h3_handler));
                             }
@@ -1213,7 +1215,9 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                     global.auto_upgrade = false;
                     pace::http::client no_upgrades(io, std::move(global));
                     co_await check_protocol(no_upgrades, url + "/", "HTTP/1.1");
-                    pace::http::client upgraded(io, upgrade_options());
+                    auto h3_options = upgrade_options();
+                    h3_options.http3_transport.set_versions({v2});
+                    pace::http::client upgraded(io, std::move(h3_options));
                     upgraded.notify_network_change();
                     co_await check_protocol(upgraded, url + "/", "HTTP/3");
                     const auto misdirected = co_await upgraded.get(url + "/misdirected");
@@ -1666,6 +1670,8 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             auto tcp = pace::tcp::listen({"127.0.0.1", 0});
             std::string ech;
             auto options = upgrade_options("sni-ca.pem");
+            constexpr std::uint32_t v2 = 0x6b3343cf;
+            options.http3_transport.set_versions({v2});
 #ifdef PACE_HAS_NATIVE_TLS
             const auto load = [](const char* name)
             {
@@ -1711,6 +1717,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
                         [&]() -> pace::task<void>
                         {
                             auto connection = co_await quic.accept();
+                            CHECK(connection.negotiated_version() == v2);
 #ifdef PACE_HAS_NATIVE_TLS
                             require(connection.ech_accepted(), "HTTPS record ECH config was not used");
 #endif

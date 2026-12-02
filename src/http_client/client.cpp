@@ -557,7 +557,14 @@ task<void> connect_and_drive(
         if (route)
         {
             const auto trust = quic_trust(options);
-            co_await http3::drive_pool_proxied(pool, trust, {url.host, url.port}, *route, options.h3);
+            co_await http3::drive_pool_proxied(
+                pool,
+                trust,
+                options.http3_transport,
+                {url.host, url.port},
+                *route,
+                options.h3
+            );
             co_return;
         }
 #endif

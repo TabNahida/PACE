@@ -38,6 +38,25 @@ xmake test
 
 `tls::config` defaults to system certificate trust, TLS 1.2/1.3 negotiation and hybrid X25519MLKEM768 plus X25519 key shares. Set `hybrid = false` for classical groups. A server supplies `identity` or `select_identity`. Native credentials accept a PEM/DER private key or a signing callback for an external key. A client can supply a trust store, a certificate or SPKI pin, or a verification callback. `record_size_limit` bounds negotiated incoming protected records. Set `certificate_compression = "zlib"` or `"brotli"` for TLS 1.3 certificate compression.
 
+#### Client certificates
+
+For TLS 1.2 or TLS 1.3, set `tls::config::identity` on the client or supply `select_client_identity` to choose
+credentials for each request. The callback receives a `tls::client_certificate_request` with the server's CA
+distinguished names in DER, signature scheme IDs, any separate certificate signature schemes, and TLS 1.2
+certificate types. These views are valid for the callback. Returning null or choosing incompatible credentials
+sends an empty Certificate. TLS 1.3 client authentication is limited to the initial handshake. An unsolicited
+post-handshake request fails with `unexpected_message`.
+
+Set `require_client_certificate = true` on a PACE TLS server. Configure `trust` for client-chain verification
+or use a certificate pin, SPKI pin or `verify_peer` callback. The trust store checks the chain for client
+authentication. The handshake verifies the client's proof of private-key possession. This server policy uses a
+full handshake on every connection and disables TLS resumption and early data. After the handshake,
+`peer_certificates()` on `session`, `native_stream` and `handshake13` returns the borrowed DER chain, leaf first.
+
+`crypto::credentials::from_pem_files` and `crypto::trust_store::with_roots_from_pem_file` report unreadable or
+invalid files as `std::system_error` with `std::errc::protocol_error`. The identity loader also uses that error
+for mismatched keys.
+
 ```cpp
 pace::tls::config cfg;
 cfg.alpn = {"http/1.1"};
@@ -63,7 +82,7 @@ python3 tests/interop/native_library_peers.py "$bins" --bssl "$bssl" --nss-bin "
 
 | Peer | Cases exercised by the drivers |
 |---|---|
-| Go crypto/tls | 264 combinations per PACE provider. Both roles, four certificate key types, three suites per identity and version, three classical groups and the TLS 1.3 hybrid group. TLS 1.3 runs with and without ECH. Each combination asserts the negotiated parameters, exchanges application data and checks a second, resumed connection. |
+| Go crypto/tls | 264 combinations per PACE provider. Both roles, four certificate key types, three suites per identity and version, three classical groups and the TLS 1.3 hybrid group. TLS 1.3 runs with and without ECH. Each combination asserts the negotiated parameters, exchanges application data and checks a second, resumed connection. Two additional cases require a PACE client certificate in TLS 1.2 and TLS 1.3. |
 | OpenSSL / AWS-LC libssl | Both roles for three TLS 1.3 suites across four groups, plus TLS 1.2 ECDHE-ECDSA suites. The AWS-LC peer also exercises ECH. |
 | BoringSSL | The command-line peer exchanges HTTP over ECH in both directions. The pinned BoGo selection also covers fragmentation, HelloRetryRequest, KeyUpdate, RSA-PSS and 0-RTT with and without ECH. |
 | rustls-ffi | Six suites with rustls as client and as server. The rustls client also verifies resumption and sends ECH against each TLS 1.3 suite. |

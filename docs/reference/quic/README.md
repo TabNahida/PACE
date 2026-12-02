@@ -201,8 +201,9 @@ UDP headers. `connection.max_datagram_size()` uses the largest eligible path MTU
 DATAGRAM limit. Set `transport_options::set_max_datagram_frame_size(n)` on the receiver before connecting
 or listening to change that receive frame limit.
 
-Each new path starts at 1200 bytes. PACE caps its search at 1472 bytes on IPv4 and 1452 on IPv6,
-subject to the peer's UDP payload limit. Three missed probes narrow the search. A result below the
+Each new path starts at 1200 bytes. The first larger probe targets a 1252-byte UDP payload to allow for
+CONNECT-UDP overhead. PACE caps its search at 1472 bytes on IPv4 and 1452 on IPv6, subject to the peer's UDP
+payload limit. Three missed probes narrow the search. A result below the
 ceiling is revisited after ten minutes. Repeated loss of large data packets returns the sender to
 1200 bytes and restarts discovery. Reliable stream data is split to fit, and queued unreliable
 DATAGRAM frames that exceed the new limit are dropped. Probe loss alone leaves the congestion
@@ -398,6 +399,9 @@ with `crypto::credentials::from_pem_files(chain, key)`. The private key must mat
 Clients use system trust by default and can extend it with
 `crypto::trust_store::system_default()->with_roots_from_pem_file(path)`.
 
+For mutual TLS, set the client's `identity` or `select_client_identity`. Set `require_client_certificate`
+and a client verification policy on the server. [Client certificates](../tls/README.md#client-certificates)
+
 An empty `tls::config::alpn` uses `{"pace-quic"}`. Each ALPN identifier must be 1–255 bytes and the encoded list at
 most 65,535 bytes. The server selects the first protocol in its own list the client also offers. The handshake
 fails if the lists have no overlap. Read the result with `connection::selected_protocol()`.
@@ -423,12 +427,15 @@ public:
     task<stream> accept_stream();
     io_context& context() const noexcept;
     std::string selected_protocol() const;
+    const crypto::certificate_chain& peer_certificates() const noexcept;
     bool is_open() const noexcept;
     void close(std::uint64_t application_error = 0) noexcept;
 };
 ```
 
 A client connection, or a connection returned by `listener::accept()`. Move-only.
+
+`peer_certificates()` returns the peer's DER chain, leaf first, after authentication. The connection owns the chain.
 
 - `connection(io, config)` creates an unconnected client on `io`, bound to an ephemeral UDP port. `config` must be
   the client TLS configuration.
@@ -621,8 +628,10 @@ A listener queues up to 256 pending connections. The idle timeout defaults to 30
 ## QUIC through CONNECT-UDP
 
 An HTTP/3 URL client can send QUIC packets through a `proxy::chain` ending in a CONNECT-UDP hop.
-QUIC uses injected packet I/O. Set `chain::quic_transport` to tune the outer MASQUE connection.
+QUIC uses injected packet I/O over IPv4 or IPv6. Set `chain::quic_transport` to tune the outer MASQUE connection.
+Set `http3::limits::quic_transport` for the origin connection when making a URL call, or set
+`http::pool_options::http3_transport` in the unified client.
 
 Before the inner handshake, PACE checks the outbound path and the advertised DATAGRAM frame limits in both
-directions, accounting for framing. An insufficient limit fails with `message_size`. See
-[CONNECT-UDP](../../guides/connect-udp.md).
+directions, accounting for framing. An insufficient advertised limit fails with `message_size`. An outbound
+path awaiting discovery can use the remaining proxy request budget. [CONNECT-UDP](../../guides/connect-udp.md)

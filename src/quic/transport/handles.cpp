@@ -212,6 +212,12 @@ std::string connection::selected_protocol() const
     return state_ && state_->tls && state_->connected ? std::string(state_->tls->alpn()) : std::string{};
 }
 
+const crypto::certificate_chain& connection::peer_certificates() const noexcept
+{
+    static const crypto::certificate_chain empty;
+    return state_ && state_->tls && state_->connected ? state_->tls->peer_certificates() : empty;
+}
+
 std::uint64_t connection::peer_bidi_limit() const
 {
     return state_->local.max_bidi;
@@ -432,6 +438,15 @@ std::size_t connection::max_receive_datagram_size() const noexcept
 {
     const auto limit = state_->local.max_datagram_frame_size;
     return limit ? static_cast<std::size_t>(limit - 1) : 0;
+}
+
+std::size_t connection::max_send_datagram_size() const noexcept
+{
+    const auto limit = state_->remote.max_datagram_frame_size;
+    return limit ? static_cast<std::size_t>(
+                       std::min<std::uint64_t>(state_->remote.max_udp - short_header_budget - 1, limit - 1)
+                   )
+                 : 0;
 }
 
 void connection::send_datagram(std::span<const std::byte> data)

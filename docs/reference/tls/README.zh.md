@@ -1,4 +1,4 @@
-<!-- source-hash: edc563a31604 -->
+<!-- source-hash: 1b2b0f4d740c -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -38,6 +38,21 @@ xmake test
 
 `tls::config` 默认使用系统信任库，协商 TLS 1.2 或 1.3，首个 ClientHello 提供 X25519MLKEM768 和 X25519。设 `hybrid = false` 可使用经典密钥交换。服务端通过 `identity` 提供证书，或用 `select_identity` 按 SNI 选择证书。客户端可配置 CA、证书或 SPKI pin，以及验证回调。`record_size_limit` 限制协商后接收的受保护记录大小。设置 `certificate_compression = "zlib"` 或 `"brotli"` 启用 TLS 1.3 证书压缩。 原生服务端证书可搭配 PEM/DER 私钥或外部签名回调。
 
+#### 客户端证书
+
+TLS 1.2 和 TLS 1.3 客户端可设置 `tls::config::identity`，也可用 `select_client_identity` 按请求选择凭据。
+回调接收 `tls::client_certificate_request`，其中包含服务端接受的 CA 可分辨名称（DER 编码）、签名方案编号、
+单独声明的证书签名方案，以及 TLS 1.2 的证书类型。这些视图仅在回调期间有效。返回空指针或选出的凭据不匹配时，
+客户端发送空的 Certificate。TLS 1.3 的客户端认证仅在初始握手中进行，意外收到握手后请求时以 `unexpected_message` 失败。
+
+在 PACE TLS 服务端设置 `require_client_certificate = true`。可通过 `trust` 验证客户端证书链，或配置证书固定、
+SPKI 固定或 `verify_peer` 回调。信任库按客户端认证用途验证证书链，握手也会验证客户端持有相应私钥。
+此设置要求每条连接完成完整握手，并禁用 TLS 会话恢复和早期数据。握手后，`session`、`native_stream` 和 `handshake13`
+的 `peer_certificates()` 返回借用的 DER 证书链，叶证书在前。
+
+`crypto::credentials::from_pem_files` 与 `crypto::trust_store::with_roots_from_pem_file` 在文件不可读或内容无效时
+抛出错误码为 `std::errc::protocol_error` 的 `std::system_error`。前者也用同一错误报告私钥不匹配。
+
 ```cpp
 pace::tls::config cfg;
 cfg.alpn = {"http/1.1"};
@@ -63,7 +78,7 @@ python3 tests/interop/native_library_peers.py "$bins" --bssl "$bssl" --nss-bin "
 
 | 对端 | 驱动实际检查的组合 |
 |---|---|
-| Go crypto/tls | 每个 PACE 密码后端 264 种组合。双向、四种证书密钥类型、每个身份及协议版本三个套件、三个经典组，TLS 1.3 另含混合组。TLS 1.3 分别开启和关闭 ECH。每个组合检查协商参数、应用数据和第二次连接的恢复状态。 |
+| Go crypto/tls | 每个 PACE 密码后端 264 种组合。双向、四种证书密钥类型、每个身份及协议版本三个套件、三个经典组，TLS 1.3 另含混合组。TLS 1.3 分别开启和关闭 ECH。每个组合检查协商参数、应用数据和第二次连接的恢复状态。另有两个用例分别在 TLS 1.2 和 TLS 1.3 中要求 PACE 客户端提供证书。 |
 | OpenSSL / AWS-LC libssl | 两个方向的三个 TLS 1.3 套件与四个组，以及 TLS 1.2 ECDHE-ECDSA 套件。AWS-LC 对端另测 ECH。 |
 | BoringSSL | 命令行对端双向验证 ECH 并交换 HTTP 数据。固定版本的 BoGo 选集覆盖记录分片、HelloRetryRequest、KeyUpdate、RSA-PSS，以及开启或关闭 ECH 时的 0-RTT。 |
 | rustls-ffi | 两个方向各测六个套件。rustls 客户端还检查实际恢复，并分别对三个 TLS 1.3 套件使用 ECH。 |

@@ -129,7 +129,10 @@ no HTTPS record, the pool uses those addresses with the origin's port and defaul
 The native QUIC TLS engine inherits verification from `tls_config`, including its trust store, pin or
 verification callback, and preserves key logging and key exchange policy. QUIC requires TLS 1.3. If the
 backend cannot carry that policy, for example when TCP presents a client certificate, the pool stays on
-TCP. Set `http3_tls` to supply a separate QUIC policy.
+TCP. Set `http3_tls` to supply a separate QUIC policy, including client credentials for mutual TLS. Set
+`http3_transport` for QUIC version and other transport settings on direct, upgraded and proxied origin
+connections. Copies of the options share the address-validation token cache across reconnects. The outer
+MASQUE hop uses the proxy chain's `quic_transport`. [Client certificates](../tls/README.md#client-certificates)
 
 When every usable HTTPS record supplies ECH, the pool requires ECH to succeed and uses only native TLS
 routes that can apply the DNS ECHConfigList. The pooled TCP adapter cannot apply it, so it is excluded

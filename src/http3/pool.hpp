@@ -32,6 +32,7 @@ task<http::response> exchange_proxied(
 task<void> drive_pool_proxied(
     http::pool_connection& pool,
     const tls::config& trust,
+    const quic::transport_options& transport_options,
     proxy::address target,
     const proxy::chain& route,
     limits bounds
@@ -41,6 +42,6 @@ task<quic::connection> connect_url(
     io_context& io,
     const tls::config& trust,
     const http::http_url::destination& url,
-    const quic::transport_options& options = {}
+    const quic::transport_options& options
 );
 } // namespace pace::http3

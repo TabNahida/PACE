@@ -14,10 +14,14 @@ int main()
             ++steps;
         }
     );
+    pace::http::router routes;
+#ifdef PACE_HAS_HTTP1
     pace::http::router host_routes;
     host_routes.get("/", [] { return pace::http::text("ok"); });
-    pace::http::router routes;
     routes.host("example.test", std::move(host_routes));
+#else
+    routes.get("/", [] { return pace::http::text("ok"); });
+#endif
     pace::http::request request{.method = "GET", .target = "/", .version = {}, .body = {}};
     request.headers.push_back({"Host", "example.test"});
     if (pace::run(routes(std::move(request))).body != "ok")
@@ -50,7 +54,12 @@ int main()
 #endif
 #ifdef PACE_HAS_QUIC
     pace::io_context quic_io;
+#ifdef PACE_QUIC_NGTCP2
+    pace::quic::context settings;
+    pace::quic::connection quic(quic_io, settings);
+#else
     pace::quic::connection quic(quic_io, pace::tls::config{});
+#endif
     ++steps;
 #endif
 #ifdef PACE_HAS_HTTP2

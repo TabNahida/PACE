@@ -51,6 +51,8 @@ struct pool_options
     http3::limits h3{};
     /// TLS configuration for HTTP/3, including trust and optional ECH.
     std::optional<tls::config> http3_tls{};
+    /// Origin transport settings for direct, upgraded, and proxied HTTP/3 connections.
+    quic::transport_options http3_transport{};
 #endif
 #ifdef PACE_HAS_TLS
     std::optional<tls::context> tls_config{};

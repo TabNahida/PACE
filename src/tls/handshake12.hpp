@@ -21,6 +21,7 @@ public:
     plaintext_record decode(crypto::bytes record);
     crypto::buffer encode(content_type type, crypto::bytes payload);
     std::string_view alpn() const noexcept;
+    const crypto::certificate_chain& peer_certificates() const noexcept;
 
 private:
     struct implementation;

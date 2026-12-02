@@ -2,6 +2,7 @@
 
 #include <pace/crypto/provider.hpp>
 
+#ifdef PACE_HAS_CRYPTO
 #include <bitset>
 #include <cstddef>
 #include <stdexcept>
@@ -28,6 +29,7 @@ enum class alert_description : std::uint8_t
     internal_error = 80,
     missing_extension = 109,
     unsupported_extension = 110,
+    certificate_required = 116,
     no_application_protocol = 120,
     ech_required = 121
 };
@@ -163,3 +165,4 @@ inline buffer copy(bytes input)
     return {input.begin(), input.end()};
 }
 } // namespace pace::tls::wire
+#endif

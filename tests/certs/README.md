@@ -30,3 +30,8 @@ kept.
 
 `localhost-key-encrypted.pem` is `localhost-key.pem` as encrypted PKCS#8 (PBES2,
 AES-256-CBC, HMAC-SHA256) with the published password `pace-test-password`.
+
+`client-ca.pem` signs `client-ecdsa.pem`, `client-rsa-pss.pem` and
+`client-ed25519.pem` for mutual TLS tests. The corresponding `-key.pem` files
+are public test keys. Each leaf has the clientAuth extended usage and is valid
+from 2020 to 2045. The CA private key is absent.

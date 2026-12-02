@@ -8,6 +8,13 @@
   `quic::transport_options`. Set `http3_tls` for the unified HTTP client's HTTP/3 connections.
 - Send QUIC through CONNECT-UDP using injected packet I/O. Set `proxy::chain::quic_transport` for the outer
   MASQUE connection.
+- Support client-certificate authentication in PACE TLS 1.2 and 1.3, including mutual TLS over HTTP/3.
+- Omit client credentials when opportunistic DoH or DoQ retries without server verification.
+- Carry HTTP/3 through IPv6 MASQUE hops and wait for outer path MTU discovery within the proxy request deadline.
+- Apply QUIC transport settings and shared address-validation tokens to HTTP/3 URL calls and the unified client.
+- Keep the original engine configuration when installing published alpha and beta.1 packages.
+- Reject removed backend options before installing packages.
+- Report malformed PEM and mismatched file credentials as `std::system_error` with `protocol_error`.
 
 ## 1.0.0-beta.1 — 2026-12-02
 

@@ -8,6 +8,7 @@ namespace pace::http3
 task<http::response> fetch_proxied(
     io_context& io,
     const tls::config& trust,
+    const quic::transport_options& transport_options,
     proxy::address target,
     std::string authority,
     http::request request,

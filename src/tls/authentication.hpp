@@ -7,8 +7,136 @@
 
 namespace pace::tls
 {
+inline constexpr auto rsa_sign = std::uint8_t{1};
+inline constexpr auto ecdsa_sign = std::uint8_t{64};
+
+inline std::vector<crypto::buffer> certificate_authorities(crypto::bytes data)
+{
+    wire::reader names(data);
+    std::vector<crypto::buffer> result;
+    while (!names.empty())
+    {
+        auto name = names.vector(2);
+        if (name.empty())
+        {
+            wire::reject("empty TLS certificate authority name");
+        }
+        result.push_back(wire::copy(name));
+    }
+    return result;
+}
+
+struct client_certificate
+{
+    std::shared_ptr<const crypto::credentials> identity;
+    crypto::signature scheme;
+};
+
+inline std::optional<client_certificate> choose_client_certificate(
+    const config& cfg,
+    const client_certificate_request& request,
+    std::span<const crypto::signature> supported
+)
+{
+    auto identity = cfg.select_client_identity ? cfg.select_client_identity(request) : cfg.identity;
+    if (!identity || !crypto::detail::provider_access::allows_client_signing(*identity))
+    {
+        return {};
+    }
+    const bool tls12 = !request.certificate_types.empty();
+    const auto cert_algorithms =
+        request.signature_algorithms_cert.empty() ? request.signature_algorithms : request.signature_algorithms_cert;
+    if (!crypto::detail::provider_access::accepts_chain_signatures(*identity, cert_algorithms))
+    {
+        return {};
+    }
+    for (auto scheme : supported)
+    {
+        const auto code = static_cast<std::uint16_t>(scheme);
+        const auto type = scheme == crypto::signature::ed25519 || scheme == crypto::signature::ecdsa_p256_sha256
+                                  || scheme == crypto::signature::ecdsa_p384_sha384
+                              ? ecdsa_sign
+                              : rsa_sign;
+        if (wire::contains(request.signature_algorithms, code)
+            && (!tls12 || wire::contains(request.certificate_types, type))
+            && crypto::detail::provider_access::can_sign(*identity, scheme, tls12))
+        {
+            return client_certificate{std::move(identity), scheme};
+        }
+    }
+    return {};
+}
+
 namespace wire
 {
+struct certificate_request_fields
+{
+    buffer context, types;
+    std::vector<std::uint16_t> signatures, certificate_signatures;
+    std::vector<buffer> authorities;
+
+    client_certificate_request view() const
+    {
+        return {authorities, signatures, certificate_signatures, types};
+    }
+};
+
+inline certificate_request_fields read_certificate_request13(reader& in)
+{
+    certificate_request_fields result;
+    result.context = copy(in.vector(1));
+    if (!result.context.empty())
+    {
+        reject("nonempty initial TLS certificate request context", wire::alert_description::illegal_parameter);
+    }
+    extensions(
+        in,
+        [&](std::uint16_t type, bytes value)
+        {
+            reader list(value);
+            switch (type)
+            {
+                case 13:
+                    result.signatures = list16(list.vector(2));
+                    break;
+                case 50:
+                    result.certificate_signatures = list16(list.vector(2));
+                    break;
+                case 47:
+                    result.authorities = certificate_authorities(list.vector(2));
+                    if (result.authorities.empty())
+                    {
+                        reject("empty TLS certificate authorities extension");
+                    }
+                    break;
+                default:
+                    return;
+            }
+            list.end();
+        }
+    );
+    in.end();
+    if (result.signatures.empty())
+    {
+        reject("CertificateRequest without signature_algorithms", wire::alert_description::missing_extension);
+    }
+    return result;
+}
+
+inline certificate_request_fields read_certificate_request12(reader& in)
+{
+    certificate_request_fields result;
+    result.types = copy(in.vector(1));
+    if (result.types.empty())
+    {
+        reject("empty TLS 1.2 client certificate types");
+    }
+    result.signatures = list16(in.vector(2));
+    result.authorities = certificate_authorities(in.vector(2));
+    in.end();
+    return result;
+}
+
 inline void read_certificate_message(
     reader& in,
     bool request_ocsp,
@@ -83,6 +211,43 @@ inline crypto::detail::parsed_certificate parse_peer_leaf(const crypto::certific
     }
 }
 
+inline bool uses_trust_store(const config& cfg)
+{
+    return !cfg.certificate_pin && !cfg.spki_pin && !cfg.verify_peer;
+}
+
+inline void check_peer_policy(const config& cfg, const crypto::certificate_chain& chain)
+{
+    const auto& leaf = chain.front();
+    if ((cfg.verify_peer && !cfg.verify_peer(chain))
+        || (cfg.certificate_pin && !wire::equal(crypto::digest(crypto::hash::sha256, leaf), *cfg.certificate_pin))
+        || (cfg.spki_pin && !wire::equal(crypto::public_key_digest(leaf), *cfg.spki_pin)))
+    {
+        wire::reject("TLS peer verification failed", wire::alert_description::bad_certificate);
+    }
+}
+
+inline void authenticate_client(const config& cfg, const crypto::certificate_chain& chain, X509* leaf)
+{
+    if (cfg.insecure_skip_verify)
+    {
+        return;
+    }
+    if (!uses_trust_store(cfg))
+    {
+        check_peer_policy(cfg, chain);
+        return;
+    }
+    try
+    {
+        crypto::detail::provider_access::verify_client(*cfg.trust, leaf, chain);
+    }
+    catch (const std::runtime_error& error)
+    {
+        wire::reject(error.what(), wire::alert_description::bad_certificate);
+    }
+}
+
 inline void authenticate(
     const config& cfg,
     const crypto::certificate_chain& chain,
@@ -99,7 +264,7 @@ inline void authenticate(
     {
         return;
     }
-    if (!cfg.certificate_pin && !cfg.spki_pin && !cfg.verify_peer)
+    if (uses_trust_store(cfg))
     {
         try
         {
@@ -118,17 +283,11 @@ inline void authenticate(
         }
         return;
     }
-    const auto& leaf = chain.front();
-    if (!crypto::matches_identity(leaf, name))
+    if (!crypto::matches_identity(chain.front(), name))
     {
         wire::reject("TLS certificate identity mismatch", wire::alert_description::bad_certificate);
     }
-    if ((cfg.verify_peer && !cfg.verify_peer(chain))
-        || (cfg.certificate_pin && !wire::equal(crypto::digest(crypto::hash::sha256, leaf), *cfg.certificate_pin))
-        || (cfg.spki_pin && !wire::equal(crypto::public_key_digest(leaf), *cfg.spki_pin)))
-    {
-        wire::reject("TLS peer verification failed", wire::alert_description::bad_certificate);
-    }
+    check_peer_policy(cfg, chain);
 }
 
 inline std::string server_name(crypto::bytes extension)

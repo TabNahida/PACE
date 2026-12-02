@@ -81,6 +81,11 @@ public:
         return session_.alpn();
     }
 
+    const crypto::certificate_chain& peer_certificates() const noexcept
+    {
+        return session_.peer_certificates();
+    }
+
     bool ech_accepted() const noexcept
     {
         return session_.ech_accepted();

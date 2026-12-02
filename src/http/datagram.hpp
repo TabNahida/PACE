@@ -20,6 +20,8 @@ struct datagram_inbox
     std::function<std::optional<std::size_t>()> quic_limit;
     std::function<bool(std::span<const std::byte>)> quic_send;
     std::function<std::size_t()> quic_receive_limit;
+    std::function<std::size_t()> quic_send_ceiling;
+    std::function<task<void>()> quic_wait;
     bool active = false, ended = false;
 
     void feed(std::string_view bytes)
@@ -69,6 +71,8 @@ struct datagram_inbox
         quic_limit = {};
         quic_receive_limit = {};
         quic_send = {};
+        quic_send_ceiling = {};
+        quic_wait = {};
         incoming.close();
     }
 };
@@ -81,6 +85,7 @@ struct datagram_access
     }
 
     static std::size_t max_receive_payload_size(const datagram_tunnel& tunnel);
+    static task<bool> wait_payload_size(const datagram_tunnel& tunnel, std::size_t minimum);
     static void prepare(request& outgoing);
     static void validate(const response& incoming, bool require_header = false);
 };

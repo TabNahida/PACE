@@ -2,6 +2,7 @@
 #include "http_client/upgrade.hpp"
 
 #include "http/pool.hpp"
+#include "quic/driver.hpp"
 #include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
@@ -561,7 +562,13 @@ task<quic::connection> connect_service(
     const auto& endpoint = service.endpoint;
     auto dial = [&](std::string address) -> task<quic::connection>
     {
-        auto connection = co_await quic::connect(io, trust, {std::move(address), endpoint.port}, origin.host);
+        auto connection = co_await quic::quic_driver::dial(
+            io,
+            trust,
+            {std::move(address), endpoint.port},
+            origin.host,
+            options.http3_transport
+        );
         if (options.version != protocol::http3 && connection.selected_protocol() != "h3")
         {
             throw std::system_error(std::make_error_code(std::errc::protocol_error), "HTTP/3 requires ALPN h3");

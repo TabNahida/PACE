@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace pace::quic
@@ -38,6 +39,14 @@ enum class protocol_version
     tls13
 };
 
+struct client_certificate_request
+{
+    std::span<const crypto::buffer> authorities; // DER-encoded distinguished names.
+    std::span<const std::uint16_t> signature_algorithms;
+    std::span<const std::uint16_t> signature_algorithms_cert;
+    crypto::bytes certificate_types; // TLS 1.2 ClientCertificateType values.
+};
+
 struct config
 {
     std::shared_ptr<const crypto::credentials> identity;
@@ -47,7 +56,7 @@ struct config
     // A null result rejects the handshake. The raw message is borrowed for the callback.
     std::function<std::shared_ptr<const crypto::credentials>(std::string_view, crypto::bytes)> select_identity;
     // As with tls::context, a pin or verification callback replaces CA chain verification.
-    // Name/IP verification still runs. A callback receives the peer-supplied DER chain, leaf first.
+    // Clients still verify the server's name/IP. A callback receives the peer-supplied DER chain, leaf first.
     std::optional<std::array<std::uint8_t, 32>> certificate_pin, spki_pin;
     std::function<bool(const crypto::certificate_chain&)> verify_peer;
     bool insecure_skip_verify = false;
@@ -76,6 +85,10 @@ struct config
     bool ech_backend = false;
     // Present for QUIC, including an empty block. Parameters are opaque to TLS.
     std::optional<crypto::buffer> quic_parameters;
+    // On the client, overrides identity when the server requests authentication. Views are borrowed.
+    std::function<std::shared_ptr<const crypto::credentials>(const client_certificate_request&)> select_client_identity;
+    // On the server, require a fresh client certificate and apply the configured verification policy.
+    bool require_client_certificate = false;
 };
 
 // Experimental TLS 1.3 certificate handshake. Each input and output is a complete handshake
@@ -109,6 +122,7 @@ public:
     crypto::cipher cipher_suite() const;
     crypto::bytes traffic_secret(encryption_level level, crypto::direction direction) const;
     std::string_view alpn() const noexcept;
+    const crypto::certificate_chain& peer_certificates() const noexcept;
     // For transport key installation. Treat these parameters as provisional until Finished.
     std::optional<crypto::bytes> received_quic_parameters() const noexcept;
     crypto::bytes peer_quic_parameters() const;

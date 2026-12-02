@@ -52,6 +52,8 @@ struct limits
     std::size_t max_peer_resets_per_second = 100;
     /// Enable HTTP/3 Datagrams when the QUIC transport negotiates DATAGRAM.
     bool enable_datagrams = true;
+    /// Origin transport settings borrowed through a URL call. Null uses the QUIC defaults.
+    const quic::transport_options* quic_transport = nullptr;
 };
 
 /// Upload and response callbacks run concurrently on the owning context. An empty upload chunk ends input.

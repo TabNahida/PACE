@@ -21,7 +21,9 @@ enum class step
     certificate_status,
     server_key,
     server_done,
+    client_certificate,
     client_key,
+    client_certificate_verify,
     ccs,
     finished,
     connected
@@ -115,6 +117,11 @@ struct handshake12::implementation
         else if (!configuration.identity && !configuration.select_identity)
         {
             throw std::invalid_argument("TLS server requires credentials");
+        }
+        else if (configuration.require_client_certificate)
+        {
+            prepare_verification(configuration);
+            configuration.tickets.reset();
         }
         for (const auto& name : configuration.alpn)
         {
@@ -534,14 +541,7 @@ struct handshake12::implementation
             state = step::ccs;
             return;
         }
-        buffer list;
-        for (const auto& cert : configuration.identity->chain())
-        {
-            vector(list, 3, cert);
-        }
-        body.clear();
-        vector(body, 3, list);
-        emit(out, 11, body);
+        send_certificate(out, configuration.identity->chain());
         if (staple)
         {
             body = {1};
@@ -556,8 +556,22 @@ struct handshake12::implementation
         integer(body, 2, static_cast<std::uint16_t>(scheme));
         vector(body, 2, sig);
         emit(out, 12, body);
+        if (configuration.require_client_certificate)
+        {
+            buffer types{rsa_sign, ecdsa_sign};
+            buffer algorithms;
+            for (auto s : sigs12)
+            {
+                integer(algorithms, 2, static_cast<std::uint16_t>(s));
+            }
+            body.clear();
+            vector(body, 1, types);
+            vector(body, 2, algorithms);
+            vector(body, 2, {});
+            emit(out, 13, body);
+        }
         emit(out, 14, {});
-        state = step::client_key;
+        state = configuration.require_client_certificate ? step::client_certificate : step::client_key;
     }
 
     void server_hello(reader& in)
@@ -694,6 +708,17 @@ struct handshake12::implementation
             }
             chain.push_back(copy(entry));
         }
+        if (!client)
+        {
+            if (chain.empty())
+            {
+                reject("client certificate required", wire::alert_description::handshake_failure);
+            }
+            peer_leaf = parse_peer_leaf(chain);
+            authenticate_client(configuration, chain, peer_leaf.get());
+            state = step::client_key;
+            return;
+        }
         peer_leaf = parse_peer_leaf(chain);
         if (staple)
         {
@@ -705,7 +730,48 @@ struct handshake12::implementation
     }
 
     buffer client_share;
-    bool certificate_requested = false;
+    std::optional<certificate_request_fields> client_request;
+
+    void send_certificate(buffer& out, const certificate_chain& certificates)
+    {
+        buffer list;
+        for (const auto& cert : certificates)
+        {
+            vector(list, 3, cert);
+        }
+        buffer body;
+        vector(body, 3, list);
+        emit(out, 11, body);
+    }
+
+    void send_client_flight(buffer& out)
+    {
+        std::optional<client_certificate> selected;
+        if (client_request)
+        {
+            selected = choose_client_certificate(configuration, client_request->view(), sigs12);
+            static const certificate_chain empty;
+            send_certificate(out, selected ? selected->identity->chain() : empty);
+        }
+        buffer body;
+        vector(body, 1, client_share);
+        emit(out, 16, body);
+        // EMS uses the transcript through ClientKeyExchange. CertificateVerify and Finished use their own hashes.
+        derive_keys();
+        if (selected)
+        {
+            body.clear();
+            integer(body, 2, static_cast<std::uint16_t>(selected->scheme));
+            vector(
+                body,
+                2,
+                crypto::detail::provider_access::sign(*selected->identity, selected->scheme, transcript, true)
+            );
+            emit(out, 15, body);
+        }
+        finish_flight(out);
+        state = step::ccs;
+    }
 
     void server_key(reader& in, bytes body)
     {
@@ -778,6 +844,27 @@ struct handshake12::implementation
             transcript.clear();
             return;
         }
+        if (state == step::client_certificate_verify && type == 15)
+        {
+            auto signature_scheme = static_cast<signature>(in.integer(2));
+            auto proof = in.vector(2);
+            in.end();
+            if (!contains(sigs12, signature_scheme)
+                || !crypto::detail::verify_handshake_signature(
+                    peer_leaf.get(),
+                    signature_scheme,
+                    transcript,
+                    proof,
+                    true
+                ))
+            {
+                reject("invalid TLS 1.2 CertificateVerify", wire::alert_description::decrypt_error);
+            }
+            crypto::detail::recycle_leaf(std::move(peer_leaf), chain.front());
+            record(message);
+            state = step::ccs;
+            return;
+        }
         record(message);
         if (client && state == step::ccs && type == 4 && ticket_promised && !pending_ticket)
         {
@@ -797,7 +884,7 @@ struct handshake12::implementation
         {
             server_hello(in);
         }
-        else if (state == step::certificate && type == 11)
+        else if ((state == step::certificate || state == step::client_certificate) && type == 11)
         {
             certificate(in);
         }
@@ -820,30 +907,14 @@ struct handshake12::implementation
         {
             server_key(in, body);
         }
-        else if (client && state == step::server_done && type == 13 && !certificate_requested)
+        else if (state == step::server_done && type == 13 && !client_request)
         {
-            // CertificateRequest: types, signature algorithms and acceptable authorities (RFC 5246 7.4.4).
-            if (in.vector(1).empty() || in.vector(2).empty())
-            {
-                reject("invalid TLS CertificateRequest");
-            }
-            in.vector(2);
-            in.end();
-            certificate_requested = true;
+            client_request = read_certificate_request12(in);
         }
         else if (state == step::server_done && type == 14)
         {
             in.end();
-            if (certificate_requested)
-            {
-                emit(out, 11, buffer{0, 0, 0}); // No client certificate; the server decides (RFC 5246 7.4.6).
-            }
-            buffer ck;
-            vector(ck, 1, client_share);
-            emit(out, 16, ck);
-            derive_keys();
-            finish_flight(out);
-            state = step::ccs;
+            send_client_flight(out);
         }
         else if (state == step::client_key && type == 16)
         {
@@ -855,7 +926,7 @@ struct handshake12::implementation
             in.end();
             key.reset();
             derive_keys();
-            state = step::ccs;
+            state = configuration.require_client_certificate ? step::client_certificate_verify : step::ccs;
         }
         else
         {
@@ -942,5 +1013,11 @@ buffer handshake12::encode(content_type type, bytes payload)
 std::string_view handshake12::alpn() const noexcept
 {
     return impl_->selected_alpn;
+}
+
+const crypto::certificate_chain& handshake12::peer_certificates() const noexcept
+{
+    static const crypto::certificate_chain empty;
+    return connected() ? impl_->chain : empty;
 }
 } // namespace pace::tls

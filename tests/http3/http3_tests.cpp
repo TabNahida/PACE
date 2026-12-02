@@ -1104,6 +1104,38 @@ TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
 }
 #endif
 
+TEST_CASE("HTTP/3 requests work over a mutually authenticated QUIC connection")
+{
+    fixture test(pace::test::certificates());
+    const auto certs = pace::test::certificates();
+    test.client.identity = pace::crypto::credentials::from_pem_files(
+        (certs / "client-ed25519.pem").string(),
+        (certs / "client-ed25519-key.pem").string()
+    );
+    test.server.require_client_certificate = true;
+    test.server.trust = pace::crypto::trust_store(false).with_roots_from_pem_file((certs / "client-ca.pem").string());
+    auto listener = pace::quic::listen(test.io, {"127.0.0.1", 0}, test.server);
+    auto serve = [&]() -> pace::task<void>
+    {
+        auto peer = co_await listener.accept();
+        CHECK(peer.peer_certificates() == test.client.identity->chain());
+        co_await pace::http3::serve_connection(
+            std::move(peer),
+            pace::http::make_handler([] { return pace::http::text("verified"); })
+        );
+    };
+    auto fetch = [&]() -> pace::task<void>
+    {
+        const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+        const auto reply = co_await pace::http3::async_get(test.io, test.client, url);
+        CHECK(reply.body == "verified");
+        test.io.stop();
+    };
+    test.io.spawn(serve());
+    test.io.spawn(fetch());
+    test.io.run();
+}
+
 #ifdef PACE_HAS_HTTP_CLIENT
 TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled connection")
 {

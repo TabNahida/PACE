@@ -45,6 +45,7 @@ using ::pace::tls::verification_callback;
 #if defined(PACE_HAS_NATIVE_TLS)
 export namespace pace::tls
 {
+using ::pace::tls::client_certificate_request;
 using ::pace::tls::config;
 using ::pace::tls::ech_config_list;
 using ::pace::tls::ech_frontend;

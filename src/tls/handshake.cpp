@@ -30,6 +30,8 @@ enum class phase
     certificate_verify,
     server_finished,
     early_end,
+    client_certificate,
+    client_certificate_verify,
     client_finished,
     connected,
     failed
@@ -48,6 +50,22 @@ constexpr std::array signatures{
     signature::rsa_pss_pss_sha256,
     signature::rsa_pss_pss_sha384
 };
+
+void certificate_signature_extension(buffer& extensions)
+{
+    buffer algorithms;
+    for (auto scheme : signatures)
+    {
+        integer(algorithms, 2, static_cast<std::uint16_t>(scheme));
+    }
+    for (auto scheme : {0x0401, 0x0501, 0x0601, 0x0603, 0x0806, 0x080b})
+    {
+        integer(algorithms, 2, scheme);
+    }
+    buffer list;
+    vector(list, 2, algorithms);
+    extension(extensions, 50, list);
+}
 
 std::uint16_t suite_id(cipher c)
 {
@@ -95,10 +113,7 @@ struct handshake13::implementation
     std::uint16_t grease_suite = 0, grease_group = 0, grease_signature = 0, grease_version = 0;
     std::uint8_t grease_psk_mode = 0;
     bool cookie_echoed = false;
-    // A server may ask for a client certificate. PACE offers none and answers with an empty Certificate,
-    // leaving the decision to the server (RFC 8446 section 4.4.2.4).
-    bool certificate_requested = false;
-    buffer certificate_request_context;
+    std::optional<certificate_request_fields> client_request;
     bool retried = false;
     std::optional<group> retry_group;
     buffer cookie, first_hello_identity;
@@ -133,9 +148,13 @@ struct handshake13::implementation
         {
             throw std::invalid_argument("TLS client requires a peer identity");
         }
-        if (client)
+        if (client || configuration.require_client_certificate)
         {
             prepare_verification(configuration);
+        }
+        if (!client && configuration.require_client_certificate)
+        {
+            configuration.tickets.reset();
         }
         if (!client && !configuration.identity && !configuration.select_identity)
         {
@@ -353,10 +372,10 @@ struct handshake13::implementation
         return hmac(algorithm(), key, transcript_hash());
     }
 
-    buffer signed_message() const
+    buffer signed_message(bool from_client) const
     {
         buffer result(64, 0x20);
-        append(result, text("TLS 1.3, server CertificateVerify"));
+        append(result, text(from_client ? "TLS 1.3, client CertificateVerify" : "TLS 1.3, server CertificateVerify"));
         result.push_back(0);
         append(result, transcript_hash());
         return result;
@@ -707,18 +726,7 @@ struct handshake13::implementation
         algorithm_extension(extensions, 13, signatures, grease_signature);
         // X.509 is the only negotiated certificate representation.
         // RFC 7250 omits server_certificate_type when X.509 is the only supported type.
-        buffer cert_signatures;
-        for (auto scheme : signatures)
-        {
-            integer(cert_signatures, 2, static_cast<std::uint16_t>(scheme));
-        }
-        for (auto scheme : {0x0401, 0x0501, 0x0601})
-        {
-            integer(cert_signatures, 2, scheme);
-        }
-        buffer certificates;
-        vector(certificates, 2, cert_signatures);
-        extension(extensions, 50, certificates);
+        certificate_signature_extension(extensions);
 #if defined(PACE_TLS_ZLIB) || defined(PACE_TLS_BROTLI)
         extension(extensions, 27, buffer{2, 0, static_cast<std::uint8_t>(certificate_encoding)});
 #endif
@@ -1152,6 +1160,15 @@ struct handshake13::implementation
         result.push_back(emit(encryption_level::handshake, 8, body));
         if (!resumed)
         {
+            if (configuration.require_client_certificate)
+            {
+                buffer request_extensions;
+                algorithm_extension(request_extensions, 13, signatures);
+                certificate_signature_extension(request_extensions);
+                body = {0}; // The initial handshake uses an empty request context.
+                vector(body, 2, request_extensions);
+                result.push_back(emit(encryption_level::handshake, 13, body));
+            }
             buffer chain;
             for (const auto& cert : configuration.identity->chain())
             {
@@ -1180,12 +1197,19 @@ struct handshake13::implementation
             }
             body.clear();
             integer(body, 2, static_cast<std::uint16_t>(selected_signature));
-            vector(body, 2, configuration.identity->sign(selected_signature, signed_message()));
+            vector(body, 2, configuration.identity->sign(selected_signature, signed_message(false)));
             result.push_back(emit(encryption_level::handshake, 15, body));
         }
         result.push_back(emit(encryption_level::handshake, 20, finished(server_hs)));
         application_keys();
-        state = early_accepted && !configuration.quic_parameters ? phase::early_end : phase::client_finished;
+        if (configuration.require_client_certificate)
+        {
+            state = phase::client_certificate;
+        }
+        else
+        {
+            state = early_accepted && !configuration.quic_parameters ? phase::early_end : phase::client_finished;
+        }
         return result;
     }
 
@@ -1440,6 +1464,31 @@ struct handshake13::implementation
         }
     }
 
+    void send_client_certificate(flight& output, const certificate_request_fields& request)
+    {
+        auto selected = choose_client_certificate(configuration, request.view(), signatures);
+        buffer chain;
+        if (selected)
+        {
+            for (const auto& cert : selected->identity->chain())
+            {
+                vector(chain, 3, cert);
+                vector(chain, 2, {});
+            }
+        }
+        buffer body;
+        vector(body, 1, request.context);
+        vector(body, 3, chain);
+        output.push_back(emit(encryption_level::handshake, 11, body));
+        if (selected)
+        {
+            body.clear();
+            integer(body, 2, static_cast<std::uint16_t>(selected->scheme));
+            vector(body, 2, selected->identity->sign(selected->scheme, signed_message(true)));
+            output.push_back(emit(encryption_level::handshake, 15, body));
+        }
+    }
+
     flight consume(encryption_level level, bytes message)
     {
         reader frame(message);
@@ -1450,6 +1499,10 @@ struct handshake13::implementation
         {
             accept_ticket(in);
             return {};
+        }
+        if (state == phase::connected && type == 13)
+        {
+            reject("post-handshake client authentication is unsupported", wire::alert_description::unexpected_message);
         }
         if (state == phase::early_end && type == 5 && level == encryption_level::early_data && in.empty())
         {
@@ -1494,46 +1547,44 @@ struct handshake13::implementation
             state = phase::certificate_verify;
         }
 #endif
-        else if (client_side && state == phase::certificate && type == 13 && !certificate_requested)
+        else if (client_side && state == phase::certificate && type == 13 && !client_request)
         {
-            certificate_request_context = copy(in.vector(1));
-            bool signatures_listed = false;
-            extensions(
-                in,
-                [&](std::uint16_t extension_type, bytes value)
-                {
-                    if (extension_type == 13)
-                    {
-                        reader list(value);
-                        signatures_listed = !list16(list.vector(2)).empty();
-                        list.end();
-                    }
-                }
-            );
-            in.end();
-            if (!signatures_listed)
-            {
-                reject("CertificateRequest without signature_algorithms", wire::alert_description::missing_extension);
-            }
-            certificate_requested = true;
+            client_request = read_certificate_request13(in);
         }
         else if (state == phase::certificate && type == 11)
         {
             accept_certificate(in);
             state = phase::certificate_verify;
         }
-        else if (state == phase::certificate_verify && type == 15)
+        else if (state == phase::client_certificate && type == 11)
+        {
+            wire::read_certificate_message(in, false, peer_chain, peer_ocsp);
+            if (peer_chain.empty())
+            {
+                reject("client certificate required", wire::alert_description::certificate_required);
+            }
+            peer_leaf = parse_peer_leaf(peer_chain);
+            authenticate_client(configuration, peer_chain, peer_leaf.get());
+            state = phase::client_certificate_verify;
+        }
+        else if ((state == phase::certificate_verify || state == phase::client_certificate_verify) && type == 15)
         {
             auto scheme = static_cast<signature>(in.integer(2));
             auto sig = in.vector(2);
             in.end();
             if (!contains(signatures, scheme)
-                || !crypto::detail::verify_handshake_signature(peer_leaf.get(), scheme, signed_message(), sig, false))
+                || !crypto::detail::verify_handshake_signature(
+                    peer_leaf.get(),
+                    scheme,
+                    signed_message(!client_side),
+                    sig,
+                    false
+                ))
             {
                 reject("invalid TLS CertificateVerify", wire::alert_description::decrypt_error);
             }
             crypto::detail::recycle_leaf(std::move(peer_leaf), peer_chain.front());
-            state = phase::server_finished;
+            state = client_side ? phase::server_finished : phase::client_finished;
         }
         else if ((state == phase::server_finished || state == phase::client_finished) && type == 20)
         {
@@ -1555,12 +1606,9 @@ struct handshake13::implementation
                 {
                     output.push_back(emit(encryption_level::early_data, 5, {}));
                 }
-                if (certificate_requested)
+                if (client_request)
                 {
-                    buffer empty;
-                    vector(empty, 1, certificate_request_context);
-                    vector(empty, 3, {});
-                    output.push_back(emit(encryption_level::handshake, 11, empty));
+                    send_client_certificate(output, *client_request);
                 }
                 output.push_back(emit(encryption_level::handshake, 20, finished(client_hs)));
                 resumption_keys();
@@ -1738,6 +1786,12 @@ std::string_view handshake13::received_server_name() const noexcept
 std::string_view handshake13::alpn() const noexcept
 {
     return impl_->selected_alpn;
+}
+
+const crypto::certificate_chain& handshake13::peer_certificates() const noexcept
+{
+    static const crypto::certificate_chain empty;
+    return connected() ? impl_->peer_chain : empty;
 }
 
 std::optional<crypto::bytes> handshake13::received_quic_parameters() const noexcept

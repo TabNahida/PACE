@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-func exchange(shim, fixtures string, paceIsServer bool, version uint16, group tls.CurveID, cipher uint16, ech bool) error {
+func exchange(shim, fixtures string, paceIsServer bool, version uint16, group tls.CurveID, cipher uint16, ech, clientAuth bool) error {
 	cert := filepath.Join(fixtures, "localhost.pem")
 	key := filepath.Join(fixtures, "localhost-key.pem")
 	root := filepath.Join(fixtures, "ca.pem")
@@ -64,7 +64,23 @@ func exchange(shim, fixtures string, paceIsServer bool, version uint16, group tl
 	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
 		return err
 	}
-	args := []string{"-port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), "-shim-id", "42", "-resume-count", "1"}
+	args := []string{"-port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), "-shim-id", "42"}
+	rounds := 2
+	if clientAuth {
+		rounds = 1
+		config.ClientAuth = tls.RequireAndVerifyClientCert
+		config.ClientCAs = x509.NewCertPool()
+		clientCA, err := os.ReadFile(filepath.Join(fixtures, "client-ca.pem"))
+		if err != nil {
+			return err
+		}
+		if !config.ClientCAs.AppendCertsFromPEM(clientCA) {
+			return fmt.Errorf("invalid test client CA")
+		}
+		args = append(args, "-cert-file", filepath.Join(fixtures, "client-ecdsa.pem"), "-key-file", filepath.Join(fixtures, "client-ecdsa-key.pem"))
+	} else {
+		args = append(args, "-resume-count", "1")
+	}
 	if paceIsServer {
 		args = append(args, "-server", "-cert-file", cert, "-key-file", key)
 	} else {
@@ -114,7 +130,7 @@ func exchange(shim, fixtures string, paceIsServer bool, version uint16, group tl
 			_ = cmd.Wait()
 		}
 	}()
-	for round := 0; round < 2; round++ {
+	for round := 0; round < rounds; round++ {
 		socket, err := listener.Accept()
 		if err != nil {
 			return err
@@ -137,6 +153,9 @@ func exchange(shim, fixtures string, paceIsServer bool, version uint16, group tl
 			return err
 		}
 		state := peer.ConnectionState()
+		if clientAuth && len(state.VerifiedChains) == 0 {
+			return fmt.Errorf("missing verified client chain")
+		}
 		if state.CurveID != group || state.CipherSuite != cipher || state.ECHAccepted != ech || state.Version != version || state.DidResume != (round == 1) {
 			return fmt.Errorf("round=%d negotiated version=%x suite=%x group=%v resumed=%t ECH=%t", round, state.Version, state.CipherSuite, state.CurveID, state.DidResume, state.ECHAccepted)
 		}
@@ -227,7 +246,7 @@ func matrix(shim, fixtures string) error {
 					for _, ech := range echModes {
 						for _, server := range []bool{false, true} {
 							label := fmt.Sprintf("identity=%s version=%x suite=%x group=%v ech=%t pace_server=%t", identity.name, version, suite, group, ech, server)
-							if err = exchange(shim, certs, server, version, group, suite, ech); err != nil {
+							if err = exchange(shim, certs, server, version, group, suite, ech, false); err != nil {
 								return fmt.Errorf("%s: %w", label, err)
 							}
 							fmt.Printf("PASS %s full+resumed\n", label)
@@ -236,6 +255,15 @@ func matrix(shim, fixtures string) error {
 				}
 			}
 		}
+	}
+	for _, pair := range []struct{ version, cipher uint16 }{
+		{tls.VersionTLS12, tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		{tls.VersionTLS13, tls.TLS_AES_128_GCM_SHA256},
+	} {
+		if err = exchange(shim, fixtures, false, pair.version, tls.X25519, pair.cipher, false, true); err != nil {
+			return fmt.Errorf("client certificate version=%x: %w", pair.version, err)
+		}
+		fmt.Printf("PASS verified PACE client certificate version=%x\n", pair.version)
 	}
 	return nil
 }

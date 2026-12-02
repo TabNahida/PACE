@@ -384,13 +384,12 @@ int main(int argc, char** argv)
                 return 89;
             }
         }
+        if (o.server || !o.chain.empty())
+        {
+            cfg.identity = crypto::credentials::from_pem_files(o.chain, o.key);
+        }
         if (o.server)
         {
-            auto key = load(o.key);
-            cfg.identity = std::make_shared<crypto::credentials>(
-                crypto::certificates_from_pem(load(o.chain)),
-                crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
-            );
             cfg.tickets = std::make_shared<tls::ticket_keys>();
             if (!o.expect_sni.empty())
             {

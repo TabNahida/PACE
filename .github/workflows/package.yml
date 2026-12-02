@@ -48,3 +48,13 @@ jobs:
         run: |
           xmake run -P . consumer
           if [[ "$PACE_PACKAGE_CONFIGS" == *modules=true* ]]; then xmake run -P . module_consumer; fi
+      - name: Link a consumer against the published beta
+        if: matrix.id == 'linux-default'
+        working-directory: tests/package
+        env:
+          PACE_PACKAGE_VERSION: '1.0.0-beta.1'
+          PACE_PACKAGE_CONFIGS: 'http1=false,http_client=false,websocket=false,http3=true'
+        run: |
+          unset PACE_PACKAGE_SOURCEDIR
+          xmake f -P . -c -m release -o build/pinned -y
+          xmake -P . -y consumer

@@ -691,7 +691,7 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
 }
 #endif
 #ifdef PACE_HAS_HTTP3
-task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dropped)
+task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dropped_probe, bool& dropped_oversize)
 {
     std::optional<udp::endpoint> client;
     for (;;)
@@ -699,7 +699,7 @@ task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dro
         auto packet = co_await socket.receive();
         if (packet.data.size() > 1252)
         {
-            dropped = true;
+            dropped_oversize = true;
             continue;
         }
         if (packet.sender.port == proxy.port)
@@ -712,35 +712,103 @@ task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dro
         else
         {
             client = packet.sender;
+            if (!dropped_probe && packet.data.size() == 1252
+                && (static_cast<unsigned char>(packet.data.front()) & 0x80) == 0)
+            {
+                dropped_probe = true;
+                continue;
+            }
             co_await socket.send(std::move(packet.data), proxy);
         }
     }
 }
 
-TEST_CASE("QUIC discovers the DATAGRAM capacity of a 1280-byte IPv4 path")
+TEST_CASE("HTTP/3 through IPv4 and IPv6 MASQUE waits for a lost first MTU probe")
 {
+    bool ipv6 = false;
+    SUBCASE("1280-byte IPv4 path")
+    {
+    }
+    SUBCASE("1300-byte IPv6 path")
+    {
+        ipv6 = true;
+    }
     pace::run(
-        [](io_context& io) -> task<void>
+        [ipv6](io_context& io) -> task<void>
         {
             quic_configs config;
-            auto proxy_listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
+            const auto* local = ipv6 ? "::1" : "127.0.0.1";
+            const auto* authority = ipv6 ? "[::1]" : "127.0.0.1";
+            auto proxy_security = config.server;
+            auto proxy_trust = config.client;
+            if (ipv6)
+            {
+                const auto certs = test::certificates();
+                proxy_security.identity = crypto::credentials::from_pem_files(
+                    (certs / "a.example.pem").string(),
+                    (certs / "a.example-key.pem").string()
+                );
+                proxy_trust.trust = proxy_trust.trust->with_roots_from_pem_file((certs / "sni-ca.pem").string());
+            }
+            auto proxy_listener = quic::listen(io, {local, 0}, proxy_security);
             auto origin = quic::listen(io, {"127.0.0.1", 0}, config.server);
-            auto link = udp::bind(io, {"127.0.0.1", 0});
+            auto link = udp::bind(io, {local, 0});
             const auto proxy_endpoint = proxy_listener.local_endpoint();
-            proxy::chain route({"masque://127.0.0.1:" + std::to_string(link.local_endpoint().port)});
-            route.quic_trust = &config.client;
+            proxy::chain route(
+                {std::string("masque://") + authority + ":" + std::to_string(link.local_endpoint().port)}
+            );
+            route.quic_trust = &proxy_trust;
+            route.quic_transport.set_versions({1});
+            quic::transport_options origin_transport;
+            constexpr std::uint32_t v2 = 0x6b3343cf;
+            origin_transport.set_versions({v2});
             proxy::connect_udp_options options;
             options.authorize = [](const proxy::access_request& req)
             { return proxy::access_decision{.allow = req.target.host == "127.0.0.1"}; };
-            bool dropped = false;
+            bool dropped_probe = false, dropped_oversize = false;
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&]
                                       { return http3::serve(proxy_listener, proxy::connect_udp(std::move(options))); });
-                    (void)group.spawn([&] { return limit_path(link, proxy_endpoint, dropped); });
-                    co_await exercise_inner_quic(group, origin, config.client, route);
-                    test::require(dropped, "the path did not drop a probe above its MTU");
+                    (void)group.spawn([&]
+                                      { return limit_path(link, proxy_endpoint, dropped_probe, dropped_oversize); });
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        {
+                            for (;;)
+                            {
+                                auto peer = co_await origin.accept();
+                                CHECK(peer.negotiated_version() == v2);
+                                (void)group.spawn(
+                                    http3::serve_connection(
+                                        std::move(peer),
+                                        http::make_handler([] { return http::text("tunneled QUIC"); })
+                                    )
+                                );
+                            }
+                        }
+                    );
+                    const auto url = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port) + "/";
+                    const auto response = co_await http3::async_get(
+                        io,
+                        config.client,
+                        url,
+                        {.proxy = &route, .quic_transport = &origin_transport}
+                    );
+                    CHECK(response.body == "tunneled QUIC");
+                    CHECK(dropped_probe);
+                    CHECK(dropped_oversize);
+#ifdef PACE_HAS_HTTP_CLIENT
+                    http::pool_options pool_settings;
+                    pool_settings.version = http::protocol::http3;
+                    pool_settings.http3_tls = config.client;
+                    pool_settings.http3_transport = origin_transport;
+                    pool_settings.proxy = route;
+                    http::client pool(io, std::move(pool_settings));
+                    const auto pooled = co_await pool.get(url);
+                    CHECK(pooled.body == "tunneled QUIC");
+#endif
                     group.cancel();
                 },
                 {.deadline = deadline::after(5s)}

@@ -1,4 +1,4 @@
-<!-- source-hash: 68ce0d44cffc -->
+<!-- source-hash: c520495772d4 -->
 # 用 CONNECT-UDP 代理 UDP
 
 [English](connect-udp.md) · [指南](README.zh.md)
@@ -38,7 +38,16 @@ HTTP/3 在双方都启用时使用 QUIC DATAGRAM，否则使用 Capsule。`uses_
 
 如需经代理查询 DNS，把 `dns::options::servers` 设为明确的数字地址，并设置
 `dns::options::upstream = proxy::udp_dns_transport(route)`。访问 HTTP/3 源站时，在 HTTP/3 URL 选项中传入
-`.proxy = &route`，并独立配置源站的 QUIC 信任。内层 QUIC 开始握手前，隧道两个方向的 UDP 载荷上限都须达到 1200 字节。
+`.proxy = &route`。传入源站的 TLS 配置，并按需通过 `limits::quic_transport` 或 `pool_options::http3_transport`
+指定源站的 QUIC 传输选项。外层 MASQUE 支持 IPv4 和 IPv6。
+
+隧道两个方向都必须能传输 1200 字节的内层 UDP 载荷。如果外层 QUIC DATAGRAM 的容量取决于路径 MTU 探测，
+PACE 会在代理请求预算内等待传输事件（`route.limits.request`，默认 10 秒）。对端通告的上限不足时返回
+`message_size`，用完请求预算时返回 `timed_out`。
+
+外层首次增大探测报文时，UDP 载荷目标为 1252 字节。仅计基本首部时，IPv4 需要 1280 字节的 IP MTU，IPv6 需要
+1300 字节。若 IPv6 路径 MTU 只有 1280 字节，UDP 载荷仅剩 1232 字节，低于 PACE 为 1200 字节内层载荷、
+QUIC DATAGRAM 和 CONNECT-UDP 帧开销预留的保守上限。这样的路径可以使用 HTTP Datagram 胶囊承载内层 QUIC 报文。
 
 ## 提供 UDP 代理服务
 

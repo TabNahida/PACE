@@ -1,6 +1,9 @@
 #include <pace/quic/engine_impl.hpp>
 #include <pace/quic/testing.hpp>
 #include <pace/runtime.hpp>
+#if defined(PACE_HAS_HTTP3) && defined(PACE_HAS_HTTP_CLIENT)
+#include <pace/http_client/client.hpp>
+#endif
 #include "quic/driver.hpp"
 #include "quic/transport/state.hpp"
 #include "support/pace_test.hpp"
@@ -715,6 +718,74 @@ TEST_CASE("a cached NEW_TOKEN validates the next connection from a new client po
         }
     );
 }
+
+#if defined(PACE_HAS_HTTP3) && defined(PACE_HAS_HTTP_CLIENT)
+TEST_CASE("HTTP/3 URL calls and client pools share v2 transport settings and a Retry token cache")
+{
+    network_log::clear(false);
+    settings config;
+    config.server.alpn = {"h3"};
+    config.client.alpn = {"h3"};
+    config.server_transport.require_retry(true);
+    constexpr std::uint32_t v2 = 0x6b3343cf;
+    config.client_transport.set_versions({v2});
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::basic_endpoint<policies> server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto url = "https://127.0.0.1:" + std::to_string(server.local_endpoint().port) + "/";
+            unsigned accepted = 0;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (;;)
+                            {
+                                auto peer = co_await server.accept();
+                                ++accepted;
+                                CHECK(peer.negotiated_version() == v2);
+                                (void)group.spawn(
+                                    pace::http3::serve_connection(
+                                        std::move(peer),
+                                        pace::http::make_handler([] { return pace::http::text("ok"); })
+                                    )
+                                );
+                            }
+                        }
+                    );
+                    const auto first = co_await pace::http3::async_get(
+                        io,
+                        config.client,
+                        url,
+                        {.quic_transport = &config.client_transport}
+                    );
+                    REQUIRE(first.body == "ok");
+                    const auto retries = network_log::retries;
+                    REQUIRE(retries > 0);
+                    pace::http::client pool(
+                        io,
+                        {.version = pace::http::protocol::http3,
+                         .http3_tls = config.client,
+                         .http3_transport = config.client_transport,
+                         .max_idle_connections = 0}
+                    );
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        const auto response = co_await pool.get(url);
+                        CHECK(response.body == "ok");
+                    }
+                    CHECK(accepted == 3);
+                    CHECK(network_log::retries == retries);
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(5s)}
+            );
+        }
+    );
+}
+#endif
 
 TEST_CASE("native QUIC times out idle streams and retains a shared listener")
 {

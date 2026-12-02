@@ -3,6 +3,7 @@
 #include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>
 #include "support/pace_test.hpp"
+#include "tls/authentication.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -45,6 +46,29 @@ config server_config()
         bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
     );
     return result;
+}
+
+std::shared_ptr<const credentials> client_credentials(std::string_view kind)
+{
+    const auto name = "client-" + std::string(kind);
+    const auto key = fixture((name + "-key.pem").c_str());
+    const auto pem = fixture((name + ".pem").c_str()) + fixture("client-ca.pem");
+    return std::make_shared<credentials>(
+        certificates_from_pem(pem),
+        bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
+    );
+}
+
+session_output connect_sessions(session& client, session& server)
+{
+    auto client_flight = client.start();
+    session_output output;
+    for (int i = 0; i < 5 && !client_flight.empty(); ++i)
+    {
+        output = server.receive(client_flight);
+        client_flight = client.receive(output.outbound).outbound;
+    }
+    return output;
 }
 
 struct peer
@@ -300,6 +324,150 @@ TEST_CASE("a native client answers an optional CertificateRequest with an empty 
 {
     interop(true, "X25519", false, nullptr, false, {}, true);
     interop(true, "X25519", false, "ECDHE-ECDSA-AES128-GCM-SHA256", false, {}, true);
+}
+
+TEST_CASE("native TLS authenticates ECDSA, RSA-PSS and Ed25519 client certificates")
+{
+    for (auto version : {protocol_version::tls12, protocol_version::tls13})
+    {
+        for (auto* kind : {"ecdsa", "rsa-pss", "ed25519"})
+        {
+            CAPTURE(static_cast<int>(version));
+            CAPTURE(kind);
+            auto cc = client_config();
+            auto sc = server_config();
+            auto identity = client_credentials(kind);
+            cc.version = sc.version = version;
+            cc.select_client_identity = [&](const client_certificate_request& request)
+            {
+                CHECK_FALSE(request.signature_algorithms.empty());
+                CHECK(request.certificate_types.empty() == (version == protocol_version::tls13));
+                CHECK(request.signature_algorithms_cert.empty() == (version == protocol_version::tls12));
+                return identity;
+            };
+            auto trust = std::make_shared<trust_store>(false);
+            trust->add_root(identity->chain().back());
+            sc.trust = std::move(trust);
+            sc.require_client_certificate = true;
+            auto client = session::client(cc, "localhost");
+            auto server = session::server(sc);
+            CHECK(server.peer_certificates().empty());
+            CHECK(connect_sessions(client, server).application.empty());
+            REQUIRE(client.connected());
+            REQUIRE(server.connected());
+            CHECK(server.peer_certificates() == identity->chain());
+            const buffer ping{1, 2, 3};
+            CHECK(server.receive(client.write(ping)).application == ping);
+        }
+    }
+}
+
+TEST_CASE("native TLS verifies required client certificates with trust, pins or a callback")
+{
+    for (auto version : {protocol_version::tls12, protocol_version::tls13})
+    {
+        auto cc = client_config();
+        auto sc = server_config();
+        cc.version = sc.version = version;
+        cc.identity = client_credentials("ecdsa");
+        sc.require_client_certificate = true;
+        sc.trust = std::make_shared<trust_store>(false);
+        auto client = session::client(cc, "localhost");
+        auto untrusted = session::server(sc);
+        CHECK_THROWS_AS(connect_sessions(client, untrusted), std::system_error);
+        CHECK_FALSE(untrusted.connected());
+        CHECK(untrusted.peer_certificates().empty());
+
+        std::array<std::uint8_t, 32> pin{};
+        std::ranges::copy(public_key_digest(cc.identity->chain().front()), pin.begin());
+        sc.spki_pin = pin;
+        client = session::client(cc, "localhost");
+        auto pinned = session::server(sc);
+        connect_sessions(client, pinned);
+        CHECK(pinned.connected());
+
+        sc.spki_pin.reset();
+        sc.verify_peer = [&](const certificate_chain& chain) { return chain == cc.identity->chain(); };
+        client = session::client(cc, "localhost");
+        auto callback = session::server(sc);
+        connect_sessions(client, callback);
+        CHECK(callback.connected());
+    }
+}
+
+TEST_CASE("TLS 1.3 checks the certificate signature list independently of CertificateVerify")
+{
+    config settings;
+    settings.identity = client_credentials("ed25519");
+    constexpr std::array offered{signature::ed25519};
+    constexpr std::array<std::uint16_t, 1> proof{0x0807};
+    constexpr std::array<std::uint16_t, 1> ecdsa_sha256{0x0403};
+    constexpr std::array<std::uint16_t, 1> ecdsa_sha384{0x0503};
+    CHECK(choose_client_certificate(settings, {{}, proof, ecdsa_sha256, {}}, offered).has_value());
+    CHECK_FALSE(choose_client_certificate(settings, {{}, proof, ecdsa_sha384, {}}, offered).has_value());
+    CHECK_FALSE(choose_client_certificate(settings, {{}, ecdsa_sha256, ecdsa_sha256, {}}, offered).has_value());
+}
+
+TEST_CASE("native TLS interoperates with a libssl server requesting client certificates")
+{
+    for (bool tls12 : {false, true})
+    {
+        for (bool match : {false, true})
+        {
+            CAPTURE(tls12);
+            CAPTURE(match);
+            peer other(true, "X25519:P-256", {}, {}, tls12, "ECDHE-ECDSA-AES128-GCM-SHA256");
+            REQUIRE(SSL_set1_sigalgs_list(other.ssl.get(), "ecdsa_secp256r1_sha256") == 1);
+            const auto ca = (pace::test::certificates() / "client-ca.pem").string();
+            REQUIRE(SSL_CTX_load_verify_locations(other.ctx.get(), ca.c_str(), nullptr) == 1);
+            SSL_set_client_CA_list(other.ssl.get(), SSL_load_client_CA_file(ca.c_str()));
+            SSL_set_verify(other.ssl.get(), SSL_VERIFY_PEER | (match ? SSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0), nullptr);
+            auto cc = client_config();
+            cc.version = tls12 ? protocol_version::tls12 : protocol_version::tls13;
+            auto identity = client_credentials(match ? "ecdsa" : "ed25519");
+            cc.select_client_identity = [&](const client_certificate_request& request)
+            {
+                CHECK(request.authorities.size() == 1);
+                CHECK(std::ranges::find(request.signature_algorithms, 0x0403) != request.signature_algorithms.end());
+                return identity;
+            };
+            auto client = session::client(cc, "localhost");
+            other.put(client.start());
+            for (int i = 0; i < 6 && !(client.connected() && SSL_is_init_finished(other.ssl.get())); ++i)
+            {
+                const int result = SSL_do_handshake(other.ssl.get());
+                INFO(std::string(ERR_error_string(ERR_peek_last_error(), nullptr)));
+                REQUIRE((result == 1 || SSL_get_error(other.ssl.get(), result) == SSL_ERROR_WANT_READ));
+                other.put(client.receive(other.take()).outbound);
+            }
+            CHECK(client.connected());
+            REQUIRE(SSL_is_init_finished(other.ssl.get()));
+            CHECK((SSL_get0_peer_certificate(other.ssl.get()) != nullptr) == match);
+        }
+    }
+}
+
+TEST_CASE("native PEM file loaders report protocol errors for invalid files and mismatched keys")
+{
+    const auto cert = (pace::test::certificates() / "localhost.pem").string();
+    const auto bad = (pace::test::certificates() / "README.md").string();
+    const auto other_key = (pace::test::certificates() / "a.example-key.pem").string();
+    const auto require_protocol_error = [](auto load)
+    {
+        try
+        {
+            load();
+            FAIL("invalid TLS credential file accepted");
+        }
+        catch (const std::system_error& error)
+        {
+            CHECK(error.code() == std::errc::protocol_error);
+        }
+    };
+    require_protocol_error([&] { credentials::from_pem_files(cert, bad); });
+    require_protocol_error([&] { credentials::from_pem_files(bad, other_key); });
+    require_protocol_error([&] { credentials::from_pem_files(cert, other_key); });
+    require_protocol_error([&] { trust_store(false).with_roots_from_pem_file(bad); });
 }
 
 TEST_CASE("a rejecting HelloRetryRequest authenticates the outer transcript before reporting ECH retry")

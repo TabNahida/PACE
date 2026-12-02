@@ -217,9 +217,14 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 ```
 
 Each call sends one request on the winning QUIC connection and returns its response. Only `https://` URLs are
-accepted. The default is system trust. A `tls::config` supplies trust, pins, verification callbacks, ECH, tickets
-and key logging. The URL client sets ALPN to `h3`. On the server, pass a `tls::config` with ALPN `{"h3"}` to
-`quic::listen`. Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
+accepted. The default is system trust. A `tls::config` supplies trust, pins, verification callbacks, ECH, tickets,
+client credentials and key logging. The URL client sets ALPN to `h3`. On the server, pass a `tls::config` with
+ALPN `{"h3"}` to `quic::listen`. Set `require_client_certificate` there for mutual TLS.
+[Client certificates](../tls/README.md#client-certificates)
+
+Set `limits::quic_transport` for origin QUIC settings such as a version restriction. The options are borrowed
+until the call completes. Reuse the options to share the address-validation token cache across calls.
+Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
 calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
 called inside a PACE context.
@@ -231,6 +236,7 @@ HTTPS records. The pool races ready connections, so QUIC needs enough stream cre
 and QPACK streams. The native QUIC TLS backend inherits the TCP trust policy when it can apply the same
 settings. The pool uses TCP when it cannot carry the policy unless the caller supplies `http3_tls`. DNS-only ECH bindings require an ECH-capable route. The pool authenticates alternatives
 using the original HTTPS host and can retry eligible requests on TCP after a QUIC failure or HTTP 421.
+Set `pool_options::http3_transport` for the pool's origin QUIC settings.
 [DNS over HTTPS](../dns/README.md#dns-over-https) also supports reusable HTTP/3 connections and limits
 the time spent waiting for initial stream credit.
 

@@ -247,6 +247,19 @@ std::size_t datagram_access::max_receive_payload_size(const datagram_tunnel& tun
     return capsule_payload_limit;
 }
 
+task<bool> datagram_access::wait_payload_size(const datagram_tunnel& tunnel, std::size_t minimum)
+{
+    while (tunnel.max_payload_size() < minimum)
+    {
+        if (!tunnel.uses_quic_datagrams() || tunnel.state_->inbox->quic_send_ceiling() < minimum)
+        {
+            co_return false;
+        }
+        co_await tunnel.state_->inbox->quic_wait();
+    }
+    co_return true;
+}
+
 void datagram_access::prepare(request& outgoing)
 {
     if (outgoing.method != "CONNECT" || outgoing.connect_protocol.empty() || !outgoing.body.empty()

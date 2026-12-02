@@ -38,8 +38,18 @@ while the route is in use. Set `route.quic_transport` to tune the outer MASQUE c
 
 To use your DNS resolver through the route, set `dns::options::servers` to an explicit numeric DNS endpoint
 and `dns::options::upstream = proxy::udp_dns_transport(route)`. For an HTTP/3 origin, pass `.proxy = &route`
-in the HTTP/3 URL options and keep the origin's QUIC trust configuration separate. The tunnel must carry at
-least 1,200 bytes per UDP payload in each direction before the inner QUIC handshake starts.
+in the HTTP/3 URL options. Pass the origin's TLS configuration and, if needed, set `limits::quic_transport`
+or `pool_options::http3_transport` for its QUIC settings. The outer MASQUE hop supports IPv4 and IPv6.
+
+The tunnel must carry a 1,200-byte inner UDP payload in each direction. When outer QUIC DATAGRAM capacity
+depends on path MTU discovery, PACE waits for transport events within the proxy request budget
+(`route.limits.request`, 10 seconds by default). A peer limit below the required size gives `message_size`.
+Exhausting the request budget gives `timed_out`.
+
+The first larger outer probe targets a 1,252-byte UDP payload. This fits an IP MTU of 1,280 bytes on IPv4
+or 1,300 bytes on IPv6 with basic headers. An IPv6 path limited to 1,280 bytes leaves only 1,232 UDP payload
+bytes, which is below PACE's conservative budget for 1,200 bytes of inner payload plus QUIC DATAGRAM and
+CONNECT-UDP framing. HTTP Datagram capsules can carry an inner QUIC packet on such paths.
 
 ## Serve a UDP proxy
 

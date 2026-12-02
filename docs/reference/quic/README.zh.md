@@ -1,4 +1,4 @@
-<!-- source-hash: 542c71713ab0 -->
+<!-- source-hash: 83a0fdd18fc4 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -167,7 +167,8 @@ UDP 载荷上限，单位为字节，不含 IP 和 UDP 头。`connection.max_dat
 封装开销，并受对端 DATAGRAM 帧上限约束。在连接或监听前调用
 `transport_options::set_max_datagram_frame_size(n)` 可调整接收帧上限。
 
-每条新路径从 1200 字节开始探测。IPv4 的搜索上限为 1472 字节，IPv6 为 1452 字节，对端声明的
+每条新路径从 1200 字节开始探测。首次增大探测报文时，UDP 载荷目标为 1252 字节，以预留 CONNECT-UDP 的开销。
+IPv4 的搜索上限为 1472 字节，IPv6 为 1452 字节，对端声明的
 UDP 载荷上限更小时取较小值。同一尺寸连续三次探测失败后会缩小搜索范围。结果低于上限时，
 十分钟后重新尝试增大。大数据包连续丢失时回退到 1200 字节并重新探测，可靠流数据按新上限重新分段，
 排队中的超长 DATAGRAM 会被丢弃。单独丢失探测包不会缩小拥塞窗口。使用自定义包变换或套接字无法禁止
@@ -345,6 +346,9 @@ int main()
 与未加密私钥；私钥必须与叶证书匹配。客户端默认使用系统信任库，可用
 `crypto::trust_store::system_default()->with_roots_from_pem_file(path)` 添加信任根。
 
+使用双向 TLS 时，在客户端设置 `identity` 或 `select_client_identity`，在服务端设置 `require_client_certificate`
+并配置客户端验证策略。[客户端证书](../tls/README.zh.md#客户端证书)
+
 `tls::config::alpn` 为空时使用 `{"pace-quic"}`。每个标识符占 1–255 字节，编码后的列表最多 65535 字节。
 服务端按自己的顺序选择第一个客户端也提供的协议；没有交集时握手失败。`connection::selected_protocol()` 返回协商结果。
 
@@ -368,12 +372,15 @@ public:
     task<stream> accept_stream();
     io_context& context() const noexcept;
     std::string selected_protocol() const;
+    const crypto::certificate_chain& peer_certificates() const noexcept;
     bool is_open() const noexcept;
     void close(std::uint64_t application_error = 0) noexcept;
 };
 ```
 
 客户端连接，或由 `listener::accept()` 返回的连接。只能移动。
+
+`peer_certificates()` 在认证完成后返回对端的 DER 证书链，叶证书在前。证书链归连接所有。
 
 - `connection(io, config)` 在 `io` 上创建一个尚未连接的客户端，绑定到临时 UDP 端口。`config` 必须是客户端
   TLS 配置。
@@ -552,7 +559,8 @@ task<connection> connect(tls::config configuration, udp::endpoint peer, std::str
 ## 经 CONNECT-UDP 传输 QUIC
 
 HTTP/3 URL 客户端可通过以 CONNECT-UDP 结尾的 `proxy::chain` 向源站发送 QUIC 数据包。
-QUIC 使用注入式数据包 I/O。外层 MASQUE 连接的传输选项可通过 `chain::quic_transport` 设置。
+QUIC 通过 IPv4 或 IPv6 使用注入式数据包 I/O。外层 MASQUE 的传输选项由 `chain::quic_transport` 设置。
+源站连接使用 URL 调用的 `http3::limits::quic_transport`，或统一客户端的 `http::pool_options::http3_transport`。
 
-内层握手前，PACE 检查发送路径和两个方向通告的 DATAGRAM 帧上限，并扣除帧开销。载荷上限不足时返回
-`message_size`。参见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。
+内层握手前，PACE 检查发送路径和两个方向通告的 DATAGRAM 帧上限，并扣除帧开销。通告的上限不足时返回
+`message_size`。发送路径仍在探测时，可以使用代理请求的剩余时间。[CONNECT-UDP](../../guides/connect-udp.zh.md)

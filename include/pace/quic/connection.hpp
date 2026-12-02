@@ -275,6 +275,8 @@ public:
     io_context& context() const noexcept;
     /// The ALPN protocol negotiated by the handshake, or an empty string before it.
     std::string selected_protocol() const;
+    /// The peer's DER certificate chain, leaf first, after authentication.
+    const crypto::certificate_chain& peer_certificates() const noexcept;
     /// False after close, a connection failure, or when the owning context has stopped.
     bool is_open() const noexcept;
     /// Sends CONNECTION_CLOSE best-effort, discards unacknowledged output and invalidates every stream of this
@@ -285,6 +287,7 @@ private:
     friend struct ::pace::quic::quic_driver;
     std::string server_name() const;
     bool datagrams_negotiated() const noexcept;
+    std::size_t max_send_datagram_size() const noexcept;
     std::size_t max_receive_datagram_size() const noexcept;
     std::optional<std::vector<std::byte>> try_receive_datagram();
     std::uint64_t peer_bidi_limit() const;
@@ -455,14 +458,9 @@ inline task<connection> connect(
     transport_options options = {}
 )
 {
-    co_return co_await connect(
-        this_context(),
-        std::move(settings),
-        std::move(peer),
-        std::move(expected_name),
-        timeout,
-        std::move(options)
-    );
+    connection result(this_context(), settings, options);
+    co_await result.connect(std::move(peer), std::move(expected_name), timeout);
+    co_return result;
 }
 } // namespace pace::quic
 #endif

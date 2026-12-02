@@ -35,6 +35,7 @@ class credentials
 public:
     credentials(certificate_chain chain, bytes private_key);
     /// Loads a PEM chain and its unencrypted PEM private key from files.
+    /// Throws std::system_error(protocol_error) for unreadable files, invalid PEM or mismatched keys.
     static std::shared_ptr<const credentials> from_pem_files(const std::string& chain, const std::string& key);
     // An encrypted PEM private key (for example PKCS#8 with PBES2). The password is erased after loading.
     credentials(certificate_chain chain, bytes private_key, std::string password);
@@ -67,6 +68,7 @@ public:
     // Return an independent store including these additional anchors.
     std::shared_ptr<const trust_store> with_roots(const certificate_chain& additional) const;
     /// Returns an independent store including the PEM certificates in the file.
+    /// Throws std::system_error(protocol_error) for an unreadable file or invalid PEM.
     std::shared_ptr<const trust_store> with_roots_from_pem_file(const std::string& path) const;
     // Throws on invalid chain, identity mismatch or an invalid supplied OCSP response.
     void verify_server(const certificate_chain& chain, std::string_view peer_name, bytes stapled_ocsp = {}) const;

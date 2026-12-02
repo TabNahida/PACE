@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [http1_server, http1_client, http_alt_svc, http2_frame, http2_hpack, http2_server, http3_frame, http3_qpack, http3_server, http_capsule, proxy_protocol, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, dns_hosts, dns_message, dns_encrypted, dns_resolv_conf, quic_wire, socks_methods, socks_password, socks_request, socks_udp, socks_reassembly, socks_gss]
+        target: [http1_server, http1_client, http_alt_svc, http2_frame, http2_hpack, http2_server, http3_frame, http3_qpack, http3_server, http_capsule, proxy_protocol, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, tls_certificate_request, dns_hosts, dns_message, dns_encrypted, dns_resolv_conf, quic_wire, socks_methods, socks_password, socks_request, socks_udp, socks_reassembly, socks_gss]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '1800' || inputs.seconds || '60' }}
     steps:

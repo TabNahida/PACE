@@ -278,6 +278,13 @@ struct session
                 const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
                 return limit > prefix ? limit - prefix : 0;
             };
+            inbox.quic_send_ceiling = [this, id]
+            {
+                const auto limit = quic::quic_driver::max_send_datagram_size(*datagram_transport);
+                const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
+                return limit > prefix ? limit - prefix : 0;
+            };
+            inbox.quic_wait = [this] { return quic::quic_driver::wait_events(*datagram_transport); };
             inbox.quic_send = [this, id](std::span<const std::byte> bytes)
             {
                 const auto& transport = transports.at(id);

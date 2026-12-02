@@ -12,6 +12,7 @@
 #endif
 #ifdef PACE_HAS_HTTP3
 #include "http3/pool.hpp"
+#include "quic/driver.hpp"
 #endif
 #include "tls/authentication.hpp"
 #include "tls/protocol_driver.hpp"
@@ -293,15 +294,29 @@ task<h2_transport> connect_h2(const tcp::endpoint& peer, const doh_endpoint& end
 #endif
 
 #ifdef PACE_HAS_HTTP3
-task<http3::ready_transport> connect_h3(const tcp::endpoint& peer, const doh_endpoint& endpoint, tls::config settings)
+task<quic::connection> start_h3(
+    const tcp::endpoint& peer,
+    const doh_endpoint& endpoint,
+    const tls::config& configuration
+)
 {
+    auto settings = configuration;
     settings.alpn = {"h3"};
-    auto connection = co_await quic::connect(
+    return quic::quic_driver::dial(
         this_context(),
-        std::move(settings),
+        settings,
         {peer.address, peer.port, peer.family, peer.scope_id},
         endpoint.uri.host
     );
+}
+
+task<http3::ready_transport> connect_h3(
+    const tcp::endpoint& peer,
+    const doh_endpoint& endpoint,
+    const tls::config& settings
+)
+{
+    auto connection = co_await start_h3(peer, endpoint, settings);
     if (connection.selected_protocol() != "h3")
     {
         throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoH requires ALPN h3");

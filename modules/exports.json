@@ -674,6 +674,10 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::client_certificate_request",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
           "name": "pace::tls::config",
           "requires": "PACE_HAS_NATIVE_TLS"
         },

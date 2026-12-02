@@ -178,18 +178,6 @@ end
 -- Every enabled module: add_deps("pace").
 target("pace")
     set_kind("headeronly")
-    on_config(function ()
-        import("core.base.option")
-        import("core.project.config")
-        for _, protocol in ipairs({"quic", "http2", "http3"}) do
-            local name = protocol .. "_backend"
-            local value = config.get(name)
-            if option.options()[name] ~= nil or (value or "") ~= "" then
-                raise("--" .. name .. " was removed; enable the built-in implementation with --" ..
-                      protocol .. "=y and omit --" .. name)
-            end
-        end
-    end)
     for _, name in ipairs(modules) do add_deps(name, {public = true}) end
     -- The aggregate header includes every enabled module, so it belongs to the target that links them all.
     add_headerfiles(path.join(pace_root, "include/(pace/pace.hpp)"))

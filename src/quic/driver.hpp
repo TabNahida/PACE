@@ -6,6 +6,17 @@ namespace pace::quic
 // Internal transport operations for multiplexed application protocols.
 struct quic_driver
 {
+    static task<connection> dial(
+        io_context& io,
+        const tls::config& settings,
+        const udp::endpoint& peer,
+        const std::string& name,
+        const transport_options& options = {}
+    )
+    {
+        return quic::connect(io, settings, peer, name, std::chrono::seconds(10), options);
+    }
+
     static task<void> wait_events(native::connection& handle)
     {
         return handle.wait_events();
@@ -89,6 +100,11 @@ struct quic_driver
     static std::size_t max_receive_datagram_size(const native::connection& c) noexcept
     {
         return c.max_receive_datagram_size();
+    }
+
+    static std::size_t max_send_datagram_size(const native::connection& c) noexcept
+    {
+        return c.max_send_datagram_size();
     }
 
     static auto try_receive_datagram(native::connection& c)

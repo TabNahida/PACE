@@ -15,7 +15,8 @@ for item in (os.getenv("PACE_PACKAGE_CONFIGS") or ""):gmatch("[^,]+") do
         configs[name] = value
     end
 end
-add_requires("pace", {configs = configs})
+local version = os.getenv("PACE_PACKAGE_VERSION")
+add_requires(version and ("pace " .. version) or "pace", {configs = configs})
 
 target("consumer")
     set_kind("binary")

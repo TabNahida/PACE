@@ -127,6 +127,11 @@ The companion [`tutorial_http3.cpp`](../../examples/tutorial_http3.cpp) sends on
 UDP port does not establish an authenticated HTTP/3 session. For 0-RTT, configure tickets and early data on both peers. The [QUIC](../reference/quic/README.md) and [HTTP/3](../reference/http3/README.md) references give the limits
 and ownership rules.
 
+To require mutual TLS, set `server.require_client_certificate = true` and load the CA that issues your client
+certificates into `server.trust`. Set `client.identity` to the client's certificate chain and private key with
+`crypto::credentials::from_pem_files`. The client still verifies the server with its own trust settings.
+[Client certificates](../reference/tls/README.md#client-certificates)
+
 ## Write a complete single-request service
 
 Create `h3_server` and `h3_client` targets as in [chapter 5](05-tcp.md), both with `add_packages("pace")`. The test

@@ -77,6 +77,11 @@ struct udp_association::masque_state
 
 struct udp_association_access
 {
+    static task<bool> wait_payload_size(const udp_association& association, std::size_t minimum)
+    {
+        return http::datagram_access::wait_payload_size(association.masque_->tunnel, minimum + 1);
+    }
+
     static std::size_t max_receive_payload_size(const udp_association& association)
     {
         if (!association.masque_)

@@ -24,8 +24,22 @@ struct provider_access
     static void add_system_roots(X509_STORE* target);
     static std::shared_ptr<const trust_store> retain_trust_store(X509_STORE* source);
     static EVP_PKEY* private_key(const credentials& identity);
+    static bool accepts_chain_signatures(const credentials& identity, std::span<const std::uint16_t> algorithms);
+    static bool allows_client_signing(const credentials& identity);
+    static bool can_sign(const credentials& identity, signature scheme, bool tls12);
+    static buffer sign(const credentials& identity, signature scheme, bytes message, bool tls12);
 
+    static void verify_client(const trust_store& trust, X509* leaf, const certificate_chain& chain);
     static void verify_server(
+        const trust_store& trust,
+        X509* leaf,
+        const certificate_chain& chain,
+        std::string_view name,
+        bytes stapled_ocsp
+    );
+
+private:
+    static void verify_chain(
         const trust_store& trust,
         X509* leaf,
         const certificate_chain& chain,

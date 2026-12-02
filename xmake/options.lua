@@ -20,8 +20,20 @@ option("http3", {default = false, showmenu = true, description = "Enable HTTP/3 
 option("proxy", {default = false, showmenu = true, description = "Enable SOCKS5 and outbound proxy chains"})
 option("socks5_gssapi", {default = false, showmenu = true, description = "Enable Kerberos authentication for SOCKS5"})
 
--- Deprecated spellings are parsed so on_config can report the replacement.
+-- Option checks run before package installation.
 for _, protocol in ipairs({"quic", "http2", "http3"}) do
     local removed = protocol .. "_backend"
-    option(removed, {default = "", showmenu = true, description = "Removed. Use --" .. protocol .. "=y."})
+    option(removed)
+        set_default("")
+        set_showmenu(true)
+        set_description("Removed. Use --" .. protocol .. "=y.")
+        before_check(function ()
+            import("core.base.option")
+            import("core.project.config")
+            if option.options()[removed] ~= nil or (config.get(removed) or "") ~= "" then
+                raise("--" .. removed .. " was removed; enable the built-in implementation with --" ..
+                      protocol .. "=y and omit --" .. removed)
+            end
+        end)
+    option_end()
 end

@@ -25,9 +25,9 @@ void connection_state::start_mtu(std::uint32_t id, bool same_path, bool base_val
     // An Ethernet-sized IP packet, allowing for the different IPv4/IPv6 headers.
     const auto overhead = route.peer.family == address_family::ipv6 ? 48U : 28U;
     mtu.ceiling = std::min<std::uint64_t>(1500U - overhead, remote.max_udp);
-    // Probe the common IPv6 minimum link MTU first. On a tunnel this can find
-    // usable DATAGRAM headroom without waiting for several larger probes to expire.
-    mtu.first_probe = std::min(mtu.ceiling, std::size_t{1280U - overhead});
+    // Probe enough UDP payload for a 1200-byte QUIC packet inside a CONNECT-UDP DATAGRAM.
+    // 1252 needs a 1280-byte IPv4 path or a 1300-byte IPv6 path.
+    mtu.first_probe = std::min(mtu.ceiling, std::size_t{1252});
     mtu.upper = mtu.ceiling;
     mtu.state = route.socket.can_probe_mtu ? phase::base : phase::complete;
     if (base_validated && route.socket.can_probe_mtu)

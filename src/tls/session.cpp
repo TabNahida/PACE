@@ -891,4 +891,14 @@ std::string_view session::alpn() const noexcept
 {
     return (impl_->tls12 ? impl_->tls12->alpn() : impl_->tls13().alpn());
 }
+
+const crypto::certificate_chain& session::peer_certificates() const noexcept
+{
+    static const crypto::certificate_chain empty;
+    if (!impl_)
+    {
+        return empty;
+    }
+    return impl_->tls12 ? impl_->tls12->peer_certificates() : impl_->tls13().peer_certificates();
+}
 } // namespace pace::tls

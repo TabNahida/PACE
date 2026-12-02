@@ -49,6 +49,7 @@ if mode == "libfuzzer" or mode == "replay" then
         fuzzers.tls_record = "pace_tls_native"
         fuzzers.tls_ech = "pace_tls_native"
         fuzzers.tls_certificate = "pace_tls_native"
+        fuzzers.tls_certificate_request = "pace_tls_native"
     end
     for name, dependency in pairs(fuzzers) do
         target("pace_fuzz_" .. name)

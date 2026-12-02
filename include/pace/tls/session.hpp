@@ -41,6 +41,7 @@ public:
     bool connected() const noexcept;
     bool peer_closed() const noexcept;
     std::string_view alpn() const noexcept;
+    const crypto::certificate_chain& peer_certificates() const noexcept;
 
 private:
     struct implementation;

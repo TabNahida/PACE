@@ -1,4 +1,4 @@
-<!-- source-hash: 2de12b7b12c5 -->
+<!-- source-hash: 77a51fd29f64 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -206,8 +206,12 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 ```
 
 每次调用通过首条成功建立的 QUIC 连接发送一个请求并返回响应。只接受 `https://` URL。默认使用系统信任库，ALPN 为
-`h3`。调用者可通过 `tls::config` 设置验证策略、ECH、票据和密钥日志，调用仍使用 ALPN `h3`。
-服务端向 `quic::listen` 传入 ALPN 为 `{"h3"}` 的 TLS 配置。域名 URL 会以 250 毫秒的间隔竞速 IPv6 和 IPv4。
+`h3`。调用者可通过 `tls::config` 设置验证策略、ECH、票据、客户端凭据和密钥日志，调用仍使用 ALPN `h3`。
+服务端向 `quic::listen` 传入 ALPN 为 `{"h3"}` 的 TLS 配置，并可设置 `require_client_certificate` 启用双向 TLS。
+[客户端证书](../tls/README.zh.md#客户端证书)
+
+通过 `limits::quic_transport` 配置源站 QUIC 版本等传输参数。调用完成前，这些借用的选项必须保持有效。
+多次调用可复用选项，共享地址验证令牌缓存。域名 URL 会以 250 毫秒的间隔竞速 IPv6 和 IPv4。
 [URL 客户端](../http/clients.zh.md)说明了 URL、请求和截止时间的通用规则。阻塞形式使用私有 context，在 PACE
 context 中调用时会抛出 `std::logic_error`。
 
@@ -218,6 +222,7 @@ context 中调用时会抛出 `std::logic_error`。
 原生 QUIC TLS 后端支持相同配置时继承 TCP 的信任策略，否则连接池使用 TCP，除非调用方设置了
 `http3_tls`。所有可用 DNS 绑定都提供 ECH 时，需要支持 ECH 的路径。
 连接池以原始 HTTPS 主机验证替代服务，在 QUIC 失败或收到 HTTP 421 后可通过 TCP 重试符合条件的请求。
+通过 `pool_options::http3_transport` 设置连接池访问源站时的 QUIC 传输选项。
 [DNS over HTTPS](../dns/README.zh.md#dns-over-https) 也可复用 HTTP/3 连接，并限制等待初始流额度的时间。
 
 

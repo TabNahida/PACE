@@ -114,14 +114,14 @@ struct signature_parameters
     bool pss;
 };
 
-signature_parameters parameters(signature scheme)
+signature_parameters parameters(signature scheme, bool tls12 = false)
 {
     switch (scheme)
     {
         case signature::ecdsa_p256_sha256:
-            return {EVP_sha256(), EVP_PKEY_EC, NID_X9_62_prime256v1, false};
+            return {EVP_sha256(), EVP_PKEY_EC, tls12 ? 0 : NID_X9_62_prime256v1, false};
         case signature::ecdsa_p384_sha384:
-            return {EVP_sha384(), EVP_PKEY_EC, NID_secp384r1, false};
+            return {EVP_sha384(), EVP_PKEY_EC, tls12 ? 0 : NID_secp384r1, false};
         case signature::ed25519:
             return {nullptr, EVP_PKEY_ED25519, 0, false};
         case signature::rsa_pkcs1_sha256:
@@ -468,7 +468,17 @@ buffer read_pem_file(const std::string& path)
 certificate_chain read_certificates(const std::string& path)
 {
     const auto pem = read_pem_file(path);
-    return certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
+    try
+    {
+        return certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
+    }
+    catch (const std::runtime_error& error)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::protocol_error),
+            "TLS certificate file: " + path + ": " + error.what()
+        );
+    }
 }
 } // namespace
 
@@ -567,7 +577,22 @@ std::shared_ptr<const credentials> credentials::from_pem_files(const std::string
 {
     auto pem = read_pem_file(key);
     const cleanse wipe(pem);
-    return std::make_shared<credentials>(read_certificates(chain), pem);
+    auto certificates = read_certificates(chain);
+    if (pem.empty())
+    {
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), "empty TLS key file: " + key);
+    }
+    try
+    {
+        return std::make_shared<credentials>(std::move(certificates), pem);
+    }
+    catch (const std::runtime_error& error)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::protocol_error),
+            "TLS key file: " + key + ": " + error.what()
+        );
+    }
 }
 
 credentials::~credentials() = default;
@@ -584,24 +609,122 @@ bool credentials::supports(signature scheme) const
 
 buffer credentials::sign(signature scheme, bytes message) const
 {
-    auto params = parameters(scheme);
-    check(compatible(impl_->key.get(), params));
-    if (impl_->external)
+    return detail::provider_access::sign(*this, scheme, message, false);
+}
+
+buffer detail::provider_access::sign(const credentials& identity, signature scheme, bytes message, bool tls12)
+{
+    const auto& impl = *identity.impl_;
+    auto params = parameters(scheme, tls12);
+    check(compatible(impl.key.get(), params));
+    if (impl.external)
     {
-        auto proof = impl_->external(scheme, message);
-        if (!verify_signature(impl_->chain.front(), scheme, message, proof))
+        auto proof = impl.external(scheme, message);
+        auto leaf = cert(impl.chain.front());
+        if (!verify_handshake_signature(leaf.get(), scheme, message, proof, tls12))
         {
             throw std::runtime_error("external TLS signer returned an invalid signature");
         }
         return proof;
     }
-    auto ctx = signature_context(impl_->key.get(), params, true);
+    auto ctx = signature_context(impl.key.get(), params, true);
     std::size_t size{};
     check(EVP_DigestSign(ctx.get(), nullptr, &size, message.data(), message.size()) == 1);
     buffer output(size);
     check(EVP_DigestSign(ctx.get(), output.data(), &size, message.data(), message.size()) == 1);
     output.resize(size);
     return output;
+}
+
+bool detail::provider_access::can_sign(const credentials& identity, signature scheme, bool tls12)
+{
+    const auto& impl = *identity.impl_;
+    auto params = parameters(scheme, tls12);
+    if (!compatible(impl.key.get(), params))
+    {
+        return false;
+    }
+    if (params.pss)
+    {
+        try
+        {
+            // A restricted RSA-PSS key can forbid a requested hash or salt length.
+            (void)signature_context(impl.key.get(), params, !impl.external);
+        }
+        catch (const std::runtime_error&)
+        {
+            ERR_clear_error();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool detail::provider_access::allows_client_signing(const credentials& identity)
+{
+    auto leaf = cert(identity.chain().front());
+    return (X509_get_key_usage(leaf.get()) & KU_DIGITAL_SIGNATURE) != 0
+           && X509_check_purpose(leaf.get(), X509_PURPOSE_SSL_CLIENT, 0) == 1;
+}
+
+bool detail::provider_access::accepts_chain_signatures(
+    const credentials& identity,
+    std::span<const std::uint16_t> algorithms
+)
+{
+    const auto listed = [&](std::uint16_t code) { return std::ranges::find(algorithms, code) != algorithms.end(); };
+    root_list parsed;
+    for (const auto& entry : identity.chain())
+    {
+        parsed.push_back(cert(entry));
+    }
+    for (std::size_t i = 0; i < parsed.size(); ++i)
+    {
+        auto* current = parsed[i].get();
+        if (X509_NAME_cmp(X509_get_subject_name(current), X509_get_issuer_name(current)) == 0)
+        {
+            if (X509_verify(current, X509_get0_pubkey(current)) == 1)
+            {
+                continue;
+            }
+            ERR_clear_error();
+        }
+        int md = 0;
+        int key = 0;
+        if (X509_get_signature_info(current, &md, &key, nullptr, nullptr) != 1)
+        {
+            return false;
+        }
+        if (key == NID_ED25519 && listed(0x0807))
+        {
+            continue;
+        }
+        const std::uint16_t hash_id = md == NID_sha256 ? 4 : md == NID_sha384 ? 5 : md == NID_sha512 ? 6 : 0;
+        if (!hash_id)
+        {
+            return false;
+        }
+        if (key == NID_rsassaPss)
+        {
+            // When the issuer is omitted the signature itself cannot distinguish RSAE from an RSA-PSS key.
+            const auto* issuer_key = i + 1 < parsed.size() ? X509_get0_pubkey(parsed[i + 1].get()) : nullptr;
+            const int issuer_type = issuer_key ? EVP_PKEY_id(issuer_key) : EVP_PKEY_NONE;
+            if ((issuer_type != EVP_PKEY_RSA_PSS && listed(static_cast<std::uint16_t>(0x0800 + hash_id)))
+                || (issuer_type != EVP_PKEY_RSA && listed(static_cast<std::uint16_t>(0x0805 + hash_id))))
+            {
+                continue;
+            }
+        }
+        else if (
+            (key == NID_rsaEncryption && listed(static_cast<std::uint16_t>((hash_id << 8) | 1)))
+            || (key == NID_X9_62_id_ecPublicKey && listed(static_cast<std::uint16_t>((hash_id << 8) | 3)))
+        )
+        {
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
 bool matches_identity(bytes certificate, std::string_view name)
@@ -637,12 +760,7 @@ namespace
 {
 bool verify_with_key(EVP_PKEY* key, signature scheme, bytes message, bytes signature_bytes, bool tls12)
 {
-    auto params = parameters(scheme);
-    // TLS 1.2 negotiates an ECDSA hash independently of the certificate curve (RFC 5246).
-    if (tls12 && params.key_type == EVP_PKEY_EC)
-    {
-        params.curve = 0;
-    }
+    auto params = parameters(scheme, tls12);
     if (!compatible(key, params))
     {
         return false;
@@ -823,7 +941,24 @@ void detail::provider_access::verify_server(
     bytes stapled_ocsp
 )
 {
-    check(leaf && !chain.empty() && !peer_name.empty() && peer_name.find('\0') == std::string_view::npos);
+    check(!peer_name.empty() && peer_name.find('\0') == std::string_view::npos);
+    verify_chain(trust, leaf, chain, peer_name, stapled_ocsp);
+}
+
+void detail::provider_access::verify_client(const trust_store& trust, X509* leaf, const certificate_chain& chain)
+{
+    verify_chain(trust, leaf, chain, {}, {});
+}
+
+void detail::provider_access::verify_chain(
+    const trust_store& trust,
+    X509* leaf,
+    const certificate_chain& chain,
+    std::string_view peer_name,
+    bytes stapled_ocsp
+)
+{
+    check(leaf && !chain.empty());
     auto free_chain = [](STACK_OF(X509) * stack) { sk_X509_pop_free(stack, X509_free); };
     std::unique_ptr<STACK_OF(X509), decltype(free_chain)> untrusted(nullptr, free_chain);
     if (chain.size() > 1)
@@ -839,14 +974,17 @@ void detail::provider_access::verify_server(
     }
     auto ctx = own<X509_STORE_CTX_free>(X509_STORE_CTX_new());
     check(X509_STORE_CTX_init(ctx.get(), trust.impl_->store.get(), leaf, untrusted.get()) == 1);
-    check(X509_STORE_CTX_set_default(ctx.get(), "ssl_server") == 1);
-    auto* params = X509_STORE_CTX_get0_param(ctx.get());
-    auto name = std::string(peer_name);
-    if (X509_VERIFY_PARAM_set1_ip_asc(params, name.c_str()) != 1)
+    check(X509_STORE_CTX_set_default(ctx.get(), peer_name.empty() ? "ssl_client" : "ssl_server") == 1);
+    if (!peer_name.empty())
     {
-        ERR_clear_error();
-        X509_VERIFY_PARAM_set_hostflags(params, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-        check(X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) == 1);
+        auto* params = X509_STORE_CTX_get0_param(ctx.get());
+        auto name = std::string(peer_name);
+        if (X509_VERIFY_PARAM_set1_ip_asc(params, name.c_str()) != 1)
+        {
+            ERR_clear_error();
+            X509_VERIFY_PARAM_set_hostflags(params, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+            check(X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) == 1);
+        }
     }
     check(X509_verify_cert(ctx.get()) == 1);
     check_key_strength(X509_STORE_CTX_get0_chain(ctx.get()));

@@ -10,6 +10,7 @@
 #include <pace/runtime/task_group.hpp>
 #ifdef PACE_HAS_DNS_ENCRYPTED
 #include <pace/tls/native_stream.hpp>
+#include "dns_encrypted/profiles.hpp"
 #endif
 #ifdef PACE_HAS_DOH
 #include <pace/http/router.hpp>
@@ -2749,6 +2750,18 @@ pace::tls::config dot_trust()
     auto trust = std::make_shared<pace::crypto::trust_store>(false);
     trust->add_root(pace::crypto::certificates_from_pem(dot_fixture("ca.pem")).at(0));
     return {.trust = std::move(trust)};
+}
+
+TEST_CASE("opportunistic DoH and DoQ retries omit client credentials")
+{
+    auto config = dot_identity();
+    config.select_client_identity = [&config](const pace::tls::client_certificate_request&) { return config.identity; };
+    const auto retry = pace::dns::without_authentication(config);
+    CHECK(retry.insecure_skip_verify);
+    CHECK_FALSE(retry.identity);
+    CHECK_FALSE(retry.select_client_identity);
+    CHECK(config.identity);
+    CHECK(config.select_client_identity);
 }
 
 pace::task<void> dot_reply(dot_stream& stream, std::optional<unsigned> keepalive = {}, bool malformed = false)

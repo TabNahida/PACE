@@ -61,6 +61,8 @@ inline tls::config without_authentication(tls::config settings)
     settings.verify_peer = {};
     settings.certificate_pin.reset();
     settings.spki_pin.reset();
+    settings.identity.reset();
+    settings.select_client_identity = {};
     settings.resume.reset();
     settings.on_ticket = {};
     settings.max_early_data = 0;

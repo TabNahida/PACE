@@ -2,6 +2,7 @@
 #ifdef PACE_HAS_HTTP3
 #include "http3/pool.hpp"
 #include "http3/proxy_client.hpp"
+#include "quic/driver.hpp"
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
 #endif
@@ -22,7 +23,7 @@ task<quic::connection> connect_url(
 )
 {
     auto connect = [&](std::string address)
-    { return quic::connect(io, trust, {std::move(address), url.port}, url.host, std::chrono::seconds(10), options); };
+    { return quic::quic_driver::dial(io, trust, {std::move(address), url.port}, url.host, options); };
 #ifdef PACE_HAS_DNS
     if (!url.numeric)
     {
@@ -58,12 +59,15 @@ task<http::response> send_url(
         defaults->alpn = {"h3"};
         trust = &*defaults;
     }
+    const quic::transport_options default_transport;
+    const auto& options = bounds.quic_transport ? *bounds.quic_transport : default_transport;
 #ifdef PACE_HAS_PROXY
     if (bounds.proxy && !bounds.proxy->empty())
     {
         co_return co_await fetch_proxied(
             io,
             *trust,
+            options,
             {destination.host, destination.port},
             destination.authority,
             std::move(request),
@@ -71,7 +75,7 @@ task<http::response> send_url(
         );
     }
 #endif
-    auto transport = co_await connect_url(io, *trust, destination);
+    auto transport = co_await connect_url(io, *trust, destination, options);
     std::vector<http::request> requests;
     requests.push_back(std::move(request));
     auto replies = co_await async_exchange(std::move(transport), destination.authority, std::move(requests), bounds);

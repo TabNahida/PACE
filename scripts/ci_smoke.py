@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -89,13 +90,15 @@ def removed_backend_options():
     env = {**os.environ, "XMAKE_CONFIGDIR": str(Path("build/removed-backend-config").resolve())}
     for protocol in ("quic", "http2", "http3"):
         option = f"--{protocol}_backend"
-        command = ["xmake", "f", "-P", ".", "-c", "-o", "build/removed-backends", "--tests=n",
-                   "--examples=n", f"{option}=native", "-y"]
+        command = ["xmake", "f", "-P", ".", "-c", "-o", "build/removed-backends", "--tests=y",
+                   "--examples=n", "--http3=y", f"{option}=native", "-y"]
         result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
         diagnostic = result.stdout + result.stderr
         if result.returncode == 0 or f"{option} was removed" not in diagnostic or f"--{protocol}=y" not in diagnostic:
             raise RuntimeError(f"xmake did not reject {option} with its replacement (exit {result.returncode}). "
                                f"Diagnostic:\n{diagnostic[-4000:].strip()}")
+        if re.search(r"=>[^\n]*\b(?:install|download|clone)\b|to install package", diagnostic, re.IGNORECASE):
+            raise RuntimeError(f"xmake tried to resolve packages before rejecting {option}:\n{diagnostic}")
         passed.append(f"removed_option:{protocol}")
     return passed
 
