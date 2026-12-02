@@ -55,6 +55,10 @@ struct pool_request
         done = true;
         if (flow)
         {
+            if (flow->tunneled && !flow->failure)
+            {
+                flow->failure = failure;
+            }
             flow->close();
         }
         reply.close();

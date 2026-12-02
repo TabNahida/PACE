@@ -453,13 +453,16 @@ the connection's task so one failing peer does not end the program.
 Set `tcp::listen_options::proxy_protocol` on a listener behind a trusted load balancer. Supply
 `tcp::proxy_protocol_options` with the trusted source networks, a positive header deadline and a maximum header
 size. Defaults are 1 second and 4096 bytes. A configured listener requires the header on every connection. It
-discards untrusted socket peers and malformed, oversized or incomplete headers. A trusted peer must send the
-header before TLS or application bytes. The listener checks the header before returning from `accept()`.
+discards untrusted socket peers. For trusted peers, `accept()` returns a stream with a header pending. The
+peer must send it before TLS or application bytes. The first nonempty read or an explicit
+`co_await stream.prepare_proxy_header()` validates the header under its per-connection deadline, measured from
+acceptance. Malformed, oversized or incomplete headers close that stream and report an error to its caller.
 
 Version 1 TCP4 and TCP6 and version 2 TCP addresses set `stream.remote_endpoint()`. V1 UNKNOWN, V2 LOCAL and
 V2 UNSPEC keep the socket peer address. `stream.proxy_header()` returns the parsed metadata, including
-the announced destination, V2 TLVs and opaque LOCAL payload. TLS modules and HTTP handlers can read this
-connection metadata after accepting the transport.
+the announced destination, V2 TLVs and opaque LOCAL payload. Call `prepare_proxy_header()` first if you need
+the metadata before reading or plan to use the socket directly. PACE's TLS and HTTP servers prepare headers
+before passing connection metadata to handlers.
 
 Include `<pace/net/proxy_protocol.hpp>` for `proxy_protocol::parse(bytes, maximum)` and `encode(header)`.
 The parser returns the header and number of bytes consumed, or an empty optional while input is incomplete.

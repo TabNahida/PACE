@@ -87,7 +87,9 @@ a connection with surplus bytes after a final response.
 
 On graceful GOAWAY, the pool stops assigning work to that HTTP/2 or HTTP/3 connection and lets accepted streams
 finish. Refused streams fail. A queued call that has yet to be submitted to the protocol can move to a fresh
-connection once because no request has been sent. The pool never replays a submitted request or follows redirects.
+connection once because no request has been sent. For HTTP/1, the pool also retries an idempotent request once
+when a reused connection fails before any response bytes arrive. This applies to direct and proxied connections.
+The pool returns redirects as responses.
 Cancelling a submitted HTTP/2 or HTTP/3 call resets its stream and releases its slot.
 
 `idle_timeout` defaults to 30 seconds of continuous idle time. Set it to zero to disable time-based eviction.
@@ -104,10 +106,11 @@ With `proxy = true`, set `http::pool_options::proxy` to a `proxy::chain`. The po
 Lowercase variable names take precedence. An explicit chain overrides environment selection, including an empty
 chain for direct connections.
 
-The pool key contains the origin and the selected route. An HTTPS request runs origin TLS and ALPN through
-the established tunnel. HTTP/3 uses a pooled SOCKS UDP association. Each hop on an HTTP/3 route needs UDP
-ASSOCIATE. Classic HTTP CONNECT carries TCP, so an HTTP CONNECT route is unavailable to HTTP/3.
-For HTTP/1 tunnels, the pool checks the connection when it sends another request or reaches its idle deadline.
+For HTTP/1 requests to `http://` origins, a final HTTP or HTTPS proxy hop receives an absolute-form request
+with `Proxy-Authorization` when the proxy URL includes credentials. These connections are pooled by proxy
+route and can serve multiple origins. HTTPS origins and explicit HTTP/2 prior-knowledge requests use TCP
+tunnels keyed by origin and route, as do HTTP/1 requests whose final hop is SOCKS. Origin TLS and ALPN run
+inside the HTTPS tunnel. HTTP/3 pools a SOCKS UDP association and requires UDP ASSOCIATE at every hop.
 [Outbound proxy chains](../proxy/README.md)
 
 ## Functions

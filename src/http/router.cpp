@@ -104,16 +104,25 @@ unsigned router::select_host(const request& incoming, const router*& selected) c
     const bool secure = (connection && connection->secure) || incoming.version == "HTTP/3";
     try
     {
-        const auto authority = parse_authority(incoming.header(header_names::host));
         const auto default_port = connection && connection->authority_default_port
                                       ? connection->authority_default_port
                                       : static_cast<std::uint16_t>(secure ? 443 : 80);
-        const auto port = authority.port.value_or(default_port);
-        const auto* match = find_host(authority.name, port);
-        if (connection && !connection->server_name.empty())
+        const bool classic_connect = incoming.method == "CONNECT" && incoming.connect_protocol.empty();
+        const bool has_sni = connection && !connection->server_name.empty();
+        const virtual_host* match = nullptr;
+        if (classic_connect)
         {
-            const auto sni = parse_authority(connection->server_name);
-            if (find_host(sni.name, port) != match)
+            if (has_sni)
+            {
+                match = find_host(parse_authority(connection->server_name).name, default_port);
+            }
+        }
+        else
+        {
+            const auto authority = parse_authority(incoming.header(header_names::host));
+            const auto port = authority.port.value_or(default_port);
+            match = find_host(authority.name, port);
+            if (has_sni && find_host(parse_authority(connection->server_name).name, port) != match)
             {
                 return 421;
             }

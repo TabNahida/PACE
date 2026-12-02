@@ -3049,3 +3049,170 @@ TEST_CASE("HTTP/2 rejects TE in a response and continues to serve other streams"
         }
     );
 }
+
+TEST_CASE("HTTP/2 CONNECT requires a destination port and signals tunnel transport failure with CONNECT_ERROR")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            http::router routes;
+            routes.get("/", [] { return http::response{.body = "ok"}; });
+            channel<bool> reset_seen(io, 1);
+            routes.add(
+                "CONNECT",
+                "/",
+                [&](http::request req, http::body_reader&, http::body_writer& writer) -> task<void>
+                {
+                    auto tunnel = co_await writer.accept_tunnel();
+                    std::array<std::byte, 1> byte{};
+                    if (req.target == "peer.example:80")
+                    {
+                        try
+                        {
+                            (void)co_await tunnel.read_some(byte);
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            reset_seen.try_send(error.code() == std::errc::connection_reset);
+                        }
+                        co_return;
+                    }
+                    (void)co_await tunnel.read_some(byte);
+                    throw std::system_error(std::make_error_code(std::errc::broken_pipe));
+                }
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http2::serve(listener, routes));
+                    auto peer = co_await tcp::connect(listener.local_endpoint());
+                    const auto connect = literal(":method", "CONNECT");
+                    const auto setup = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0);
+                    co_await write(peer, setup + frame(1, 4, 1, connect + literal(":authority", "host.example")));
+                    co_await read_reset(peer, 1);
+                    co_await write(peer, frame(1, 4, 3, connect + literal(":authority", "host.example:80")));
+                    while ((co_await next_frame(peer)).id != 3)
+                    {
+                    }
+                    co_await write(peer, frame(0, 0, 3, "x"));
+                    co_await read_reset(peer, 3, '\x0a');
+                    co_await write(peer, frame(1, 4, 5, connect + literal(":authority", "peer.example:80")));
+                    while ((co_await next_frame(peer)).id != 5)
+                    {
+                    }
+                    co_await write(peer, frame(3, 0, 5, std::string(4, '\0')));
+                    require(
+                        (co_await reset_seen.receive()).value_or(false),
+                        "server tunnel read reported cancellation"
+                    );
+                    co_await write(peer, frame(1, 5, 7, basic_request));
+                    co_await expect_body(peer, 7, "ok");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 client tunnel reads and writes report a peer reset")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            channel<bool> tunnel_opened(io, 1);
+            const auto serve = [&]() -> task<void>
+            {
+                auto socket = co_await listener.accept();
+                (void)co_await pace::read_exact(socket, preface.size());
+                co_await write(socket, frame(4, 0, 0) + frame(4, 1, 0));
+                while ((co_await next_frame(socket)).type != 1)
+                {
+                }
+                co_await write(socket, frame(1, 4, 1, "\x88"));
+                (void)co_await tunnel_opened.receive();
+                co_await write(socket, frame(3, 0, 1, std::string({0, 0, 0, '\x08'})));
+                while ((co_await next_frame(socket)).type != 7)
+                {
+                }
+            };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(serve());
+                    http2::connection client(co_await tcp::connect(listener.local_endpoint()), "host.example:80");
+                    auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
+                    tunnel_opened.try_send(true);
+                    std::array<std::byte, 1> byte{};
+                    bool reset = false;
+                    try
+                    {
+                        (void)co_await tunnel.read_some(byte);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        reset = error.code() == std::errc::connection_reset;
+                    }
+                    require(reset, "client tunnel read reported cancellation");
+                    reset = false;
+                    try
+                    {
+                        co_await tunnel.write_all(byte);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        reset = error.code() == std::errc::connection_reset;
+                    }
+                    require(reset, "client tunnel write reported cancellation");
+                    co_await client.close_gracefully();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both directions")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const auto data = payload();
+            http::router routes;
+            routes.add(
+                "CONNECT",
+                "/",
+                [&](http::request, http::body_reader&, http::body_writer& writer) -> task<void>
+                {
+                    auto tunnel = co_await writer.accept_tunnel();
+                    const auto received = co_await pace::read_exact(tunnel, data.size());
+                    require(received == data, "large tunnel upload");
+                    co_await write(tunnel, received);
+                    co_await tunnel.shutdown_write();
+                }
+            );
+            const http2::limits bounds{.max_streamed_body_bytes = 8};
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http2::serve(listener, routes, bounds));
+                    http2::connection client(
+                        co_await tcp::connect(listener.local_endpoint()),
+                        "host.example:80",
+                        bounds
+                    );
+                    auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
+                    co_await write(tunnel, data);
+                    co_await tunnel.shutdown_write();
+                    require(co_await pace::read_exact(tunnel, data.size()) == data, "large tunnel download");
+                    co_await client.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}

@@ -1,4 +1,4 @@
-<!-- source-hash: 9930fdf351c9 -->
+<!-- source-hash: 9cc09e1c0c69 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -305,4 +305,5 @@ inline response get(
 
 ## 代理连接
 
-设置 HTTP 客户端选项 `.proxy = &chain` 即可通过 SOCKS 或 HTTP CONNECT 隧道发送请求。代理链须存活到请求完成。 [代理选项](../proxy/README.zh.md)
+通过 `.proxy = &chain` 指定出站代理链。URL 接口访问 `http://` 源站时，最后一跳 HTTP 或 HTTPS 代理接收绝对形式的请求目标，
+配置了代理凭据时附带认证字段。HTTPS 源站和最后一跳为 SOCKS 的路径使用隧道。代理链须存活到请求完成。 [代理选项](../proxy/README.zh.md)

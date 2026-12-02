@@ -332,6 +332,8 @@ stream::stream(stream&& other) noexcept
     , connect_started_(other.connect_started_)
     , no_delay_(other.no_delay_)
     , proxy_header_(std::move(other.proxy_header_))
+    , pending_proxy_policy_(std::move(other.pending_proxy_policy_))
+    , proxy_deadline_(other.proxy_deadline_)
 {
 }
 
@@ -348,6 +350,8 @@ stream& stream::operator=(stream&& other) noexcept
         connect_started_ = other.connect_started_;
         no_delay_ = other.no_delay_;
         proxy_header_ = std::move(other.proxy_header_);
+        pending_proxy_policy_ = std::move(other.pending_proxy_policy_);
+        proxy_deadline_ = other.proxy_deadline_;
     }
     return *this;
 }
@@ -517,6 +521,29 @@ task<result<std::size_t>> stream::read_some(as_result_t, std::span<std::byte> bu
     return read_impl<true>(buffer);
 }
 
+task<void> stream::prepare_proxy_header()
+{
+    if (pending_proxy_policy_)
+    {
+        net::pending_operation guard(reading_, "another TCP read is pending");
+        auto policy = std::move(pending_proxy_policy_);
+        try
+        {
+            proxy_header_ = co_await with_deadline(deadline(proxy_deadline_), net::read_proxy_header(*this, *policy));
+        }
+        catch (const std::invalid_argument&)
+        {
+            close();
+            throw std::system_error(std::make_error_code(std::errc::protocol_error), "TCP PROXY header");
+        }
+        catch (...)
+        {
+            close();
+            throw;
+        }
+    }
+}
+
 template <bool Report>
 task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std::byte> buffer)
 {
@@ -533,6 +560,21 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
                 std::make_error_code(std::errc::operation_in_progress),
                 "TCP read"
             );
+        }
+    }
+    if (pending_proxy_policy_ && !buffer.empty())
+    {
+        try
+        {
+            co_await prepare_proxy_header();
+        }
+        catch (const std::system_error& error)
+        {
+            if constexpr (!Report)
+            {
+                throw;
+            }
+            co_return result_access::fail<Report, std::size_t>(error.code(), "TCP PROXY header");
         }
     }
     net::pending_operation guard(reading_, "another TCP read is pending");
@@ -1012,37 +1054,19 @@ task<result_access::value<Report, stream>> listener::accept_impl()
             auto connection = stream(*context_, accepted, family_);
             if (proxy_policy_)
             {
-                auto parent = co_await this_task::cancellation();
-                accept_wait wait(accept_backoff_);
                 try
                 {
-                    connection.proxy_header_ = co_await with_cancellation(
-                        wait.source.token(),
-                        with_deadline(
-                            deadline::after(proxy_policy_->timeout),
-                            net::read_proxy_header(connection, *proxy_policy_)
-                        )
-                    );
-                }
-                catch (const std::invalid_argument&)
-                {
-                    connection.close();
+                    if (!proxy_policy_->trusts(connection.remote_endpoint()))
+                    {
+                        continue;
+                    }
                 }
                 catch (const std::system_error&)
                 {
-                    connection.close();
-                }
-                if (const auto error = parent.error(); error || fd_ == invalid_socket)
-                {
-                    co_return result_access::fail<Report, stream>(
-                        error ? error : std::make_error_code(std::errc::operation_canceled),
-                        "TCP accept"
-                    );
-                }
-                if (!connection.proxy_header_)
-                {
                     continue;
                 }
+                connection.pending_proxy_policy_ = proxy_policy_;
+                connection.proxy_deadline_ = deadline::after(proxy_policy_->timeout).time();
             }
             co_return std::move(connection);
         }

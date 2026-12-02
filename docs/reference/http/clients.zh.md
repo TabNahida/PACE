@@ -1,4 +1,4 @@
-<!-- source-hash: 75e08bdd9de5 -->
+<!-- source-hash: 8ed2fe2bdeb5 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -76,7 +76,8 @@ HTTP/1 按线上字节数计算，分别限制头字段和尾字段。HTTP/2 要
 HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连接池会停用该连接。最终响应之后收到多余字节也会停用连接。
 
 收到正常的 GOAWAY 后，连接池停止向该 HTTP/2 或 HTTP/3 连接分配新工作，并允许对端已接受的流完成。被拒绝的流会失败。
-仍在排队、尚未提交给协议的请求可以转到新连接一次，因为请求尚未发出。连接池不会重发已提交的请求，也不会跟随重定向。
+仍在排队、尚未提交给协议的请求可以转到新连接一次。HTTP/1 复用连接在收到任何应答字节之前失败时，
+连接池也会重试一次幂等请求。直连和代理连接都适用。重定向应答直接返回给调用方。
 取消已提交的 HTTP/2 或 HTTP/3 调用会重置对应的流并释放其名额。
 
 `idle_timeout` 默认允许连续空闲 30 秒，设为零可关闭按时间淘汰连接的功能。
@@ -92,9 +93,10 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 设置 `use_environment_proxy = true` 后，每个请求查看 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY。
 同名的小写变量优先。显式代理链优先于环境变量，显式空链表示直连。
 
-连接池按源站和所选代理路径区分连接。HTTPS 在已建立的隧道中完成源站 TLS 和 ALPN。HTTP/3 复用 SOCKS UDP
-关联，路径上每一跳必须支持 UDP ASSOCIATE。普通 HTTP CONNECT 承载 TCP，因此无法用于 HTTP/3。
-HTTP/1 隧道会在再次发送请求或达到空闲期限时检查连接。[出站代理链](../proxy/README.zh.md)
+访问 `http://` 源站时，若使用 HTTP/1 且最后一跳是 HTTP 或 HTTPS 代理，则以绝对形式发送请求目标。
+代理 URL 含凭据时发送 `Proxy-Authorization`。连接按代理路径复用，可服务多个源站。
+HTTPS 源站、显式使用 prior knowledge 的 HTTP/2 请求和最后一跳为 SOCKS 的 HTTP/1 请求使用 TCP 隧道，
+按源站和代理路径复用。HTTPS 在隧道内完成源站 TLS 和 ALPN。HTTP/3 复用 SOCKS UDP 关联，每一跳必须支持 UDP ASSOCIATE。[出站代理链](../proxy/README.zh.md)
 
 ## 函数
 

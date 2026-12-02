@@ -35,6 +35,7 @@ public:
     handshake_limits limits{};
 
 private:
+    friend struct http_forward;
     using client_authenticator = std::function<task<std::string>(stream&, handshake_limits, command)>;
 
     struct hop
@@ -48,7 +49,13 @@ private:
     void append(std::string_view url, client_authenticator auth);
     static task<void> http_connect(stream& conn, const address& dest, const std::optional<credentials>& login);
     std::vector<hop> hops_;
-    task<connection> establish(std::size_t count, command cmd, address target, tcp::connect_options options) const;
+    task<connection> establish(
+        std::size_t count,
+        command cmd,
+        address target,
+        tcp::connect_options options,
+        bool forward_http = false
+    ) const;
 };
 
 /// The chain is borrowed until connect completes.

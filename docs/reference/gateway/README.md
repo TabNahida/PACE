@@ -149,8 +149,13 @@ upstream's `Content-Length` through `response::representation_length`.
 passing the proxy directly to a server. HTTP/1 Upgrade tokens are forwarded to the upstream. A 101 starts a
 bidirectional relay. Any other reply goes back as a regular HTTP response. The proxy translates WebSocket
 extended CONNECT on HTTP/2 to an HTTP/1.1 WebSocket handshake, checks the upstream
-`Sec-WebSocket-Accept`, and returns 200 to the HTTP/2 client. An upgraded exchange occupies one connection
-slot and is bounded by `timeout` and `idle_timeout`. Application routes can accept other CONNECT tunnels.
+`Sec-WebSocket-Accept`, and returns 200 to the HTTP/2 client. An upstream 2xx that declines this upgrade
+returns 502 for that request. The upstream stays eligible and retains its idle connections.
+
+The upgrade handshake uses a request slot and the request deadline. An established tunnel releases that
+slot and uses the tunnel inactivity and lifetime limits. The optional tunnel cap includes handshakes to
+reserve capacity for their tunnels. A full tunnel cap still allows ordinary HTTP requests. Application
+routes can accept other CONNECT tunnels.
 
 **PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TLS or HTTP.
 Trusted incoming metadata supplies the original address and V2 TLVs. The upstream header describes one
@@ -201,6 +206,10 @@ struct proxy_options
     std::chrono::seconds idle_timeout{30};
     std::chrono::milliseconds fail_timeout{1000};
     cache_options cache{};
+    std::optional<proxy_protocol::version> upstream_proxy_protocol{};
+    std::optional<std::size_t> max_tunnels{};
+    std::chrono::milliseconds tunnel_idle_timeout{};
+    std::chrono::milliseconds tunnel_timeout{};
 };
 ```
 
@@ -208,13 +217,17 @@ struct proxy_options
 |:--|:--|
 | `balance` | Upstream selection, per worker context |
 | `strip_prefix` | Remove the mount prefix before forwarding |
-| `max_connections` | Concurrent exchanges per upstream per worker context; beyond it the upstream is skipped. Must be at least 1 |
+| `max_connections` | Concurrent requests and upgrade handshakes per upstream per worker context. Must be at least 1 |
 | `max_idle_connections` | Idle keep-alive connections kept per upstream per worker context; at most `max_connections` |
 | `max_response_bytes` | Largest upstream body |
-| `timeout` | One deadline for DNS, connect, TLS and the exchange; positive. Expiry gives 504 |
+| `timeout` | Positive deadline for DNS, connect, TLS and the upstream response or upgrade handshake. Expiry gives 504 |
 | `idle_timeout` | Age after which an idle connection is discarded instead of reused |
 | `fail_timeout` | Cooldown of an upstream after a failure |
-| `cache` | The shared proxy cache; disabled while `cache.max_bytes` is 0 |
+| `cache` | The shared proxy cache. A zero `cache.max_bytes` disables it |
+| `upstream_proxy_protocol` | Optional PROXY header version sent to the upstream |
+| `max_tunnels` | Optional cap on open tunnels and upgrade handshakes per upstream per worker context. Zero disables upgrades |
+| `tunnel_idle_timeout` | Maximum inactivity on an established tunnel. Zero disables the limit |
+| `tunnel_timeout` | Maximum lifetime of an established tunnel. Zero disables the limit |
 
 ### `response_cache`
 
@@ -294,7 +307,7 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | Prefix not starting with `/`, or containing `?`, `#`, `\`, `%`, spaces or control characters | Constructor throws `std::invalid_argument` |
 | Invalid `index` or `cache_control` | `static_files` constructor throws `std::invalid_argument` |
 | Static directory cannot be opened | `static_files` constructor throws `std::system_error` |
-| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout` or `fail_timeout` | `reverse_proxy` constructor throws `std::invalid_argument` |
+| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout`, `fail_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` | `reverse_proxy` constructor throws `std::invalid_argument` |
 | Upstream URL invalid, with query or fragment, HTTPS without TLS support, host name without DNS support | `reverse_proxy` constructor throws `std::invalid_argument` |
 | `cache_options` with `shards` 0 or above 256, `max_entries` 0 or negative `ttl` | Constructor throws `std::invalid_argument` |
 | Static request: bad method / unsafe path / missing file / too large | 405 / 400 / 404 / 413 response |
@@ -338,6 +351,8 @@ while held, independently of the cache.
 | `proxy_options::timeout` | 30 s |
 | `proxy_options::idle_timeout` | 30 s |
 | `proxy_options::fail_timeout` | 1 s |
+| `proxy_options::max_tunnels` | Unset (unlimited) |
+| `proxy_options::tunnel_idle_timeout`, `proxy_options::tunnel_timeout` | 0 (disabled) |
 | `cache_options::max_bytes` | 0 (cache disabled) |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |

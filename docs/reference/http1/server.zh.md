@@ -1,4 +1,4 @@
-<!-- source-hash: ab20f5154962 -->
+<!-- source-hash: f340a71ecb55 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -319,7 +319,8 @@ task<void> serve(
 解析器读过请求头边界的字节。已经读入的流水线请求也作为原始字节交给处理器。传输可用至处理器返回，所有
 未完成的 I/O 须在返回前结束。TCP 和 `tls::stream` 隧道支持并行读写，原生 TLS 流仍按自身的串行规则操作。
 
-`request.connection` 提供客户端和监听地址、可用的 TLS 服务器名以及受信任的 PROXY 信息。准入回调可通过
+`request.connection` 提供客户端和监听地址、可用的 TLS 服务器名以及受信任的 PROXY 信息。通过 `http::serve_connection()` 可在 CONNECT 隧道内的 TLS 流上提供 HTTP/1 服务。
+底层传输没有 TCP 地址时，两端地址留空。准入回调可通过
 `request_head::connection` 在调用期间借用相同的信息。[PROXY 监听配置](../net/tcp.zh.md)
 
 ## 代理连接

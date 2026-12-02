@@ -330,7 +330,8 @@ task<std::optional<std::string>> read_head(
     Transport& stream,
     std::string& pending,
     limits bounds,
-    bool* head_request = nullptr
+    bool* head_request = nullptr,
+    bool* response_started = nullptr
 )
 {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): scratch buffer; zeroing costs a memset per read
@@ -340,6 +341,10 @@ task<std::optional<std::string>> read_head(
         if (head_request)
         {
             *head_request = pending.starts_with("HEAD ");
+        }
+        if (response_started && !pending.empty())
+        {
+            *response_started = true;
         }
         const auto end = pending.find("\r\n\r\n");
         if (end != std::string::npos)
@@ -703,21 +708,9 @@ task<std::optional<parsed_request>> read_request_head(
     {
         throw parse_failure{505};
     }
-    if (result.method == "CONNECT")
+    if (result.method == "CONNECT" && !http_url::valid_connect_authority(result.target))
     {
-        try
-        {
-            if (result.target.find_first_of("/?#") != std::string::npos || result.target.rfind(':') == std::string::npos
-                || result.target.ends_with(']'))
-            {
-                throw parse_failure{400};
-            }
-            (void)http_url::parse_url("http://" + result.target);
-        }
-        catch (const std::invalid_argument&)
-        {
-            throw parse_failure{400};
-        }
+        throw parse_failure{400};
     }
     parse_fields(result.headers, std::string_view(*head).substr(line_end + 2), bounds.max_header_fields);
     auto frame = parse_framing(result.headers, result.version, true);
@@ -964,12 +957,13 @@ task<response> read_response(
     std::string& pending,
     limits bounds,
     std::string_view method,
-    bool upgrade = false
+    bool upgrade = false,
+    bool* response_started = nullptr
 )
 {
     for (std::size_t informational = 0;;)
     {
-        auto head = co_await read_head(stream, pending, bounds);
+        auto head = co_await read_head(stream, pending, bounds, nullptr, response_started);
         if (!head)
         {
             throw parse_failure{400};
@@ -1615,7 +1609,7 @@ task<void> process_connection(
 )
 {
     const auto bounds = options.bounds;
-    const auto connection = describe_connection(stream);
+    std::shared_ptr<const connection_info> connection;
     if constexpr (requires { stream.take_early_data(); })
     {
         auto early = stream.take_early_data();
@@ -1648,6 +1642,10 @@ task<void> process_connection(
                 co_return;
             }
             auto& message = incoming->message;
+            if (!connection)
+            {
+                connection = describe_connection(stream);
+            }
             message.connection = connection;
             head_request = message.method == "HEAD";
             http10 = message.version == "HTTP/1.0";
@@ -1936,7 +1934,8 @@ task<response> exchange_upload(
     std::string& pending,
     const limits& bounds,
     std::string_view method,
-    bool& uploaded
+    bool& uploaded,
+    bool* response_started
 )
 {
     decltype(auto) stream = relay_access::endpoint(transport);
@@ -1948,7 +1947,7 @@ task<response> exchange_upload(
             (void)group.spawn(upload_request(stream, encoded, uploaded, upload_failure));
             try
             {
-                auto result = co_await read_response(stream, pending, bounds, method);
+                auto result = co_await read_response(stream, pending, bounds, method, false, response_started);
                 if (!uploaded)
                 {
                     group.cancel();
@@ -1979,6 +1978,12 @@ basic_client<Transport>::basic_client(Transport stream, limits bounds, client_op
 
 template <class Transport>
 task<response> basic_client<Transport>::send(request outgoing)
+{
+    co_return co_await send_impl(outgoing, nullptr);
+}
+
+template <class Transport>
+task<response> basic_client<Transport>::send_impl(const request& outgoing, bool* response_started)
 {
     if (io_context::current() != &stream_.context())
     {
@@ -2023,8 +2028,8 @@ task<response> basic_client<Transport>::send(request outgoing)
             co_await stream_.write_all(pace::as_bytes(encoded));
         }
         auto incoming = co_await (
-            uploaded ? read_response(stream_, pending_, bounds_, outgoing.method)
-                     : exchange_upload(stream_, encoded, pending_, bounds_, outgoing.method, uploaded)
+            uploaded ? read_response(stream_, pending_, bounds_, outgoing.method, false, response_started)
+                     : exchange_upload(stream_, encoded, pending_, bounds_, outgoing.method, uploaded, response_started)
         );
         const bool surplus = !pending_.empty();
         if (!surplus && uploaded && !incoming.close && outgoing.keep_alive)
@@ -2338,7 +2343,10 @@ task<void> serve_tls_connection(tls::stream stream, Handler handle, server_optio
     try
     {
         check_http_protocol(stream);
-        stream.set_no_delay();
+        if (tls::tls_driver::tcp_transport(stream))
+        {
+            stream.set_no_delay();
+        }
         co_await process_connection(stream, handle, options);
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection TLS/transport error

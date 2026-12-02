@@ -173,6 +173,10 @@ On a TCP TLS listener, configure the certificate contexts with the same DNS suff
 TLS name identify different virtual hosts, the router answers 421. HTTP/1 and HTTP/2 request heads expose their
 connection metadata through `request.connection`. [TLS SNI routing](../tls/README.md#server-name-routing-sni)
 
+For classic CONNECT, the authority identifies the tunnel destination. The router uses TLS SNI and the
+listener's scheme default port to select the virtual host when SNI is available. Without SNI it uses the
+default table. Extended CONNECT follows ordinary authority routing, including the SNI comparison.
+
 ## Reading and writing a body incrementally
 
 Register a callable with signature `task<void>(request, body_reader&, body_writer&)` through the same

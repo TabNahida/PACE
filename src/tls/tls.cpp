@@ -3,6 +3,7 @@
 #include <pace/tls/stream.hpp>
 #include "crypto/provider_access.hpp"
 #include "net/client_operation.hpp"
+#include "net/proxy_protocol.hpp"
 #include "net/socket_ops.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "tls/protocol_driver.hpp"
@@ -1722,7 +1723,17 @@ struct stream::relay_view::state
         auto read = nested       ? nested->transfer(action::read, bytes, {})
                     : tls.socket ? tls.socket->read_some(bytes)
                                  : tls.transport->read_some(bytes);
-        const auto count = co_await std::move(read);
+        std::size_t count;
+        try
+        {
+            count = co_await std::move(read);
+        }
+        catch (...)
+        {
+            receiving = false;
+            changed.notify();
+            throw;
+        }
         if (count > bytes.size())
         {
             throw std::logic_error("TLS transport read exceeded its buffer");
@@ -1749,17 +1760,27 @@ struct stream::relay_view::state
             outgoing.assign(output.bytes.data() + output.begin, output.size());
             output.consume(outgoing.size());
             const auto bytes = as_bytes(outgoing);
-            if (nested)
+            try
             {
-                co_await nested->write_all(bytes);
+                if (nested)
+                {
+                    co_await nested->write_all(bytes);
+                }
+                else if (tls.socket)
+                {
+                    co_await tls.socket->write_all(bytes);
+                }
+                else
+                {
+                    co_await tls.transport->write_all(bytes);
+                }
             }
-            else if (tls.socket)
+            catch (...)
             {
-                co_await tls.socket->write_all(bytes);
-            }
-            else
-            {
-                co_await tls.transport->write_all(bytes);
+                tls.close();
+                sending = false;
+                changed.notify();
+                throw;
             }
         }
         sending = false;
@@ -2222,6 +2243,10 @@ task<void> stream::handshake_impl(std::string peer_name, std::optional<std::stri
     try
     {
         p.check();
+        if (p.socket && p.configuration->mode == role::server && net::proxy_policy::pending(*p.socket))
+        {
+            co_await p.socket->prepare_proxy_header();
+        }
         p.prepare_handshake(std::move(peer_name), server_name);
         if (allow_handoff && p.configuration->on_client_hello)
         {
@@ -2535,6 +2560,11 @@ tls_driver::~tls_driver()
     }
     p.bio_state.multiplexing = false;
     p.active = false;
+}
+
+const tcp::stream* tls_driver::tcp_transport(const tls::stream& stream) noexcept
+{
+    return stream.impl_ && stream.impl_->socket ? &*stream.impl_->socket : nullptr;
 }
 
 native_socket_type tls_driver::native_handle() const noexcept

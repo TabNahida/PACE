@@ -1,4 +1,4 @@
-<!-- source-hash: fe60ac07475f -->
+<!-- source-hash: 1e015bc2b716 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -10,8 +10,7 @@
 
 `proxy::address{host, port}` 接受 IPv4、无方括号的 IPv6 和 ASCII 主机名。按连接顺序将代理 URL 传给
 `proxy::chain`。`socks5://` 在本地解析下一跳，`socks5h://` 将主机名交给代理解析。PACE 用 Happy Eyeballs
-连接首个代理。两种 SOCKS URL 的默认端口都是 1080。`http://` 和 `https://` 通过 HTTP/1.1 CONNECT 建立隧道，
-默认端口分别是 80 和 443。URL 中可用百分号编码提供用户名和密码，供 SOCKS 或 HTTP Basic 代理认证使用。
+连接首个代理。两种 SOCKS URL 的默认端口都是 1080。`http://` 和 `https://` 代理 URL 的默认端口分别是 80 和 443。URL 中可用百分号编码提供用户名和密码，供 SOCKS 或 HTTP Basic 代理认证使用。
 每一跳 HTTPS 都验证该代理的主机名。`chain.trust` 指定借用的代理 TLS 信任配置，源站 TLS 有自己的配置。
 CONNECT 接受 HTTP/1.0 和 HTTP/1.1 的状态行。状态码后可以直接结束，也可以带空格和原因短语。
 CONNECT 校验状态行与全部头字段，临时应答与最终应答的头部合计不得超过 16 KiB。最终成功应答头部之后的字节都会交给隧道，
@@ -29,8 +28,10 @@ HTTP/3 通过 SOCKS UDP 关联通信，沿途各跳都必须支持 UDP ASSOCIATE
 或通配符 `*`，各项用逗号分隔。数字地址按字节匹配，IPv4 映射的 IPv6 地址也可匹配 IPv4 规则。域名后缀按标签边界
 匹配，忽略 ASCII 大小写，也接受末尾的根域点号。小写环境变量优先。链、信任配置和反应器必须在使用期间保持有效。
 
-启用 HTTP/2 后，HTTPS 代理跳在 ALPN 中提供 `h2` 和 `http/1.1`。代理选中 `h2` 时使用普通 HTTP/2
-CONNECT。明文 HTTP 跳和选中 HTTP/1.1 的 TLS 跳沿用 HTTP/1.1 CONNECT。
+建立隧道时，启用 HTTP/2 的客户端在 HTTPS 代理跳的 ALPN 中提供 `h2` 和 `http/1.1`。代理选中 `h2` 时
+使用普通 HTTP/2 CONNECT。通过 HTTP/1 URL 接口访问 `http://` 源站时，最后一跳 HTTP 或 HTTPS 代理接收绝对形式的
+请求。代理 URL 含凭据时附带 Basic 代理认证。用于转发的最后一跳 HTTPS 代理只协商 HTTP/1.1，前面的代理跳仍用于建立
+通往最后一跳的隧道。
 
 统一 `http::client` 同样支持代理链，HTTP/3 经 SOCKS UDP 关联发送。设定
 `server_options::upstream_proxy_protocol` 可在 SOCKS 服务端的出站 CONNECT 流上发送 PROXY 头部。

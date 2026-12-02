@@ -10,7 +10,13 @@
 - Pool HTTP connections by origin and proxy route. HTTPS proxy hops can negotiate HTTP/2 CONNECT.
 - Avoid colliding with a local UDP listener when the Windows DNS resolver selects a random source port.
 - Fix xmake package linking for the shared HTTP router and HTTP/2 proxy support.
-
+- Give reverse proxy tunnels independent idle, lifetime and concurrency limits. Keep upstreams available after refused upgrades.
+- Route classic CONNECT by TLS SNI or the default virtual host and require an explicit destination port on HTTP/2.
+- Serve HTTP/1 and HTTP/2 over TLS inside CONNECT tunnels and allow established HTTP/2 tunnels to exceed HTTP body limits.
+- Report HTTP/2 peer resets to tunnel I/O as connection resets and send CONNECT_ERROR on server tunnel transport failures.
+- Retire idle proxied HTTP/1 connections on EOF and retry an idempotent request once after an early failure on a reused connection.
+- Send authenticated absolute-form HTTP/1 requests to HTTP proxies for cleartext origins and reuse proxy connections across origins.
+- Read PROXY headers on each accepted connection so a slow header cannot block new accepts.
 - HTTP/2 servers drain accepted requests after reaching the connection quota and refuse new streams with `REFUSED_STREAM`.
 - HTTP/2 clients multiplex buffered requests up to the stream limit and honor raised body limits on HTTPS upgrades.
   Servers use `REFUSED_STREAM` when the aggregate request-body budget is exhausted before dispatch.

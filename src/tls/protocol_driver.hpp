@@ -13,6 +13,7 @@ namespace pace::tls
 class tls_driver
 {
 public:
+    static const tcp::stream* tcp_transport(const tls::stream& stream) noexcept;
     static void set_client_alpn(tls::stream& stream, std::initializer_list<std::string_view> protocols);
 
     explicit tls_driver(tls::stream& stream);

@@ -5,6 +5,7 @@
 #include "proxy/endpoints.hpp"
 #include "proxy/environment.hpp"
 #include "proxy/http_connect.hpp"
+#include "proxy/http_forward.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include <pace/http2/protocol.hpp>
 #endif
@@ -363,7 +364,13 @@ chain chain::from_environment(const address& destination, bool secure)
     return result;
 }
 
-task<connection> chain::establish(std::size_t count, command cmd, address target, tcp::connect_options options) const
+task<connection> chain::establish(
+    std::size_t count,
+    command cmd,
+    address target,
+    tcp::connect_options options,
+    bool forward_http
+) const
 {
     auto transport = co_await dial(count ? hops_.front().proxy : target, std::move(options));
     address bound = from_endpoint(transport.local_endpoint());
@@ -378,12 +385,17 @@ task<connection> chain::establish(std::size_t count, command cmd, address target
             {
                 throw std::system_error(make_error_code(reply::command_unsupported));
             }
+            const bool forward = forward_http && i + 1 == count;
             if (hop.scheme == "https")
             {
                 co_await with_deadline(
                     deadline::after(limits.authentication),
-                    transport.start_proxy_tls(hop.proxy.host, trust, negotiate_http2)
+                    transport.start_proxy_tls(hop.proxy.host, trust, negotiate_http2 && !forward, forward)
                 );
+            }
+            if (forward)
+            {
+                break;
             }
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
             if (transport.selected_protocol() == "h2")
@@ -431,6 +443,27 @@ task<stream> chain::connect(address destination, tcp::connect_options options) c
 {
     auto result = co_await establish(hops_.size(), command::connect, std::move(destination), std::move(options));
     co_return std::move(result.transport);
+}
+
+bool http_forward::available(const chain& route) noexcept
+{
+    return !route.hops_.empty() && (route.hops_.back().scheme == "http" || route.hops_.back().scheme == "https");
+}
+
+task<stream> http_forward::connect(const chain& route)
+{
+    auto result = co_await route.establish(route.hops_.size(), command::connect, {}, {}, true);
+    co_return std::move(result.transport);
+}
+
+void http_forward::prepare(const chain& route, const http::http_url::destination& url, http::request& request)
+{
+    request.target = "http://" + url.authority + url.target;
+    if (const auto& login = route.hops_.back().login)
+    {
+        request.headers.erase_if([](const auto& field) { return ascii::iequals(field.name, "Proxy-Authorization"); });
+        request.headers.push_back({"Proxy-Authorization", "Basic " + basic(*login), true});
+    }
 }
 
 task<udp_association> chain::associate() const

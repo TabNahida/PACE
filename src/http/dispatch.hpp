@@ -41,6 +41,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         http::response response;
         std::exception_ptr error;
         bool cancelled = false;
+        bool tunnel_transport_failure = false;
     };
 
     io_context& io;
@@ -269,6 +270,11 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             }
             else
             {
+                if (stream && stream->tunneled)
+                {
+                    finished.error = std::current_exception();
+                    finished.tunnel_transport_failure = true;
+                }
                 finished.response = {.status = 500, .body = "Internal Server Error\n"};
             }
         }

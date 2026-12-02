@@ -1,6 +1,8 @@
 #include "net/proxy_protocol.hpp"
 
 #include "net/socket_address.hpp"
+#include "net/socket_ops.hpp"
+#include "net/socket_result.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -336,28 +338,82 @@ bool proxy_policy::trusts(const tcp::endpoint& peer) const
     );
 }
 
-task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::stream& stream, const proxy_policy& policy)
+namespace
 {
-    if (!policy.trusts(stream.remote_endpoint()))
-    {
-        co_return nullptr;
-    }
-    std::string wire;
+task<std::size_t> receive_header_bytes(tcp::stream& stream, std::span<char> buffer, int flags = 0)
+{
+    auto& io = stream.context();
     for (;;)
     {
-        char next = 0;
-        co_await stream.read_exact(as_writable_bytes(std::span(&next, 1)));
-        wire += next;
-        if (wire.size() == fixed_size && wire.starts_with(signature))
+        if (const auto error = socket_state(io, stream.native_handle()))
         {
-            (void)proxy_protocol::parse(wire, policy.maximum);
-            wire += co_await stream.read_exact(read16(wire, 14), policy.maximum - fixed_size);
+            throw std::system_error(error, "TCP PROXY header");
         }
-        if (auto result = proxy_protocol::parse(wire, policy.maximum))
+        const auto count = ::recv(stream.native_handle(), buffer.data(), static_cast<int>(buffer.size()), flags);
+        if (count > 0)
         {
-            co_return std::make_shared<proxy_protocol::header>(std::move(result->value));
+            co_return static_cast<std::size_t>(count);
         }
+        if (count == 0)
+        {
+            throw std::system_error(std::make_error_code(std::errc::connection_reset), "EOF in TCP PROXY header");
+        }
+        const auto error = last_socket_error();
+        if (interrupted(error))
+        {
+            continue;
+        }
+        if (!would_block(error))
+        {
+            throw std::system_error(socket_error_code(error), "read TCP PROXY header");
+        }
+        co_await io.wait_readable(stream.native_handle());
     }
 }
+
+task<void> append_header_bytes(tcp::stream& stream, std::string& wire, std::size_t count)
+{
+    const auto offset = wire.size();
+    wire.resize(offset + count);
+    auto bytes = std::span(wire).subspan(offset);
+    while (!bytes.empty())
+    {
+        bytes = bytes.subspan(co_await receive_header_bytes(stream, bytes));
+    }
+}
+} // namespace
+
+task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::stream& stream, const proxy_policy& policy)
+{
+    std::string wire;
+    co_await append_header_bytes(stream, wire, 1);
+    if (wire.front() == signature.front())
+    {
+        co_await append_header_bytes(stream, wire, fixed_size - 1);
+        (void)proxy_protocol::parse(wire, policy.maximum);
+        co_await append_header_bytes(stream, wire, read16(wire, 14));
+    }
+    else
+    {
+        const auto maximum = std::min(policy.maximum, text_limit);
+        std::array<char, text_limit> peek{};
+        while (!proxy_protocol::parse(wire, maximum))
+        {
+            // A TLS ClientHello or an HTTP request can share a packet with the end of the header.
+            const auto count =
+                co_await receive_header_bytes(stream, std::span(peek).first(maximum - wire.size()), MSG_PEEK);
+            const auto chunk = std::string_view(peek.data(), count);
+            const auto end = chunk.find('\n');
+            co_await append_header_bytes(stream, wire, end == std::string_view::npos ? count : end + 1);
+        }
+    }
+    auto result = proxy_protocol::parse(wire, policy.maximum);
+    if (!result)
+    {
+        invalid_header();
+    }
+    co_return std::make_shared<proxy_protocol::header>(std::move(result->value));
+}
+
 } // namespace net
 } // namespace pace

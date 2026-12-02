@@ -4,6 +4,9 @@
 #include "http/pool.hpp"
 #include "http/url.hpp"
 #include "net/socket_ops.hpp"
+#ifdef PACE_HAS_HTTP1
+#include "http1/client_access.hpp"
+#endif
 #include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_HTTP2
 #include "http2/pool.hpp"
@@ -13,6 +16,7 @@
 #endif
 #ifdef PACE_HAS_PROXY
 #include "proxy/environment.hpp"
+#include "proxy/http_forward.hpp"
 #endif
 
 #include <map>
@@ -129,29 +133,44 @@ task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
 }
 #endif
 
-task<bool> wait_for_tunnel_job(pool_connection& pool)
+template <class Transport>
+task<bool> wait_for_tunnel_job(pool_connection& pool, Transport& stream)
 {
-    channel<bool> ready(pool.io, 1);
-    pool.wake = [&] { ready.try_send(true); };
+    auto parent = co_await this_task::cancellation();
+    cancellation_source assigned(parent.expires());
+    assigned.link(parent);
+    const reset_pool_wake clear(pool);
+    pool.wake = [&] { assigned.request_cancellation(); };
+    std::array<std::byte, 1> byte{};
     try
     {
-        (void)co_await ready.receive();
+        decltype(auto) transport = relay_access::endpoint(stream);
+        // Any application bytes or EOF while idle make the connection unsuitable for reuse.
+        (void)co_await task_access::settle(task_access::bind(transport.read_some(byte), assigned.token()));
     }
-    catch (...)
+    catch (const std::system_error& error)
     {
-        pool.wake = {};
-        throw;
+        if (!parent.error() && assigned.token().error() && error.code() == std::errc::operation_canceled
+            && stream.is_open())
+        {
+            co_return true;
+        }
     }
-    pool.wake = {};
-    co_return true;
+    co_return false;
 }
 
 #ifdef PACE_HAS_PROXY
-task<bool> wait_for_job(pool_connection& pool, proxy::stream&)
+task<bool> wait_for_job(pool_connection& pool, proxy::stream& stream)
 {
-    return wait_for_tunnel_job(pool);
+    return wait_for_tunnel_job(pool, stream);
 }
 #endif
+
+bool replayable(std::string_view method) noexcept
+{
+    return method == "GET" || method == "HEAD" || method == "PUT" || method == "DELETE" || method == "OPTIONS"
+           || method == "TRACE";
+}
 
 template <class Transport>
 task<void> drive_http1(pool_connection& pool, Transport transport, const pool_options& options, bool tunneled = false)
@@ -170,6 +189,7 @@ task<void> drive_http1(pool_connection& pool, Transport transport, const pool_op
     pool.capacity = 1;
     pool.request_limit = options.h1.max_requests_per_connection;
     basic_client<Transport> connection(std::move(transport), options.h1, options.close);
+    bool reused = false;
     while (connection.is_open())
     {
         pool.refresh();
@@ -180,7 +200,8 @@ task<void> drive_http1(pool_connection& pool, Transport transport, const pool_op
         }
         if (pool.jobs.empty())
         {
-            auto waiting = tunneled ? wait_for_tunnel_job(pool) : wait_for_job(pool, connection.transport());
+            auto waiting = tunneled ? wait_for_tunnel_job(pool, connection.transport())
+                                    : wait_for_job(pool, connection.transport());
             if (!co_await std::move(waiting))
             {
                 pool.retire();
@@ -191,7 +212,38 @@ task<void> drive_http1(pool_connection& pool, Transport transport, const pool_op
         const auto job = pool.jobs.front();
         job->outgoing.headers.push_back({"Host", job->authority});
         job->submitted = true;
-        auto reply = co_await connection.send(std::move(job->outgoing));
+        bool response_started = false;
+        response reply;
+        std::exception_ptr failure;
+        try
+        {
+            reply = co_await http1_client_access::send(connection, job->outgoing, response_started);
+        }
+        catch (const protocol_error&)
+        {
+            failure = std::current_exception();
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() == std::errc::operation_canceled || error.code() == std::errc::timed_out)
+            {
+                throw;
+            }
+            failure = std::current_exception();
+        }
+        if (failure)
+        {
+            if (!reused || response_started || !replayable(job->outgoing.method) || job->abandoned)
+            {
+                std::rethrow_exception(failure);
+            }
+            pool.retire();
+            job->outgoing.headers.erase_if([](const auto& field) { return ascii::iequals(field.name, "Host"); });
+            job->reschedule = true;
+            job->fail(std::move(failure));
+            break;
+        }
+        reused = true;
         if (!connection.is_open() || pool.retired)
         {
             pool.retire();
@@ -226,7 +278,8 @@ task<void> connect_and_drive(
     pool_connection& pool,
     const destination& url,
     const pool_options& options,
-    [[maybe_unused]] const std::shared_ptr<const proxy::chain>& route
+    [[maybe_unused]] const std::shared_ptr<const proxy::chain>& route,
+    [[maybe_unused]] bool forward_http
 )
 {
 #ifdef PACE_HAS_HTTP3
@@ -336,6 +389,13 @@ task<void> connect_and_drive(
 #ifdef PACE_HAS_PROXY
     if (route)
     {
+#ifdef PACE_HAS_HTTP1
+        if (forward_http)
+        {
+            co_await drive_http1(pool, co_await proxy::http_forward::connect(*route), options);
+            co_return;
+        }
+#endif
         auto tunnel = co_await route->connect({url.host, url.port});
 #ifdef PACE_HAS_HTTP2
         if (options.version == protocol::http2)
@@ -358,13 +418,14 @@ task<void> run_connection(
     std::shared_ptr<pool_connection> pool,
     destination url,
     std::shared_ptr<const pool_options> options,
-    std::shared_ptr<const proxy::chain> route
+    std::shared_ptr<const proxy::chain> route,
+    bool forward_http
 )
 {
     std::exception_ptr failure;
     try
     {
-        co_await task_access::bind(connect_and_drive(*pool, url, *options, route), pool->stop.token());
+        co_await task_access::bind(connect_and_drive(*pool, url, *options, route, forward_http), pool->stop.token());
         if (std::any_of(pool->jobs.begin(), pool->jobs.end(), [](const auto& job) { return !job->done; }))
         {
             throw protocol_error("connection closed before response");
@@ -502,7 +563,12 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         return {};
     }
 
-    std::shared_ptr<pool_connection> acquire(const destination& url, bool http1_fallback, const selected_route& route)
+    std::shared_ptr<pool_connection> acquire(
+        const destination& url,
+        bool http1_fallback,
+        const selected_route& route,
+        bool forward_http
+    )
     {
         auto host = ascii::to_lower(url.host);
         if (host.find(':') != std::string::npos)
@@ -510,7 +576,8 @@ struct client::impl : std::enable_shared_from_this<client::impl>
             const auto address = net::parse_socket_address(host, url.port, address_family::ipv6);
             host = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
         }
-        const origin key{url.secure, std::move(host), url.port, route.key};
+        const origin
+            key{url.secure, forward_http ? std::string{} : std::move(host), forward_http ? 0 : url.port, route.key};
         auto [first, last] = connections.equal_range(key);
         for (auto it = first; it != last; ++it)
         {
@@ -543,7 +610,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         auto it = connections.emplace(key, pool);
         try
         {
-            io.spawn(run_connection(pool, url, options, route.proxy));
+            io.spawn(run_connection(pool, url, options, route.proxy, forward_http));
         }
         catch (...)
         {
@@ -579,12 +646,21 @@ task<response> client::fetch(std::string url, request outgoing)
     const bool keep_alive = outgoing.keep_alive;
     http_url::prepare_url_request(target, outgoing);
     outgoing.keep_alive = keep_alive;
+    bool forward_http = false;
+#if defined(PACE_HAS_PROXY) && defined(PACE_HAS_HTTP1)
+    forward_http = !target.secure && state_->options->version == protocol::http1 && route.proxy
+                   && proxy::http_forward::available(*route.proxy);
+    if (forward_http)
+    {
+        proxy::http_forward::prepare(*route.proxy, target, outgoing);
+    }
+#endif
     bool reassigned = false;
     bool http1_fallback = false;
     for (;;)
     {
         auto job = std::make_shared<pool_request>(state_->io, std::move(outgoing), target.authority);
-        auto pool = state_->acquire(target, http1_fallback, route);
+        auto pool = state_->acquire(target, http1_fallback, route, forward_http);
         pool->jobs.push_back(job);
         pool->idle_timer.cancel();
         pool->idle_since.reset();
@@ -621,6 +697,10 @@ task<response> client::fetch(std::string url, request outgoing)
         {
             if (!job->http1_fallback && std::exchange(reassigned, true))
             {
+                if (job->failure)
+                {
+                    std::rethrow_exception(job->failure);
+                }
                 throw protocol_error("HTTP connection retired before request submission");
             }
             http1_fallback = http1_fallback || job->http1_fallback;

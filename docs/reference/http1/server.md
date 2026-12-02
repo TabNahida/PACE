@@ -383,7 +383,8 @@ invocation. The TCP and `tls::stream` paths support concurrent reads and writes 
 over the native TLS stream retains its serialized operation rules.
 
 `request.connection` supplies the peer and listener addresses, TLS server name when available, and trusted
-PROXY metadata. In an admission callback, `request_head::connection` borrows the same information for the call.
+PROXY metadata. A TLS stream over a CONNECT tunnel can serve HTTP/1 with `http::serve_connection()`.
+The peer and local addresses are empty when its transport has no TCP endpoints. In an admission callback, `request_head::connection` borrows the same information for the call.
 [PROXY listener configuration](../net/tcp.md#proxy-protocol)
 
 ## Proxy connections

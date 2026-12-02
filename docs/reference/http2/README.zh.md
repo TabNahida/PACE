@@ -1,4 +1,4 @@
-<!-- source-hash: ee2399b404ec -->
+<!-- source-hash: b8413b96e8f4 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -100,7 +100,7 @@ struct request_stream
 | `max_header_bytes` | 16 KiB | 单流的初始头部、信息性头部和尾部字段，按名称和值的长度之和加每字段 32 字节计算 |
 | `max_header_fields` | 100 | 单流字段数 |
 | `max_body_bytes` | 1 MiB | 单流单方向的缓冲正文。0 只允许空正文。 |
-| `max_streamed_body_bytes` | 未设置 | 流式正文和 CONNECT 隧道在每个方向的可选总上限 |
+| `max_streamed_body_bytes` | 未设置 | 流式正文在每个方向的可选总上限 |
 | `initial_stream_receive_window` | 1 MiB | 每条流的初始 DATA 接收额度，通过 SETTINGS 通告 |
 | `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
 | `max_buffered_body_bytes` | 8 MiB | 单条服务端连接接收缓冲请求正文的总预算，实际值至少为 `max_body_bytes` |
@@ -291,13 +291,20 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 增量正文共享可用的流控额度。每发送 64 KiB DATA，调度器会让等待最久且可写的流发送一帧。
 旧式 PRIORITY 帧不影响调度。
 
-为 `/` 注册流式 `CONNECT` 处理器即可接收普通 CONNECT。请求目标为 authority，用其中的主机和端口做访问检查。
+为 `/` 注册流式 `CONNECT` 处理器即可接收普通 CONNECT。请求的 authority 必须明确写出目标主机和端口，
+供处理器做访问检查。有 TLS SNI 时据此选择虚拟主机，否则使用默认路由表。
 扩展 CONNECT 按目标路径路由，协议 token 位于 `request.connect_protocol`。服务端通告
 `SETTINGS_ENABLE_CONNECT_PROTOCOL`，客户端收到该设置后才发起扩展 CONNECT。
 
 两种请求都用 `co_await writer.accept_tunnel()` 发送成功应答头并取得 `http::tunnel`。
 `shutdown_write()` 在该方向发送 END_STREAM，仍可读取反方向的数据。应用消费数据后才返还额度。
 处理器返回或取消前应等待隧道操作结束。拒绝隧道时，用 `writer.start()` 发送非 2xx 应答。
+隧道建立后仍受流控约束，HTTP 正文总量上限不再适用。对端重置已接受的隧道后，读写都会抛出错误码为
+`std::errc::connection_reset` 的 `std::system_error`。服务端已接受的隧道发生传输错误时，发送
+`RST_STREAM(CONNECT_ERROR)`。[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.5)
+
+用 `http2::serve_connection()` 可在 CONNECT 隧道上通过协商了 ALPN `h2` 的 TLS 流提供 HTTP/2 服务。
+请求的连接信息包含 SNI；传输没有 TCP 地址时，两端地址留空。
 
 客户端用 `co_await connection.open_tunnel(request)` 打开隧道。普通 CONNECT 使用连接构造器中的 authority
 指定目标。扩展 CONNECT 还需填写目标路径与协议。使用隧道期间连接必须保持有效。WebSocket 帧可交给

@@ -10,7 +10,7 @@ and `socks5_gssapi = true` for Kerberos. The named module is `pace.proxy`.
 `proxy::address{host, port}` accepts IPv4, unbracketed IPv6 and ASCII hostnames. Construct a `proxy::chain` with
 proxy URLs in connection order. `socks5://` resolves the next destination locally. `socks5h://` sends its hostname
 to the proxy. PACE connects to the first proxy with Happy Eyeballs. Both SOCKS schemes default to port 1080.
-`http://` and `https://` use HTTP/1.1 CONNECT, with default ports 80 and 443. Percent-encoded user information
+`http://` and `https://` proxy URLs default to ports 80 and 443. Percent-encoded user information
 supplies SOCKS credentials or HTTP Basic proxy authorization. Each HTTPS hop verifies its own proxy hostname.
 `chain.trust` selects a borrowed TLS trust context for those hops. Origin TLS uses its own configuration.
 CONNECT accepts HTTP/1.0 and HTTP/1.1 status lines that end immediately after the status code or include a
@@ -34,7 +34,9 @@ label boundaries, ignore ASCII case and accept a trailing root dot. Lowercase va
 Keep the chain, its trust context and the reactor alive through use.
 
 With HTTP/2 enabled, an HTTPS proxy hop offers `h2` and `http/1.1` by ALPN. A proxy that selects `h2` receives
-a classic HTTP/2 CONNECT. Cleartext HTTP hops and TLS hops that select HTTP/1.1 use an HTTP/1.1 CONNECT exchange.
+a classic HTTP/2 CONNECT when establishing a tunnel. HTTP/1 URL requests to `http://` origins use absolute-form
+forwarding at a final HTTP or HTTPS proxy, with Basic proxy authorization when the proxy URL supplies credentials.
+A final HTTPS proxy used this way offers HTTP/1.1. Earlier hops still establish the route to the final proxy.
 
 The unified `http::client` also uses chains, including a SOCKS UDP association for HTTP/3.
 Use `server_options::upstream_proxy_protocol` to emit a PROXY header on the SOCKS server's outbound CONNECT

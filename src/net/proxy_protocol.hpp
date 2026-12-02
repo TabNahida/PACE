@@ -21,6 +21,11 @@ struct proxy_policy
 
     explicit proxy_policy(const tcp::proxy_protocol_options& options);
     bool trusts(const tcp::endpoint& peer) const;
+
+    static bool pending(const tcp::stream& stream) noexcept
+    {
+        return static_cast<bool>(stream.pending_proxy_policy_);
+    }
 };
 
 task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::stream& stream, const proxy_policy& policy);

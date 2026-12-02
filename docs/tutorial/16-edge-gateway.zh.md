@@ -1,4 +1,4 @@
-<!-- source-hash: 111dffcbbf14 -->
+<!-- source-hash: cc728dd25161 -->
 # 搭建边缘网关
 
 [English](16-edge-gateway.md) · [教程](README.zh.md)
@@ -105,6 +105,12 @@ HAProxy 报告的地址。V2 TLV 可从 `request.connection->proxy_header` 读�
 通配模式选中 events 路由表，代理把 Upgrade 请求发给回显服务。收到 101 后，隧道双向传输 WebSocket 帧。
 HTTPS 监听器也可使用同一路由表。按 SNI 注册证书，并使用 HTTP/2 监听器或按 ALPN 分派，即可支持 HTTP/2 上的
 WebSocket。[TLS 参考](../reference/tls/README.zh.md) · [HTTP/2 参考](../reference/http2/README.zh.md)
+
+## 设置隧道限制
+
+用 `http::proxy_options::tunnel_idle_timeout` 设置升级后的连接可连续空闲多久。如果 WebSocket 客户端每 45 秒发一次
+ping，可把空闲上限设为 2 分钟，给偶尔丢失的 ping 留出余量。用 `max_tunnels` 限制每个上游、每个 worker 的隧道数，
+需要限制隧道总时长时可用 `tunnel_timeout`。请求的截止时间覆盖升级握手。[网关选项](../reference/gateway/README.zh.md)
 
 ## 向上游传递 PROXY 信息
 

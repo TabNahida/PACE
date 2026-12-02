@@ -152,6 +152,10 @@ public:
     /// The peer reported by a trusted PROXY header, or the socket peer. Throws std::system_error.
     [[nodiscard]] endpoint remote_endpoint() const;
 
+    /// Read and validate a pending PROXY header before inspecting metadata or using the native handle.
+    /// The first nonempty read also does this. Malformed or missing headers close the stream and report an error.
+    task<void> prepare_proxy_header();
+
     /// Metadata from a trusted PROXY header, including LOCAL and unknown TLVs.
     [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept
     {
@@ -175,6 +179,7 @@ private:
     template <bool Report>
     task<result_access::value<Report, void>> write_impl(std::span<const std::byte> bytes);
     friend class listener;
+    friend struct net::proxy_policy;
     friend struct splice_access;
     // A short read commonly drains a socket. Wait for level readiness before
     // the next attempt instead of issuing a predictable failing recv syscall.
@@ -189,6 +194,8 @@ private:
     bool reading_ = false;
     bool writing_ = false;
     std::shared_ptr<const proxy_protocol::header> proxy_header_;
+    std::shared_ptr<const net::proxy_policy> pending_proxy_policy_;
+    std::chrono::steady_clock::time_point proxy_deadline_{};
 };
 
 /// Connects a new stream on the running context, under the supplied client budget.
@@ -233,7 +240,8 @@ public:
     listener& operator=(const listener&) = delete;
 
     /// Waits for one connection and returns it as a stream on the listener's context. Skips aborted connections
-    /// and backs off on descriptor exhaustion; other failures throw std::system_error.
+    /// and backs off on descriptor exhaustion; other failures throw std::system_error. When PROXY is enabled,
+    /// skips untrusted peers and returns trusted streams with header validation pending.
     task<stream> accept();
     task<result<stream>> accept(as_result_t);
     /// The bound address and actual port. Throws std::system_error.

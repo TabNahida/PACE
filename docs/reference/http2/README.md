@@ -105,7 +105,7 @@ callback returns.
 | `max_header_bytes` | 16 KiB | Name and value lengths plus 32 bytes per field, across initial fields, informational fields and trailers on a stream |
 | `max_header_fields` | 100 | Fields per stream |
 | `max_body_bytes` | 1 MiB | Buffered body bytes on one stream in one direction. Zero allows empty bodies. |
-| `max_streamed_body_bytes` | Unset | Optional total per direction for streamed bodies and CONNECT tunnels |
+| `max_streamed_body_bytes` | Unset | Optional total per direction for streamed bodies |
 | `initial_stream_receive_window` | 1 MiB | Initial DATA receive credit per stream, sent in SETTINGS |
 | `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
 | `max_buffered_body_bytes` | 8 MiB | Aggregate budget for buffered request bodies on a server connection, raised to at least `max_body_bytes` |
@@ -320,7 +320,8 @@ every 64 KiB of DATA, the longest-waiting writable stream gets a frame.
 Legacy PRIORITY frames do not change scheduling.
 
 Register a streaming `CONNECT` handler on `/` for classic CONNECT. Its target is the request authority, which
-identifies the host and port to authorize. Extended CONNECT uses the target path and puts the protocol token
+must contain the host and explicit port to authorize. Routing uses TLS SNI when available and the default
+virtual host otherwise. Extended CONNECT uses the target path and puts the protocol token
 in `request.connect_protocol`. The server advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and the client waits
 for that setting before opening an extended tunnel.
 
@@ -328,6 +329,13 @@ On either kind of request, `co_await writer.accept_tunnel()` sends the successfu
 handler an `http::tunnel`. `shutdown_write()` sends END_STREAM in that direction. In-flight DATA in the other
 direction is still readable, and credit follows bytes the handler consumes. Return or cancel only after any
 operations on the tunnel have joined. Reject a tunnel by sending a non-2xx through `writer.start()`.
+Established tunnels have flow control and are exempt from the HTTP body totals. A peer reset of an accepted
+tunnel raises `std::system_error` with `std::errc::connection_reset` on reads and writes. When an accepted server
+tunnel fails with a transport error, the server sends `RST_STREAM(CONNECT_ERROR)`.
+[RFC 9113 §8.5](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.5)
+
+Use `http2::serve_connection()` with an ALPN-`h2` TLS stream over a CONNECT tunnel to serve HTTP/2 inside it.
+The request connection metadata includes SNI. TCP endpoints are empty when the transport has none.
 
 Use `co_await connection.open_tunnel(request)` to open a client tunnel. A connection for classic CONNECT
 uses the destination authority as its constructor's authority. For extended CONNECT, fill in the target path and

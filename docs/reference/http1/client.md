@@ -341,4 +341,6 @@ PACE context thread.
 
 ## Proxy connections
 
-Set the HTTP client option `.proxy = &chain` to send a request over a SOCKS or HTTP CONNECT tunnel. Keep the chain alive until the request completes. [Proxy options](../proxy/README.md)
+Set `.proxy = &chain` to use an outbound proxy chain. The URL helpers send absolute-form requests for `http://`
+origins when the final hop is an HTTP or HTTPS proxy and include proxy credentials when configured. HTTPS
+origins and routes whose final hop is SOCKS use tunnels. Keep the chain alive until the request completes. [Proxy options](../proxy/README.md)

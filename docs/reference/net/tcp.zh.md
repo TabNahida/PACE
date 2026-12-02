@@ -1,4 +1,4 @@
-<!-- source-hash: 9ea722d836cb -->
+<!-- source-hash: c1363b67be46 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -429,12 +429,15 @@ std::string exchange(endpoint peer, std::string request, std::size_t reply_size,
 
 在受信任的负载均衡器后使用监听器时，设置 `tcp::listen_options::proxy_protocol`，并通过
 `tcp::proxy_protocol_options` 提供受信任的来源网段、正数的头部期限和头部大小上限。默认期限为 1 秒，
-大小上限为 4096 字节。启用后每条连接都必须带头部。监听器丢弃来自非信任套接字地址的连接，以及头部无效、
-过大或未按时收齐的连接。受信任的对端要在 TLS 或应用数据之前发送头部，`accept()` 返回前完成检查。
+大小上限为 4096 字节。启用后每条连接都必须带头部。监听器丢弃来自非信任套接字地址的连接。对于可信来源，
+`accept()` 返回时头部尚未读取。对端须在 TLS 或应用数据之前发送头部。首次非空读取或显式调用
+`co_await stream.prepare_proxy_header()` 时校验头部，使用从接受连接起计算的独立期限。头部无效、过大或未按时收齐时，
+关闭该连接并向调用方报告错误。
 
 V1 TCP4、TCP6 与 V2 的 TCP 地址会成为 `stream.remote_endpoint()`。V1 UNKNOWN、V2 LOCAL 与 V2 UNSPEC 仍
 使用套接字对端地址。`stream.proxy_header()` 可读取解析后的信息，包括声明的目的地址、V2 TLV 和 LOCAL 的
-原始载荷。TLS 层与 HTTP 处理器也可读取这一连接信息。
+原始载荷。若要在首次读取前取得这些信息，或直接使用套接字，请先调用 `prepare_proxy_header()`。
+PACE 的 TLS 和 HTTP 服务端在向处理器提供连接信息前会读取 PROXY 头部。
 
 包含 `<pace/net/proxy_protocol.hpp>` 后可调用 `proxy_protocol::parse(bytes, maximum)` 和 `encode(header)`。
 解析器返回头部及消费字节数，输入尚未收齐时返回空 optional，格式错误则抛出 `std::invalid_argument`。

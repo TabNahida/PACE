@@ -1197,7 +1197,11 @@ struct session
                 }
                 else if (allow(reset_rate, bounds.max_resets_per_window))
                 {
-                    retire(id, read_uint(payload));
+                    const frame reset_frame{.hd = head, .headers = {}, .goaway = {}};
+                    if (notify(received_frame(this, &reset_frame, context)))
+                    {
+                        retire(id, read_uint(payload));
+                    }
                 }
                 break;
             case goaway:
@@ -1483,7 +1487,7 @@ void take_output(session* state, std::string& output)
         }
         if (!state->idle(id))
         {
-            state->reset(id, code, code != cancel && code != internal_error);
+            state->reset(id, code, code != cancel && code != internal_error && code != connect_error);
         }
         else
         {

@@ -39,13 +39,14 @@ std::string url(const tcp::listener& listener, bool secure = false)
     return std::string(secure ? "https://" : "http://") + "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
 }
 
-task<std::string> read_head(tcp::stream& socket)
+template <class Stream>
+task<std::string> read_head(Stream& socket)
 {
     std::string head;
     while (!head.ends_with("\r\n\r\n"))
     {
         require(head.size() < 4096, "test HTTP response head limit");
-        head += co_await socket.read_exact(1);
+        head += co_await pace::read_exact(socket, 1);
     }
     co_return head;
 }
@@ -949,8 +950,11 @@ TEST_CASE("pooled HTTP/1 and HTTP/2 reuse SOCKS5 and HTTP CONNECT connections")
                     {
                         const auto& count = use_socks ? socks_connections : http_connections;
                         const proxy::chain route({use_socks ? socks_url(socks) : url(forward)});
-                        h::pool_options settings{.proxy = route};
-                        co_await verify(std::move(settings), url(h1), count, "HTTP/1.1");
+                        if (use_socks)
+                        {
+                            h::pool_options settings{.proxy = route};
+                            co_await verify(std::move(settings), url(h1), count, "HTTP/1.1");
+                        }
 #ifdef PACE_HAS_HTTP2
                         h::pool_options prior{.version = h::protocol::http2, .proxy = route};
                         co_await verify(std::move(prior), url(h2), count, "HTTP/2");
@@ -1122,6 +1126,7 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
             const auto accept = [&]() -> task<void>
             {
                 auto upstream = co_await origin.accept();
+                co_await upstream.prepare_proxy_header();
                 const auto metadata = upstream.proxy_header();
                 require(
                     upstream.remote_endpoint().address == "192.0.2.20" && metadata && metadata->tlvs.size() == 1
@@ -1154,6 +1159,486 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
                     co_await group.join();
                 }
             );
+        }
+    );
+}
+#endif
+
+TEST_CASE("reverse proxy releases the request slot and gives upgraded tunnels independent limits")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            auto upstream = reply_with("ordinary");
+            upstream.get(
+                "/upgrade",
+                [](h::request, h::body_reader&, h::body_writer& writer) -> task<void>
+                {
+                    auto socket = co_await writer.takeover();
+                    co_await pace::write(
+                        socket,
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+                        "Upgrade: test-wire\r\n\r\n"
+                    );
+                    std::array<std::byte, 32> bytes{};
+                    while (const auto count = co_await socket.read_some(bytes))
+                    {
+                        co_await socket.write_all(std::span(bytes).first(count));
+                    }
+                    co_await socket.shutdown_write();
+                }
+            );
+            h::router routes;
+            h::proxy_options options{
+                .max_connections = 1,
+                .max_idle_connections = 1,
+                .timeout = 150ms,
+                .idle_timeout = 1s,
+                .max_tunnels = 1,
+                .tunnel_idle_timeout = 2s
+            };
+            routes.mount("/", h::reverse_proxy("/", {url(origin)}, options));
+            options.tunnel_timeout = 250ms;
+            routes.mount("/total", h::reverse_proxy("/total", {url(origin)}, options));
+            constexpr std::string_view upgrade =
+                "GET /upgrade HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: test-wire\r\n\r\n";
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(origin, upstream));
+                    (void)group.spawn(h::serve(edge, routes));
+                    auto first = co_await tcp::connect(edge.local_endpoint());
+                    co_await first.write_all(as_bytes(upgrade));
+                    require((co_await read_head(first)).starts_with("HTTP/1.1 101"), "upgrade failed");
+                    auto extra = co_await tcp::connect(edge.local_endpoint());
+                    co_await extra.write_all(as_bytes(upgrade));
+                    require((co_await read_head(extra)).starts_with("HTTP/1.1 503"), "tunnel cap ignored");
+                    require((co_await h::async_get(io, url(edge))).body == "ordinary", "upgrade kept the request slot");
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        co_await io.sleep_for(55ms);
+                        co_await pace::write(first, "ping");
+                        require(co_await first.read_exact(4) == "ping", "request deadline closed an active tunnel");
+                    }
+                    co_await io.sleep_for(1100ms);
+                    co_await pace::write(first, "pong");
+                    require(co_await first.read_exact(4) == "pong", "pool idle timeout closed a quiet tunnel");
+                    std::array<std::byte, 1> byte{};
+                    require(
+                        co_await with_deadline(deadline::after(3s), first.read_some(byte)) == 0,
+                        "tunnel inactivity limit did not close the relay"
+                    );
+                    auto total = co_await tcp::connect(edge.local_endpoint());
+                    co_await pace::write(
+                        total,
+                        "GET /total/upgrade HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\n"
+                        "Upgrade: test-wire\r\n\r\n"
+                    );
+                    require((co_await read_head(total)).starts_with("HTTP/1.1 101"), "total limit upgrade failed");
+                    co_await pace::write(total, "test");
+                    require(co_await total.read_exact(4) == "test", "tunnel closed before its total limit");
+                    require(
+                        co_await with_deadline(deadline::after(1s), total.read_some(byte)) == 0,
+                        "tunnel total limit did not close the relay"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_WEBSOCKET)
+TEST_CASE("an ordinary HTTP 200 refusing extended CONNECT does not cool down the upstream")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            auto upstream = reply_with("normal");
+            upstream.get(
+                "/ws",
+                [](h::request, h::body_reader&, h::body_writer& writer) -> task<void>
+                {
+                    co_await writer.start({}, 12);
+                    co_await writer.write("SPA fallback");
+                }
+            );
+            auto router = h::reverse_proxy("/", {url(origin)}, {.fail_timeout = 5s}).as_handler();
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(origin, upstream));
+                    (void)group.spawn(http2::serve(edge, router));
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "local");
+                    bool refused = false;
+                    try
+                    {
+                        co_await websocket::connect_http2(
+                            client,
+                            "/ws",
+                            [](websocket::http2_stream&) -> task<void>
+                            {
+                                throw std::runtime_error("unexpected tunnel");
+                                co_return;
+                            }
+                        );
+                    }
+                    catch (const websocket::protocol_error& error)
+                    {
+                        refused = std::string_view(error.what()).ends_with("(status 502)");
+                    }
+                    require(refused, "a fallback page accepted the tunnel");
+                    require((co_await client.request(get())).body == "normal", "refusal triggered upstream cooldown");
+                    co_await client.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+TEST_CASE("classic CONNECT uses the default virtual host or TLS SNI on HTTP/1 and HTTP/2")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener plain1(io, {"127.0.0.1", 0}), plain2(io, {"127.0.0.1", 0});
+            tcp::listener tls1(io, {"127.0.0.1", 0}), tls2(io, {"127.0.0.1", 0});
+            auto server = server_config("a.example");
+            server.set_alpn_protocols({"h2", "http/1.1"});
+            constexpr std::string_view authority = "target.example:8443";
+            const auto connect_route = [](std::string name)
+            {
+                h::router route;
+                route.add(
+                    "CONNECT",
+                    "/",
+                    [name = std::move(name)](h::request req, h::body_reader&, h::body_writer& writer) -> task<void>
+                    {
+                        require(req.target == "target.example:8443", "classic CONNECT target changed");
+                        auto tunnel = co_await writer.accept_tunnel();
+                        co_await pace::write(tunnel, name);
+                        co_await tunnel.shutdown_write();
+                    }
+                );
+                return route;
+            };
+            auto routes = connect_route("default");
+            routes.host(authority, connect_route("target")).host("a.example:443", connect_route("via-sni"));
+            auto http1 = [authority](auto& socket, std::string_view expected) -> task<void>
+            {
+                const auto request =
+                    "CONNECT " + std::string(authority) + " HTTP/1.1\r\nHost: " + std::string(authority) + "\r\n\r\n";
+                co_await pace::write(socket, request);
+                require((co_await read_head(socket)).starts_with("HTTP/1.1 200"), "classic HTTP/1 CONNECT rejected");
+                require(co_await pace::read_exact(socket, expected.size()) == expected, "wrong HTTP/1 virtual host");
+            };
+            auto http2_connect = [](http2::connection& client, std::string_view expected) -> task<void>
+            {
+                auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
+                require(co_await pace::read_exact(tunnel, expected.size()) == expected, "wrong HTTP/2 virtual host");
+                co_await tunnel.shutdown_write();
+                co_await client.close_gracefully();
+            };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(plain1, routes));
+                    (void)group.spawn(http2::serve(plain2, routes));
+                    (void)group.spawn(h::serve(tls1, server, routes));
+                    (void)group.spawn(http2::serve(tls2, server, routes));
+                    auto clear1 = co_await tcp::connect(plain1.local_endpoint());
+                    co_await http1(clear1, "default");
+                    http2::connection clear2(co_await tcp::connect(plain2.local_endpoint()), std::string(authority));
+                    co_await http2_connect(clear2, "default");
+                    auto trust = client_config("sni-ca.pem");
+                    trust.set_alpn_protocols({"http/1.1"});
+                    auto secure1 = co_await tls::connect(tls1.local_endpoint(), "a.example", {.tls = &trust});
+                    co_await http1(secure1, "via-sni");
+                    auto trust2 = client_config("sni-ca.pem");
+                    trust2.set_alpn_protocols({"h2"});
+                    auto secure2 = co_await tls::connect(tls2.local_endpoint(), "a.example", {.tls = &trust2});
+                    http2::connection client(std::move(secure2), std::string(authority));
+                    co_await http2_connect(client, "via-sni");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 and HTTP/2 serve TLS over a CONNECT tunnel without TCP endpoints")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto server = server_config();
+            server.set_alpn_protocols({"h2", "http/1.1"});
+            h::router origin;
+            origin.get(
+                "/",
+                [](const h::request& req)
+                {
+                    require(
+                        req.connection && req.connection->secure && req.connection->server_name == "localhost"
+                            && !req.connection->peer && !req.connection->local,
+                        "TLS transport metadata"
+                    );
+                    return h::text("intercepted");
+                }
+            );
+            h::router routes;
+            routes.add(
+                "CONNECT",
+                "/",
+                [&](h::request, h::body_reader&, h::body_writer& writer) -> task<void>
+                {
+                    auto tunnel = co_await writer.accept_tunnel();
+                    tls::stream secure(std::move(tunnel), server);
+                    co_await secure.handshake();
+                    if (secure.selected_protocol() == "h2")
+                    {
+                        co_await http2::serve_connection(std::move(secure), origin);
+                    }
+                    else
+                    {
+                        co_await h::serve_connection(std::move(secure), origin);
+                    }
+                }
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http2::serve(listener, routes));
+                    http2::connection outer(co_await tcp::connect(listener.local_endpoint()), "localhost:443");
+                    for (const bool h2 : {false, true})
+                    {
+                        auto tunnel = co_await outer.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
+                        auto trust = client_config();
+                        trust.set_alpn_protocols({h2 ? "h2" : "http/1.1"});
+                        tls::stream secure(std::move(tunnel), trust);
+                        co_await secure.handshake("localhost");
+                        if (h2)
+                        {
+                            auto duplex = relay_access::endpoint(secure);
+                            http2::connection inner(h::tunnel(duplex), "localhost", {}, true);
+                            require((co_await inner.request(get())).body == "intercepted", "inner HTTP/2 response");
+                            co_await inner.close_gracefully();
+                        }
+                        else
+                        {
+                            h::secure_client inner(std::move(secure));
+                            auto request = get("localhost");
+                            request.keep_alive = false;
+                            require(
+                                (co_await inner.send(std::move(request))).body == "intercepted",
+                                "inner HTTP/1 response"
+                            );
+                        }
+                    }
+                    co_await outer.close_gracefully();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+TEST_CASE("an incomplete PROXY header does not delay another accept")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            const tcp::listen_options options{.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1"}, 2s, 128}};
+            tcp::listener listener(io, {"127.0.0.1", 0}, options);
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(listener, reply_with("second")));
+                    auto silent = co_await tcp::connect(listener.local_endpoint());
+                    auto next = co_await tcp::connect(listener.local_endpoint());
+                    // The request shares a write with the end of the v1 header.
+                    co_await pace::write(next, "PROXY TCP4 192.0.2.1 198.51.100.1 12345 80\r");
+                    co_await pace::write(next, "\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                    const auto validate = [&]() -> task<void>
+                    {
+                        require((co_await read_head(next)).starts_with("HTTP/1.1 200"), "second peer not served");
+                        require(co_await next.read_exact(6) == "second", "PROXY reader consumed request data");
+                    };
+                    co_await with_deadline(deadline::after(500ms), validate());
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+#if defined(PACE_HAS_PROXY) && defined(PACE_HAS_HTTP_CLIENT)
+TEST_CASE("HTTP_PROXY sends authenticated absolute-form requests and pools across origins")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener forward(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
+            const auto proxy_url = "http://user:pass@127.0.0.1:" + std::to_string(forward.local_endpoint().port);
+            environment_override lower_proxy("http_proxy", nullptr), lower_no_proxy("no_proxy", nullptr);
+            environment_override selected("HTTP_PROXY", proxy_url.c_str()), bypass("NO_PROXY", nullptr);
+            unsigned connects = 0, forwards = 0;
+            std::shared_ptr<const h::connection_info> forwarded_connection;
+            h::server_options policy;
+            policy.admit = [&](const h::request_head& request)
+            {
+                h::admission result;
+                if (request.method == "CONNECT" && request.target.ends_with(":80"))
+                {
+                    ++connects;
+                    result.rejection = h::text("CONNECT to port 80 denied", 403);
+                }
+                return result;
+            };
+            auto handler = h::make_handler(
+                [&](h::request req) -> task<h::response>
+                {
+                    const auto target = h::http_url::parse_url(req.target);
+                    require(
+                        target.port == 80 && target.authority == req.header("Host"),
+                        "absolute-form target or Host"
+                    );
+                    require(req.header("Proxy-Authorization") == "Basic dXNlcjpwYXNz", "proxy authorization missing");
+                    if (forwards++ == 0)
+                    {
+                        forwarded_connection = req.connection;
+                    }
+                    else if (forwards == 2)
+                    {
+                        require(req.connection == forwarded_connection, "proxy connection not reused across origins");
+                    }
+                    auto reply = co_await h::async_get(io, url(origin) + target.target);
+                    co_return h::text(std::move(reply.body), reply.status);
+                }
+            );
+            h::router upstream;
+            upstream.get("/page", [](h::request req) { return h::text(req.target); });
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(forward, handler, policy));
+                    (void)group.spawn(h::serve(origin, upstream));
+                    auto probe = co_await tcp::connect(forward.local_endpoint());
+                    co_await pace::write(probe, "CONNECT first.example:80 HTTP/1.1\r\nHost: first.example:80\r\n\r\n");
+                    require((co_await read_head(probe)).starts_with("HTTP/1.1 403"), "CONNECT policy did not reject");
+                    h::client client(io, {.use_environment_proxy = true});
+                    require(
+                        (co_await client.get("http://first.example/page?one")).body == "/page?one",
+                        "HTTP_PROXY first origin"
+                    );
+                    require(
+                        (co_await client.get("http://second.example/page?two")).body == "/page?two",
+                        "HTTP_PROXY second origin"
+                    );
+                    const proxy::chain route({proxy_url});
+                    auto one_shot = co_await h::async_get(io, "http://first.example/page?three", {}, {.proxy = &route});
+                    require(one_shot.body == "/page?three", "one-shot HTTP request did not use absolute form");
+                    require(connects == 1 && forwards == 3, "HTTP client attempted CONNECT or missed a proxy request");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("proxied HTTP/1 retires idle EOF and retries an idempotent exchange once before response bytes")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            for (const bool secure : {
+#ifdef PACE_HAS_TLS
+                     true,
+#endif
+                     false
+                 })
+            {
+                tcp::listener socks(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
+#ifdef PACE_HAS_TLS
+                auto config = server_config();
+                config.set_alpn_protocols({"http/1.1"});
+#endif
+                const auto serve_origin = [&](auto& stream, int accepted) -> task<void>
+                {
+                    const auto head = co_await read_head(stream);
+                    if (accepted == 3)
+                    {
+                        require(head.starts_with("POST / HTTP/1.1"), "POST did not get a fresh connection");
+                        require(co_await pace::read_exact(stream, 4) == "body", "POST body");
+                    }
+                    co_await pace::write(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + std::to_string(accepted)
+                    );
+                    if (accepted == 1)
+                    {
+                        // Close in the exchange, after the request arrived and before any response bytes.
+                        require(
+                            (co_await read_head(stream)).starts_with("GET / HTTP/1.1"),
+                            "client did not reuse socket"
+                        );
+                    }
+                    else if (accepted == 2)
+                    {
+                        co_await io.sleep_for(30ms);
+                    }
+                    co_await stream.shutdown_write();
+                };
+                const auto origin_server = [&]() -> task<void>
+                {
+                    for (int accepted = 1; accepted <= 3; ++accepted)
+                    {
+                        auto stream = co_await origin.accept();
+#ifdef PACE_HAS_TLS
+                        if (secure)
+                        {
+                            auto tls_stream = co_await tls::accept(std::move(stream), config);
+                            co_await serve_origin(tls_stream, accepted);
+                            continue;
+                        }
+#endif
+                        co_await serve_origin(stream, accepted);
+                    }
+                };
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        proxy::server_options permission;
+                        permission.authorize_endpoint = [](const auto&) { return true; };
+                        (void)group.spawn(proxy::serve(socks, permission));
+                        (void)group.spawn(origin_server());
+                        h::pool_options settings{
+                            .auto_upgrade_http2 = false,
+                            .proxy = proxy::chain({socks_url(socks)})
+                        };
+#ifdef PACE_HAS_TLS
+                        settings.tls_config = client_config();
+#endif
+                        h::client client(io, std::move(settings));
+                        const auto address = url(origin, secure);
+                        require((co_await client.get(address)).body == "1", "first origin response");
+                        require((co_await client.get(address)).body == "2", "reused exchange was not retried");
+                        co_await io.sleep_for(200ms);
+                        require(
+                            (co_await client.post(address, "body", "text/plain")).body == "3",
+                            "idle EOF was not retired"
+                        );
+                        group.cancel();
+                    }
+                );
+            }
         }
     );
 }

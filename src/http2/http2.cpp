@@ -4,7 +4,9 @@
 #include <pace/runtime/task_group.hpp>
 #include "http/dispatch.hpp"
 #include "http/serve_group.hpp"
+#include "http/url.hpp"
 #include "http2/pool.hpp"
+#include "net/proxy_protocol.hpp"
 #include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_HTTP2
 #include "http2/backend.hpp"
@@ -221,6 +223,11 @@ public:
     bool write_allowed() const noexcept
     {
         return !writing_;
+    }
+
+    bool write_wait() const noexcept
+    {
+        return writing_;
     }
 
     bool drained() const noexcept
@@ -442,6 +449,7 @@ struct stream_state
     std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
     std::size_t response_header_bytes = 0, response_header_fields = 0;
     std::uint16_t authority_default_port = 0;
+    std::string_view::size_type authority_index = std::string_view::npos;
     bool wire_closed = false;
 #ifdef PACE_HTTP2_NGHTTP2
     bool head_sent = false, end_queued = false, provider = false;
@@ -656,6 +664,7 @@ struct session
         }
         if (frame->hd.type == wire::rst_stream && frame->rst_stream.error_code != wire::cancel
             && frame->rst_stream.error_code != wire::internal_error
+            && frame->rst_stream.error_code != wire::connect_error
             && !self.allow_frame(0, self.bounds.max_resets_per_window))
         {
             (void)callback(pointer, [](session& state) { state.abort(wire::enhance_your_calm); });
@@ -773,6 +782,7 @@ struct session
         }
         else if (key == ":authority" && server)
         {
+            state.authority_index = state.request.headers.size();
             state.request.headers.push_back({"host", std::move(text), field.never_index});
         }
         else if (key == ":scheme" && server)
@@ -991,6 +1001,18 @@ struct session
                     return;
                 }
 #endif
+                if (frame->hd.type == wire::rst_stream)
+                {
+                    const auto found = self.streams.find(frame->hd.stream_id);
+                    if (found != self.streams.end() && found->second.flow && !found->second.resetting
+                        && found->second.flow->tunneled)
+                    {
+                        found->second.flow->failure = std::make_exception_ptr(
+                            std::system_error(std::make_error_code(std::errc::connection_reset), "HTTP/2 tunnel reset")
+                        );
+                    }
+                    return;
+                }
                 if (frame->hd.type != wire::headers && frame->hd.type != wire::data)
                 {
                     return;
@@ -1004,17 +1026,28 @@ struct session
                 {
                     state.request.connection = self.dispatch->connection;
                     if (state.authority_default_port
-                        && state.authority_default_port != (self.dispatch->connection->secure ? 443 : 80))
+                        && state.authority_default_port
+                               != (self.dispatch->connection && self.dispatch->connection->secure ? 443 : 80))
                     {
-                        auto info = std::make_shared<http::connection_info>(*self.dispatch->connection);
+                        auto info = std::make_shared<http::connection_info>(
+                            self.dispatch->connection ? *self.dispatch->connection : http::connection_info{}
+                        );
                         info->authority_default_port = state.authority_default_port;
                         state.request.connection = std::move(info);
                     }
-                    http::join_cookie_fields(state.request.headers);
                     if (state.request.method == "CONNECT" && state.request.connect_protocol.empty())
                     {
-                        state.request.target = state.request.header(http::header_names::host);
+                        if (state.authority_index == std::string_view::npos
+                            || !http::http_url::valid_connect_authority(
+                                state.request.headers[state.authority_index].value
+                            ))
+                        {
+                            self.reset(frame->hd.stream_id, state, wire::protocol_error);
+                            return;
+                        }
+                        state.request.target = state.request.headers[state.authority_index].value;
                     }
+                    http::join_cookie_fields(state.request.headers);
                     state.flow = self.dispatch->select(state.request, self.bounds.max_streamed_body_bytes);
                     if (state.flow || state.request.method == "CONNECT")
                     {
@@ -1025,6 +1058,10 @@ struct session
                 {
                     if (state.flow && state.final_status && !state.trailer_block)
                     {
+                        if (state.request.method == "CONNECT" && state.response.status < 300)
+                        {
+                            state.flow->accept_tunnel();
+                        }
                         state.flow->response_head->try_send(state.response);
                     }
                 }
@@ -1056,9 +1093,10 @@ struct session
                     return;
                 }
                 auto& state = found->second;
+                const auto tunnel_failure = state.flow ? state.flow->failure : std::exception_ptr{};
                 if (!self.server)
                 {
-                    if (error != wire::no_error || !state.incoming_complete || !state.final_status)
+                    if (tunnel_failure || error != wire::no_error || !state.incoming_complete || !state.final_status)
                     {
                         auto failure = std::make_exception_ptr(
                             http::protocol_error(
@@ -1070,7 +1108,7 @@ struct session
                         {
                             if (!state.job->done)
                             {
-                                state.job->fail(std::move(failure));
+                                state.job->fail(tunnel_failure ? tunnel_failure : failure);
                             }
                         }
                         else if (error == wire::refused_stream && self.goaway)
@@ -1095,11 +1133,11 @@ struct session
                 self.buffered -= std::exchange(state.buffered, 0);
                 if (state.flow)
                 {
-                    if (!self.server || error != wire::no_error)
+                    if (!self.server || tunnel_failure || error != wire::no_error)
                     {
                         state.flow->close();
                     }
-                    if (error == wire::no_error && !state.resetting
+                    if (error == wire::no_error && !tunnel_failure && !state.resetting
                         && (self.server ? !state.flow->finished : !state.flow->input.empty()))
                     {
                         // Wire completion and delivery to the coroutine are distinct events.
@@ -1310,6 +1348,7 @@ struct session
             || (connect
                 && (!flow || flow->declared || (extended && !valid_name(ascii::to_lower(request.connect_protocol)))))
             || (!connect && !request.connect_protocol.empty())
+            || (classic && !http::http_url::valid_connect_authority(authority))
             || (!classic
                 && (request.target.empty() || (request.target.front() != '/' && request.target != "*")
                     || (request.target == "*" && request.method != "OPTIONS")))
@@ -1957,6 +1996,224 @@ task<void> pooled(http::pool_connection& pool, http::tunnel transport, limits bo
     }
 }
 
+template <class Driver>
+task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& driver, limits bounds)
+{
+    pump pending{state, driver, dispatch.io};
+    bool wake = false;
+    dispatch.wake = [&]
+    {
+        if (!wake)
+        {
+            wake = true;
+            wake_driver(dispatch.io, driver);
+        }
+    };
+    pace::http::close_http_dispatch close{dispatch};
+    for (;;)
+    {
+        wake = false;
+        bool progress = false;
+        if (dispatch.failure)
+        {
+            std::rethrow_exception(dispatch.failure);
+        }
+        while (!dispatch.completed.empty())
+        {
+            auto result = std::move(dispatch.completed.front());
+            dispatch.completed.pop_front();
+            const auto id = static_cast<int32_t>(result.id);
+            auto found = state.streams.find(id);
+            if (found == state.streams.end() || found->second.resetting)
+            {
+                continue;
+            }
+            auto& stream = found->second;
+            if (stream.wire_closed)
+            {
+                state.discard_input(stream);
+                state.streams.erase(found);
+                continue;
+            }
+            if (result.error && !stream.flow)
+            {
+                std::rethrow_exception(result.error);
+            }
+            if (result.tunnel_transport_failure)
+            {
+                state.reset(id, stream, wire::connect_error);
+            }
+            else if (result.error && stream.replied)
+            {
+                state.reset(id, stream, result.cancelled ? wire::cancel : wire::internal_error);
+            }
+            else if (!stream.flow || result.error)
+            {
+                if (stream.flow)
+                {
+                    stream.flow->discard_response();
+                }
+                state.respond(id, std::move(result.response));
+            }
+            progress = true;
+        }
+        if (std::exchange(dispatch.stream_activity, false))
+        {
+            for (auto& [id, stream] : state.streams)
+            {
+                if (!stream.flow || stream.resetting)
+                {
+                    continue;
+                }
+                auto& flow = *stream.flow;
+                state.return_credit(id, stream);
+                if (stream.wire_closed)
+                {
+                    continue;
+                }
+                if (flow.head)
+                {
+                    state.respond(id, std::move(*flow.head), true);
+                    flow.head.reset();
+                }
+                if (std::exchange(flow.resume, false))
+                {
+                    if (flow.write_finished && flow.output.empty())
+                    {
+                        if (!flow.outgoing_trailers.empty())
+                        {
+                            try
+                            {
+                                auto remaining = bounds;
+                                remaining.max_header_bytes -= stream.response_header_bytes;
+                                remaining.max_header_fields -= stream.response_header_fields;
+                                add_headers(stream.trailers, flow.outgoing_trailers, remaining, field_kind::trailer);
+                                flow.outgoing_trailers.clear();
+                            }
+                            catch (const std::logic_error&)
+                            {
+                                state.reset(id, stream, wire::internal_error);
+                                continue;
+                            }
+                        }
+                        state.finish_data(id, stream);
+                    }
+                    if (std::exchange(flow.deferred, false))
+                    {
+                        check(wire::resume_data(state.native, id));
+                    }
+                }
+            }
+            progress = true;
+        }
+        while (!state.ready.empty()
+               && dispatch.active < std::min(bounds.max_concurrent_handlers, bounds.max_concurrent_streams))
+        {
+            const auto id = state.ready.front();
+            state.ready.pop_front();
+            auto found = state.streams.find(id);
+            if (found == state.streams.end() || found->second.resetting)
+            {
+                continue;
+            }
+            auto request = std::move(found->second.request);
+            found->second.request.method = request.method;
+            found->second.request.connect_protocol = request.connect_protocol;
+            dispatch.start(id, std::move(request), found->second.flow);
+            progress = true;
+        }
+        progress = pending.step() || progress;
+#ifdef PACE_HTTP2_NGHTTP2
+        if (state.finish_quota_drain())
+        {
+            continue;
+        }
+#endif
+        if (state.protocol_failure() != wire::no_error && pending.drained())
+        {
+            break;
+        }
+        if (pending.eof)
+        {
+            // TCP FIN closes only the peer's send direction. Preserve
+            // complete requests and replies that fit existing credit.
+            for (const auto& [id, stream] : state.streams)
+            {
+                (void)id;
+                if (!stream.incoming_complete)
+                {
+                    throw http::protocol_error("HTTP/2 truncated request");
+                }
+            }
+            if (state.streams.empty() && pending.drained())
+            {
+                break;
+            }
+        }
+        else if ((state.goaway || !wire::want_read(state.native)) && state.streams.empty() && pending.drained())
+        {
+            break;
+        }
+        if (progress)
+        {
+            co_await dispatch.io.yield();
+        }
+        else if (!pending.eof && wire::want_read(state.native))
+        {
+            co_await wait_driver(dispatch.io, driver, &wake, false, &pending.timeout);
+        }
+        else if (pending.offset < pending.output.size() || !driver.drained())
+        {
+            // There can be no new TLS input or HTTP/2 WINDOW_UPDATE
+            // after EOF; watching readability would spin indefinitely.
+            if (!driver.write_wait())
+            {
+                throw http::protocol_error("HTTP/2 EOF blocked response output");
+            }
+            co_await wait_driver(dispatch.io, driver, &wake, true);
+        }
+        else if (dispatch.active)
+        {
+            bool reset = false;
+            for (auto& [id, stream] : state.streams)
+            {
+                if (!stream.resetting && stream.flow && !stream.flow->output.empty()
+                    && (wire::get_remote_window_size(state.native) <= 0
+                        || wire::get_stream_remote_window_size(state.native, id) <= 0))
+                {
+                    state.reset(id, stream, wire::internal_error);
+                    reset = true;
+                }
+            }
+            if (!reset)
+            {
+                co_await dispatch.wait_completion();
+            }
+        }
+        else
+        {
+            throw http::protocol_error("HTTP/2 EOF exhausted response flow control");
+        }
+    }
+}
+
+#ifdef PACE_HAS_TLS
+task<void> serve_tunneled_tls(session& state, http::http_dispatch& dispatch, tls::stream& transport, limits bounds)
+{
+    auto duplex = relay_access::endpoint(transport);
+    http::tunnel tunnel(duplex);
+    tunnel_driver driver(tunnel);
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            driver.group = &group;
+            co_await drive_server(state, dispatch, driver, bounds);
+            group.cancel();
+        }
+    );
+}
+#endif
+
 template <class Stream>
 task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
 {
@@ -1968,210 +2225,33 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
     );
     state.dispatch = dispatch.get();
     dispatch->connect_tunnels = true;
-    dispatch->connection = http::describe_connection(transport);
     std::exception_ptr failure;
     try
     {
+        if constexpr (std::same_as<Stream, tcp::stream>)
         {
-            auto driver = driver_for(transport);
-            pump pending{state, driver, transport.context()};
-            bool wake = false;
-            dispatch->wake = [&]
+            if (net::proxy_policy::pending(transport))
             {
-                if (!wake)
-                {
-                    wake = true;
-                    transport.context().cancel(driver.native_handle());
-                }
-            };
-            pace::http::close_http_dispatch close{*dispatch};
-            for (;;)
-            {
-                wake = false;
-                bool progress = false;
-                if (dispatch->failure)
-                {
-                    std::rethrow_exception(dispatch->failure);
-                }
-                while (!dispatch->completed.empty())
-                {
-                    auto result = std::move(dispatch->completed.front());
-                    dispatch->completed.pop_front();
-                    const auto id = static_cast<int32_t>(result.id);
-                    auto found = state.streams.find(id);
-                    if (found == state.streams.end() || found->second.resetting)
-                    {
-                        continue;
-                    }
-                    auto& stream = found->second;
-                    if (stream.wire_closed)
-                    {
-                        state.discard_input(stream);
-                        state.streams.erase(found);
-                        continue;
-                    }
-                    if (result.error && !stream.flow)
-                    {
-                        std::rethrow_exception(result.error);
-                    }
-                    if (result.error && stream.replied)
-                    {
-                        state.reset(id, stream, result.cancelled ? wire::cancel : wire::internal_error);
-                    }
-                    else if (!stream.flow || result.error)
-                    {
-                        if (stream.flow)
-                        {
-                            stream.flow->discard_response();
-                        }
-                        state.respond(id, std::move(result.response));
-                    }
-                    progress = true;
-                }
-                if (std::exchange(dispatch->stream_activity, false))
-                {
-                    for (auto& [id, stream] : state.streams)
-                    {
-                        if (!stream.flow || stream.resetting)
-                        {
-                            continue;
-                        }
-                        auto& flow = *stream.flow;
-                        state.return_credit(id, stream);
-                        if (stream.wire_closed)
-                        {
-                            continue;
-                        }
-                        if (flow.head)
-                        {
-                            state.respond(id, std::move(*flow.head), true);
-                            flow.head.reset();
-                        }
-                        if (std::exchange(flow.resume, false))
-                        {
-                            if (flow.write_finished && flow.output.empty())
-                            {
-                                if (!flow.outgoing_trailers.empty())
-                                {
-                                    try
-                                    {
-                                        auto remaining = bounds;
-                                        remaining.max_header_bytes -= stream.response_header_bytes;
-                                        remaining.max_header_fields -= stream.response_header_fields;
-                                        add_headers(
-                                            stream.trailers,
-                                            flow.outgoing_trailers,
-                                            remaining,
-                                            field_kind::trailer
-                                        );
-                                        flow.outgoing_trailers.clear();
-                                    }
-                                    catch (const std::logic_error&)
-                                    {
-                                        state.reset(id, stream, wire::internal_error);
-                                        continue;
-                                    }
-                                }
-                                state.finish_data(id, stream);
-                            }
-                            if (std::exchange(flow.deferred, false))
-                            {
-                                check(wire::resume_data(state.native, id));
-                            }
-                        }
-                    }
-                    progress = true;
-                }
-                while (!state.ready.empty()
-                       && dispatch->active < std::min(bounds.max_concurrent_handlers, bounds.max_concurrent_streams))
-                {
-                    const auto id = state.ready.front();
-                    state.ready.pop_front();
-                    auto found = state.streams.find(id);
-                    if (found == state.streams.end() || found->second.resetting)
-                    {
-                        continue;
-                    }
-                    auto request = std::move(found->second.request);
-                    found->second.request.method = request.method;
-                    found->second.request.connect_protocol = request.connect_protocol;
-                    dispatch->start(id, std::move(request), found->second.flow);
-                    progress = true;
-                }
-                progress = pending.step() || progress;
-#ifdef PACE_HTTP2_NGHTTP2
-                if (state.finish_quota_drain())
-                {
-                    continue;
-                }
-#endif
-                if (state.protocol_failure() != wire::no_error && pending.drained())
-                {
-                    break;
-                }
-                if (pending.eof)
-                {
-                    // TCP FIN closes only the peer's send direction. Preserve
-                    // complete requests and replies that fit existing credit.
-                    for (const auto& [id, stream] : state.streams)
-                    {
-                        (void)id;
-                        if (!stream.incoming_complete)
-                        {
-                            throw http::protocol_error("HTTP/2 truncated request");
-                        }
-                    }
-                    if (state.streams.empty() && pending.drained())
-                    {
-                        break;
-                    }
-                }
-                else if ((state.goaway || !wire::want_read(state.native)) && state.streams.empty() && pending.drained())
-                {
-                    break;
-                }
-                if (progress)
-                {
-                    co_await transport.context().yield();
-                }
-                else if (!pending.eof && wire::want_read(state.native))
-                {
-                    co_await wait_driver(transport.context(), driver, &wake, false, &pending.timeout);
-                }
-                else if (pending.offset < pending.output.size() || !driver.drained())
-                {
-                    // There can be no new TLS input or HTTP/2 WINDOW_UPDATE
-                    // after EOF; watching readability would spin indefinitely.
-                    if (!driver.write_wait())
-                    {
-                        throw http::protocol_error("HTTP/2 EOF blocked response output");
-                    }
-                    co_await wait_driver(transport.context(), driver, &wake, true);
-                }
-                else if (dispatch->active)
-                {
-                    bool reset = false;
-                    for (auto& [id, stream] : state.streams)
-                    {
-                        if (!stream.resetting && stream.flow && !stream.flow->output.empty()
-                            && (wire::get_remote_window_size(state.native) <= 0
-                                || wire::get_stream_remote_window_size(state.native, id) <= 0))
-                        {
-                            state.reset(id, stream, wire::internal_error);
-                            reset = true;
-                        }
-                    }
-                    if (!reset)
-                    {
-                        co_await dispatch->wait_completion();
-                    }
-                }
-                else
-                {
-                    throw http::protocol_error("HTTP/2 EOF exhausted response flow control");
-                }
+                co_await transport.prepare_proxy_header();
             }
         }
+        dispatch->connection = http::describe_connection(transport);
+        auto drive = [&]() -> task<void>
+        {
+#ifdef PACE_HAS_TLS
+            if constexpr (std::same_as<Stream, tls::stream>)
+            {
+                if (!tls::tls_driver::tcp_transport(transport))
+                {
+                    co_await serve_tunneled_tls(state, *dispatch, transport, bounds);
+                    co_return;
+                }
+            }
+#endif
+            auto driver = driver_for(transport);
+            co_await drive_server(state, *dispatch, driver, bounds);
+        };
+        co_await drive();
         co_await finish_transport(transport, state);
     }
     catch (...)

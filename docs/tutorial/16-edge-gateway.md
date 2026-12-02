@@ -106,6 +106,13 @@ the echo server. A 101 lets the relay carry WebSocket frames in both directions.
 the same routers. Register its certificates by SNI, and use an HTTP/2 listener or ALPN dispatch to support
 WebSockets over HTTP/2. [TLS reference](../reference/tls/README.md#server-name-routing-sni) · [HTTP/2 reference](../reference/http2/README.md)
 
+## Set tunnel limits
+
+Set `http::proxy_options::tunnel_idle_timeout` to the longest quiet period for an upgraded connection. For a
+WebSocket client that sends a ping every 45 seconds, a two-minute inactivity limit leaves room for missed
+pings. Use `max_tunnels` to bound open tunnels per upstream and worker and `tunnel_timeout` if you need a total
+lifetime limit. The request deadline covers the handshake. [Gateway options](../reference/gateway/README.md)
+
 ## Forward PROXY metadata to an upstream
 
 Set `http::proxy_options::upstream_proxy_protocol` to `proxy_protocol::version::v2` when the upstream

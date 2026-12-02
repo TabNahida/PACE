@@ -255,6 +255,8 @@ public:
     }
 
 private:
+    friend struct http1_client_access;
+    task<response> send_impl(const request& outgoing, bool* response_started);
     Transport stream_;
     limits bounds_;
     client_options options_;

@@ -1,4 +1,4 @@
-<!-- source-hash: 0b654f92daa3 -->
+<!-- source-hash: 8276dec3b695 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -115,8 +115,11 @@ public:
 **升级透传。** 用 `router::mount` 注册代理，或在直接调用服务器时传入 `reverse_proxy::as_handler()`。
 HTTP/1 的 `Connection: Upgrade` 与协议 token 发给上游，上游返回 101 后双向转发。非 101 应答仍按普通
 HTTP 应答转发。HTTP/2 WebSocket 扩展 CONNECT 转成 HTTP/1.1 WebSocket Upgrade，代理校验上游
-`Sec-WebSocket-Accept`，成功后向下游发送 200。隧道占用一个并发连接额度，并受 `timeout` 与
-`idle_timeout` 限制。其他 CONNECT 隧道可由应用自行注册处理器。
+`Sec-WebSocket-Accept`，成功后向下游发送 200。如果上游以 2xx 应答拒绝升级，当前请求收到 502，上游仍可用，
+连接池也保留原有空闲连接。
+
+升级握手占用一个请求名额，受请求截止时间约束。隧道建立后释放请求名额，改用隧道的空闲和总时长限制。
+可选的隧道上限也计入正在握手的连接，提前预留名额。隧道满额时仍可处理普通 HTTP 请求。其他 CONNECT 隧道可由应用自行注册处理器。
 
 **PROXY 协议。** 设置 `upstream_proxy_protocol` 后，代理在上游的 TLS 或 HTTP 之前发送 V1 或 V2 头部。
 来自受信任监听器的地址和 V2 TLV 会转发。每个客户端的头部绑定在上游连接上，因此该模式为每次交换新建连接。
@@ -158,6 +161,10 @@ struct proxy_options
     std::chrono::seconds idle_timeout{30};
     std::chrono::milliseconds fail_timeout{1000};
     cache_options cache{};
+    std::optional<proxy_protocol::version> upstream_proxy_protocol{};
+    std::optional<std::size_t> max_tunnels{};
+    std::chrono::milliseconds tunnel_idle_timeout{};
+    std::chrono::milliseconds tunnel_timeout{};
 };
 ```
 
@@ -165,13 +172,17 @@ struct proxy_options
 |:--|:--|
 | `balance` | 上游选择方式，按 worker context 计 |
 | `strip_prefix` | 转发前去掉挂载前缀 |
-| `max_connections` | 每个上游、每个 worker context 的并发交换数；超过时跳过该上游。至少为 1 |
+| `max_connections` | 每个上游、每个 worker context 的并发请求数，含正在进行的升级握手。至少为 1 |
 | `max_idle_connections` | 每个上游、每个 worker context 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
 | `max_response_bytes` | 上游正文的最大字节数 |
-| `timeout` | DNS、连接、TLS 和交换共用的一个截止时间；必须为正。到期得到 504 |
+| `timeout` | DNS、连接、TLS 和上游应答或升级握手共用的截止时间。必须为正，到期得到 504 |
 | `idle_timeout` | 空闲连接超过此时长后丢弃而不复用 |
 | `fail_timeout` | 上游失败后的冷却时长 |
-| `cache` | 共享的代理缓存；`cache.max_bytes` 为 0 时禁用 |
+| `cache` | 共享的代理缓存。`cache.max_bytes` 为 0 时禁用 |
+| `upstream_proxy_protocol` | 发往上游的 PROXY 头部版本，可不设置 |
+| `max_tunnels` | 每个上游、每个 worker context 的隧道数量上限，含正在进行的升级握手。设为 0 可禁用升级 |
+| `tunnel_idle_timeout` | 已建立的隧道允许连续空闲的最长时间。0 表示不限 |
+| `tunnel_timeout` | 已建立的隧道允许持续的最长时间。0 表示不限 |
 
 ### `response_cache`
 
@@ -245,7 +256,7 @@ struct cache_statistics
 | 前缀不以 `/` 开头，或含 `?`、`#`、`\`、`%`、空格或控制字符 | 构造函数抛出 `std::invalid_argument` |
 | `index` 或 `cache_control` 无效 | `static_files` 构造函数抛出 `std::invalid_argument` |
 | 静态目录无法打开 | `static_files` 构造函数抛出 `std::system_error` |
-| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout` 或 `fail_timeout` 为负 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
+| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout`、`fail_timeout`、`tunnel_idle_timeout` 或 `tunnel_timeout` 为负 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | 上游 URL 无效、带查询串或片段、没有 TLS 支持却是 HTTPS、没有 DNS 支持却是主机名 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | `cache_options` 的 `shards` 为 0 或超过 256、`max_entries` 为 0 或 `ttl` 为负 | 构造函数抛出 `std::invalid_argument` |
 | 静态请求：方法不对 / 路径不安全 / 文件不存在 / 文件过大 | 405 / 400 / 404 / 413 响应 |
@@ -282,6 +293,8 @@ struct cache_statistics
 | `proxy_options::timeout` | 30 秒 |
 | `proxy_options::idle_timeout` | 30 秒 |
 | `proxy_options::fail_timeout` | 1 秒 |
+| `proxy_options::max_tunnels` | 未设置（不限） |
+| `proxy_options::tunnel_idle_timeout`、`proxy_options::tunnel_timeout` | 0（不限） |
 | `cache_options::max_bytes` | 0（缓存禁用） |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |

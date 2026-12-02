@@ -19,6 +19,7 @@
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -1234,8 +1235,37 @@ struct reverse_proxy::implementation
     struct upstream_state
     {
         std::vector<std::unique_ptr<connection>> idle;
-        std::size_t active = 0;
+        std::size_t active = 0, tunnels = 0;
         clock_type::time_point failed_until{};
+    };
+
+    struct reservation
+    {
+        upstream_state& state;
+        bool tunnel;
+        bool requesting = true;
+
+        reservation(upstream_state& owner, bool upgrade) noexcept
+            : state(owner)
+            , tunnel(upgrade)
+        {
+            ++state.active;
+            state.tunnels += tunnel;
+        }
+
+        reservation(const reservation&) = delete;
+        reservation& operator=(const reservation&) = delete;
+
+        void release_request() noexcept
+        {
+            state.active -= std::exchange(requesting, false);
+        }
+
+        ~reservation()
+        {
+            release_request();
+            state.tunnels -= tunnel;
+        }
     };
 
     struct worker_state
@@ -1278,7 +1308,8 @@ struct reverse_proxy::implementation
         , cache(o.cache)
     {
         if (urls.empty() || !o.max_connections || o.max_idle_connections > o.max_connections || o.timeout.count() <= 0
-            || o.idle_timeout.count() < 0 || o.fail_timeout.count() < 0)
+            || o.idle_timeout.count() < 0 || o.fail_timeout.count() < 0 || o.tunnel_idle_timeout.count() < 0
+            || o.tunnel_timeout.count() < 0)
         {
             throw std::invalid_argument("invalid proxy limits");
         }
@@ -1361,25 +1392,15 @@ struct reverse_proxy::implementation
         co_return result;
     }
 
-    template <class Stream>
-    task<response> upgrade(
-        Stream& stream,
-        const request& req,
-        const upgrade_request& change,
-        body_writer& writer,
-        bool& committed,
-        limits bounds
-    )
+    static response validate_upgrade(response result, const upgrade_request& change)
     {
-        std::string pending;
-        auto result = co_await request_upgrade(stream, req, pending, bounds);
         if (result.status != 101)
         {
             if (change.extended && result.status < 300)
             {
-                throw protocol_error("WebSocket upstream refused to switch protocols");
+                return text("WebSocket upstream refused to switch protocols\n", 502);
             }
-            co_return result;
+            return result;
         }
         auto protocols = upgrade_protocols(result.headers);
         const auto offered = tokens(change.protocols);
@@ -1419,24 +1440,57 @@ struct reverse_proxy::implementation
                 result.headers.push_back({"Sec-WebSocket-Accept", std::move(accept)});
             }
         }
-        auto downstream = co_await writer.accept_tunnel(std::move(result));
-        committed = true;
-        raw_connection<Stream> upstream(stream, pending);
-        (void)co_await pace::relay(
-            downstream,
-            upstream,
-            {.idle_timeout = options.idle_timeout, .linger = options.timeout}
-        );
-        co_return response{};
+        return result;
     }
 
-    task<response> exchange_upgrade(
+    using upstream_transport = std::variant<
+        tcp::stream
+#ifdef PACE_HAS_TLS
+        ,
+        tls::stream
+#endif
+        >;
+
+    struct upgrade_result
+    {
+        response reply;
+        std::string pending;
+        upstream_transport transport;
+        bool accepted;
+    };
+
+    template <class Stream>
+    static task<upgrade_result> request_switch(
+        Stream transport,
+        const request& req,
+        const upgrade_request& change,
+        limits bounds
+    )
+    {
+        std::string pending;
+        auto reply = co_await request_upgrade(transport, req, pending, bounds);
+        const bool accepted = reply.status == 101;
+        auto validated = validate_upgrade(std::move(reply), change);
+        co_return upgrade_result{std::move(validated), std::move(pending), std::move(transport), accepted};
+    }
+
+    template <class Stream>
+    static task<void> relay_upgrade(
+        Stream& transport,
+        std::string& pending,
+        tunnel& downstream,
+        std::chrono::milliseconds idle_timeout
+    )
+    {
+        raw_connection raw(transport, pending);
+        (void)co_await pace::relay(downstream, raw, {.idle_timeout = idle_timeout});
+    }
+
+    task<upgrade_result> exchange_upgrade(
         worker_state& worker,
         std::size_t index,
         const request& req,
-        const upgrade_request& change,
-        body_writer& writer,
-        bool& committed
+        const upgrade_request& change
     )
     {
         const auto& dest = upstreams[index];
@@ -1458,12 +1512,12 @@ struct reverse_proxy::implementation
             }
             tls::stream secure(std::move(stream), *worker.tls_config);
             co_await secure.handshake(dest.host);
-            co_return co_await upgrade(secure, req, change, writer, committed, bounds);
+            co_return co_await request_switch(std::move(secure), req, change, bounds);
         }
 #else
         (void)worker;
 #endif
-        co_return co_await upgrade(stream, req, change, writer, committed, bounds);
+        co_return co_await request_switch(std::move(stream), req, change, bounds);
     }
 
     static task<response> serve(
@@ -1524,7 +1578,8 @@ struct reverse_proxy::implementation
         {
             const auto n = (worker->cursor + i) % worker->upstreams.size();
             const auto& state = worker->upstreams[n];
-            if (state.failed_until > now || state.active >= self->options.max_connections)
+            if (state.failed_until > now || state.active >= self->options.max_connections
+                || (writer && self->options.max_tunnels && state.tunnels >= *self->options.max_tunnels))
             {
                 continue;
             }
@@ -1543,25 +1598,7 @@ struct reverse_proxy::implementation
         }
         worker->cursor = (chosen + 1) % worker->upstreams.size();
         auto& state = worker->upstreams[chosen];
-        ++state.active;
-
-        struct release
-        {
-            upstream_state& state;
-
-            explicit release(upstream_state& owner) noexcept
-                : state(owner)
-            {
-            }
-
-            release(const release&) = delete;
-            release& operator=(const release&) = delete;
-
-            ~release()
-            {
-                --state.active;
-            }
-        } active{state};
+        reservation active(state, writer != nullptr);
 
         auto suffix =
             self->options.strip_prefix && self->prefix != "/" ? req.target.substr(self->prefix.size()) : req.target;
@@ -1633,12 +1670,42 @@ struct reverse_proxy::implementation
         response result;
         try
         {
-            auto exchange = change ? self->exchange_upgrade(*worker, chosen, req, *change, *writer, *committed)
-                                   : self->exchange(*worker, chosen, std::move(req));
-            result = co_await with_deadline(deadline::after(self->options.timeout), std::move(exchange));
-            if (committed && *committed)
+            const auto expires = deadline::after(self->options.timeout);
+            if (change)
             {
-                co_return result;
+                auto upstream = co_await with_deadline(expires, self->exchange_upgrade(*worker, chosen, req, *change));
+                if (upstream.accepted)
+                {
+                    *committed = true;
+                    auto downstream = co_await writer->accept_tunnel(std::move(upstream.reply));
+                    active.release_request();
+                    auto relay = std::visit(
+                        [&](auto& transport)
+                        {
+                            return relay_upgrade(
+                                transport,
+                                upstream.pending,
+                                downstream,
+                                self->options.tunnel_idle_timeout
+                            );
+                        },
+                        upstream.transport
+                    );
+                    if (self->options.tunnel_timeout.count())
+                    {
+                        co_await with_deadline(deadline::after(self->options.tunnel_timeout), std::move(relay));
+                    }
+                    else
+                    {
+                        co_await std::move(relay);
+                    }
+                    co_return response{};
+                }
+                result = std::move(upstream.reply);
+            }
+            else
+            {
+                result = co_await with_deadline(expires, self->exchange(*worker, chosen, std::move(req)));
             }
         }
         catch (const std::system_error& error)
@@ -1657,6 +1724,10 @@ struct reverse_proxy::implementation
         }
         catch (const protocol_error&)
         {
+            if (committed && *committed)
+            {
+                throw;
+            }
             state.failed_until = deadline::after(self->options.fail_timeout).time();
             state.idle.clear();
             co_return text("Invalid upstream response\n", 502);

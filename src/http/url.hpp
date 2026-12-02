@@ -138,6 +138,25 @@ inline destination parse_url(std::string_view url)
     return result;
 }
 
+inline bool valid_connect_authority(std::string_view authority)
+{
+    const auto host_end = authority.starts_with('[') ? authority.find(']') : 0;
+    if (authority.find_first_of("/?#") != std::string_view::npos
+        || authority.find(':', host_end) == std::string_view::npos)
+    {
+        return false;
+    }
+    try
+    {
+        (void)parse_url("http://" + std::string(authority));
+        return true;
+    }
+    catch (const std::invalid_argument&)
+    {
+        return false;
+    }
+}
+
 inline void require_numeric(const destination& url)
 {
     if (!url.numeric)

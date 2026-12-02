@@ -43,7 +43,12 @@ private:
     std::unique_ptr<implementation> impl_;
     io_context* io_;
     stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer);
-    task<void> start_proxy_tls(std::string peer, const tls::context* trust, bool negotiate_http2);
+    task<void> start_proxy_tls(
+        std::string peer,
+        const tls::context* trust,
+        bool negotiate_http2,
+        bool http1_only = false
+    );
     void replay(std::string_view bytes);
     void protect(
         std::function<std::string(std::string_view)> wrap,

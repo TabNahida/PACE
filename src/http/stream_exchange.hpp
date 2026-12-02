@@ -17,6 +17,7 @@ struct stream_exchange
     header_map outgoing_trailers;
     std::string input, output;
     std::optional<response> head;
+    std::exception_ptr failure;
     std::optional<channel<response>> response_head;
     std::size_t received = 0, credit = 0, offset = 0;
     std::optional<std::size_t> remaining;
@@ -24,7 +25,7 @@ struct stream_exchange
     std::optional<std::size_t> limit;
     bool eof = false, started = false, finished = false, suppress = false, resume = false, deferred = false,
          closed = false;
-    bool http2 = false;
+    bool http2 = false, tunneled = false;
     bool write_finished = false;
 
     stream_exchange(
@@ -75,7 +76,11 @@ struct stream_exchange
     void close()
     {
         closed = true;
-        cancellation.request_cancellation();
+        // Let tunnel I/O report a peer failure through its channels and stored exception.
+        if (!tunneled || !failure)
+        {
+            cancellation.request_cancellation();
+        }
         readable.close();
         writable.close();
         if (response_head)
@@ -84,8 +89,24 @@ struct stream_exchange
         }
     }
 
+    void check_failure() const
+    {
+        if (failure)
+        {
+            std::rethrow_exception(failure);
+        }
+    }
+
+    void accept_tunnel() noexcept
+    {
+        tunneled = true;
+        limit.reset();
+        remaining.reset();
+    }
+
     void check_open() const
     {
+        check_failure();
         if (closed)
         {
             throw std::system_error(std::make_error_code(std::errc::operation_canceled));
@@ -98,6 +119,7 @@ struct stream_exchange
         {
             (void)co_await readable.receive();
         }
+        check_failure();
         if (!response_head || !eof)
         {
             check_open();
@@ -171,6 +193,7 @@ struct stream_exchange
             {
                 (void)co_await owner.readable.receive();
             }
+            owner.check_failure();
             if (!owner.response_head || !owner.eof)
             {
                 owner.check_open();
@@ -244,6 +267,7 @@ struct stream_exchange
                     throw std::logic_error("HTTP stream cannot be taken over");
                 }
                 start_output(std::move(*metadata), {}, false, true);
+                accept_tunnel();
                 claimed = true;
                 co_return tunnel(stream);
             },

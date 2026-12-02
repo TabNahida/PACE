@@ -273,15 +273,23 @@ task<std::size_t> stream::read_some(std::span<std::byte> bytes)
         {
             co_return 0;
         }
-        co_await state.read_exact(as_writable_bytes(record).subspan(received));
-        if (record[1] != 3)
+        try
         {
-            throw std::system_error(std::make_error_code(std::errc::protocol_error));
+            co_await state.read_exact(as_writable_bytes(record).subspan(received));
+            if (record[1] != 3)
+            {
+                throw std::system_error(std::make_error_code(std::errc::protocol_error));
+            }
+            record.resize(frame_size(phase::gss, record));
+            co_await state.read_exact(as_writable_bytes(record).subspan(4));
+            state.pending = state.unwrap(record, false);
+            state.offset = 0;
         }
-        record.resize(frame_size(phase::gss, record));
-        co_await state.read_exact(as_writable_bytes(record).subspan(4));
-        state.pending = state.unwrap(record, false);
-        state.offset = 0;
+        catch (...)
+        {
+            close();
+            throw;
+        }
     }
     auto count = std::min(bytes.size(), state.pending.size() - state.offset);
     std::memcpy(bytes.data(), state.pending.data() + state.offset, count);
@@ -310,7 +318,7 @@ task<void> stream::start_tls(std::string peer, const tls::context* trust)
     return start_proxy_tls(std::move(peer), trust, false);
 }
 
-task<void> stream::start_proxy_tls(std::string peer, const tls::context* trust, bool negotiate_http2)
+task<void> stream::start_proxy_tls(std::string peer, const tls::context* trust, bool negotiate_http2, bool http1_only)
 {
 #ifdef PACE_HAS_TLS
     auto local = impl_->local;
@@ -325,6 +333,10 @@ task<void> stream::start_proxy_tls(std::string peer, const tls::context* trust, 
     {
         tls::tls_driver::set_client_alpn(secure, {"h2", "http/1.1"});
     }
+    else if (http1_only)
+    {
+        tls::tls_driver::set_client_alpn(secure, {"http/1.1"});
+    }
     co_await secure.handshake(std::move(peer));
     impl_ = std::make_unique<implementation>(std::move(secure), std::move(local), std::move(remote), true);
     impl_->secure_view = std::make_unique<implementation::tls_view>(std::get<tls::stream>(impl_->socket));
@@ -332,6 +344,7 @@ task<void> stream::start_proxy_tls(std::string peer, const tls::context* trust, 
     (void)peer;
     (void)trust;
     (void)negotiate_http2;
+    (void)http1_only;
     throw std::system_error(std::make_error_code(std::errc::operation_not_supported), "HTTPS proxy requires TLS");
     co_return;
 #endif

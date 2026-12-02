@@ -1,6 +1,7 @@
 #include <pace/proxy/server.hpp>
 #include <pace/runtime/channel.hpp>
 #include "dns/happy_eyeballs.hpp"
+#include "net/proxy_protocol.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/fragment_queue.hpp"
 
@@ -412,6 +413,10 @@ task<void> serve_connection(
     rate_limiter& limiter
 )
 {
+    if (net::proxy_policy::pending(socket))
+    {
+        co_await socket.prepare_proxy_header();
+    }
     const auto expires = deadline::after(options.handshake_timeout);
     auto limits = options.limits;
     std::string prefix;

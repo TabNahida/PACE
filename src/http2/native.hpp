@@ -36,6 +36,7 @@ inline constexpr std::uint32_t frame_size_error = 6;
 inline constexpr std::uint32_t refused_stream = 7;
 inline constexpr std::uint32_t cancel = 8;
 inline constexpr std::uint32_t compression_error = 9;
+inline constexpr std::uint32_t connect_error = 10;
 inline constexpr std::uint32_t enhance_your_calm = 11;
 
 inline constexpr int settings_header_table_size = 1;

@@ -29,6 +29,7 @@ inline constexpr auto hcat_headers = NGHTTP2_HCAT_HEADERS;
 inline constexpr auto hcat_request = NGHTTP2_HCAT_REQUEST;
 inline constexpr auto headers = NGHTTP2_HEADERS;
 inline constexpr auto internal_error = NGHTTP2_INTERNAL_ERROR;
+inline constexpr auto connect_error = NGHTTP2_CONNECT_ERROR;
 inline constexpr auto no_error = NGHTTP2_NO_ERROR;
 inline constexpr auto protocol_error = NGHTTP2_PROTOCOL_ERROR;
 inline constexpr auto nv_flag_no_index = NGHTTP2_NV_FLAG_NO_INDEX;

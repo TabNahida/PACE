@@ -6,6 +6,9 @@
 #include "tls/protocol_driver.hpp"
 #endif
 #include "net/socket_address.hpp"
+#ifdef PACE_HAS_PROXY
+#include "proxy/http_forward.hpp"
+#endif
 #ifdef PACE_HAS_DNS
 #include <pace/dns/resolver.hpp>
 #endif
@@ -113,6 +116,13 @@ task<response> send_url(
 #ifdef PACE_HAS_PROXY
     if (options.proxy)
     {
+        if (proxy::http_forward::available(*options.proxy))
+        {
+            proxy::http_forward::prepare(*options.proxy, destination, outgoing);
+            auto transport = co_await proxy::http_forward::connect(*options.proxy);
+            basic_client<proxy::stream> connection(std::move(transport), bounds, options);
+            co_return co_await connection.send(std::move(outgoing));
+        }
         auto transport = co_await tcp::connect(
             destination.host,
             destination.port,

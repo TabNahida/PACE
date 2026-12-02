@@ -116,13 +116,14 @@ struct proxy_options
     load_balance balance = load_balance::round_robin;
     /// Remove the mount prefix from the target before forwarding.
     bool strip_prefix = true;
-    /// Concurrent exchanges per upstream per worker context; at least 1. Beyond it the upstream is skipped.
+    /// Concurrent requests and upgrade handshakes per upstream per worker context; at least 1. Beyond it the upstream
+    /// is skipped.
     std::size_t max_connections = 64;
     /// Idle keep-alive connections kept per upstream per worker context; at most max_connections.
     std::size_t max_idle_connections = 16;
     /// Largest upstream response body.
     std::size_t max_response_bytes = std::size_t{8} * 1024 * 1024;
-    /// One positive deadline for DNS, connect, TLS and the exchange; expiry gives 504.
+    /// Positive deadline through the upstream response, or through the upgrade handshake; expiry gives 504.
     std::chrono::milliseconds timeout{30000};
     /// Idle connections older than this are discarded instead of reused.
     std::chrono::seconds idle_timeout{30};
@@ -132,6 +133,12 @@ struct proxy_options
     cache_options cache{};
     /// Send a PROXY header before any HTTP or TLS bytes to the upstream.
     std::optional<proxy_protocol::version> upstream_proxy_protocol{};
+    /// Concurrent tunnels per upstream per worker, including upgrade handshakes; unset allows any number.
+    std::optional<std::size_t> max_tunnels{};
+    /// Inactivity limit for established tunnels. Zero disables the limit.
+    std::chrono::milliseconds tunnel_idle_timeout{};
+    /// Total lifetime limit for established tunnels. Zero disables the limit.
+    std::chrono::milliseconds tunnel_timeout{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP/1.1 upstreams: keeps method, body and query, replaces Host and
