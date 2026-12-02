@@ -437,7 +437,15 @@
           "requires": null
         },
         {
+          "name": "pace::http::response_head_handler",
+          "requires": null
+        },
+        {
           "name": "pace::http::router",
+          "requires": null
+        },
+        {
+          "name": "pace::http::streamed_response_handler",
           "requires": null
         },
         {

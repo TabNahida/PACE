@@ -150,11 +150,20 @@ it forwards `TE: trailers` when requested. A mounted HTTP/2 or HTTP/3 upstream s
 bodies concurrently. The proxy awaits downstream writes before reading more upstream data. Trailer fields
 pass through, including on chunked HTTP/1.1 responses. The gateway uses `max_response_bytes` to bound the
 total response body. HTTP/1.1 upstream exchanges, cache-enabled GETs, and direct `operator()` calls buffer bodies.
-A HEAD response preserves the upstream representation length when supplied.
+The response limit is independent of the downstream request limits. HEAD and 304 responses preserve the
+upstream representation length when supplied. A 204 response has no body framing. The proxy forwards up to
+eight informational heads in order before the final response. A 101 still follows the Upgrade path.
+[RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
+
+For a streamed exchange, `timeout` ends at the final response head. After that head, `stream_idle_timeout`
+measures inactivity in both directions and `stream_timeout` bounds the rest of the exchange. If the origin
+stops accepting an upload after returning a complete response, the gateway finishes sending the response and
+closes an HTTP/1 connection with unread request bytes.
 
 **Tunnels.** Use `router::mount` or pass `reverse_proxy::as_handler()` to a server. An extended CONNECT from
 HTTP/2 or HTTP/3 uses extended CONNECT on a multiplexed upstream that advertises support. The proxy returns
-the upstream status and the negotiated WebSocket subprotocol and extensions. Without peer support, or for
+the upstream status and the negotiated WebSocket subprotocol and extensions. An unsuccessful extended CONNECT
+forwards the response body and trailers. Without peer support, or for
 an HTTP/1 Upgrade client, it opens a separate HTTP/1.1 connection to the same upstream address and port.
 Provide HTTP/1.1 there when you need this fallback. For WebSocket fallback the proxy generates and validates
 the HTTP/1 challenge and maps a successful 101 to 200 for extended CONNECT clients. Custom protocol tokens
@@ -169,18 +178,13 @@ The header carries the client address and any trusted V2 TLVs. Each exchange ope
 when this option is set. Configure HTTP/3 upstreams without this option.
 [Edge gateway tutorial](../../tutorial/16-edge-gateway.md)
 
-**Balancing.** Each worker keeps its own connections and counters for each upstream.
+**Balancing.** Each worker maintains its own connection pools and counters for each origin.
 
-- `round_robin` rotates among upstreams with available request slots that are outside cooldown.
-- `least_connections` selects the lowest active exchange count, including active HTTP/2 and HTTP/3 request streams.
-- One connection carries requests up to the peer's stream limit. The pool opens another as needed, shares
-  dials already in progress, and removes connections that receive GOAWAY or fail.
-- A request explicitly refused as unprocessed is retried once on a different connection when its body can be
-  replayed. For a streamed request this requires that the proxy has yet to consume its first nonempty chunk.
-- An unavailable upstream returns 503 when there is no eligible alternative. Transport failures before the
-  response starts use the upstream cooldown. An interruption after the head aborts the downstream response.
-- Up to `max_idle_connections` idle connections are kept per upstream. The pool discards expired idle connections
-  before reusing them.
+- `round_robin` rotates among available origins. `least_connections` counts active requests and established tunnels and rotates among ties.
+- The proxy reuses sessions within the peer's stream limit and tries other eligible origins when a pool is full. An HTTP/3 session with no stream credit can wait for MAX_STREAMS within the acquisition deadline when another connection cannot help.
+- Requests unprocessed because a connection is draining can be retried once on a fresh session, provided no upload bytes have been consumed and no response was sent.
+- When all origins are unavailable, the proxy returns 503. Connection or transport failures can cool down the origin. A reset of a single stream before its response head gives that request 502. A failure after the final head interrupts the downstream response.
+- Each origin retains up to `max_idle_connections` idle connections. An idle connection older than `idle_timeout` is discarded before reuse.
 
 **Proxy cache.** When `options.cache.max_bytes` is non-zero, the proxy caches a response only if all of these hold:
 
@@ -218,6 +222,8 @@ struct proxy_options
     std::chrono::milliseconds tunnel_idle_timeout{};
     std::chrono::milliseconds tunnel_timeout{};
     std::string upstream_ca_file{};
+    std::chrono::milliseconds stream_idle_timeout{};
+    std::chrono::milliseconds stream_timeout{};
 };
 ```
 
@@ -228,14 +234,16 @@ struct proxy_options
 | `max_connections` | Concurrent requests and upgrade handshakes per upstream per worker context. Must be at least 1 |
 | `max_idle_connections` | Idle keep-alive connections kept per upstream per worker context; at most `max_connections` |
 | `max_response_bytes` | Largest upstream body |
-| `timeout` | Positive deadline for DNS, connect, TLS and the upstream response or upgrade handshake. Expiry gives 504 |
+| `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
 | `idle_timeout` | Age after which an idle connection is discarded instead of reused |
-| `fail_timeout` | Cooldown of an upstream after a failure |
+| `fail_timeout` | Cooldown after a connection-level protocol or transport failure |
 | `cache` | The shared proxy cache. A zero `cache.max_bytes` disables it |
 | `upstream_proxy_protocol` | Optional PROXY header version sent to the upstream |
 | `max_tunnels` | Optional cap on open tunnels and upgrade handshakes per upstream per worker context. Zero disables upgrades |
 | `tunnel_idle_timeout` | Maximum inactivity on an established tunnel. Zero disables the limit |
 | `tunnel_timeout` | Maximum lifetime of an established tunnel. Zero disables the limit |
+| `stream_idle_timeout` | Maximum inactivity after a streamed response head. Zero disables the limit |
+| `stream_timeout` | Maximum elapsed time after a streamed response head. Zero disables the limit |
 | `upstream_ca_file` | Additional upstream PEM trust roots |
 
 ### `response_cache`
@@ -316,7 +324,7 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | Prefix not starting with `/`, or containing `?`, `#`, `\`, `%`, spaces or control characters | Constructor throws `std::invalid_argument` |
 | Invalid `index` or `cache_control` | `static_files` constructor throws `std::invalid_argument` |
 | Static directory cannot be opened | `static_files` constructor throws `std::system_error` |
-| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout`, `fail_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` | `reverse_proxy` constructor throws `std::invalid_argument` |
+| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout`, `fail_timeout`, `tunnel_idle_timeout`, `tunnel_timeout`, `stream_idle_timeout` or `stream_timeout` | `reverse_proxy` constructor throws `std::invalid_argument` |
 | Upstream URL invalid, with query or fragment, HTTPS without TLS support, host name without DNS support | `reverse_proxy` constructor throws `std::invalid_argument` |
 | `cache_options` with `shards` 0 or above 256, `max_entries` 0 or negative `ttl` | Constructor throws `std::invalid_argument` |
 | Static request: bad method / unsafe path / missing file / too large | 405 / 400 / 404 / 413 response |
@@ -362,6 +370,7 @@ while held, independently of the cache.
 | `proxy_options::fail_timeout` | 1 s |
 | `proxy_options::max_tunnels` | Unset (unlimited) |
 | `proxy_options::tunnel_idle_timeout`, `proxy_options::tunnel_timeout` | 0 (disabled) |
+| `proxy_options::stream_idle_timeout`, `proxy_options::stream_timeout` | 0 (disabled) |
 | `cache_options::max_bytes` | 0 (cache disabled) |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |
@@ -383,8 +392,9 @@ The static ETag hash is adapted from [xxHash 0.8.3](https://github.com/Cyan4973/
 Pass a bound `tcp::listener`, an HTTP handler or router, and `gateway_options` to `http::serve_gateway()`.
 Configure `gateway_options::tls` with a borrowed server context offering `h2` and `http/1.1` to serve TLS.
 Cleartext HTTP/2 uses the prior-knowledge preface. The gateway passes all classified bytes to the protocol
-engine. Classification, including any required PROXY header, uses the absolute `accept_timeout`. A shorter
-PROXY deadline takes precedence. The TLS context and listener must outlive the serve task.
+engine. The absolute `accept_timeout` covers PROXY parsing, classification, the TLS handshake and the first
+HTTP request head. A shorter PROXY deadline takes precedence. Later HTTP/1 requests use the configured
+HTTP/1 timeouts. The TLS context and listener must outlive the serve task.
 
 With `proxy = true`, pass `proxy::server_options` as a fourth argument and optionally pass an authentication
 policy such as `proxy::authentication<proxy::gss_method>`. A first byte of `0x05` selects SOCKS5 and `0x16`
@@ -404,8 +414,9 @@ Each entry supplies a numeric TCP endpoint and optionally a PROXY header version
 local or remote TLS listener. For a PACE HTTP/1.1 backend, configure `gateway_options::native_tls` with a
 borrowed `tls::config`. A backend receiving ClientHelloInner uses `ech_backend = true` and accepts
 connections only from the trusted frontend. Route the public name to a TLS backend that serves its
-certificate and publishes retry configs. The frontend handles HelloRetryRequest and relays encrypted
-application data. The backend negotiates ALPN with the client.
+certificate and publishes retry configs. The accept deadline bounds the backend's first handshake bytes,
+including on outer-name routes. For HelloRetryRequest the frontend skips up to 1 MiB of rejected early
+records before parsing the second ClientHello. The relay limits apply when encrypted forwarding starts. The backend negotiates ALPN with the client.
 [TLS reference](../tls/README.md)
 
 ## HTTP/3 ingress

@@ -94,6 +94,9 @@ struct request_stream
 正文为空。接收回调返回后，库会读完剩余的响应正文。
 
 可设置 `request_stream::trailers` 回调，在上传结束后返回要发送的尾字段。
+用 `request_stream::informational` 在最终响应头之前按顺序接收信息性响应头。缓冲式交换也可以单独设置这个回调。
+服务端流式处理器可用 `body_writer::inform()` 发送最多八个信息性响应头。用 `limits::max_request_body_bytes`
+单独覆盖客户端的缓冲上传上限。
 字段规则及大小限制与缓冲模式相同。
 
 ### 上限

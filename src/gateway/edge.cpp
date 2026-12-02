@@ -157,9 +157,49 @@ struct gateway_dispatch
             expires
         );
     }
+
+    task<void> start_native(tcp::stream&& stream, std::string_view prefix, deadline expires) const
+    {
+        auto secure = tls::native_stream<tcp::stream>::server(
+            std::move(stream),
+            *options.native_tls,
+            crypto::buffer(prefix.begin(), prefix.end())
+        );
+        return serve_native_http1(std::move(secure), handle, options.http1, expires);
+    }
 #endif
 
-    task<void> serve_tls(tcp::stream stream, const std::string& prefix, deadline expires) const
+#ifdef PACE_HAS_TLS
+    static task<void> handshake(tls::stream& stream, deadline expires)
+    {
+        return with_deadline(expires, stream.handshake());
+    }
+
+    task<void> serve_secure_http(tls::stream&& stream, deadline expires) const
+    {
+#ifdef PACE_HAS_HTTP2
+        if (stream.selected_protocol() == "h2")
+        {
+            return http2::serve_gateway_http2(std::move(stream), handle, options.http2, expires);
+        }
+#endif
+        return serve_gateway_http1(std::move(stream), handle, options.http1, expires);
+    }
+#endif
+
+    task<void> start_http1(tcp::stream&& stream, std::string&& prefix, deadline expires) const
+    {
+        return serve_prefixed_http1(std::move(stream), handle, options.http1, std::move(prefix), expires);
+    }
+
+#ifdef PACE_HAS_HTTP2
+    task<void> start_http2(tcp::stream&& stream, std::string&& prefix, deadline expires) const
+    {
+        return http2::serve_prefixed_http2(std::move(stream), handle, options.http2, std::move(prefix), expires);
+    }
+#endif
+
+    task<void> serve_tls(tcp::stream&& stream, const std::string& prefix, deadline expires) const
     {
 #ifdef PACE_HAS_NATIVE_TLS
         if (options.ech && routes)
@@ -169,12 +209,7 @@ struct gateway_dispatch
         }
         if (options.native_tls)
         {
-            auto secure = tls::native_stream<tcp::stream>::server(
-                std::move(stream),
-                *options.native_tls,
-                crypto::buffer(prefix.begin(), prefix.end())
-            );
-            co_await serve_native_http1(std::move(secure), handle, options.http1, expires);
+            co_await start_native(std::move(stream), prefix, expires);
             co_return;
         }
 #endif
@@ -182,15 +217,8 @@ struct gateway_dispatch
         if (options.tls)
         {
             tls::stream secure(std::move(stream), *options.tls, prefix);
-            co_await with_deadline(expires, secure.handshake());
-#ifdef PACE_HAS_HTTP2
-            if (secure.selected_protocol() == "h2")
-            {
-                co_await http2::serve_connection(std::move(secure), handle, options.http2);
-                co_return;
-            }
-#endif
-            co_await http::serve_connection(std::move(secure), handle, options.http1);
+            co_await handshake(secure, expires);
+            co_await serve_secure_http(std::move(secure), expires);
         }
 #else
         (void)stream;
@@ -219,7 +247,7 @@ struct gateway_dispatch
             }
             if (protocol == net::edge_protocol::http2)
             {
-                co_await http2::serve_prefixed_http2(std::move(stream), handle, options.http2, std::move(prefix));
+                co_await start_http2(std::move(stream), std::move(prefix), expires);
                 co_return;
             }
 #endif
@@ -229,7 +257,7 @@ struct gateway_dispatch
             }
             else if (protocol != net::edge_protocol::socks5)
             {
-                co_await serve_prefixed_http1(std::move(stream), handle, options.http1, std::move(prefix));
+                co_await start_http1(std::move(stream), std::move(prefix), expires);
             }
         }
         catch (...) // NOLINT(bugprone-empty-catch): isolate failures on an accepted connection

@@ -95,7 +95,7 @@ memory, the number of connections or how long a connection lives (see the server
 | `max_trailer_fields` | Number of trailer fields | Both |
 | `max_chunk_line_bytes` | One chunk-size line, including extensions and CRLF | Both |
 | `max_chunks` | Number of chunks, including the terminating zero-size chunk | Both |
-| `max_informational_responses` | 1xx responses skipped before the final response | Client |
+| `max_informational_responses` | Maximum 1xx responses before the final response | Client |
 
 A Content-Length larger than `max_body_bytes` is rejected before anything is allocated or read. Zero is not
 "unlimited": a zero limit allows none of that resource, so `max_body_bytes = 0` allows only empty bodies and
@@ -134,15 +134,14 @@ it.
   `Response` otherwise.
 
 **HEAD and bodyless statuses.** A reply to `HEAD` carries the framing fields the body would have had (the body's
-Content-Length, or `representation_length` when set) and no body, chunks or trailers. 204 and 304 have no body and
-no Content-Length or Transfer-Encoding; 205 has `Content-Length: 0` and no body. The client does not read a body
+Content-Length, or `representation_length` when set) and no body, chunks or trailers. 204 and 304 have no body or Transfer-Encoding. A 304 can carry the selected representation length in Content-Length; 205 has `Content-Length: 0` and no body. The client does not read a body
 for `HEAD`, 204 or 304, and a large announced length on them does not count against `max_body_bytes`. It rejects
 a 204 that has Content-Length or Transfer-Encoding and a 205 whose body is not empty.
 
-**Informational responses.** The client skips up to `max_informational_responses` 1xx responses and fails on
-more, and fails on `101 Switching Protocols`. Receiving `100 Continue` does not start an Expect handshake: the
-client always sends the whole request before reading. The server never sends 1xx responses and answers every
-request carrying `Expect` with 417.
+**Informational responses.** A persistent client can pass a `response_head_handler` to `send(request, callback)`.
+The callback runs for each 1xx head before the final response, up to `max_informational_responses`. Streaming
+handlers can call `body_writer::inform()` to send up to eight informational heads. The Upgrade path handles 101.
+The server answers requests carrying `Expect` with 417.
 
 ## Functions
 

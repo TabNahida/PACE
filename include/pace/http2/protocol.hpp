@@ -64,16 +64,20 @@ struct limits
     std::size_t max_informational_responses = SIZE_MAX;
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;
+    /// Client-side override for the buffered request body limit.
+    std::optional<std::size_t> max_request_body_bytes{};
 };
 
 /// Streaming callbacks run on the connection context. Return an empty upload chunk to end the request.
 struct request_stream
 {
     std::function<task<std::string>()> upload;
-    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    http::streamed_response_handler receive;
     std::optional<std::size_t> content_length;
     /// Called once after upload EOF to obtain request trailers.
     std::function<http::header_map()> trailers{};
+    /// Receives informational heads in wire order, before receive.
+    http::response_head_handler informational{};
 };
 
 /// A client session over an owned, connected transport. All operations belong to its I/O context.

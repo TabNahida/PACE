@@ -188,6 +188,12 @@ handler starts after the request head arrives. The adapter keeps the callable an
 completion, including when the callable takes `const request&` or `request&&`. The head has an empty body.
 
 Await `reader.read()` for an owned chunk. An empty string marks the end and makes `reader.trailers` available.
+Use `reader.buffered_limit` if your handler needs to collect the whole request. On HTTP/1, after intentionally
+cancelling and joining an upload read, call `reader.abandon()` to finish the response and close if input remains.
+Other transports can leave this callback empty.
+
+Call `co_await writer.inform(head)` before `start()` to send an informational response such as 103 Early Hints.
+The head carries fields only. Each exchange permits up to eight informational heads.
 Call `co_await writer.start(response_head)` once, optionally passing the exact body length as a second argument.
 Supply an empty body and trailer map in the head. Await each `writer.write(bytes)` while its bytes are valid.
 The handler may alternate reads and writes. Returning completes the response. Each endpoint supports one

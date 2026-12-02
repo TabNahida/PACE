@@ -4,6 +4,7 @@
 #include <pace/tls/session.hpp>
 #include "support/pace_test.hpp"
 #include "tls/authentication.hpp"
+#include "support/tls_duplex.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -1297,4 +1298,103 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
         CHECK(client.resumed() == (round != 0));
         CHECK(client.early_data_accepted() == (round == 1));
     }
+}
+
+TEST_CASE("PACE TLS streams read and write concurrently through close_notify")
+{
+    for (auto version : {protocol_version::tls12, protocol_version::automatic})
+    {
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                auto cc = client_config(), sc = server_config();
+                cc.version = sc.version = version;
+                pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                auto accepted = co_await listener.accept();
+                auto client = native_tcp::client(std::move(socket), cc, "localhost");
+                auto server = native_tcp::server(std::move(accepted), sc);
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(client.handshake());
+                        co_await server.handshake();
+                        co_await group.join();
+                    }
+                );
+                co_await pace::test::tls_duplex_echo(client, server);
+            }
+        );
+    }
+}
+
+TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryRequest")
+{
+    auto cc = client_config(), sc = server_config();
+    std::array<std::uint8_t, 32> key{};
+    random_bytes(key);
+    const ech_keys keys{std::make_shared<ech_key>(7, "public.example", 64, key)};
+    cc.ech_configs = ech_config_list(keys);
+    cc.max_early_data = sc.max_early_data = 1024;
+    cc.alpn = sc.alpn = {"test"};
+    cc.on_ticket = [&](auto ticket) { cc.resume = std::move(ticket); };
+    sc.tickets = std::make_shared<ticket_keys>();
+    sc.decryption_keys = keys;
+    {
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto answer = server.receive(client.start());
+        auto finished = client.receive(answer.outbound);
+        client.receive(server.receive(finished.outbound).outbound);
+        REQUIRE(cc.resume);
+    }
+    sc.decryption_keys.clear();
+    sc.ech_backend = true;
+    sc.key_exchange_group = group::p256;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener front(io, {"127.0.0.1", 0}), back(io, {"127.0.0.1", 0});
+            auto route = [&](const ech_route& metadata) -> pace::task<pace::tcp::stream>
+            {
+                pace::test::require(metadata.ech_accepted && metadata.server_name == "localhost", "inner ECH route");
+                co_return co_await pace::tcp::connect(back.local_endpoint());
+            };
+            auto frontend = [&]() -> pace::task<void>
+            {
+                auto accepted = co_await front.accept();
+                auto serving = serve_ech_frontend(std::move(accepted), keys, route);
+                (void)co_await std::move(serving);
+            };
+            auto backend = [&]() -> pace::task<void>
+            {
+                auto accepted = co_await back.accept();
+                auto server = native_tcp::server(std::move(accepted), sc);
+                co_await server.handshake();
+                pace::test::require(server.take_early_data().empty(), "HRR accepted early data");
+                co_await pace::write(server, "ok");
+                co_await server.shutdown_write();
+                std::array<std::byte, 1> eof{};
+                pace::test::require(co_await server.read_some(eof) == 0, "client close_notify");
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& tasks) -> pace::task<void>
+                {
+                    (void)tasks.spawn(frontend());
+                    (void)tasks.spawn(backend());
+                    auto socket = co_await pace::tcp::connect(front.local_endpoint());
+                    auto client = native_tcp::client(std::move(socket), cc, "localhost");
+                    const buffer early(768, 0x41);
+                    co_await client.handshake(early);
+                    pace::test::require(client.ech_accepted() && !client.early_data_accepted(), "ECH HRR negotiation");
+                    pace::test::require(co_await pace::read_exact(client, 2) == "ok", "ECH HRR application data");
+                    co_await client.shutdown_write();
+                    std::array<std::byte, 1> eof{};
+                    pace::test::require(co_await client.read_some(eof) == 0, "server close_notify");
+                    client.close();
+                    co_await tasks.join();
+                }
+            );
+        }
+    );
 }

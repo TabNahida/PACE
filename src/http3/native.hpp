@@ -81,6 +81,7 @@ public:
     engine& operator=(const engine&) = delete;
 
     void bind(const std::array<stream_id, 3>& ids);
+    void submit_informational(stream_id, const http::header_map&);
     void submit(stream_id, const http::header_map&, bool has_body);
     void submit_goaway(stream_id first_refused);
     void submit_priority(stream_id, std::string_view priority);

@@ -1,4 +1,4 @@
-<!-- source-hash: 6b2622e79bd9 -->
+<!-- source-hash: c0741e1a330d -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -156,6 +156,11 @@ HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。�
 `request&&`。请求头中的正文为空。
 
 等待 `reader.read()` 得到一段由调用方持有的数据。空字符串表示读完，此时可读取 `reader.trailers`。
+处理器需要缓冲整个请求时，可用 `reader.buffered_limit` 作为上限。对于 HTTP/1，主动取消上传读取并等待它结束后，
+可调用 `reader.abandon()` 发完响应。若仍有未读请求字节，连接随即关闭。其他传输可以留空这个回调。
+
+在 `start()` 前调用 `co_await writer.inform(head)` 可发送 103 Early Hints 等信息性响应。
+信息性响应只携带响应头，每次交换最多发送八个。
 调用一次 `co_await writer.start(response_head)`，可用第二个参数给出准确的正文长度。响应头中的正文和尾字段留空。
 每次都要等待 `writer.write(bytes)` 完成，并在此之前保持数据有效。处理器可以交替读写，返回即结束响应。
 每个读端或写端同时只允许一个操作，且仅在本次调用中有效。

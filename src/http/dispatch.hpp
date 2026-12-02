@@ -240,7 +240,11 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     unsigned unsupported_extended_connect = 405;
     std::shared_ptr<const connection_info> connection{};
 
-    std::shared_ptr<stream_exchange> select(const http::request& request, std::optional<std::size_t> limit)
+    std::shared_ptr<stream_exchange> select(
+        const http::request& request,
+        std::optional<std::size_t> limit,
+        std::size_t buffered_limit
+    )
     {
         const auto* route = select_stream(handle, request);
         if (!route || (request.method == "CONNECT" && !connect_tunnels))
@@ -259,6 +263,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             parent.expires()
         );
         stream->multiplexed = connect_tunnels;
+        stream->buffered_limit = buffered_limit;
         return stream;
     }
 

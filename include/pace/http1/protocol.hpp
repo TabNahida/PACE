@@ -52,7 +52,7 @@ struct limits
     std::size_t max_chunk_line_bytes = 1024;
     /// Chunks per message, including the terminating zero-size chunk.
     std::size_t max_chunks = 65536;
-    /// Client only: 1xx responses skipped before the final response.
+    /// Client only: maximum number of 1xx responses before the final response.
     std::size_t max_informational_responses = 8;
     /// Optional total bytes per streamed body and direction. Empty leaves the total unlimited.
     std::optional<std::size_t> max_streamed_body_bytes{};
@@ -235,6 +235,8 @@ public:
     /// context, http::protocol_error for a bad response and std::system_error for transport errors; the last two
     /// close the connection.
     task<response> send(request outgoing);
+    /// Invoke the callback for each 1xx head before the final response.
+    task<response> send(request outgoing, response_head_handler informational);
 
     /// The owned stream, for configuration while no exchange runs; do not read or write it directly.
     [[nodiscard]] Transport& transport() noexcept
@@ -257,7 +259,11 @@ public:
 
 private:
     friend struct http1_client_access;
-    task<response> send_impl(const request& outgoing, bool* response_started);
+    task<response> send_impl(
+        const request& outgoing,
+        bool* response_started,
+        const response_head_handler& informational = {}
+    );
     Transport stream_;
     limits bounds_;
     client_options options_;

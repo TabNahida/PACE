@@ -418,7 +418,7 @@ task<void> serve_connection(
         prefix = co_await with_deadline(accepted, socket.read_exact(1));
         if (net::classify_edge_protocol(prefix) != net::edge_protocol::socks5)
         {
-            co_await port->handoff(std::move(socket), std::move(prefix), accepted);
+            co_await port->dispatch(std::move(socket), std::move(prefix), accepted);
             co_return;
         }
     }

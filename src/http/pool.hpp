@@ -7,11 +7,19 @@
 
 namespace pace::http
 {
+// An error scoped to a single peer stream. Other requests can keep using the connection.
+class stream_failure : public protocol_error
+{
+public:
+    using protocol_error::protocol_error;
+};
+
 struct pool_request
 {
     request outgoing;
     std::string authority;
     channel<response> reply;
+    std::optional<channel<response>> informational;
     std::exception_ptr failure;
     std::shared_ptr<stream_exchange> flow;
     std::optional<cancellation_source> upload;
@@ -52,9 +60,34 @@ struct pool_request
         fail(std::move(error));
     }
 
+    bool report_informational(const response& metadata)
+    {
+        return !informational || informational->try_send(metadata) == send_status::sent;
+    }
+
+    task<void> deliver_informational(const response_head_handler& receive)
+    {
+        if (informational)
+        {
+            while (auto metadata = co_await informational->receive())
+            {
+                co_await receive(*metadata);
+            }
+        }
+    }
+
+    void finish_informational()
+    {
+        if (informational)
+        {
+            informational->close();
+        }
+    }
+
     void complete(response message)
     {
         done = true;
+        finish_informational();
         reply.try_send(std::move(message));
     }
 
@@ -62,6 +95,7 @@ struct pool_request
     {
         failure = std::move(error);
         done = true;
+        finish_informational();
         if (flow)
         {
             if (flow->tunneled && !flow->failure)
@@ -83,7 +117,7 @@ struct pool_connection
     cancellation_source stop;
     std::function<void()> wake;
     std::function<void(pool_connection&)> on_idle;
-    std::function<void()> on_settings;
+    std::function<void()> on_settings, on_capacity;
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     io_context::timer_handle idle_timer;
     std::size_t issued = 0;
@@ -103,7 +137,11 @@ struct pool_connection
 
     void observe_settings(std::size_t limit, bool connect)
     {
-        peer_capacity = std::min(capacity, limit);
+        const auto previous_capacity = std::exchange(peer_capacity, std::min(capacity, limit));
+        if (peer_capacity != previous_capacity && on_capacity)
+        {
+            on_capacity();
+        }
         extended_connect = connect;
         if (!std::exchange(settings_ready, true) && on_settings)
         {
@@ -127,7 +165,10 @@ struct pool_connection
 
     void retire()
     {
-        retired = true;
+        if (!std::exchange(retired, true) && on_capacity)
+        {
+            on_capacity();
+        }
         for (const auto& job : jobs)
         {
             if (!job->submitted && !job->done && !job->abandoned)

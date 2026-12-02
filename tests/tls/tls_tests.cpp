@@ -2,6 +2,7 @@
 #include <pace/tls/stream.hpp>
 #include "runtime/reactor_signal.hpp"
 #include "support/relay_exchange.hpp"
+#include "support/tls_duplex.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2062,3 +2063,26 @@ TEST_CASE("TLS runs over a QUIC stream")
     quic_transport(certs(), contexts);
 }
 #endif
+
+TEST_CASE("TLS streams read and write concurrently through close_notify")
+{
+    const transport_contexts contexts(certs());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            pace::tls::stream client(std::move(socket), contexts.client);
+            pace::tls::stream server(co_await listener.accept(), contexts.server);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(client.handshake("localhost"));
+                    co_await server.handshake();
+                    co_await group.join();
+                }
+            );
+            co_await pace::test::tls_duplex_echo(client, server);
+        }
+    );
+}

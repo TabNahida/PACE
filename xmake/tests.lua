@@ -64,6 +64,7 @@ if has_config("tests") then
             add_files(test_file(name))
             if name == "http_services" then
                 add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp"), path.join(pace_root, "tests/gateway/acceptance_tests.cpp"))
+                add_includedirs(path.join(pace_root, "src"))
             end
             if name == "http2" then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))

@@ -3,6 +3,7 @@
 #ifdef PACE_HAS_NATIVE_TLS
 #include <pace/net/stream_io.hpp>
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/tls/client_hello.hpp>
 #include <pace/tls/session.hpp>
 
@@ -13,8 +14,8 @@
 
 namespace pace::tls
 {
-// Experimental TLS over an already connected byte stream. The stream allows one outstanding
-// operation. Keep it alive and unmoved until that operation completes.
+// Experimental TLS over an already connected byte stream. One read and one write may overlap
+// after the handshake on a full-duplex transport. Keep the stream alive and unmoved during I/O.
 template <byte_stream Transport>
 class native_stream
 {
@@ -73,7 +74,11 @@ public:
 
     bool supports_concurrent_io() const noexcept
     {
-        return false;
+        if constexpr (requires { transport_.supports_concurrent_io(); })
+        {
+            return transport_.supports_concurrent_io();
+        }
+        return true;
     }
 
     std::string_view negotiated_alpn() const noexcept
@@ -122,7 +127,7 @@ public:
 private:
     task<bool> perform_handshake(crypto::bytes early_data, bool optional)
     {
-        operation guard(*this);
+        operation guard(*this, busy_);
         if (session_.connected())
         {
             throw std::logic_error("TLS handshake already completed");
@@ -159,17 +164,18 @@ private:
 public:
     task<std::size_t> read_some(std::span<std::byte> output)
     {
-        operation guard(*this);
+        operation guard(*this, reading_);
         require_connected();
         if (output.empty())
         {
             co_return 0;
         }
+        bool waiting_for_input = false;
         try
         {
             while (pending_.empty() && !session_.peer_closed())
             {
-                co_await receive();
+                co_await receive(&waiting_for_input);
             }
             auto count = std::min(output.size(), pending_.size() - offset_);
             if (count)
@@ -184,6 +190,14 @@ public:
             }
             co_return count;
         }
+        catch (const std::system_error& error)
+        {
+            if (!waiting_for_input || context().stopped() || error.code() != std::errc::operation_canceled)
+            {
+                close();
+            }
+            throw;
+        }
         catch (...)
         {
             close();
@@ -193,7 +207,7 @@ public:
 
     task<void> write_all(std::span<const std::byte> input)
     {
-        operation guard(*this);
+        operation guard(*this, writing_);
         require_connected();
         try
         {
@@ -213,7 +227,7 @@ public:
 
     task<void> shutdown_write()
     {
-        operation guard(*this);
+        operation guard(*this, writing_);
         require_connected();
         try
         {
@@ -231,6 +245,10 @@ public:
         if (std::exchange(open_, false))
         {
             transport_.close();
+            if (output_ready_)
+            {
+                output_ready_->close();
+            }
         }
     }
 
@@ -256,7 +274,8 @@ public:
 private:
     Transport transport_;
     session session_;
-    bool client_, open_ = true, busy_ = false;
+    bool client_, open_ = true, busy_ = false, reading_ = false, writing_ = false;
+    std::unique_ptr<channel<bool>> output_ready_;
     crypto::buffer prefix_, pending_, early_;
     std::size_t offset_ = 0;
 
@@ -270,16 +289,17 @@ private:
 
     struct operation
     {
-        native_stream& owner;
+        bool& active;
 
-        explicit operation(native_stream& s)
-            : owner(s)
+        operation(native_stream& s, bool& direction)
+            : active(direction)
         {
-            if (!s.open_ || s.busy_)
+            if (!s.open_ || active || s.busy_
+                || ((&direction == &s.busy_ || !s.supports_concurrent_io()) && (s.reading_ || s.writing_)))
             {
                 throw std::logic_error("TLS transport closed or busy");
             }
-            s.busy_ = true;
+            active = true;
         }
 
         operation(const operation&) = delete;
@@ -287,7 +307,7 @@ private:
 
         ~operation()
         {
-            owner.busy_ = false;
+            active = false;
         }
     };
 
@@ -299,21 +319,42 @@ private:
         }
     }
 
-    task<void> send(crypto::buffer bytes)
+    task<void> send(crypto::buffer&& bytes)
     {
-        if (!bytes.empty())
+        if (bytes.empty())
         {
-            co_await transport_.write_all(std::as_bytes(std::span(bytes)));
+            co_return;
         }
+        if (!output_ready_)
+        {
+            output_ready_ = std::make_unique<channel<bool>>(context(), 1);
+            output_ready_->try_send(true);
+        }
+        if (!(co_await output_ready_->receive()))
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        // The record is already sealed. Serialize writes in record-layer order, including
+        // alerts and KeyUpdate responses generated by the read direction.
+        co_await transport_.write_all(std::as_bytes(std::span(bytes)));
+        output_ready_->try_send(true);
     }
 
-    task<void> receive()
+    task<void> receive(bool* waiting_for_input = nullptr)
     {
         std::array<std::byte, 16384> data; // NOLINT(cppcoreguidelines-pro-type-member-init): read_some fills it
         crypto::bytes input = prefix_;
         if (input.empty())
         {
+            if (waiting_for_input)
+            {
+                *waiting_for_input = true;
+            }
             auto n = co_await transport_.read_some(data);
+            if (waiting_for_input)
+            {
+                *waiting_for_input = false;
+            }
             if (n == 0 || n > data.size())
             {
                 throw std::system_error(std::make_error_code(std::errc::protocol_error), "TLS EOF before close_notify");

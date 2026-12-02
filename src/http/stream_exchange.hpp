@@ -4,6 +4,8 @@
 #include <pace/runtime/channel.hpp>
 #include "http/datagram.hpp"
 
+#include <deque>
+
 namespace pace::http
 {
 inline tunnel require_open_tunnel(std::optional<tunnel>&& stream)
@@ -26,7 +28,11 @@ struct stream_exchange
     header_map trailers;
     header_map outgoing_trailers;
     std::string input, output;
+    static constexpr std::size_t max_informational = 8;
     std::optional<response> head;
+    std::deque<response> informational;
+    std::size_t sent_informational = 0;
+    std::optional<std::size_t> buffered_limit;
     std::exception_ptr failure;
     std::optional<channel<response>> response_head;
     std::shared_ptr<datagram_inbox> datagrams;
@@ -150,6 +156,15 @@ struct stream_exchange
         co_return std::exchange(input, {});
     }
 
+    task<void> deliver_response(const response& metadata, const streamed_response_handler& receive)
+    {
+        body_reader reader{[this] { return read(); }, trailers};
+        co_await receive(metadata, reader);
+        while (!(co_await read()).empty())
+        {
+        }
+    }
+
     task<void> write(std::string_view bytes)
     {
         check_open();
@@ -265,7 +280,9 @@ struct stream_exchange
                 body_read = true;
                 return read();
             },
-            trailers
+            trailers,
+            {},
+            buffered_limit
         };
         body_writer writer{
             [&](response metadata, std::optional<std::size_t> size) -> task<void>
@@ -300,6 +317,20 @@ struct stream_exchange
                     throw std::logic_error("cannot finish this HTTP response explicitly");
                 }
                 return finish_output(std::move(fields));
+            },
+            [&](const response& metadata) -> task<void>
+            {
+                check_open();
+                if (started || sent_informational == max_informational || metadata.status < 100
+                    || metadata.status >= 200 || metadata.status == 101 || !metadata.body.empty()
+                    || !metadata.trailers.empty())
+                {
+                    throw std::invalid_argument("invalid HTTP informational response");
+                }
+                ++sent_informational;
+                informational.push_back(metadata);
+                wake();
+                co_return;
             }
         };
         writer.datagrams_ = datagrams;

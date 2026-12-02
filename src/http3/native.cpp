@@ -720,12 +720,25 @@ void engine::bind(const std::array<stream_id, 3>& ids)
     state_->bind(ids);
 }
 
+void engine::submit_informational(stream_id id, const http::header_map& fields)
+{
+    try
+    {
+        state_->outgoing[id].framing.append(state_->headers(id, fields));
+        state_->sendable.insert(id);
+    }
+    catch (const stream_error& error)
+    {
+        state_->cb.reset(state_->user, id, error.code);
+    }
+}
+
 void engine::submit(stream_id id, const http::header_map& fields, bool has_body)
 {
     auto& output = state_->outgoing[id];
     try
     {
-        output.framing = state_->headers(id, fields);
+        output.framing.append(state_->headers(id, fields));
         output.head_pending = true;
         output.needs_body = has_body;
         output.fin = !has_body;

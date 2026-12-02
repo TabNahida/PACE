@@ -112,7 +112,16 @@ task<relay_result> ech_split_access::serve(
     if (!inner)
     {
         co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(hello.records))));
-        co_return co_await pace::relay(client, backend, options);
+        std::array<std::byte, 4096> answer{};
+        const auto count = co_await with_deadline(handshake_deadline, backend.read_some(answer));
+        if (!count)
+        {
+            throw std::invalid_argument("ECH backend closed before answering the ClientHello");
+        }
+        co_await with_deadline(handshake_deadline, client.write_all(std::span(answer).first(count)));
+        auto result = co_await pace::relay(client, backend, options);
+        result.b_to_a += count;
+        co_return result;
     }
     const auto first = ech_split_access::records(*inner);
     co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(first))));
@@ -145,27 +154,44 @@ task<relay_result> ech_split_access::serve(
         && std::equal(ech_split_access::retry_random.begin(), ech_split_access::retry_random.end(), reply.begin() + 6);
     if (retry)
     {
-        // A compatibility ChangeCipherSpec may precede the second ClientHello.
+        // Skip rejected early data up to a fixed ciphertext budget (RFC 8446 section 4.2.10).
+        // A single compatibility ChangeCipherSpec can also precede the second ClientHello.
+        std::size_t budget = 1024 * 1024;
+        bool changed_cipher = false;
         crypto::buffer pending(5);
-        co_await with_deadline(
-            handshake_deadline,
-            pace::read_exact(client, std::as_writable_bytes(std::span(pending)))
-        );
-        if (pending[0] == 20)
+        for (;;)
         {
-            if (pending[1] != 3 || pending[2] != 3 || pending[3] != 0 || pending[4] != 1)
+            co_await with_deadline(
+                handshake_deadline,
+                pace::read_exact(client, std::as_writable_bytes(std::span(pending)))
+            );
+            if (pending[0] == 22)
             {
-                throw std::invalid_argument("invalid ChangeCipherSpec in an ECH retry");
+                break;
             }
-            pending.resize(6);
-            const auto change = std::as_writable_bytes(std::span(pending)).last(1);
-            co_await with_deadline(handshake_deadline, pace::read_exact(client, change));
-            if (pending.back() != 1)
+            const auto size = (std::size_t{pending[3]} << 8) | pending[4];
+            const bool change = pending[0] == 20 && size == 1 && !changed_cipher;
+            const bool early = pending[0] == 23 && size > 0 && size <= 16384 + 256;
+            if (pending[1] != 3 || pending[2] != 3 || (!change && !early) || size + 5 > budget)
             {
-                throw std::invalid_argument("invalid ChangeCipherSpec in an ECH retry");
+                throw std::invalid_argument("invalid record before the second ECH ClientHello");
             }
-            co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(pending))));
-            pending.clear();
+            pending.resize(5 + size);
+            co_await with_deadline(
+                handshake_deadline,
+                pace::read_exact(client, std::as_writable_bytes(std::span(pending)).subspan(5))
+            );
+            if (change)
+            {
+                if (pending.back() != 1)
+                {
+                    throw std::invalid_argument("invalid ChangeCipherSpec in an ECH retry");
+                }
+                co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(pending))));
+                changed_cipher = true;
+            }
+            budget -= pending.size();
+            pending.resize(5);
         }
         auto inspection = inspect_client_hello(client, std::move(pending));
         auto second = co_await with_deadline(handshake_deadline, std::move(inspection));
@@ -191,7 +217,14 @@ task<relay_result> ech_split_access::serve(
 template <byte_stream Client, class Route>
 task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route, relay_options options = {})
 {
-    return ech_split_access::serve(std::move(client), std::move(keys), std::move(route), std::move(options), {}, {});
+    return ech_split_access::serve(
+        std::move(client),
+        std::move(keys),
+        std::move(route),
+        std::move(options),
+        {},
+        deadline::after(std::chrono::seconds(5))
+    );
 }
 } // namespace pace::tls
 #endif

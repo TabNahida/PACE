@@ -37,7 +37,8 @@ struct ech_frontend_options
 /// Settings for a TCP listener that dispatches HTTP and optionally SOCKS5.
 struct gateway_options
 {
-    /// Time from TCP acceptance through protocol classification and local TLS negotiation.
+    /// Time from TCP acceptance through classification, TLS negotiation and the first HTTP request head.
+    /// On split ECH routes this also bounds the wait for the backend handshake.
     /// A listener's PROXY deadline can shorten it. Must be positive.
     std::chrono::milliseconds accept_timeout{5000};
     server_options http1{};

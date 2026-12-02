@@ -3,6 +3,11 @@
 #include <pace/http2/protocol.hpp>
 #include "http2/frame.hpp"
 
+namespace pace::http2
+{
+struct limits;
+} // namespace pace::http2
+
 namespace pace::http2::wire
 {
 inline constexpr std::uint8_t data = 0;
@@ -133,6 +138,7 @@ int resume_data(session* state, std::int32_t id);
 void mark_data_finished(session* state, std::int32_t id);
 int submit_settings(session* state, std::uint8_t flags, const setting* entries, std::size_t count);
 int submit_request(session* state, http::header_map fields, const data_provider* provider);
+int submit_informational(session* state, std::int32_t id, const http::header_map& fields);
 int submit_response(session* state, std::int32_t id, const http::header_map& fields, const data_provider* provider);
 int submit_trailer(session* state, std::int32_t id, http::header_map fields);
 int submit_rst_stream(session* state, std::uint8_t flags, std::int32_t id, std::uint32_t error);

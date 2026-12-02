@@ -2,6 +2,9 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "support/pace_test.hpp"
+#ifdef PACE_QUIC_NATIVE
+#include "quic/driver.hpp"
+#endif
 #if defined(PACE_HAS_PROXY) && defined(PACE_HAS_HTTP3) && defined(PACE_HAS_TLS)
 #include "support/connect_udp.hpp"
 #endif
@@ -92,6 +95,12 @@ h::handler identify(std::string name, std::uint16_t port)
     };
 }
 
+template <class Stream>
+task<std::string> head_from(Stream& stream);
+#ifdef PACE_HAS_HTTP2
+std::string h2_frame(unsigned type, unsigned flags, unsigned id, std::string_view payload);
+#endif
+
 task<void> check_matrix_response(h::response reply, std::string expected)
 {
     require(
@@ -169,10 +178,14 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                     std::array<std::byte, 1> eof{};
                     require(co_await tls_without_config.read_some(eof) == 0, "gateway accepted TLS without a context");
                     h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
-                    co_await check_matrix_response(
-                        co_await client.send(get("/a?x=y", "one.example")),
-                        "one HTTP/1.1 /a?x=y"
+                    auto private_request = co_await tcp::connect(edge.local_endpoint());
+                    co_await write(
+                        private_request,
+                        "GET /a?x=y HTTP/1.1\r\nHost: one.example\r\nConnection: X-Private\r\nX-Private: hide\r\n\r\n"
                     );
+                    constexpr std::string_view expected = "one HTTP/1.1 /a?x=y";
+                    require((co_await head_from(private_request)).starts_with("HTTP/1.1 200"), "HTTP/1 matrix status");
+                    require(co_await read_exact(private_request, expected.size()) == expected, "HTTP/1 matrix body");
                     co_await check_matrix_response(co_await client.send(get("/", "two.example")), "second host");
 #ifdef PACE_HAS_HTTP2
                     co_await check_matrix_response(
@@ -324,7 +337,14 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                 }
             );
             upstream.get("/", [] { return h::text("y"); });
-            gateway.mount("/", h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}));
+            gateway.mount(
+                "/",
+                h::reverse_proxy(
+                    "/",
+                    {origin_url("h2c", origin.local_endpoint().port)},
+                    {.timeout = 250ms, .stream_idle_timeout = 1s}
+                )
+            );
             const http2::limits downstream{.max_body_bytes = 1, .initial_stream_receive_window = window};
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
@@ -337,7 +357,9 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                         downstream
                     );
                     channel<bool> started(io, 1);
-                    std::size_t offered = 0;
+                    channel<bool> echo_ready(io, 1);
+                    std::size_t offered = 0, delivered = 0;
+                    const auto start_time = deadline::clock::now();
                     std::string echoed;
                     http2::request_stream stream{
                         [&]() -> task<std::string>
@@ -345,6 +367,11 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                             if (offered == 0)
                             {
                                 (void)co_await started.receive();
+                            }
+                            else
+                            {
+                                (void)co_await echo_ready.receive();
+                                co_await io.sleep_for(20ms);
                             }
                             co_return offered++ < 16 ? frame : "";
                         },
@@ -356,6 +383,11 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                             {
                                 require(chunk.size() <= window, "downstream client exceeded its flow-control window");
                                 echoed += chunk;
+                                if (echoed.size() / frame.size() > delivered)
+                                {
+                                    ++delivered;
+                                    echo_ready.try_send(true);
+                                }
                             }
                         },
                         {},
@@ -368,7 +400,9 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                         .headers = {{"TE", "trailers"}, {"Content-Type", "application/grpc"}},
                         .body = {}
                     };
-                    const auto reply = co_await client.request(std::move(call), std::move(stream));
+                    auto rpc = client.request(std::move(call), std::move(stream));
+                    const auto reply = co_await with_deadline(deadline::after(5s), std::move(rpc));
+                    require(deadline::clock::now() - start_time > 250ms, "RPC finished within the setup deadline");
                     std::string expected;
                     for (int i = 0; i < 16; ++i)
                     {
@@ -494,6 +528,14 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         start(group, [&] { return h::serve_gateway(edge, routes, gateway, socks); });
                         start(group, [&] { return h::serve_gateway(http_origin, h::make_handler(serve_http)); });
                         auto idle = co_await proxy_prefixed(edge);
+                        auto partial = co_await proxy_prefixed(edge);
+                        co_await write(partial, "G");
+#ifdef PACE_HAS_HTTP2
+                        auto partial_h2 = co_await proxy_prefixed(edge);
+                        auto preface = std::string("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") + h2_frame(4, 0, 0, {})
+                                       + h2_frame(4, 1, 0, {}) + "x";
+                        co_await write(partial_h2, preface);
+#endif
                         stage = "HTTP/1";
                         h::connection_client h1(co_await proxy_prefixed(edge));
                         require((co_await h1.send(get("/", "localhost"))).body == "HTTP/1.1", "shared HTTP/1 listener");
@@ -556,6 +598,21 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         std::array<std::byte, 1> byte{};
                         const auto expired = co_await with_deadline(deadline::after(1s), idle.read_some(byte));
                         require(expired == 0, "Gateway did not close a connection waiting on its first byte");
+                        require(
+                            co_await with_deadline(deadline::after(1s), partial.read_some(byte)) == 0,
+                            "Gateway did not close an incomplete first request head"
+                        );
+                        require((co_await h1.send(get("/", "localhost"))).body == "HTTP/1.1", "HTTP/1 keep-alive");
+#ifdef PACE_HAS_HTTP2
+                        auto drain = [&]() -> task<void>
+                        {
+                            while (co_await partial_h2.read_some(byte))
+                            {
+                            }
+                        };
+                        co_await with_deadline(deadline::after(1s), drain());
+                        require((co_await h2.request(get())).body == "HTTP/2", "HTTP/2 keep-alive");
+#endif
                         group.cancel();
                     }
                 );
@@ -798,13 +855,14 @@ task<void> exchange_tunnel(Stream& stream)
     require(co_await stream.read_some(byte) == 0, "CONNECT half-close");
 }
 
-task<std::string> head_from(tcp::stream& stream)
+template <class Stream>
+task<std::string> head_from(Stream& stream)
 {
     std::string response;
     while (!response.ends_with("\r\n\r\n"))
     {
         require(response.size() < 4096, "CONNECT response headers exceed fixture limit");
-        response += co_await stream.read_exact(1);
+        response += co_await read_exact(stream, 1);
     }
     co_return response;
 }
@@ -1080,5 +1138,698 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
             );
         }
     );
+}
+#endif
+
+namespace
+{
+#if defined(PACE_HAS_HTTP2)
+std::string h2_frame(unsigned type, unsigned flags, unsigned id, std::string_view payload)
+{
+    const auto size = payload.size();
+    const char encoded[] = {
+        static_cast<char>(size >> 16),
+        static_cast<char>(size >> 8),
+        static_cast<char>(size),
+        static_cast<char>(type),
+        static_cast<char>(flags),
+        0,
+        0,
+        0,
+        static_cast<char>(id)
+    };
+    return std::string(encoded, sizeof(encoded)).append(payload);
+}
+
+task<unsigned> read_h2_request(tcp::stream& origin)
+{
+    for (;;)
+    {
+        const auto frame = co_await origin.read_exact(9);
+        const auto size = (std::size_t{static_cast<unsigned char>(frame[0])} << 16)
+                          | (std::size_t{static_cast<unsigned char>(frame[1])} << 8)
+                          | static_cast<unsigned char>(frame[2]);
+        if (size)
+        {
+            (void)co_await origin.read_exact(size);
+        }
+        if (frame[3] == 1)
+        {
+            co_return static_cast<unsigned char>(frame.back());
+        }
+    }
+}
+#endif
+
+template <class Stream>
+task<void> stopped_upload(Stream& downstream)
+{
+    co_await write(downstream, "POST / HTTP/1.1\r\nHost: gateway\r\nContent-Length: 100000\r\n\r\nprefix");
+    const auto metadata = co_await head_from(downstream);
+    require(metadata.starts_with("HTTP/1.1 413"), "expected upstream 413");
+    constexpr std::string_view expected = "4\r\nstop\r\n0\r\nx-end: done\r\n\r\n";
+    require(co_await read_exact(downstream, expected.size()) == expected, "incomplete early response");
+    std::array<std::byte, 1> byte{};
+    require(co_await downstream.read_some(byte) == 0, "connection with unread input remained open");
+}
+} // namespace
+
+#if defined(PACE_HAS_HTTP2)
+TEST_CASE("Gateway completes a 413 after HTTP/2 NO_ERROR stops an HTTPS upload")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            h::gateway_options options;
+#ifdef PACE_HAS_TLS
+            const auto secure = edge_tls();
+            options.tls = &secure;
+            tls::context trust;
+            trust.load_verify_file(ca_file());
+#endif
+            const auto gateway = h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}).as_handler();
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h::serve_gateway(edge, gateway, options); });
+                    start(
+                        group,
+                        [&]() -> task<void>
+                        {
+                            auto peer = co_await origin.accept();
+                            (void)co_await peer.read_exact(24);
+                            co_await write(peer, h2_frame(4, 0, 0, {}));
+                            const auto id = co_await read_h2_request(peer);
+                            // Wait until the gateway's upload pump parks on another downstream read.
+                            co_await io.sleep_for(30ms);
+                            auto reply = h2_frame(
+                                1,
+                                4,
+                                id,
+                                "\x08\x03"
+                                "413"
+                            );
+                            reply += h2_frame(0, 0, id, "stop");
+                            reply += h2_frame(
+                                1,
+                                5,
+                                id,
+                                std::string_view(
+                                    "\x00\x05"
+                                    "x-end\x04"
+                                    "done",
+                                    12
+                                )
+                            );
+                            reply += h2_frame(3, 0, id, std::string(4, '\0'));
+                            co_await write(peer, reply);
+                            co_await io.sleep_for(5s);
+                        }
+                    );
+                    auto socket = co_await tcp::connect(edge.local_endpoint());
+#ifdef PACE_HAS_TLS
+                    tls::stream downstream(std::move(socket), trust);
+                    co_await downstream.handshake("localhost");
+#else
+                    auto& downstream = socket;
+#endif
+                    co_await with_deadline(deadline::after(3s), stopped_upload(downstream));
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("Gateway keeps an HTTP/2 origin after a reset before response headers")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+            const auto gateway =
+                h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, {.fail_timeout = 5s})
+                    .as_handler();
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(
+                        group,
+                        [&]() -> task<void>
+                        {
+                            auto peer = co_await origin.accept();
+                            (void)co_await peer.read_exact(24);
+                            co_await write(peer, h2_frame(4, 0, 0, {}));
+                            const auto failed = co_await read_h2_request(peer);
+                            co_await write(peer, h2_frame(3, 0, failed, std::string_view("\0\0\0\x08", 4)));
+                            const auto healthy = co_await read_h2_request(peer);
+                            co_await write(peer, h2_frame(1, 4, healthy, "\x88") + h2_frame(0, 1, healthy, "healthy"));
+                            co_await io.sleep_for(5s);
+                        }
+                    );
+                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    const auto first = co_await with_deadline(deadline::after(2s), client.send(get("/", "gateway")));
+                    require(first.status == 502, "stream reset should give 502");
+                    const auto second = co_await with_deadline(deadline::after(2s), client.send(get("/", "gateway")));
+                    require(
+                        second.body == "healthy",
+                        "stream reset cooled down the origin or discarded the connection"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("Gateway completes a 413 after HTTP/3 STOP_SENDING stops an upload")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            const h3_tls settings;
+            quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            auto gateway =
+                h::reverse_proxy("/", {origin_url("h3", origin.local_endpoint().port)}, {.upstream_ca_file = ca_file()})
+                    .as_handler();
+            h::router upstream;
+            upstream.post(
+                "/",
+                [&](h::request, h::body_reader& input, h::body_writer& output) -> task<void>
+                {
+                    require(co_await input.read() == "prefix", "upload never reached origin");
+                    co_await io.sleep_for(30ms);
+                    h::response head{.status = 413, .body = {}};
+                    co_await output.start(std::move(head));
+                    co_await output.write("stop");
+                    h::header_map fields{{"x-end", "done"}};
+                    co_await output.finish(std::move(fields));
+                }
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http3::serve(origin, upstream); });
+                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    auto downstream = co_await tcp::connect(edge.local_endpoint());
+                    co_await with_deadline(deadline::after(3s), stopped_upload(downstream));
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP2
+namespace
+{
+h::request extended_connect()
+{
+    auto req = get("/socket");
+    req.method = "CONNECT";
+    req.connect_protocol = "echo";
+    return req;
+}
+} // namespace
+
+TEST_CASE("Gateway tries the next origin while a tunnel occupies the first origin's only stream")
+{
+    for (const std::size_t slots : {1U, 2U})
+    {
+        CAPTURE(slots);
+        pace::run(
+            [&](io_context& io) -> task<void>
+            {
+                tcp::listener first(io, {"127.0.0.1", 0}), second(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+                const auto gateway =
+                    h::reverse_proxy(
+                        "/",
+                        {origin_url("h2c", first.local_endpoint().port),
+                         origin_url("http", second.local_endpoint().port)},
+                        {.balance = h::load_balance::least_connections, .max_connections = 1, .max_idle_connections = 1}
+                    )
+                        .as_handler();
+                h::router tunnel_origin;
+                tunnel_origin.add("CONNECT", "/socket", echo_tunnel);
+                tunnel_origin.get("/", [] { return h::text("busy origin"); });
+                const auto available = h::make_handler([] { return h::text("available origin"); });
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        start(
+                            group,
+                            [&] { return http2::serve(first, tunnel_origin, {.max_concurrent_streams = slots}); }
+                        );
+                        start(group, [&] { return h::serve(second, available); });
+                        start(group, [&] { return h::serve_gateway(edge, gateway); });
+                        http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                        auto open = client.open_tunnel(extended_connect());
+                        auto tunnel = co_await with_deadline(deadline::after(2s), std::move(open));
+                        for (int call = 0; call < 2; ++call)
+                        {
+                            const auto result = co_await with_deadline(deadline::after(2s), client.request(get()));
+                            require(result.body == "available origin", "gateway selected the saturated origin");
+                        }
+                        co_await exchange_tunnel(tunnel);
+                        group.cancel();
+                    }
+                );
+            }
+        );
+    }
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_HTTP3) && defined(PACE_QUIC_NATIVE)
+TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            h3_tls settings;
+            quic::quic_driver::limit_initial_streams(settings.server, 1, 3);
+            quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            const auto gateway = h::reverse_proxy(
+                                     "/",
+                                     {origin_url("h3", origin.local_endpoint().port)},
+                                     {.max_connections = 1, .max_idle_connections = 1, .upstream_ca_file = ca_file()}
+            )
+                                     .as_handler();
+            h::router upstream;
+            std::shared_ptr<const h::connection_info> first_session;
+            upstream.add(
+                "CONNECT",
+                "/socket",
+                [&](h::request req, h::body_reader& input, h::body_writer& output) -> task<void>
+                {
+                    first_session = req.connection;
+                    co_await echo_tunnel(std::move(req), input, output);
+                }
+            );
+            upstream.get(
+                "/",
+                [&](const h::request& req) { return h::text(first_session == req.connection ? "reused" : "redialed"); }
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http3::serve(origin, upstream); });
+                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                    auto open = client.open_tunnel(extended_connect());
+                    auto tunnel = co_await with_deadline(deadline::after(2s), std::move(open));
+                    auto request = group.spawn(
+                        [&]() -> task<h::response>
+                        { co_return co_await with_deadline(deadline::after(2s), client.request(get())); }
+                    );
+                    co_await io.sleep_for(60ms);
+                    co_await exchange_tunnel(tunnel);
+                    require(
+                        (co_await request).body == "reused",
+                        "gateway did not wait for a reusable session's credit"
+                    );
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata across HTTP versions")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener h1(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+#ifdef PACE_HAS_HTTP2
+            tcp::listener h2(io, {"127.0.0.1", 0});
+#endif
+#ifdef PACE_HAS_HTTP3
+            const h3_tls settings;
+            quic::listener h3(io, {"127.0.0.1", 0}, settings.server);
+            quic::listener edge_h3(io, {"127.0.0.1", 0}, settings.server);
+#endif
+            constexpr std::string_view link = "</asset>; rel=preload";
+            constexpr auto representation_size = std::uint64_t{5} * 1024 * 1024 * 1024;
+            h::router upstream, gateway;
+            upstream.get(
+                "/hints",
+                [&](h::request, h::body_reader&, h::body_writer& output) -> task<void>
+                {
+                    h::response
+                        hint{.status = 103, .body = {}, .content_type = {}, .headers = {{"link", std::string(link)}}};
+                    co_await output.inform(hint);
+                    co_await io.sleep_for(5ms);
+                    co_await output.inform(hint);
+                    h::response head{.status = 304, .body = {}, .representation_length = representation_size};
+                    co_await output.start(std::move(head), 0);
+                }
+            );
+            upstream.get(
+                "/head",
+                [=] { return h::response{.body = {}, .representation_length = representation_size}; }
+            );
+            upstream.get("/empty", [] { return h::response{.status = 204, .body = {}}; });
+            const h::proxy_options opts{.max_response_bytes = 1, .upstream_ca_file = ca_file()};
+            std::vector<std::string> prefixes{"/h1"};
+            gateway.mount("/h1", h::reverse_proxy("/h1", {origin_url("http", h1.local_endpoint().port)}, opts));
+#ifdef PACE_HAS_HTTP2
+            prefixes.emplace_back("/h2");
+            gateway.mount("/h2", h::reverse_proxy("/h2", {origin_url("h2c", h2.local_endpoint().port)}, opts));
+#endif
+#ifdef PACE_HAS_HTTP3
+            prefixes.emplace_back("/h3");
+            gateway.mount("/h3", h::reverse_proxy("/h3", {origin_url("h3", h3.local_endpoint().port)}, opts));
+#endif
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h::serve(h1, upstream); });
+                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+#ifdef PACE_HAS_HTTP2
+                    start(group, [&] { return http2::serve(h2, upstream); });
+                    http2::connection client_h2(co_await tcp::connect(edge.local_endpoint()), "gateway");
+#endif
+#ifdef PACE_HAS_HTTP3
+                    start(group, [&] { return http3::serve(h3, upstream); });
+                    start(group, [&] { return http3::serve(edge_h3, gateway); });
+                    auto client_h3 = co_await h3_client(io, settings, edge_h3.local_endpoint().port, "gateway");
+#endif
+                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    for (const auto& prefix : prefixes)
+                    {
+                        std::size_t hints = 0;
+                        h::response_head_handler receive = [&](const h::response& interim) -> task<void>
+                        {
+                            require(interim.status == 103 && interim.header("link") == link, "altered early hints");
+                            ++hints;
+                            co_return;
+                        };
+                        auto check = [&](const h::response& reply)
+                        {
+                            require(hints == 2, "missing or unordered informational heads");
+                            require(
+                                reply.status == 304 && reply.body.empty()
+                                    && reply.header("content-length") == std::to_string(representation_size),
+                                "304 lost its representation length"
+                            );
+                            hints = 0;
+                        };
+                        check(co_await client.send(get(prefix + "/hints", "gateway"), receive));
+#ifdef PACE_HAS_HTTP2
+                        http2::request_stream hear_h2{{}, {}, {}, {}, receive};
+                        check(co_await client_h2.request(get(prefix + "/hints"), std::move(hear_h2)));
+#endif
+#ifdef PACE_HAS_HTTP3
+                        http3::request_stream hear_h3{{}, {}, {}, {}, receive};
+                        check(co_await client_h3.request(get(prefix + "/hints"), std::move(hear_h3)));
+#endif
+                        auto head = get(prefix + "/head", "gateway");
+                        head.method = "HEAD";
+                        const auto metadata = co_await client.send(std::move(head));
+                        require(
+                            metadata.status == 200 && metadata.representation_length == representation_size,
+                            "HEAD lost its representation length"
+                        );
+                        const auto empty = co_await client.send(get(prefix + "/empty", "gateway"));
+                        require(
+                            empty.status == 204 && empty.body.empty() && empty.header("content-length").empty(),
+                            "204 acquired body framing"
+                        );
+                    }
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("Gateway forwards extended CONNECT rejection bodies and trailers")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener h2(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+#ifdef PACE_HAS_HTTP3
+            const h3_tls settings;
+            quic::listener h3(io, {"127.0.0.1", 0}, settings.server);
+#endif
+            h::router upstream, gateway;
+            constexpr std::string_view rejection = R"({"error":"denied"})";
+            upstream.add(
+                "CONNECT",
+                "/socket",
+                [=](h::request, h::body_reader&, h::body_writer& output) -> task<void>
+                {
+                    h::response head{.status = 403, .body = {}, .content_type = "application/json"};
+                    co_await output.start(std::move(head));
+                    co_await output.write(rejection);
+                    h::header_map trailers{{"x-reason", "policy"}};
+                    co_await output.finish(std::move(trailers));
+                }
+            );
+            std::vector<std::string> paths{"/h2/socket"};
+            const h::proxy_options options{.upstream_ca_file = ca_file()};
+            gateway.mount("/h2", h::reverse_proxy("/h2", {origin_url("h2c", h2.local_endpoint().port)}, options));
+#ifdef PACE_HAS_HTTP3
+            paths.emplace_back("/h3/socket");
+            gateway.mount("/h3", h::reverse_proxy("/h3", {origin_url("h3", h3.local_endpoint().port)}, options));
+#endif
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return http2::serve(h2, upstream); });
+#ifdef PACE_HAS_HTTP3
+                    start(group, [&] { return http3::serve(h3, upstream); });
+#endif
+                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                    for (const auto& path : paths)
+                    {
+                        std::string body;
+                        http2::request_stream stream{
+                            {},
+                            [&](const h::response& head, h::body_reader& input) -> task<void>
+                            {
+                                require(
+                                    head.status == 403 && head.content_type == "application/json",
+                                    "rejection head"
+                                );
+                                for (auto chunk = co_await input.read(); !chunk.empty(); chunk = co_await input.read())
+                                {
+                                    body += chunk;
+                                }
+                            },
+                            {}
+                        };
+                        auto req = extended_connect();
+                        req.target = path;
+                        auto exchange = client.request(std::move(req), std::move(stream));
+                        const auto result = co_await with_deadline(deadline::after(3s), std::move(exchange));
+                        require(
+                            body == rejection && result.trailers.get("x-reason") == "policy",
+                            "rejection body and trailers"
+                        );
+                    }
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+TEST_CASE("Gateway response limit does not cap buffered uploads")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener edge(io, {"127.0.0.1", 0});
+            constexpr std::size_t body_limit = 3 * 1024 * 1024;
+#ifdef PACE_HAS_HTTP2
+            tcp::listener h2(io, {"127.0.0.1", 0});
+#endif
+#ifdef PACE_HAS_HTTP3
+            const h3_tls settings;
+            quic::listener h3(io, {"127.0.0.1", 0}, settings.server);
+#endif
+            const auto upstream =
+                h::make_handler([](h::request req) { return h::text(std::to_string(req.body.size())); });
+            const h::proxy_options opts{.max_response_bytes = 1024 * 1024, .upstream_ca_file = ca_file()};
+            h::router gateway;
+            std::vector<std::string> paths;
+            auto mount = [&](std::string prefix, std::string origin)
+            {
+                paths.push_back(prefix);
+                auto proxy = h::reverse_proxy(prefix, {std::move(origin)}, opts);
+                gateway.mount(prefix, [proxy = std::move(proxy)](h::request req) { return proxy(std::move(req)); });
+            };
+#ifdef PACE_HAS_HTTP2
+            mount("/h2", origin_url("h2c", h2.local_endpoint().port));
+#endif
+#ifdef PACE_HAS_HTTP3
+            mount("/h3", origin_url("h3", h3.local_endpoint().port));
+#endif
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+#ifdef PACE_HAS_HTTP2
+                    start(group, [&] { return http2::serve(h2, upstream, {.max_body_bytes = body_limit}); });
+#endif
+#ifdef PACE_HAS_HTTP3
+                    start(group, [&] { return http3::serve(h3, upstream, {.max_body_bytes = body_limit}); });
+#endif
+                    start(group, [&] { return h::serve(edge, gateway, h::limits{.max_body_bytes = body_limit}); });
+                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    for (const auto& path : paths)
+                    {
+                        auto req = get(path, "gateway");
+                        req.method = "POST";
+                        req.body.assign(2 * 1024 * 1024, 'x');
+                        auto send = client.send(std::move(req));
+                        const auto reply = co_await with_deadline(deadline::after(5s), std::move(send));
+                        require(reply.status == 200 && reply.body == "2097152", "response limit capped the upload");
+                    }
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_NATIVE_TLS
+TEST_CASE("Gateway times out a silent outer-name ECH backend")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener edge(io, {"127.0.0.1", 0}), outer(io, {"127.0.0.1", 0});
+            std::array<std::uint8_t, 32> key{};
+            crypto::random_bytes(key);
+            h::ech_frontend_options ech{
+                {std::make_shared<tls::ech_key>(7, "localhost", 64, key)},
+                {{"localhost", outer.local_endpoint()}}
+            };
+            const h::gateway_options options{.accept_timeout = 150ms, .ech = std::move(ech)};
+            const auto answer = h::make_handler([] { return h::text("unused"); });
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    start(group, [&] { return h::serve_gateway(edge, answer, options); });
+                    start(
+                        group,
+                        [&]() -> task<void>
+                        {
+                            auto backend = co_await outer.accept();
+                            auto hello = co_await tls::inspect_client_hello(backend);
+                            require(
+                                hello.hello().server_name == "localhost",
+                                "the backend did not receive ClientHello"
+                            );
+                            std::array<std::byte, 1> byte{};
+                            require(co_await backend.read_some(byte) == 0, "the edge left its outer connection open");
+                        }
+                    );
+                    auto socket = co_await tcp::connect(edge.local_endpoint());
+                    auto client = tls::native_stream<tcp::stream>::client(std::move(socket), {}, "localhost");
+                    bool closed = false;
+                    try
+                    {
+                        co_await with_deadline(deadline::after(2s), client.handshake());
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        closed = error.code() == std::errc::protocol_error;
+                    }
+                    require(closed, "the edge did not close the silent TLS handshake");
+                    edge.close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("Gateway bounds idle and continuously active streams after the response head")
+{
+    for (const bool idle : {true, false})
+    {
+        CAPTURE(idle);
+        pace::run(
+            [&](io_context& io) -> task<void>
+            {
+                tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+                h::router upstream;
+                upstream.get(
+                    "/",
+                    [&](h::request, h::body_reader&, h::body_writer& output) -> task<void>
+                    {
+                        co_await output.start({});
+                        for (int i = 0; i < 50; ++i)
+                        {
+                            co_await output.write("x");
+                            co_await io.sleep_for(idle ? 500ms : 15ms);
+                        }
+                    }
+                );
+                h::proxy_options options;
+                if (idle)
+                {
+                    options.stream_idle_timeout = 80ms;
+                }
+                else
+                {
+                    options.stream_timeout = 80ms;
+                }
+                const auto gateway =
+                    h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, options).as_handler();
+                co_await with_task_group(
+                    [&](task_group& group) -> task<void>
+                    {
+                        start(group, [&] { return http2::serve(origin, upstream); });
+                        start(group, [&] { return h::serve_gateway(edge, gateway); });
+                        http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
+                        std::size_t bytes = 0;
+                        http2::request_stream read{
+                            {},
+                            [&](const h::response&, h::body_reader& input) -> task<void>
+                            {
+                                for (auto chunk = co_await input.read(); !chunk.empty(); chunk = co_await input.read())
+                                {
+                                    bytes += chunk.size();
+                                }
+                            },
+                            {}
+                        };
+                        auto request = client.request(get(), std::move(read));
+                        bool interrupted = false;
+                        try
+                        {
+                            (void)co_await with_deadline(deadline::after(1s), std::move(request));
+                        }
+                        catch (const h::protocol_error&)
+                        {
+                            interrupted = true;
+                        }
+                        require(interrupted && bytes > 0 && bytes < 50, "stream ignored its post-head deadline");
+                        group.cancel();
+                    }
+                );
+            }
+        );
+    }
 }
 #endif

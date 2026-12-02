@@ -66,7 +66,7 @@ co_await pace::write(stream, "GET / HTTP/1.1\r\nHost: example.org\r\nConnection:
 
 - **Transports.** Use `native_stream<Transport>::client` or `server` with a connected byte stream, then await `handshake()`. `inspect_client_hello` borrows the transport before any TLS response and returns the original record prefix for forwarding or local replay. The sans-I/O `session` consumes partial TCP records. `handshake13` consumes complete handshake frames and emits frames and directional traffic secrets for QUIC. QUIC derives Initial packet keys from its destination connection ID. QUIC uses the PACE TLS 1.3 handshake and accepts `tls::config` for credentials, trust, pins, verification callbacks, ALPN, key groups and key logging. It supports ECH and PACE tickets. Use `connection::connect_early` with a replay-safe request to open a bidirectional stream. If early data is declined, it sends the request at 1-RTT. The receiving stream exposes `received_early_data()`.
 - **Tickets and early data.** Share a `ticket_keys` instance across server connections. Cache immutable client tickets using `on_ticket` and supply one via `resume`. Both endpoints must set `max_early_data` to use 0-RTT. Ticket lifetime, age, scope and single use govern early acceptance. An additional `accept_early_data` callback can atomically check a shared replay cache. The byte-stream adapter releases accepted early bytes separately after the handshake. The native HTTP/1 client sends only GET, HEAD and OPTIONS early and retries a direct early request once at 1-RTT after 425. HTTP/1 and HTTP/3 servers answer other methods received early with 425 Too Early and set `request.early_data` for the rest. The reverse proxy forwards the `Early-Data: 1` marker.
-- **ECH.** Supply the binary ECHConfigList in `ech_configs`. Servers supply current and overlapping previous `decryption_keys`. In split mode, `serve_ech_frontend(client, keys, route)` (`<pace/tls/ech_split.hpp>`) decrypts the ClientHello without terminating TLS, awaits `route(ech_route)` for a backend chosen by the inner server name, forwards ClientHelloInner (decrypting a second ClientHello after a HelloRetryRequest), and relays the connection. Set `ech_backend` only on backends that accept connections from the frontend. Without a successful decryption the route sees the outer name and the original ClientHello. `ech_frontend::open` is the underlying per-connection primitive. The TCP connect helper retries an authenticated configuration update once on a fresh connection. A caller managing its own transport can handle `ech_retry` directly.
+- **ECH.** Supply the binary ECHConfigList in `ech_configs`. Servers supply current and overlapping previous `decryption_keys`. In split mode, `serve_ech_frontend(client, keys, route)` (`<pace/tls/ech_split.hpp>`) decrypts the ClientHello without terminating TLS, awaits `route(ech_route)` for a backend chosen by the inner server name, forwards ClientHelloInner (decrypting a second ClientHello after a HelloRetryRequest), and relays the connection. Set `ech_backend` only on backends that accept connections from the frontend. Without a successful decryption the route sees the outer name and the original ClientHello. The split frontend has a five-second handshake deadline and skips up to 1 MiB of early records after a HelloRetryRequest. `ech_frontend::open` is the underlying per-connection primitive. The TCP connect helper retries an authenticated configuration update once on a fresh connection. A caller managing its own transport can handle `ech_retry` directly.
 - **Diagnostics.** The `key_log` callback receives NSS-format key log lines, which contain connection secrets. The interoperability drivers and pinned peer versions live in `tests/interop`. The optional `pace_tls_bench` target measures verified loopback connections and bulk throughput.
 
 ### Reproducing peer checks
@@ -555,8 +555,8 @@ task<void> shutdown_write();
 `shutdown_write` half-closes the TLS session: it sends `close_notify` and completes once the alert has been handed to
 the transport, without waiting for the peer's. The peer's `read_some` then returns `0`, while `read_some` on this side
 keeps returning the peer's data until the peer's own `close_notify` arrives (and then returns `0`). Writing afterwards
-fails with `std::system_error` and, like any failed operation, closes the transport. It requires a completed
-handshake and no other active operation; a TLS failure throws `std::system_error` with `protocol_error` and closes the
+fails with `std::system_error` and closes the transport. It requires a completed
+handshake and an idle write direction; a TLS failure throws `std::system_error` with `protocol_error` and closes the
 transport. The transport stays open: after reading to the end, `close()` the stream (or let it be destroyed).
 
 ```cpp
@@ -605,8 +605,7 @@ TLS), or an application adapter. The stream owns the transport it is given. Beyo
 - Optional: `is_open() const noexcept` lets TLS observe that the transport closed.
 - Optional: a `shutdown(std::chrono::milliseconds) -> task<void>` member runs before `close()` when the TLS session
   shuts down; a transport with `finish_write()` (QUIC) gets `shutdown_write()` and a drain to the peer's FIN instead.
-- During shutdown TLS may run one transport read and one transport write at the same time to exchange alerts when
-  buffers are full. An adapter that serializes I/O declares `bool supports_concurrent_io() const noexcept`
+- An adapter that serializes I/O declares `bool supports_concurrent_io() const noexcept`
   returning `false`.
 
 ```cpp
@@ -663,23 +662,24 @@ borrowed until the task completes.
 | Invalid argument: empty path, bad PEM, bad ALPN list, invalid SNI name, empty callback, CA client without a peer name, a peer name passed to a server handshake | `std::invalid_argument` |
 | Verification setter on a server context; SNI or ClientHello setter on a client context | `std::invalid_argument` |
 | Setter on a frozen or moved-from context | `std::logic_error` |
-| A second operation while one is active | `std::logic_error`; the active operation is not affected |
+| Overlapping operations in the same direction, or an overlap with an exclusive operation | `std::logic_error`; the active operation is not affected |
 | Read, write, `shutdown_write` or shutdown before the handshake; a second handshake; `connect` on a non-TCP stream or with a server context; `set_no_delay` on a non-TCP stream; handoff misuse; moved-from stream | `std::logic_error` |
 | Operation run on a context other than the transport's | `std::logic_error` |
 | Context stopped, stream closed, task canceled | `std::system_error` (`operation_canceled`) |
 | Deadline of the awaiting task expired | `std::system_error` (`timed_out`) |
 | Operation on a closed transport | `std::system_error` (`bad_file_descriptor`) |
 
-A failed operation closes the transport, except a rejected overlapping operation. Catch per-connection failures in
-the connection's task so one peer cannot end the server.
+A TLS protocol or transport failure closes the stream. Catch per-connection failures in the connection's task.
 
 ## Threads and concurrency
 
 - Run every stream operation on the reactor that owns the transport. `close()` and destruction must run there too,
   or while it is not running.
-- **One asynchronous operation at a time per stream**, counting reads, writes, handshakes, `shutdown_write` and shutdown together.
-  OpenSSL may need either direction for any operation, so the TCP rule of one read plus one write does not apply;
-  independent reader and writer tasks must not share one TLS stream.
+- After a handshake, `tls::stream` and `native_stream` allow one pending `read_some` and one pending `write_all`
+  or `shutdown_write` on a full-duplex transport. An overlapping operation in the same direction throws
+  `std::logic_error`. Handshakes and full shutdown require exclusive access.
+- Cancelling a read waiting for ciphertext on a running reactor leaves the write direction available. A cancelled
+  write can leave a partial TLS record and closes the transport.
 - `pace::relay` counts as one operation on a handshaken stream. It coordinates both directions internally and sends `close_notify` when the opposite input reaches EOF. A custom transport that declares `supports_concurrent_io() == false` is rejected with `operation_not_supported` before forwarding starts.
 - A `context` may be used by streams on several reactors at once. Its verification and ClientHello callbacks then
   run concurrently and must be thread-safe. Configure it on one thread before the first stream.
@@ -707,8 +707,8 @@ the connection's task so one peer cannot end the server.
 | SNI name length | at most 253 bytes, labels at most 63 |
 | `shutdown` / `close_gracefully` timeout | 100 ms |
 | Handoff capture of reads before the ClientHello decision | 1 MiB |
-| Ciphertext buffers on non-TCP transports | 64 KiB per direction |
-| Active operations per stream | 1 |
+| Ciphertext buffers for buffered record I/O | 64 KiB per direction |
+| Active operations per handshaken stream on a full-duplex transport | One read and one write |
 | Handshake timeout | none; use a deadline |
 
 ## See also

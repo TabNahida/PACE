@@ -13,11 +13,14 @@ namespace pace::http3
 struct connection_access
 {
     static task<void> settings(connection& client);
-    static std::size_t capacity(const connection& client) noexcept;
+    static std::optional<std::size_t> capacity(const connection& client) noexcept;
+    static void observe_capacity(connection& client, std::function<void()> observer);
     static bool extended_connect(const connection& client) noexcept;
     static task<std::pair<http::response, std::optional<http::tunnel>>> open_tunnel(
         connection& client,
-        http::request request
+        http::request request,
+        http::streamed_response_handler receive,
+        http::response_head_handler informational
     );
 };
 

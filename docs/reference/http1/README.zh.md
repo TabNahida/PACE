@@ -1,4 +1,4 @@
-<!-- source-hash: 9822dd4dfd3c -->
+<!-- source-hash: d19ff5c89440 -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -87,7 +87,7 @@ struct limits
 | `max_trailer_fields` | trailer 字段个数 | 双方 |
 | `max_chunk_line_bytes` | 一个分块大小行，包括扩展和 CRLF | 双方 |
 | `max_chunks` | 分块个数，包括结尾的零长度分块 | 双方 |
-| `max_informational_responses` | 最终响应之前跳过的 1xx 响应个数 | 客户端 |
+| `max_informational_responses` | 最终响应之前的 1xx 响应个数上限 | 客户端 |
 
 超过 `max_body_bytes` 的 Content-Length 在分配内存或读取任何内容之前就会被拒绝。零不表示“不限”：限制为零就是不允许该资源，因此 `max_body_bytes = 0` 只允许空正文，`max_requests_per_connection = 0` 会不经服务就关闭每条连接。
 
@@ -105,9 +105,11 @@ struct limits
 - 对 HTTP/1.0 请求，即使处理器要求 `chunked`，响应也使用 Content-Length；对 HTTP/1.0 请求返回带 trailer 的响应是无效的。
 - 服务器总是写出 `HTTP/1.1` 状态行，常见状态码使用标准原因短语，其余使用 `Response`。
 
-**HEAD 与无正文的状态码。** 对 `HEAD` 的应答携带正文本应具有的分帧字段（正文的 Content-Length，或设置了的 `representation_length`），但不带正文、分块和 trailer。204 和 304 没有正文，也没有 Content-Length 或 Transfer-Encoding；205 带 `Content-Length: 0`，没有正文。客户端对 `HEAD`、204 和 304 不读取正文，它们声明的较大长度也不计入 `max_body_bytes`。客户端拒绝带有 Content-Length 或 Transfer-Encoding 的 204，以及正文非空的 205。
+**HEAD 与无正文的状态码。** 对 `HEAD` 的应答携带正文本应具有的分帧字段（正文的 Content-Length，或设置了的 `representation_length`），但不带正文、分块和 trailer。204 和 304 没有正文或 Transfer-Encoding。304 可以用 Content-Length 携带所选表示的长度；205 带 `Content-Length: 0`，没有正文。客户端对 `HEAD`、204 和 304 不读取正文，它们声明的较大长度也不计入 `max_body_bytes`。客户端拒绝带有 Content-Length 或 Transfer-Encoding 的 204，以及正文非空的 205。
 
-**信息性响应。** 客户端最多跳过 `max_informational_responses` 个 1xx 响应，再多则失败；遇到 `101 Switching Protocols` 也会失败。收到 `100 Continue` 不会启动 Expect 握手：客户端总是先发完整个请求再读取。服务器从不发送 1xx 响应，对所有携带 `Expect` 的请求应答 417。
+**信息性响应。** 持久连接客户端可将 `response_head_handler` 传给 `send(request, callback)`。在最终响应之前，
+每个 1xx 响应头都会调用该回调，总数受 `max_informational_responses` 限制。流式处理器可以通过
+`body_writer::inform()` 发送最多八个信息性响应头。101 由 Upgrade 路径处理。服务器对携带 `Expect` 的请求应答 417。
 
 ## 函数
 

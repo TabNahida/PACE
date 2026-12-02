@@ -123,7 +123,7 @@ struct proxy_options
     std::size_t max_idle_connections = 16;
     /// Largest upstream response body.
     std::size_t max_response_bytes = std::size_t{8} * 1024 * 1024;
-    /// Positive deadline through the upstream response, or through the upgrade handshake; expiry gives 504.
+    /// Positive deadline through a buffered response, a streamed response head or an upgrade handshake.
     std::chrono::milliseconds timeout{30000};
     /// Idle connections older than this are discarded instead of reused.
     std::chrono::seconds idle_timeout{30};
@@ -141,6 +141,10 @@ struct proxy_options
     std::chrono::milliseconds tunnel_timeout{};
     /// Additional PEM trust roots for HTTPS and HTTP/3 upstreams. Empty uses system roots.
     std::string upstream_ca_file{};
+    /// Inactivity limit after a streamed response head. Zero disables it.
+    std::chrono::milliseconds stream_idle_timeout{};
+    /// Lifetime limit after a streamed response head. Zero disables it.
+    std::chrono::milliseconds stream_timeout{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority,

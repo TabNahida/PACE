@@ -1,4 +1,4 @@
-<!-- source-hash: a8f1720a59b0 -->
+<!-- source-hash: e0230596f320 -->
 # 搭建边缘网关
 
 [English](16-edge-gateway.md) · [教程](README.zh.md)
@@ -133,6 +133,10 @@ api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
 要连接 `h3://` 上游，启用 `http3 = true` 和 `quic_backend = "native"`。若本地证书由私有 CA 签发，
 通过 `http::proxy_options::upstream_ca_file` 指定 PEM 文件。
 
+用 `proxy_options::timeout` 限制从上游建连到收到最终响应头的阶段。RPC 建立后，用
+`stream_idle_timeout` 约束双向消息之间允许的最长间隔。若要限制响应头之后的总时长，可设置
+`stream_timeout`。两项流式限制默认均未启用。
+
 ## 在一个端口提供 SOCKS5 和 HTTP
 
 启用 `proxy = true` 并包含 `<pace/gateway.hpp>`。保留前一示例中已绑定的监听器，在任务组内将服务调用换成
@@ -150,11 +154,13 @@ socks.authorize = [](const proxy::access_request& request)
 ```
 
 通过 `http::gateway_options::tls` 传入 TLS 服务端 context，可用 ALPN 提供 HTTPS 和 HTTP/2。
-要接收 HTTP/3，把共用的路由器交给 UDP 监听器上的 `http3::serve()`。
+要接收 HTTP/3，把共用的路由器交给 UDP 监听器上的 `http3::serve()`。共用 TCP 监听器的
+`accept_timeout` 也约束首个 HTTP 请求头。
 
 ## 路由加密的 ClientHello
 
 通过 `gateway_options::ech` 设置 ECH 前端密钥和后端条目，为每个内层名称或通配模式指定 TLS 后端的 TCP 地址。
 处理内层 ClientHello 的后端设置 `tls::config::ech_backend = true` 且仅接受前端流量。为公开名称设置路由，
 指向提供相应证书和当前重试配置的后端。如果该监听器需要 PROXY 头部，可在对应后端条目设置版本。
+后端必须在 `accept_timeout` 内开始应答握手。
 [网关参考](../reference/gateway/README.zh.md)

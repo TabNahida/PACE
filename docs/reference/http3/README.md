@@ -127,6 +127,10 @@ an empty string at end of input. The receive callback gets the response head and
 The result contains the response metadata and trailers. If the upload length is known, set `content_length`.
 
 Set `request_stream::trailers` to a callback that returns the outgoing trailer fields after upload EOF.
+Set `request_stream::informational` to receive interim response heads in order before the final head.
+An informational-only callback can be used with a buffered request and response. Server streaming handlers
+can send up to eight such heads with `body_writer::inform()`. Set `limits::max_request_body_bytes` to
+override the buffered client upload limit independently of `max_body_bytes`.
 
 ```cpp
 pace::http3::connection client(std::move(transport), "localhost");
@@ -286,6 +290,7 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 | `max_header_bytes` | 16 KiB per stream, headers and trailers together | 1 byte–16 MiB |
 | `max_header_fields` | 100 per stream | nonzero |
 | `max_body_bytes` | 1 MiB per stream and direction | 0 = empty bodies only |
+| `max_informational_responses` | 8 | Informational heads per request |
 | `max_concurrent_streams` | 32 | 1–10,000 |
 | `max_requests_per_connection` | 1,000 | nonzero |
 | `max_concurrent_handlers` | 32 | 1–10,000 |

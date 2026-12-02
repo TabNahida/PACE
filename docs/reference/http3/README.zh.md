@@ -124,6 +124,9 @@ struct limits
 `body_reader`，调用结果包含响应元数据和尾字段。上传长度已知时设置 `content_length`。
 
 可设置 `request_stream::trailers` 回调，在上传结束后返回要发送的尾字段。
+用 `request_stream::informational` 在最终响应头之前按顺序接收信息性响应头。缓冲式交换也可以单独设置这个回调。
+服务端流式处理器可用 `body_writer::inform()` 发送最多八个信息性响应头。用 `limits::max_request_body_bytes`
+单独覆盖客户端的缓冲上传上限。
 
 ```cpp
 pace::http3::connection client(std::move(transport), "localhost");
@@ -266,6 +269,7 @@ context 中调用时会抛出 `std::logic_error`。
 | `max_header_bytes` | 每流 16 KiB，头部与尾字段合计 | 1 字节–16 MiB |
 | `max_header_fields` | 每流 100 | 非零 |
 | `max_body_bytes` | 每流每方向 1 MiB | 0 = 只允许空消息体 |
+| `max_informational_responses` | 8 | 每个请求的信息性响应头数量 |
 | `max_concurrent_streams` | 32 | 1–10,000 |
 | `max_requests_per_connection` | 1,000 | 非零 |
 | `max_concurrent_handlers` | 32 | 1–10,000 |

@@ -2,6 +2,7 @@
 
 #include <pace/gateway/services.hpp>
 #include "http/url.hpp"
+#include "runtime/reactor_signal.hpp"
 
 #include <variant>
 
@@ -48,33 +49,44 @@ struct upstream_session
     multiplex_transport transport;
     std::size_t active = 0;
     deadline::clock::time_point last_used = deadline::clock::now();
-    bool retired = false;
 
     bool reusable() const;
-    std::size_t capacity() const;
+    std::optional<std::size_t> capacity() const;
     bool extended_connect() const;
+    bool credit_limited() const noexcept;
+    void observe_capacity(const std::shared_ptr<reactor_signal>& signal);
     task<void> wait_for_settings();
-    task<response> send(const request& req);
+    task<response> send(const request& req, const response_head_handler& informational);
     task<response> send(
         const request& req,
         std::function<task<std::string>()> upload,
         std::function<task<void>(const response&, body_reader&)> receive,
         std::function<header_map()> trailers,
-        std::optional<std::size_t> content_length
+        std::optional<std::size_t> content_length,
+        response_head_handler informational
     );
-    task<std::pair<response, std::optional<tunnel>>> open_tunnel(const request& req);
+    task<std::pair<response, std::optional<tunnel>>> open_tunnel(
+        const request& req,
+        streamed_response_handler receive,
+        response_head_handler informational
+    );
 };
 
 struct upstream_pool
 {
     std::vector<std::shared_ptr<upstream_session>> sessions;
-    std::list<channel<bool>*> waiting;
+    std::shared_ptr<reactor_signal> capacity_changed;
     bool connecting = false;
 
     void prune(const proxy_options& options);
+    bool available(const proxy_options& options) const;
+    bool can_wait_for_credit() const;
+    void notify();
     task<std::shared_ptr<upstream_session>> acquire(
         const proxy_options& options,
-        std::function<task<std::shared_ptr<upstream_session>>()> dial
+        std::function<task<std::shared_ptr<upstream_session>>()> dial,
+        bool wait_for_credit,
+        deadline expires
     );
 };
 #endif

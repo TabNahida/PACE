@@ -62,7 +62,7 @@ co_await pace::write(stream, "GET / HTTP/1.1\r\nHost: example.org\r\nConnection:
 
 - **传输。** 对已连接的字节流调用 `native_stream<Transport>::client` 或 `server`，然后等待 `handshake()`。`inspect_client_hello` 在发出 TLS 响应前借用传输，返回可转发或本地回放的完整记录前缀。`session` 接受任意分片的 TCP 记录。`handshake13` 接受完整握手消息，向 QUIC 提供各加密级别的握手消息和分方向的流量密钥。QUIC 根据目标连接 ID 派生 Initial 包密钥。QUIC 使用 PACE 的 TLS 1.3 握手，接受 `tls::config`，可设置证书、信任根、证书固定、验证回调、ALPN、密钥组和密钥日志，并支持 ECH 与 PACE 票据。对可安全重放的请求调用 `connection::connect_early` 可打开双向流。若对端拒绝早期数据，请求会以 1-RTT 发出。接收端可通过 `received_early_data()` 判断流上是否收到早期数据。
 - **会话恢复和早期数据。** 服务端跨连接共享 `ticket_keys`。客户端用 `on_ticket` 保存票据，用 `resume` 恢复会话。两端均显式设置 `max_early_data` 后才能使用 0-RTT。服务端校验票据的有效期、年龄、作用域和单次使用状态，也可通过 `accept_early_data` 原子检查共享的防重放缓存。字节流适配器在握手完成后单独交付早期数据。HTTP/1 客户端只允许 GET、HEAD、OPTIONS 使用早期数据；直接发送的早期请求收到 425 后以 1-RTT 重试一次。HTTP/1 和 HTTP/3 服务端对早期数据中的其他方法回复 425 Too Early，其余请求设置 `request.early_data`。反向代理向上游传递 `Early-Data: 1`。
-- **ECH。** 客户端通过 `ech_configs` 提供二进制 ECHConfigList。服务端通过 `decryption_keys` 同时配置当前密钥和轮换期间的旧密钥。分离模式下，`serve_ech_frontend(client, keys, route)`（`<pace/tls/ech_split.hpp>`）在不终结 TLS 的前提下解密 ClientHello，按内层服务器名等待 `route(ech_route)` 给出后端，转发 ClientHelloInner（遇到 HelloRetryRequest 时再解密第二个 ClientHello），然后双向转发连接。只在接受前置服务连接的后端上设置 `ech_backend`。解密失败时，路由看到的是外层名称，后端收到原始 ClientHello。`ech_frontend::open` 是其下的单连接原语。TCP 连接辅助函数收到经过认证的新配置时，在新连接上重试一次。自行管理传输的调用方可直接处理 `ech_retry`。
+- **ECH。** 客户端通过 `ech_configs` 提供二进制 ECHConfigList。服务端通过 `decryption_keys` 同时配置当前密钥和轮换期间的旧密钥。分离模式下，`serve_ech_frontend(client, keys, route)`（`<pace/tls/ech_split.hpp>`）在不终结 TLS 的前提下解密 ClientHello，按内层服务器名等待 `route(ech_route)` 给出后端，转发 ClientHelloInner（遇到 HelloRetryRequest 时再解密第二个 ClientHello），然后双向转发连接。只在接受前置服务连接的后端上设置 `ech_backend`。解密失败时，路由看到的是外层名称，后端收到原始 ClientHello。分离模式前置服务的握手期限为五秒。收到 HelloRetryRequest 后最多跳过 1 MiB 的早期记录。`ech_frontend::open` 是其下的单连接原语。TCP 连接辅助函数收到经过认证的新配置时，在新连接上重试一次。自行管理传输的调用方可直接处理 `ech_retry`。
 - **诊断。** `key_log` 回调接收包含连接密钥的 NSS 格式日志行。`tests/interop` 包含互通测试程序和对端版本。`pace_tls_bench` 是可选的回环握手和批量传输基准。
 
 ### 复跑对端互通测试
@@ -526,8 +526,7 @@ task<void> shutdown_write();
 
 `shutdown_write` 半关闭 TLS 会话：它发送 `close_notify`，在告警交给传输层后完成，不等待对端的 `close_notify`。此后
 对端的 `read_some` 返回 `0`，而本端的 `read_some` 继续返回对端的数据，直到对端自己的 `close_notify` 到达（随后返回
-`0`）。之后再写会以 `std::system_error` 失败，并像任何失败的操作一样关闭传输层。它要求握手已完成且没有其他操作在
-进行；TLS 失败时抛出错误码为 `protocol_error` 的 `std::system_error` 并关闭传输层。传输层保持打开：读到结尾后，
+`0`）。之后再写会以 `std::system_error` 失败，并像任何失败的操作一样关闭传输层。它要求握手已完成且写方向空闲。TLS 失败时抛出错误码为 `protocol_error` 的 `std::system_error` 并关闭传输层。传输层保持打开：读到结尾后，
 `close()` 该流（或让它析构）。
 
 ```cpp
@@ -575,7 +574,7 @@ stream(Transport transport, const tls::context& configuration, std::string_view 
 - 可选：`is_open() const noexcept` 让 TLS 能感知传输层已关闭。
 - 可选：TLS 会话关闭时，`shutdown(std::chrono::milliseconds) -> task<void>` 成员会在 `close()` 之前执行；带
   `finish_write()` 的传输层（QUIC）则改为调用 `shutdown_write()`，并一直读到对端的 FIN。
-- 关闭期间，TLS 可能同时进行一次传输层读和一次传输层写，以便在缓冲区已满时交换告警。串行化 I/O 的适配器可以声明
+- 串行化 I/O 的适配器可以声明
   返回 `false` 的 `bool supports_concurrent_io() const noexcept`。
 
 ```cpp
@@ -630,20 +629,21 @@ task<stream> accept(tcp::stream transport, const context& configuration);
 | 参数无效：路径为空、PEM 错误、ALPN 列表错误、SNI 名无效、回调为空、CA 客户端没有对端名、服务器握手传入了对端名 | `std::invalid_argument` |
 | 在服务器 context 上设置验证模式；在客户端 context 上设置 SNI 或 ClientHello | `std::invalid_argument` |
 | 在已冻结或被移走的 context 上调用 setter | `std::logic_error` |
-| 已有操作进行时启动第二个操作 | `std::logic_error`；正在进行的操作不受影响 |
+| 同一方向启动重叠操作，或与独占操作重叠 | `std::logic_error`；正在进行的操作不受影响 |
 | 握手前读、写、`shutdown_write` 或关闭；第二次握手；在非 TCP 流上或以服务器 context `connect`；在非 TCP 流上 `set_no_delay`；移交用法错误；被移走的流 | `std::logic_error` |
 | 在传输层所属上下文之外执行操作 | `std::logic_error` |
 | 上下文停止、流被关闭、任务被取消 | `std::system_error`（`operation_canceled`） |
 | 等待方任务的截止时间到期 | `std::system_error`（`timed_out`） |
 | 在已关闭的传输层上操作 | `std::system_error`（`bad_file_descriptor`） |
 
-操作失败会关闭传输层，被拒绝的重叠操作除外。请在连接自己的任务里捕获每个连接的错误，避免一个对端结束整个服务器。
+TLS 协议或传输故障会关闭流。请在连接自己的任务里捕获该连接的错误。
 
 ## 线程与并发
 
 - 所有流操作都在拥有传输层的反应器上执行。`close()` 和析构也必须在那里执行，或在它未运行时执行。
-- **每个流同一时间只能有一个异步操作**，读、写、握手、`shutdown_write` 和关闭都算在内。OpenSSL 的任何操作都可能需要另一个方向，因此
-  TCP 那种“一读一写”的规则在这里不适用；独立的读任务和写任务不能共享一个 TLS 流。
+- 握手完成后，若底层传输支持全双工，`tls::stream` 和 `native_stream` 可以同时挂起一个 `read_some` 和
+  一个 `write_all` 或 `shutdown_write`。同一方向的重叠操作抛出 `std::logic_error`。握手和完整关闭需要独占流。
+- 在运行中的反应器上，取消正在等待密文的读操作后仍可写入。取消写操作可能留下不完整的 TLS 记录，因此会关闭传输层。
 - `pace::relay` 在已握手的流上算作一个操作。它在内部协调双向读写，并在另一端的输入到达 EOF 时发送 `close_notify`。如果自定义传输声明 `supports_concurrent_io() == false`，relay 会在转发前以 `operation_not_supported` 拒绝该传输。
 - 一个 `context` 可以同时被多个反应器上的流使用，此时其验证回调和 ClientHello 回调会并发执行，必须是线程安全的。
   请在第一个流创建之前，在一个线程上完成配置。
@@ -668,8 +668,8 @@ task<stream> accept(tcp::stream transport, const context& configuration);
 | SNI 名长度 | 最多 253 字节，每个标签最多 63 字节 |
 | `shutdown` / `close_gracefully` 超时 | 100 ms |
 | ClientHello 决定之前的移交读取捕获 | 1 MiB |
-| 非 TCP 传输层上的密文缓冲区 | 每个方向 64 KiB |
-| 每个流同时进行的操作 | 1 |
+| 带缓冲的记录读写所用的密文缓冲区 | 每个方向 64 KiB |
+| 全双工传输上完成握手后的并发操作 | 一读一写 |
 | 握手超时 | 无；请使用截止时间 |
 
 ## 参见

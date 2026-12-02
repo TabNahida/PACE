@@ -54,16 +54,22 @@ struct limits
     bool enable_datagrams = true;
     /// Origin transport settings borrowed through a URL call. Null uses the QUIC defaults.
     const quic::transport_options* quic_transport = nullptr;
+    /// Client-side override for the buffered request body limit.
+    std::optional<std::size_t> max_request_body_bytes{};
+    /// Maximum informational responses received per request.
+    std::size_t max_informational_responses = 8;
 };
 
 /// Upload and response callbacks run concurrently on the owning context. An empty upload chunk ends input.
 struct request_stream
 {
     std::function<task<std::string>()> upload;
-    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    http::streamed_response_handler receive;
     std::optional<std::size_t> content_length;
     /// Called once after upload EOF to obtain request trailers.
     std::function<http::header_map()> trailers{};
+    /// Receives informational heads in wire order, before receive.
+    http::response_head_handler informational{};
 };
 
 /// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3".

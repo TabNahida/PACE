@@ -134,6 +134,10 @@ Enable `http2 = true` and `tls = true` in the PACE package. Use `h2c://` for pri
 TCP. To use an `h3://` upstream, enable `http3 = true` and `quic_backend = "native"`. For local certificates
 signed by a private CA, pass its PEM file in `http::proxy_options::upstream_ca_file`.
 
+Set `proxy_options::timeout` for the upstream setup through the final response head. For an established RPC,
+set `stream_idle_timeout` to the longest expected gap between messages in either direction. Set
+`stream_timeout` when the exchange needs a total limit after the head. Both streaming limits are disabled by default.
+
 ## Serve SOCKS5 and HTTP on one port
 
 Enable `proxy = true` and include `<pace/gateway.hpp>`. Keep the bound listener from the earlier example and
@@ -151,7 +155,8 @@ socks.authorize = [](const proxy::access_request& request)
 ```
 
 Pass a configured TLS server context in `http::gateway_options::tls` to offer HTTPS and HTTP/2 with ALPN.
-For HTTP/3 ingress, give the same router to `http3::serve()` on a UDP listener.
+For HTTP/3 ingress, give the same router to `http3::serve()` on a UDP listener. The shared TCP listener's
+`accept_timeout` also bounds the first HTTP request head.
 
 ## Route encrypted ClientHello traffic
 
@@ -159,4 +164,4 @@ Set `gateway_options::ech` to the frontend's ECH keys and backend entries. Give 
 the TCP endpoint of its TLS backend. A backend handling inner ClientHello messages uses
 `tls::config::ech_backend = true` and accepts traffic only from the frontend. Add a route for the public name
 to a backend with its certificate and current retry configs. When that listener expects an incoming PROXY
-header, set the version on its backend entry. [Gateway reference](../reference/gateway/README.md#split-mode-ech)
+header, set the version on its backend entry. The backend must begin its handshake within `accept_timeout`. [Gateway reference](../reference/gateway/README.md#split-mode-ech)

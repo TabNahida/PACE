@@ -1249,7 +1249,8 @@ struct stream::implementation
     peer_identity identity;
     hello_state hello;
     std::unique_ptr<SSL, decltype(&SSL_free)> ssl{nullptr, SSL_free};
-    bool active = false;
+    std::unique_ptr<record_io> records;
+    bool active = false, reading = false, writing = false;
     bool handshaken = false;
     bool eof = false;
 
@@ -1524,7 +1525,7 @@ struct stream::implementation
         explicit operation(implementation& value)
             : state(value)
         {
-            if (state.active)
+            if (state.active || state.reading || state.writing)
             {
                 throw std::logic_error("TLS stream allows only one active operation");
             }
@@ -1750,7 +1751,7 @@ struct stream::implementation
 
 // One session per TLS layer. OpenSSL only touches the bounded BIO buffers on the reactor.
 // At most one ciphertext read and one ciphertext write can be suspended on the transport.
-struct stream::relay_view::state
+struct stream::record_io
 {
     enum class action
     {
@@ -1760,52 +1761,25 @@ struct stream::relay_view::state
     };
 
     stream::implementation& tls;
-    stream::implementation::operation exclusive;
     reactor_signal changed;
-    std::unique_ptr<state> nested;
     std::optional<action> retry;
     bool receiving = false, sending = false;
     std::string outgoing;
 
-    explicit state(stream& owner)
-        : tls(*owner.impl_)
-        , exclusive(tls)
+    explicit record_io(implementation& owner)
+        : tls(owner)
         , changed(owner.context())
     {
         tls.check(true);
-        if (tls.transport)
-        {
-            if (auto* inner = tls.transport->nested_stream())
-            {
-                nested = std::make_unique<state>(*inner);
-            }
-            else if (!tls.transport->supports_concurrent_io())
-            {
-                throw std::system_error(
-                    std::make_error_code(std::errc::operation_not_supported),
-                    "TLS relay requires a full-duplex transport"
-                );
-            }
-        }
         if (!tls.bio_state.buffers)
         {
             tls.bio_state.buffers = std::make_unique<ciphertext_buffers>();
         }
-        tls.bio_state.relay_buffered = true;
-    }
-
-    ~state()
-    {
-        tls.bio_state.relay_buffered = false;
     }
 
     void notify_closed() noexcept
     {
         changed.notify();
-        if (nested)
-        {
-            nested->notify_closed();
-        }
     }
 
     // A waiter always retries its SSL operation after the in-flight read completes. It must not
@@ -1833,9 +1807,7 @@ struct stream::relay_view::state
         }
         receiving = true;
         auto bytes = as_writable_bytes(std::span(input.bytes));
-        auto read = nested       ? nested->transfer(action::read, bytes, {})
-                    : tls.socket ? tls.socket->read_some(bytes)
-                                 : tls.transport->read_some(bytes);
+        auto read = tls.socket ? tls.socket->read_some(bytes) : tls.transport->read_some(bytes);
         std::size_t count;
         try
         {
@@ -1870,16 +1842,12 @@ struct stream::relay_view::state
         while (output.size())
         {
             // Release the BIO storage before suspending: a concurrent SSL_read may generate control traffic.
-            outgoing.assign(output.bytes.data() + output.begin, output.size());
-            output.consume(outgoing.size());
-            const auto bytes = as_bytes(outgoing);
             try
             {
-                if (nested)
-                {
-                    co_await nested->write_all(bytes);
-                }
-                else if (tls.socket)
+                outgoing.assign(output.bytes.data() + output.begin, output.size());
+                output.consume(outgoing.size());
+                const auto bytes = as_bytes(outgoing);
+                if (tls.socket)
                 {
                     co_await tls.socket->write_all(bytes);
                 }
@@ -1900,7 +1868,12 @@ struct stream::relay_view::state
         changed.notify();
     }
 
-    task<std::size_t> transfer(action op, std::span<std::byte> input, std::span<const std::byte> output)
+    task<std::size_t> transfer(
+        action op,
+        std::span<std::byte> input,
+        std::span<const std::byte> output,
+        bool* waiting_for_input = nullptr
+    )
     {
         auto* ssl = tls.ssl.get();
         for (;;)
@@ -1940,7 +1913,26 @@ struct stream::relay_view::state
             const bool done = success || eof || sent_alert;
             if (!done && error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE)
             {
-                tls_error("TLS relay record operation failed", ssl);
+                std::exception_ptr failure;
+                try
+                {
+                    tls_error("TLS record operation failed", ssl);
+                }
+                catch (...)
+                {
+                    failure = std::current_exception();
+                }
+                if (tls.bio_state.buffers->output.size())
+                {
+                    try
+                    {
+                        co_await flush();
+                    }
+                    catch (...) // NOLINT(bugprone-empty-catch): preserve the SSL failure after a best-effort alert.
+                    {
+                    }
+                }
+                std::rethrow_exception(failure);
             }
             // A read parked on WANT_READ permits writes. Preserve the exact operation and buffer across
             // every write retry, including a read that needs to finish sending a TLS control record.
@@ -1965,10 +1957,69 @@ struct stream::relay_view::state
             }
             if (error == SSL_ERROR_WANT_READ)
             {
+                if (waiting_for_input)
+                {
+                    *waiting_for_input = !retry;
+                }
                 co_await fill();
+                if (waiting_for_input)
+                {
+                    *waiting_for_input = false;
+                }
             }
         }
     }
+
+    static bool duplex(const implementation& layer) noexcept
+    {
+        if (layer.bio_state.writer)
+        {
+            return false;
+        }
+        if (layer.socket)
+        {
+            return true;
+        }
+        if (auto* inner = layer.transport->nested_stream())
+        {
+            return duplex(*inner->impl_);
+        }
+        return layer.transport->supports_concurrent_io();
+    }
+
+    struct operation
+    {
+        implementation& tls;
+        bool& direction;
+
+        operation(implementation& owner, bool read)
+            : tls(owner)
+            , direction(read ? owner.reading : owner.writing)
+        {
+            if (tls.active || direction)
+            {
+                throw std::logic_error("TLS operation is already pending in this direction");
+            }
+            if (!tls.records)
+            {
+                tls.records = std::make_unique<record_io>(tls);
+            }
+            tls.bio_state.relay_buffered = true;
+            direction = true;
+        }
+
+        operation(const operation&) = delete;
+        operation& operator=(const operation&) = delete;
+
+        ~operation()
+        {
+            direction = false;
+            if (!tls.reading && !tls.writing)
+            {
+                tls.bio_state.relay_buffered = false;
+            }
+        }
+    };
 
     task<void> write_all(std::span<const std::byte> bytes)
     {
@@ -1987,14 +2038,29 @@ stream::relay_view::relay_view(stream& owner)
     {
         throw std::logic_error("moved-from TLS stream");
     }
-    state_ = std::make_unique<state>(owner);
+    auto& tls = *owner.impl_;
+    if (tls.active || tls.reading || tls.writing)
+    {
+        throw std::logic_error("TLS operation is already pending");
+    }
+    if (!record_io::duplex(tls))
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    state_ = std::make_unique<record_io>(tls);
+    tls.bio_state.relay_buffered = true;
+    tls.active = true;
 }
 
-stream::relay_view::~relay_view() = default;
+stream::relay_view::~relay_view()
+{
+    state_->tls.bio_state.relay_buffered = false;
+    state_->tls.active = false;
+}
 
 task<std::size_t> stream::relay_view::read_some(std::span<std::byte> bytes)
 {
-    return state_->transfer(state::action::read, bytes, {});
+    return state_->transfer(record_io::action::read, bytes, {});
 }
 
 task<void> stream::relay_view::write_all(std::span<const std::byte> bytes)
@@ -2004,7 +2070,7 @@ task<void> stream::relay_view::write_all(std::span<const std::byte> bytes)
 
 task<void> stream::relay_view::shutdown_write()
 {
-    (void)co_await state_->transfer(state::action::finish, {}, {});
+    (void)co_await state_->transfer(record_io::action::finish, {}, {});
 }
 
 io_context& stream::relay_view::context() const noexcept
@@ -2071,11 +2137,20 @@ bool stream::is_open() const noexcept
     return impl_ && impl_->is_open();
 }
 
+bool stream::supports_concurrent_io() const noexcept
+{
+    return impl_ && record_io::duplex(*impl_);
+}
+
 void stream::close() noexcept
 {
     if (impl_)
     {
         impl_->close();
+        if (impl_->records)
+        {
+            impl_->records->notify_closed();
+        }
     }
 }
 
@@ -2394,6 +2469,29 @@ task<std::size_t> stream::read_some(std::span<std::byte> buffer)
         throw std::logic_error("moved-from TLS stream");
     }
     auto& p = *impl_;
+    if (record_io::duplex(p))
+    {
+        const record_io::operation operation(p, true);
+        bool waiting_for_input = false;
+        try
+        {
+            co_return co_await p.records->transfer(record_io::action::read, buffer, {}, &waiting_for_input);
+        }
+        catch (const std::system_error& error)
+        {
+            // A cancelled read parked on WANT_READ leaves the record layer usable for writes.
+            if (!waiting_for_input || p.context().stopped() || error.code() != std::errc::operation_canceled)
+            {
+                close();
+            }
+            throw;
+        }
+        catch (...)
+        {
+            close();
+            throw;
+        }
+    }
     implementation::operation operation(p);
     try
     {
@@ -2438,6 +2536,21 @@ task<void> stream::write_all(std::span<const std::byte> bytes)
         throw std::logic_error("moved-from TLS stream");
     }
     auto& p = *impl_;
+    if (record_io::duplex(p))
+    {
+        const record_io::operation operation(p, false);
+        try
+        {
+            p.check(true);
+            co_await p.records->write_all(bytes);
+            co_return;
+        }
+        catch (...)
+        {
+            close();
+            throw;
+        }
+    }
     implementation::operation operation(p);
     try
     {
@@ -2478,6 +2591,20 @@ task<void> stream::shutdown_write()
         throw std::logic_error("moved-from TLS stream");
     }
     auto& p = *impl_;
+    if (record_io::duplex(p))
+    {
+        const record_io::operation operation(p, false);
+        try
+        {
+            (void)co_await p.records->transfer(record_io::action::finish, {}, {});
+            co_return;
+        }
+        catch (...)
+        {
+            close();
+            throw;
+        }
+    }
     implementation::operation operation(p);
     try
     {
@@ -2644,7 +2771,7 @@ tls_driver::tls_driver(tls::stream& stream)
         throw std::logic_error("moved-from TLS stream");
     }
     auto& p = *stream_.impl_;
-    if (p.active)
+    if (p.active || p.reading || p.writing)
     {
         throw std::logic_error("another TLS operation is pending");
     }

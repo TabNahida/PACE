@@ -80,7 +80,7 @@ struct response
     header_map trailers{};
     /// HTTP/1 only: send the body with chunked transfer coding.
     bool chunked = false;
-    /// HTTP/1 only: Content-Length announced in a reply to HEAD whose body is empty; ignored when a body is carried.
+    /// Content-Length of the selected representation in a response to HEAD or a 304 response.
     std::optional<std::uint64_t> representation_length{};
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this response.
@@ -89,6 +89,9 @@ struct response
         return headers.get(name);
     }
 };
+
+/// Receives an informational response head before the final response.
+using response_head_handler = std::function<task<void>(const response&)>;
 
 /// A response owning `body` with Content-Type text/plain; charset=utf-8. Nothing is escaped.
 inline response text(std::string body, unsigned status = 200)

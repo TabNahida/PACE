@@ -60,6 +60,12 @@ std::string_view reason(unsigned status) noexcept
 {
     switch (status)
     {
+        case 100:
+            return "Continue";
+        case 102:
+            return "Processing";
+        case 103:
+            return "Early Hints";
         case 200:
             return "OK";
         case 201:
@@ -122,6 +128,7 @@ std::string_view reason(unsigned status) noexcept
 struct framing
 {
     std::optional<std::size_t> length;
+    std::optional<std::uint64_t> representation_length;
     bool chunked = false;
     bool keep_alive = false;
     std::vector<std::string> connection_fields;
@@ -210,7 +217,12 @@ void parse_fields(header_map& fields, std::string_view text, std::size_t maximum
     }
 }
 
-framing parse_framing(const header_map& fields, std::string_view version, bool request_message)
+framing parse_framing(
+    const header_map& fields,
+    std::string_view version,
+    bool request_message,
+    bool representation_only = false
+)
 {
     framing result;
     result.keep_alive = version == "HTTP/1.1";
@@ -225,17 +237,28 @@ framing parse_framing(const header_map& fields, std::string_view version, bool r
         const auto value = std::string_view(field.value);
         if (iequals(name, "content-length"))
         {
-            if (result.length || value.empty())
+            if (result.length || result.representation_length || value.empty())
             {
                 throw parse_failure{400};
             }
-            std::size_t length = 0;
+            std::uint64_t length = 0;
             auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), length);
             if (error != std::errc{} || end != value.data() + value.size())
             {
                 throw parse_failure{400};
             }
-            result.length = length;
+            if (representation_only)
+            {
+                result.representation_length = length;
+            }
+            else
+            {
+                if (length > SIZE_MAX)
+                {
+                    throw parse_failure{400};
+                }
+                result.length = static_cast<std::size_t>(length);
+            }
         }
         else if (iequals(name, "transfer-encoding"))
         {
@@ -306,7 +329,7 @@ framing parse_framing(const header_map& fields, std::string_view version, bool r
     {
         throw parse_failure{400};
     }
-    if (has_transfer && (result.length || version != "HTTP/1.1"))
+    if (has_transfer && (result.length || result.representation_length || version != "HTTP/1.1"))
     {
         throw parse_failure{400};
     }
@@ -858,18 +881,19 @@ std::string encode_response(
     {
         output += "Transfer-Encoding: chunked\r\n" + (head_request ? std::string{} : declared);
     }
+    else if (result.status == 304 && result.representation_length)
+    {
+        output += "Content-Length: " + std::to_string(*result.representation_length) + "\r\n";
+    }
     else if (!omit_length && (!open_length || result.status == 205))
     {
-        output +=
-            "Content-Length: "
-            + std::to_string(
-                result.status == 205
-                    ? 0
-                    : streamed_length.value_or(
-                          head_request ? result.representation_length.value_or(result.body.size()) : result.body.size()
-                      )
-            )
-            + "\r\n";
+        output += "Content-Length: "
+                  + std::to_string(
+                      result.status == 205                           ? 0
+                      : head_request && result.representation_length ? *result.representation_length
+                                                                     : streamed_length.value_or(result.body.size())
+                  )
+                  + "\r\n";
     }
     if (!result.content_type.empty())
     {
@@ -981,7 +1005,8 @@ task<response> read_response(
     limits bounds,
     std::string_view method,
     bool upgrade = false,
-    bool* response_started = nullptr
+    bool* response_started = nullptr,
+    const response_head_handler& on_informational = {}
 )
 {
     for (std::size_t informational = 0;;)
@@ -1006,7 +1031,9 @@ task<response> read_response(
             throw parse_failure{400};
         }
         parse_fields(result.headers, std::string_view(*head).substr(end + 2), bounds.max_header_fields);
-        const auto frame = parse_framing(result.headers, result.version, false);
+        const bool representation_only =
+            result.status == 304 || (method == "HEAD" && result.status >= 200 && result.status != 204);
+        const auto frame = parse_framing(result.headers, result.version, false, representation_only);
         if (const auto* type = result.headers.find(header_names::content_type); type != result.headers.end())
         {
             result.content_type = type->value;
@@ -1024,6 +1051,10 @@ task<response> read_response(
             {
                 throw parse_failure{400};
             }
+            if (on_informational)
+            {
+                co_await on_informational(result);
+            }
             continue;
         }
         if (result.status == 204 && (frame.length || frame.chunked))
@@ -1032,6 +1063,7 @@ task<response> read_response(
         }
         if (method == "HEAD" || result.status == 204 || result.status == 304)
         {
+            result.representation_length = frame.representation_length;
             co_return result;
         }
         if (frame.chunked || frame.length)
@@ -1327,7 +1359,7 @@ struct request_body_cursor
     limits bounds;
     phase_deadline& deadline;
     std::size_t remaining = 0, total = 0, chunks = 0;
-    bool eof = false;
+    bool eof = false, read_cancelled = false;
     header_map trailers{};
     std::exception_ptr failure{};
 
@@ -1353,6 +1385,13 @@ struct request_body_cursor
             deadline.check();
             deadline.pause();
             co_return data;
+        }
+        catch (const std::system_error& error)
+        {
+            deadline.pause();
+            read_cancelled = error.code() == std::errc::operation_canceled;
+            failure = std::current_exception();
+            throw;
         }
         catch (...)
         {
@@ -1492,7 +1531,16 @@ task<bool> serve_stream(
             body_read = true;
             return cursor.read();
         },
-        cursor.trailers
+        cursor.trailers,
+        [&]
+        {
+            if (cursor.read_cancelled)
+            {
+                cursor.failure = {};
+            }
+            keep_alive = keep_alive && cursor.finished();
+        },
+        bounds.max_body_bytes
     };
     const bool head = incoming.message.method == "HEAD";
     const bool connect = incoming.message.method == "CONNECT";
@@ -1515,6 +1563,7 @@ task<bool> serve_stream(
     bool suppress = false;
     bool chunked = false;
     bool finished = false;
+    std::size_t informational = 0;
     header_map trailers;
     body_writer writer{
         [&](response metadata, std::optional<std::size_t> bytes) -> task<void>
@@ -1603,6 +1652,32 @@ task<bool> serve_stream(
                 trailers = std::move(fields);
             }
             co_return;
+        },
+        [&](const response& metadata) -> task<void>
+        {
+            if (committed || informational >= 8 || metadata.status < 100 || metadata.status >= 200
+                || metadata.status == 101 || !metadata.body.empty() || !metadata.trailers.empty())
+            {
+                throw std::invalid_argument("invalid HTTP/1 informational response");
+            }
+            ++informational;
+            if (http10)
+            {
+                co_return;
+            }
+            std::string encoded = "HTTP/1.1 " + std::to_string(metadata.status) + " ";
+            encoded.append(reason(metadata.status)).append("\r\n");
+            for (const auto& field : metadata.headers)
+            {
+                validate_output_field(field);
+                if (managed_field(field.name))
+                {
+                    throw std::invalid_argument("invalid HTTP/1 informational framing field");
+                }
+                encoded.append(field.name).append(": ").append(field.value).append("\r\n");
+            }
+            encoded += "\r\n";
+            co_await stream.write_all(pace::as_bytes(encoded));
         }
     };
     auto work = handle(std::move(incoming.message), reader, writer);
@@ -1644,7 +1719,8 @@ task<void> process_connection(
     Transport& stream,
     const Handler& handle,
     const server_options& options,
-    std::string pending = {}
+    std::string pending = {},
+    pace::deadline first_head = {}
 )
 {
     const auto bounds = options.bounds;
@@ -1674,7 +1750,10 @@ task<void> process_connection(
             {
                 early = !pending.empty() && !stream.read_application;
             }
-            incoming = co_await read_request_head(stream, pending, bounds, head_request);
+            auto reading = read_request_head(stream, pending, bounds, head_request);
+            incoming = count == 0 && first_head.time() != pace::deadline::clock::time_point::max()
+                           ? co_await with_deadline(first_head, std::move(reading))
+                           : co_await std::move(reading);
             deadline.check();
             if (!incoming)
             {
@@ -1870,12 +1949,18 @@ task<void> process_connection(
 }
 
 template <class Transport>
-task<response> exchange_upgrade(Transport& stream, const request& outgoing, std::string& pending, limits bounds)
+task<response> exchange_upgrade(
+    Transport& stream,
+    const request& outgoing,
+    std::string& pending,
+    limits bounds,
+    const response_head_handler& informational
+)
 {
     try
     {
         co_await pace::write(stream, encode_request(outgoing, true));
-        co_return co_await read_response(stream, pending, bounds, outgoing.method, true);
+        co_return co_await read_response(stream, pending, bounds, outgoing.method, true, nullptr, informational);
     }
     catch (const parse_failure&)
     {
@@ -1980,7 +2065,8 @@ task<response> exchange_upload(
     const limits& bounds,
     std::string_view method,
     bool& uploaded,
-    bool* response_started
+    bool* response_started,
+    const response_head_handler& informational
 )
 {
     decltype(auto) stream = relay_access::endpoint(transport);
@@ -1992,7 +2078,8 @@ task<response> exchange_upload(
             (void)group.spawn(upload_request(stream, encoded, uploaded, upload_failure));
             try
             {
-                auto result = co_await read_response(stream, pending, bounds, method, false, response_started);
+                auto result =
+                    co_await read_response(stream, pending, bounds, method, false, response_started, informational);
                 if (!uploaded)
                 {
                     group.cancel();
@@ -2028,7 +2115,17 @@ task<response> basic_client<Transport>::send(request outgoing)
 }
 
 template <class Transport>
-task<response> basic_client<Transport>::send_impl(const request& outgoing, bool* response_started)
+task<response> basic_client<Transport>::send(request outgoing, response_head_handler informational)
+{
+    co_return co_await send_impl(outgoing, nullptr, informational);
+}
+
+template <class Transport>
+task<response> basic_client<Transport>::send_impl(
+    const request& outgoing,
+    bool* response_started,
+    const response_head_handler& informational
+)
 {
     if (io_context::current() != &stream_.context())
     {
@@ -2073,8 +2170,18 @@ task<response> basic_client<Transport>::send_impl(const request& outgoing, bool*
             co_await stream_.write_all(pace::as_bytes(encoded));
         }
         auto incoming = co_await (
-            uploaded ? read_response(stream_, pending_, bounds_, outgoing.method, false, response_started)
-                     : exchange_upload(stream_, encoded, pending_, bounds_, outgoing.method, uploaded, response_started)
+            uploaded
+                ? read_response(stream_, pending_, bounds_, outgoing.method, false, response_started, informational)
+                : exchange_upload(
+                      stream_,
+                      encoded,
+                      pending_,
+                      bounds_,
+                      outgoing.method,
+                      uploaded,
+                      response_started,
+                      informational
+                  )
         );
         const bool surplus = !pending_.empty();
         if (!surplus && uploaded && !incoming.close && outgoing.keep_alive)
@@ -2125,14 +2232,26 @@ task<response> basic_client<Transport>::send_impl(const request& outgoing, bool*
     }
 }
 
-task<response> request_upgrade(tcp::stream& stream, const request& outgoing, std::string& pending, limits bounds)
+task<response> request_upgrade(
+    tcp::stream& stream,
+    const request& outgoing,
+    std::string& pending,
+    limits bounds,
+    const response_head_handler& informational
+)
 {
-    return exchange_upgrade(stream, outgoing, pending, bounds);
+    return exchange_upgrade(stream, outgoing, pending, bounds, informational);
 }
 #ifdef PACE_HAS_TLS
-task<response> request_upgrade(tls::stream& stream, const request& outgoing, std::string& pending, limits bounds)
+task<response> request_upgrade(
+    tls::stream& stream,
+    const request& outgoing,
+    std::string& pending,
+    limits bounds,
+    const response_head_handler& informational
+)
 {
-    return exchange_upgrade(stream, outgoing, pending, bounds);
+    return exchange_upgrade(stream, outgoing, pending, bounds, informational);
 }
 #endif
 
@@ -2160,7 +2279,7 @@ task<void> serve_native(
     {
         throw protocol_error("expected HTTP/1.1 ALPN");
     }
-    co_await process_connection(server, handle, options);
+    co_await process_connection(server, handle, options, {}, expires);
 }
 
 } // namespace
@@ -2271,13 +2390,19 @@ task<response> async_fetch(
 namespace
 {
 template <class Handler>
-task<void> serve_tcp_connection(tcp::stream stream, Handler handle, server_options options, std::string pre_read = {})
+task<void> serve_tcp_connection(
+    tcp::stream stream,
+    Handler handle,
+    server_options options,
+    std::string pre_read = {},
+    deadline first_head = {}
+)
 {
     validate_options(options);
     try
     {
         stream.set_no_delay();
-        co_await process_connection(stream, handle, options, std::move(pre_read));
+        co_await process_connection(stream, handle, options, std::move(pre_read), first_head);
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection transport error
     {
@@ -2322,9 +2447,21 @@ task<void> serve_connection(tcp::stream stream, handler handle, server_options o
     return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
 }
 
-task<void> serve_prefixed_http1(tcp::stream stream, handler handle, server_options options, std::string pre_read)
+task<void> serve_prefixed_http1(
+    tcp::stream stream,
+    handler handle,
+    server_options options,
+    std::string pre_read,
+    deadline first_head
+)
 {
-    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options), std::move(pre_read));
+    return serve_tcp_connection(
+        std::move(stream),
+        std::move(handle),
+        std::move(options),
+        std::move(pre_read),
+        first_head
+    );
 }
 
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options)
@@ -2402,7 +2539,7 @@ template class basic_client<tls::stream>;
 namespace
 {
 template <class Handler>
-task<void> serve_tls_connection(tls::stream stream, Handler handle, server_options options)
+task<void> serve_tls_connection(tls::stream stream, Handler handle, server_options options, deadline first_head = {})
 {
     validate_options(options);
     try
@@ -2412,7 +2549,7 @@ task<void> serve_tls_connection(tls::stream stream, Handler handle, server_optio
         {
             stream.set_no_delay();
         }
-        co_await process_connection(stream, handle, options);
+        co_await process_connection(stream, handle, options, {}, first_head);
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection TLS/transport error
     {
@@ -2462,6 +2599,11 @@ task<void> serve_tls(tcp::listener& listener, const tls::context& configuration,
 }
 
 } // namespace
+
+task<void> serve_gateway_http1(tls::stream stream, handler handle, server_options options, deadline first_head)
+{
+    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head);
+}
 
 task<void> serve_connection(tls::stream stream, handler handle, limits bounds)
 {

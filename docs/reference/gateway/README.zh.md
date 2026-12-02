@@ -1,4 +1,4 @@
-<!-- source-hash: 8a7d457ca378 -->
+<!-- source-hash: eaafbb178395 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -126,11 +126,17 @@ HTTP/2。加密上游使用系统信任根。可用 `upstream_ca_file` 添加 PE
 HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当前数据写入下游后才继续读取上游。
 请求和响应末尾的 trailer 字段会转发，HTTP/1.1 响应可用分块编码发送。响应正文的总大小受
 `max_response_bytes` 限制。HTTP/1.1 上游、启用缓存时的 GET 和直接调用 `operator()` 的请求会缓冲正文。
-HEAD 响应保留上游给出的表示长度。
+此响应上限与下游请求的正文限制独立。HEAD 和 304 响应保留上游给出的表示长度，204 响应不带正文分帧字段。
+代理按顺序转发最多八个信息性响应头，再转发最终响应。101 仍按 Upgrade 处理。
+[RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
+
+对于流式交换，`timeout` 只约束收到最终响应头之前的阶段。收到响应头后，`stream_idle_timeout` 限制双向空闲时间，
+`stream_timeout` 限制余下交换的总时长。如果上游在给出完整响应后停止接收上传，网关会发完响应，然后关闭仍有
+未读请求字节的 HTTP/1 连接。
 
 **隧道。** 用 `router::mount` 挂载代理，或将 `reverse_proxy::as_handler()` 交给服务器。若多路复用上游通告了
 扩展 CONNECT 支持，网关会直接转发 HTTP/2 或 HTTP/3 的扩展 CONNECT，并保留应答状态和协商的 WebSocket
-子协议与扩展。若上游没有通告，或下游使用 HTTP/1 Upgrade，网关会向同一上游地址和端口建立独立的 HTTP/1.1
+子协议与扩展。扩展 CONNECT 被拒绝时，代理转发响应正文和尾字段。若上游没有通告，或下游使用 HTTP/1 Upgrade，网关会向同一上游地址和端口建立独立的 HTTP/1.1
 连接。需要回退时，请在该地址提供 HTTP/1.1。对于 WebSocket，代理生成并校验 HTTP/1 的握手挑战，再把
 成功的 101 转成 200 发给扩展 CONNECT 客户端。自定义协议 token 随 Upgrade 转发。
 
@@ -143,12 +149,11 @@ HEAD 响应保留上游给出的表示长度。
 
 **负载均衡。** 每个 worker 为每个上游维护自己的连接池和计数器。
 
-- `round_robin` 在有空闲请求名额且不在冷却期的上游之间轮转。
-- `least_connections` 选择活动交换最少的上游，HTTP/2 和 HTTP/3 的活动请求流计入其中。
-- 一个连接在对端流上限内复用。需要更多流时建立新连接，同时等待同一上游的建连结果。收到 GOAWAY 或失败的连接会退出连接池。
-- 请求被明确拒绝且对端未处理时，若正文可重放，代理换用另一条连接重试一次。流式请求须尚未读取任何非空正文块。
-- 没有合适的上游时返回 503。响应开始前的传输故障触发上游冷却；开始后的中断会终止下游响应。
-- 每个上游最多保留 `max_idle_connections` 条空闲连接，超过空闲时限的连接会在复用前丢弃。
+- `round_robin` 在可用上游之间轮转。`least_connections` 统计活动请求和已建立的隧道，同等负载时轮转。
+- 代理在对端流上限内复用会话。连接池饱和时尝试其他可用上游。HTTP/3 会话的流额度耗尽且不能再建连时，可在获取连接的截止时间内等待 MAX_STREAMS。
+- 连接进入排空状态后，如果请求尚未被对端处理、网关尚未读取上传字节且未发送响应，可在新会话上重试一次。
+- 所有上游都不可用时返回 503。连接级故障可以触发上游冷却。收到响应头之前单条流被复位时，只有该请求收到 502。最终响应头发送之后的故障会中断下游响应。
+- 每个上游最多保留 `max_idle_connections` 条空闲连接，超过 `idle_timeout` 的空闲连接在复用前丢弃。
 
 **代理缓存。** `options.cache.max_bytes` 非零时，代理只在以下条件全部满足时缓存响应：
 
@@ -182,6 +187,8 @@ struct proxy_options
     std::chrono::milliseconds tunnel_idle_timeout{};
     std::chrono::milliseconds tunnel_timeout{};
     std::string upstream_ca_file{};
+    std::chrono::milliseconds stream_idle_timeout{};
+    std::chrono::milliseconds stream_timeout{};
 };
 ```
 
@@ -192,14 +199,16 @@ struct proxy_options
 | `max_connections` | 每个上游、每个 worker context 的并发请求数，含正在进行的升级握手。至少为 1 |
 | `max_idle_connections` | 每个上游、每个 worker context 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
 | `max_response_bytes` | 上游正文的最大字节数 |
-| `timeout` | DNS、连接、TLS 和上游应答或升级握手共用的截止时间。必须为正，到期得到 504 |
+| `timeout` | 必须为正，涵盖到收到缓冲响应、流式响应头或完成升级握手为止的阶段。到期得到 504 |
 | `idle_timeout` | 空闲连接超过此时长后丢弃而不复用 |
-| `fail_timeout` | 上游失败后的冷却时长 |
+| `fail_timeout` | 连接级协议故障或传输故障后的冷却时长 |
 | `cache` | 共享的代理缓存。`cache.max_bytes` 为 0 时禁用 |
 | `upstream_proxy_protocol` | 发往上游的 PROXY 头部版本，可不设置 |
 | `max_tunnels` | 每个上游、每个 worker context 的隧道数量上限，含正在进行的升级握手。设为 0 可禁用升级 |
 | `tunnel_idle_timeout` | 已建立的隧道允许连续空闲的最长时间。0 表示不限 |
 | `tunnel_timeout` | 已建立的隧道允许持续的最长时间。0 表示不限 |
+| `stream_idle_timeout` | 流式响应头之后允许连续空闲的最长时间。0 表示不限 |
+| `stream_timeout` | 流式响应头之后允许持续的最长时间。0 表示不限 |
 | `upstream_ca_file` | 额外的上游 PEM 信任根 |
 
 ### `response_cache`
@@ -274,7 +283,7 @@ struct cache_statistics
 | 前缀不以 `/` 开头，或含 `?`、`#`、`\`、`%`、空格或控制字符 | 构造函数抛出 `std::invalid_argument` |
 | `index` 或 `cache_control` 无效 | `static_files` 构造函数抛出 `std::invalid_argument` |
 | 静态目录无法打开 | `static_files` 构造函数抛出 `std::system_error` |
-| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout`、`fail_timeout`、`tunnel_idle_timeout` 或 `tunnel_timeout` 为负 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
+| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout`、`fail_timeout`、`tunnel_idle_timeout`、`tunnel_timeout`、`stream_idle_timeout` 或 `stream_timeout` 为负 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | 上游 URL 无效、带查询串或片段、没有 TLS 支持却是 HTTPS、没有 DNS 支持却是主机名 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | `cache_options` 的 `shards` 为 0 或超过 256、`max_entries` 为 0 或 `ttl` 为负 | 构造函数抛出 `std::invalid_argument` |
 | 静态请求：方法不对 / 路径不安全 / 文件不存在 / 文件过大 | 405 / 400 / 404 / 413 响应 |
@@ -313,6 +322,7 @@ struct cache_statistics
 | `proxy_options::fail_timeout` | 1 秒 |
 | `proxy_options::max_tunnels` | 未设置（不限） |
 | `proxy_options::tunnel_idle_timeout`、`proxy_options::tunnel_timeout` | 0（不限） |
+| `proxy_options::stream_idle_timeout`、`proxy_options::stream_timeout` | 0（不限） |
 | `cache_options::max_bytes` | 0（缓存禁用） |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |
@@ -332,8 +342,8 @@ struct cache_statistics
 
 把已绑定的 `tcp::listener`、HTTP 处理器或路由器及 `gateway_options` 交给 `http::serve_gateway()`。
 配置 `gateway_options::tls` 后可用 ALPN 提供 `h2` 和 `http/1.1`；明文 HTTP/2 使用先验知识前言。
-探测阶段读到的字节全部交给协议引擎。包括必需的 PROXY 头部在内，协议识别共用 `accept_timeout`
-绝对截止时间；若 PROXY 截止时间更早，则以它为准。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
+探测阶段读到的字节全部交给协议引擎。`accept_timeout` 约束 PROXY 头部、协议识别、TLS 握手和首个 HTTP 请求头。
+若 PROXY 截止时间更早，则以它为准。后续 HTTP/1 请求沿用配置的 HTTP/1 超时。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
 
 启用 `proxy = true` 时，可将 `proxy::server_options` 作为第四个参数，并按需传入认证策略，例如
 `proxy::authentication<proxy::gss_method>`。应用数据首字节为 `0x05` 时进入 SOCKS5，为 `0x16` 时进入
@@ -349,7 +359,9 @@ TLS，其余按明文 HTTP 解析。SOCKS5 的连接上限适用于整个监听�
 每个条目指定数字 TCP 地址和可选的 PROXY 头部版本，地址可指向本进程或远端的 TLS 监听器。若后端为 PACE
 HTTP/1.1 监听器，用 `gateway_options::native_tls` 借用 `tls::config`。接收 ClientHelloInner 的后端设置
 `ech_backend = true`，且只接受可信前端的连接。请将公开名称指向提供相应证书和重试配置的 TLS 后端。前端
-处理 HelloRetryRequest 并中继加密后的应用数据，后端和客户端协商 ALPN。
+等待后端首批握手字节受接入截止时间约束，外层名称回退也遵守该限制。收到 HelloRetryRequest 后，
+前置服务在解析第二个 ClientHello 前最多跳过 1 MiB 被拒绝的早期记录。开始转发加密流量后应用中继限制。
+由后端和客户端协商 ALPN。
 [TLS 参考](../tls/README.zh.md)
 
 ## HTTP/3 入口

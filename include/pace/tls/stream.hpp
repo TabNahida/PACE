@@ -323,9 +323,8 @@ struct client_hello_handoff
     std::string pre_read;
 };
 
-/// Move-only TLS over an owned byte stream. Exactly one asynchronous operation may
-/// be active at a time (including reads vs writes); an overlapping one throws std::logic_error. Move only while
-/// idle; preserve this object's address and borrowed buffers until each operation finishes.
+/// Move-only TLS over an owned byte stream. After the handshake, a full-duplex transport supports
+/// one active read and one active write. Move only while idle and keep the borrowed buffers alive during I/O.
 class stream
 {
 public:
@@ -400,6 +399,7 @@ public:
         }
     }
 
+    /// One read and one write can overlap after the handshake on a full-duplex transport.
     /// Returns decrypted bytes after the handshake; 0 with a nonempty buffer means a verified close_notify.
     /// Transport EOF without close_notify throws std::system_error(protocol_error).
     task<std::size_t> read_some(std::span<std::byte> buffer);
@@ -407,7 +407,7 @@ public:
     task<void> write_all(std::span<const std::byte> bytes);
     /// Sends close_notify and leaves the connection open for reading: the peer reads end of stream, and read_some
     /// keeps returning its data until its own close_notify. Writing afterwards fails. Requires a completed
-    /// handshake and no other active operation; throws std::system_error(protocol_error) on a TLS failure.
+    /// handshake and an idle write direction; throws std::system_error(protocol_error) on a TLS failure.
     task<void> shutdown_write();
 
     /// Exchange close_notify cooperatively, closing even on cancellation/error or
@@ -428,6 +428,8 @@ public:
     void set_no_delay(bool enabled = true);
     /// Whether the transport is open (not whether the handshake succeeded); false when moved-from.
     [[nodiscard]] bool is_open() const noexcept;
+    /// Whether the underlying transport supports one read and one write at the same time.
+    [[nodiscard]] bool supports_concurrent_io() const noexcept;
     /// The transport's reactor; a moved-from stream still reports the reactor it belonged to.
     [[nodiscard]] io_context& context() const noexcept;
     /// The negotiated ALPN protocol, or an empty string.
@@ -442,6 +444,7 @@ public:
 
 private:
     struct implementation;
+    struct record_io;
     std::unique_ptr<implementation> impl_;
     // Kept outside impl_ so that a moved-from stream still answers context() (noexcept, as byte streams require).
     io_context* context_;
@@ -462,8 +465,7 @@ private:
         io_context& context() const noexcept;
 
     private:
-        struct state;
-        std::unique_ptr<state> state_;
+        std::unique_ptr<record_io> state_;
     };
 
     friend task<stream> connect(tcp::endpoint, std::string, client_options);

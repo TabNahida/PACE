@@ -4,9 +4,21 @@
 
 namespace pace::http
 {
-task<response> request_upgrade(tcp::stream& stream, const request& outgoing, std::string& pending, limits bounds);
+task<response> request_upgrade(
+    tcp::stream& stream,
+    const request& outgoing,
+    std::string& pending,
+    limits bounds,
+    const response_head_handler& informational
+);
 #ifdef PACE_HAS_TLS
-task<response> request_upgrade(tls::stream& stream, const request& outgoing, std::string& pending, limits bounds);
+task<response> request_upgrade(
+    tls::stream& stream,
+    const request& outgoing,
+    std::string& pending,
+    limits bounds,
+    const response_head_handler& informational
+);
 #endif
 
 template <class Transport>

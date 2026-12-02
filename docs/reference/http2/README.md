@@ -98,6 +98,10 @@ metadata and trailers and its body is empty. The library drains any unread respo
 callback returns.
 
 Set `request_stream::trailers` to a callback that returns the outgoing trailer fields after upload EOF.
+Set `request_stream::informational` to receive interim response heads in order before the final head.
+An informational-only callback can be used with a buffered request and response. Server streaming handlers
+can send up to eight such heads with `body_writer::inform()`. Set `limits::max_request_body_bytes` to
+override the buffered client upload limit independently of `max_body_bytes`.
 The callback uses the same field and size limits as buffered trailers.
 
 ### Limits

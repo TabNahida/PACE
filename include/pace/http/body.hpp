@@ -11,7 +11,14 @@ struct body_reader
     std::function<task<std::string>()> read;
     /// Populated when read() reaches EOF.
     const header_map& trailers;
+    /// After joining a cancelled read, let the server finish the response and discard unread request bytes.
+    std::function<void()> abandon{};
+    /// Server limit to apply if a handler needs to buffer the whole request.
+    std::optional<std::size_t> buffered_limit{};
 };
+
+/// Receives a final upstream response head and streams its body.
+using streamed_response_handler = std::function<task<void>(const response&, body_reader&)>;
 
 /// A byte stream available for the lifetime of the streaming handler that claimed it.
 /// One read and one write may be pending concurrently.
@@ -99,17 +106,35 @@ class body_writer
     write_function write_;
     takeover_function takeover_;
     finish_function finish_;
+    response_head_handler inform_;
     friend struct stream_exchange;
     std::shared_ptr<datagram_inbox> datagrams_;
     bool* datagram_protocol_ = nullptr;
 
 public:
-    body_writer(start_function begin, write_function send, takeover_function claim = {}, finish_function end = {})
+    body_writer(
+        start_function begin,
+        write_function send,
+        takeover_function claim = {},
+        finish_function end = {},
+        response_head_handler inform = {}
+    )
         : start_(std::move(begin))
         , write_(std::move(send))
         , takeover_(std::move(claim))
         , finish_(std::move(end))
+        , inform_(std::move(inform))
     {
+    }
+
+    /// Send a bodyless 1xx head before starting the final response. Use accept_tunnel for 101.
+    task<void> inform(const response& head) const
+    {
+        if (!inform_)
+        {
+            throw std::logic_error("this HTTP handler cannot send informational responses");
+        }
+        return inform_(head);
     }
 
     task<void> start(response head, std::optional<std::size_t> length = {}) const

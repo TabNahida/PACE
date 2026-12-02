@@ -1,6 +1,7 @@
 #include "gateway/upstream.hpp"
 
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/operation.hpp>
 
 namespace pace::http
 {
@@ -83,10 +84,10 @@ upstream_session::upstream_session(multiplex_transport value)
 
 bool upstream_session::reusable() const
 {
-    return !retired && std::visit([](const auto& client) { return client.is_open(); }, transport);
+    return capacity().has_value();
 }
 
-std::size_t upstream_session::capacity() const
+std::optional<std::size_t> upstream_session::capacity() const
 {
     return std::visit(
         []<class Client>(const Client& client) { return client_api<Client>::capacity(client); },
@@ -102,14 +103,51 @@ bool upstream_session::extended_connect() const
     );
 }
 
+bool upstream_session::credit_limited() const noexcept
+{
+#ifdef PACE_HAS_HTTP3
+    return std::holds_alternative<http3::connection>(transport);
+#else
+    return false;
+#endif
+}
+
+void upstream_session::observe_capacity(const std::shared_ptr<reactor_signal>& signal)
+{
+#ifdef PACE_HAS_HTTP3
+    if (auto* client = std::get_if<http3::connection>(&transport))
+    {
+        http3::connection_access::observe_capacity(
+            *client,
+            [observer = std::weak_ptr(signal)]
+            {
+                if (const auto current = observer.lock())
+                {
+                    current->notify();
+                }
+            }
+        );
+    }
+#else
+    (void)signal;
+#endif
+}
+
 task<void> upstream_session::wait_for_settings()
 {
     return std::visit([]<class Client>(Client& client) { return client_api<Client>::settings(client); }, transport);
 }
 
-task<response> upstream_session::send(const request& req)
+task<response> upstream_session::send(const request& req, const response_head_handler& informational)
 {
-    return std::visit([&](auto& client) { return client.request(req); }, transport);
+    return std::visit(
+        [&]<class Client>(Client& client)
+        {
+            using stream = client_api<Client>::stream;
+            return client.request(req, stream{{}, {}, {}, {}, informational});
+        },
+        transport
+    );
 }
 
 task<response> upstream_session::send(
@@ -117,7 +155,8 @@ task<response> upstream_session::send(
     std::function<task<std::string>()> upload,
     std::function<task<void>(const response&, body_reader&)> receive,
     std::function<header_map()> trailers,
-    std::optional<std::size_t> content_length
+    std::optional<std::size_t> content_length,
+    response_head_handler informational
 )
 {
     return std::visit(
@@ -126,17 +165,28 @@ task<response> upstream_session::send(
             using stream = client_api<Client>::stream;
             return client.request(
                 req,
-                stream{std::move(upload), std::move(receive), content_length, std::move(trailers)}
+                stream{
+                    std::move(upload),
+                    std::move(receive),
+                    content_length,
+                    std::move(trailers),
+                    std::move(informational)
+                }
             );
         },
         transport
     );
 }
 
-task<std::pair<response, std::optional<tunnel>>> upstream_session::open_tunnel(const request& req)
+task<std::pair<response, std::optional<tunnel>>> upstream_session::open_tunnel(
+    const request& req,
+    streamed_response_handler receive,
+    response_head_handler informational
+)
 {
     return std::visit(
-        [&]<class Client>(Client& client) { return client_api<Client>::open_tunnel(client, req); },
+        [&]<class Client>(Client& client)
+        { return client_api<Client>::open_tunnel(client, req, std::move(receive), std::move(informational)); },
         transport
     );
 }
@@ -151,58 +201,68 @@ void upstream_pool::prune(const proxy_options& options)
         {
             return !session->reusable()
                    || (session->active == 0
-                       && (session->capacity() == 0 || now - session->last_used >= options.idle_timeout
-                           || idle++ >= options.max_idle_connections));
+                       && (now - session->last_used >= options.idle_timeout || idle++ >= options.max_idle_connections));
         }
     );
 }
 
+bool upstream_pool::available(const proxy_options& options) const
+{
+    return connecting || sessions.size() < options.max_connections
+           || std::ranges::any_of(
+               sessions,
+               [](const auto& session) { return session->active < session->capacity().value_or(0); }
+           );
+}
+
+bool upstream_pool::can_wait_for_credit() const
+{
+    return std::ranges::any_of(sessions, [](const auto& session) { return session->credit_limited(); });
+}
+
+void upstream_pool::notify()
+{
+    if (capacity_changed)
+    {
+        capacity_changed->notify();
+    }
+}
+
 task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
     const proxy_options& options,
-    std::function<task<std::shared_ptr<upstream_session>>()> dial
+    std::function<task<std::shared_ptr<upstream_session>>()> dial,
+    bool wait_for_credit,
+    deadline expires
 )
 {
-    for (;;)
+    if (!capacity_changed)
+    {
+        capacity_changed = std::make_shared<reactor_signal>(this_context());
+    }
+    bool dialed = false;
+    while (!expires.expired())
     {
         prune(options);
         for (const auto& session : sessions)
         {
-            if (session->active < session->capacity())
+            if (session->active < session->capacity().value_or(0))
             {
                 co_return session;
             }
         }
         if (connecting)
         {
-            channel<bool> ready(this_context(), 1);
-            const auto position = waiting.insert(waiting.end(), &ready);
-
-            struct remove_waiter
-            {
-                std::list<channel<bool>*>& list;
-                std::list<channel<bool>*>::iterator position;
-
-                remove_waiter(std::list<channel<bool>*>& list, std::list<channel<bool>*>::iterator position)
-                    : list(list)
-                    , position(position)
-                {
-                }
-
-                remove_waiter(const remove_waiter&) = delete;
-                remove_waiter& operator=(const remove_waiter&) = delete;
-
-                ~remove_waiter()
-                {
-                    list.erase(position);
-                }
-            } guard{waiting, position};
-
-            (void)co_await ready.receive();
+            co_await capacity_changed->wait(expires.time());
             continue;
         }
-        if (sessions.size() >= options.max_connections)
+        if (dialed || sessions.size() >= options.max_connections)
         {
-            co_return nullptr;
+            if (!wait_for_credit || !can_wait_for_credit())
+            {
+                co_return nullptr;
+            }
+            co_await capacity_changed->wait(expires.time());
+            continue;
         }
         connecting = true;
 
@@ -221,21 +281,28 @@ task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
             ~finish_dial()
             {
                 pool.connecting = false;
-                for (auto* waiter : pool.waiting)
-                {
-                    waiter->close();
-                }
+                pool.notify();
             }
         } guard{*this};
 
-        auto session = co_await dial();
-        if (session->capacity() == 0)
+        auto dialing = dial();
+        auto session = co_await with_deadline(expires, std::move(dialing));
+        if (session->credit_limited())
+        {
+            session->observe_capacity(capacity_changed);
+        }
+        sessions.push_back(session);
+        if (session->capacity().value_or(0))
+        {
+            co_return session;
+        }
+        if (!session->credit_limited())
         {
             co_return nullptr;
         }
-        sessions.push_back(session);
-        co_return session;
+        dialed = true;
     }
+    co_return nullptr;
 }
 #endif
 } // namespace pace::http

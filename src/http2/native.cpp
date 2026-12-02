@@ -1445,6 +1445,12 @@ int submit_request(session* state, http::header_map fields, const data_provider*
     return id;
 }
 
+int submit_informational(session* state, std::int32_t id, const http::header_map& fields)
+{
+    state->send_headers(id, fields, flag_none);
+    return 0;
+}
+
 int submit_response(session* state, std::int32_t id, const http::header_map& fields, const data_provider* provider)
 {
     auto& item = state->streams.at(id);
