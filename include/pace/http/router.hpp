@@ -84,52 +84,71 @@ struct streaming_route
     task<response> operator()(request incoming) const;
 };
 
+struct buffered_stream_state
+{
+    std::string data;
+    response result{};
+    std::optional<std::size_t> remaining{};
+    bool head_request;
+    bool started = false;
+    bool suppress = false;
+};
+
+inline task<std::string> read_buffered_chunk(buffered_stream_state& state)
+{
+    co_return std::exchange(state.data, {});
+}
+
+inline task<void> start_buffered_response(
+    buffered_stream_state& state,
+    response head,
+    std::optional<std::size_t> length
+)
+{
+    if (state.started || !head.body.empty() || !head.trailers.empty())
+    {
+        throw std::logic_error("invalid streamed response head");
+    }
+    state.started = true;
+    state.suppress = state.head_request || head.status == 204 || head.status == 205 || head.status == 304;
+    state.remaining = length;
+    state.result = std::move(head);
+    co_return;
+}
+
+inline task<void> write_buffered_chunk(buffered_stream_state& state, std::string_view bytes)
+{
+    if (!state.started || (state.remaining && bytes.size() > *state.remaining))
+    {
+        throw std::logic_error("invalid streamed response length");
+    }
+    if (!state.suppress)
+    {
+        state.result.body.append(bytes);
+    }
+    if (state.remaining)
+    {
+        *state.remaining -= bytes.size();
+    }
+    co_return;
+}
+
 inline task<response> invoke_buffered_stream(streaming_handler handle, request incoming)
 {
-    auto data = std::exchange(incoming.body, {});
+    buffered_stream_state state{.data = std::exchange(incoming.body, {}), .head_request = incoming.method == "HEAD"};
     auto trailers = std::exchange(incoming.trailers, {});
-    response result;
-    std::optional<std::size_t> remaining;
-    bool started = false;
-    const bool head_request = incoming.method == "HEAD";
-    bool suppress = false;
-    body_reader reader{[&]() -> task<std::string> { co_return std::exchange(data, {}); }, trailers};
+    body_reader reader{[&state] { return read_buffered_chunk(state); }, trailers};
     body_writer writer{
-        [&](response head, std::optional<std::size_t> length) -> task<void>
-        {
-            if (started || !head.body.empty() || !head.trailers.empty())
-            {
-                throw std::logic_error("invalid streamed response head");
-            }
-            started = true;
-            suppress = head_request || head.status == 204 || head.status == 205 || head.status == 304;
-            remaining = length;
-            result = std::move(head);
-            co_return;
-        },
-        [&](std::string_view bytes) -> task<void>
-        {
-            if (!started || (remaining && bytes.size() > *remaining))
-            {
-                throw std::logic_error("invalid streamed response length");
-            }
-            if (!suppress)
-            {
-                result.body.append(bytes);
-            }
-            if (remaining)
-            {
-                *remaining -= bytes.size();
-            }
-            co_return;
-        }
+        [&state](response head, std::optional<std::size_t> length)
+        { return start_buffered_response(state, std::move(head), length); },
+        [&state](std::string_view bytes) { return write_buffered_chunk(state, bytes); }
     };
     co_await handle(std::move(incoming), reader, writer);
-    if (!started || (!suppress && remaining.value_or(0)))
+    if (!state.started || (!state.suppress && state.remaining.value_or(0)))
     {
         throw std::logic_error("incomplete streamed response");
     }
-    co_return result;
+    co_return std::move(state.result);
 }
 
 inline task<response> streaming_route::operator()(request incoming) const

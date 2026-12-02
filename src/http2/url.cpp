@@ -73,5 +73,23 @@ task<http::response> async_fetch(
     return send_url(io, std::move(url), std::move(request), bounds, &trust);
 }
 #endif
+
+http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
+{
+    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
+}
+
+#ifdef PACE_HAS_TLS
+http::response fetch(
+    const tls::context& trust,
+    std::string url,
+    http::request request,
+    blocking_options wait,
+    limits bounds
+)
+{
+    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
+}
+#endif
 } // namespace pace::http2
 #endif

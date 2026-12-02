@@ -92,5 +92,34 @@ task<http::response> async_fetch(
     co_return co_await send_url(io, std::move(url), std::move(request), bounds, &context);
 }
 #endif
+
+http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
+{
+    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
+}
+
+http::response fetch(
+    const quic::context& trust,
+    std::string url,
+    http::request request,
+    blocking_options wait,
+    limits bounds
+)
+{
+    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
+}
+
+#ifdef PACE_HAS_NATIVE_TLS
+http::response fetch(
+    const tls::config& settings,
+    std::string url,
+    http::request request,
+    blocking_options wait,
+    limits bounds
+)
+{
+    return http::url_calls::trusted(settings, std::move(url), std::move(request), std::move(wait), bounds);
+}
+#endif
 } // namespace pace::http3
 #endif

@@ -301,21 +301,18 @@ task<response> async_post(
 /// Runs URL async_fetch on a fresh context on this thread and returns the response. `wait` bounds the whole call
 /// (30 s by default); expiry throws std::system_error with timed_out. Throws std::logic_error inside a running
 /// PACE context.
-inline response fetch(
+response fetch(
     std::string url,
     request outgoing,
     blocking_options wait = {},
     limits bounds = {},
     client_options options = {}
-)
-{
-    return http::url_calls::blocking(std::move(url), std::move(outgoing), std::move(wait), bounds, options);
-}
+);
 
 /// Blocking URL GET; see fetch.
 inline response get(std::string url, blocking_options wait = {}, limits bounds = {}, client_options options = {})
 {
-    return http::url_calls::blocking(std::move(url), http::url_calls::get_request(), std::move(wait), bounds, options);
+    return http::fetch(std::move(url), http::url_calls::get_request(), std::move(wait), bounds, options);
 }
 
 /// Blocking URL POST of `body` with a Content-Type of `content_type`; see fetch.
@@ -328,7 +325,7 @@ inline response post(
     client_options options = {}
 )
 {
-    return http::url_calls::blocking(
+    return http::fetch(
         std::move(url),
         http::url_calls::post_request(std::move(body), std::move(content_type)),
         std::move(wait),
@@ -457,24 +454,14 @@ task<response> async_get(
 );
 
 /// Blocking fetch over https with your TLS configuration, which must outlive the call.
-inline response fetch(
+response fetch(
     const tls::context& configuration,
     std::string url,
     request outgoing,
     blocking_options wait = {},
     limits bounds = {},
     client_options options = {}
-)
-{
-    return http::url_calls::trusted(
-        configuration,
-        std::move(url),
-        std::move(outgoing),
-        std::move(wait),
-        bounds,
-        options
-    );
-}
+);
 
 /// Blocking GET over https with your TLS configuration, which must outlive the call.
 inline response get(
@@ -485,14 +472,7 @@ inline response get(
     client_options options = {}
 )
 {
-    return http::url_calls::trusted(
-        configuration,
-        std::move(url),
-        http::url_calls::get_request(),
-        std::move(wait),
-        bounds,
-        options
-    );
+    return http::fetch(configuration, std::move(url), http::url_calls::get_request(), std::move(wait), bounds, options);
 }
 
 /// serve_connection over a TLS stream whose handshake has completed; ALPN must be http/1.1 or none.

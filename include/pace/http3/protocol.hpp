@@ -159,15 +159,12 @@ inline task<http::response> async_post(
 }
 
 /// Blocking async_fetch() on a private io_context. Throws std::logic_error if called inside a PACE context.
-inline http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {})
-{
-    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
-}
+http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
 
 /// Blocking async_get(); see fetch().
 inline http::response get(std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http::url_calls::blocking(std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http3::fetch(std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 
 /// Blocking async_post(); see fetch().
@@ -179,7 +176,7 @@ inline http::response post(
     limits bounds = {}
 )
 {
-    return http::url_calls::blocking(
+    return http3::fetch(
         std::move(url),
         http::url_calls::post_request(std::move(body), std::move(content_type)),
         std::move(wait),
@@ -198,21 +195,18 @@ inline task<http::response> async_get(io_context& io, const quic::context& trust
 }
 
 /// Blocking fetch with the caller's QUIC configuration.
-inline http::response fetch(
+http::response fetch(
     const quic::context& trust,
     std::string url,
     http::request request,
     blocking_options wait = {},
     limits bounds = {}
-)
-{
-    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
-}
+);
 
 /// Blocking GET with the caller's QUIC configuration.
 inline http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http::url_calls::trusted(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http3::fetch(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 
 #ifdef PACE_HAS_NATIVE_TLS
@@ -233,21 +227,18 @@ inline task<http::response> async_get(io_context& io, const tls::config& setting
 }
 
 /// Blocking fetch with a native TLS configuration.
-inline http::response fetch(
+http::response fetch(
     const tls::config& settings,
     std::string url,
     http::request request,
     blocking_options wait = {},
     limits bounds = {}
-)
-{
-    return http::url_calls::trusted(settings, std::move(url), std::move(request), std::move(wait), bounds);
-}
+);
 
 /// Blocking GET with a native TLS configuration.
 inline http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http::url_calls::trusted(settings, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http3::fetch(settings, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 #endif
 } // namespace pace::http3

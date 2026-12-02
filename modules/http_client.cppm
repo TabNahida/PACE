@@ -18,11 +18,11 @@ export namespace pace::http
 using ::pace::http::client;
 using ::pace::http::pool_options;
 using ::pace::http::protocol;
-using ::pace::http::url_client::get;
-using ::pace::http::url_client::post;
-using ::pace::http::url_client::fetch;
+using ::pace::http::url_client::async_fetch;
 using ::pace::http::url_client::async_get;
 using ::pace::http::url_client::async_post;
-using ::pace::http::url_client::async_fetch;
+using ::pace::http::url_client::fetch;
+using ::pace::http::url_client::get;
+using ::pace::http::url_client::post;
 } // namespace pace::http
 #endif

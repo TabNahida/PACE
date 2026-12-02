@@ -253,8 +253,13 @@ pace::task<void> rejected_requests(pace::io_context& io)
             "/",
             [](pace::http::request, pace::http::body_reader& input, pace::http::body_writer& output) -> pace::task<void>
             {
-                while (!(co_await input.read()).empty())
+                for (;;)
                 {
+                    const auto chunk = co_await input.read();
+                    if (chunk.empty())
+                    {
+                        break;
+                    }
                 }
                 co_await output.start({}, 0);
             }

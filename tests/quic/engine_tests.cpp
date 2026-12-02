@@ -1028,7 +1028,7 @@ TEST_CASE("native ECN validates UDP markings and falls back without interrupting
                 {
                     co_await io.sleep_for(5ms);
                 }
-                REQUIRE(trace.find(text) != std::string::npos);
+                REQUIRE_MESSAGE(trace.find(text) != std::string::npos, "Missing ECN event ", text);
             };
 #if defined(_WIN32) && (!defined(IP_ECN) || !defined(IPV6_ECN))
             co_await wait_for("\"new\":\"failed\"");
@@ -1036,6 +1036,23 @@ TEST_CASE("native ECN validates UDP markings and falls back without interrupting
             CHECK(co_await pace::read_exact(in, 1) == "d");
             co_return;
 #endif
+            // PTO probes can deliver a stream byte without an ECN mark. Drive the path until
+            // the simulated socket has seen a marked datagram under the current policy.
+            const auto send_marked = [&](std::string_view byte) -> pace::task<void>
+            {
+                const auto before = network_log::marked_sends;
+                const auto deadline = quic::cc::clock::now() + 2s;
+                do
+                {
+                    co_await out.write_all(pace::as_bytes(byte));
+                    REQUIRE(co_await pace::read_exact(in, byte.size()) == byte);
+                } while (network_log::marked_sends == before && quic::cc::clock::now() < deadline);
+                REQUIRE(network_log::marked_sends > before);
+            };
+            if (network_log::marked_sends == 0)
+            {
+                co_await send_marked("a");
+            }
             if (network_log::traffic == mode::drop)
             {
                 co_await wait_for("\"new\":\"unknown\"");
@@ -1048,8 +1065,7 @@ TEST_CASE("native ECN validates UDP markings and falls back without interrupting
 #if !defined(_WIN32)
                 // Windows delivers ECT marks but does not send an application-supplied CE codepoint.
                 network_log::traffic = mode::congestion;
-                co_await out.write_all(pace::as_bytes("b"));
-                REQUIRE(co_await pace::read_exact(in, 1) == "b");
+                co_await send_marked("b");
                 const auto deadline = quic::cc::clock::now() + 2s;
                 while (!client.congestion().ce_events && quic::cc::clock::now() < deadline)
                 {
@@ -1059,8 +1075,7 @@ TEST_CASE("native ECN validates UDP markings and falls back without interrupting
                 CHECK(client.congestion().losses == 0);
 #endif
                 network_log::traffic = change;
-                co_await out.write_all(pace::as_bytes("c"));
-                REQUIRE(co_await pace::read_exact(in, 1) == "c");
+                co_await send_marked("c");
                 co_await wait_for(change == mode::remark ? "unexpected_ect1" : "insufficient_ecn_counts");
             }
             const auto marked = network_log::marked_sends;

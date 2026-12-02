@@ -19,6 +19,8 @@ namespace http1 = http;
 
 export namespace pace::http
 {
+using ::pace::http::body_reader;
+using ::pace::http::body_writer;
 using ::pace::http::handler;
 using ::pace::http::header_field;
 using ::pace::http::header_map;
@@ -30,8 +32,6 @@ using ::pace::http::protocol_error;
 using ::pace::http::request;
 using ::pace::http::response;
 using ::pace::http::router;
-using ::pace::http::text;
-using ::pace::http::body_reader;
-using ::pace::http::body_writer;
 using ::pace::http::streaming_handler;
+using ::pace::http::text;
 } // namespace pace::http

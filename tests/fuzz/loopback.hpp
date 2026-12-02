@@ -19,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -104,19 +105,33 @@ inline void end()
 }
 } // namespace watch
 
-// A loopback address for one input. Every input opens a new connection; at thousands of inputs per second the
-// ephemeral ports wrap within the TIME_WAIT interval, a new SYN can meet an old connection's four-tuple and wait
-// for retransmission, and libFuzzer reports a timeout. Linux routes all of 127.0.0.0/8 to the loopback device, so
-// each input there uses its own listener address; other systems keep 127.0.0.1.
-inline std::string loopback_address()
+// Keep one destination on Linux so the kernel selects client ports against the same
+// endpoint each time. Rotating both address and port creates a new connection-tracking
+// entry per input and can exhaust the runner's table while the server is still in accept.
+inline tcp::listener loopback_listener(io_context& io)
 {
 #ifdef __linux__
-    static std::uint32_t next = 0;
-    const auto n = next++ % 0xfffffeU + 1; // 127.0.0.1 .. 127.255.255.254
-    return "127." + std::to_string((n >> 16) & 0xff) + "." + std::to_string((n >> 8) & 0xff) + "."
-           + std::to_string(n & 0xff);
+    static thread_local tcp::endpoint endpoint{"127.0.0.1", 0};
+    if (endpoint.port != 0)
+    {
+        try
+        {
+            return tcp::listener(io, endpoint);
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::address_in_use)
+            {
+                throw;
+            }
+            // Another process acquired the port between inputs. Reserve a new one.
+        }
+    }
+    tcp::listener listener(io, {"127.0.0.1", 0});
+    endpoint = listener.local_endpoint();
+    return listener;
 #else
-    return "127.0.0.1";
+    return tcp::listener(io, {"127.0.0.1", 0});
 #endif
 }
 
@@ -133,7 +148,7 @@ void feed_server(std::string_view input, Serve serve)
     pace::run(
         [&](io_context& io) -> task<void>
         {
-            tcp::listener listener(io, {loopback_address(), 0});
+            auto listener = loopback_listener(io);
             const auto endpoint = listener.local_endpoint();
             auto server = [](tcp::listener listener, Serve serve) -> task<void>
             {
@@ -178,7 +193,7 @@ void feed_client(std::string_view input, Talk talk)
     pace::run(
         [&](io_context& io) -> task<void>
         {
-            tcp::listener listener(io, {loopback_address(), 0});
+            auto listener = loopback_listener(io);
             const auto endpoint = listener.local_endpoint();
             auto server = [](tcp::listener listener, std::string answer) -> task<void>
             {

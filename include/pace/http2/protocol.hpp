@@ -135,15 +135,12 @@ inline task<http::response> async_post(
 }
 
 /// Blocking async_fetch() on a private io_context. Throws std::logic_error if called inside a PACE context.
-inline http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {})
-{
-    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
-}
+http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
 
 /// Blocking async_get(); see fetch().
 inline http::response get(std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http::url_calls::blocking(std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http2::fetch(std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 
 /// Blocking async_post(); see fetch().
@@ -155,7 +152,7 @@ inline http::response post(
     limits bounds = {}
 )
 {
-    return http::url_calls::blocking(
+    return http2::fetch(
         std::move(url),
         http::url_calls::post_request(std::move(body), std::move(content_type)),
         std::move(wait),
@@ -174,21 +171,18 @@ inline task<http::response> async_get(io_context& io, const tls::context& trust,
 }
 
 /// Blocking fetch with the caller's TLS configuration.
-inline http::response fetch(
+http::response fetch(
     const tls::context& trust,
     std::string url,
     http::request request,
     blocking_options wait = {},
     limits bounds = {}
-)
-{
-    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
-}
+);
 
 /// Blocking GET with the caller's TLS configuration.
 inline http::response get(const tls::context& trust, std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http::url_calls::trusted(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http2::fetch(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 #endif
 } // namespace pace::http2

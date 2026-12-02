@@ -345,6 +345,14 @@
           "requires": null
         },
         {
+          "name": "pace::http::body_reader",
+          "requires": null
+        },
+        {
+          "name": "pace::http::body_writer",
+          "requires": null
+        },
+        {
           "name": "pace::http::handler",
           "requires": null
         },
@@ -389,19 +397,11 @@
           "requires": null
         },
         {
-          "name": "pace::http::text",
-          "requires": null
-        },
-        {
-          "name": "pace::http::body_reader",
-          "requires": null
-        },
-        {
-          "name": "pace::http::body_writer",
-          "requires": null
-        },
-        {
           "name": "pace::http::streaming_handler",
+          "requires": null
+        },
+        {
+          "name": "pace::http::text",
           "requires": null
         }
       ]
@@ -1258,19 +1258,9 @@
           "requires": null
         },
         {
-          "name": "pace::http::get",
+          "name": "pace::http::async_fetch",
           "requires": null,
-          "from": "pace::http::url_client::get"
-        },
-        {
-          "name": "pace::http::post",
-          "requires": null,
-          "from": "pace::http::url_client::post"
-        },
-        {
-          "name": "pace::http::fetch",
-          "requires": null,
-          "from": "pace::http::url_client::fetch"
+          "from": "pace::http::url_client::async_fetch"
         },
         {
           "name": "pace::http::async_get",
@@ -1283,9 +1273,19 @@
           "from": "pace::http::url_client::async_post"
         },
         {
-          "name": "pace::http::async_fetch",
+          "name": "pace::http::fetch",
           "requires": null,
-          "from": "pace::http::url_client::async_fetch"
+          "from": "pace::http::url_client::fetch"
+        },
+        {
+          "name": "pace::http::get",
+          "requires": null,
+          "from": "pace::http::url_client::get"
+        },
+        {
+          "name": "pace::http::post",
+          "requires": null,
+          "from": "pace::http::url_client::post"
         }
       ]
     }
