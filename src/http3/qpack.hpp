@@ -1,0 +1,95 @@
+#pragma once
+
+#include <pace/http/header_map.hpp>
+
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <vector>
+
+namespace pace::http3
+{
+class qpack
+{
+public:
+    enum class error_code : std::uint64_t
+    {
+        decompression = 0x200,
+        encoder_stream = 0x201,
+        decoder_stream = 0x202,
+        field_limit = 0x203
+    };
+
+    struct error : std::runtime_error
+    {
+        error_code code;
+        explicit error(error_code value);
+    };
+
+    struct prefix
+    {
+        std::uint64_t required;
+        std::uint64_t base;
+    };
+
+    explicit qpack(std::size_t capacity);
+    void peer_settings(std::uint64_t capacity, std::uint64_t blocked) noexcept;
+
+    // A false result leaves the bytes and table untouched, awaiting more input.
+    bool read_encoder(std::string_view& input);
+    bool read_decoder(std::string_view& input);
+    prefix read_prefix(std::string_view& input) const;
+    http::header_map decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count) const;
+    std::string encode(
+        std::uint64_t stream,
+        const http::header_map& fields,
+        std::string& instructions,
+        std::size_t output_limit
+    );
+    void acknowledge(std::uint64_t stream, std::uint64_t required, std::string& instructions);
+    void cancel(std::uint64_t stream, std::string& instructions) const;
+    void report_inserts(std::string& instructions);
+
+    std::uint64_t insert_count() const noexcept;
+    std::size_t blocked_count() const noexcept;
+
+private:
+    struct entry
+    {
+        http::header_field field;
+        std::size_t references = 0;
+    };
+
+    struct table
+    {
+        std::deque<entry> entries;
+        std::uint64_t count = 0;
+        std::size_t size = 0;
+        std::size_t capacity = 0;
+
+        const http::header_field* lookup(std::uint64_t index) const noexcept;
+        void evict(std::size_t target);
+        void insert(http::header_field field);
+        bool can_insert(std::size_t bytes, std::uint64_t known) const;
+        entry& at(std::uint64_t index);
+    };
+
+    struct section
+    {
+        std::uint64_t required = 0;
+        std::vector<std::uint64_t> entries;
+    };
+
+    void release(const section& pending);
+    std::optional<std::uint64_t> find(const http::header_field& field, std::uint64_t allowed) const;
+
+    table decoder_;
+    table encoder_;
+    std::size_t capacity_;
+    std::uint64_t peer_capacity_ = 0, peer_blocked_ = 0, known_ = 0, reported_ = 0;
+    std::map<std::uint64_t, std::deque<section>> pending_;
+    std::size_t pending_count_ = 0;
+};
+} // namespace pace::http3

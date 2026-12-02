@@ -4,8 +4,11 @@
 #include <pace/quic/engine_impl.hpp>
 #endif
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "http/dispatch.hpp"
+#include "http/multiplex_fields.hpp"
 #include "http/serve_group.hpp"
+#include "http3/backend.hpp"
 #include "http3/pool.hpp"
 #include "quic/driver.hpp"
 #ifdef PACE_HAS_HTTP3
@@ -18,64 +21,12 @@
 #include <stdexcept>
 #include <utility>
 
-#include <nghttp3/nghttp3.h>
-#include <openssl/rand.h>
-
 namespace pace::http3
 {
 namespace
 {
-void check(nghttp3_ssize result)
-{
-    if (result < 0)
-    {
-        throw http::protocol_error(std::string("HTTP/3: ") + nghttp3_strerror(static_cast<int>(result)));
-    }
-}
-
-bool valid_value(std::string_view value)
-{
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); });
-}
-
-bool valid_name(std::string_view value)
-{
-    return !value.empty()
-           && std::all_of(
-               value.begin(),
-               value.end(),
-               [](unsigned char c)
-               {
-                   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                          || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
-               }
-           );
-}
-
-bool forbidden(std::string_view name)
-{
-    return name == "connection" || name == "proxy-connection" || name == "keep-alive" || name == "transfer-encoding"
-           || name == "upgrade";
-}
-
+namespace validation = http::multiplex_fields;
 using fields = http::header_map;
-
-std::vector<nghttp3_nv> wire_headers(fields& headers)
-{
-    std::vector<nghttp3_nv> result;
-    result.reserve(headers.size());
-    for (auto& h : headers)
-    {
-        result.push_back(
-            {reinterpret_cast<uint8_t*>(h.name.data()),
-             reinterpret_cast<uint8_t*>(h.value.data()),
-             h.name.size(),
-             h.value.size(),
-             static_cast<std::uint8_t>(h.never_index ? NGHTTP3_NV_FLAG_NEVER_INDEX : NGHTTP3_NV_FLAG_NONE)}
-        );
-    }
-    return result;
-}
 
 void add_headers(fields& target, const fields& source, limits bounds, bool trailers = false)
 {
@@ -87,7 +38,7 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
             throw std::length_error("HTTP/3 outbound header limit");
         }
         total += 32; // RFC 9114 SETTINGS_MAX_FIELD_SECTION_SIZE accounting.
-        if (!valid_value(item.value) || item.name.size() > bounds.max_header_bytes - total
+        if (!validation::valid_field_value(item.value) || item.name.size() > bounds.max_header_bytes - total
             || item.value.size() > bounds.max_header_bytes - total - item.name.size())
         {
             throw std::length_error("HTTP/3 outbound header limit");
@@ -101,8 +52,7 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
     for (const auto& item : source)
     {
         auto name = ascii::to_lower(item.name);
-        if (!valid_name(name) || !valid_value(item.value) || forbidden(name)
-            || (name == "te" && item.value != "trailers")
+        if (!validation::valid_regular_field(name, item.value) || !validation::valid_field_value(item.value)
             || (trailers && (name == "content-length" || name == "host" || name == "te")))
         {
             throw std::invalid_argument("invalid HTTP/3 header");
@@ -150,6 +100,20 @@ void check_combined_headers(const fields& headers, const fields& trailers, limit
     }
 }
 
+limits validate_limits(limits bounds)
+{
+    if (!bounds.max_header_bytes || bounds.max_header_bytes > std::size_t{16} * 1024 * 1024 || !bounds.max_header_fields
+        || !bounds.max_concurrent_streams || bounds.max_concurrent_streams > 10000
+        || !bounds.max_requests_per_connection || !bounds.max_concurrent_handlers
+        || bounds.max_concurrent_handlers > 10000 || bounds.max_qpack_table_bytes > std::size_t{1024} * 1024
+        || bounds.max_qpack_blocked_streams > 10000 || bounds.max_control_bytes < 256
+        || bounds.max_control_bytes > std::size_t{16} * 1024 * 1024)
+    {
+        throw std::invalid_argument("invalid HTTP/3 limits");
+    }
+    return bounds;
+}
+
 struct stream_state
 {
     std::shared_ptr<http::stream_exchange> flow;
@@ -159,8 +123,11 @@ struct stream_state
     std::string outgoing;
     fields trailers;
     std::size_t header_bytes = 0, header_fields = 0, result_index = 0;
-    bool incoming_complete = false, trailer_block = false, final_status = false, supplied = false;
-    bool replied = false;
+    std::optional<std::uint64_t> content_length;
+    std::uint64_t received = 0;
+    std::size_t buffered = 0;
+    bool incoming_complete = false, final_status = false, supplied = false;
+    bool replied = false, no_body = false, reset_pending = false, slot = false;
 };
 
 struct transport_state
@@ -187,8 +154,8 @@ struct transport_state
 
 struct session
 {
-    nghttp3_conn* native = nullptr;
     limits bounds;
+    wire::engine engine;
     bool server;
     std::optional<int64_t> goaway;
     http::http_dispatch* dispatch = nullptr;
@@ -196,389 +163,447 @@ struct session
     std::map<int64_t, transport_state> transports;
     std::deque<int64_t> ready;
     std::vector<http::response> responses;
-    std::exception_ptr failure, refused;
-    std::size_t accepted = 0, completed = 0;
+    std::exception_ptr refused;
+    std::size_t accepted = 0, completed = 0, buffered = 0;
+    std::size_t request_slots = 0;
+    std::map<wire::stream_id, std::size_t> handler_bodies;
+    std::map<wire::stream_id, std::uint64_t> resets;
+    std::chrono::steady_clock::time_point reset_window{};
+    std::size_t reset_count = 0;
+    wire::stream_id highest_accepted = -4;
+    bool draining = false, goaway_queued = false, handoff = false;
+    std::shared_ptr<const http::connection_info> connection_info;
 
     explicit session(bool is_server, limits value)
-        : bounds(value)
+        : bounds(validate_limits(value))
+        , engine(
+              is_server,
+              bounds,
+              this,
+              {headers, data, end_stream, consumed_output, schedule_reset, shutdown, credit, provide}
+          )
         , server(is_server)
     {
-        if (!bounds.max_header_bytes || !bounds.max_header_fields || !bounds.max_concurrent_streams
-            || bounds.max_concurrent_streams > 10000 || !bounds.max_requests_per_connection
-            || !bounds.max_concurrent_handlers || bounds.max_concurrent_handlers > 10000)
-        {
-            throw std::invalid_argument("invalid HTTP/3 limits");
-        }
-        nghttp3_callbacks callbacks{};
-        callbacks.begin_headers = begin_headers;
-        callbacks.recv_header = header;
-        callbacks.begin_trailers = begin_trailers;
-        callbacks.recv_trailer = header;
-        callbacks.recv_data = data;
-        callbacks.end_headers = [](nghttp3_conn*, int64_t id, int, void* pointer, void*)
-        {
-            return callback(
-                pointer,
-                [&](session& self)
-                {
-                    if (self.server && self.dispatch)
-                    {
-                        auto& stream = self.streams.at(id);
-                        http::join_cookie_fields(stream.request.headers);
-                        stream.flow = self.dispatch->select(stream.request, self.bounds.max_streamed_body_bytes);
-                        if (stream.flow)
-                        {
-                            self.ready.push_back(id);
-                        }
-                    }
-                }
-            );
-        };
-        callbacks.acked_stream_data = [](nghttp3_conn*, int64_t id, uint64_t count, void* pointer, void*)
-        {
-            return callback(
-                pointer,
-                [&](session& self)
-                {
-                    auto it = self.streams.find(id);
-                    if (it != self.streams.end() && it->second.flow && it->second.flow->offset)
-                    {
-                        auto& flow = *it->second.flow;
-                        if (count > flow.offset)
-                        {
-                            throw http::protocol_error("HTTP/3 acknowledgement exceeds supplied body");
-                        }
-                        flow.offset -= static_cast<std::size_t>(count);
-                        if (!flow.offset)
-                        {
-                            flow.release_output();
-                        }
-                    }
-                }
-            );
-        };
-        callbacks.end_stream = end_stream;
-        callbacks.stop_sending = reset_stream;
-        callbacks.reset_stream = reset_stream;
-        callbacks.shutdown = shutdown;
-        callbacks.rand = [](uint8_t* bytes, size_t length)
-        {
-            // nghttp3's random callback cannot report failures.
-            if (RAND_bytes(bytes, static_cast<int>(length)) != 1)
-            {
-                std::terminate();
-            }
-        };
-        nghttp3_settings settings;
-        nghttp3_settings_default(&settings);
-        settings.max_field_section_size = bounds.max_header_bytes;
-        // Dynamic QPACK decoding is deliberately disabled. Static-table and
-        // literal QPACK remain interoperable and avoid blocked-header buffering.
-        settings.qpack_max_dtable_capacity = 0;
-        settings.qpack_blocked_streams = 0;
-        check(
-            server ? nghttp3_conn_server_new(&native, &callbacks, &settings, nullptr, this)
-                   : nghttp3_conn_client_new(&native, &callbacks, &settings, nullptr, this)
-        );
-        nghttp3_conn_set_max_concurrent_streams(native, bounds.max_concurrent_streams);
-        if (server)
-        {
-            nghttp3_conn_set_max_client_streams_bidi(native, bounds.max_requests_per_connection);
-        }
-    }
-
-    ~session()
-    {
-        nghttp3_conn_del(native);
     }
 
     session(const session&) = delete;
     session& operator=(const session&) = delete;
 
-    template <class F>
-    static int callback(void* pointer, F&& action) noexcept
+    void charge_reset()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - reset_window >= std::chrono::seconds(1))
+        {
+            reset_window = now;
+            reset_count = 0;
+        }
+        if (reset_count == bounds.max_peer_resets_per_second)
+        {
+            throw wire::connection_error(wire::excessive_load, "HTTP/3 peer reset limit");
+        }
+        ++reset_count;
+    }
+
+    static void schedule_reset(void* pointer, wire::stream_id id, std::uint64_t code)
     {
         auto& self = *static_cast<session*>(pointer);
-        try
+        if (self.resets.try_emplace(id, code).second)
         {
-            action(self);
-            return 0;
-        }
-        catch (...)
-        {
-            self.failure = std::current_exception();
-            return NGHTTP3_ERR_CALLBACK_FAILURE;
+            if (auto found = self.streams.find(id); found != self.streams.end())
+            {
+                found->second.reset_pending = true;
+            }
         }
     }
 
-    void checked(nghttp3_ssize result)
+    void charge_fields(stream_state& state, const http::header_field& field) const
     {
-        if (failure)
+        if (bounds.max_header_bytes - state.header_bytes < 32
+            || field.name.size() > bounds.max_header_bytes - state.header_bytes - 32
+            || field.value.size() > bounds.max_header_bytes - state.header_bytes - 32 - field.name.size()
+            || state.header_fields == bounds.max_header_fields)
         {
-            std::rethrow_exception(failure);
+            throw wire::stream_error{wire::excessive_load};
         }
-        check(result);
+        state.header_bytes += field.name.size() + field.value.size() + 32;
+        ++state.header_fields;
     }
 
-    static int begin_headers(nghttp3_conn*, int64_t id, void* pointer, void*)
+    void decode_head(stream_state& state, fields block, bool trailers)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        std::array<std::string_view, 6> pseudo{};
+        constexpr std::array<std::string_view, 6>
+            names{":method", ":scheme", ":authority", ":path", ":protocol", ":status"};
+        unsigned seen = 0;
+        bool regular = false;
+        std::string_view host;
+        bool never_index_host = false;
+        std::optional<std::uint64_t> length;
+        for (const auto& field : block)
+        {
+            charge_fields(state, field);
+            const auto& [name, value, never_index] = field;
+            if (!validation::valid_field_value(value))
             {
-                if (self.server)
-                {
-                    if (++self.accepted > self.bounds.max_requests_per_connection
-                        || self.streams.size() >= self.bounds.max_concurrent_streams)
-                    {
-                        throw std::length_error("HTTP/3 connection stream limit");
-                    }
-                    self.streams[id].request.version = "HTTP/3";
-                }
-                auto& state = self.streams.at(id);
-                state.trailer_block = false;
-                if (!self.server)
-                {
-                    state.response.headers.clear();
-                    state.response.status = 0;
-                    state.response.version = "HTTP/3";
-                    state.response.content_type.clear();
-                }
+                throw wire::stream_error{wire::message_error};
             }
-        );
-    }
-
-    static int begin_trailers(nghttp3_conn*, int64_t id, void* pointer, void*)
-    {
-        return callback(pointer, [&](session& self) { self.streams.at(id).trailer_block = true; });
-    }
-
-    static int header(
-        nghttp3_conn*,
-        int64_t id,
-        int32_t,
-        nghttp3_rcbuf* name,
-        nghttp3_rcbuf* value,
-        uint8_t flags,
-        void* pointer,
-        void*
-    )
-    {
-        return callback(
-            pointer,
-            [&](session& self)
+            if (name.starts_with(':'))
             {
-                auto& state = self.streams.at(id);
-                const auto key_bytes = nghttp3_rcbuf_get_buf(name);
-                const auto text_bytes = nghttp3_rcbuf_get_buf(value);
-                if (self.bounds.max_header_bytes - state.header_bytes < 32)
+                const auto index = static_cast<std::size_t>(std::ranges::find(names, name) - names.begin());
+                if (regular || trailers || index == names.size() || (seen & (1U << index)))
                 {
-                    throw std::length_error("HTTP/3 incoming header limit");
+                    throw wire::stream_error{wire::message_error};
                 }
-                state.header_bytes += 32;
-                if (key_bytes.len > self.bounds.max_header_bytes - state.header_bytes
-                    || text_bytes.len > self.bounds.max_header_bytes - state.header_bytes - key_bytes.len
-                    || ++state.header_fields > self.bounds.max_header_fields)
+                seen |= 1U << index;
+                pseudo[index] = value;
+                if (index == 2)
                 {
-                    throw std::length_error("HTTP/3 incoming header limit");
+                    never_index_host = never_index;
                 }
-                state.header_bytes += key_bytes.len + text_bytes.len;
-                std::string key(reinterpret_cast<char*>(key_bytes.base), key_bytes.len);
-                std::string text(reinterpret_cast<char*>(text_bytes.base), text_bytes.len);
-                if (!valid_value(text) || forbidden(key))
-                {
-                    throw http::protocol_error("invalid HTTP/3 header");
-                }
-                const bool never_index = (flags & NGHTTP3_NV_FLAG_NEVER_INDEX) != 0;
-                if (state.trailer_block)
-                {
-                    if (!valid_name(key) || key == "content-length" || key == "host" || key == "te")
-                    {
-                        throw http::protocol_error("invalid HTTP/3 trailer");
-                    }
-                    (state.flow    ? state.flow->trailers
-                     : self.server ? state.request.trailers
-                                   : state.response.trailers)
-                        .push_back({std::move(key), std::move(text), never_index});
-                }
-                else if (key == ":method" && self.server)
-                {
-                    state.request.method = text;
-                }
-                else if (key == ":path" && self.server)
-                {
-                    state.request.target = text;
-                }
-                else if (key == ":authority" && self.server)
-                {
-                    state.request.headers.push_back({"host", text, never_index});
-                }
-                else if (key == ":scheme" && self.server)
-                {
-                    if (text == "http")
-                    {
-                        state.request.connection = std::make_shared<http::connection_info>(
-                            http::connection_info{.secure = true, .authority_default_port = 80}
-                        );
-                    }
-                }
-                else if (key == ":status" && !self.server)
-                {
-                    unsigned status = 0;
-                    auto parsed = std::from_chars(text.data(), text.data() + text.size(), status);
-                    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || text.size() != 3
-                        || status < 100 || status > 599)
-                    {
-                        throw http::protocol_error("invalid HTTP/3 status");
-                    }
-                    state.response.status = status;
-                    state.final_status = status >= 200;
-                }
-                else if (!key.starts_with(':'))
-                {
-                    if (!valid_name(key))
-                    {
-                        throw http::protocol_error("invalid HTTP/3 header name");
-                    }
-                    if (!self.server && key == "content-type")
-                    {
-                        state.response.content_type = text;
-                    }
-                    (self.server ? state.request.headers : state.response.headers)
-                        .push_back({std::move(key), std::move(text), never_index});
-                }
+                continue;
             }
-        );
-    }
-
-    static int data(nghttp3_conn*, int64_t id, const uint8_t* bytes, size_t size, void* pointer, void*)
-    {
-        return callback(
-            pointer,
-            [&](session& self)
+            regular = true;
+            if (!validation::valid_regular_field(name, value) || (name == "te" && (!server || trailers)))
             {
-                auto& state = self.streams.at(id);
-                if (!self.server && state.response.status == 205 && size)
-                {
-                    throw http::protocol_error("HTTP/3 205 response must not contain a body");
-                }
-                if (state.flow)
-                {
-                    state.flow->append(bytes, size);
-                    return;
-                }
-                auto& body = self.server ? state.request.body : state.response.body;
-                if (size > self.bounds.max_body_bytes - body.size())
-                {
-                    throw std::length_error("HTTP/3 body limit");
-                }
-                body.append(reinterpret_cast<const char*>(bytes), size);
+                throw wire::stream_error{wire::message_error};
             }
-        );
+            if (name == "host")
+            {
+                if (trailers || !host.empty() || !validation::valid_authority(value))
+                {
+                    throw wire::stream_error{wire::message_error};
+                }
+                host = value;
+                never_index_host = never_index_host || never_index;
+            }
+            else if (name == "content-length")
+            {
+                std::uint64_t parsed = 0;
+                const auto* end = value.data() + value.size();
+                const auto result = std::from_chars(value.data(), end, parsed);
+                if (trailers || result.ec != std::errc{} || result.ptr != end || (length && *length != parsed))
+                {
+                    throw wire::stream_error{wire::message_error};
+                }
+                length = parsed;
+            }
+        }
+        const auto& [method, scheme, authority, path, protocol, status] = pseudo;
+        if (trailers)
+        {
+            if (state.content_length && state.received != *state.content_length)
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            (state.flow ? state.flow->trailers
+             : server   ? state.request.trailers
+                        : state.response.trailers) = std::move(block);
+            return;
+        }
+        const bool regular_connect = method == "CONNECT" && !(seen & 16);
+        if (server)
+        {
+            if ((seen & 32) || !validation::valid_token(method)
+                || ((seen & 4) && !validation::valid_authority(authority))
+                || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host))
+                || (regular_connect ? (authority.empty() || (seen & 10))
+                                    : (!validation::valid_scheme(scheme) || !validation::valid_path(path, method)
+                                       || (authority.empty() && host.empty())))
+                || ((seen & 16) && (method != "CONNECT" || !validation::valid_token(protocol) || authority.empty()))
+                || (method == "CONNECT" && length))
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            state.request.method = method;
+            state.request.target = regular_connect ? authority : path;
+            state.request.connect_protocol = protocol;
+            state.request.version = "HTTP/3";
+            state.request.connection = connection_info;
+            if (scheme == "http")
+            {
+                auto info = std::make_shared<http::connection_info>(
+                    connection_info ? *connection_info : http::connection_info{.secure = true}
+                );
+                info->authority_default_port = 80;
+                state.request.connection = std::move(info);
+            }
+            if (!authority.empty())
+            {
+                // Capture the authority before erasing the pseudo-fields that own it.
+                auto name = std::string(authority);
+                block.erase_if([](const auto& field) { return field.name.starts_with(':') || field.name == "host"; });
+                block.push_back({"host", std::move(name), never_index_host});
+            }
+            else
+            {
+                block.erase_if([](const auto& field) { return field.name.starts_with(':'); });
+            }
+            state.request.headers = std::move(block);
+            http::join_cookie_fields(state.request.headers);
+        }
+        else
+        {
+            unsigned code = 0;
+            if (seen != 32 || status.size() != 3)
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
+            if (parsed.ec != std::errc{} || parsed.ptr != status.data() + status.size() || code < 100 || code > 599
+                || code == 101 || (length && (code < 200 || code == 204)))
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            if (code == 205 && length.value_or(0))
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            if (code < 200)
+            {
+                return;
+            }
+            state.response.status = code;
+            state.response.version = "HTTP/3";
+            state.final_status = true;
+            const bool tunnel = state.request.method == "CONNECT" && code < 300;
+            state.no_body = !tunnel && (state.request.method == "HEAD" || code == 204 || code == 205 || code == 304);
+            if (tunnel && length)
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            if (tunnel || state.no_body)
+            {
+                length.reset();
+            }
+            block.erase_if([](const auto& field) { return field.name.starts_with(':'); });
+            if (const auto* field = block.find(http::header_names::content_type); field != block.end())
+            {
+                state.response.content_type = field->value;
+            }
+            state.response.headers = std::move(block);
+        }
+        state.content_length = length;
     }
 
-    static int end_stream(nghttp3_conn*, int64_t id, void* pointer, void*)
+    static void headers(void* pointer, wire::stream_id id, fields&& block, bool trailers)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        auto& self = *static_cast<session*>(pointer);
+        if (self.resets.contains(id))
+        {
+            return;
+        }
+        if (self.server && !trailers && !self.streams.contains(id))
+        {
+            if (self.accepted >= self.bounds.max_requests_per_connection
+                || self.request_slots >= self.bounds.max_concurrent_streams)
             {
-                auto& state = self.streams.at(id);
-                if (state.incoming_complete)
-                {
-                    throw http::protocol_error("duplicate HTTP/3 stream completion");
-                }
-                state.incoming_complete = true;
-                if (state.flow)
-                {
-                    state.flow->end_input();
-                }
-                else if (self.server)
+                throw wire::stream_error{wire::request_rejected};
+            }
+            self.streams[id].slot = true;
+            ++self.request_slots;
+        }
+        auto& stream = self.streams.at(id);
+        self.decode_head(stream, std::move(block), trailers);
+        if (!trailers && self.server)
+        {
+            ++self.accepted;
+            self.highest_accepted = std::max(id, self.highest_accepted);
+            if (!self.handoff && self.accepted == self.bounds.max_requests_per_connection)
+            {
+                self.draining = true;
+            }
+            if (self.dispatch)
+            {
+                stream.flow = self.dispatch->select(stream.request, self.bounds.max_streamed_body_bytes);
+                if (stream.flow)
                 {
                     self.ready.push_back(id);
                 }
-                else
-                {
-                    if (!state.final_status)
-                    {
-                        throw http::protocol_error("HTTP/3 response lacks final status");
-                    }
-                    if (state.job)
-                    {
-                        state.job->complete(std::move(state.response));
-                    }
-                    else
-                    {
-                        self.responses.at(state.result_index) = std::move(state.response);
-                    }
-                    ++self.completed;
-                }
             }
-        );
-    }
-
-    static int reset_stream(nghttp3_conn*, int64_t id, uint64_t code, void* pointer, void*)
-    {
-        return callback(
-            pointer,
-            [&](session& self)
+        }
+        else if (!trailers && stream.final_status && stream.flow)
+        {
+            auto& response_head = stream.flow->response_head;
+            if (response_head)
             {
-                if (auto it = self.transports.find(id); it != self.transports.end())
+                auto& channel = *response_head;
+                if (stream.request.method == "CONNECT" && stream.response.status < 300)
                 {
-                    auto& wire = it->second;
-                    wire.stream.reset(code);
-                    // nghttp3 stops unknown unidirectional streams, including HTTP/3 GREASE.
-                    if (!wire.writable() && code == NGHTTP3_H3_STREAM_CREATION_ERROR)
-                    {
-                        wire.read_fin = true;
-                        return;
-                    }
+                    stream.flow->accept_tunnel();
                 }
-                // This bounded batch API reports a refused/malformed stream as a
-                // failed connection; it never returns a fabricated partial response.
-                throw http::protocol_error("HTTP/3 stream rejected or malformed");
+                channel.try_send(http::response(stream.response));
             }
-        );
+        }
     }
 
-    static int shutdown(nghttp3_conn*, int64_t id, void* pointer)
+    static std::size_t data(void* pointer, wire::stream_id id, std::string_view bytes)
     {
-        return callback(pointer, [&](session& self) { self.goaway = id; });
+        auto& self = *static_cast<session*>(pointer);
+        if (self.resets.contains(id))
+        {
+            return 0;
+        }
+        auto& state = self.streams.at(id);
+        if (state.no_body || (state.content_length && bytes.size() > *state.content_length - state.received))
+        {
+            throw wire::stream_error{wire::message_error};
+        }
+        state.received += bytes.size();
+        if (state.flow)
+        {
+            if (!state.flow->accepts(bytes.size()))
+            {
+                throw wire::stream_error{wire::excessive_load};
+            }
+            state.flow->append(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+            return 0;
+        }
+        auto& body = self.server ? state.request.body : state.response.body;
+        if (bytes.size() > self.bounds.max_body_bytes - body.size()
+            || bytes.size() > self.bounds.max_buffered_body_bytes - self.buffered)
+        {
+            throw wire::stream_error{wire::excessive_load};
+        }
+        body.append(bytes);
+        state.buffered += bytes.size();
+        self.buffered += bytes.size();
+        return bytes.size();
     }
 
-    void reset(int64_t id, uint64_t code, const char* message)
+    static void end_stream(void* pointer, wire::stream_id id)
     {
+        auto& self = *static_cast<session*>(pointer);
+        if (self.resets.contains(id))
+        {
+            return;
+        }
+        auto& state = self.streams.at(id);
+        if ((!self.server && !state.final_status) || (state.content_length && state.received != *state.content_length))
+        {
+            throw wire::stream_error{wire::message_error};
+        }
+        state.incoming_complete = true;
+        if (state.flow)
+        {
+            state.flow->end_input();
+        }
+        else if (self.server)
+        {
+            self.ready.push_back(id);
+        }
+        else
+        {
+            if (state.job)
+            {
+                state.job->complete(std::move(state.response));
+                self.buffered -= std::exchange(state.buffered, 0);
+            }
+            else
+            {
+                self.responses.at(state.result_index) = std::move(state.response);
+                state.buffered = 0; // The batch result is still resident until the call completes.
+            }
+            ++self.completed;
+        }
+    }
+
+    static void consumed_output(void* pointer, wire::stream_id id, std::size_t bytes)
+    {
+        auto& self = *static_cast<session*>(pointer);
+        auto found = self.streams.find(id);
+        if (found != self.streams.end() && found->second.flow && found->second.flow->offset)
+        {
+            auto& flow = *found->second.flow;
+            if (bytes > flow.offset)
+            {
+                throw http::protocol_error("HTTP/3 acknowledged more body than supplied");
+            }
+            flow.offset -= bytes;
+            if (!flow.offset)
+            {
+                flow.release_output();
+            }
+        }
+    }
+
+    static void shutdown(void* pointer, wire::stream_id id)
+    {
+        auto& self = *static_cast<session*>(pointer);
+        if (!self.server)
+        {
+            self.goaway = id;
+        }
+    }
+
+    static void credit(void* pointer, wire::stream_id id, std::size_t bytes)
+    {
+        auto& self = *static_cast<session*>(pointer);
+        const auto found = self.transports.find(id);
+        if (bytes && found != self.transports.end())
+        {
+            quic::quic_driver::credit(found->second.stream, bytes);
+        }
+    }
+
+    void reset(wire::stream_id id, std::uint64_t code, const char* message, bool peer_induced = false)
+    {
+        if (peer_induced)
+        {
+            charge_reset();
+        }
         if (auto found = streams.find(id); found != streams.end())
         {
             auto& state = found->second;
+            buffered -= state.buffered;
+            if (state.slot)
+            {
+                --request_slots;
+            }
+            const auto failure = code == wire::excessive_load ? std::make_exception_ptr(std::length_error(message))
+                                                              : std::make_exception_ptr(http::protocol_error(message));
             if (state.flow)
             {
+                state.flow->failure = failure;
                 state.flow->close();
             }
-            if (!server && !state.incoming_complete)
+            if (!server && state.job && !state.job->done)
             {
-                auto error = std::make_exception_ptr(http::protocol_error(message));
-                if (state.job)
-                {
-                    state.job->fail(std::move(error));
-                }
-                else
-                {
-                    refused = std::move(error);
-                }
+                state.job->fail(failure);
+            }
+            else if (!server && !state.job && !state.incoming_complete)
+            {
+                refused = failure;
                 ++completed;
             }
         }
-        auto wire = transports.find(id);
-        wire->second.stream.reset(code);
-        const auto result = nghttp3_conn_close_stream(native, id, code);
-        if (result != NGHTTP3_ERR_STREAM_NOT_FOUND)
+        if (const auto found = transports.find(id); found != transports.end())
         {
-            checked(result);
+            found->second.stream.reset(code);
+            transports.erase(found);
         }
+        engine.close(id, code);
         std::erase(ready, id);
         streams.erase(id);
-        transports.erase(wire);
+    }
+
+    bool process_resets()
+    {
+        const bool progress = !resets.empty();
+        while (!resets.empty())
+        {
+            auto entry = resets.extract(resets.begin());
+            if ((entry.key() & 2) && entry.mapped() != wire::stream_creation_error)
+            {
+                throw wire::connection_error(entry.mapped(), "HTTP/3 unidirectional stream failure");
+            }
+            reset(
+                entry.key(),
+                entry.mapped(),
+                "HTTP/3 request stream rejected or malformed",
+                entry.mapped() != wire::internal_error
+            );
+        }
+        return progress;
     }
 
     void refuse_after_goaway(int64_t first_refused)
@@ -588,70 +613,48 @@ struct session
             const auto& [id, state] = *it++;
             if (!state.incoming_complete)
             {
-                reset(id, NGHTTP3_H3_REQUEST_REJECTED, "HTTP/3 request refused by GOAWAY");
+                reset(id, wire::request_rejected, "HTTP/3 request refused by GOAWAY", true);
             }
         }
     }
 
-    static nghttp3_ssize provide(
-        nghttp3_conn* native,
-        int64_t id,
-        nghttp3_vec* vec,
-        size_t count,
-        uint32_t* flags,
-        void* pointer,
-        void*
-    ) noexcept
+    static wire::body_chunk provide(void* pointer, wire::stream_id id)
     {
         auto& self = *static_cast<session*>(pointer);
-        try
+        auto& state = self.streams.at(id);
+        if (state.reset_pending)
         {
-            auto& state = self.streams.at(id);
-            if (!count)
-            {
-                return 0;
-            }
-            if (state.flow && state.flow->started)
-            {
-                auto& flow = *state.flow;
-                if (flow.finished)
-                {
-                    *flags |= NGHTTP3_DATA_FLAG_EOF;
-                    return 0;
-                }
-                if (flow.output.empty() || flow.offset)
-                {
-                    flow.deferred = true;
-                    return NGHTTP3_ERR_WOULDBLOCK;
-                }
-                flow.offset = flow.output.size();
-                vec[0] = {reinterpret_cast<uint8_t*>(flow.output.data()), flow.output.size()};
-                return 1;
-            }
-            *flags |= NGHTTP3_DATA_FLAG_EOF;
-            if (state.supplied)
-            {
-                return 0;
-            }
-            state.supplied = true;
-            if (!state.trailers.empty())
-            {
-                *flags |= NGHTTP3_DATA_FLAG_NO_END_STREAM;
-                auto trailers = wire_headers(state.trailers);
-                check(nghttp3_conn_submit_trailers(native, id, trailers.data(), trailers.size()));
-            }
-            if (state.outgoing.empty())
-            {
-                return 0;
-            }
-            vec[0] = {reinterpret_cast<uint8_t*>(state.outgoing.data()), state.outgoing.size()};
-            return 1;
+            return {};
         }
-        catch (...)
+        if (state.flow && state.flow->started)
         {
-            self.failure = std::current_exception();
-            return NGHTTP3_ERR_CALLBACK_FAILURE;
+            auto& flow = *state.flow;
+            if (flow.write_finished)
+            {
+                try
+                {
+                    add_headers(state.trailers, flow.outgoing_trailers, self.bounds, true);
+                }
+                catch (const std::exception&)
+                {
+                    throw wire::stream_error{wire::message_error};
+                }
+                return {{}, state.trailers.empty() ? nullptr : &state.trailers, true};
+            }
+            if (flow.output.empty() || flow.offset)
+            {
+                flow.deferred = true;
+                return {};
+            }
+            flow.offset = flow.output.size();
+            return {flow.output, nullptr, false, true};
         }
+        if (state.supplied)
+        {
+            return {{}, nullptr, true};
+        }
+        state.supplied = true;
+        return {state.outgoing, state.trailers.empty() ? nullptr : &state.trailers, true};
     }
 
     task<void> initialize(transport_connection& connection)
@@ -663,13 +666,12 @@ struct session
             id = static_cast<int64_t>(stream.id());
             transports.try_emplace(id, std::move(stream));
         }
-        checked(nghttp3_conn_bind_control_stream(native, ids[0]));
-        checked(nghttp3_conn_bind_qpack_streams(native, ids[1], ids[2]));
+        engine.bind(ids);
     }
 
     void validate_batch(const std::string& authority, const std::vector<http::request>& requests)
     {
-        if (authority.empty() || !valid_value(authority) || authority.find_first_of(" /\t") != std::string::npos)
+        if (!validation::valid_authority(authority))
         {
             throw std::invalid_argument("HTTP/3 requires an authority");
         }
@@ -684,22 +686,43 @@ struct session
         }
     }
 
-    fields request_headers(const std::string& authority, const http::request& request)
+    fields request_headers(
+        const std::string& authority,
+        const http::request& request,
+        const http::stream_exchange* flow = nullptr
+    )
     {
-        if (request.method.empty() || !valid_name(ascii::to_lower(request.method)) || request.method == "CONNECT"
-            || request.target.empty() || (request.target.front() != '/' && request.target != "*")
-            || (request.target == "*" && request.method != "OPTIONS") || !valid_value(request.target)
-            || request.target.find_first_of(" \t") != std::string::npos || request.body.size() > bounds.max_body_bytes)
+        const bool connect = request.method == "CONNECT";
+        const bool extended = !request.connect_protocol.empty();
+        if (!validation::valid_authority(authority) || !validation::valid_token(request.method)
+            || (connect && (!flow || flow->declared || !request.body.empty()))
+            || (extended && (!connect || !validation::valid_token(request.connect_protocol)))
+            || ((!connect || extended) && !validation::valid_path(request.target, request.method))
+            || (connect && !extended && !request.target.empty() && !validation::valid_authority(request.target))
+            || request.body.size() > bounds.max_body_bytes)
         {
             throw std::invalid_argument("invalid HTTP/3 request");
         }
-        fields headers{
-            {":method", request.method},
-            {":scheme", "https"},
-            {":authority", authority},
-            {":path", request.target},
-            {"content-length", std::to_string(request.body.size())}
-        };
+        fields headers{{":method", request.method}};
+        if (connect && !extended)
+        {
+            headers.push_back({":authority", request.target.empty() ? authority : request.target});
+        }
+        else
+        {
+            headers.push_back({":scheme", "https"});
+            headers.push_back({":authority", authority});
+            headers.push_back({":path", request.target});
+        }
+        if (extended)
+        {
+            headers.push_back({":protocol", request.connect_protocol});
+        }
+        const auto length = flow ? flow->declared : std::optional(request.body.size());
+        if (length)
+        {
+            headers.push_back({"content-length", std::to_string(*length)});
+        }
         for (const auto& h : request.headers)
         {
             if (ascii::to_lower(h.name) == "content-type")
@@ -748,34 +771,36 @@ struct session
         auto& state = streams[id];
         state.result_index = index;
         state.job = job;
+        state.flow = job ? job->flow : nullptr;
         state.request.method = request.method;
         state.outgoing = std::move(request.body);
         add_headers(state.trailers, request.trailers, bounds, true);
-        auto wire = wire_headers(headers);
-        const nghttp3_data_reader reader{provide};
-        checked(nghttp3_conn_submit_request(
-            native,
-            id,
-            wire.data(),
-            wire.size(),
-            state.outgoing.empty() && state.trailers.empty() ? nullptr : &reader,
-            nullptr
-        ));
+        engine.submit(id, headers, state.flow || !state.outgoing.empty() || !state.trailers.empty());
+        if (const auto* field = headers.find("priority"); field != headers.end())
+        {
+            engine.submit_priority(id, field->value);
+        }
     }
 
-    void respond(int64_t id, http::response result, bool streaming = false)
+    void submit_response(int64_t id, http::response result, bool streaming = false)
     {
         auto& state = streams.at(id);
         if (result.status < 200 || result.status > 599 || result.body.size() > bounds.max_body_bytes
-            || !valid_value(result.content_type))
+            || !validation::valid_field_value(result.content_type))
         {
             throw std::invalid_argument("invalid HTTP/3 response");
         }
+        const bool tunnel = state.request.method == "CONNECT" && result.status < 300;
         const bool no_body =
-            state.request.method == "HEAD" || result.status == 204 || result.status == 205 || result.status == 304;
+            !tunnel
+            && (state.request.method == "HEAD" || result.status == 204 || result.status == 205 || result.status == 304);
+        if (tunnel && state.flow)
+        {
+            state.flow->accept_tunnel();
+        }
         fields headers{{":status", std::to_string(result.status)}};
         const auto length = streaming ? state.flow->declared : std::optional(result.body.size());
-        if (result.status != 204 && result.status != 304 && (length || result.status == 205))
+        if (!tunnel && result.status != 204 && result.status != 304 && (length || result.status == 205))
         {
             headers.push_back({"content-length", std::to_string(result.status == 205 ? 0 : length.value_or(0))});
         }
@@ -793,42 +818,71 @@ struct session
             add_headers(state.trailers, result.trailers, bounds, true);
         }
         check_combined_headers(headers, state.trailers, bounds);
-        auto wire = wire_headers(headers);
-        const nghttp3_data_reader reader{provide};
-        checked(nghttp3_conn_submit_response(
-            native,
-            id,
-            wire.data(),
-            wire.size(),
-            (no_body || (!streaming && state.outgoing.empty() && state.trailers.empty())) ? nullptr : &reader
-        ));
+        engine.submit(id, headers, !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty()));
         state.replied = true;
     }
 
-    bool receive(transport_connection& connection)
+    void respond(wire::stream_id id, http::response result, bool streaming = false)
+    {
+        try
+        {
+            submit_response(id, std::move(result), streaming);
+        }
+        catch (const std::logic_error&)
+        {
+            schedule_reset(this, id, wire::internal_error);
+        }
+    }
+
+    template <class Transport>
+    bool receive(Transport& connection)
     {
         bool progress = false;
-        while (auto stream = pace::quic::quic_driver::try_accept_stream(connection))
+        while (auto stream = quic::quic_driver::try_accept_stream(connection))
         {
-            if ((!server && !stream->is_unidirectional()) || transports.size() >= bounds.max_concurrent_streams + 16)
+            if (!server && !stream->is_unidirectional())
             {
-                throw http::protocol_error("HTTP/3 unexpected or excessive peer streams");
+                throw wire::connection_error(
+                    wire::stream_creation_error,
+                    "HTTP/3 server opened a bidirectional stream"
+                );
             }
-            const auto id = static_cast<int64_t>(stream->id());
-            transports.try_emplace(id, std::move(*stream));
+            const auto id = static_cast<wire::stream_id>(stream->id());
+            const bool full = transports.size() >= bounds.max_concurrent_streams + 16;
+            if (!stream->is_unidirectional() && (draining || full))
+            {
+                charge_reset();
+                stream->reset(wire::request_rejected);
+                engine.close(id, wire::request_rejected);
+            }
+            else if (full)
+            {
+                throw wire::connection_error(wire::excessive_load, "HTTP/3 peer stream limit");
+            }
+            else
+            {
+                transports.try_emplace(id, std::move(*stream));
+            }
             progress = true;
         }
         std::array<char, 16384> bytes{};
         for (auto it = transports.begin(); it != transports.end();)
         {
-            auto& [id, wire] = *it++;
-            if (!wire.stream.is_unidirectional() && pace::quic::quic_driver::is_reset(wire.stream))
+            auto& [id, transport] = *it++;
+            if (quic::quic_driver::is_reset(transport.stream))
             {
-                reset(id, NGHTTP3_H3_REQUEST_CANCELLED, "HTTP/3 peer reset the request stream");
+                engine.peer_reset(id);
+                reset(id, wire::request_cancelled, "HTTP/3 peer reset the stream", true);
                 progress = true;
                 continue;
             }
-            if (!wire.readable() || wire.read_fin)
+            if (draining && !transport.stream.is_unidirectional() && !streams.contains(id))
+            {
+                reset(id, wire::request_rejected, "HTTP/3 connection draining", true);
+                progress = true;
+                continue;
+            }
+            if (!transport.readable() || transport.read_fin || engine.blocked_input(id))
             {
                 continue;
             }
@@ -836,100 +890,110 @@ struct session
             for (unsigned batch = 0; batch < 16; ++batch)
             {
                 std::span<char> input(bytes);
-                const auto found = streams.find(id);
-                if (found != streams.end() && found->second.flow)
+                if (const auto found = streams.find(id); found != streams.end() && found->second.flow)
                 {
-                    // Several QUIC fragments may already be ready. Fill one bounded
-                    // read so echo handlers don't wait for an ACK per fragment.
-                    input = input.first(input.size() - found->second.flow->input.size());
+                    input = input.first(input.size() - std::min(input.size(), found->second.flow->input.size()));
                     if (input.empty())
                     {
                         break;
                     }
                 }
-                const auto size = pace::quic::quic_driver::try_read(wire.stream, pace::as_writable_bytes(input));
+                const auto size = quic::quic_driver::try_read(transport.stream, pace::as_writable_bytes(input), true);
                 if (!size)
                 {
                     break;
                 }
-                const auto now = static_cast<nghttp3_tstamp>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                                 std::chrono::steady_clock::now().time_since_epoch()
-                )
-                                                                 .count());
-                checked(
-                    nghttp3_conn_read_stream2(native, id, reinterpret_cast<uint8_t*>(bytes.data()), *size, !*size, now)
-                );
-                // The transport extends QUIC receive credit when try_read consumes the
-                // plaintext. QPACK dynamic decoding is disabled above.
-                progress = true;
-                if (!*size || wire.read_fin)
+                const std::string_view received(bytes.data(), *size);
+                const auto consumed = engine.read(id, received, !*size);
+                if (!resets.contains(id) && consumed)
                 {
-                    wire.read_fin = true;
+                    quic::quic_driver::credit(transport.stream, consumed);
+                }
+                progress = true;
+                if (!*size)
+                {
+                    transport.read_fin = true;
+                }
+                if (transport.read_fin || engine.blocked_input(id) || resets.contains(id))
+                {
                     break;
                 }
             }
         }
-        return progress;
+        if (draining && !goaway_queued)
+        {
+            engine.submit_goaway(highest_accepted + 4);
+            goaway_queued = true;
+        }
+        return process_resets() || progress;
     }
 
     bool flush()
     {
         bool progress = false;
-        for (auto& [id, wire] : transports)
+        for (auto& [id, transport] : transports)
         {
-            if (wire.blocked)
+            if (transport.blocked && !transport.write_fin)
             {
-                checked(nghttp3_conn_unblock_stream(native, id));
-                wire.blocked = false;
+                engine.block(id, false);
+                transport.blocked = false;
             }
         }
         for (unsigned batch = 0; batch < 256; ++batch)
         {
-            std::array<nghttp3_vec, 16> vectors{};
-            int64_t id = -1;
-            int fin = 0;
-            const auto count = nghttp3_conn_writev_stream(native, &id, &fin, vectors.data(), vectors.size());
-            checked(count);
-            if (id == -1)
+            const auto output = engine.write();
+            if (output.id < 0)
             {
                 break;
             }
-            auto& wire = transports.at(id);
+            auto& transport = transports.at(output.id);
             bool all = true;
             std::size_t written = 0;
-            for (nghttp3_ssize i = 0; i < count; ++i)
+            for (const auto chunk : std::span(output.chunks).first(output.count))
             {
-                if (!vectors[i].len)
+                if (chunk.empty())
                 {
                     continue;
                 }
-                const auto n = pace::quic::quic_driver::try_write(
-                    wire.stream,
-                    {reinterpret_cast<const std::byte*>(vectors[i].base), vectors[i].len}
-                );
-                written += n;
-                if (n < vectors[i].len)
+                const auto size = quic::quic_driver::try_write(transport.stream, pace::as_bytes(chunk));
+                written += size;
+                if (size < chunk.size())
                 {
                     all = false;
                     break;
                 }
             }
-            wire.written += written;
-            checked(nghttp3_conn_add_write_offset(native, id, written));
+            transport.written += written;
+            engine.advance(output.id, written);
             progress = progress || written != 0;
-            if (all && fin)
+            if (all && output.fin)
             {
-                wire.stream.finish_write();
-                wire.write_fin = true;
+                transport.stream.finish_write();
+                transport.write_fin = true;
+                engine.block(output.id, true);
                 progress = true;
             }
-            if (!all)
+            else if (!all)
             {
-                nghttp3_conn_block_stream(native, id);
-                wire.blocked = true;
+                engine.block(output.id, true);
+                transport.blocked = true;
             }
         }
-        return progress;
+        return process_resets() || progress;
+    }
+
+    bool drained() const
+    {
+        return streams.empty() && !engine.control_pending()
+               && std::ranges::all_of(
+                   transports,
+                   [](const auto& entry)
+                   {
+                       const auto& value = entry.second;
+                       return !value.stream.is_unidirectional() || !value.stream.is_local()
+                              || (!value.blocked && quic::quic_driver::pending_write_bytes(value.stream) == 0);
+                   }
+               );
     }
 
     std::vector<quic::stream> take_streams()
@@ -947,35 +1011,49 @@ struct session
     {
         for (auto it = transports.begin(); it != transports.end();)
         {
-            auto& [id, wire] = *it;
-            if (!wire.writable())
+            auto& [id, transport] = *it;
+            if (!transport.writable())
             {
-                if (wire.read_fin)
+                if (transport.read_fin)
                 {
-                    const auto result = nghttp3_conn_close_stream(native, id, NGHTTP3_H3_NO_ERROR);
-                    if (result != NGHTTP3_ERR_STREAM_NOT_FOUND)
-                    {
-                        checked(result);
-                    }
+                    engine.close(id, wire::no_error);
                     it = transports.erase(it);
                     continue;
                 }
                 ++it;
                 continue;
             }
-            const auto pending = pace::quic::quic_driver::pending_write_bytes(wire.stream);
-            // Both QUIC backends retain send buffers through the contiguous ACK
-            // frontier. nghttp3 retains body references until this frontier.
-            const auto acknowledged = wire.written - pending;
-            if (acknowledged > wire.acknowledged)
+            const auto pending = quic::quic_driver::pending_write_bytes(transport.stream);
+            const auto acknowledged = transport.written - pending;
+            if (acknowledged > transport.acknowledged)
             {
-                checked(nghttp3_conn_update_ack_offset(native, id, acknowledged));
-                wire.acknowledged = acknowledged;
+                engine.acknowledge(id, acknowledged);
+                transport.acknowledged = acknowledged;
             }
-            if (!wire.stream.is_unidirectional() && wire.read_fin && wire.write_fin && !pending)
+            if (transport.read_fin && transport.write_fin && !engine.blocked_input(id))
             {
-                checked(nghttp3_conn_close_stream(native, id, NGHTTP3_H3_NO_ERROR));
-                streams.erase(id);
+                if (auto found = streams.find(id); found != streams.end() && std::exchange(found->second.slot, false))
+                {
+                    --request_slots;
+                }
+            }
+            if (transport.read_fin && transport.write_fin && !pending && !engine.blocked_input(id))
+            {
+                if (auto found = streams.find(id); found != streams.end())
+                {
+                    buffered -= found->second.buffered;
+                    if (found->second.flow)
+                    {
+                        auto& flow = *found->second.flow;
+                        credit(this, id, std::exchange(flow.credit, 0) + flow.input.size());
+                        if (found->second.job && !found->second.job->done)
+                        {
+                            found->second.job->complete(std::move(found->second.response));
+                        }
+                    }
+                    streams.erase(found);
+                }
+                engine.close(id, wire::no_error);
                 it = transports.erase(it);
             }
             else
@@ -1070,17 +1148,22 @@ task<std::vector<http::response>> run_client(
         }
         co_return std::move(state.responses);
     }
+    catch (const wire::connection_error& error)
+    {
+        transport.close(error.code);
+        throw;
+    }
     catch (const std::system_error& error)
     {
         if (error.code() != std::errc::connection_aborted || !rejected())
         {
-            transport.close(NGHTTP3_H3_INTERNAL_ERROR);
+            transport.close(wire::internal_error);
             throw;
         }
     }
     catch (...)
     {
-        transport.close(NGHTTP3_H3_INTERNAL_ERROR);
+        transport.close(wire::internal_error);
         throw;
     }
     co_return std::move(state.responses);
@@ -1105,7 +1188,14 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
         std::move(handle),
         co_await this_task::cancellation()
     );
+    auto connection_info = std::make_shared<http::connection_info>();
+    connection_info->secure = true;
+    connection_info->server_name = quic::quic_driver::server_name(transport);
+    state.connection_info = std::move(connection_info);
+    state.handoff = handoff;
     state.dispatch = handoff ? nullptr : dispatch.get();
+    dispatch->connect_tunnels = !handoff;
+    dispatch->unsupported_extended_connect = 501;
     std::exception_ptr failure;
     dispatch->wake = [&] { pace::quic::quic_driver::wake(transport); };
     pace::http::close_http_dispatch close{*dispatch};
@@ -1125,6 +1215,10 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
             {
                 auto result = std::move(dispatch->completed.front());
                 dispatch->completed.pop_front();
+                if (auto body = state.handler_bodies.extract(result.id))
+                {
+                    state.buffered -= body.mapped();
+                }
                 auto found = state.streams.find(result.id);
                 if (found == state.streams.end())
                 {
@@ -1137,7 +1231,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 }
                 if (result.error && stream.replied)
                 {
-                    state.reset(result.id, NGHTTP3_H3_INTERNAL_ERROR, "HTTP/3 streamed response interrupted");
+                    state.reset(result.id, wire::internal_error, "HTTP/3 streamed response interrupted");
                 }
                 else if (!stream.flow || result.error)
                 {
@@ -1159,7 +1253,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                         continue;
                     }
                     auto& flow = *stream.flow;
-                    flow.credit = 0;
+                    session::credit(&state, id, std::exchange(flow.credit, 0));
                     if (flow.head && (!flow.suppress || flow.finished))
                     {
                         state.respond(id, std::move(*flow.head), true);
@@ -1167,7 +1261,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                     }
                     if (std::exchange(flow.resume, false) && std::exchange(flow.deferred, false))
                     {
-                        check(nghttp3_conn_resume_stream(state.native, id));
+                        state.engine.resume(id);
                     }
                 }
                 progress = true;
@@ -1204,10 +1298,19 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                     state.respond(id, http::response{.status = 425, .body = "Too Early\n"});
                     continue;
                 }
+                if (found->second.buffered)
+                {
+                    state.handler_bodies.emplace(id, std::exchange(found->second.buffered, 0));
+                }
                 dispatch->start(id, std::move(request), found->second.flow);
             }
             progress = state.flush() || progress;
             state.acknowledge();
+            if (state.draining && state.drained())
+            {
+                transport.close(wire::no_error);
+                break;
+            }
             if (handoff && dispatched && state.streams.empty())
             {
                 if (!accepted)
@@ -1234,9 +1337,14 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
             }
         }
     }
+    catch (const wire::connection_error& error)
+    {
+        transport.close(error.code);
+        failure = std::current_exception();
+    }
     catch (const std::system_error& error)
     {
-        transport.close(NGHTTP3_H3_NO_ERROR);
+        transport.close(wire::no_error);
         // A client may close immediately after receiving a rejection, before its
         // final transport ACK arrives. Never publish a successful handoff on EOF.
         const bool rejection_sent =
@@ -1252,7 +1360,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     }
     catch (...)
     {
-        transport.close(NGHTTP3_H3_INTERNAL_ERROR);
+        transport.close(wire::internal_error);
         failure = std::current_exception();
     }
     dispatch->close();
@@ -1271,6 +1379,7 @@ static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transp
     struct close_connection
     {
         Transport& connection;
+        std::uint64_t code = wire::no_error;
 
         explicit close_connection(Transport& transport)
             : connection(transport)
@@ -1282,7 +1391,7 @@ static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transp
 
         ~close_connection()
         {
-            connection.close(NGHTTP3_H3_NO_ERROR);
+            connection.close(code);
         }
     } close{transport};
 
@@ -1293,72 +1402,465 @@ static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transp
     const http::reset_pool_wake reset(pool);
 
     pool.wake = [&] { pace::quic::quic_driver::wake(transport); };
-    while (!pool.closing)
+    bool goaway_sent = false;
+    try
     {
-        pool.refresh();
-        if (pool.closing)
+        while (!pool.closing)
         {
-            break;
-        }
-        bool progress = state.receive(transport);
-        if (const auto limit = state.goaway)
-        {
-            pool.retire();
-            state.refuse_after_goaway(*limit);
-        }
-        for (auto it = state.streams.begin(); it != state.streams.end();)
-        {
-            const auto& [id, stream] = *it++;
-            if (stream.job->abandoned && !stream.job->done)
+            pool.refresh();
+            if (pool.closing)
             {
-                state.reset(id, NGHTTP3_H3_REQUEST_CANCELLED, "HTTP/3 request cancelled");
-                progress = true;
+                break;
             }
-        }
-        for (const auto& job : pool.jobs)
-        {
-            if (!job->submitted && !job->done && !job->abandoned)
+            bool progress = state.receive(transport);
+            if (const auto limit = state.goaway)
             {
-                if (!job->submit(
-                        [&]
-                        {
-                            auto headers = state.request_headers(job->authority, job->outgoing);
-                            auto stream = pace::quic::quic_driver::try_open_stream(transport);
-                            if (!stream)
-                            {
-                                return false;
-                            }
-                            state.submit_stream(std::move(*stream), std::move(headers), job->outgoing, 0, job);
-                            return true;
-                        }
-                    ))
+                pool.retire();
+                state.refuse_after_goaway(*limit);
+            }
+            for (auto it = state.streams.begin(); it != state.streams.end();)
+            {
+                const auto& [id, stream] = *it++;
+                if (stream.flow)
                 {
-                    break;
+                    session::credit(&state, id, std::exchange(stream.flow->credit, 0));
+                    if (std::exchange(stream.flow->resume, false) && std::exchange(stream.flow->deferred, false))
+                    {
+                        state.engine.resume(id);
+                    }
                 }
-                progress = true;
+                if (stream.job->abandoned && !stream.job->done)
+                {
+                    state.reset(id, wire::request_cancelled, "HTTP/3 request cancelled");
+                    progress = true;
+                }
+            }
+            for (const auto& job : pool.jobs)
+            {
+                if (!job->submitted && !job->done && !job->abandoned)
+                {
+                    if (state.streams.size() >= bounds.max_concurrent_streams)
+                    {
+                        break;
+                    }
+                    if (!job->outgoing.connect_protocol.empty())
+                    {
+                        if (!state.engine.settings_received())
+                        {
+                            continue;
+                        }
+                        if (!state.engine.extended_connect())
+                        {
+                            job->fail(
+                                std::make_exception_ptr(
+                                    http::protocol_error("HTTP/3 peer did not enable extended CONNECT")
+                                )
+                            );
+                            continue;
+                        }
+                    }
+                    if (!job->submit(
+                            [&]
+                            {
+                                auto headers = state.request_headers(job->authority, job->outgoing, job->flow.get());
+                                auto stream = pace::quic::quic_driver::try_open_stream(transport);
+                                if (!stream)
+                                {
+                                    return false;
+                                }
+                                state.submit_stream(std::move(*stream), std::move(headers), job->outgoing, 0, job);
+                                return true;
+                            }
+                        ))
+                    {
+                        break;
+                    }
+                    progress = true;
+                }
+            }
+            if (pool.drain_requested && pool.jobs.empty() && !goaway_sent)
+            {
+                state.engine.submit_goaway(0);
+                goaway_sent = true;
+            }
+            progress = state.flush() || progress;
+            state.acknowledge();
+            if (goaway_sent && state.drained())
+            {
+                break;
+            }
+            pool.refresh();
+            if (pool.closing)
+            {
+                break;
+            }
+            if (progress)
+            {
+                co_await pool.io.yield();
+            }
+            else
+            {
+                co_await pace::quic::quic_driver::wait_events(transport);
             }
         }
-        progress = state.flush() || progress;
-        state.acknowledge();
-        pool.refresh();
-        if (pool.closing)
-        {
-            break;
-        }
-        if (progress)
-        {
-            co_await pool.io.yield();
-        }
-        else
-        {
-            co_await pace::quic::quic_driver::wait_events(transport);
-        }
+    }
+    catch (const wire::connection_error& error)
+    {
+        close.code = error.code;
+        throw;
     }
 }
 
 task<void> drive_pool(http::pool_connection& pool, transport_connection transport, limits bounds)
 {
     co_await drive_pool_impl(pool, transport, bounds);
+}
+
+struct connection::impl : http::pool_connection
+{
+    std::string authority;
+    channel<bool> finished;
+    std::exception_ptr failure;
+
+    impl(io_context& context, std::string name, limits bounds)
+        : http::pool_connection(context)
+        , authority(std::move(name))
+        , finished(context, 1)
+        , body_limit(bounds.max_streamed_body_bytes)
+    {
+        capacity = bounds.max_concurrent_streams;
+        request_limit = bounds.max_requests_per_connection;
+    }
+
+    static std::shared_ptr<impl> start(transport_connection transport, std::string authority, limits bounds)
+    {
+        require_h3(transport);
+        if (!validation::valid_authority(authority))
+        {
+            throw std::invalid_argument("HTTP/3 requires an authority");
+        }
+        auto& io = transport.context();
+        auto state = std::make_shared<impl>(io, std::move(authority), validate_limits(bounds));
+        io.spawn(run(state, std::move(transport), bounds));
+        return state;
+    }
+
+    static task<void> run(std::shared_ptr<impl> self, transport_connection transport, limits bounds)
+    {
+        try
+        {
+            co_await task_access::bind(drive_pool_impl(*self, transport, bounds), self->stop.token());
+        }
+        catch (...)
+        {
+            self->failure = std::current_exception();
+        }
+        self->retired = true;
+        self->wake = {};
+        for (const auto& job : self->jobs)
+        {
+            if (!job->done)
+            {
+                job->fail(self->failure);
+            }
+        }
+        self->jobs.clear();
+        self->driver_finished = true;
+        self->finished.close();
+    }
+
+    static task<http::response> reply(const std::shared_ptr<http::pool_request>& job)
+    {
+        auto result = co_await job->reply.receive();
+        if (result)
+        {
+            co_return std::move(*result);
+        }
+        if (job->failure)
+        {
+            std::rethrow_exception(job->failure);
+        }
+        throw http::protocol_error(
+            job->reschedule ? "HTTP/3 connection retired before request submission"
+                            : "HTTP/3 connection closed before response"
+        );
+    }
+
+    static task<void> upload(http::stream_exchange& flow, request_stream& body)
+    {
+        try
+        {
+            if (body.upload)
+            {
+                for (auto chunk = co_await body.upload(); !chunk.empty(); chunk = co_await body.upload())
+                {
+                    co_await flow.write(chunk);
+                }
+            }
+            if (flow.declared && flow.remaining.value_or(0))
+            {
+                throw std::length_error("HTTP/3 upload shorter than its declared length");
+            }
+            flow.finished = flow.write_finished = true;
+            flow.resume = true;
+            flow.wake();
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::operation_canceled || !flow.closed || !flow.eof)
+            {
+                throw;
+            }
+        }
+    }
+
+    static channel<http::response>& enable_streaming(
+        const std::shared_ptr<impl>& self,
+        http::pool_request& job,
+        std::optional<std::size_t> content_length
+    )
+    {
+        if (!job.outgoing.body.empty() || (self->body_limit && content_length > self->body_limit))
+        {
+            throw std::invalid_argument("invalid HTTP/3 streaming upload");
+        }
+        job.flow = std::make_shared<http::stream_exchange>(
+            self->io,
+            http::streaming_handler{},
+            [owner = std::weak_ptr(self)]
+            {
+                if (const auto current = owner.lock())
+                {
+                    current->notify();
+                }
+            },
+            self->body_limit
+        );
+        job.flow->started = true;
+        job.flow->declared = content_length;
+        job.flow->remaining = content_length ? content_length : self->body_limit;
+        return job.flow->response_head.emplace(self->io, 1);
+    }
+
+    static void check_request(const std::shared_ptr<impl>& self)
+    {
+        if (!self || io_context::current() != &self->io || self->retired || self->closing || self->drain_requested)
+        {
+            throw std::logic_error("HTTP/3 connection is unavailable on this context");
+        }
+        if (self->issued >= self->request_limit)
+        {
+            throw std::length_error("HTTP/3 connection request limit");
+        }
+    }
+
+    struct client_tunnel
+    {
+        std::weak_ptr<impl> owner;
+        std::shared_ptr<http::pool_request> job;
+        http::stream_exchange::tunnel_stream stream;
+
+        client_tunnel(const std::shared_ptr<impl>& session, std::shared_ptr<http::pool_request> value)
+            : owner(session)
+            , job(std::move(value))
+            , stream{*job->flow, session->io}
+        {
+        }
+
+        client_tunnel(client_tunnel&&) noexcept = default;
+
+        ~client_tunnel()
+        {
+            close();
+        }
+
+        task<std::size_t> read_some(std::span<std::byte> bytes)
+        {
+            return stream.read_some(bytes);
+        }
+
+        task<void> write_all(std::span<const std::byte> bytes)
+        {
+            return stream.write_all(bytes);
+        }
+
+        task<void> shutdown_write()
+        {
+            return stream.shutdown_write();
+        }
+
+        io_context& context() const noexcept
+        {
+            return stream.context();
+        }
+
+        void close() noexcept
+        {
+            if (job && !job->done && !std::exchange(job->abandoned, true))
+            {
+                stream.close();
+                if (const auto session = owner.lock())
+                {
+                    session->notify();
+                }
+            }
+        }
+    };
+
+    static task<http::tunnel> connect_tunnel(std::shared_ptr<impl> self, http::request outgoing)
+    {
+        check_request(self);
+        (co_await this_task::cancellation()).throw_if_cancelled();
+        if (outgoing.method != "CONNECT")
+        {
+            throw std::invalid_argument("HTTP/3 tunnel requires CONNECT");
+        }
+        auto job = std::make_shared<http::pool_request>(self->io, std::move(outgoing), self->authority);
+        auto& response_head = enable_streaming(self, *job, {});
+        self->jobs.push_back(job);
+        ++self->issued;
+        self->notify();
+        client_tunnel stream(self, job);
+        const auto head = co_await response_head.receive();
+        if (!head)
+        {
+            (void)co_await reply(job);
+            throw http::protocol_error("HTTP/3 tunnel ended before its response head");
+        }
+        if (head->status >= 300)
+        {
+            throw std::system_error(
+                std::make_error_code(std::errc::permission_denied),
+                "HTTP/3 CONNECT returned " + std::to_string(head->status)
+            );
+        }
+        co_return http::tunnel::own(std::move(stream));
+    }
+
+    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
+    {
+        check_request(self);
+        (co_await this_task::cancellation()).throw_if_cancelled();
+        if (!body.receive && (body.upload || body.content_length || message.method == "CONNECT"))
+        {
+            throw std::invalid_argument("HTTP/3 streaming requires a response handler");
+        }
+        const auto job = std::make_shared<http::pool_request>(self->io, std::move(message), self->authority);
+        if (body.receive)
+        {
+            enable_streaming(self, *job, body.content_length);
+        }
+        self->jobs.push_back(job);
+        ++self->issued;
+        self->notify();
+        try
+        {
+            if (!job->flow)
+            {
+                co_return co_await reply(job);
+            }
+            auto& flow = *job->flow;
+            co_return co_await task_group::run(
+                [&](task_group& group) -> task<http::response>
+                {
+                    flow.cancellation.link(group.token());
+                    (void)group.spawn([&] { return task_access::bind(upload(flow, body), flow.cancellation.token()); });
+                    auto head = co_await flow.response_head->receive();
+                    if (head)
+                    {
+                        http::body_reader reader{[&flow] { return flow.read(); }, flow.trailers};
+                        co_await body.receive(*head, reader);
+                        while (!(co_await flow.read()).empty())
+                        {
+                        }
+                    }
+                    auto result = co_await reply(job);
+                    result.trailers = std::move(flow.trailers);
+                    co_return result;
+                }
+            );
+        }
+        catch (...)
+        {
+            job->abandoned = true;
+            self->notify();
+            throw;
+        }
+    }
+
+    static task<void> drain(std::shared_ptr<impl> self)
+    {
+        if (!self || io_context::current() != &self->io)
+        {
+            throw std::logic_error("HTTP/3 connection used outside its context");
+        }
+        self->drain_requested = true;
+        self->notify();
+        (void)co_await self->finished.receive();
+        if (self->failure)
+        {
+            std::rethrow_exception(self->failure);
+        }
+    }
+
+    std::optional<std::size_t> body_limit;
+    bool driver_finished = false;
+};
+
+connection::connection(transport_connection transport, std::string authority, limits bounds)
+    : state_(impl::start(std::move(transport), std::move(authority), bounds))
+{
+}
+
+connection::connection(connection&& other) noexcept = default;
+
+connection& connection::operator=(connection&& other) noexcept
+{
+    if (this != &other)
+    {
+        close();
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+
+connection::~connection()
+{
+    close();
+}
+
+task<http::response> connection::request(http::request outgoing)
+{
+    return impl::exchange(state_, std::move(outgoing), {});
+}
+
+task<http::response> connection::request(http::request outgoing, request_stream body)
+{
+    return impl::exchange(state_, std::move(outgoing), std::move(body));
+}
+
+task<http::tunnel> connection::open_tunnel(http::request outgoing)
+{
+    return impl::connect_tunnel(state_, std::move(outgoing));
+}
+
+task<void> connection::close_gracefully()
+{
+    return impl::drain(state_);
+}
+
+void connection::close() noexcept
+{
+    if (state_ && !state_->driver_finished)
+    {
+        state_->close();
+        state_->cancel();
+    }
+}
+
+bool connection::is_open() const noexcept
+{
+    return state_ && !state_->retired && !state_->closing && !state_->drain_requested;
 }
 
 handed_off_connection::handed_off_connection(transport_connection connection, std::vector<quic::stream> retained)
@@ -1497,7 +1999,7 @@ task<http::response> fetch_proxied(
             std::vector<http::request> requests;
             requests.push_back(std::move(request));
             auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
-            transport.close(NGHTTP3_H3_NO_ERROR);
+            transport.close(wire::no_error);
             co_return std::move(replies.front());
         }
     );
@@ -1530,7 +2032,7 @@ task<std::vector<http::response>> async_exchange(
 {
     session state(false, bounds);
     auto responses = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
-    transport.close(NGHTTP3_H3_NO_ERROR);
+    transport.close(wire::no_error);
     co_return responses;
 }
 
@@ -1553,7 +2055,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     }
     else
     {
-        transport.close(NGHTTP3_H3_NO_ERROR);
+        transport.close(wire::no_error);
     }
     co_return std::make_pair(std::move(response), std::move(next));
 }
@@ -1576,7 +2078,7 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
     {
         co_return handed_off_connection(std::move(transport), state.take_streams());
     }
-    transport.close(NGHTTP3_H3_NO_ERROR);
+    transport.close(wire::no_error);
     co_return std::nullopt;
 }
 

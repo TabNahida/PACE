@@ -1,4 +1,5 @@
-#ifdef PACE_HAS_HTTP2
+#include <pace/websocket/http3.hpp>
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 #include <pace/runtime/channel.hpp>
 #include <pace/websocket/http2.hpp>
 #endif
@@ -277,7 +278,7 @@ head parse_head(std::string_view bytes)
 }
 } // namespace
 
-#ifdef PACE_HAS_HTTP2
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 namespace
 {
 class h2_tunnel_cancelled : public std::system_error
@@ -410,7 +411,7 @@ struct basic_stream<Transport>::implementation
         {
             throw std::invalid_argument("invalid WebSocket role/limits");
         }
-#ifdef PACE_HAS_HTTP2
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
         if constexpr (std::is_same_v<Transport, h2_transport>)
         {
             upgraded = true;
@@ -1425,10 +1426,12 @@ task<void> message_stream<T>::shutdown_write()
     }
 }
 
-#ifdef PACE_HAS_HTTP2
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 namespace
 {
-std::vector<std::string> http2_protocols(const http::header_map& fields)
+using connect_handler = std::function<task<void>(basic_stream<h2_transport>&)>;
+
+std::vector<std::string> connect_protocols(const http::header_map& fields)
 {
     std::vector<std::string> protocols;
     for (const auto& field : fields)
@@ -1444,8 +1447,8 @@ std::vector<std::string> http2_protocols(const http::header_map& fields)
     return protocols;
 }
 
-task<void> accept_http2_stream(
-    const http2_handler& handle,
+task<void> accept_connect_stream(
+    const connect_handler& handle,
     const std::vector<std::string>& protocols,
     const std::function<bool(const upgrade_request&)>& authorize,
     limits bounds,
@@ -1466,7 +1469,7 @@ task<void> accept_http2_stream(
         offered{request.target, std::string(request.header("host")), std::string(request.header("origin")), {}};
     try
     {
-        offered.protocols = http2_protocols(request.headers);
+        offered.protocols = connect_protocols(request.headers);
     }
     catch (const std::exception&)
     {
@@ -1502,7 +1505,7 @@ task<void> accept_http2_stream(
         std::move(selected),
         std::move(cancellation)
     );
-    http2_stream socket(std::move(transport), role::server, bounds);
+    basic_stream<h2_transport> socket(std::move(transport), role::server, bounds);
     std::exception_ptr failure;
     try
     {
@@ -1522,12 +1525,12 @@ task<void> accept_http2_stream(
         std::rethrow_exception(failure);
     }
 }
-} // namespace
 
-task<void> connect_http2(
-    http2::connection& connection,
+template <class RequestStream, class Connection>
+task<void> connect_stream(
+    Connection& connection,
     std::string target,
-    http2_handler handle,
+    connect_handler handle,
     std::vector<std::string> protocols,
     limits bounds
 )
@@ -1535,7 +1538,7 @@ task<void> connect_http2(
     validate_protocols(protocols);
     if (!handle || target.empty() || target.front() != '/' || !clean(target) || target.find('#') != std::string::npos)
     {
-        throw std::invalid_argument("invalid HTTP/2 WebSocket request");
+        throw std::invalid_argument("invalid extended CONNECT WebSocket request");
     }
     http::request request;
     request.method = "CONNECT";
@@ -1556,7 +1559,7 @@ task<void> connect_http2(
         request.headers.push_back({"sec-websocket-protocol", std::move(list)});
     }
     channel<std::string> outgoing(this_context(), 1);
-    http2::request_stream body;
+    RequestStream body;
     body.upload = [&]() -> task<std::string>
     {
         auto chunk = co_await outgoing.receive();
@@ -1568,10 +1571,10 @@ task<void> connect_http2(
         {
             throw protocol_error(
                 1002,
-                "invalid HTTP/2 WebSocket response (status " + std::to_string(response.status) + ")"
+                "invalid extended CONNECT WebSocket response (status " + std::to_string(response.status) + ")"
             );
         }
-        const auto selected = http2_protocols(response.headers);
+        const auto selected = connect_protocols(response.headers);
         if (selected.size() > 1
             || (!selected.empty()
                 && std::find(protocols.begin(), protocols.end(), selected.front()) == protocols.end()))
@@ -1589,7 +1592,7 @@ task<void> connect_http2(
             selected.empty() ? std::string{} : selected.front(),
             std::move(cancellation)
         );
-        http2_stream socket(std::move(transport), role::client, bounds);
+        basic_stream<h2_transport> socket(std::move(transport), role::client, bounds);
         co_await handle(socket);
         socket.close();
         if (aborted)
@@ -1607,8 +1610,8 @@ task<void> connect_http2(
     }
 }
 
-http::streaming_handler accept_http2(
-    http2_handler handle,
+http::streaming_handler accept_connect(
+    connect_handler handle,
     std::vector<std::string> protocols,
     std::function<bool(const upgrade_request&)> authorize,
     limits bounds
@@ -1616,15 +1619,75 @@ http::streaming_handler accept_http2(
 {
     if (!handle)
     {
-        throw std::invalid_argument("HTTP/2 WebSocket needs a handler");
+        throw std::invalid_argument("WebSocket needs a handler");
     }
     validate_protocols(protocols);
     return [handle = std::move(handle),
             protocols = std::move(protocols),
             authorize = std::move(authorize),
             bounds](http::request request, http::body_reader& reader, http::body_writer& writer)
-    { return accept_http2_stream(handle, protocols, authorize, bounds, std::move(request), reader, writer); };
+    { return accept_connect_stream(handle, protocols, authorize, bounds, std::move(request), reader, writer); };
 }
+
+} // namespace
+
+#ifdef PACE_HAS_HTTP2
+task<void> connect_http2(
+    http2::connection& connection,
+    std::string target,
+    http2_handler handle,
+    std::vector<std::string> protocols,
+    limits bounds
+)
+{
+    return connect_stream<http2::request_stream>(
+        connection,
+        std::move(target),
+        std::move(handle),
+        std::move(protocols),
+        bounds
+    );
+}
+
+http::streaming_handler accept_http2(
+    http2_handler handle,
+    std::vector<std::string> protocols,
+    std::function<bool(const upgrade_request&)> authorize,
+    limits bounds
+)
+{
+    return accept_connect(std::move(handle), std::move(protocols), std::move(authorize), bounds);
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+task<void> connect_http3(
+    http3::connection& connection,
+    std::string target,
+    http3_handler handle,
+    std::vector<std::string> protocols,
+    limits bounds
+)
+{
+    return connect_stream<http3::request_stream>(
+        connection,
+        std::move(target),
+        std::move(handle),
+        std::move(protocols),
+        bounds
+    );
+}
+
+http::streaming_handler accept_http3(
+    http3_handler handle,
+    std::vector<std::string> protocols,
+    std::function<bool(const upgrade_request&)> authorize,
+    limits bounds
+)
+{
+    return accept_connect(std::move(handle), std::move(protocols), std::move(authorize), bounds);
+}
+#endif
 
 template class basic_stream<h2_transport>;
 #endif

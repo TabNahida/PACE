@@ -1,11 +1,11 @@
-<!-- source-hash: 7f1da47213aa -->
+<!-- source-hash: 4a4682f5d9ed -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
 
 QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加入 HTTP 分帧和 QPACK 头部压缩。请一层一层地构建：原始 UDP 数据报不是 QUIC，QUIC 流上的任意字节也不是 HTTP/3 消息。
 
-这两个模块都是可选的。`http3 = true` 会同时启用 QUIC 并获取 nghttp3。用 `quic_backend` config 选择 QUIC 后端：`"ngtcp2"`（默认）、`"openssl"` 或 `"native"`；Windows 上选择 `"native"`。
+这两个模块都是可选的。`http3 = true` 会同时启用 QUIC，默认使用原生 HTTP/3。用 `quic_backend` config 选择 QUIC 后端：`"ngtcp2"`（默认）、`"openssl"` 或 `"native"`；Windows 上选择 `"native"`。
 
 ## 从一个 HTTP/3 URL 开始
 
@@ -171,3 +171,9 @@ int main()
 在 QUIC 配套程序中，客户端读到回复的 FIN 之后仍保持存活，直到服务器看到它的确认：它会一直等待连接事件，直到两端都结束。收到 FIN 并不意味着远端发送方已经完成。
 
 下一章：[14. 静态文件与反向代理](14-gateway.zh.md)
+
+## 在一条连接上复用请求流
+
+需要同时上传和读取响应，或在请求之间保留连接时，用已验证的 QUIC 连接构造 `http3::connection`。
+用任务组并发运行多个 `request()`，或传入 `http3::request_stream` 来设置上传与接收回调。
+完成所有请求后等待 `close_gracefully()`。参见 [流式连接参考](../reference/http3/README.zh.md#connection-与-request_stream)。

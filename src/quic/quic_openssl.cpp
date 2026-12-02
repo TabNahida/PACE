@@ -462,6 +462,7 @@ struct stream_state
     std::shared_ptr<connection_state> owner;
     SSL* ssl;
     bool reading = false, writing = false, reset = false;
+    std::size_t peeked = 0, uncredited = 0;
 
     stream_state(std::shared_ptr<connection_state> parent, SSL* value)
         : owner(std::move(parent))
@@ -542,7 +543,7 @@ task<void> handshake(std::shared_ptr<connection_state> state, std::chrono::milli
     }
 }
 
-std::optional<std::size_t> read(stream_state& state, std::span<char> buffer)
+std::optional<std::size_t> read(stream_state& state, std::span<char> buffer, bool peek = false)
 {
     state.check();
     if (buffer.empty())
@@ -551,7 +552,8 @@ std::optional<std::size_t> read(stream_state& state, std::span<char> buffer)
     }
     ERR_clear_error();
     size_t count = 0;
-    const int result = SSL_read_ex(state.ssl, buffer.data(), buffer.size(), &count);
+    const int result = peek ? SSL_peek_ex(state.ssl, buffer.data(), buffer.size(), &count)
+                            : SSL_read_ex(state.ssl, buffer.data(), buffer.size(), &count);
     const int error = result == 1 ? SSL_ERROR_NONE : SSL_get_error(state.ssl, result);
     if (result == 1)
     {
@@ -675,6 +677,12 @@ bool connection::is_open() const noexcept
     }
     SSL_CONN_CLOSE_INFO info{};
     return !SSL_get_conn_close_info(state_->ssl, &info, sizeof(info));
+}
+
+std::string connection::server_name() const
+{
+    const auto* name = state_->ssl ? SSL_get_servername(state_->ssl, TLSEXT_NAMETYPE_host_name) : nullptr;
+    return name ? name : "";
 }
 
 std::string connection::selected_protocol() const
@@ -926,10 +934,39 @@ bool stream::is_reset() const noexcept
            || reset(SSL_get_stream_write_state(state_->ssl));
 }
 
-std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
+std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
 {
     guard operation(state_->reading);
-    return read(*state_, std::span<char>(reinterpret_cast<char*>(buffer.data()), buffer.size()));
+    if (state_->peeked)
+    {
+        return {};
+    }
+    auto count = read(*state_, std::span<char>(reinterpret_cast<char*>(buffer.data()), buffer.size()), defer_credit);
+    if (defer_credit && count)
+    {
+        state_->uncredited = state_->peeked = *count;
+    }
+    return count;
+}
+
+void stream::credit(std::size_t bytes)
+{
+    // OpenSSL retires QUIC credit in SSL_read_ex. Peek and retire an entire span once HTTP has consumed it.
+    state_->uncredited -= bytes;
+    if (state_->uncredited || !state_->peeked)
+    {
+        return;
+    }
+    std::array<char, 4096> discard{};
+    while (state_->peeked)
+    {
+        const auto count = read(*state_, std::span(discard).first(std::min(discard.size(), state_->peeked)));
+        if (!count || !*count)
+        {
+            throw std::logic_error("QUIC data disappeared after SSL_peek_ex");
+        }
+        state_->peeked -= *count;
+    }
 }
 
 std::size_t stream::try_write(std::span<const std::byte> bytes)

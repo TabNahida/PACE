@@ -234,6 +234,13 @@ bool connection::is_open() const noexcept
     return state_ && state_->open && state_->owner->open && !context().stopped();
 }
 
+std::string connection::server_name() const
+{
+    return state_ && state_->tls && state_->connected
+               ? std::string(pace::quic::quic_driver::server_name(std::as_const(*state_->tls)))
+               : std::string{};
+}
+
 std::string connection::selected_protocol() const
 {
     return state_ && state_->tls && state_->connected ? std::string(state_->tls->alpn()) : std::string{};

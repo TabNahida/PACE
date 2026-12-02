@@ -27,7 +27,9 @@
     {"name": "curl container", "version": "8.12.1", "source": "curlimages/curl Docker image", "suite": ["http2_peers.py"], "phase": "P7"},
     {"name": "Dante", "version": "1.4.4", "source": "https://www.inet.no/dante/", "suite": ["socks_peers.py"], "phase": "P7"},
     {"name": "3proxy", "version": "346880eb2e73836385e5f7648f738efcece580ac", "source": "https://github.com/3proxy/3proxy", "suite": ["socks_peers.py"], "phase": "P7"},
-    {"name": "h3spec", "version": "pin when the native HTTP/3 server lands", "source": "https://github.com/kazu-yamamoto/h3spec", "suite": [], "phase": "P8"},
+    {"name": "h3spec", "version": "0.1.15", "source": "https://github.com/kazu-yamamoto/h3spec", "suite": ["h3spec"], "phase": "P8"},
+    {"name": "curl HTTP/3", "version": "8.17.0", "source": "https://curl.se/download/", "suite": ["curl-h3"], "phase": "P8"},
+    {"name": "nginx QUIC", "version": "1.28.0", "source": "nginx Docker image", "suite": ["pace_quic_interop_endpoint"], "phase": "P8"},
     {"name": "masque-go", "version": "pin when CONNECT-UDP lands", "source": "https://github.com/quic-go/masque-go", "suite": [], "phase": "P8"}
   ]
 }

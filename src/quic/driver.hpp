@@ -25,9 +25,15 @@ struct quic_driver
     }
 
     template <class Stream>
-    static auto try_read(Stream& s, std::span<std::byte> bytes)
+    static auto try_read(Stream& s, std::span<std::byte> bytes, bool defer_credit = false)
     {
-        return s.try_read(bytes);
+        return s.try_read(bytes, defer_credit);
+    }
+
+    template <class Stream>
+    static void credit(Stream& s, std::size_t bytes)
+    {
+        s.credit(bytes);
     }
 
     template <class Stream>
@@ -35,6 +41,19 @@ struct quic_driver
     {
         return s.try_write(bytes);
     }
+
+    template <class Connection>
+    static auto server_name(const Connection& c)
+    {
+        return c.server_name();
+    }
+
+#ifdef PACE_HAS_NATIVE_TLS
+    static std::string_view server_name(const tls::handshake13& handshake)
+    {
+        return handshake.received_server_name();
+    }
+#endif
 
     template <class Connection>
     static auto try_open_stream(Connection& c, stream_type type = stream_type::bidirectional)

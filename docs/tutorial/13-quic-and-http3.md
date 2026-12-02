@@ -6,7 +6,7 @@ QUIC adds authenticated, reliable streams on top of UDP. HTTP/3 then adds HTTP f
 on those streams. Build one layer at a time: raw UDP datagrams are not QUIC, and arbitrary bytes on a QUIC stream are
 not HTTP/3 messages.
 
-Both modules are optional. `http3 = true` enables QUIC and fetches nghttp3. Select the QUIC backend with the
+Both modules are optional. `http3 = true` enables QUIC and defaults to native HTTP/3. Select the QUIC backend with the
 `quic_backend` config: `"ngtcp2"` (the default), `"openssl"` or `"native"`. On Windows select `"native"`.
 
 ## Start with one HTTP/3 URL
@@ -208,3 +208,10 @@ acknowledgements: it keeps waiting for connection events until both peers have f
 mean the remote sender is done.
 
 Next: [14. Static files and a reverse proxy](14-gateway.md)
+
+## Reuse one connection for independent requests
+
+To upload while reading the response or keep the connection open across requests, construct an `http3::connection`
+from the verified QUIC connection. Run several `request()` calls in a task group or pass an `http3::request_stream`
+with upload and receive callbacks. Await `close_gracefully()` after the requests complete.
+[Streaming connection reference](../reference/http3/README.md#connection-and-request_stream)

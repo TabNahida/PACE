@@ -1,5 +1,8 @@
 name: Native QUIC interop matrix
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        peer: [quic-go, ngtcp2, quiche, msquic, picoquic]
+        peer: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["quic-go","ngtcp2","quiche","msquic","picoquic"]' || '["quic-go","ngtcp2","quiche"]') }}
         role: [client, server]
     name: PACE ${{ matrix.role }} / ${{ matrix.peer }}
     steps:
@@ -69,10 +72,11 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tshark
           python3 -m venv "$RUNNER_TEMP/qir-venv"
           "$RUNNER_TEMP/qir-venv/bin/pip" install -r build/quic-interop-runner/requirements.txt
-      - name: Run all interoperability cases
+      - name: Run the pinned peers
         run: |
           "$RUNNER_TEMP/qir-venv/bin/python" tests/interop/quic/run_pair.py \
             --runner build/quic-interop-runner --peer "${{ matrix.peer }}" --role "${{ matrix.role }}" \
+            --tests "${{ github.event_name == 'workflow_dispatch' && 'onlyTests' || 'http3' }}" \
             --output qir-result
       - uses: actions/upload-artifact@v4
         if: always()

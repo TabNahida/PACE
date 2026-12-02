@@ -10,6 +10,11 @@
 #include <optional>
 #include <string>
 
+namespace pace::quic
+{
+struct quic_driver;
+} // namespace pace::quic
+
 namespace pace::tls
 {
 enum class encryption_level
@@ -110,6 +115,8 @@ public:
 
 private:
     friend class session;
+    friend struct quic::quic_driver;
+    std::string_view received_server_name() const noexcept;
     std::uint16_t peer_record_limit() const noexcept;
     void offer_tls12_fallback();
     struct implementation;

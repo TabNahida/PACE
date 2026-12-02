@@ -1,4 +1,4 @@
-<!-- source-hash: 219bfb94679c -->
+<!-- source-hash: 440a32db6b8f -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -97,7 +97,7 @@ int main()
 | [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | runtime | 启用任一 HTTP 时 | PACE：消息、路由 |
 | [HTTP/1.1](docs/reference/http1/README.zh.md) | `<pace/http1.hpp>` | net、http | `http1`，默认开启 | PACE |
 | [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | net、http | `http2 = true` | PACE 自研或 nghttp2 |
-| [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | nghttp3 |
+| [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | PACE 自研或 nghttp3 |
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：静态文件、反向代理、缓存、负载均衡 |
 

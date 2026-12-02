@@ -17,6 +17,7 @@ tlsfuzzer, h3spec against the native HTTP/3 server...).
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -60,7 +61,7 @@ def curl_supports(curl, feature):
 
 
 def curl_request(ports, endpoint, url_scheme, extra):
-    curl = tool("curl")
+    curl = tool("curl", "PACE_INTEROP_CURL")
     if endpoint not in ports:
         raise Skip(f"pace_interop_server has no {endpoint} endpoint in this build")
     base = f"{url_scheme}://localhost:{ports[endpoint]}"
@@ -99,7 +100,7 @@ def suite_curl_h2(ports):
 
 
 def suite_curl_h3(ports):
-    if not curl_supports(tool("curl"), "HTTP3"):
+    if not curl_supports(tool("curl", "PACE_INTEROP_CURL"), "HTTP3"):
         raise Skip("curl was built without HTTP/3")
     return curl_request(ports, "h3", "https", ["--http3-only"])
 
@@ -146,6 +147,19 @@ def suite_h2spec(ports):
     return {"exit": code, "summary": summary[-1] if summary else out.strip()[-200:]}
 
 
+def suite_h3spec(ports):
+    h3spec = tool("h3spec", "PACE_INTEROP_H3SPEC")
+    if "h3" not in ports:
+        raise Skip("pace_interop_server has no HTTP/3 endpoint in this build")
+    # h3spec 0.1.15 has no --strict flag. Require every HTTP/3 example to run and pass.
+    code, out, err = run([h3spec, "--no-validate", "--match", "HTTP/3 servers", "--timeout=5000",
+                          "127.0.0.1", str(ports["h3"])], timeout=180)
+    summary = re.search(r"^(\d+) examples, (\d+) failures?(?:, (\d+) pending)?$", out, re.MULTILINE)
+    expect(code == 0 and summary is not None and int(summary[1]) == 42 and int(summary[2]) == 0
+           and summary[3] is None, "h3spec failed or skipped cases:\n" + out + err)
+    return {"examples": int(summary[1])}
+
+
 SUITES = {
     "curl-http1": suite_curl_http1,
     "curl-https1": suite_curl_https1,
@@ -154,6 +168,7 @@ SUITES = {
     "curl-h3": suite_curl_h3,
     "openssl-tls": suite_openssl_tls,
     "h2spec": suite_h2spec,
+    "h3spec": suite_h3spec,
 }
 
 

@@ -66,6 +66,9 @@ if has_config("tests") then
             if name == "http2" and get_config("http2_backend") ~= "nghttp2" then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))
             end
+            if name == "http3" and get_config("http3_backend") ~= "nghttp3" then
+                add_files(path.join(pace_root, "tests/http3/native_tests.cpp"))
+            end
             if name == "quic" and native_tls then add_files(path.join(pace_root, "tests/quic/resumption_peer.cpp")) end
             if name == "quic" and native_quic then
                 add_files(path.join(pace_root, "tests/quic/wire_tests.cpp"), path.join(pace_root, "tests/quic/engine_tests.cpp"),

@@ -128,7 +128,7 @@ struct receive_window
 
 struct stream_buffer
 {
-    std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{};
+    std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
     assembler fragments;
     std::map<std::uint64_t, std::uint64_t> acknowledged_ranges;
     void acknowledge(std::uint64_t offset, std::size_t length);

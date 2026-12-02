@@ -274,11 +274,17 @@ bool stream::is_reset() const noexcept
     return state_->visit([](const auto& impl) -> bool { return pace::quic::quic_driver::is_reset(impl); });
 }
 
-std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
+std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
 {
     return state_->visit(
-        [&](auto& impl) -> std::optional<std::size_t> { return pace::quic::quic_driver::try_read(impl, buffer); }
+        [&](auto& impl) -> std::optional<std::size_t>
+        { return pace::quic::quic_driver::try_read(impl, buffer, defer_credit); }
     );
+}
+
+void stream::credit(std::size_t bytes)
+{
+    state_->visit([&](auto& impl) { pace::quic::quic_driver::credit(impl, bytes); });
 }
 
 std::size_t stream::try_write(std::span<const std::byte> bytes)
@@ -314,6 +320,11 @@ void stream::reset(std::uint64_t error) noexcept
         return;
     }
     state_->visit([&](auto& impl) -> void { return impl.reset(error); });
+}
+
+std::string connection::server_name() const
+{
+    return state_->visit([](const auto& impl) { return pace::quic::quic_driver::server_name(impl); });
 }
 
 std::string connection::selected_protocol() const

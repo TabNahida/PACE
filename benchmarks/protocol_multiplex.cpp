@@ -24,7 +24,7 @@ struct options
 {
     std::string protocol = "h2";
     unsigned handlers = 8, streams = 16, delay_ms = 10, batches = 5, body_bytes = 1024;
-    unsigned rtt_ms = 0, h2_window = 0;
+    unsigned rtt_ms = 0, h2_window = 0, header_fields = 0;
     std::filesystem::path certs = std::filesystem::path(__FILE__).parent_path().parent_path() / "tests/certs";
 };
 
@@ -81,6 +81,10 @@ options parse(int argc, char** argv)
         {
             result.h2_window = number(value, INT32_MAX);
         }
+        else if (key == "--header-fields")
+        {
+            result.header_fields = number(value, 64);
+        }
         else if (key == "--certs")
         {
             result.certs = value;
@@ -93,7 +97,7 @@ options parse(int argc, char** argv)
     if (!result.handlers || !result.streams || !result.batches
         || (result.protocol != "h2" && result.protocol != "h2tls" && result.protocol != "h3")
         || ((result.rtt_ms || result.h2_window) && result.protocol != "h2")
-        || (result.h2_window && result.h2_window < 65535))
+        || (result.h2_window && result.h2_window < 65535) || (result.header_fields && result.protocol != "h3"))
     {
         throw std::invalid_argument("invalid configuration");
     }
@@ -120,7 +124,28 @@ struct run_state
         }
         --active;
         const auto index = number(request.target.substr(1), config.streams);
-        co_return pace::http::response{.body = std::string(config.body_bytes, static_cast<char>('a' + index % 26))};
+        pace::http::response response{.body = std::string(config.body_bytes, static_cast<char>('a' + index % 26))};
+        for (unsigned field = 0; field < config.header_fields; ++field)
+        {
+            auto key = header_name(field);
+            const auto value = request.header(key);
+            if (value != header_value(field))
+            {
+                throw std::runtime_error("invalid request field");
+            }
+            response.headers.push_back({std::move(key), std::string(value)});
+        }
+        co_return response;
+    }
+
+    static std::string header_name(unsigned field)
+    {
+        return "x-benchmark-field-" + std::to_string(field);
+    }
+
+    static std::string header_value(unsigned field)
+    {
+        return "https://example.test/reusable/header/" + std::to_string(field) + "?token=0123456789abcdef0123456789";
     }
 
     std::vector<pace::http::request> requests() const
@@ -130,6 +155,10 @@ struct run_state
         {
             batch[i].method = "GET";
             batch[i].target = "/" + std::to_string(i);
+            for (unsigned field = 0; field < config.header_fields; ++field)
+            {
+                batch[i].headers.push_back({header_name(field), header_value(field)});
+            }
         }
         return batch;
     }
@@ -147,6 +176,13 @@ struct run_state
                 || replies[i].body != std::string(config.body_bytes, static_cast<char>('a' + i % 26)))
             {
                 throw std::runtime_error("invalid response");
+            }
+            for (unsigned field = 0; field < config.header_fields; ++field)
+            {
+                if (replies[i].headers.get(header_name(field)) != header_value(field))
+                {
+                    throw std::runtime_error("invalid response field");
+                }
             }
         }
         std::cout << config.protocol << ',' << config.handlers << ',' << config.streams << ',' << config.delay_ms << ','
@@ -368,16 +404,35 @@ pace::task<void> h3_client(pace::udp::endpoint endpoint, const pace::quic::conte
     bounds.max_concurrent_streams = state.config.streams;
     bounds.max_requests_per_connection = state.config.streams;
     bounds.max_concurrent_handlers = state.config.handlers;
+    bounds.max_requests_per_connection = static_cast<std::size_t>(state.config.streams) * state.config.batches;
+    pace::quic::connection transport(state.io, config);
+    co_await transport.connect(endpoint, "localhost");
+    pace::http3::connection connection(std::move(transport), "localhost", bounds);
     for (unsigned trial = 0; trial < state.config.batches; ++trial)
     {
-        pace::quic::connection connection(state.io, config);
-        co_await connection.connect(endpoint, "localhost");
         auto requests = state.requests();
         const auto begin = clock_type::now();
-        const auto replies =
-            co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(requests), bounds);
+        auto replies = co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<std::vector<pace::http::response>>
+            {
+                std::vector<pace::join_handle<pace::http::response>> pending;
+                pending.reserve(requests.size());
+                for (auto& request : requests)
+                {
+                    pending.push_back(group.spawn(connection.request(std::move(request))));
+                }
+                std::vector<pace::http::response> result;
+                result.reserve(pending.size());
+                for (auto& reply : pending)
+                {
+                    result.push_back(co_await reply);
+                }
+                co_return result;
+            }
+        );
         state.record(replies, begin, trial);
     }
+    connection.close();
     state.io.stop();
 }
 #endif

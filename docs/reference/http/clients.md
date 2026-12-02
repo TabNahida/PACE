@@ -25,7 +25,8 @@ also expose these operations.
 
 Each call opens its own connection, sends one request, reads one response and closes the connection. There is
 no redirect following, retry, cookie store, decompression or connection reuse between calls. For several
-requests on one connection, use the HTTP/1 [`connection_client`](../http1/client.md), a multiplexed [HTTP/2 connection](../http2/README.md) or `async_exchange` over [HTTP/3](../http3/README.md).
+requests on one connection, use the HTTP/1 [`connection_client`](../http1/client.md), a multiplexed [HTTP/2 connection](../http2/README.md) or an [HTTP/3 connection](../http3/README.md) with `request()` or `async_exchange()`. Use the
+explicit HTTP/3 connection for streaming callbacks and CONNECT tunnels.
 
 ## Synopsis
 

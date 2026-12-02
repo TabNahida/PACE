@@ -1060,6 +1060,10 @@
           "requires": null
         },
         {
+          "name": "pace::http3::connection",
+          "requires": null
+        },
+        {
           "name": "pace::http3::exchange_for_handoff",
           "requires": null
         },
@@ -1081,6 +1085,10 @@
         },
         {
           "name": "pace::http3::post",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::request_stream",
           "requires": null
         },
         {
@@ -1113,6 +1121,10 @@
           "requires": "PACE_HAS_HTTP2"
         },
         {
+          "name": "pace::websocket::accept_http3",
+          "requires": "PACE_HAS_HTTP3"
+        },
+        {
           "name": "pace::websocket::basic_stream",
           "requires": null
         },
@@ -1125,12 +1137,24 @@
           "requires": "PACE_HAS_HTTP2"
         },
         {
+          "name": "pace::websocket::connect_http3",
+          "requires": "PACE_HAS_HTTP3"
+        },
+        {
           "name": "pace::websocket::http2_handler",
           "requires": "PACE_HAS_HTTP2"
         },
         {
           "name": "pace::websocket::http2_stream",
           "requires": "PACE_HAS_HTTP2"
+        },
+        {
+          "name": "pace::websocket::http3_handler",
+          "requires": "PACE_HAS_HTTP3"
+        },
+        {
+          "name": "pace::websocket::http3_stream",
+          "requires": "PACE_HAS_HTTP3"
         },
         {
           "name": "pace::websocket::limits",

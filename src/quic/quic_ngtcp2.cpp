@@ -2,6 +2,7 @@
 #ifdef PACE_HAS_QUIC
 #include "net/socket_address.hpp"
 #include "quic/backends.hpp"
+#include "quic/driver.hpp"
 #ifdef PACE_QUIC_DUAL_DRIVER
 #define PACE_QUIC_IMPL quic_ng
 #else
@@ -222,7 +223,7 @@ struct stream_buffer
     std::deque<chunk> sending;
     uint64_t total = 0, submitted = 0, acknowledged = 0;
     bool fin = false, finish = false, fin_sent = false, reset = false, closed = false;
-    std::size_t unread = 0;
+    std::size_t unread = 0, uncredited = 0;
     bool retained = false, queued = false, early = false;
 
     explicit stream_buffer(int64_t value)
@@ -410,7 +411,7 @@ struct connection_state : std::enable_shared_from_this<connection_state>
                 if (conn && open)
                 {
                     credited = true;
-                    ngtcp2_conn_extend_max_offset(conn, it->second->unread);
+                    ngtcp2_conn_extend_max_offset(conn, it->second->unread + it->second->uncredited);
                     if ((it->first & 1) != server())
                     {
                         if (it->first & 2)
@@ -1574,7 +1575,7 @@ std::shared_ptr<stream_state> accept_stream(const std::shared_ptr<connection_sta
     return result;
 }
 
-std::optional<std::size_t> read(stream_state& state, std::span<char> bytes)
+std::optional<std::size_t> read(stream_state& state, std::span<char> bytes, bool defer_credit = false)
 {
     state.check();
     auto& stream = state.buffer;
@@ -1600,9 +1601,16 @@ std::optional<std::size_t> read(stream_state& state, std::span<char> bytes)
         stream.received.pop_front();
         stream.read_offset = 0;
     }
-    ngtcp2_conn_extend_max_stream_offset(state.owner->conn, stream.id, count);
-    ngtcp2_conn_extend_max_offset(state.owner->conn, count);
-    state.owner->schedule();
+    if (defer_credit)
+    {
+        stream.uncredited += count;
+    }
+    else
+    {
+        ngtcp2_conn_extend_max_stream_offset(state.owner->conn, stream.id, count);
+        ngtcp2_conn_extend_max_offset(state.owner->conn, count);
+        state.owner->schedule();
+    }
     return count;
 }
 
@@ -1663,6 +1671,18 @@ io_context& connection::context() const noexcept
 bool connection::is_open() const noexcept
 {
     return state_ && state_->open && state_->owner->open && !state_->owner->io.stopped();
+}
+
+std::string connection::server_name() const
+{
+#ifdef PACE_HAS_NATIVE_TLS
+    if (state_->native)
+    {
+        return std::string(pace::quic::quic_driver::server_name(std::as_const(state_->native->engine)));
+    }
+#endif
+    const auto* name = state_->ssl ? SSL_get_servername(state_->ssl, TLSEXT_NAMETYPE_host_name) : nullptr;
+    return name ? name : "";
 }
 
 std::string connection::selected_protocol() const
@@ -1872,10 +1892,23 @@ bool stream::is_reset() const noexcept
     return state_->buffer.reset;
 }
 
-std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
+std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
 {
     guard operation(state_->reading);
-    return read(*state_, std::span<char>(reinterpret_cast<char*>(buffer.data()), buffer.size()));
+    return read(*state_, std::span<char>(reinterpret_cast<char*>(buffer.data()), buffer.size()), defer_credit);
+}
+
+void stream::credit(std::size_t bytes)
+{
+    auto& stream = state_->buffer;
+    if (stream.reset)
+    {
+        return;
+    }
+    stream.uncredited -= bytes;
+    ngtcp2_conn_extend_max_stream_offset(state_->owner->conn, stream.id, bytes);
+    ngtcp2_conn_extend_max_offset(state_->owner->conn, bytes);
+    state_->owner->schedule();
 }
 
 std::size_t stream::try_write(std::span<const std::byte> bytes)

@@ -78,7 +78,7 @@ struct handshake13::implementation
     std::map<group, std::unique_ptr<key_exchange>> shares;
     std::optional<cipher> suite;
     signature selected_signature = signature::ecdsa_p256_sha256; // Chosen during negotiation.
-    std::string selected_alpn;
+    std::string selected_alpn, received_sni;
     std::optional<buffer> remote_parameters;
     bool offer_tls12 = false;
     bool rejected_early_before_retry = false;
@@ -1086,6 +1086,7 @@ struct handshake13::implementation
         {
             scope = resumption_scope(sni, selected_alpn, configuration, ech_inner);
         }
+        received_sni = sni;
         choose_psk(offer, message, dhe);
         auto agreement = key_exchange::accept(*g, keys.at(*g));
         record(message);
@@ -1727,6 +1728,11 @@ crypto::bytes handshake13::traffic_secret(encryption_level level, crypto::direct
         throw std::logic_error("TLS traffic keys unavailable");
     }
     return secret;
+}
+
+std::string_view handshake13::received_server_name() const noexcept
+{
+    return impl_->received_sni;
 }
 
 std::string_view handshake13::alpn() const noexcept

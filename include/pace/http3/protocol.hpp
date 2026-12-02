@@ -3,6 +3,7 @@
 #include <pace/proxy/chain.hpp>
 #endif
 
+#include <pace/http/body.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/quic/connection.hpp>
 
@@ -42,6 +43,52 @@ struct limits
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;
 #endif
+    /// Connection-wide limit on incoming buffered request or response bodies.
+    std::size_t max_buffered_body_bytes = std::size_t{32} * 1024 * 1024;
+    /// Dynamic table capacity in each QPACK direction. Zero disables dynamic compression.
+    std::size_t max_qpack_table_bytes = 4096;
+    /// Maximum number of streams awaiting peer QPACK insertions.
+    std::size_t max_qpack_blocked_streams = 16;
+    /// Maximum bytes retained across streams awaiting QPACK insertions.
+    std::size_t max_qpack_blocked_bytes = std::size_t{256} * 1024;
+    /// Bound per critical input buffer and for queued critical output.
+    std::size_t max_control_bytes = std::size_t{64} * 1024;
+    /// Maximum peer-induced resets and refused streams per second.
+    std::size_t max_peer_resets_per_second = 100;
+};
+
+/// Upload and response callbacks run concurrently on the owning context. An empty upload chunk ends input.
+struct request_stream
+{
+    std::function<task<std::string>()> upload;
+    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    std::optional<std::size_t> content_length;
+};
+
+/// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3".
+class connection
+{
+public:
+    explicit connection(transport_connection transport, std::string authority, limits bounds = {});
+    connection(connection&&) noexcept;
+    connection& operator=(connection&&) noexcept;
+    ~connection();
+
+    /// Independent calls can run concurrently on the owning context.
+    task<http::response> request(http::request outgoing);
+    /// Streams the response to the callback and returns its metadata and trailers.
+    task<http::response> request(http::request outgoing, request_stream body);
+    /// Opens a classic or extended CONNECT byte stream.
+    task<http::tunnel> open_tunnel(http::request outgoing);
+
+    /// Declines new requests, finishes the active streams, sends GOAWAY and closes.
+    task<void> close_gracefully();
+    void close() noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
+
+private:
+    struct impl;
+    std::shared_ptr<impl> state_;
 };
 
 /// Owns the negotiated QUIC connection and keeps HTTP/3's critical streams open during

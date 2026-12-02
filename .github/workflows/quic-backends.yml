@@ -22,9 +22,11 @@ jobs:
         compiler: [gcc-15, gcc-16, clang-21]
         backend: [openssl, ngtcp2, native]
         http2_backend: [native]
+        http3_backend: [native]
         include:
-          - {compiler: clang-21, backend: native, http2_backend: nghttp2}
-    name: ${{ matrix.compiler }} / ${{ matrix.backend }} / HTTP/2 ${{ matrix.http2_backend || 'native' }} / C++20
+          - {compiler: clang-21, backend: native, http2_backend: nghttp2, http3_backend: native}
+          - {compiler: clang-21, backend: native, http2_backend: native, http3_backend: nghttp3}
+    name: ${{ matrix.compiler }} / ${{ matrix.backend }} / HTTP/2 ${{ matrix.http2_backend || 'native' }} / HTTP/3 ${{ matrix.http3_backend }} / C++20
     steps:
       - uses: actions/checkout@v4
       - name: Install selected GCC
@@ -61,22 +63,22 @@ jobs:
           xmake-version: '3.1.1'
           actions-cache-folder: '.xmake-cache'
           package-cache: true
-          package-cache-key: quic-${{ matrix.compiler }}-${{ matrix.backend }}-${{ matrix.http2_backend || 'native' }}
+          package-cache-key: quic-${{ matrix.compiler }}-${{ matrix.backend }}-${{ matrix.http2_backend }}-${{ matrix.http3_backend }}
       - name: Record compiler versions
         run: |
           "$PACE_CXX" --version
           xmake --version
       - name: Configure all protocols
-        run: xmake f -P . -c -m release --http2_backend=${{ matrix.http2_backend || 'native' }} --toolchain="$PACE_TOOLCHAIN" --cc="$PACE_CC" --cxx="$PACE_CXX" --ld="$PACE_CXX" --cxxstandard=cxx20 --quic_backend=${{ matrix.backend }} --http1=y --websocket=y --tls=y --native_tls=y --dns=y --quic=y --http2=y --http3=y --tests=y --examples=y -y
+        run: xmake f -P . -c -m release --http2_backend=${{ matrix.http2_backend }} --http3_backend=${{ matrix.http3_backend }} --toolchain="$PACE_TOOLCHAIN" --cc="$PACE_CC" --cxx="$PACE_CXX" --ld="$PACE_CXX" --cxxstandard=cxx20 --quic_backend=${{ matrix.backend }} --http1=y --websocket=y --tls=y --native_tls=y --dns=y --quic=y --http2=y --http3=y --tests=y --examples=y -y
       - name: Build
         run: xmake -P . -y
       - name: Test protocols and tutorials
         run: xmake test -P . -v
       - name: Exercise native QUIC failover over two Linux interfaces
-        if: matrix.compiler == 'clang-21' && matrix.backend == 'native' && matrix.http2_backend == 'native'
+        if: matrix.compiler == 'clang-21' && matrix.backend == 'native' && matrix.http2_backend == 'native' && matrix.http3_backend == 'native'
         run: sudo python3 tests/quic/multipath_netns.py build/linux/x86_64/release/pace_quic_tests
       - name: Check out the P6 qlog CDDL (main schema 15 and QUIC events 14)
-        if: matrix.compiler == 'clang-21' && matrix.backend == 'native' && matrix.http2_backend == 'native'
+        if: matrix.compiler == 'clang-21' && matrix.backend == 'native' && matrix.http2_backend == 'native' && matrix.http3_backend == 'native'
         uses: actions/checkout@v4
         with:
           repository: quicwg/qlog
@@ -84,13 +86,13 @@ jobs:
           path: build/qlog-schemas
           persist-credentials: false
       - name: Validate native JSON sequences against IETF CDDL
-        if: matrix.compiler == 'clang-21' && matrix.backend == 'native' && matrix.http2_backend == 'native'
+        if: matrix.compiler == 'clang-21' && matrix.backend == 'native' && matrix.http2_backend == 'native' && matrix.http3_backend == 'native'
         run: |
           python3 -m venv "$RUNNER_TEMP/qlog-venv"
           "$RUNNER_TEMP/qlog-venv/bin/pip" install pycddl==0.6.4 cbor2==5.9.0
           "$RUNNER_TEMP/qlog-venv/bin/python" tests/quic/check_qlog.py build/linux/x86_64/release/pace_quic_tests build/qlog-schemas
       - uses: actions/upload-artifact@v4
-        if: matrix.compiler == 'clang-21' && matrix.http2_backend == 'native'
+        if: matrix.compiler == 'clang-21' && matrix.http2_backend == 'native' && matrix.http3_backend == 'native'
         with:
           name: quic-peer-${{ matrix.compiler }}-${{ matrix.backend }}
           path: build/linux/x86_64/release/pace_quic_tests

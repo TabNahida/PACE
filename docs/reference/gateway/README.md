@@ -368,3 +368,10 @@ The static ETag hash is adapted from [xxHash 0.8.3](https://github.com/Cyan4973/
 - [HTTP/1 application](../http1/app.md), [routing](../http/router.md), [HTTP/1 server](../http1/server.md)
 - [Gateway performance](../../performance/http-gateway.md)
 - Tutorial: [gateway](../../tutorial/14-gateway.md), [workers and threads](../../tutorial/08-workers-and-threads.md)
+
+## HTTP/3 ingress
+
+Pass the shared `http::router` to `http3::serve()` to use the same path and virtual-host configuration
+over QUIC. The router returns 421 when the authority and QUIC SNI select different virtual hosts.
+A streaming CONNECT route can accept a duplex tunnel with `body_writer::accept_tunnel()`.
+[HTTP/3 reference](../http3/README.md)

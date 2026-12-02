@@ -1,4 +1,4 @@
-<!-- source-hash: 8276dec3b695 -->
+<!-- source-hash: 3a31f9fca2e1 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -309,3 +309,10 @@ struct cache_statistics
 - [HTTP/1 应用](../http1/app.zh.md)、[路由](../http/router.zh.md)、[HTTP/1 服务器](../http1/server.zh.md)
 - [网关性能](../../performance/http-gateway.zh.md)
 - 教程：[网关](../../tutorial/14-gateway.zh.md)、[worker 与线程](../../tutorial/08-workers-and-threads.zh.md)
+
+## HTTP/3 入口
+
+将共用的 `http::router` 交给 `http3::serve()`，可通过 QUIC 提供相同的路径和虚拟主机配置。
+如果请求 authority 与 QUIC SNI 指向不同的虚拟主机，路由器返回 421。流式 CONNECT 路由可使用
+`body_writer::accept_tunnel()` 接受双工隧道。
+[HTTP/3 参考](../http3/README.zh.md)

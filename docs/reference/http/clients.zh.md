@@ -1,4 +1,4 @@
-<!-- source-hash: 8ed2fe2bdeb5 -->
+<!-- source-hash: f6cad42bbc9c -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -21,7 +21,7 @@ HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QU
 | POST | `post(url, body, content_type)` | `co_await async_post(url, body, content_type)` |
 | 任意请求 | `fetch(url, request)` | `co_await async_fetch(url, request)` |
 
-每次调用都打开自己的连接，发送一个请求，读取一个响应，然后关闭连接。不跟随重定向，不重试，不走代理，不保存 Cookie，不解压，调用之间也不复用连接。要在一条连接上发多个请求，请使用 HTTP/1 的 [`connection_client`](../http1/client.zh.md)，在 [HTTP/2](../http2/README.zh.md) 连接上使用 `connection::request()`，或在 [HTTP/3](../http3/README.zh.md) 连接上使用 `async_exchange`。
+每次调用都打开自己的连接，发送一个请求，读取一个响应，然后关闭连接。不跟随重定向，不重试，不走代理，不保存 Cookie，不解压，调用之间也不复用连接。要在一条连接上发多个请求，请使用 HTTP/1 的 [`connection_client`](../http1/client.zh.md)，在 [HTTP/2](../http2/README.zh.md) 连接上使用 `connection::request()`，或在 [HTTP/3](../http3/README.zh.md) 连接上使用 `request()` 或 `async_exchange()`。流式回调和 CONNECT 隧道使用显式 HTTP/3 连接。
 
 ## 概要
 

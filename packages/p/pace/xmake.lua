@@ -31,7 +31,8 @@ package("pace")
     add_configs("quic_backend", {description = "QUIC transport; native also runs on Windows.", default = "ngtcp2", values = {"ngtcp2", "openssl", "native"}})
     add_configs("http2", {description = "HTTP/2.", default = false, type = "boolean"})
     add_configs("http2_backend", {description = "HTTP/2 engine.", default = "native", values = {"native", "nghttp2"}})
-    add_configs("http3", {description = "HTTP/3 with nghttp3.", default = false, type = "boolean"})
+    add_configs("http3", {description = "HTTP/3.", default = false, type = "boolean"})
+    add_configs("http3_backend", {description = "HTTP/3 engine.", default = "native", values = {"native", "nghttp3"}})
     add_configs("crypto", {description = "Cryptographic provider.", default = "openssl", values = {"openssl", "aws-lc"}})
     add_configs("certificate_compression", {description = "Native TLS 1.3 certificate compression codec.", default = "none", values = {"none", "zlib", "brotli"}})
     add_configs("uring", {description = "Linux io_uring readiness backend.", default = false, type = "boolean"})
@@ -71,7 +72,7 @@ package("pace")
         if package:config("http2") and package:config("http2_backend") == "nghttp2" then
             package:add("deps", "nghttp2 1.70.0")
         end
-        if package:config("http3") then
+        if package:config("http3") and package:config("http3_backend") == "nghttp3" then
             package:add("deps", "nghttp3 v1.18.0")
         end
         if package:config("uring") then
@@ -103,7 +104,7 @@ package("pace")
             tls_native = native_tls,
             crypto = crypto,
         }
-        for _, name in ipairs({"module", "http_client", "http3", "http1", "websocket", "proxy", "http2", "quic", "dns_encrypted", "dns", "tls",
+        for _, name in ipairs({"module", "http_client", "websocket", "http1", "http3", "proxy", "http2", "quic", "dns_encrypted", "dns", "tls",
                                "tls_native", "crypto"}) do
             if enabled[name] then
                 package:add("links", "pace_" .. name)
@@ -162,7 +163,7 @@ package("pace")
             components = false,
             scaling = false,
         }
-        for _, name in ipairs({"http_client", "http1", "websocket", "tls", "native_tls", "dns", "quic", "quic_backend", "http2", "http2_backend", "http3",
+        for _, name in ipairs({"http_client", "http1", "websocket", "tls", "native_tls", "dns", "quic", "quic_backend", "http2", "http2_backend", "http3", "http3_backend",
                                "proxy", "socks5_gssapi", "crypto", "certificate_compression", "uring", "modules", "profiling"}) do
             configs[name] = package:config(name)
         end

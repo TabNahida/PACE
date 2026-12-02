@@ -1,0 +1,261 @@
+#include "http/field_compression.hpp"
+
+#include <array>
+#include <limits>
+
+namespace pace::http::compression
+{
+namespace
+{
+struct huffman_code
+{
+    std::uint32_t bits;
+    unsigned length;
+};
+
+constexpr std::array<huffman_code, 257> huffman_codes{{
+    {0x1ff8, 13},    {0x7fffd8, 23},   {0xfffffe2, 28}, {0xfffffe3, 28}, {0xfffffe4, 28},  {0xfffffe5, 28},
+    {0xfffffe6, 28}, {0xfffffe7, 28},  {0xfffffe8, 28}, {0xffffea, 24},  {0x3ffffffc, 30}, {0xfffffe9, 28},
+    {0xfffffea, 28}, {0x3ffffffd, 30}, {0xfffffeb, 28}, {0xfffffec, 28}, {0xfffffed, 28},  {0xfffffee, 28},
+    {0xfffffef, 28}, {0xffffff0, 28},  {0xffffff1, 28}, {0xffffff2, 28}, {0x3ffffffe, 30}, {0xffffff3, 28},
+    {0xffffff4, 28}, {0xffffff5, 28},  {0xffffff6, 28}, {0xffffff7, 28}, {0xffffff8, 28},  {0xffffff9, 28},
+    {0xffffffa, 28}, {0xffffffb, 28},  {0x14, 6},       {0x3f8, 10},     {0x3f9, 10},      {0xffa, 12},
+    {0x1ff9, 13},    {0x15, 6},        {0xf8, 8},       {0x7fa, 11},     {0x3fa, 10},      {0x3fb, 10},
+    {0xf9, 8},       {0x7fb, 11},      {0xfa, 8},       {0x16, 6},       {0x17, 6},        {0x18, 6},
+    {0x0, 5},        {0x1, 5},         {0x2, 5},        {0x19, 6},       {0x1a, 6},        {0x1b, 6},
+    {0x1c, 6},       {0x1d, 6},        {0x1e, 6},       {0x1f, 6},       {0x5c, 7},        {0xfb, 8},
+    {0x7ffc, 15},    {0x20, 6},        {0xffb, 12},     {0x3fc, 10},     {0x1ffa, 13},     {0x21, 6},
+    {0x5d, 7},       {0x5e, 7},        {0x5f, 7},       {0x60, 7},       {0x61, 7},        {0x62, 7},
+    {0x63, 7},       {0x64, 7},        {0x65, 7},       {0x66, 7},       {0x67, 7},        {0x68, 7},
+    {0x69, 7},       {0x6a, 7},        {0x6b, 7},       {0x6c, 7},       {0x6d, 7},        {0x6e, 7},
+    {0x6f, 7},       {0x70, 7},        {0x71, 7},       {0x72, 7},       {0xfc, 8},        {0x73, 7},
+    {0xfd, 8},       {0x1ffb, 13},     {0x7fff0, 19},   {0x1ffc, 13},    {0x3ffc, 14},     {0x22, 6},
+    {0x7ffd, 15},    {0x3, 5},         {0x23, 6},       {0x4, 5},        {0x24, 6},        {0x5, 5},
+    {0x25, 6},       {0x26, 6},        {0x27, 6},       {0x6, 5},        {0x74, 7},        {0x75, 7},
+    {0x28, 6},       {0x29, 6},        {0x2a, 6},       {0x7, 5},        {0x2b, 6},        {0x76, 7},
+    {0x2c, 6},       {0x8, 5},         {0x9, 5},        {0x2d, 6},       {0x77, 7},        {0x78, 7},
+    {0x79, 7},       {0x7a, 7},        {0x7b, 7},       {0x7ffe, 15},    {0x7fc, 11},      {0x3ffd, 14},
+    {0x1ffd, 13},    {0xffffffc, 28},  {0xfffe6, 20},   {0x3fffd2, 22},  {0xfffe7, 20},    {0xfffe8, 20},
+    {0x3fffd3, 22},  {0x3fffd4, 22},   {0x3fffd5, 22},  {0x7fffd9, 23},  {0x3fffd6, 22},   {0x7fffda, 23},
+    {0x7fffdb, 23},  {0x7fffdc, 23},   {0x7fffdd, 23},  {0x7fffde, 23},  {0xffffeb, 24},   {0x7fffdf, 23},
+    {0xffffec, 24},  {0xffffed, 24},   {0x3fffd7, 22},  {0x7fffe0, 23},  {0xffffee, 24},   {0x7fffe1, 23},
+    {0x7fffe2, 23},  {0x7fffe3, 23},   {0x7fffe4, 23},  {0x1fffdc, 21},  {0x3fffd8, 22},   {0x7fffe5, 23},
+    {0x3fffd9, 22},  {0x7fffe6, 23},   {0x7fffe7, 23},  {0xffffef, 24},  {0x3fffda, 22},   {0x1fffdd, 21},
+    {0xfffe9, 20},   {0x3fffdb, 22},   {0x3fffdc, 22},  {0x7fffe8, 23},  {0x7fffe9, 23},   {0x1fffde, 21},
+    {0x7fffea, 23},  {0x3fffdd, 22},   {0x3fffde, 22},  {0xfffff0, 24},  {0x1fffdf, 21},   {0x3fffdf, 22},
+    {0x7fffeb, 23},  {0x7fffec, 23},   {0x1fffe0, 21},  {0x1fffe1, 21},  {0x3fffe0, 22},   {0x1fffe2, 21},
+    {0x7fffed, 23},  {0x3fffe1, 22},   {0x7fffee, 23},  {0x7fffef, 23},  {0xfffea, 20},    {0x3fffe2, 22},
+    {0x3fffe3, 22},  {0x3fffe4, 22},   {0x7ffff0, 23},  {0x3fffe5, 22},  {0x3fffe6, 22},   {0x7ffff1, 23},
+    {0x3ffffe0, 26}, {0x3ffffe1, 26},  {0xfffeb, 20},   {0x7fff1, 19},   {0x3fffe7, 22},   {0x7ffff2, 23},
+    {0x3fffe8, 22},  {0x1ffffec, 25},  {0x3ffffe2, 26}, {0x3ffffe3, 26}, {0x3ffffe4, 26},  {0x7ffffde, 27},
+    {0x7ffffdf, 27}, {0x3ffffe5, 26},  {0xfffff1, 24},  {0x1ffffed, 25}, {0x7fff2, 19},    {0x1fffe3, 21},
+    {0x3ffffe6, 26}, {0x7ffffe0, 27},  {0x7ffffe1, 27}, {0x3ffffe7, 26}, {0x7ffffe2, 27},  {0xfffff2, 24},
+    {0x1fffe4, 21},  {0x1fffe5, 21},   {0x3ffffe8, 26}, {0x3ffffe9, 26}, {0xffffffd, 28},  {0x7ffffe3, 27},
+    {0x7ffffe4, 27}, {0x7ffffe5, 27},  {0xfffec, 20},   {0xfffff3, 24},  {0xfffed, 20},    {0x1fffe6, 21},
+    {0x3fffe9, 22},  {0x1fffe7, 21},   {0x1fffe8, 21},  {0x7ffff3, 23},  {0x3fffea, 22},   {0x3fffeb, 22},
+    {0x1ffffee, 25}, {0x1ffffef, 25},  {0xfffff4, 24},  {0xfffff5, 24},  {0x3ffffea, 26},  {0x7ffff4, 23},
+    {0x3ffffeb, 26}, {0x7ffffe6, 27},  {0x3ffffec, 26}, {0x3ffffed, 26}, {0x7ffffe7, 27},  {0x7ffffe8, 27},
+    {0x7ffffe9, 27}, {0x7ffffea, 27},  {0x7ffffeb, 27}, {0xffffffe, 28}, {0x7ffffec, 27},  {0x7ffffed, 27},
+    {0x7ffffee, 27}, {0x7ffffef, 27},  {0x7fffff0, 27}, {0x3ffffee, 26}, {0x3fffffff, 30},
+}};
+
+struct huffman_node
+{
+    std::array<unsigned, 2> next{};
+    int symbol = -1;
+};
+
+constexpr auto make_huffman_tree()
+{
+    std::array<huffman_node, 513> tree{};
+    unsigned used = 0;
+    for (unsigned symbol = 0; symbol < huffman_codes.size(); ++symbol)
+    {
+        const auto [bits, length] = huffman_codes[symbol];
+        unsigned node = 0;
+        for (unsigned remaining = length; remaining > 0; --remaining)
+        {
+            auto& next = tree[node].next[(bits >> (remaining - 1)) & 1];
+            if (next == 0)
+            {
+                next = ++used;
+            }
+            node = next;
+        }
+        tree[node].symbol = static_cast<int>(symbol);
+    }
+    return tree;
+}
+
+constexpr auto huffman_tree = make_huffman_tree();
+
+struct huffman_step
+{
+    std::uint16_t next = 0;
+    std::int16_t symbol = -1;
+};
+
+constexpr auto huffman_steps()
+{
+    std::array<std::array<huffman_step, 16>, huffman_tree.size()> transitions{};
+    for (std::size_t node = 0; node < huffman_tree.size(); ++node)
+    {
+        for (unsigned nibble = 0; nibble < 16; ++nibble)
+        {
+            auto next = static_cast<unsigned>(node);
+            int symbol = -1;
+            for (unsigned bit = 4; bit > 0; --bit)
+            {
+                next = huffman_tree[next].next[(nibble >> (bit - 1)) & 1];
+                if (const auto decoded = huffman_tree[next].symbol; decoded >= 0)
+                {
+                    // The shortest code is five bits, so one nibble emits at most one symbol.
+                    symbol = decoded;
+                    next = 0;
+                }
+            }
+            transitions[node][nibble] = {static_cast<std::uint16_t>(next), static_cast<std::int16_t>(symbol)};
+        }
+    }
+    return transitions;
+}
+
+constexpr auto transitions = huffman_steps();
+
+constexpr auto valid_padding = []
+{
+    std::array<bool, huffman_tree.size()> result{};
+    unsigned node = 0;
+    for (unsigned bits = 0; bits <= 7; ++bits)
+    {
+        result[node] = true;
+        node = huffman_tree[node].next[1];
+    }
+    return result;
+}();
+} // namespace
+
+string_error decode_huffman(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
+{
+    unsigned node = 0;
+    for (unsigned char byte : input)
+    {
+        const auto first = transitions[node][byte >> 4];
+        const auto second = transitions[first.next][byte & 15U];
+        node = second.next;
+        for (const auto step : {first, second})
+        {
+            if (step.symbol < 0)
+            {
+                continue;
+            }
+            if (step.symbol == 256)
+            {
+                return string_error::invalid_encoding;
+            }
+            if (size == limit)
+            {
+                return string_error::header_limit;
+            }
+            ++size;
+            if (output)
+            {
+                output->push_back(static_cast<char>(step.symbol));
+            }
+        }
+    }
+    return valid_padding[node] ? string_error::none : string_error::invalid_encoding;
+}
+
+void write_integer(std::string& output, std::uint64_t value, unsigned prefix, unsigned type)
+{
+    const auto mask = (1U << prefix) - 1;
+    if (value < mask)
+    {
+        output.push_back(static_cast<char>(type | value));
+        return;
+    }
+    output.push_back(static_cast<char>(type | mask));
+    value -= mask;
+    while (value >= 128)
+    {
+        output.push_back(static_cast<char>((value & 127) | 128));
+        value >>= 7;
+    }
+    output.push_back(static_cast<char>(value));
+}
+
+void write_string(std::string& output, std::string_view value, unsigned prefix, unsigned type)
+{
+    std::size_t bit_count = 0;
+    for (unsigned char byte : value)
+    {
+        bit_count += huffman_codes[byte].length;
+    }
+    const auto coded_size = (bit_count + 7) / 8;
+    if (coded_size >= value.size())
+    {
+        write_integer(output, value.size(), prefix, type);
+        output.append(value);
+        return;
+    }
+    write_integer(output, coded_size, prefix, type | (1U << prefix));
+    std::uint64_t bits = 0;
+    unsigned available = 0;
+    for (unsigned char byte : value)
+    {
+        const auto [code, length] = huffman_codes[byte];
+        bits = (bits << length) | code;
+        available += length;
+        while (available >= 8)
+        {
+            available -= 8;
+            output.push_back(static_cast<char>(bits >> available));
+        }
+    }
+    if (available)
+    {
+        const auto fill = 8 - available;
+        output.push_back(static_cast<char>((bits << fill) | ((1U << fill) - 1)));
+    }
+}
+
+parse_result read_integer(std::string_view& input, unsigned prefix, std::uint64_t& result)
+{
+    if (input.empty())
+    {
+        return parse_result::incomplete;
+    }
+    const auto mask = (1U << prefix) - 1;
+    result = static_cast<unsigned char>(input.front()) & mask;
+    auto rest = input.substr(1);
+    if (result == mask)
+    {
+        for (unsigned shift = 0;; shift += 7)
+        {
+            if (rest.empty())
+            {
+                return parse_result::incomplete;
+            }
+            const auto byte = static_cast<unsigned char>(rest.front());
+            rest.remove_prefix(1);
+            const auto part = static_cast<std::uint64_t>(byte & 127);
+            if (part > ((std::numeric_limits<std::uint64_t>::max() - result) >> shift))
+            {
+                return parse_result::invalid;
+            }
+            result += part << shift;
+            if (byte < 128)
+            {
+                break;
+            }
+            if (shift >= 63)
+            {
+                return parse_result::invalid;
+            }
+        }
+    }
+    input = rest;
+    return parse_result::complete;
+}
+} // namespace pace::http::compression

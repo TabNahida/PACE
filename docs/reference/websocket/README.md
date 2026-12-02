@@ -348,3 +348,11 @@ HTTP/2 flow control bounds data in flight. Set `http2::limits::max_streamed_body
 tunnel bytes in each direction. The total is unlimited by default. A completed WebSocket Close handshake
 ends the HTTP/2 stream with END_STREAM. A close timeout or abrupt closure resets the tunnel with
 `RST_STREAM(CANCEL)` and releases the tunnel without waiting for more data from the peer.
+
+## HTTP/3
+
+Use `websocket::accept_http3()` on a streaming CONNECT route. On the client, establish QUIC with ALPN
+`h3`, construct an `http3::connection` and await `websocket::connect_http3()`. The callback API,
+subprotocol list and authorization callback match the HTTP/2 versions. Each WebSocket uses one request
+stream while other requests can use the same connection.
+[HTTP/3 connection](../http3/README.md#connection-and-request_stream)

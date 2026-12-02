@@ -1,4 +1,4 @@
-<!-- source-hash: e3a0121214c3 -->
+<!-- source-hash: 4d0f3a276cef -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -6,15 +6,15 @@
 ## 概述
 
 `pace::http3` 是 HTTP/3（RFC 9114）客户端和服务端，运行在协商了 ALPN `h3` 的已认证 [QUIC](../quic/README.zh.md)
-连接之上，用 nghttp3 处理分帧和 QPACK。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的
-`http::request` 和 `http::response`。客户端返回完整正文。服务器也支持[流式路由](../http/router.zh.md)。
+连接之上。默认由 PACE 实现分帧和 QPACK（RFC 9204）。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的
+`http::request` 和 `http::response`。一次性客户端返回缓冲好的正文。已连接的客户端和服务端路由都能流式处理正文。
 
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/http3.hpp>` | `http3 = true`（同时启用 QUIC） |
 
-本模块依赖 nghttp3 1.18.0 和 QUIC 模块（任一后端），定义 `PACE_HAS_HTTP3`，不使用 HTTP/1、HTTP/2 或 TLS 模块。Windows 上选择
-`quic_backend = "native"`。启用 `dns = true` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
+QUIC 模块支持的后端均可使用。设置 `http3_backend = "nghttp3"` 可选择 nghttp3 1.18.0。Windows 上选择
+`quic_backend = "native"`。构建定义 `PACE_HAS_HTTP3`。启用 `dns = true` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
 是 `pace.http3`。
 
 本模块有批量客户端（`async_exchange`、`async_get`），在你已建立的 QUIC 连接上发送请求；以及 URL 客户端（`fetch`、
@@ -111,10 +111,29 @@ struct limits
 ### HTTP/3 上的消息字段
 
 共用消息类型到 HTTP/3 的映射与 [HTTP/2](../http2/README.zh.md#类型) 相同：收到的消息 version 为 `"HTTP/3"`，
-`authority` 和 `target` 提供 `:authority` 和 `:path`，生成的帧信息取代 `Content-Length` 和 `Host`，HTTP/1 专用
-字段被忽略，支持 trailers，HEAD 以及 204、205、304 不带消息体。不支持 `CONNECT`：客户端拒绝它，服务端回应 405。
+`authority` 和 `target` 提供 `:authority` 和 `:path`，生成的帧信息取代 `Content-Length` 和 `Host`，连接专用
+字段会被拒绝，支持 trailers，HEAD 以及 204、205、304 不带消息体。CONNECT 隧道使用流式路由和 `connection::open_tunnel()`。
 
 服务端在分派请求前用 `; ` 拼接 Cookie 字段。QPACK 接收时保留 `header_field::never_index`，发送时遵循该标记。
+
+### `connection` 与 `request_stream`
+
+用已建立的 QUIC 连接、请求的 authority 和可选限额构造 `http3::connection`。独立的
+`request(request)` 调用可在连接所属的 context 上并发运行。传入 `request_stream` 后，
+`upload` 和 `receive` 回调可同时运行。上传回调返回空字符串表示输入结束。接收回调获得响应头和
+`body_reader`，调用结果包含响应元数据和尾字段。上传长度已知时设置 `content_length`。
+
+```cpp
+pace::http3::connection client(std::move(transport), "localhost");
+const auto reply = co_await client.request({.method = "GET", .target = "/health"});
+co_await client.close_gracefully();
+```
+
+发送 CONNECT 请求时，用 `open_tunnel()` 取得 `http::tunnel`。扩展 CONNECT 需要设置
+`request.connect_protocol` 和路径，客户端会等待对端声明支持该扩展（RFC 9220）。服务端的流式
+CONNECT handler 用 `co_await writer.accept_tunnel()` 接受请求。扩展 CONNECT 没有匹配的 handler 时返回 501。
+隧道可独立读、写和关闭写端。
+在隧道打开期间保留客户端连接。参见 [HTTP/3 上的 WebSocket](../websocket/README.zh.md#http3)。
 
 ## 函数
 
@@ -205,7 +224,7 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 | 情况 | 异常 |
 |:--|:--|
 | 无效的 `limits`、连接未协商 ALPN `h3`、空 authority、批量为空或过大、无效请求或发出的头部、`CONNECT`、非 `https` URL | `std::invalid_argument` |
-| 头部或消息体超出上限 | `std::length_error`；连接失败 |
+| 头部或消息体超出上限 | 受影响的客户端请求抛出 `std::length_error` |
 | 对端协议错误、格式错误的消息、流被拒绝、重置或不完整、GOAWAY 拒绝了某个请求、对端打开过多的流 | `http::protocol_error` |
 | 取消，或 context 已停止 | `std::system_error`，`std::errc::operation_canceled` |
 | QUIC 失败 | 同 [QUIC](../quic/README.zh.md#错误) 所列 |
@@ -215,7 +234,7 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`ser
 
 ## 线程与并发
 
-- 所有调用都在拥有 QUIC 连接的 context 上运行。每条连接由一个驱动协程独占 nghttp3 和 QUIC 流，它等待 QUIC 事件，
+- 所有调用都在拥有 QUIC 连接的 context 上运行。每条连接由一个驱动协程独占 HTTP/3 引擎和 QUIC 流，它等待 QUIC 事件，
   从不使用固定时长的休眠。
 - 在一条连接内，已完整接收的请求并发运行各自的 handler，最多 `min(max_concurrent_handlers, max_concurrent_streams)`
   个。handler 的结果进入有界队列并显式唤醒驱动协程。等待异步 I/O 的 handler 不会阻塞协议推进或其他流；handler 中
@@ -226,7 +245,7 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`ser
 
 - `async_exchange`、`async_get`、`serve_connection` 和 URL 客户端接管各自的连接，并在完成前关闭它。
 - `serve()` 借用 `listener`，它必须比调用活得更久。关闭监听器会在 `serve()` 返回前取消并等待所有已接受的连接。
-- 每条连接打开自己的控制流以及 QPACK 编码器流和解码器流。响应消息体保持存活，直到 QUIC 确认。
+- 每条连接打开自己的控制流以及 QPACK 编码器流和解码器流。响应正文块保持存活，直到 QUIC 接收。nghttp3 后端将正文块保留到 QUIC 确认为止。
 - 连接结束时，排队中的请求被丢弃，正在运行的 handler 被取消，并在调用返回前等待它们结束。handler 内的 PACE 等待
   会自动观察到这一取消；自定义 awaiter 必须参与[取消](../runtime/structured-concurrency.zh.md)。
 
@@ -234,22 +253,33 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`ser
 
 | 设置 | 默认值 | 范围 |
 |:--|--:|:--|
-| `max_header_bytes` | 每流 16 KiB，头部与 trailers 合计 | 非零 |
+| `max_header_bytes` | 每流 16 KiB，头部与尾字段合计 | 1 字节–16 MiB |
 | `max_header_fields` | 每流 100 | 非零 |
 | `max_body_bytes` | 每流每方向 1 MiB | 0 = 只允许空消息体 |
 | `max_concurrent_streams` | 32 | 1–10,000 |
 | `max_requests_per_connection` | 1,000 | 非零 |
 | `max_concurrent_handlers` | 32 | 1–10,000 |
-| QPACK 动态表 | 0（只用静态表和字面量） | |
+| `max_buffered_body_bytes` | 每条连接接收正文共 32 MiB | 0 = 只允许空的缓冲正文 |
+| `max_qpack_table_bytes` | 每个方向 4 KiB | 0–1 MiB |
+| `max_qpack_blocked_streams` | 16 | 受并发流上限约束 |
+| `max_qpack_blocked_bytes` | 每条连接 256 KiB | 0 = 不暂存字段段 |
+| `max_control_bytes` | 64 KiB | 256 字节–16 MiB |
+| `max_peer_resets_per_second` | 100 | 对端诱发的重置与拒绝 |
 | URL 客户端信任 | 系统信任库，ALPN `h3` | |
 
-内存峰值随并发流数量与消息体大小的乘积增长。
+原生引擎收发 QPACK 动态表指令。nghttp3 解码器通告的动态表容量为零。原生引擎限制待发送的控制数据，
+忽略未知帧和未知单向流类型。它根据 Priority 字段和 PRIORITY_UPDATE（RFC 9218）调度响应，并定期给
+等待高优先级流让出的流分配发送机会。
+
+服务端达到请求数上限时发送 GOAWAY，并处理完已接受的流。客户端收到 GOAWAY 后停止打开新流。
+`connection::close_gracefully()` 等待本地请求完成，再发送客户端 GOAWAY。共用路由器按
+authority 和 QUIC SNI 选择虚拟主机，两者指向不同主机时返回 421。
 
 [流式路由](../http/router.zh.md)的请求读取和响应写出都受流量控制约束。处理器在发送响应头前失败时会在该流上返回 500，
 发送响应头后失败时会以 `H3_INTERNAL_ERROR` 重置该流。
 使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
 
-暂不支持 CONNECT 隧道、服务器推送、HTTP Datagram 和 WebTransport。
+服务端接受 MAX_PUSH_ID。暂不支持服务器推送、HTTP Datagram 和 WebTransport。
 
 ## 参见
 

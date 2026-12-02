@@ -401,7 +401,7 @@ void stream_state::check() const
 
 namespace
 {
-std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out)
+std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out, bool defer_credit = false)
 {
     state.check();
     auto& s = *state.data;
@@ -419,7 +419,7 @@ std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out)
     }
     if (s.ready.empty())
     {
-        return s.final_size && s.window.consumed == *s.final_size ? std::optional<std::size_t>(0) : std::nullopt;
+        return s.final_size && s.delivered == *s.final_size ? std::optional<std::size_t>(0) : std::nullopt;
     }
     const auto& first = s.ready.front();
     const auto n = std::min(out.size(), first.size() - s.position);
@@ -430,7 +430,11 @@ std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out)
         s.position = 0;
         s.ready.pop_front();
     }
-    state.owner->consumed(s, n);
+    s.delivered += n;
+    if (!defer_credit)
+    {
+        state.owner->consumed(s, n);
+    }
     return n;
 }
 
@@ -515,10 +519,19 @@ bool stream::is_reset() const noexcept
     return state_->data->receive_reset || state_->data->send_reset;
 }
 
-std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
+std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
 {
     guard operation(state_->reading);
-    return read(*state_, buffer);
+    return read(*state_, buffer, defer_credit);
+}
+
+void stream::credit(std::size_t bytes)
+{
+    auto& s = *state_->data;
+    if (!s.reset && !s.receive_reset)
+    {
+        state_->owner->consumed(s, bytes);
+    }
 }
 
 std::size_t stream::try_write(std::span<const std::byte> bytes)

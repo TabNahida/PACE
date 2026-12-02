@@ -1,5 +1,7 @@
 #include "http2/native.hpp"
 
+#include "http/multiplex_fields.hpp"
+#include "http/priority.hpp"
 #include "http2/hpack.hpp"
 #include "net/socket_address.hpp"
 
@@ -40,61 +42,8 @@ struct rate
     }
 };
 
-struct priority_parameters
-{
-    unsigned urgency = 3;
-    bool incremental = false;
-};
-
-priority_parameters parse_priority(std::string_view value)
-{
-    priority_parameters result;
-    while (!value.empty())
-    {
-        const auto begin = value.find_first_not_of(" \t");
-        if (begin == std::string_view::npos)
-        {
-            break;
-        }
-        value.remove_prefix(begin);
-        bool quoted = false;
-        std::size_t end = 0;
-        for (; end < value.size(); ++end)
-        {
-            const auto c = value[end];
-            if (quoted && c == '\\' && end + 1 < value.size())
-            {
-                ++end;
-            }
-            else if (c == '"')
-            {
-                quoted = !quoted;
-            }
-            else if (c == ',' && !quoted)
-            {
-                break;
-            }
-        }
-        auto member = value.substr(0, end);
-        member = member.substr(0, member.find(';'));
-        const auto last = member.find_last_not_of(" \t");
-        member = member.substr(0, last == std::string_view::npos ? 0 : last + 1);
-        if (member.size() == 3 && member.starts_with("u=") && member[2] >= '0' && member[2] <= '7')
-        {
-            result.urgency = static_cast<unsigned>(member[2] - '0');
-        }
-        else if (member == "i" || member == "i=?1")
-        {
-            result.incremental = true;
-        }
-        else if (member == "i=?0")
-        {
-            result.incremental = false;
-        }
-        value.remove_prefix(std::min(end + 1, value.size()));
-    }
-    return result;
-}
+using http::parse_priority;
+using http::priority_parameters;
 
 struct receive_credit
 {
@@ -154,124 +103,7 @@ bool has_flag(const frame_header& head, std::uint8_t flag)
     return (head.flags & flag) != 0;
 }
 
-bool alpha(unsigned char c)
-{
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
-
-bool digit(unsigned char c)
-{
-    return c >= '0' && c <= '9';
-}
-
-bool hexadecimal(unsigned char c)
-{
-    return digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-
-bool valid_token(std::string_view value)
-{
-    return !value.empty()
-           && std::all_of(
-               value.begin(),
-               value.end(),
-               [](unsigned char c)
-               {
-                   return alpha(c) || digit(c)
-                          || std::string_view("!#$%&'*+-.^`|~").find(static_cast<char>(c)) != std::string_view::npos;
-               }
-           );
-}
-
-bool valid_uri_chars(std::string_view value, std::string_view extra, bool percent = true)
-{
-    for (std::size_t i = 0; i < value.size(); ++i)
-    {
-        const auto c = static_cast<unsigned char>(value[i]);
-        if (percent && c == '%' && value.size() - i >= 3 && hexadecimal(value[i + 1]) && hexadecimal(value[i + 2]))
-        {
-            i += 2;
-        }
-        else if (
-            !alpha(c) && !digit(c)
-            && std::string_view("-._~!$&'()*+,;=").find(static_cast<char>(c)) == std::string_view::npos
-            && extra.find(static_cast<char>(c)) == std::string_view::npos
-        )
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool valid_authority(std::string_view value)
-{
-    if (value.empty())
-    {
-        return false;
-    }
-    if (value.front() == '[')
-    {
-        const auto close = value.find(']');
-        if (close == std::string_view::npos)
-        {
-            return false;
-        }
-        const auto address = value.substr(1, close - 1);
-        if (address.starts_with('v') || address.starts_with('V'))
-        {
-            const auto dot = address.find('.');
-            if (dot == std::string_view::npos || dot <= 1 || dot + 1 == address.size()
-                || !std::all_of(address.begin() + 1, address.begin() + static_cast<std::ptrdiff_t>(dot), hexadecimal)
-                || !valid_uri_chars(address.substr(dot + 1), ":", false))
-            {
-                return false;
-            }
-        }
-        else
-        {
-            try
-            {
-                (void)net::parse_socket_address(std::string(address), 0, address_family::ipv6);
-            }
-            catch (const std::invalid_argument&)
-            {
-                return false;
-            }
-        }
-        value.remove_prefix(close + 1);
-        return value.empty() || (value.front() == ':' && std::all_of(value.begin() + 1, value.end(), digit));
-    }
-    const auto colon = value.find(':');
-    return colon != 0 && valid_uri_chars(value.substr(0, colon), {})
-           && (colon == std::string_view::npos || std::all_of(value.substr(colon + 1).begin(), value.end(), digit));
-}
-
-bool valid_regular_field(std::string_view name, std::string_view value)
-{
-    if (name.empty() || name == "connection" || name == "proxy-connection" || name == "keep-alive" || name == "upgrade"
-        || name == "transfer-encoding" || (name == "te" && !ascii::iequals(value, "trailers")))
-    {
-        return false;
-    }
-    const auto token = [](unsigned char c)
-    {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-               || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
-    };
-    return std::all_of(name.begin(), name.end(), token);
-}
-
-bool valid_field_value(std::string_view value)
-{
-    return (value.empty()
-            || (value.front() != ' ' && value.front() != '\t' && value.back() != ' ' && value.back() != '\t'))
-           && std::all_of(
-               value.begin(),
-               value.end(),
-               [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); }
-           );
-}
+using namespace http::multiplex_fields;
 
 } // namespace
 
@@ -585,14 +417,7 @@ struct session
                 }
             }
             else if (
-                scheme.empty() || !alpha(scheme.front())
-                || !std::all_of(
-                    scheme.begin() + 1,
-                    scheme.end(),
-                    [](unsigned char c) { return alpha(c) || digit(c) || c == '+' || c == '-' || c == '.'; }
-                )
-                || path.empty() || (authority.empty() && host.empty())
-                || (path.front() == '/' ? !valid_uri_chars(path, ":@/?") : (method != "OPTIONS" || path != "*"))
+                !valid_scheme(scheme) || (authority.empty() && host.empty()) || !valid_path(path, method)
                 || ((pseudo & protocol_bit) != 0
                     && (method != "CONNECT" || !valid_token(protocol) || authority.empty()))
             )

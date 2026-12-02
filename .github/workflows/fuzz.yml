@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [http1_server, http1_client, http2_frame, http2_hpack, http2_server, proxy_protocol, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, dns_hosts, dns_message, dns_resolv_conf, quic_wire, socks_methods, socks_password, socks_request, socks_udp, socks_reassembly, socks_gss]
+        target: [http1_server, http1_client, http2_frame, http2_hpack, http2_server, http3_frame, http3_qpack, http3_server, proxy_protocol, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, dns_hosts, dns_message, dns_resolv_conf, quic_wire, socks_methods, socks_password, socks_request, socks_udp, socks_reassembly, socks_gss]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '1800' || inputs.seconds || '60' }}
     steps:
@@ -46,7 +46,7 @@ jobs:
       - name: Build the fuzz target
         run: |
           xmake f -P . -c -m releasedbg --toolchain=clang --cc=clang-21 --cxx=clang++-21 --ld=clang++-21 \
-            --http2=${{ startsWith(matrix.target, 'http2_') && 'y' || 'n' }} \
+            --http2=${{ startsWith(matrix.target, 'http2_') && 'y' || 'n' }} --http3=${{ startsWith(matrix.target, 'http3_') && 'y' || 'n' }} \
             --tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --native_tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --quic=${{ matrix.target == 'quic_wire' && 'y' || 'n' }} --quic_backend=native --dns=y --proxy=${{ startsWith(matrix.target, 'socks_') && 'y' || 'n' }} --fuzz=libfuzzer --tests=n --examples=n -y
           xmake build -P . -y pace_fuzz_${{ matrix.target }}
       - name: Restore the working corpus
@@ -86,8 +86,8 @@ jobs:
           xmake-version: '3.1.1'
       - name: Build replay drivers
         run: |
-          xmake f -c -m debug -o build/fuzz-replay --tls=y --native_tls=y --dns=y --proxy=y --fuzz=replay --tests=n --examples=n -y
-          xmake -y
+          xmake f -P . -c -m debug -o build/fuzz-replay --http3=y --quic_backend=native --tls=y --native_tls=y --dns=y --proxy=y --fuzz=replay --tests=n --examples=n -y
+          xmake -P . -y
       - name: Replay the seed corpus
         timeout-minutes: 10
-        run: xmake test -v
+        run: xmake test -P . -v

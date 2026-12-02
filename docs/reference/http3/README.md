@@ -5,15 +5,16 @@
 ## Overview
 
 `pace::http3` is an HTTP/3 (RFC 9114) client and server over authenticated [QUIC](../quic/README.md) connections
-with ALPN `h3`, using nghttp3 for framing and QPACK. Requests and responses are the protocol-independent
-`http::request` and `http::response` of [`<pace/http.hpp>`](../http/README.md). Clients return owned bodies. Servers also support [streaming routes](../http/router.md).
+with ALPN `h3`. PACE implements framing and QPACK (RFC 9204) by default. Requests and responses use the shared
+`http::request` and `http::response` types in [`<pace/http.hpp>`](../http/README.md). One-shot clients return
+buffered bodies. Connected clients and server routes can stream bodies.
 
 | Header | Package config |
 |:--|:--|
 | `<pace/http3.hpp>` | `http3 = true` (turns QUIC on) |
 
-The module depends on nghttp3 1.18.0 and the QUIC module (any backend), and defines `PACE_HAS_HTTP3`. It does
-not use the HTTP/1, HTTP/2 or TLS modules. On Windows select `quic_backend = "native"`. With `dns = true` the URL
+The QUIC module can use any of its supported backends. Set `http3_backend = "nghttp3"` to select nghttp3 1.18.0.
+On Windows select `quic_backend = "native"`. The build defines `PACE_HAS_HTTP3`. With `dns = true` the URL
 client resolves host names; otherwise URLs need numeric addresses. The C++ named module is `pace.http3`.
 
 The module has a batch client (`async_exchange`, `async_get`) that sends requests over a QUIC connection you have
@@ -113,9 +114,30 @@ Per-connection bounds, applied to incoming and outgoing messages by clients and 
 
 The shared message types map to HTTP/3 as they do to [HTTP/2](../http2/README.md#types): received messages have
 version `"HTTP/3"`, `authority` and `target` supply `:authority` and `:path`, generated framing replaces
-`Content-Length` and `Host`, HTTP/1-only fields are ignored, trailers are supported, and HEAD, 204, 205 and 304
-carry no body. The server joins Cookie fields with `; ` before dispatch. QPACK preserves
-`header_field::never_index` on receive and honors it when sending. `CONNECT` is not supported: the client rejects it and the server answers 405.
+`Content-Length` and `Host`, connection-specific fields are rejected, trailers are supported, and HEAD, 204, 205 and 304
+carry no message body. The server joins Cookie fields with `; ` before dispatch. QPACK preserves
+`header_field::never_index` on receive and honors it when sending. Use a streaming CONNECT route and `connection::open_tunnel()` to carry a tunnel.
+
+### `connection` and `request_stream`
+
+Construct `http3::connection` with an established QUIC connection, the request authority and optional limits.
+Independent `request(request)` calls can run concurrently on the connection's context. Supplying a
+`request_stream` starts its `upload` and `receive` callbacks concurrently. The upload callback returns
+an empty string at end of input. The receive callback gets the response head and a `body_reader`.
+The result contains the response metadata and trailers. If the upload length is known, set `content_length`.
+
+```cpp
+pace::http3::connection client(std::move(transport), "localhost");
+const auto reply = co_await client.request({.method = "GET", .target = "/health"});
+co_await client.close_gracefully();
+```
+
+A CONNECT request uses `open_tunnel()` to obtain an `http::tunnel`. For extended CONNECT, set
+`request.connect_protocol` and a path. The client waits for the peer to advertise support (RFC 9220).
+On the server, a streaming CONNECT handler uses `co_await writer.accept_tunnel()` to accept the request.
+An extended CONNECT with no matching handler receives 501.
+The tunnel supports independent reads, writes and write shutdown. Keep the client connection alive while
+its tunnels are open. See [WebSocket over HTTP/3](../websocket/README.md#http3).
 
 ## Functions
 
@@ -216,7 +238,7 @@ called inside a PACE context.
 | Condition | Exception |
 |:--|:--|
 | Invalid `limits`, connection without ALPN `h3`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT`, non-`https` URL | `std::invalid_argument` |
-| Headers or body over the limits | `std::length_error`; the connection fails |
+| Headers or body over the limits | `std::length_error` for the affected client request |
 | Peer protocol error, malformed message, refused, reset or incomplete stream, GOAWAY that refuses a request, excess peer streams | `http::protocol_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
 | QUIC failures | as listed for [QUIC](../quic/README.md#errors) |
@@ -226,7 +248,7 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 
 ## Threads and concurrency
 
-- All calls run on the context that owns the QUIC connection. One driver coroutine per connection owns nghttp3
+- All calls run on the context that owns the QUIC connection. One driver coroutine per connection owns the HTTP/3 engine
   and the QUIC streams and waits on QUIC events, never on fixed sleeps.
 - Within one connection, completed requests run their handlers concurrently, up to
   `min(max_concurrent_handlers, max_concurrent_streams)`. Handler results enter a bounded queue and wake the
@@ -241,7 +263,7 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 - `serve()` borrows `listener`, which must outlive the call. Closing the listener cancels and joins every accepted
   connection before `serve()` returns.
 - Each connection opens its own control stream and QPACK encoder and decoder streams. Response bodies stay alive
-  until QUIC acknowledges them.
+  until QUIC has accepted them. The nghttp3 backend retains body chunks through acknowledgement.
 - When a connection ends, queued requests are dropped and running handlers are canceled and joined before the call
   returns. PACE waits inside a handler observe that cancellation automatically; custom awaiters must take part in
   [cancellation](../runtime/structured-concurrency.md).
@@ -250,23 +272,35 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 
 | Setting | Default | Bounds |
 |:--|--:|:--|
-| `max_header_bytes` | 16 KiB per stream, headers and trailers together | nonzero |
+| `max_header_bytes` | 16 KiB per stream, headers and trailers together | 1 byte–16 MiB |
 | `max_header_fields` | 100 per stream | nonzero |
 | `max_body_bytes` | 1 MiB per stream and direction | 0 = empty bodies only |
 | `max_concurrent_streams` | 32 | 1–10,000 |
 | `max_requests_per_connection` | 1,000 | nonzero |
 | `max_concurrent_handlers` | 32 | 1–10,000 |
-| QPACK dynamic table | 0 (static table and literals only) | |
+| `max_buffered_body_bytes` | 32 MiB of incoming body data per connection | 0 = empty buffered bodies only |
+| `max_qpack_table_bytes` | 4 KiB per direction | 0–1 MiB |
+| `max_qpack_blocked_streams` | 16 | capped by the concurrent stream limit |
+| `max_qpack_blocked_bytes` | 256 KiB per connection | 0 = no retained field sections |
+| `max_control_bytes` | 64 KiB | 256 bytes–16 MiB |
+| `max_peer_resets_per_second` | 100 | peer resets and refusals |
 | URL client trust | System store, ALPN `h3` | |
 
-Peak memory grows with concurrent streams times body size.
+The native engine sends and receives dynamic QPACK instructions. The nghttp3 decoder advertises a zero table
+capacity. The native engine bounds outstanding control output and skips unknown frame and unidirectional stream
+types. It schedules responses using the Priority field and PRIORITY_UPDATE (RFC 9218), reserving periodic turns
+for streams waiting behind higher priorities.
+
+Reaching the server's request limit sends GOAWAY and drains accepted streams. The client stops opening streams
+after receiving GOAWAY. `connection::close_gracefully()` drains its requests and sends a client GOAWAY.
+The shared router uses authority and QUIC SNI for virtual hosts and returns 421 if they select different hosts.
 
 [Streaming routes](../http/router.md) apply stream flow control to request reads and response writes. A handler
 failure before sending its head returns 500 on that stream. After the head, the server resets that stream with
 `H3_INTERNAL_ERROR`. Use [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex
 connections across calls.
 
-CONNECT tunnels, server push, HTTP Datagrams and WebTransport are unsupported.
+The server accepts MAX_PUSH_ID. Server push, HTTP Datagrams and WebTransport are unsupported.
 
 ## See also
 

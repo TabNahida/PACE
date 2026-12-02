@@ -6,7 +6,7 @@
 namespace pace::http
 {
 // One owner coroutine drives the protocol. The handler signals it after consuming input or publishing output.
-// H2 copies output into DATA frames. H3 keeps the chunk stable through the transport ACK.
+// Backends release an output chunk once the transport no longer needs to borrow its storage.
 struct stream_exchange
 {
     streaming_handler handle;
@@ -25,7 +25,7 @@ struct stream_exchange
     std::optional<std::size_t> limit;
     bool eof = false, started = false, finished = false, suppress = false, resume = false, deferred = false,
          closed = false;
-    bool http2 = false, tunneled = false;
+    bool multiplexed = false, tunneled = false;
     bool write_finished = false;
 
     stream_exchange(
@@ -262,7 +262,8 @@ struct stream_exchange
             },
             [&](std::optional<response> metadata) -> task<tunnel>
             {
-                if (!http2 || !connect || !metadata || body_read || metadata->status < 200 || metadata->status >= 300)
+                if (!multiplexed || !connect || !metadata || body_read || metadata->status < 200
+                    || metadata->status >= 300)
                 {
                     throw std::logic_error("HTTP stream cannot be taken over");
                 }
@@ -273,7 +274,7 @@ struct stream_exchange
             },
             [&](header_map fields)
             {
-                if (!http2 || claimed)
+                if (!multiplexed || claimed)
                 {
                     throw std::logic_error("cannot finish this HTTP response explicitly");
                 }

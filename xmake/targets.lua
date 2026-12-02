@@ -155,8 +155,13 @@ if has_config("http1") then
     })
 end
 if has_config("http3") then
-    module("http3", {files = "src/http3/*.cpp", deps = join({"net", "http", "quic"}, outbound, dns), packages = {"nghttp3"},
-                     feature = "HTTP3"})
+    local nghttp3 = get_config("http3_backend") == "nghttp3"
+    module("http3", {
+        files = join({"src/http3/http3.cpp", "src/http3/backend.cpp", "src/http3/url.cpp"},
+                     nghttp3 and {"src/http3/nghttp3.cpp"} or {"src/http3/native.cpp", "src/http3/qpack.cpp"}),
+        deps = join({"net", "http", "quic"}, outbound, dns), packages = when(nghttp3, "nghttp3"),
+        defines = when(nghttp3, "PACE_HTTP3_NGHTTP3"), feature = "HTTP3",
+    })
 end
 if has_config("http_client") and (has_config("http1") or has_config("http2") or has_config("http3")) then
     module("http_client", {files = "src/http_client/*.cpp",
@@ -164,7 +169,7 @@ if has_config("http_client") and (has_config("http1") or has_config("http2") or 
                     when(has_config("http3"), "http3"), dns, tls, outbound), feature = "HTTP_CLIENT"})
 end
 if has_config("websocket") then
-    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls, when(has_config("http2"), "http2")), feature = "WEBSOCKET"})
+    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")), feature = "WEBSOCKET"})
 end
 
 -- Every enabled module: add_deps("pace").

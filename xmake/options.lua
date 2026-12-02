@@ -18,6 +18,7 @@ option("quic", {default = false, showmenu = true, description = "Enable QUIC (al
 option("quic_backend", {default = "ngtcp2", values = {"ngtcp2", "openssl", "native"}, showmenu = true, description = "QUIC transport implementation"})
 option("http2", {default = false, showmenu = true, description = "Enable HTTP/2 (enable tls for HTTPS)"})
 option("http2_backend", {default = "native", values = {"native", "nghttp2"}, showmenu = true, description = "HTTP/2 engine"})
-option("http3", {default = false, showmenu = true, description = "Enable HTTP/3 with nghttp3 and QUIC"})
+option("http3", {default = false, showmenu = true, description = "Enable HTTP/3 and QUIC"})
+option("http3_backend", {default = "native", values = {"native", "nghttp3"}, showmenu = true, description = "HTTP/3 engine"})
 option("proxy", {default = false, showmenu = true, description = "Enable SOCKS5 and outbound proxy chains"})
 option("socks5_gssapi", {default = false, showmenu = true, description = "Enable Kerberos authentication for SOCKS5"})

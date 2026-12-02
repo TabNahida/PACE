@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Use native HTTP/3 and dynamic QPACK by default. Select `http3_backend = "nghttp3"` to retain nghttp3.
+- Stream HTTP/3 request and response bodies concurrently on a shared connection, and open CONNECT and WebSocket tunnels.
+- Route HTTP/3 by authority and QUIC SNI, returning 421 when they select different virtual hosts.
+- Drain HTTP/3 connections with GOAWAY, schedule responses by RFC 9218 priority, and bound per-connection buffering and peer resets.
+
 ## 1.0.0-alpha.6 — 2026-12-02
 
 Sixth pre-release: HTTP semantics, native HTTP/2, the proxy module and the edge gateway (P7). HTTP/2 runs on PACE's

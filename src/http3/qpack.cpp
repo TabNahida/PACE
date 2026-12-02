@@ -1,0 +1,783 @@
+#include "http3/qpack.hpp"
+
+#include "http/field_compression.hpp"
+
+#include <algorithm>
+#include <array>
+#include <ranges>
+#include <utility>
+
+namespace pace::http3
+{
+namespace
+{
+using http::compression::parse_result;
+using http::compression::write_integer;
+using http::compression::write_string;
+using error_code = qpack::error_code;
+
+using index_type = std::uint64_t;
+constexpr index_type max_wire_integer = (index_type{1} << 62) - 1;
+
+struct field_view
+{
+    std::string_view name;
+    std::string_view value;
+};
+
+// RFC 9204, Appendix A.
+constexpr std::array<field_view, 99> static_table{{
+    {":authority", ""},
+    {":path", "/"},
+    {"age", "0"},
+    {"content-disposition", ""},
+    {"content-length", "0"},
+    {"cookie", ""},
+    {"date", ""},
+    {"etag", ""},
+    {"if-modified-since", ""},
+    {"if-none-match", ""},
+    {"last-modified", ""},
+    {"link", ""},
+    {"location", ""},
+    {"referer", ""},
+    {"set-cookie", ""},
+    {":method", "CONNECT"},
+    {":method", "DELETE"},
+    {":method", "GET"},
+    {":method", "HEAD"},
+    {":method", "OPTIONS"},
+    {":method", "POST"},
+    {":method", "PUT"},
+    {":scheme", "http"},
+    {":scheme", "https"},
+    {":status", "103"},
+    {":status", "200"},
+    {":status", "304"},
+    {":status", "404"},
+    {":status", "503"},
+    {"accept", "*/*"},
+    {"accept", "application/dns-message"},
+    {"accept-encoding", "gzip, deflate, br"},
+    {"accept-ranges", "bytes"},
+    {"access-control-allow-headers", "cache-control"},
+    {"access-control-allow-headers", "content-type"},
+    {"access-control-allow-origin", "*"},
+    {"cache-control", "max-age=0"},
+    {"cache-control", "max-age=2592000"},
+    {"cache-control", "max-age=604800"},
+    {"cache-control", "no-cache"},
+    {"cache-control", "no-store"},
+    {"cache-control", "public, max-age=31536000"},
+    {"content-encoding", "br"},
+    {"content-encoding", "gzip"},
+    {"content-type", "application/dns-message"},
+    {"content-type", "application/javascript"},
+    {"content-type", "application/json"},
+    {"content-type", "application/x-www-form-urlencoded"},
+    {"content-type", "image/gif"},
+    {"content-type", "image/jpeg"},
+    {"content-type", "image/png"},
+    {"content-type", "text/css"},
+    {"content-type", "text/html; charset=utf-8"},
+    {"content-type", "text/plain"},
+    {"content-type", "text/plain;charset=utf-8"},
+    {"range", "bytes=0-"},
+    {"strict-transport-security", "max-age=31536000"},
+    {"strict-transport-security", "max-age=31536000; includesubdomains"},
+    {"strict-transport-security", "max-age=31536000; includesubdomains; preload"},
+    {"vary", "accept-encoding"},
+    {"vary", "origin"},
+    {"x-content-type-options", "nosniff"},
+    {"x-xss-protection", "1; mode=block"},
+    {":status", "100"},
+    {":status", "204"},
+    {":status", "206"},
+    {":status", "302"},
+    {":status", "400"},
+    {":status", "403"},
+    {":status", "421"},
+    {":status", "425"},
+    {":status", "500"},
+    {"accept-language", ""},
+    {"access-control-allow-credentials", "FALSE"},
+    {"access-control-allow-credentials", "TRUE"},
+    {"access-control-allow-headers", "*"},
+    {"access-control-allow-methods", "get"},
+    {"access-control-allow-methods", "get, post, options"},
+    {"access-control-allow-methods", "options"},
+    {"access-control-expose-headers", "content-length"},
+    {"access-control-request-headers", "content-type"},
+    {"access-control-request-method", "get"},
+    {"access-control-request-method", "post"},
+    {"alt-svc", "clear"},
+    {"authorization", ""},
+    {"content-security-policy", "script-src 'none'; object-src 'none'; base-uri 'none'"},
+    {"early-data", "1"},
+    {"expect-ct", ""},
+    {"forwarded", ""},
+    {"if-range", ""},
+    {"origin", ""},
+    {"purpose", "prefetch"},
+    {"server", ""},
+    {"timing-allow-origin", "*"},
+    {"upgrade-insecure-requests", "1"},
+    {"user-agent", ""},
+    {"x-forwarded-for", ""},
+    {"x-frame-options", "deny"},
+    {"x-frame-options", "sameorigin"},
+}};
+
+constexpr std::size_t hash(std::string_view name, std::string_view value)
+{
+    std::size_t result = 0;
+    for (unsigned char c : name)
+    {
+        result = result * 31 + c;
+    }
+    for (unsigned char c : value)
+    {
+        result = result * 31 + c;
+    }
+    return result % 256;
+}
+
+constexpr auto static_lookup(bool by_name)
+{
+    std::array<std::uint8_t, 256> lookup{};
+    for (std::size_t i = 0; i < static_table.size(); ++i)
+    {
+        const auto [name, value] = static_table[i];
+        auto slot = hash(name, by_name ? std::string_view{} : value);
+        while (lookup[slot] && (!by_name || static_table[lookup[slot] - 1].name != name))
+        {
+            slot = (slot + 1) % lookup.size();
+        }
+        if (!lookup[slot])
+        {
+            lookup[slot] = static_cast<std::uint8_t>(i + 1);
+        }
+    }
+    return lookup;
+}
+
+constexpr auto static_names = static_lookup(true);
+constexpr auto static_fields = static_lookup(false);
+
+std::optional<unsigned> static_index(std::string_view name, std::optional<std::string_view> value)
+{
+    const auto& lookup = value ? static_fields : static_names;
+    auto slot = hash(name, value.value_or(""));
+    while (lookup[slot])
+    {
+        const auto i = static_cast<unsigned>(lookup[slot] - 1);
+        if (static_table[i].name == name && (!value || static_table[i].value == *value))
+        {
+            return i;
+        }
+        slot = (slot + 1) % lookup.size();
+    }
+    return {};
+}
+
+bool read_integer(std::string_view& input, unsigned prefix, index_type& value, error_code code)
+{
+    const auto result = http::compression::read_integer(input, prefix, value);
+    if (result == parse_result::invalid || (result == parse_result::complete && value > max_wire_integer))
+    {
+        throw qpack::error(code);
+    }
+    return result == parse_result::complete;
+}
+
+bool read_string(std::string_view& input, unsigned prefix, std::string& output, std::size_t limit, error_code code)
+{
+    if (input.empty())
+    {
+        return false;
+    }
+    const bool coded = (static_cast<unsigned char>(input.front()) & (1U << prefix)) != 0;
+    index_type size = 0;
+    if (!read_integer(input, prefix, size, code))
+    {
+        return false;
+    }
+    // Huffman symbols are at most 30 bits long. Longer encodings cannot fit the decoded limit.
+    const auto wire_limit = coded ? limit * std::uint64_t{4} : limit;
+    if (size > wire_limit)
+    {
+        throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
+    }
+    if (size > input.size())
+    {
+        return false;
+    }
+    const auto bytes = input.substr(0, static_cast<std::size_t>(size));
+    input.remove_prefix(bytes.size());
+    if (!coded)
+    {
+        output.assign(bytes);
+        return true;
+    }
+    std::size_t decoded = 0;
+    switch (http::compression::decode_huffman(bytes, &output, decoded, limit))
+    {
+        case http::compression::string_error::none:
+            return true;
+        case http::compression::string_error::header_limit:
+            throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
+        default:
+            throw qpack::error(code);
+    }
+}
+
+std::size_t field_size(const http::header_field& field)
+{
+    return field.name.size() + field.value.size() + 32;
+}
+
+bool sensitive(std::string_view name)
+{
+    return name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "set-cookie";
+}
+} // namespace
+
+qpack::error::error(error_code value)
+    : std::runtime_error("HTTP/3 QPACK error")
+    , code(value)
+{
+}
+
+qpack::qpack(std::size_t capacity)
+    : capacity_(capacity)
+{
+}
+
+void qpack::peer_settings(std::uint64_t capacity, std::uint64_t blocked) noexcept
+{
+    peer_capacity_ = capacity;
+    peer_blocked_ = blocked;
+}
+
+const http::header_field* qpack::table::lookup(std::uint64_t index) const noexcept
+{
+    const auto first = count - entries.size();
+    return index >= first && index < count ? &entries[static_cast<std::size_t>(index - first)].field : nullptr;
+}
+
+qpack::entry& qpack::table::at(std::uint64_t index)
+{
+    return entries[static_cast<std::size_t>(index - (count - entries.size()))];
+}
+
+void qpack::table::evict(std::size_t target)
+{
+    while (size > target)
+    {
+        size -= field_size(entries.front().field);
+        entries.pop_front();
+    }
+}
+
+void qpack::table::insert(http::header_field field)
+{
+    const auto bytes = field_size(field);
+    evict(capacity - bytes);
+    entries.push_back({std::move(field)});
+    size += bytes;
+    ++count;
+}
+
+bool qpack::table::can_insert(std::size_t bytes, std::uint64_t known) const
+{
+    if (bytes > capacity || count == max_wire_integer)
+    {
+        return false;
+    }
+    const auto target = capacity - bytes;
+    auto used = size;
+    auto index = count - entries.size();
+    for (const auto& e : entries)
+    {
+        if (used <= target)
+        {
+            break;
+        }
+        if (e.references || index++ >= known)
+        {
+            return false;
+        }
+        used -= field_size(e.field);
+    }
+    return true;
+}
+
+bool qpack::read_encoder(std::string_view& input)
+{
+    if (input.empty())
+    {
+        return false;
+    }
+    constexpr auto code = error_code::encoder_stream;
+    if (!capacity_)
+    {
+        throw error(code);
+    }
+    auto rest = input;
+    const auto flags = static_cast<unsigned char>(rest.front());
+    const bool with_reference = (flags & 0x80) != 0;
+    const bool literal = (flags & 0xc0) == 0x40;
+    const bool update = (flags & 0xe0) == 0x20;
+    index_type value = 0;
+    http::header_field field;
+    if (literal)
+    {
+        if (!read_string(rest, 5, field.name, decoder_.capacity, code))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        if (!read_integer(rest, with_reference ? 6 : 5, value, code))
+        {
+            return false;
+        }
+        if (update)
+        {
+            if (value > capacity_)
+            {
+                throw error(code);
+            }
+            decoder_.capacity = static_cast<std::size_t>(value);
+            decoder_.evict(decoder_.capacity);
+            input = rest;
+            return true;
+        }
+        if (with_reference && (flags & 0x40))
+        {
+            if (value >= static_table.size())
+            {
+                throw error(code);
+            }
+            field.name = static_table[static_cast<std::size_t>(value)].name;
+        }
+        else
+        {
+            const auto* reference = value < decoder_.count ? decoder_.lookup(decoder_.count - 1 - value) : nullptr;
+            if (!reference)
+            {
+                throw error(code);
+            }
+            field = *reference;
+        }
+    }
+    if ((literal || with_reference) && !read_string(rest, 7, field.value, decoder_.capacity, code))
+    {
+        return false;
+    }
+    if (field_size(field) > decoder_.capacity || decoder_.count == max_wire_integer)
+    {
+        throw error(code);
+    }
+    decoder_.insert(std::move(field));
+    input = rest;
+    return true;
+}
+
+bool qpack::read_decoder(std::string_view& input)
+{
+    if (input.empty())
+    {
+        return false;
+    }
+    auto rest = input;
+    const auto flags = static_cast<unsigned char>(rest.front());
+    const bool ack = (flags & 0x80) != 0;
+    const bool cancellation = !ack && (flags & 0x40) != 0;
+    index_type value = 0;
+    if (!read_integer(rest, ack ? 7 : 6, value, error_code::decoder_stream))
+    {
+        return false;
+    }
+    if (ack || cancellation)
+    {
+        const auto found = pending_.find(value);
+        if (found != pending_.end())
+        {
+            auto& sections = found->second;
+            if (ack)
+            {
+                known_ = std::max(known_, sections.front().required);
+                release(sections.front());
+                sections.pop_front();
+            }
+            else
+            {
+                for (const auto& section : sections)
+                {
+                    release(section);
+                }
+                sections.clear();
+            }
+            if (sections.empty())
+            {
+                pending_.erase(found);
+            }
+        }
+        else if (ack)
+        {
+            throw error(error_code::decoder_stream);
+        }
+    }
+    else
+    {
+        if (!value || value > encoder_.count - known_)
+        {
+            throw error(error_code::decoder_stream);
+        }
+        known_ += value;
+    }
+    input = rest;
+    return true;
+}
+
+qpack::prefix qpack::read_prefix(std::string_view& input) const
+{
+    constexpr auto code = error_code::decompression;
+    index_type encoded = 0;
+    if (!read_integer(input, 8, encoded, code) || input.empty())
+    {
+        throw error(code);
+    }
+    const bool negative = (static_cast<unsigned char>(input.front()) & 0x80) != 0;
+    index_type delta = 0;
+    if (!read_integer(input, 7, delta, code))
+    {
+        throw error(code);
+    }
+    index_type required = 0;
+    if (encoded)
+    {
+        const auto max_entries = capacity_ / 32;
+        const auto range = 2 * static_cast<index_type>(max_entries);
+        if (encoded > range)
+        {
+            throw error(code);
+        }
+        const auto max_value = decoder_.count + max_entries;
+        required = (max_value / range) * range + encoded - 1;
+        if (required > max_value)
+        {
+            if (required <= range)
+            {
+                throw error(code);
+            }
+            required -= range;
+        }
+        if (!required || required > max_wire_integer)
+        {
+            throw error(code);
+        }
+    }
+    if ((negative && delta >= required) || (!negative && delta > max_wire_integer - required))
+    {
+        throw error(code);
+    }
+    return {required, negative ? required - delta - 1 : required + delta};
+}
+
+http::header_map qpack::decode(
+    std::string_view input,
+    prefix reference,
+    std::size_t bytes,
+    std::size_t field_count
+) const
+{
+    constexpr auto code = error_code::decompression;
+    if (reference.required > decoder_.count)
+    {
+        throw error(code);
+    }
+    http::header_map fields;
+    std::uint64_t largest_reference = 0;
+    while (!input.empty())
+    {
+        if (bytes < 32 || fields.size() == field_count)
+        {
+            throw error(error_code::field_limit);
+        }
+        bytes -= 32;
+        const auto flags = static_cast<unsigned char>(input.front());
+        const bool indexed = (flags & 0x80) != 0;
+        const bool name_reference = (flags & 0xc0) == 0x40;
+        const bool literal = (flags & 0xe0) == 0x20;
+        const bool post_indexed = (flags & 0xf0) == 0x10;
+        http::header_field field;
+        if (literal)
+        {
+            field.never_index = (flags & 0x10) != 0;
+            if (!read_string(input, 3, field.name, bytes, code))
+            {
+                throw error(code);
+            }
+        }
+        else
+        {
+            index_type index = 0;
+            const unsigned bits = indexed ? 6 : name_reference || post_indexed ? 4 : 3;
+            if (!read_integer(input, bits, index, code))
+            {
+                throw error(code);
+            }
+            field.never_index = name_reference ? (flags & 0x20) != 0 : !indexed && !post_indexed && (flags & 8) != 0;
+            if ((indexed && (flags & 0x40)) || (name_reference && (flags & 0x10)))
+            {
+                if (index >= static_table.size())
+                {
+                    throw error(code);
+                }
+                const auto [name, value] = static_table[static_cast<std::size_t>(index)];
+                field.name = name;
+                if (indexed)
+                {
+                    field.value = value;
+                }
+            }
+            else
+            {
+                if (indexed || name_reference)
+                {
+                    if (index >= reference.base)
+                    {
+                        throw error(code);
+                    }
+                    index = reference.base - index - 1;
+                }
+                else
+                {
+                    index += reference.base;
+                }
+                const auto* entry = index < reference.required ? decoder_.lookup(index) : nullptr;
+                if (!entry)
+                {
+                    throw error(code);
+                }
+                largest_reference = std::max(largest_reference, index + 1);
+                field.name = entry->name;
+                if (indexed || post_indexed)
+                {
+                    field.value = entry->value;
+                }
+            }
+        }
+        if (field.name.size() > bytes)
+        {
+            throw error(error_code::field_limit);
+        }
+        bytes -= field.name.size();
+        if (!indexed && !post_indexed && !read_string(input, 7, field.value, bytes, code))
+        {
+            throw error(code);
+        }
+        if (field.value.size() > bytes)
+        {
+            throw error(error_code::field_limit);
+        }
+        bytes -= field.value.size();
+        fields.push_back(std::move(field));
+    }
+    if (largest_reference != reference.required)
+    {
+        throw error(code);
+    }
+    return fields;
+}
+
+std::optional<std::uint64_t> qpack::find(const http::header_field& field, std::uint64_t allowed) const
+{
+    auto index = encoder_.count;
+    for (const auto& entry : std::views::reverse(encoder_.entries))
+    {
+        --index;
+        if (index < allowed && entry.field.name == field.name && entry.field.value == field.value)
+        {
+            return index;
+        }
+    }
+    return {};
+}
+
+std::string qpack::encode(
+    std::uint64_t stream,
+    const http::header_map& fields,
+    std::string& instructions,
+    std::size_t output_limit
+)
+{
+    // Leave room for the stream to complete even if the peer withholds QPACK feedback.
+    constexpr std::size_t max_pending_sections = 16384;
+    const bool use_dynamic = pending_count_ < max_pending_sections && peer_capacity_ >= 32 && capacity_ >= 32;
+    const auto existing = pending_.find(stream);
+    const bool already_blocked =
+        existing != pending_.end()
+        && std::ranges::any_of(existing->second, [&](const section& field) { return field.required > known_; });
+    const bool may_block = use_dynamic && (already_blocked || (peer_blocked_ && blocked_count() < peer_blocked_));
+    const auto base = encoder_.count;
+
+    std::string body;
+    section pending;
+    for (const auto& field : fields)
+    {
+        const bool no_index = field.never_index || sensitive(field.name);
+        if (!no_index)
+        {
+            if (const auto exact = static_index(field.name, field.value))
+            {
+                write_integer(body, *exact, 6, 0xc0);
+                continue;
+            }
+        }
+        const auto name = static_index(field.name, {});
+        if (use_dynamic && !no_index && field.value.size() >= 32)
+        {
+            if (!encoder_.capacity)
+            {
+                const auto cap = std::min<std::uint64_t>(capacity_, peer_capacity_);
+                std::string capacity;
+                write_integer(capacity, cap, 5, 0x20);
+                if (instructions.size() + capacity.size() <= output_limit)
+                {
+                    encoder_.capacity = static_cast<std::size_t>(cap);
+                    instructions += capacity;
+                }
+            }
+
+            auto index = find(field, may_block ? max_wire_integer : known_);
+            // Keep short literals and large/rare values out of the dynamic table.
+            const auto bytes = field_size(field);
+            if (!index && bytes <= encoder_.capacity / 4 && encoder_.can_insert(bytes, known_)
+                && (may_block || !find(field, max_wire_integer)))
+            {
+                std::string instruction;
+                if (name)
+                {
+                    write_integer(instruction, *name, 6, 0xc0);
+                }
+                else
+                {
+                    write_string(instruction, field.name, 5, 0x40);
+                }
+                write_string(instruction, field.value);
+                if (instructions.size() + instruction.size() <= output_limit)
+                {
+                    const auto inserted = encoder_.count;
+                    encoder_.insert(field);
+                    instructions += instruction;
+                    if (may_block)
+                    {
+                        index = inserted;
+                    }
+                }
+            }
+            if (index)
+            {
+                if (*index < base)
+                {
+                    write_integer(body, base - *index - 1, 6, 0x80);
+                }
+                else
+                {
+                    write_integer(body, *index - base, 4, 0x10);
+                }
+                ++encoder_.at(*index).references;
+                pending.entries.push_back(*index);
+                pending.required = std::max(pending.required, *index + 1);
+                continue;
+            }
+        }
+        if (name)
+        {
+            write_integer(body, *name, 4, no_index ? 0x70 : 0x50);
+        }
+        else
+        {
+            write_string(body, field.name, 3, no_index ? 0x30 : 0x20);
+        }
+        write_string(body, field.value);
+    }
+    if (!pending.required)
+    {
+        body.insert(0, 2, '\0');
+        return body;
+    }
+    std::string result;
+    write_integer(result, (pending.required % (2 * (peer_capacity_ / 32))) + 1, 8, 0);
+    if (pending.required > base)
+    {
+        write_integer(result, pending.required - base - 1, 7, 0x80);
+    }
+    else
+    {
+        write_integer(result, base - pending.required, 7, 0);
+    }
+    pending_[stream].push_back(std::move(pending));
+    ++pending_count_;
+    result += body;
+    return result;
+}
+
+void qpack::release(const section& pending)
+{
+    for (const auto index : pending.entries)
+    {
+        --encoder_.at(index).references;
+    }
+    --pending_count_;
+}
+
+void qpack::acknowledge(std::uint64_t stream, std::uint64_t required, std::string& instructions)
+{
+    if (required)
+    {
+        write_integer(instructions, stream, 7, 0x80);
+        reported_ = std::max(reported_, required);
+    }
+}
+
+void qpack::cancel(std::uint64_t stream, std::string& instructions) const
+{
+    if (capacity_)
+    {
+        write_integer(instructions, stream, 6, 0x40);
+    }
+}
+
+void qpack::report_inserts(std::string& instructions)
+{
+    if (decoder_.count > reported_)
+    {
+        write_integer(instructions, decoder_.count - reported_, 6, 0);
+        reported_ = decoder_.count;
+    }
+}
+
+std::uint64_t qpack::insert_count() const noexcept
+{
+    return decoder_.count;
+}
+
+std::size_t qpack::blocked_count() const noexcept
+{
+    return static_cast<std::size_t>(std::ranges::count_if(
+        pending_,
+        [&](const auto& stream)
+        {
+            return std::ranges::any_of(
+                stream.second,
+                [&](const section& pending) { return pending.required > known_; }
+            );
+        }
+    ));
+}
+} // namespace pace::http3

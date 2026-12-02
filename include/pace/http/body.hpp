@@ -137,7 +137,7 @@ public:
         return takeover_(std::nullopt);
     }
 
-    /// Finish an HTTP/2 response with trailers after writing its last data.
+    /// Finish an HTTP/2 or HTTP/3 response with trailers after writing its last data.
     task<void> finish(header_map trailers = {}) const
     {
         if (!finish_)

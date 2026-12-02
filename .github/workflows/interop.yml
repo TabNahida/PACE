@@ -207,6 +207,65 @@ jobs:
       - name: Verify HTTP/2 requests in both roles
         run: |
           python3 tests/interop/http2_peers.py build/http2-interop/linux/x86_64/release build/http2-interop/go-peer --containers
+  http3:
+    name: Strict HTTP/3 conformance, curl and nginx
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+          package-cache: true
+          package-cache-key: http3-interop
+      - name: Install pinned h3spec and build both PACE HTTP/3 backends
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL https://github.com/kazu-yamamoto/h3spec/releases/download/v0.1.15/h3spec-linux-x86_64 -o "$RUNNER_TEMP/bin/h3spec"
+          echo "c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830  $RUNNER_TEMP/bin/h3spec" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/h3spec"
+          echo "PACE_INTEROP_H3SPEC=$RUNNER_TEMP/bin/h3spec" >> "$GITHUB_ENV"
+          for backend in nghttp3 native; do
+            xmake f -P . -c -m release --quic_backend=native --http3=y --http3_backend="$backend" --tests=y --examples=n -o "build/h3-$backend" -y
+            xmake build -P . -y pace_interop_server
+          done
+          xmake build -P . -y pace_quic_interop_endpoint
+      - name: Run all HTTP/3 h3spec cases with no skips
+        run: python3 tests/interop/run_interop.py --build-dir build/h3-native --suites h3spec --require h3spec
+      - name: Build curl 8.17.0 with HTTP/3
+        run: |
+          curl -fsSL https://curl.se/download/curl-8.17.0.tar.xz -o "$RUNNER_TEMP/curl.tar.xz"
+          tar -xf "$RUNNER_TEMP/curl.tar.xz" -C "$RUNNER_TEMP"
+          openssl_pc=$(find "$HOME/.xmake/packages/o/openssl3/3.5.7" -path '*/lib/pkgconfig/openssl.pc' -print -quit)
+          nghttp3_pc=$(find "$HOME/.xmake/packages/n/nghttp3/v1.18.0" -path '*/lib/pkgconfig/libnghttp3.pc' -print -quit)
+          sfparse_lib=$(find "$HOME/.xmake/packages/s/sfparse/2024.12.15" -name libsfparse.a -print -quit)
+          test -f "$sfparse_lib"
+          export PKG_CONFIG_PATH="${openssl_pc%/openssl.pc}:${nghttp3_pc%/libnghttp3.pc}"
+          cmake -S "$RUNNER_TEMP/curl-8.17.0" -B build/h3-curl -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF \
+            -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF \
+            -DCURL_USE_OPENSSL=ON -DUSE_OPENSSL_QUIC=ON -DOPENSSL_ROOT_DIR="${openssl_pc%/lib/pkgconfig/openssl.pc}" \
+            -DCMAKE_PREFIX_PATH="${nghttp3_pc%/lib/pkgconfig/libnghttp3.pc}" -DCMAKE_C_STANDARD_LIBRARIES="$sfparse_lib"
+          cmake --build build/h3-curl --parallel 4
+          echo "PACE_INTEROP_CURL=$PWD/build/h3-curl/src/curl" >> "$GITHUB_ENV"
+      - name: Send HTTP/3 requests to both PACE servers from curl
+        run: |
+          for backend in native nghttp3; do
+            python3 tests/interop/run_interop.py --build-dir "build/h3-$backend" --suites curl-h3 --require curl-h3
+          done
+      - name: Send HTTP/3 requests from PACE to nginx 1.28.0
+        run: |
+          mkdir -p build/nginx-downloads build/nginx-www
+          printf 'nginx HTTP/3\n' > build/nginx-www/index.txt
+          docker run --rm --detach --name pace-nginx-h3 --network host \
+            -v "$PWD/tests/interop/http3/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/tests/certs:/certs:ro" -v "$PWD/build/nginx-www:/var/www:ro" nginx:1.28.0
+          trap 'docker logs pace-nginx-h3; docker stop pace-nginx-h3' EXIT
+          "$PACE_INTEROP_CURL" --http3-only --cacert tests/certs/ca.pem --resolve localhost:14443:127.0.0.1 \
+            --retry 8 --retry-all-errors --max-time 3 -fsS https://localhost:14443/index.txt
+          TESTCASE=http3 CERTS="$PWD/tests/certs" DOWNLOADS="$PWD/build/nginx-downloads" \
+            build/h3-native/linux/x86_64/release/pace_quic_interop_endpoint 14443 127.0.0.1 localhost /index.txt
+          cmp build/nginx-www/index.txt build/nginx-downloads/index.txt
   dns:
     name: DNS peers over UDP, TCP and TLS
     runs-on: ubuntu-24.04

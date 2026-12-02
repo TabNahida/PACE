@@ -193,6 +193,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
 
     bool stream_activity = false;
     bool connect_tunnels = false;
+    unsigned unsupported_extended_connect = 405;
     std::shared_ptr<const connection_info> connection{};
 
     std::shared_ptr<stream_exchange> select(const http::request& request, std::optional<std::size_t> limit)
@@ -213,7 +214,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             limit
         );
         stream->cancellation.link(source.token());
-        stream->http2 = connect_tunnels;
+        stream->multiplexed = connect_tunnels;
         return stream;
     }
 
@@ -250,7 +251,12 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             if (request.method == "CONNECT" && !stream)
             {
                 const auto status = route_authority_status(self->handle, request);
-                finished.response = {.status = status ? status : 405, .body = {}};
+                finished.response = {
+                    .status = status                             ? status
+                              : request.connect_protocol.empty() ? 405
+                                                                 : self->unsupported_extended_connect,
+                    .body = {}
+                };
             }
             else if (stream)
             {

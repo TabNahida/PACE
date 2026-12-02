@@ -98,7 +98,8 @@ private:
     task<void> wait_events();
     /// Reads without suspending, for multiplexed protocol drivers: nullopt means no data yet, 0 means FIN,
     /// otherwise the number of bytes copied.
-    std::optional<std::size_t> try_read(std::span<std::byte> buffer);
+    std::optional<std::size_t> try_read(std::span<std::byte> buffer, bool defer_credit = false);
+    void credit(std::size_t bytes);
     /// Queues as many bytes as the flow-control windows allow without suspending; 0 means would-block.
     std::size_t try_write(std::span<const std::byte> bytes);
     /// Bytes written but not yet acknowledged by the peer. Does not cover the FIN itself.
@@ -246,6 +247,7 @@ public:
 
 private:
     friend struct ::pace::quic::quic_driver;
+    std::string server_name() const;
     /// Opens a stream without suspending; nullopt while the peer's stream limit is reached.
     std::optional<stream> try_open_stream(stream_type type = stream_type::bidirectional);
     /// Takes the next peer-opened stream without suspending; nullopt if none is waiting.

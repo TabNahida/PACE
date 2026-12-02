@@ -1,4 +1,4 @@
-<!-- source-hash: 1b243251f861 -->
+<!-- source-hash: 06e5b969927f -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -328,3 +328,10 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
 可通过 `http2::limits::max_streamed_body_bytes` 限制隧道每个方向的总字节数，默认不设总上限。
 完成 WebSocket 关闭握手后通过 END_STREAM 结束 HTTP/2 流。关闭超时或直接中断时，
 使用 `RST_STREAM(CANCEL)` 重置并释放隧道，无需等待对端继续发送数据。
+
+## HTTP/3
+
+在流式 CONNECT 路由中使用 `websocket::accept_http3()`。在客户端建立协商了 `h3` 的 QUIC
+连接，用它构造 `http3::connection`，再等待 `websocket::connect_http3()`。回调接口、子协议列表
+和授权回调与 HTTP/2 版本相同。每个 WebSocket 占用一个请求流，同一连接仍可处理其他请求。
+[HTTP/3 连接](../http3/README.zh.md#connection-与-request_stream)

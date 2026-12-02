@@ -1,4 +1,4 @@
-<!-- source-hash: 4ce9da03a621 -->
+<!-- source-hash: a66fc7c2e938 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -34,7 +34,8 @@ target("app")
 | `quic_backend` | `"ngtcp2"` | `"ngtcp2"`、`"openssl"` 或 `"native"`；Windows 上必须用 `"native"` |
 | `http2` | `false` | HTTP/2 |
 | `http2_backend` | `"native"` | HTTP/2 引擎，可选 `"native"` 或 `"nghttp2"` |
-| `http3` | `false` | 基于 nghttp3 的 HTTP/3；会开启 QUIC |
+| `http3` | `false` | HTTP/3；会启用 QUIC |
+| `http3_backend` | `"native"` | HTTP/3 引擎，可选 `"native"` 或 `"nghttp3"` |
 | `crypto` | `"openssl"` | `"openssl"` 或 `"aws-lc"` |
 | `certificate_compression` | `"none"` | 自研 TLS 1.3 证书压缩：`"zlib"` 或 `"brotli"` |
 | `uring` | `false` | Linux io_uring 就绪通知后端 |
@@ -89,7 +90,8 @@ xmake test -v
 | `--quic_backend=ngtcp2/openssl/native` | `ngtcp2` | 选择 ngtcp2、OpenSSL QUIC，或基于 PACE TLS 1.3 的自研传输层 |
 | `--http2=y/n` | `n` | HTTP/2（`pace_http2`）；HTTPS 还需要 `--tls=y` |
 | `--http2_backend=native/nghttp2` | `native` | HTTP/2 引擎 |
-| `--http3=y/n` | `n` | 基于 nghttp3 的 HTTP/3（`pace_http3`）；会启用 QUIC |
+| `--http3=y/n` | `n` | HTTP/3（`pace_http3`）；会启用 QUIC |
+| `--http3_backend=native/nghttp3` | `native` | HTTP/3 引擎 |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ 语言标准 |
 | `--modules=y/n` | `n` | 构建 C++ 命名模块（`pace_module`） |
 | `--sanitizers=y/n` | `n` | AddressSanitizer 与 UndefinedBehaviorSanitizer |
@@ -128,7 +130,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | OpenSSL | 3.5.7 | `--tls`、`--quic`、`--http3` |
 | ngtcp2 | 1.26.0 | `--quic_backend=ngtcp2` 时的 `--quic` / `--http3` |
 | nghttp2 | 1.70.0 | `--http2=y --http2_backend=nghttp2` |
-| nghttp3 | 1.18.0 | `--http3` |
+| nghttp3 | 1.18.0 | `--http3` 且 `--http3_backend=nghttp3` |
 | liburing | 2.12 | Linux 上的 `--uring` |
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
@@ -151,7 +153,7 @@ Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定�
 | `pace_quic` | static | QUIC（一个后端） | `pace_net` | 自研后端依赖 `pace_tls_native` 与 `pace_crypto`；其他后端依赖 OpenSSL，ngtcp2 后端另加 ngtcp2 |
 | `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | `http2_backend = "nghttp2"` |
-| `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | nghttp3 |
+| `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | `http3_backend = "nghttp3"` |
 | `pace_websocket` | static | WebSocket | `pace_net`，启用时加 `pace_tls`、`pace_http2` | — |
 | `pace` | 仅头文件 | 所有启用的模块，以及 `<pace/pace.hpp>` | 上述已启用的全部目标 | — |
 | `pace_module` | static | C++ 命名模块（`--modules=y` 时） | `pace` | — |
