@@ -107,14 +107,17 @@ TEST_CASE("virtual hosts normalize authorities and select an isolated path table
 TEST_CASE("virtual hosts select different upstreams on one HTTP listener")
 {
     pace::run(
-        [](pace::io_context& io)
+        [](pace::io_context& io) -> task<void>
         {
-            return with_task_group(
+            tcp::listener a(io, {"127.0.0.1", 0}), b(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+#ifdef PACE_HAS_HTTP2
+            tcp::listener h2(io, {"127.0.0.1", 0});
+#endif
+            co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    tcp::listener a(io, {"127.0.0.1", 0}), b(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
-                    io.spawn(h::serve(a, reply_with("one")));
-                    io.spawn(h::serve(b, reply_with("two")));
+                    (void)group.spawn(h::serve(a, reply_with("one")));
+                    (void)group.spawn(h::serve(b, reply_with("two")));
                     h::router first, second, routes;
                     first.mount("/", h::reverse_proxy("/", {url(a)}));
                     second.mount("/", h::reverse_proxy("/", {url(b)}));
@@ -126,7 +129,6 @@ TEST_CASE("virtual hosts select different upstreams on one HTTP listener")
                         require((co_await client.send(get("two.example"))).body == "two", "second HTTP/1 host");
                     }
 #ifdef PACE_HAS_HTTP2
-                    tcp::listener h2(io, {"127.0.0.1", 0});
                     (void)group.spawn(http2::serve(h2, routes));
                     for (const auto& [host, body] :
                          std::array{std::pair{"one.example", "one"}, std::pair{"two.example", "two"}})
@@ -138,13 +140,8 @@ TEST_CASE("virtual hosts select different upstreams on one HTTP listener")
                         );
                         co_await client.close_gracefully();
                     }
-                    h2.close();
 #endif
-                    edge.close();
-                    a.close();
-                    b.close();
                     group.cancel();
-                    co_await group.join();
                 }
             );
         }
@@ -251,13 +248,18 @@ TEST_CASE("HTTP/1 takeover receives bytes already read with the head")
                     co_await raw.shutdown_write();
                 }
             );
-            io.spawn(h::serve(listener, routes));
-            auto client = co_await tcp::connect(listener.local_endpoint());
-            const std::string next = "GET /next HTTP/1.1\r\nHost: local\r\n\r\n";
-            require(next.size() == 35, "test pipelined request length");
-            co_await pace::write(client, "GET /raw HTTP/1.1\r\nHost: local\r\n\r\n" + next);
-            require(co_await client.read_exact(next.size()) == next, "raw takeover lost pipelined bytes");
-            listener.close();
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(listener, routes));
+                    auto client = co_await tcp::connect(listener.local_endpoint());
+                    const std::string next = "GET /next HTTP/1.1\r\nHost: local\r\n\r\n";
+                    require(next.size() == 35, "test pipelined request length");
+                    co_await pace::write(client, "GET /raw HTTP/1.1\r\nHost: local\r\n\r\n" + next);
+                    require(co_await client.read_exact(next.size()) == next, "raw takeover lost pipelined bytes");
+                    group.cancel();
+                }
+            );
         }
     );
 }
@@ -295,39 +297,43 @@ TEST_CASE("reverse proxy relays custom Upgrade and an ordinary refusal")
                 }
             );
             routes.mount("/", h::reverse_proxy("/", {url(origin)}));
-            io.spawn(h::serve(origin, upstream));
-            io.spawn(h::serve(edge, routes));
-            {
-                auto socket = co_await tcp::connect(edge.local_endpoint());
-                co_await pace::write(
-                    socket,
-                    "GET /upgrade HTTP/1.1\r\nHost: local\r\nConnection: Upgrade, X-Client-Hop\r\n"
-                    "Upgrade: test-wire\r\nX-Client-Hop: private\r\n\r\nping"
-                );
-                const auto head = co_await read_head(socket);
-                require(
-                    head.starts_with("HTTP/1.1 101") && head.find("Upgrade: test-wire") != std::string::npos
-                        && head.find("X-Upstream-Hop") == std::string::npos,
-                    "custom Upgrade response"
-                );
-                require(co_await socket.read_exact(4) == "ping", "custom upgrade relay bytes");
-            }
-            {
-                auto socket = co_await tcp::connect(edge.local_endpoint());
-                co_await pace::write(
-                    socket,
-                    "GET /deny HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\n"
-                    "Upgrade: test-wire\r\n\r\n"
-                );
-                const auto head = co_await read_head(socket);
-                require(
-                    head.starts_with("HTTP/1.1 403") && head.find("X-Reason: policy") != std::string::npos,
-                    "refused Upgrade went into tunnel mode"
-                );
-                require(co_await socket.read_exact(6) == "denied", "refusal body");
-            }
-            edge.close();
-            origin.close();
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h::serve(origin, upstream));
+                    (void)group.spawn(h::serve(edge, routes));
+                    {
+                        auto socket = co_await tcp::connect(edge.local_endpoint());
+                        co_await pace::write(
+                            socket,
+                            "GET /upgrade HTTP/1.1\r\nHost: local\r\nConnection: Upgrade, X-Client-Hop\r\n"
+                            "Upgrade: test-wire\r\nX-Client-Hop: private\r\n\r\nping"
+                        );
+                        const auto head = co_await read_head(socket);
+                        require(
+                            head.starts_with("HTTP/1.1 101") && head.find("Upgrade: test-wire") != std::string::npos
+                                && head.find("X-Upstream-Hop") == std::string::npos,
+                            "custom Upgrade response"
+                        );
+                        require(co_await socket.read_exact(4) == "ping", "custom upgrade relay bytes");
+                    }
+                    {
+                        auto socket = co_await tcp::connect(edge.local_endpoint());
+                        co_await pace::write(
+                            socket,
+                            "GET /deny HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\n"
+                            "Upgrade: test-wire\r\n\r\n"
+                        );
+                        const auto head = co_await read_head(socket);
+                        require(
+                            head.starts_with("HTTP/1.1 403") && head.find("X-Reason: policy") != std::string::npos,
+                            "refused Upgrade went into tunnel mode"
+                        );
+                        require(co_await socket.read_exact(6) == "denied", "refusal body");
+                    }
+                    group.cancel();
+                }
+            );
         }
     );
 }
@@ -340,6 +346,9 @@ TEST_CASE("reverse proxy relays WebSockets from HTTP/1 and HTTP/2 to HTTP/1")
         {
             namespace ws = pace::websocket;
             tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
+#ifdef PACE_HAS_HTTP2
+            tcp::listener h2(io, {"127.0.0.1", 0});
+#endif
             auto upstream = [&]() -> task<void>
             {
 #ifdef PACE_HAS_HTTP2
@@ -373,7 +382,6 @@ TEST_CASE("reverse proxy relays WebSockets from HTTP/1 and HTTP/2 to HTTP/1")
                         (void)co_await client.close_gracefully();
                     }
 #ifdef PACE_HAS_HTTP2
-                    tcp::listener h2(io, {"127.0.0.1", 0});
                     (void)group.spawn(http2::serve(h2, routes));
                     http2::connection client(co_await tcp::connect(h2.local_endpoint()), "example.test");
                     co_await ws::connect_http2(
