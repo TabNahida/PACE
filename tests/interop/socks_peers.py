@@ -103,9 +103,10 @@ user.privileged: {user}
 user.unprivileged: {"nobody" if os.geteuid() == 0 else user}
 clientmethod: none
 """
+    # Dante checks BIND against its own listening endpoint and BIND replies against the client.
     rules = f"""
-socks pass {{ from: {client}/32 to: {host}/32 command: connect }}
-socks pass {{ from: {client}/32 to: {client}/32 command: bind udpassociate bindreply udpreply }}
+socks pass {{ from: {client}/32 to: {host}/32 command: connect bind }}
+socks pass {{ from: {client}/32 to: {client}/32 command: udpassociate bindreply udpreply }}
 """
     # Dante requires global options before rules. Permit the Linux-side readiness probe in both modes.
     probe_rule = f"client pass {{ from: {host}/32 to: {host}/32 }}\n" if host != client else ""

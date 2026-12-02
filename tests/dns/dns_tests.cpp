@@ -1211,6 +1211,8 @@ TEST_CASE("The cache caps positive TTLs and scopes NODATA to its query type")
     auto client = [&]() -> pace::task<void>
     {
         auto options = configuration(server);
+        // Cache expiry is tested separately from the time it takes the fixture to reply.
+        options.timeout = 3s;
         options.max_ttl = 1s;
         pace::dns::resolver resolver(io, options);
         for (int i = 0; i < 2; ++i)
