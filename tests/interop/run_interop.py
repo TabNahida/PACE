@@ -154,7 +154,9 @@ def suite_h3spec(ports):
     # h3spec 0.1.15 has no --strict flag. Require every HTTP/3 example to run and pass.
     code, out, err = run([h3spec, "--no-validate", "--match", "HTTP/3 servers", "--timeout=5000",
                           "127.0.0.1", str(ports["h3"])], timeout=180)
-    summary = re.search(r"^(\d+) examples, (\d+) failures?(?:, (\d+) pending)?$", out, re.MULTILINE)
+    # The pinned Linux binary colors its summary even when stdout is a pipe.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    summary = re.search(r"^(\d+) examples, (\d+) failures?(?:, (\d+) pending)?$", plain, re.MULTILINE)
     expect(code == 0 and summary is not None and int(summary[1]) == 42 and int(summary[2]) == 0
            and summary[3] is None, "h3spec failed or skipped cases:\n" + out + err)
     return {"examples": int(summary[1])}

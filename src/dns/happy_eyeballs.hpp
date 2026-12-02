@@ -124,7 +124,7 @@ struct address_race
         return io.call_at(when, [this] { changed.try_send(1); });
     }
 
-    task<Stream> run(task_group& group, const std::optional<result>& local)
+    task<Stream> run(task_group& group, const result* local = nullptr)
     {
         if (local)
         {
@@ -209,7 +209,8 @@ task<Stream> connect_candidates(
             {
                 search.local = candidate_hosts(name, hostname, family::any);
             }
-            co_return co_await with_task_group([&](task_group& group) { return state.run(group, search.local); });
+            const auto* local = search.local ? &*search.local : nullptr;
+            co_return co_await with_task_group([&](task_group& group) { return state.run(group, local); });
         }
         catch (const std::system_error& e)
         {

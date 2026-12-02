@@ -120,7 +120,8 @@ This clears advertisements without `persist=1` and resets backoff and route supp
 
 With DNS enabled, the pool queries HTTPS records before dialing a new direct connection. It follows one
 AliasMode hop and considers compatible ServiceMode records in priority order. Each record can supply the
-target, port, IPv4 and IPv6 hints and ALPN for HTTP/3, HTTP/2 or HTTP/1.1. HTTP/1.1 is the default ALPN
+target, port, IPv4 and IPv6 hints and ALPN for HTTP/3, HTTP/2 or HTTP/1.1. Address hints can start a
+connection while the target's A and AAAA lookups are still in progress. HTTP/1.1 is the default ALPN
 for service records unless `no-default-alpn` is present. If an AliasMode target has A or AAAA addresses and
 no HTTPS record, the pool uses those addresses with the origin's port and default protocol negotiation.
 `dns_config` supplies the resolver options. The URL origin still supplies the TLS and HTTP identity.

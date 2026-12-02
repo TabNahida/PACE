@@ -3137,6 +3137,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
     using pace::dns::doh_method;
     for (const auto method : {doh_method::get, doh_method::post})
     {
+        INFO("DoH method: ", method == doh_method::get ? "GET" : "POST");
         pace::run(
             [method]() -> pace::task<void>
             {
@@ -3147,9 +3148,11 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                     (certs / "localhost-key.pem").string()
                 );
                 security.set_alpn_protocols({"h2"});
-                auto listener = pace::tcp::listen({"127.0.0.1", 0});
-                const auto uri =
-                    "https://localhost:" + std::to_string(listener.local_endpoint().port) + "/dns-query{?dns}";
+                auto ipv4 = pace::tcp::listen({"127.0.0.1", 0});
+                const auto port = ipv4.local_endpoint().port;
+                // System bootstrap can return either loopback address first.
+                auto ipv6 = pace::tcp::listen({"::1", port});
+                const auto uri = "https://localhost:" + std::to_string(port) + "/dns-query{?dns}";
                 pace::dns::options settings;
                 settings.upstream =
                     pace::dns::dns_over_https(uri, dot_trust(), {.method = method, .prefer_http3 = false});
@@ -3160,7 +3163,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                 }
                 auto& io = pace::this_context();
                 pace::dns::resolver resolver(io, settings);
-                unsigned cached = 0, uncached = 0, negative = 0;
+                unsigned cached = 0, uncached = 0, negative = 0, connections = 0;
                 auto handler = pace::http::make_handler(
                     [&](const pace::http::request& request)
                     {
@@ -3202,18 +3205,19 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                         return response;
                     }
                 );
+                const auto serve = [&](pace::tcp::listener& listener) -> pace::task<void>
+                {
+                    auto stream = co_await listener.accept();
+                    ++connections;
+                    pace::tls::stream secure(std::move(stream), security);
+                    co_await secure.handshake();
+                    co_await pace::http2::serve_connection(std::move(secure), handler);
+                };
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
-                        (void)group.spawn(
-                            [&]() -> pace::task<void>
-                            {
-                                auto stream = co_await listener.accept();
-                                pace::tls::stream secure(std::move(stream), security);
-                                co_await secure.handshake();
-                                co_await pace::http2::serve_connection(std::move(secure), handler);
-                            }
-                        );
+                        (void)group.spawn([&] { return serve(ipv4); });
+                        (void)group.spawn([&] { return serve(ipv6); });
                         using pace::dns::record_type;
                         const auto first = co_await resolver.query("cached.pace.test.", record_type::a);
                         const auto second = co_await resolver.query("cached.pace.test.", record_type::a);
@@ -3238,6 +3242,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                             }
                         }
                         require(uncached == 2 && negative == 2, "DoH cached no-store or stale negative answers");
+                        require(connections == 1, "DoH opened multiple HTTP/2 connections");
                         group.cancel();
                     },
                     {.deadline = pace::deadline::after(3s)}

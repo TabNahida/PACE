@@ -203,15 +203,12 @@ inline task<http::response> async_post(
 }
 
 /// async_fetch() on the current context.
-inline task<http::response> async_fetch(std::string url, http::request request, limits bounds = {})
-{
-    return http::url_calls::current(std::move(url), std::move(request), bounds);
-}
+task<http::response> async_fetch(std::string url, http::request request, limits bounds = {});
 
 /// async_get() on the current context.
 inline task<http::response> async_get(std::string url, limits bounds = {})
 {
-    return http::url_calls::current(std::move(url), http::url_calls::get_request(), bounds);
+    return http2::async_fetch(std::move(url), http::url_calls::get_request(), bounds);
 }
 
 /// async_post() on the current context.
@@ -222,7 +219,7 @@ inline task<http::response> async_post(
     limits bounds = {}
 )
 {
-    return http::url_calls::current(
+    return http2::async_fetch(
         std::move(url),
         http::url_calls::post_request(std::move(body), std::move(content_type)),
         bounds

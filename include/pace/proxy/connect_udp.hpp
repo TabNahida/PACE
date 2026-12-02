@@ -1,5 +1,7 @@
 #pragma once
 
+#ifdef PACE_HAS_PROXY
+
 #include <pace/dns/resolver.hpp>
 #include <pace/http/router.hpp>
 #include <pace/proxy/chain.hpp>
@@ -44,3 +46,4 @@ http::handler connect_udp(connect_udp_options options);
 /// Use with dns::options::servers and dns::options::upstream.
 std::shared_ptr<const dns::transport> udp_dns_transport(chain route);
 } // namespace pace::proxy
+#endif

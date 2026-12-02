@@ -389,6 +389,10 @@
           "requires": null
         },
         {
+          "name": "pace::http::datagram_tunnel",
+          "requires": null
+        },
+        {
           "name": "pace::http::handler",
           "requires": null
         },
@@ -421,11 +425,11 @@
           "requires": null
         },
         {
-          "name": "pace::http::request_refused",
+          "name": "pace::http::request",
           "requires": null
         },
         {
-          "name": "pace::http::request",
+          "name": "pace::http::request_refused",
           "requires": null
         },
         {
@@ -442,10 +446,6 @@
         },
         {
           "name": "pace::http::text",
-          "requires": null
-        },
-        {
-          "name": "pace::http::datagram_tunnel",
           "requires": null
         },
         {
@@ -1446,6 +1446,10 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::connect_options",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::connect_udp",
           "requires": null
         },
@@ -1455,18 +1459,6 @@
         },
         {
           "name": "pace::proxy::connect_udp_template",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::default_connect_udp_template",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::udp_dns_transport",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy::connect_options",
           "requires": null
         },
         {
@@ -1498,6 +1490,10 @@
           "requires": null
         },
         {
+          "name": "pace::proxy::default_connect_udp_template",
+          "requires": null
+        },
+        {
           "name": "pace::proxy::dial",
           "requires": null
         },
@@ -1523,6 +1519,10 @@
         },
         {
           "name": "pace::proxy::greeting",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::udp_dns_transport",
           "requires": null
         },
         {

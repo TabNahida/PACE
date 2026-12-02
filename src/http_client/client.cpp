@@ -437,7 +437,7 @@ task<tls::stream> connect_tcp_service(
         {
             race.queue(address, address.find(':') == std::string::npos ? 1 : 0);
         }
-        co_return co_await with_task_group([&](task_group& group) { return race.run(group, std::nullopt); });
+        co_return co_await with_task_group([&](task_group& group) { return race.run(group); });
     }
     co_return co_await dns::detail::connect_hostname<tls::stream>(lookup, service.endpoint.host, dial);
 }

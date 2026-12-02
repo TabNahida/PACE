@@ -141,6 +141,11 @@ task<http::response> send_url(
 }
 } // namespace
 
+task<http::response> async_fetch(std::string url, http::request request, limits bounds)
+{
+    return http::url_calls::current(std::move(url), std::move(request), bounds);
+}
+
 task<http::response> async_fetch(io_context& io, std::string url, http::request request, limits bounds)
 {
     return send_url(io, std::move(url), std::move(request), bounds);

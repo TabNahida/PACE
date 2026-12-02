@@ -35,6 +35,8 @@
 - Retry DoQ peer closes during stream opening and retire connections that omit FIN after a complete response.
 - Preserve buffered uploads on eligible HTTP/3 retries and retry an explicitly refused DoH query once.
 - Resume queued HTTP/3 requests when acknowledgments free a stream slot.
+- Fix static linking of HTTP/2 and HTTP/3 engines when proxy-aware URL adapters are enabled.
+- Keep DNS HTTPS address hints valid through asynchronous TCP and QUIC connection setup.
 
 ## 1.0.0-alpha.6 — 2026-12-02
 

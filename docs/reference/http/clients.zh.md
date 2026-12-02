@@ -1,4 +1,4 @@
-<!-- source-hash: 52c96a5b1275 -->
+<!-- source-hash: 6ade03a42ca3 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -104,6 +104,7 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 
 启用 DNS 时，连接池在新建直连前查询 HTTPS 记录，跟随一次 AliasMode，并按优先级考虑兼容的 ServiceMode 记录。
 各记录可为 HTTP/3、HTTP/2 或 HTTP/1.1 提供目标、端口、IPv4 和 IPv6 地址提示及 ALPN。
+连接池可用地址提示先发起连接，同时继续查询目标的 A 和 AAAA 记录。
 除非设置了 `no-default-alpn`，服务记录的默认 ALPN 为 HTTP/1.1。AliasMode 目标若有 A 或 AAAA 地址，
 但没有 HTTPS 记录，连接池会使用这些地址、原始源的端口和默认的协议协商方式。
 `dns_config` 提供解析器选项。TLS 和 HTTP 仍使用 URL 中的源身份。
