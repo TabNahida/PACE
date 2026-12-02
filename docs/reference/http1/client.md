@@ -336,3 +336,7 @@ PACE context thread.
 - Tutorial: [HTTP client](../../tutorial/02-http-client.md), [TLS and DNS](../../tutorial/10-tls-and-dns.md);
   guide: [HTTP recipes](../../guides/http-recipes.md)
 - [RFC 9112, message body length](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+
+## Proxy connections
+
+Set the HTTP client option `.proxy = &chain` to send a request over a SOCKS or HTTP CONNECT tunnel. Keep the chain alive until the request completes. [Proxy options](../proxy/README.md)

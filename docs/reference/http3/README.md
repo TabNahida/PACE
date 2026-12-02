@@ -272,3 +272,7 @@ CONNECT tunnels, server push, HTTP Datagrams and WebTransport are unsupported.
 - [Runnable example](../../../examples/tutorial_http3.cpp)
 - [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204),
   [nghttp3 programmer's guide](https://nghttp2.org/nghttp3/programmers-guide.html)
+
+## Proxy connections
+
+Set `.proxy = &chain` in the URL client limits to carry QUIC datagrams through SOCKS5 UDP ASSOCIATE. Each hop must support UDP. [Proxy options](../proxy/README.md)

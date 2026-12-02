@@ -1,4 +1,4 @@
-<!-- source-hash: 4166d1f01071 -->
+<!-- source-hash: 307f39f29da0 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -296,3 +296,7 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 - 教程：[WebSocket](../../tutorial/11-websocket.zh.md)
 - [可运行示例](../../../examples/tutorial_websocket.cpp)
 - [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)
+
+## 代理连接
+
+调用 `websocket::connect(peer, authority, {.proxy = chain})` 即可经代理链建立 WebSocket 连接。开启握手携带源站的 authority。 [代理选项](../proxy/README.zh.md)

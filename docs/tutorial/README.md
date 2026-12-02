@@ -56,3 +56,5 @@ Once a chapter's exercise works, its reference page gives the defaults, limits a
 [guides](../guides/README.md) hold task-oriented recipes, such as [HTTP recipes](../guides/http-recipes.md) and
 [protocol tuning](../guides/protocol-tuning.md). For the reasoning behind the short client, entry and routing forms,
 read [API design](../explanation/api-design.md).
+
+[Use and run a SOCKS5 proxy](15-socks5.md)

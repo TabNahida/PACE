@@ -1,4 +1,4 @@
-<!-- source-hash: f9ae1709c1e3 -->
+<!-- source-hash: b4491ad6f9d2 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -301,3 +301,7 @@ inline response get(
 - [TCP](../net/tcp.zh.md)、[TLS](../tls/README.zh.md)、[DNS](../dns/README.zh.md)、[`pace::run` 与 `blocking_options`](../runtime/run.zh.md)
 - 教程：[HTTP 客户端](../../tutorial/02-http-client.zh.md)、[TLS 与 DNS](../../tutorial/10-tls-and-dns.zh.md)；指南：[HTTP 实用做法](../../guides/http-recipes.zh.md)
 - [RFC 9112，消息正文长度](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+
+## 代理连接
+
+设置 HTTP 客户端选项 `.proxy = &chain` 即可通过 SOCKS 或 HTTP CONNECT 隧道发送请求。代理链须存活到请求完成。 [代理选项](../proxy/README.zh.md)

@@ -1,4 +1,4 @@
-<!-- source-hash: 3afd90495ad0 -->
+<!-- source-hash: 6aa1ff7c75f9 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -260,3 +260,7 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 - 教程：[HTTP/2](../../tutorial/12-http2.zh.md)
 - [可运行示例](../../../examples/tutorial_http2.cpp)
 - [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113)
+
+## 代理连接
+
+在 URL 客户端的 limits 中设置 `.proxy = &chain` 即可通过 TCP 隧道使用 HTTP/2。HTTPS 请求在隧道内验证源站。 [代理选项](../proxy/README.zh.md)

@@ -315,3 +315,7 @@ reconnection, streaming delivery of partial messages, and simultaneous reading a
 - Tutorial: [WebSocket](../../tutorial/11-websocket.md)
 - [Runnable example](../../../examples/tutorial_websocket.cpp)
 - [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)
+
+## Proxy connections
+
+Use `websocket::connect(peer, authority, {.proxy = chain})` to open a WebSocket over a proxy chain. The opening handshake carries the origin authority. [Proxy options](../proxy/README.md)

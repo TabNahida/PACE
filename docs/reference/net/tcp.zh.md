@@ -1,4 +1,4 @@
-<!-- source-hash: fce796c69df1 -->
+<!-- source-hash: bad0b92e7d9f -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -424,3 +424,7 @@ std::string exchange(endpoint peer, std::string request, std::size_t reply_size,
   [结构化并发](../runtime/structured-concurrency.zh.md)
 - 教程：[TCP](../../tutorial/05-tcp.zh.md)、[优雅关闭](../../tutorial/09-graceful-shutdown.zh.md)
 - 指南：[协议调优](../../guides/protocol-tuning.zh.md)
+
+## 代理连接
+
+调用 `tcp::connect(host, port, options)` 时传入 `{.proxy = chain}` 即可取得隧道字节流。在 `options.client.transport` 中设置首跳套接字选项。 [代理选项](../proxy/README.zh.md)

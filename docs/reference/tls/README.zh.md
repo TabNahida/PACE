@@ -1,4 +1,4 @@
-<!-- source-hash: 0ba1f6d67bc7 -->
+<!-- source-hash: 0c2524549eb1 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -662,3 +662,7 @@ task<stream> accept(tcp::stream transport, const context& configuration);
 - 教程：[TLS 与 DNS](../../tutorial/10-tls-and-dns.zh.md)
 - 指南：[HTTP 实践](../../guides/http-recipes.zh.md)
 - OpenSSL：[SNI 回调约定](https://docs.openssl.org/3.0/man3/SSL_CTX_set_tlsext_servername_callback/)
+
+## 代理连接
+
+调用 `tls::connect(endpoint, peer_name, options)` 时可传入 `{.proxy = chain}`。握手按 `peer_name` 验证源站，可通过 `chain.trust` 单独设置 HTTPS 代理的信任配置。 [代理选项](../proxy/README.zh.md)

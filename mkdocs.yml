@@ -116,6 +116,7 @@ nav:
       - tutorial/12-http2.md
       - tutorial/13-quic-and-http3.md
       - tutorial/14-gateway.md
+      - tutorial/15-socks5.md
   - Guides:
       - guides/README.md
       - guides/http-recipes.md
@@ -139,6 +140,7 @@ nav:
           - reference/net/udp.md
       - reference/tls/README.md
       - reference/dns/README.md
+      - reference/proxy/README.md
       - reference/quic/README.md
       - HTTP:
           - reference/http/README.md

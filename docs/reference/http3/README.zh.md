@@ -1,4 +1,4 @@
-<!-- source-hash: 983910b6e352 -->
+<!-- source-hash: ef96d356a017 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -255,3 +255,7 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`ser
 - [可运行示例](../../../examples/tutorial_http3.cpp)
 - [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114)、[RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)、
   [nghttp3 programmer's guide](https://nghttp2.org/nghttp3/programmers-guide.html)
+
+## 代理连接
+
+在 URL 客户端的 limits 中设置 `.proxy = &chain` 即可通过 SOCKS5 UDP ASSOCIATE 传输 QUIC 数据报。每一跳均须支持 UDP。 [代理选项](../proxy/README.zh.md)

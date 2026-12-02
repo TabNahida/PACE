@@ -1,4 +1,4 @@
-<!-- source-hash: 8e9c8ae9bbca -->
+<!-- source-hash: 8b8948b3856e -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -28,6 +28,8 @@ target("app")
 | `tls` | `false` | TLS 流；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `native_tls` | `false` | PACE 自研 TLS 1.2/1.3 与 ECH；同时启用 `dns` 时提供 DNS over TLS |
 | `dns` | `false` | 自研异步 DNS；URL 客户端随之支持主机名解析 |
+| `proxy` | `false` | SOCKS5 服务端与出站代理链，自动启用 DNS |
+| `socks5_gssapi` | `false` | 启用代理及系统 Kerberos GSS-API / SSPI |
 | `quic` | `false` | QUIC |
 | `quic_backend` | `"ngtcp2"` | `"ngtcp2"`、`"openssl"` 或 `"native"`；Windows 上必须用 `"native"` |
 | `http2` | `false` | 基于 nghttp2 的 HTTP/2 |

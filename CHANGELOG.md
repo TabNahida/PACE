@@ -17,6 +17,11 @@
 
 - HTTP messages use an ordered, case-insensitive `header_map` for headers and trailers across all three protocols.
 
+- Serve SOCKS5 CONNECT, BIND and UDP ASSOCIATE with access policies, rate limits and optional Kerberos message protection.
+- Route TCP, TLS, WebSocket and HTTP clients through SOCKS5 or HTTP CONNECT chains. HTTP/3 uses SOCKS UDP associations.
+  [Proxy reference](docs/reference/proxy/README.md)
+- Replay a shared listener’s pre-read bytes when handing a connection to the HTTP/1 server.
+
 - Applications install PACE as an xmake package: this repository is also a package repository, and each module is
   a config of the `pace` package (`add_requires("pace", {configs = {tls = true}})`, then `add_packages("pace")`).
   The documentation no longer asks applications to include a checkout or name `pace_*` targets.

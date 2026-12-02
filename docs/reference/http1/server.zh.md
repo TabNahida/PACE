@@ -1,4 +1,4 @@
-<!-- source-hash: 15d4724f4ead -->
+<!-- source-hash: c1063358b410 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -303,3 +303,7 @@ task<void> serve(
 - [路由](../http/router.zh.md)、[网关服务](../gateway/README.zh.md)
 - [TCP](../net/tcp.zh.md)、[TLS](../tls/README.zh.md)、[结构化并发](../runtime/structured-concurrency.zh.md)
 - 教程：[HTTP 服务器](../../tutorial/03-http-server.zh.md)、[优雅关闭](../../tutorial/09-graceful-shutdown.zh.md)
+
+## 代理连接
+
+SOCKS5 共端口监听器可将已接收的套接字和已读前缀交给 `http::serve_connection(socket, handler, options, prefix)`。HTTP 解析器先处理前缀，再读取套接字。 [代理选项](../proxy/README.zh.md)

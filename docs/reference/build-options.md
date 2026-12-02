@@ -27,6 +27,8 @@ target("app")
 | `tls` | `false` | TLS streams; also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `native_tls` | `false` | PACE TLS 1.2/1.3 and ECH; with `dns`, DNS over TLS |
 | `dns` | `false` | Native asynchronous DNS; the URL clients then resolve host names |
+| `proxy` | `false` | SOCKS5 server and outbound proxy chains, enables DNS |
+| `socks5_gssapi` | `false` | Enables the proxy with system Kerberos GSS-API or SSPI |
 | `quic` | `false` | QUIC |
 | `quic_backend` | `"ngtcp2"` | `"ngtcp2"`, `"openssl"` or `"native"`; Windows needs `"native"` |
 | `http2` | `false` | HTTP/2 with nghttp2 |

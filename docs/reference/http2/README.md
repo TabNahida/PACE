@@ -278,3 +278,7 @@ HTTP/1.1 `Upgrade: h2c`, CONNECT tunnels (including WebSocket over HTTP/2) and s
 - Tutorial: [HTTP/2](../../tutorial/12-http2.md)
 - [Runnable example](../../../examples/tutorial_http2.cpp)
 - [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113)
+
+## Proxy connections
+
+Set `.proxy = &chain` in the URL client limits to use HTTP/2 over a tunneled TCP connection. HTTPS requests verify the origin inside the tunnel. [Proxy options](../proxy/README.md)

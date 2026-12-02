@@ -447,3 +447,7 @@ the connection's task so one failing peer does not end the program.
   [structured concurrency](../runtime/structured-concurrency.md)
 - Tutorial: [TCP](../../tutorial/05-tcp.md), [graceful shutdown](../../tutorial/09-graceful-shutdown.md)
 - Guide: [protocol tuning](../../guides/protocol-tuning.md)
+
+## Proxy connections
+
+Pass `{.proxy = chain}` to `tcp::connect(host, port, options)` to obtain a tunneled byte stream. Set first-hop socket options in `options.client.transport`. [Proxy options](../proxy/README.md)

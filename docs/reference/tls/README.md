@@ -697,3 +697,7 @@ the connection's task so one peer cannot end the server.
 - Tutorial: [TLS and DNS](../../tutorial/10-tls-and-dns.md)
 - Guide: [HTTP recipes](../../guides/http-recipes.md)
 - OpenSSL: [SNI callback contract](https://docs.openssl.org/3.0/man3/SSL_CTX_set_tlsext_servername_callback/)
+
+## Proxy connections
+
+Pass `{.proxy = chain}` to `tls::connect(endpoint, peer_name, options)`. The handshake verifies the origin against `peer_name`. Use `chain.trust` to configure trust for HTTPS proxy hops independently. [Proxy options](../proxy/README.md)

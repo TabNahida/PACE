@@ -363,3 +363,7 @@ on the event loop thread.
 - [Routing](../http/router.md), [gateway services](../gateway/README.md)
 - [TCP](../net/tcp.md), [TLS](../tls/README.md), [structured concurrency](../runtime/structured-concurrency.md)
 - Tutorial: [HTTP server](../../tutorial/03-http-server.md), [graceful shutdown](../../tutorial/09-graceful-shutdown.md)
+
+## Proxy connections
+
+A shared SOCKS5 listener can pass its accepted socket and the consumed prefix to `http::serve_connection(socket, handler, options, prefix)`. The HTTP parser reads that prefix before reading the socket. [Proxy options](../proxy/README.md)
