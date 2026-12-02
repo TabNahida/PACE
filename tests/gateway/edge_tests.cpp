@@ -1334,7 +1334,8 @@ TEST_CASE("classic CONNECT uses the default virtual host or TLS SNI on HTTP/1 an
                 const auto request =
                     "CONNECT " + std::string(authority) + " HTTP/1.1\r\nHost: " + std::string(authority) + "\r\n\r\n";
                 co_await pace::write(socket, request);
-                require((co_await read_head(socket)).starts_with("HTTP/1.1 200"), "classic HTTP/1 CONNECT rejected");
+                const auto head = co_await read_head(socket);
+                require(head.starts_with("HTTP/1.1 200"), "classic HTTP/1 CONNECT rejected");
                 require(co_await pace::read_exact(socket, expected.size()) == expected, "wrong HTTP/1 virtual host");
             };
             auto http2_connect = [](http2::connection& client, std::string_view expected) -> task<void>
@@ -1585,10 +1586,8 @@ TEST_CASE("proxied HTTP/1 retires idle EOF and retries an idempotent exchange on
                     if (accepted == 1)
                     {
                         // Close in the exchange, after the request arrived and before any response bytes.
-                        require(
-                            (co_await read_head(stream)).starts_with("GET / HTTP/1.1"),
-                            "client did not reuse socket"
-                        );
+                        const auto next_head = co_await read_head(stream);
+                        require(next_head.starts_with("GET / HTTP/1.1"), "client did not reuse socket");
                     }
                     else if (accepted == 2)
                     {
