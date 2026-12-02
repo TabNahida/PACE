@@ -217,8 +217,9 @@ task<void> exercise_udp(proxy::chain& route, bool native)
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
-            (void)group.spawn(udp_echo(echo));
-            (void)group.spawn(answer_dns(dns));
+            // Create child tasks inside the factories for MSVC x86 coroutine unwinding.
+            (void)group.spawn([&] { return udp_echo(echo); });
+            (void)group.spawn([&] { return answer_dns(dns); });
             const proxy::address denied{"192.0.2.2", 9};
             const proxy::address unresolvable{"test.onion", 9};
             const proxy::address blocked_name{"blocked.localhost", 9};
@@ -363,7 +364,8 @@ task<void> exercise_inner_quic(
     proxy::chain& route
 )
 {
-    (void)group.spawn(http3::serve(origin, http::make_handler([] { return http::text("tunneled QUIC"); })));
+    (void)group.spawn([&]
+                      { return http3::serve(origin, http::make_handler([] { return http::text("tunneled QUIC"); })); });
     const auto url = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port) + "/";
     const auto response =
         co_await with_deadline(deadline::after(5s), http3::async_get(this_context(), trust, url, {.proxy = &route}));
@@ -386,7 +388,7 @@ TEST_CASE("HTTP/1.1 routes absolute targets by URI authority and path")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http::serve(listener, router));
+                    (void)group.spawn([&] { return http::serve(listener, router); });
                     auto client = co_await tcp::connect(listener.local_endpoint());
                     co_await write(
                         client,
@@ -419,7 +421,9 @@ TEST_CASE("HTTP/2 idle CONNECT-UDP releases the only stream slot")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http2::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}));
+                    (void)group.spawn(
+                        [&] { return http2::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}); }
+                    );
                     auto transport = co_await tcp::connect(listener.local_endpoint());
                     http2::connection connection(std::move(transport), "localhost");
                     co_await check_idle_stream_slot(connection);
@@ -441,7 +445,8 @@ TEST_CASE("HTTP/2 datagram receive reports truncated capsules")
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
-                        http2::serve(listener, malformed_capsule_response(std::string_view("\0\x02x", 3)))
+                        [&]
+                        { return http2::serve(listener, malformed_capsule_response(std::string_view("\0\x02x", 3))); }
                     );
                     auto transport = co_await tcp::connect(listener.local_endpoint());
                     http2::connection connection(std::move(transport), "localhost");
@@ -480,7 +485,7 @@ TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule frami
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http::serve(listener, security, router));
+                    (void)group.spawn([&] { return http::serve(listener, security, router); });
                     co_await exercise_udp(route, false);
 #ifdef PACE_HAS_HTTP3
                     co_await exercise_inner_quic(group, origin, config.client, route);
@@ -517,7 +522,7 @@ TEST_CASE("CONNECT-UDP over HTTP/2 relays UDP, DNS and QUIC with capsule framing
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http2::serve(listener, security, router));
+                    (void)group.spawn([&] { return http2::serve(listener, security, router); });
                     co_await exercise_udp(route, false);
 #ifdef PACE_HAS_HTTP3
                     co_await exercise_inner_quic(group, origin, config.client, route);
@@ -541,7 +546,9 @@ TEST_CASE("HTTP/3 idle CONNECT-UDP releases the only stream slot")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http3::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}));
+                    (void)group.spawn(
+                        [&] { return http3::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}); }
+                    );
                     auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
                     http3::connection connection(std::move(transport), "localhost");
                     co_await check_idle_stream_slot(connection);
@@ -573,7 +580,7 @@ TEST_CASE("HTTP/3 datagram receive reports malformed capsules")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http3::serve(listener, malformed_capsule_response(capsule)));
+                    (void)group.spawn([&] { return http3::serve(listener, malformed_capsule_response(capsule)); });
                     auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
                     http3::connection connection(std::move(transport), "localhost");
                     co_await check_malformed_capsule(
@@ -620,9 +627,14 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    http3::limits limits;
-                    limits.enable_datagrams = enabled;
-                    (void)group.spawn(http3::serve(listener, router, limits));
+                    (void)group.spawn(
+                        [&, enabled]
+                        {
+                            http3::limits limits;
+                            limits.enable_datagrams = enabled;
+                            return http3::serve(listener, router, limits);
+                        }
+                    );
 #if defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
                     co_await exercise_udp(route, enabled);
 #else
@@ -662,7 +674,7 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http3::serve(listener, proxy::connect_udp(std::move(options))));
+                    (void)group.spawn([&] { return http3::serve(listener, proxy::connect_udp(std::move(options))); });
                     try
                     {
                         (void)co_await with_deadline(
@@ -728,8 +740,9 @@ TEST_CASE("ngtcp2 discovers the DATAGRAM capacity of a 1280-byte IPv4 path")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http3::serve(proxy_listener, proxy::connect_udp(std::move(options))));
-                    (void)group.spawn(limit_path(link, proxy_endpoint, dropped));
+                    (void)group.spawn([&]
+                                      { return http3::serve(proxy_listener, proxy::connect_udp(std::move(options))); });
+                    (void)group.spawn([&] { return limit_path(link, proxy_endpoint, dropped); });
                     co_await exercise_inner_quic(group, origin, config.client, route);
                     test::require(dropped, "the path did not drop a probe above its MTU");
                     group.cancel();
