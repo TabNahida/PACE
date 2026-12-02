@@ -369,11 +369,13 @@ pace::task<void> check_pool(Listener& listener, std::string url, pace::http::poo
                     invalid = true;
                 }
                 require(invalid, "invalid multiplexed request was accepted");
-                require((co_await pool.get(url + "/next")).body == "next", "later stream blocked behind held request");
+                const auto concurrent = co_await pool.get(url + "/next");
+                require(concurrent.body == "next", "later stream blocked behind held request");
             }
             release.try_send(true);
             co_await first;
-            require((co_await pool.get(url + "/next")).body == "next", "pooled idle connection reuse");
+            const auto reused = co_await pool.get(url + "/next");
+            require(reused.body == "next", "pooled idle connection reuse");
         },
         {.deadline = pace::deadline::after(3s)}
     );
