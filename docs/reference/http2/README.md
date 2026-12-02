@@ -108,7 +108,7 @@ callback returns.
 | `max_streamed_body_bytes` | Unset | Optional total per direction for streamed bodies and CONNECT tunnels |
 | `initial_stream_receive_window` | 1 MiB | Initial DATA receive credit per stream, sent in SETTINGS |
 | `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
-| `max_buffered_body_bytes` | 8 MiB | Aggregate receive budget for buffered bodies on a connection |
+| `max_buffered_body_bytes` | 8 MiB | Aggregate receive budget for buffered bodies on a connection, raised to at least `max_body_bytes` |
 | `max_trailer_bytes`, `max_trailer_fields` | Unbounded individually | Additional inbound trailer bounds within the overall header budget |
 | `max_informational_responses` | Unbounded individually | Informational responses received before the final response on a stream |
 | `max_queued_control_frames` | 1,024 | Outstanding native control frames and nghttp2 ACKs |
@@ -120,7 +120,7 @@ callback returns.
 | `max_header_block_frames` | 16 | HEADERS and CONTINUATION frames in one incoming field section |
 | `max_decoded_header_bytes` | 16 KiB | Decoded names and values in one field section |
 | `max_dynamic_table_bytes` | 4 KiB | HPACK dynamic table capacity. Zero disables it. |
-| `max_resets_per_window` | 100 | Received RST_STREAM frames and resets sent in response to peer errors |
+| `max_resets_per_window` | 100 | Received RST_STREAM frames and resets sent for peer errors and request refusals |
 | `max_settings_per_window` | 32 | Received SETTINGS frames, including acknowledgments |
 | `max_pings_per_window` | 32 | Received PING frames, including acknowledgments |
 | `max_empty_frames_per_window` | 100 | Empty nonfinal DATA frames and unknown empty frames |
@@ -135,10 +135,22 @@ encode Authorization, Proxy-Authorization, Cookie, Set-Cookie and fields marked 
 as never-indexed literals. Both preserve the flag on receive.
 
 A receive window must fit in 31 bits. The connection window starts at 65,535 bytes or higher. Streaming
-DATA earns receive credit when the application consumes it or when the stream discards it. Buffered
-receives reserve bytes against the aggregate budget until the exchange completes or resets. An oversized
-body or invalid trailer resets its stream. The other streams can continue. Repeated requests beyond the
-lifetime request cap or a full control queue can end the connection.
+DATA earns receive credit when the application consumes it or when the stream discards it.
+
+The effective buffered receive budget is the larger of `max_body_bytes` and `max_buffered_body_bytes`.
+Clients reserve `max_body_bytes` for each active buffered stream and wait for capacity before opening more.
+This applies to individual requests, pooled requests and batch exchanges. Completed responses leave the
+budget and are retained by the caller or the batch result. One-shot HTTP/1 URL calls that negotiate HTTP/2
+carry over `max_body_bytes` and use it as the minimum aggregate budget.
+
+Servers count buffered request bytes until the stream completes or resets. If the aggregate budget runs out
+while buffering an otherwise valid request, the server resets that stream with `REFUSED_STREAM` before it
+dispatches the request. Clients can retry the refused request on another stream. Oversized bodies and invalid
+trailers reset their stream with `PROTOCOL_ERROR`. See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113#section-8.7).
+
+When a request exceeds the lifetime quota, the server sends `GOAWAY(NO_ERROR)` and refuses new streams
+with `REFUSED_STREAM` while accepted streams finish. Exceeding the reset budget or filling the control queue
+can end the connection with `ENHANCE_YOUR_CALM`.
 
 A streaming handler can publish a bodyless response, such as 204, before consuming the request. Its input
 reader remains usable until the upload ends.
@@ -172,10 +184,11 @@ task<std::vector<http::response>> async_exchange(tls::stream transport, std::str
                                                  std::vector<http::request> requests, limits bounds = {});
 ```
 
-Send every request of the batch at once, each on its own stream, and return the responses in request order,
+Send the batch with one request per stream and return the responses in request order,
 whatever order the streams complete in. The call owns `transport` and closes it after the batch. `authority` is
 the HTTP authority (host and optional port), independent of the address the transport is connected to. The batch
-must hold 1 to `max_concurrent_streams` requests and fit `max_requests_per_connection`. If any stream fails, is
+must hold 1 to `max_concurrent_streams` requests and fit `max_requests_per_connection`. Stream openings may be
+staggered to fit the buffered receive budget. If any stream fails, is
 reset or is incomplete, the whole call throws: there is no partial result and no retry.
 
 The TCP form speaks HTTP/2 prior knowledge: it starts with the connection preface, with no HTTP/1.1 `Upgrade: h2c`.

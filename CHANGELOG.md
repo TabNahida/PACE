@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- HTTP/2 servers drain accepted requests after reaching the connection quota and refuse new streams with `REFUSED_STREAM`.
+- HTTP/2 clients wait for buffered response capacity and honor raised body limits on HTTPS upgrades. Servers use
+  `REFUSED_STREAM` when the aggregate request-body budget is exhausted before dispatch.
 - HTTP/2 graceful close sends GOAWAY after the last streamed response is consumed. Completed server exchanges
   survive a TCP reset during shutdown after a graceful peer GOAWAY.
 - HTTP/3 batches available QUIC input for streaming handlers, reducing ACK waits during streamed uploads and echoes.

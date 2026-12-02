@@ -1860,7 +1860,7 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
                     auto bytes = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0) + frame(1, 4, 1, post)
                                  + frame(0, 0, 1, "holdhold") + frame(1, 4, 3, post) + frame(0, 1, 3, "abc");
                     co_await peer.write_all(pace::as_bytes(bytes));
-                    co_await read_reset(peer, 3);
+                    co_await read_reset(peer, 3, 7);
 
                     bytes = frame(3, 0, 1, std::string("\0\0\0\x08", 4)) + frame(1, 4, 5, post)
                             + frame(0, 1, 5, "12345678");
@@ -1883,6 +1883,143 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
                     co_await server;
                 },
                 {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+
+namespace
+{
+constexpr std::size_t mib = 1024 * 1024;
+
+pace::task<void> send_full_buffered_body(pace::tcp::stream& peer, unsigned id)
+{
+    constexpr std::size_t frame_size = 16 * 1024;
+    const std::string chunk(frame_size, 'x');
+    std::string bytes = frame(1, 4, id, "\x88");
+    for (std::size_t sent = 0; sent < mib; sent += frame_size)
+    {
+        bytes += frame(0, 0, id, chunk);
+    }
+    co_await peer.write_all(pace::as_bytes(bytes));
+}
+
+pace::task<void> buffered_download_peer(pace::tcp::stream peer)
+{
+    (void)co_await read_exact(peer, preface.size());
+    const auto setup = frame(4, 0, 0) + frame(4, 1, 0);
+    co_await peer.write_all(pace::as_bytes(setup));
+    unsigned last_request = 0;
+    while (last_request < 15)
+    {
+        const auto incoming = co_await next_frame(peer);
+        if (incoming.type == 1)
+        {
+            last_request = incoming.id;
+        }
+    }
+    // Keep eight full bodies buffered. Returned connection credit lets the peer
+    // send more DATA even while all eight responses still await END_STREAM.
+    for (unsigned id = 1; id <= 15; id += 2)
+    {
+        co_await send_full_buffered_body(peer, id);
+    }
+    for (;;)
+    {
+        const auto incoming = co_await next_frame(peer);
+        if (incoming.type == 1)
+        {
+            last_request = incoming.id;
+        }
+        if (incoming.type == 8 && incoming.id == 0)
+        {
+            break;
+        }
+    }
+    // If excess streams opened, the first DATA on stream 17 exceeds the budget.
+    for (unsigned id = 17; id <= last_request; id += 2)
+    {
+        co_await send_full_buffered_body(peer, id);
+    }
+    require(last_request == 15, "a buffered stream opened without capacity");
+    std::string ends;
+    for (unsigned id = 1; id <= last_request; id += 2)
+    {
+        ends += frame(0, 1, id);
+    }
+    co_await peer.write_all(pace::as_bytes(ends));
+    while (last_request < 19)
+    {
+        const auto incoming = co_await next_frame(peer);
+        if (incoming.type == 1)
+        {
+            last_request = incoming.id;
+            co_await send_full_buffered_body(peer, last_request);
+            co_await peer.write_all(pace::as_bytes(frame(0, 1, last_request)));
+        }
+    }
+    while ((co_await next_frame(peer)).type != 7)
+    {
+    }
+    co_await peer.close_gracefully();
+}
+} // namespace
+
+TEST_CASE("HTTP/2 schedules ten full-size buffered downloads on one connection")
+{
+    bool batch = false;
+    SUBCASE("connection")
+    {
+    }
+    SUBCASE("batch")
+    {
+        batch = true;
+    }
+    pace::run(
+        [batch]() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void> { co_await buffered_download_peer(co_await listener.accept()); }
+                    );
+                    auto transport = co_await pace::tcp::connect(listener.local_endpoint());
+                    const std::string expected(mib, 'x');
+                    const pace::http::request request{.method = "GET", .target = "/"};
+                    if (batch)
+                    {
+                        std::vector<pace::http::request> requests(10, request);
+                        const auto responses = co_await pace::http2::async_exchange(
+                            std::move(transport),
+                            "localhost",
+                            std::move(requests)
+                        );
+                        require(responses.size() == 10, "buffered batch did not finish");
+                        for (const auto& reply : responses)
+                        {
+                            require(reply.status == 200 && reply.body == expected, "incomplete batch response");
+                        }
+                    }
+                    else
+                    {
+                        pace::http2::connection connection(std::move(transport), "localhost");
+                        std::vector<pace::join_handle<pace::http::response>> calls;
+                        for (unsigned i = 0; i < 10; ++i)
+                        {
+                            calls.push_back(group.spawn(connection.request(request)));
+                        }
+                        for (auto& call : calls)
+                        {
+                            const auto reply = co_await call;
+                            require(reply.status == 200 && reply.body == expected, "incomplete concurrent response");
+                        }
+                        co_await connection.close_gracefully();
+                    }
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(10s)}
             );
         }
     );
@@ -2468,6 +2605,74 @@ TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful
 #endif
 
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
+TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
+{
+    bool pooled = false;
+    SUBCASE("one-shot")
+    {
+    }
+#ifdef PACE_HAS_HTTP_CLIENT
+    SUBCASE("pool")
+    {
+        pooled = true;
+    }
+#endif
+    pace::run(
+        [pooled]() -> pace::task<void>
+        {
+            const tls_configs tls(pace::test::certificates());
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+            const std::string expected(10 * mib, 'x');
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream peer(co_await listener.accept(), tls.server_config);
+                            co_await peer.handshake();
+                            require(peer.selected_protocol() == "h2", "HTTPS fetch did not negotiate HTTP/2");
+                            const auto handler = [&](pace::http::request) { return pace::http::text(expected); };
+                            const pace::http2::limits bounds{.max_body_bytes = 32 * mib};
+                            co_await pace::http2::serve_connection(
+                                std::move(peer),
+                                pace::http::make_handler(handler),
+                                bounds
+                            );
+                        }
+                    );
+                    if (pooled)
+                    {
+#ifdef PACE_HAS_HTTP_CLIENT
+                        const auto make_client = []
+                        {
+                            pace::http::pool_options options;
+                            options.tls_config.emplace();
+                            options.tls_config->load_verify_file((pace::test::certificates() / "ca.pem").string());
+                            options.h2.max_body_bytes = 32 * mib;
+                            return pace::http::client(pace::this_context(), std::move(options));
+                        };
+                        auto client = make_client();
+                        const auto reply = co_await client.get(url);
+                        require(reply.status == 200 && reply.body == expected, "incomplete pooled HTTPS body");
+#endif
+                    }
+                    else
+                    {
+                        const pace::http::limits bounds{.max_body_bytes = 32 * mib};
+                        const auto reply =
+                            co_await pace::http::async_get(pace::this_context(), tls.client_config, url, bounds);
+                        require(reply.status == 200 && reply.body == expected, "incomplete one-shot HTTPS body");
+                    }
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(10s)}
+            );
+        }
+    );
+}
+
 TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close options")
 {
     for (auto mode : {0, 1, 2})
@@ -2602,13 +2807,96 @@ TEST_CASE("HTTP/2 keeps the active stream and idle priority count within the adv
     );
 }
 
+TEST_CASE("HTTP/2 drains accepted requests and refuses a burst beyond its quota")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const pace::http2::limits bounds{.max_requests_per_connection = 2};
+            unsigned calls = 0;
+            const auto handler = [&](pace::http::request request)
+            {
+                ++calls;
+                return pace::http::text(request.trailers.get("x-end") == "yes" ? "trailer" : "ok");
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                pace::http::make_handler(handler),
+                                bounds
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto bytes = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0)
+                                       + frame(1, 4, 1, basic_request) + frame(1, 5, 3, basic_request)
+                                       + frame(1, 5, 5, basic_request + literal("x-end", "yes", '\x40'))
+                                       + frame(1, 5, 7, basic_request) + frame(1, 5, 1, "\xbe");
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    std::array<std::string, 2> bodies;
+                    std::array<bool, 2> ended{}, refused{};
+                    bool final_goaway = false;
+                    while (!final_goaway || !ended[0] || !ended[1] || !refused[0] || !refused[1])
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        if (reply.type == 7)
+                        {
+                            require(
+                                reply.payload.size() >= 8 && reply.payload.substr(4, 4) == std::string(4, '\0'),
+                                "request quota sent a connection error"
+                            );
+                            const bool final = reply.payload.compare(0, 4, "\0\0\0\x03", 4) == 0;
+                            require(
+                                final || reply.payload.compare(0, 4, "\x7f\xff\xff\xff", 4) == 0,
+                                "quota GOAWAY used an incorrect last stream ID"
+                            );
+                            final_goaway |= final;
+                        }
+                        else if (reply.type == 3)
+                        {
+                            require(
+                                (reply.id == 5 || reply.id == 7) && reply.payload == std::string("\0\0\0\x07", 4),
+                                "request quota reset the wrong stream or used the wrong code"
+                            );
+                            refused[(reply.id - 5) / 2] = true;
+                        }
+                        else if (reply.type == 0 || reply.type == 1)
+                        {
+                            require(reply.id == 1 || reply.id == 3, "refused request got a response");
+                            const auto index = (reply.id - 1) / 2;
+                            if (reply.type == 0)
+                            {
+                                bodies[index] += reply.payload;
+                            }
+                            ended[index] = (reply.flags & 1U) != 0;
+                        }
+                    }
+                    require(
+                        bodies[0] == "trailer" && bodies[1] == "ok" && calls == 2,
+                        "accepted requests did not finish or refused requests reached the handler"
+                    );
+                    co_await peer.close_gracefully();
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 bounds continued requests after the connection request quota")
 {
     pace::run(
         []() -> pace::task<void>
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
-            const pace::http2::limits bounds{.max_requests_per_connection = 1, .max_resets_per_window = 1};
+            const pace::http2::limits bounds{.max_requests_per_connection = 1, .max_resets_per_window = 2};
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
@@ -2627,13 +2915,33 @@ TEST_CASE("HTTP/2 bounds continued requests after the connection request quota")
                         }
                     );
                     auto peer = co_await pace::tcp::connect(listener.local_endpoint());
-                    const auto setup =
-                        std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    const auto setup = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0)
+                                       + frame(1, 4, 1, basic_request) + frame(1, 5, 3, basic_request);
                     co_await peer.write_all(pace::as_bytes(setup));
-                    co_await expect_body(peer, 1, "ok");
-                    co_await peer.write_all(pace::as_bytes(frame(1, 5, 3, basic_request)));
-                    co_await read_reset(peer, 3, 7);
+                    bool refused = false, goaway = false;
+                    while (!refused || !goaway)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        if (reply.type == 3)
+                        {
+                            require(
+                                reply.id == 3 && reply.payload == std::string("\0\0\0\x07", 4),
+                                "first quota refusal"
+                            );
+                            refused = true;
+                        }
+                        else if (reply.type == 7)
+                        {
+                            require(
+                                reply.payload.size() >= 8 && reply.payload.substr(4, 4) == std::string(4, '\0'),
+                                "first quota GOAWAY"
+                            );
+                            goaway = true;
+                        }
+                    }
                     co_await peer.write_all(pace::as_bytes(frame(1, 5, 5, basic_request)));
+                    co_await read_reset(peer, 5, 7);
+                    co_await peer.write_all(pace::as_bytes(frame(1, 5, 7, basic_request)));
                     for (;;)
                     {
                         const auto reply = co_await next_frame(peer);

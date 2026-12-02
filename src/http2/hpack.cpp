@@ -201,7 +201,7 @@ constexpr auto make_huffman_tree()
 
 constexpr auto huffman_tree = make_huffman_tree();
 
-hpack_error decode_huffman(std::string_view input, std::string& output, std::size_t limit)
+hpack_error decode_huffman(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
 {
     unsigned node = 0;
     unsigned padding = 0;
@@ -223,11 +223,15 @@ hpack_error decode_huffman(std::string_view input, std::string& output, std::siz
             {
                 return hpack_error::invalid_encoding;
             }
-            if (output.size() == limit)
+            if (size == limit)
             {
                 return hpack_error::header_limit;
             }
-            output.push_back(static_cast<char>(symbol));
+            ++size;
+            if (output)
+            {
+                output->push_back(static_cast<char>(symbol));
+            }
             node = 0;
             padding = 0;
             all_ones = true;
@@ -285,7 +289,7 @@ void write_integer(std::string& output, std::size_t value, unsigned prefix, unsi
     output.push_back(static_cast<char>(value));
 }
 
-hpack_error read_string(std::string_view& input, std::string& output, std::size_t limit)
+hpack_error read_string(std::string_view& input, std::string* output, std::size_t& size, std::size_t limit)
 {
     const bool coded = !input.empty() && (static_cast<unsigned char>(input.front()) & 128) != 0;
     const auto length = read_integer(input, 7);
@@ -297,13 +301,17 @@ hpack_error read_string(std::string_view& input, std::string& output, std::size_
     input.remove_prefix(*length);
     if (coded)
     {
-        return decode_huffman(value, output, limit);
+        return decode_huffman(value, output, size, limit);
     }
     if (value.size() > limit)
     {
         return hpack_error::header_limit;
     }
-    output = value;
+    size = value.size();
+    if (output)
+    {
+        output->assign(value);
+    }
     return hpack_error::none;
 }
 
@@ -451,7 +459,8 @@ hpack_result hpack::decode(
     std::string_view input,
     std::size_t list_limit,
     std::size_t decoded_limit,
-    std::size_t field_limit
+    std::size_t field_limit,
+    bool keep_fields
 )
 {
     hpack_result result;
@@ -459,8 +468,11 @@ hpack_result hpack::decode(
     {
         return {{}, hpack_error::invalid_encoding};
     }
-    result.fields.reserve(std::min({input.size(), field_limit, std::size_t{8}}));
-    bool started = false;
+    if (keep_fields)
+    {
+        result.fields.reserve(std::min({input.size(), field_limit, std::size_t{8}}));
+    }
+    std::size_t field_count = 0;
     while (!input.empty())
     {
         const auto first = static_cast<unsigned char>(input.front());
@@ -469,7 +481,7 @@ hpack_result hpack::decode(
         if (!indexed && !insert_field && (first & 32) != 0)
         {
             const auto size = read_integer(input, 5);
-            if (started || !size || *size > limit_)
+            if (field_count != 0 || !size || *size > limit_)
             {
                 return {{}, hpack_error::invalid_encoding};
             }
@@ -478,8 +490,7 @@ hpack_result hpack::decode(
             require_update_ = false;
             continue;
         }
-        started = true;
-        if (result.fields.size() == field_limit || list_limit < 32)
+        if (field_count++ == field_limit || list_limit < 32)
         {
             return {{}, hpack_error::header_limit};
         }
@@ -492,6 +503,10 @@ hpack_result hpack::decode(
         }
         http::header_field field;
         field.never_index = !indexed && !insert_field && (first & 16) != 0;
+        // Discarded sections still validate every representation and update the dynamic table.
+        const bool materialize = keep_fields || insert_field;
+        std::size_t name_size = 0;
+        std::size_t value_size = 0;
         if (*index != 0 || indexed)
         {
             auto entry = lookup(*index);
@@ -499,45 +514,52 @@ hpack_result hpack::decode(
             {
                 return {{}, hpack_error::invalid_encoding};
             }
-            if (entry->name.size() > available || (indexed && entry->value.size() > available - entry->name.size()))
+            name_size = entry->name.size();
+            if (name_size > available || (indexed && entry->value.size() > available - name_size))
             {
                 return {{}, hpack_error::header_limit};
             }
-            field.name.assign(entry->name);
+            if (materialize)
+            {
+                field.name.assign(entry->name);
+            }
             if (indexed)
             {
-                field.value.assign(entry->value);
+                value_size = entry->value.size();
+                if (keep_fields)
+                {
+                    field.value.assign(entry->value);
+                }
             }
         }
-        else if (const auto error = read_string(input, field.name, available); error != hpack_error::none)
+        else if (
+            const auto error = read_string(input, materialize ? &field.name : nullptr, name_size, available);
+            error != hpack_error::none
+        )
         {
             return {{}, error};
         }
-        if (field.name.size() > available)
-        {
-            return {{}, hpack_error::header_limit};
-        }
         if (!indexed)
         {
-            if (const auto error = read_string(input, field.value, available - field.name.size());
+            if (const auto error =
+                    read_string(input, materialize ? &field.value : nullptr, value_size, available - name_size);
                 error != hpack_error::none)
             {
                 return {{}, error};
             }
         }
-        if (field.value.size() > available - field.name.size())
-        {
-            return {{}, hpack_error::header_limit};
-        }
         if (insert_field)
         {
             insert(field);
         }
-        const auto decoded = field.name.size() + field.value.size();
+        const auto decoded = name_size + value_size;
         list_limit -= decoded;
         decoded_limit -= decoded;
         result.list_size += decoded + 32;
-        result.fields.push_back(std::move(field));
+        if (keep_fields)
+        {
+            result.fields.push_back(std::move(field));
+        }
     }
     return result;
 }

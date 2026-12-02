@@ -638,7 +638,8 @@ struct session
             pending.block,
             bounds.max_header_bytes,
             bounds.max_decoded_header_bytes,
-            bounds.max_header_fields
+            bounds.max_header_fields,
+            !pending.discard && pending.stream_error == no_error
         );
         if (decoded.error != hpack_error::none)
         {
@@ -770,11 +771,6 @@ struct session
             pending.first.headers.cat = hcat_request;
             auto saved = idle_priorities.extract(id);
             idle_priorities.erase(idle_priorities.begin(), idle_priorities.upper_bound(id));
-            if (accepted == bounds.max_requests_per_connection && local_goaway)
-            {
-                fail(enhance_your_calm);
-                return;
-            }
             if (local_goaway || peer_goaway || streams.size() + idle_priorities.size() >= bounds.max_concurrent_streams
                 || accepted == bounds.max_requests_per_connection)
             {

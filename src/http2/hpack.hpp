@@ -38,7 +38,8 @@ public:
         std::string_view input,
         std::size_t list_limit,
         std::size_t decoded_limit,
-        std::size_t field_limit
+        std::size_t field_limit,
+        bool keep_fields = true
     );
     std::string encode(const http::header_map& fields);
 

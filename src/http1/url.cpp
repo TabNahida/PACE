@@ -90,6 +90,7 @@ task<response> send_url(
             h2.max_header_bytes = std::max<std::size_t>(1, bounds.max_header_bytes);
             h2.max_header_fields = std::max<std::size_t>(1, bounds.max_header_fields);
             h2.max_body_bytes = bounds.max_body_bytes;
+            h2.max_buffered_body_bytes = std::max(h2.max_buffered_body_bytes, bounds.max_body_bytes);
             h2.max_streamed_body_bytes = bounds.max_streamed_body_bytes;
             h2.max_trailer_bytes = bounds.max_trailer_bytes;
             h2.max_trailer_fields = bounds.max_trailer_fields;
