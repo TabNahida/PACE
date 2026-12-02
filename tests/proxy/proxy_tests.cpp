@@ -5,6 +5,10 @@
 #include <cstdlib>
 #include <thread>
 
+#if defined(PACE_HAS_SOCKS5_GSSAPI) && !defined(_WIN32)
+#include "proxy/gss_context.hpp"
+#endif
+
 namespace
 {
 using namespace pace;
@@ -932,6 +936,58 @@ TEST_CASE("proxied WebSocket Upgrade inherits the tunnel deadline and cancellati
 #endif
 
 #ifdef PACE_HAS_SOCKS5_GSSAPI
+#ifndef _WIN32
+TEST_CASE("Kerberos acceptor accepts an initiator without provider replay checks")
+{
+    if (!std::getenv("PACE_TEST_KERBEROS"))
+    {
+        return;
+    }
+
+    struct initiator_context
+    {
+        gss_name_t target = GSS_C_NO_NAME;
+        gss_ctx_id_t context = GSS_C_NO_CONTEXT;
+        gss_buffer_desc token = GSS_C_EMPTY_BUFFER;
+
+        ~initiator_context()
+        {
+            OM_uint32 minor{};
+            gss_release_buffer(&minor, &token);
+            gss_delete_sec_context(&minor, &context, GSS_C_NO_BUFFER);
+            gss_release_name(&minor, &target);
+        }
+    } initiator;
+
+    std::string service = "socks@localhost";
+    gss_buffer_desc target{service.size(), service.data()};
+    OM_uint32 minor{};
+    REQUIRE(gss_import_name(&minor, &target, GSS_C_NT_HOSTBASED_SERVICE, &initiator.target) == GSS_S_COMPLETE);
+    const auto status = gss_init_sec_context(
+        &minor,
+        GSS_C_NO_CREDENTIAL,
+        &initiator.context,
+        initiator.target,
+        GSS_C_NO_OID,
+        GSS_C_MUTUAL_FLAG | GSS_C_INTEG_FLAG | GSS_C_CONF_FLAG,
+        0,
+        GSS_C_NO_CHANNEL_BINDINGS,
+        GSS_C_NO_BUFFER,
+        nullptr,
+        &initiator.token,
+        nullptr,
+        nullptr
+    );
+    REQUIRE(status == GSS_S_CONTINUE_NEEDED);
+    REQUIRE(initiator.token.length > 0);
+
+    gss_context acceptor(side::server, service, false);
+    auto [done, response] = acceptor.step({static_cast<const char*>(initiator.token.value), initiator.token.length});
+    CHECK(done);
+    CHECK_FALSE(response.empty());
+}
+#endif
+
 TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects replays")
 {
     if (!std::getenv("PACE_TEST_KERBEROS"))

@@ -133,24 +133,34 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
     auto forwarded = co_await with_deadline(deadline::after(3s), echo.receive());
     expect(forwarded.data == "request");
 
-    for (const auto* payload : {"lost", "early", "late"})
+    auto reply_packet = [&](const char* payload) -> task<std::string>
     {
         co_await echo.send(payload, forwarded.sender);
-    }
-    (void)co_await with_deadline(deadline::after(3s), socket.receive());
-    const auto early = co_await with_deadline(deadline::after(3s), socket.receive());
-    const auto late = co_await with_deadline(deadline::after(3s), socket.receive());
-    expect(decode_udp(binding.transport.unprotect_packet(late.data)).data == "late");
-    expect(decode_udp(binding.transport.unprotect_packet(early.data)).data == "early");
-    try
+        auto packet = co_await with_deadline(deadline::after(3s), socket.receive());
+        co_return std::move(packet.data);
+    };
+    auto reject = [&](const std::string& packet)
     {
-        (void)binding.transport.unprotect_packet(late.data);
-    }
-    catch (const std::system_error&)
-    {
-        co_return;
-    }
-    expect(false);
+        try
+        {
+            (void)binding.transport.unprotect_packet(packet);
+        }
+        catch (const std::system_error& error)
+        {
+            expect(error.code() == make_error_code(reply::denied));
+            return;
+        }
+        expect(false);
+    };
+    (void)co_await reply_packet("lost");
+    const auto early = co_await reply_packet("early");
+    const auto late = co_await reply_packet("late");
+    expect(decode_udp(binding.transport.unprotect_packet(late)).data == "late");
+    expect(decode_udp(binding.transport.unprotect_packet(early)).data == "early");
+    reject(late);
+    auto altered = co_await reply_packet("tampered");
+    altered.back() ^= 1;
+    reject(altered);
 }
 #endif
 

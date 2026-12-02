@@ -71,9 +71,11 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     SECURITY_STATUS status{};
     if (role_ == side::client)
     {
-        const unsigned long request = ISC_REQ_MUTUAL_AUTH | ISC_REQ_REPLAY_DETECT | ISC_REQ_INTEGRITY
-                                      | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY
-                                      | (datagram_ ? 0UL : ISC_REQ_SEQUENCE_DETECT);
+        // Kerberos SSPI enforces in-order delivery even with only REPLAY_DETECT.
+        // For UDP, check the authenticated wrap sequence in PACE instead.
+        const unsigned long request = ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY | ISC_REQ_CONFIDENTIALITY
+                                      | ISC_REQ_ALLOCATE_MEMORY
+                                      | (datagram_ ? 0UL : ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT);
         status = InitializeSecurityContextA(
             &credentials_,
             old,
@@ -91,8 +93,9 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     }
     else
     {
-        constexpr auto request = ASC_REQ_MUTUAL_AUTH | ASC_REQ_REPLAY_DETECT | ASC_REQ_INTEGRITY
-                                 | ASC_REQ_CONFIDENTIALITY | ASC_REQ_ALLOCATE_MEMORY;
+        // The acceptor does not know the SOCKS command during authentication.
+        constexpr auto request =
+            ASC_REQ_MUTUAL_AUTH | ASC_REQ_INTEGRITY | ASC_REQ_CONFIDENTIALITY | ASC_REQ_ALLOCATE_MEMORY;
         status = AcceptSecurityContext(
             &credentials_,
             old,
@@ -160,6 +163,10 @@ std::pair<bool, std::string> gss_context::unwrap(std::string token, bool datagra
     unsigned long qop{};
     // An SSPI failure does not return authenticated plaintext.
     check(DecryptMessage(&context_, &message, 0, &qop));
+    if (datagram && !sequence)
+    {
+        throw std::system_error(make_error_code(reply::denied), "missing Kerberos UDP wrap sequence");
+    }
     check_sequence(sequence, datagram);
     return {qop != SECQOP_WRAP_NO_ENCRYPT, copy_buffer(buffers[1])};
 }

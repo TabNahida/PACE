@@ -67,6 +67,7 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/quic/wire_tests.cpp"), path.join(pace_root, "tests/quic/engine_tests.cpp"),
                           path.join(pace_root, "tests/quic/load_balancer_tests.cpp"))
             end
+            if name == "proxy" and has_config("socks5_gssapi") then add_includedirs(path.join(pace_root, "src")) end
             use_doctest()
             add_deps("pace")
             if name == "network" and not has_config("http1") then add_defines("PACE_CORE_ONLY_TESTS") end

@@ -62,7 +62,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     OM_uint32 minor{};
     OM_uint32 flags{};
     OM_uint32 status{};
-    constexpr OM_uint32 required = GSS_C_MUTUAL_FLAG | GSS_C_INTEG_FLAG | GSS_C_REPLAY_FLAG;
+    constexpr OM_uint32 required = GSS_C_MUTUAL_FLAG | GSS_C_INTEG_FLAG;
     if (role_ == side::client)
     {
         status = gss_init_sec_context(
@@ -71,7 +71,7 @@ std::pair<bool, std::string> gss_context::step(std::string token)
             &context_,
             principal_,
             GSS_C_NO_OID,
-            required | GSS_C_CONF_FLAG | (datagram_ ? 0U : GSS_C_SEQUENCE_FLAG),
+            required | GSS_C_REPLAY_FLAG | GSS_C_CONF_FLAG | (datagram_ ? 0U : GSS_C_SEQUENCE_FLAG),
             0,
             GSS_C_NO_CHANNEL_BINDINGS,
             token.empty() ? GSS_C_NO_BUFFER : &input,
@@ -104,7 +104,8 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     check(status);
     sequence_ = (flags & GSS_C_SEQUENCE_FLAG) != 0;
     replay_ = (flags & GSS_C_REPLAY_FLAG) != 0;
-    if ((flags & required) != required)
+    // SSPI UDP initiators can use authenticated RFC 4121 sequences for replay protection.
+    if ((flags & required) != required || (role_ == side::client && !replay_))
     {
         throw std::system_error(make_error_code(reply::denied), "missing GSS context flags");
     }

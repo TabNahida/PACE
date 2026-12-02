@@ -59,8 +59,10 @@ acceptor credentials. Linux and BSD use the system GSS library, macOS uses GSS.f
 Kerberos SSPI. Choose authentication only (the clear-data extension), integrity, confidentiality or selective
 protection. The client requires the configured level. Selective mode calls `encrypt` for each outgoing record
 and encrypts by default. Protection applies to commands, replies, relayed bytes and UDP packets.
-TCP checks records in order. For UDP ASSOCIATE, the client requests replay protection with unordered delivery
-and accepts authenticated gaps and reordered packets within the replay window. When negotiating manually with
+TCP checks records in order. UDP ASSOCIATE accepts authenticated gaps and reordered packets within a replay
+window. POSIX clients request replay protection from the system GSS library. Windows clients leave SSPI's
+in-order checks off for UDP associations and use PACE's replay window. Protected UDP on Windows requires
+RFC 4121 wrap tokens, as used with AES Kerberos tickets. When negotiating manually with
 `authentication::negotiate`, pass `command::udp_associate` as the fourth argument for this mode.
 Peers that request strict sequence detection for UDP can still lose reordered packets on providers that
 reject out-of-order tokens before verifying them.

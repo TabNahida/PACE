@@ -85,3 +85,6 @@ auto association = co_await pace::proxy::udp_association::attach(std::move(contr
 When the proxy sees a translated source port, use the wildcard request `{}` with
 `udp_association::attach(connection)`. The proxy learns the source port after forwarding the first authorized
 datagram.
+
+For a Kerberos-protected UDP association on Windows, use an AES Kerberos service ticket. PACE uses the
+authenticated sequence number in the RFC 4121 wrap token to reject replays while accepting reordered datagrams.

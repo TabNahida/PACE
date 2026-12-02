@@ -1,4 +1,4 @@
-<!-- source-hash: 2ee7cae3a8d0 -->
+<!-- source-hash: c5d881b1636d -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -82,3 +82,6 @@ auto association = co_await pace::proxy::udp_association::attach(std::move(contr
 
 如果代理看到的是经转换后的源端口，发送通配请求 `{}`，然后调用 `udp_association::attach(connection)`。
 代理在转发首个已授权的数据报后记录该源端口。
+
+在 Windows 上使用 Kerberos 保护 UDP 关联时，请使用 AES 加密类型的 Kerberos 服务票据。
+PACE 根据 RFC 4121 封装令牌中经过认证的序号拒绝重放，同时允许数据报乱序到达。
