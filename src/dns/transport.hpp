@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/net/tcp.hpp>
+#include <pace/net/udp.hpp>
 #include "dns/wire.hpp"
 
 #include <chrono>
@@ -10,6 +11,8 @@
 
 namespace pace::dns
 {
+udp::socket open_udp_query_socket(io_context& io, address_family family, std::uint16_t first_port);
+
 inline std::string endpoint_key(const tcp::endpoint& ep)
 {
     return "[" + ep.address + "%" + std::to_string(ep.scope_id) + "]:" + std::to_string(ep.port);

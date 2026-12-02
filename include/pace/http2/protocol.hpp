@@ -8,6 +8,11 @@
 #include <pace/net/tcp.hpp>
 #include <pace/tls/stream.hpp>
 
+namespace pace::proxy
+{
+class chain;
+} // namespace pace::proxy
+
 #ifdef PACE_HAS_HTTP2
 namespace pace::http2
 {
@@ -57,10 +62,8 @@ struct limits
     std::size_t max_trailer_fields = SIZE_MAX;
     /// Maximum number of informational responses per stream.
     std::size_t max_informational_responses = SIZE_MAX;
-#ifdef PACE_HAS_PROXY
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;
-#endif
 };
 
 /// Streaming callbacks run on the connection context. Return an empty upload chunk to end the request.
@@ -76,6 +79,8 @@ class connection
 {
 public:
     explicit connection(tcp::stream transport, std::string authority, limits bounds = {});
+    /// HTTP/2 over an owned full-duplex byte tunnel. Set secure for an already negotiated TLS tunnel.
+    explicit connection(http::tunnel transport, std::string authority, limits bounds = {}, bool secure = false);
 #ifdef PACE_HAS_TLS
     /// Requires a completed TLS handshake with ALPN "h2".
     explicit connection(tls::stream transport, std::string authority, limits bounds = {});
@@ -88,6 +93,8 @@ public:
     task<http::response> request(http::request outgoing);
     /// Upload and response callbacks can run concurrently. The returned response has an empty body.
     task<http::response> request(http::request outgoing, request_stream body);
+    /// Open a classic or extended CONNECT stream. The connection must stay open until the returned tunnel closes.
+    task<http::tunnel> open_tunnel(http::request outgoing);
 
     /// Decline new requests and finish outstanding streams before sending GOAWAY and closing.
     task<void> close_gracefully();

@@ -79,6 +79,8 @@ inline task<response> immediate_response(response outgoing)
 struct streaming_route
 {
     streaming_handler stream;
+    handler buffered{};
+    bool (*accepts)(const request&) = nullptr;
 
     /// Adapt an already buffered request, including direct calls to a router.
     task<response> operator()(request incoming) const;
@@ -153,7 +155,7 @@ inline task<response> invoke_buffered_stream(streaming_handler handle, request i
 
 inline task<response> streaming_route::operator()(request incoming) const
 {
-    return invoke_buffered_stream(stream, std::move(incoming));
+    return buffered ? buffered(std::move(incoming)) : invoke_buffered_stream(stream, std::move(incoming));
 }
 
 template <class Function>
@@ -246,6 +248,20 @@ class router
 
     bool streaming_ = false;
 
+    struct virtual_host
+    {
+        std::string name;
+        std::optional<std::uint16_t> port;
+        bool wildcard;
+        std::shared_ptr<const router> routes;
+    };
+
+    std::shared_ptr<std::vector<virtual_host>> hosts_;
+    const virtual_host* find_host(std::string_view name, std::uint16_t port) const noexcept;
+    unsigned select_host(const request& incoming, const router*& selected) const;
+    task<response> route_virtual_host(request&& incoming) const;
+    friend unsigned route_authority_status(const handler& handle, const request& incoming);
+
     // Group paths in sorted order, retaining registration order within a path
     // for Allow. Registration is cold; requests perform one binary search.
     static auto first_path(const std::vector<route>& routes, std::string_view path)
@@ -257,12 +273,20 @@ class router
             [](const route& entry, std::string_view key)
             {
                 // Paths of different lengths can be ordered without reading their characters.
-                return entry.path.size() == key.size() ? entry.path < key : entry.path.size() < key.size();
+                const auto size = entry.path.size();
+                return size < key.size()
+                       || (size == key.size()
+                           && std::char_traits<char>::compare(entry.path.data(), key.data(), key.size()) < 0);
             }
         );
     }
 
 public:
+    /// Registers a route table for an exact authority or a wildcard such as "*.example.com".
+    /// An optional port restricts the match. The routes registered directly on this router
+    /// serve as the default host. Register all virtual hosts before serving.
+    router& host(std::string_view pattern, router routes);
+
     /// Registers `function` (adapted with make_handler) for an exact method and path. Throws
     /// std::invalid_argument for a method that is not a token, a path that does not start with '/' or contains
     /// spaces, controls, '?' or '#', or a duplicate method and path.
@@ -383,15 +407,41 @@ public:
     }
 
 private:
-    const handler* select(const request& incoming, std::span<const route>* other_methods = nullptr) const
+    const streaming_handler* stream_in_host(const request& incoming) const
+    {
+        if (streaming_)
+        {
+            const auto target = incoming.method == "CONNECT" && incoming.connect_protocol.empty()
+                                    ? std::string_view{"/"}
+                                    : std::string_view(incoming.target);
+            if (const auto* selected = select(incoming, target))
+            {
+                if (const auto* nested = selected->target<router>())
+                {
+                    return nested->stream_for(incoming);
+                }
+                if (const auto* adapter = selected->target<streaming_route>())
+                {
+                    return !adapter->accepts || adapter->accepts(incoming) ? &adapter->stream : nullptr;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+    const handler* select(
+        const request& incoming,
+        std::string_view target,
+        std::span<const route>* other_methods = nullptr
+    ) const
     {
         if (!routes_)
         {
             return nullptr;
         }
-        const auto path = std::string_view(incoming.target).substr(0, incoming.target.find('?'));
+        const auto path = target.substr(0, target.find('?'));
         const handler* get_fallback = nullptr;
-        const auto first = first_path(*routes_, path);
+        const auto first = routes_->size() == 1 ? routes_->begin() : first_path(*routes_, path);
         auto last = first;
         for (; last != routes_->end() && last->path == path; ++last)
         {
@@ -437,27 +487,28 @@ public:
     /// Select the streaming route, if any, before reading a request body.
     [[nodiscard]] const streaming_handler* stream_for(const request& incoming) const
     {
-        if (streaming_)
+        if (hosts_)
         {
-            if (const auto* selected = select(incoming))
-            {
-                if (const auto* nested = selected->target<router>())
-                {
-                    return nested->stream_for(incoming);
-                }
-                if (const auto* adapter = selected->target<streaming_route>())
-                {
-                    return &adapter->stream;
-                }
-            }
+            const router* selected = nullptr;
+            return select_host(incoming, selected) == 0 ? selected->stream_in_host(incoming) : nullptr;
         }
-        return nullptr;
+        return stream_in_host(incoming);
     }
 
     task<response> operator()(request incoming) const
     {
+        if (hosts_) [[unlikely]]
+        {
+            return route_virtual_host(std::move(incoming));
+        }
+        return route_request(std::move(incoming));
+    }
+
+private:
+    task<response> route_request(request&& incoming) const
+    {
         std::span<const route> methods;
-        if (const auto* selected = select(incoming, &methods))
+        if (const auto* selected = select(incoming, incoming.target, &methods))
         {
             return (*selected)(std::move(incoming));
         }
@@ -486,6 +537,17 @@ public:
     }
 };
 
+/// Implementation support for rejecting an unmatched virtual host before reading its body.
+inline unsigned route_authority_status(const handler& handle, const request& incoming)
+{
+    if (const auto* routes = handle.target<router>(); routes && routes->hosts_)
+    {
+        const router* selected = nullptr;
+        return routes->select_host(incoming, selected);
+    }
+    return 0;
+}
+
 /// Resolve a directly adapted handler or one registered on a router.
 inline const streaming_handler* select_stream(const handler& handle, const request& incoming)
 {
@@ -495,7 +557,7 @@ inline const streaming_handler* select_stream(const handler& handle, const reque
     }
     if (const auto* adapter = handle.target<streaming_route>())
     {
-        return &adapter->stream;
+        return !adapter->accepts || adapter->accepts(incoming) ? &adapter->stream : nullptr;
     }
     return nullptr;
 }

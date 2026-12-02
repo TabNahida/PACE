@@ -141,4 +141,22 @@ struct pool_connection
         }
     }
 };
+
+struct reset_pool_wake
+{
+    pool_connection& pool;
+
+    explicit reset_pool_wake(pool_connection& value)
+        : pool(value)
+    {
+    }
+
+    reset_pool_wake(const reset_pool_wake&) = delete;
+    reset_pool_wake& operator=(const reset_pool_wake&) = delete;
+
+    ~reset_pool_wake()
+    {
+        pool.wake = {};
+    }
+};
 } // namespace pace::http

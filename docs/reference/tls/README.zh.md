@@ -1,4 +1,4 @@
-<!-- source-hash: ce006932e27a -->
+<!-- source-hash: f1691b3ef4b7 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -252,10 +252,11 @@ server.set_server_name_policy(pace::tls::sni_policy::use_default, pace::tls::sni
 // 缺少 SNI 时使用默认证书；未知 SNI 使本次握手失败。
 ```
 
-`add_server_name(name, configuration)` 把 SNI 等于 `name` 的 ClientHello 路由到服务器 context `configuration`，由它为
-该连接提供证书链和 ALPN 策略。名字精确匹配，忽略 ASCII 大小写；请使用 ASCII 标签（国际化域名使用 A-label）。通配符、
-IP 字面量、末尾的点、空标签或无效标签、重复的名字、客户端 context、context 自身，以及自带 SNI 表的目标都会抛出
-`std::invalid_argument`。一个目标可以服务多个名字或多个路由 context。
+`add_server_name(name, configuration)` 按域名或 `*.example.com` 这样的通配后缀为 ClientHello 选择
+服务器 context，由它提供证书链和 ALPN。比较时忽略 ASCII 大小写和一个末尾点号。精确名称优先，随后匹配
+最长通配后缀，且必须至少有一个下级标签。请使用 ASCII 标签（国际化域名使用 A-label）。IP 字面量、无效标签、
+重复模式、客户端 context、自身和有独立 SNI 表的目标都会触发 `std::invalid_argument`。
+`stream.server_name()` 返回客户端发送的名称，未发送时为空。
 
 `set_server_name_policy(missing, unrecognized)` 分别决定没有 SNI 和名字未知时的处理方式，两者初始都是
 `use_default`。对端名为 IP 地址的客户端不发送 SNI，按 `missing` 处理。格式错误的 SNI 会被拒绝。在 `use_default` 下，

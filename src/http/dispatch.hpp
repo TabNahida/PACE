@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/runtime/operation.hpp>
+#include "http/request_transport.hpp"
 #include "http/stream_exchange.hpp"
 
 #include <cstdint>
@@ -190,11 +191,13 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     }
 
     bool stream_activity = false;
+    bool connect_tunnels = false;
+    std::shared_ptr<const connection_info> connection{};
 
     std::shared_ptr<stream_exchange> select(const http::request& request, std::optional<std::size_t> limit)
     {
         const auto* route = select_stream(handle, request);
-        if (!route || (request.method == "CONNECT" && request.connect_protocol.empty()))
+        if (!route || (request.method == "CONNECT" && !connect_tunnels))
         {
             return {};
         }
@@ -209,6 +212,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             limit
         );
         stream->cancellation.link(source.token());
+        stream->http2 = connect_tunnels;
         return stream;
     }
 
@@ -244,7 +248,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         {
             if (request.method == "CONNECT" && !stream)
             {
-                finished.response = {.status = 405, .body = "CONNECT is not supported\n"};
+                const auto status = route_authority_status(self->handle, request);
+                finished.response = {.status = status ? status : 405, .body = {}};
             }
             else if (stream)
             {

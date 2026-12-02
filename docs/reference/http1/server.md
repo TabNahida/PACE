@@ -367,6 +367,25 @@ on the event loop thread.
 - [TCP](../net/tcp.md), [TLS](../tls/README.md), [structured concurrency](../runtime/structured-concurrency.md)
 - Tutorial: [HTTP server](../../tutorial/03-http-server.md), [graceful shutdown](../../tutorial/09-graceful-shutdown.md)
 
+## CONNECT and transport takeover
+
+Register a streaming handler with `routes.add("CONNECT", "/", handler)`. The handler receives the
+authority-form target in `request.target`. Authenticate and authorize the request, and connect to the allowed
+upstream before calling `co_await writer.accept_tunnel()`. This sends 200 without HTTP body framing and returns
+an `http::tunnel` that satisfies `pace::byte_stream`. A handler can instead send an HTTP rejection with
+`writer.start()`. For a negotiated HTTP/1 Upgrade, pass a 101 head with the selected `Upgrade` field.
+
+To own the remaining connection exchange without sending an HTTP response head, call `co_await writer.takeover()`
+before reading the body or starting a response. The first reads contain any bytes the parser read beyond the
+request head. These include bytes belonging to pipelined requests, which the server now leaves to your handler
+as raw bytes. The transport belongs to the handler until it returns. Pending I/O must finish within that
+invocation. The TCP and `tls::stream` paths support concurrent reads and writes through the tunnel. Raw I/O
+over the native TLS stream retains its serialized operation rules.
+
+`request.connection` supplies the peer and listener addresses, TLS server name when available, and trusted
+PROXY metadata. In an admission callback, `request_head::connection` borrows the same information for the call.
+[PROXY listener configuration](../net/tcp.md#proxy-protocol)
+
 ## Proxy connections
 
 A shared SOCKS5 listener can pass its accepted socket and the consumed prefix to `http::serve_connection(socket, handler, options, prefix)`. The HTTP parser reads that prefix before reading the socket. [Proxy options](../proxy/README.md)

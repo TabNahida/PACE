@@ -7,6 +7,7 @@
 #include "dns/configuration.hpp"
 #include "dns/tcp_pipeline.hpp"
 #include "dns/transport.hpp"
+#include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
 
 #include <algorithm>
@@ -83,18 +84,40 @@ bool port_unavailable(std::error_code error)
     return error == std::errc::address_in_use || error == std::errc::permission_denied;
 }
 
-task<wire::message> udp_query(const tcp::endpoint& server, const wire::question& q, bool strict)
+std::uint16_t random_udp_port()
 {
-    udp::socket socket(this_context(), server.family);
+    std::array<unsigned char, 2> entropy{};
+    random_bytes(entropy);
+    return static_cast<std::uint16_t>(49152 + ((entropy[0] & 63) << 8) + entropy[1]);
+}
+} // namespace
+
+udp::socket open_udp_query_socket(io_context& io, address_family family, std::uint16_t first_port)
+{
+    udp::socket socket(io, family);
+#ifdef _WIN32
+    // A default wildcard bind can overlap a specific local address under Winsock.
+    // Its replies then go to the socket bound to that specific address.
+    const int exclusive = 1;
+    if (::setsockopt(
+            socket.native_handle(),
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            reinterpret_cast<const char*>(&exclusive),
+            sizeof(exclusive)
+        )
+        != 0)
+    {
+        net::throw_socket_error("DNS UDP SO_EXCLUSIVEADDRUSE");
+    }
+#endif
+    auto port = first_port;
     for (unsigned attempt = 0;; ++attempt)
     {
-        std::array<unsigned char, 2> entropy{};
-        random_bytes(entropy);
-        auto port = static_cast<std::uint16_t>(49152 + ((entropy[0] & 63) << 8) + entropy[1]);
         try
         {
-            socket.bind({server.family == address_family::ipv6 ? "::" : "0.0.0.0", port});
-            break;
+            socket.bind({family == address_family::ipv6 ? "::" : "0.0.0.0", port});
+            return socket;
         }
         catch (const std::system_error& e)
         {
@@ -103,7 +126,15 @@ task<wire::message> udp_query(const tcp::endpoint& server, const wire::question&
                 throw;
             }
         }
+        port = random_udp_port();
     }
+}
+
+namespace
+{
+task<wire::message> udp_query(const tcp::endpoint& server, const wire::question& q, bool strict)
+{
+    auto socket = open_udp_query_socket(this_context(), server.family, random_udp_port());
     co_await socket.send_to(as_bytes(q.packet), {server.address, server.port, server.family, server.scope_id});
     auto token = co_await this_task::cancellation();
     std::array<char, 1232> buffer{}; // Our advertised EDNS UDP payload size.

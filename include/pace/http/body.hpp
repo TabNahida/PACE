@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/http/types.hpp>
+#include <pace/net/stream_io.hpp>
 
 namespace pace::http
 {
@@ -12,19 +13,96 @@ struct body_reader
     const header_map& trailers;
 };
 
+/// A byte stream available for the lifetime of the streaming handler that claimed it.
+/// One read and one write may be pending concurrently.
+class tunnel
+{
+    std::shared_ptr<void> owner_;
+    io_context* io_;
+    std::function<task<std::size_t>(std::span<std::byte>)> read_;
+    std::function<task<void>(std::span<const std::byte>)> write_;
+    std::function<task<void>()> end_;
+    std::function<void()> close_;
+    bool open_ = true;
+
+public:
+    template <byte_stream Stream>
+    explicit tunnel(Stream& stream)
+        : io_(&stream.context())
+        , read_([&stream](std::span<std::byte> bytes) { return stream.read_some(bytes); })
+        , write_([&stream](std::span<const std::byte> bytes) { return stream.write_all(bytes); })
+        , end_([&stream] { return stream.shutdown_write(); })
+        , close_([&stream] { stream.close(); })
+    {
+    }
+
+    tunnel(tunnel&&) noexcept = default;
+    tunnel& operator=(tunnel&&) noexcept = default;
+    ~tunnel() = default;
+
+    /// Own an idle byte stream. The owned stream must support concurrent I/O.
+    template <byte_stream Stream>
+    static tunnel own(Stream stream)
+    {
+        auto owner = std::make_shared<Stream>(std::move(stream));
+        tunnel result(*owner);
+        result.owner_ = std::move(owner);
+        return result;
+    }
+
+    [[nodiscard]] io_context& context() const noexcept
+    {
+        return *io_;
+    }
+
+    task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        return read_(bytes);
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return write_(bytes);
+    }
+
+    task<void> shutdown_write()
+    {
+        return end_();
+    }
+
+    [[nodiscard]] bool is_open() const noexcept
+    {
+        return open_ && static_cast<bool>(close_);
+    }
+
+    void close() noexcept
+    {
+        if (std::exchange(open_, false) && close_)
+        {
+            close_();
+        }
+    }
+};
+
 /// Send the response head and optional length, then await each write before reusing its bytes.
 /// The server completes the message when the handler returns.
 class body_writer
 {
     using start_function = std::function<task<void>(response, std::optional<std::size_t>)>;
     using write_function = std::function<task<void>(std::string_view)>;
+    using takeover_function = std::function<task<tunnel>(std::optional<response>)>;
+    using finish_function = std::function<task<void>(header_map)>;
     start_function start_;
     write_function write_;
+    takeover_function takeover_;
+    finish_function finish_;
 
 public:
-    body_writer(start_function begin, write_function send)
+    body_writer(start_function begin, write_function send, takeover_function claim = {}, finish_function end = {})
         : start_(std::move(begin))
         , write_(std::move(send))
+        , takeover_(std::move(claim))
+        , finish_(std::move(end))
     {
     }
 
@@ -36,6 +114,37 @@ public:
     task<void> write(std::string_view bytes) const
     {
         return write_(bytes);
+    }
+
+    /// Accept a CONNECT with a 2xx response or an HTTP/1 Upgrade with a 101 response.
+    /// Call before starting a response. For HTTP/1, finish reading any framed request body first.
+    task<tunnel> accept_tunnel(response head = {}) const
+    {
+        if (!takeover_)
+        {
+            throw std::logic_error("this HTTP handler cannot accept a tunnel");
+        }
+        return takeover_(std::move(head));
+    }
+
+    /// Claim an HTTP/1 connection after its request head. Buffered bytes become raw input.
+    task<tunnel> takeover() const
+    {
+        if (!takeover_)
+        {
+            throw std::logic_error("this HTTP handler cannot take over a connection");
+        }
+        return takeover_(std::nullopt);
+    }
+
+    /// Finish an HTTP/2 response with trailers after writing its last data.
+    task<void> finish(header_map trailers = {}) const
+    {
+        if (!finish_)
+        {
+            throw std::logic_error("this HTTP handler cannot finish a response explicitly");
+        }
+        return finish_(std::move(trailers));
     }
 };
 

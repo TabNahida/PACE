@@ -71,8 +71,7 @@ local function join(...)
 end
 
 module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
--- Protocol-independent HTTP messages and router; header-only for now.
-module("http", {kind = "headeronly", deps = {"runtime"}})
+module("http", {files = "src/http/*.cpp", deps = {"net"}})
 local crypto_package = get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3"
 if native_tls or has_config("tls") then
     module("crypto", {files = {"src/crypto/*.cpp","src/tls/client_hello.cpp"}, packages = {crypto_package}, feature = "CRYPTO",
@@ -106,15 +105,6 @@ if has_config("dns") or proxy then
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
                    syslinks = when(is_plat("windows", "mingw"), "iphlpapi", "advapi32")})
 end
-if proxy then
-    local gss = has_config("socks5_gssapi")
-    module("proxy", {files = "src/proxy/*.cpp", deps = join({"net", "dns"}, when(has_config("tls"), "tls")),
-                     feature = "PROXY", defines = when(gss, "PACE_HAS_SOCKS5_GSSAPI"),
-                     frameworks = when(gss and is_plat("macosx"), "GSS"),
-                     syslinks = join(when(gss and is_plat("linux"), "gssapi_krb5"),
-                                     when(gss and is_plat("bsd"), "gssapi"),
-                                     when(gss and is_plat("windows", "mingw"), "secur32"))})
-end
 if has_config("dns") and has_config("native_tls") then
     module("dns_encrypted", {files = "src/dns_encrypted/*.cpp", deps = {"dns", "tls_native"}, feature = "DNS_ENCRYPTED"})
 end
@@ -136,11 +126,23 @@ local dns = when(has_config("dns"), "dns")
 if has_config("http2") then
     local nghttp2 = get_config("http2_backend") == "nghttp2"
     module("http2", {
-        files = join({"src/http2/http2.cpp", "src/http2/url.cpp"}, when(not nghttp2, "src/http2/native.cpp", "src/http2/hpack.cpp")),
-        deps = join({"net", "http"}, outbound, tls, dns), packages = when(nghttp2, "nghttp2"),
+        files = join({"src/http2/http2.cpp"}, when(not proxy, "src/http2/url.cpp"),
+                     when(not nghttp2, "src/http2/native.cpp", "src/http2/hpack.cpp")),
+        deps = join({"net", "http"}, tls, dns), packages = when(nghttp2, "nghttp2"),
         defines = when(nghttp2, "PACE_HTTP2_NGHTTP2"),
         feature = "HTTP2",
     })
+end
+if proxy then
+    local gss = has_config("socks5_gssapi")
+    -- The proxy-aware URL adapter links both modules. The HTTP/2 engine itself does not depend on proxy.
+    module("proxy", {files = join({"src/proxy/*.cpp"}, when(has_config("http2"), "src/http2/url.cpp")),
+                     deps = join({"net", "dns", "http"}, tls, when(has_config("http2"), "http2")),
+                     feature = "PROXY", defines = when(gss, "PACE_HAS_SOCKS5_GSSAPI"),
+                     frameworks = when(gss and is_plat("macosx"), "GSS"),
+                     syslinks = join(when(gss and is_plat("linux"), "gssapi_krb5"),
+                                     when(gss and is_plat("bsd"), "gssapi"),
+                                     when(gss and is_plat("windows", "mingw"), "secur32"))})
 end
 if has_config("http1") then
     -- The gateway services stay in this target until P7: http::app's mount()/proxy() call them and
@@ -159,7 +161,7 @@ end
 if has_config("http_client") and (has_config("http1") or has_config("http2") or has_config("http3")) then
     module("http_client", {files = "src/http_client/*.cpp",
         deps = join({"http", "net"}, when(has_config("http1"), "http1"), when(has_config("http2"), "http2"),
-                    when(has_config("http3"), "http3"), dns, tls), feature = "HTTP_CLIENT"})
+                    when(has_config("http3"), "http3"), dns, tls, outbound), feature = "HTTP_CLIENT"})
 end
 if has_config("websocket") then
     module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls, when(has_config("http2"), "http2")), feature = "WEBSOCKET"})

@@ -5,6 +5,9 @@
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 #include <pace/net/tcp.hpp>
 #ifdef PACE_HAS_HTTP1
 #include <pace/http1/protocol.hpp>
@@ -56,6 +59,12 @@ struct pool_options
     bool auto_upgrade = true;
     /// Allow ALPN to select HTTP/2 when both HTTP/1 and HTTP/2 are enabled.
     bool auto_upgrade_http2 = true;
+#ifdef PACE_HAS_PROXY
+    /// An explicit route, including an empty chain for direct connections, overrides the environment.
+    std::optional<proxy::chain> proxy{};
+    /// Consult HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY for each origin.
+    bool use_environment_proxy = false;
+#endif
 };
 
 /// Context-local pool. A call borrows the client and context through completion.

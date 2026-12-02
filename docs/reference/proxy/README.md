@@ -26,12 +26,20 @@ cancellation, TLS trust and first-hop socket options. HTTP/1 client options, HTT
 deadline and cancellation cover both the tunnel setup and the Upgrade.
 HTTP/3 uses a SOCKS UDP association. Every hop on that route must support UDP ASSOCIATE.
 
-An empty chain connects directly. Only `chain::from_environment(destination, secure)` consults the environment.
-HTTPS destinations try HTTPS_PROXY, then ALL_PROXY. Other destinations use ALL_PROXY. NO_PROXY accepts a
+An empty chain connects directly. Use `chain::from_environment(destination, secure)` or opt in through the
+unified client to consult the environment. HTTPS uses HTTPS_PROXY and HTTP uses HTTP_PROXY. Both fall back to ALL_PROXY. NO_PROXY accepts a
 comma-separated list of domain suffixes, IP literals, optional ports, CIDR networks and the wildcard `*`.
 Numeric rules compare address bytes and match IPv4-mapped IPv6 against IPv4 rules. DNS suffix rules match on
 label boundaries, ignore ASCII case and accept a trailing root dot. Lowercase variable names take precedence.
 Keep the chain, its trust context and the reactor alive through use.
+
+With HTTP/2 enabled, an HTTPS proxy hop offers `h2` and `http/1.1` by ALPN. A proxy that selects `h2` receives
+a classic HTTP/2 CONNECT. Cleartext HTTP hops and TLS hops that select HTTP/1.1 use an HTTP/1.1 CONNECT exchange.
+
+The unified `http::client` also uses chains, including a SOCKS UDP association for HTTP/3.
+Use `server_options::upstream_proxy_protocol` to emit a PROXY header on the SOCKS server's outbound CONNECT
+stream. When the listener accepts trusted PROXY metadata, `access_request::source` is the reported client.
+[Unified client](../http/clients.md) · [PROXY protocol](../net/tcp.md#proxy-protocol)
 
 ## Commands and authentication
 

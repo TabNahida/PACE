@@ -59,6 +59,10 @@ void check_path(const std::string& path)
 
 std::string dns_name(std::string_view value)
 {
+    if (value.ends_with('.'))
+    {
+        value.remove_suffix(1);
+    }
     if (value.empty() || value.size() > 253)
     {
         throw std::invalid_argument("TLS SNI requires an ASCII DNS name");
@@ -690,7 +694,12 @@ struct context::implementation
                 if (requested)
                 {
                     const auto name = dns_name(requested);
-                    const auto found = config.names.find(name);
+                    auto found = config.names.find(name);
+                    for (auto dot = name.find('.'); found == config.names.end() && dot != std::string::npos;
+                         dot = name.find('.', dot + 1))
+                    {
+                        found = config.names.find("*" + name.substr(dot));
+                    }
                     if (found != config.names.end())
                     {
                         if (!SSL_set_SSL_CTX(ssl, found->second->handle.get()))
@@ -1021,7 +1030,7 @@ void context::add_server_name(std::string name, const context& configuration)
     {
         throw std::invalid_argument("TLS SNI target cannot be itself");
     }
-    name = dns_name(name);
+    name = name.starts_with("*.") ? "*." + dns_name(std::string_view(name).substr(2)) : dns_name(name);
     std::scoped_lock lock(impl_->mutex, configuration.impl_->mutex);
     impl_->check_mutable();
     if (impl_->mode != role::server || configuration.impl_->mode != role::server)
@@ -1959,6 +1968,39 @@ std::string stream::selected_protocol() const
     unsigned length = 0;
     SSL_get0_alpn_selected(impl_->ssl.get(), &protocol, &length);
     return length ? std::string(reinterpret_cast<const char*>(protocol), length) : std::string{};
+}
+
+std::string stream::server_name() const
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from TLS stream");
+    }
+    const auto* name = SSL_get_servername(impl_->ssl.get(), TLSEXT_NAMETYPE_host_name);
+    return name ? std::string(name) : std::string{};
+}
+
+tcp::endpoint stream::remote_endpoint() const
+{
+    if (!impl_ || !impl_->socket)
+    {
+        throw std::logic_error("TLS remote endpoint requires a TCP transport");
+    }
+    return impl_->socket->remote_endpoint();
+}
+
+tcp::endpoint stream::local_endpoint() const
+{
+    if (!impl_ || !impl_->socket)
+    {
+        throw std::logic_error("TLS local endpoint requires a TCP transport");
+    }
+    return impl_->socket->local_endpoint();
+}
+
+std::shared_ptr<const proxy_protocol::header> stream::proxy_header() const noexcept
+{
+    return impl_ && impl_->socket ? impl_->socket->proxy_header() : nullptr;
 }
 
 void stream::require_tcp_handoff() const

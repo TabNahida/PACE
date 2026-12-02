@@ -1,5 +1,6 @@
 #include <pace/http/url_calls.hpp>
 #include <pace/http_client/client.hpp>
+#include <pace/net/relay.hpp>
 #include "http/pool.hpp"
 #include "http/url.hpp"
 #include "net/socket_ops.hpp"
@@ -10,15 +11,29 @@
 #ifdef PACE_HAS_HTTP3
 #include "http3/pool.hpp"
 #endif
+#ifdef PACE_HAS_PROXY
+#include "proxy/environment.hpp"
+#endif
 
 #include <map>
 #include <tuple>
+
+namespace pace::proxy
+{
+class chain;
+} // namespace pace::proxy
 
 namespace pace::http
 {
 namespace
 {
 using http_url::destination;
+
+struct selected_route
+{
+    std::string key;
+    std::shared_ptr<const proxy::chain> proxy;
+};
 
 bool permits_http2_upgrade(const pool_options& options)
 {
@@ -114,8 +129,32 @@ task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
 }
 #endif
 
+task<bool> wait_for_tunnel_job(pool_connection& pool)
+{
+    channel<bool> ready(pool.io, 1);
+    pool.wake = [&] { ready.try_send(true); };
+    try
+    {
+        (void)co_await ready.receive();
+    }
+    catch (...)
+    {
+        pool.wake = {};
+        throw;
+    }
+    pool.wake = {};
+    co_return true;
+}
+
+#ifdef PACE_HAS_PROXY
+task<bool> wait_for_job(pool_connection& pool, proxy::stream&)
+{
+    return wait_for_tunnel_job(pool);
+}
+#endif
+
 template <class Transport>
-task<void> drive_http1(pool_connection& pool, Transport transport, const pool_options& options)
+task<void> drive_http1(pool_connection& pool, Transport transport, const pool_options& options, bool tunneled = false)
 {
     if (std::exchange(pool.negotiating, false))
     {
@@ -141,7 +180,8 @@ task<void> drive_http1(pool_connection& pool, Transport transport, const pool_op
         }
         if (pool.jobs.empty())
         {
-            if (!co_await wait_for_job(pool, connection.transport()))
+            auto waiting = tunneled ? wait_for_tunnel_job(pool) : wait_for_job(pool, connection.transport());
+            if (!co_await std::move(waiting))
             {
                 pool.retire();
                 break;
@@ -182,7 +222,12 @@ task<void> drive_tcp(pool_connection& pool, Transport transport, const pool_opti
 
 #endif
 
-task<void> connect_and_drive(pool_connection& pool, const destination& url, const pool_options& options)
+task<void> connect_and_drive(
+    pool_connection& pool,
+    const destination& url,
+    const pool_options& options,
+    [[maybe_unused]] const std::shared_ptr<const proxy::chain>& route
+)
 {
 #ifdef PACE_HAS_HTTP3
     if (options.version == protocol::http3)
@@ -198,6 +243,13 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
             defaults->set_alpn_protocols({"h3"});
         }
         const auto& trust = defaults ? *defaults : *options.quic_config;
+#ifdef PACE_HAS_PROXY
+        if (route)
+        {
+            co_await http3::drive_pool_proxied(pool, trust, {url.host, url.port}, *route, options.h3);
+            co_return;
+        }
+#endif
         auto transport = co_await http3::connect_url(pool.io, trust, url);
         co_await http3::drive_pool(pool, std::move(transport), options.h3);
         co_return;
@@ -213,14 +265,26 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
             defaults.emplace();
         }
         const auto& trust = defaults ? *defaults : *options.tls_config;
-        tls::stream transport(co_await http_url::connect_url(pool.io, url), trust);
+        std::optional<tls::stream> secure;
+#ifdef PACE_HAS_PROXY
+        if (route)
+        {
+            auto tunnel = co_await route->connect({url.host, url.port});
+            secure.emplace(std::move(tunnel), trust);
+        }
+        else
+#endif
+        {
+            secure.emplace(co_await http_url::connect_url(pool.io, url), trust);
+        }
+        auto& transport = *secure;
         const bool upgrade = permits_http2_upgrade(options);
         if (upgrade)
         {
             tls::tls_driver::set_client_alpn(transport, {"h2", "http/1.1"});
         }
         else if (
-            defaults
+            route || defaults
 #ifdef PACE_HAS_HTTP2
             || options.version == protocol::http1
 #endif
@@ -229,6 +293,30 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
             tls::tls_driver::set_client_alpn(transport, {options.version == protocol::http2 ? "h2" : "http/1.1"});
         }
         co_await transport.handshake(url.host);
+#ifdef PACE_HAS_PROXY
+        if (route)
+        {
+#ifdef PACE_HAS_HTTP2
+            if (options.version == protocol::http2 || (upgrade && transport.selected_protocol() == "h2"))
+            {
+                if (transport.selected_protocol() != "h2")
+                {
+                    throw protocol_error("HTTP/2 requires negotiated ALPN h2");
+                }
+                pool.negotiating = false;
+                pool.capacity = options.h2.max_concurrent_streams;
+                pool.request_limit = options.h2.max_requests_per_connection;
+                auto duplex = relay_access::endpoint(transport);
+                co_await http2::drive_pool(pool, http::tunnel(duplex), options.h2, true);
+                co_return;
+            }
+#endif
+#ifdef PACE_HAS_HTTP1
+            co_await drive_http1(pool, std::move(transport), options, true);
+            co_return;
+#endif
+        }
+#endif
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2)
         if (upgrade && transport.selected_protocol() == "h2")
         {
@@ -245,6 +333,23 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
         throw std::system_error(std::make_error_code(std::errc::not_supported), "HTTPS requires TLS support");
 #endif
     }
+#ifdef PACE_HAS_PROXY
+    if (route)
+    {
+        auto tunnel = co_await route->connect({url.host, url.port});
+#ifdef PACE_HAS_HTTP2
+        if (options.version == protocol::http2)
+        {
+            co_await http2::drive_pool(pool, http::tunnel::own(std::move(tunnel)), options.h2, false);
+            co_return;
+        }
+#endif
+#ifdef PACE_HAS_HTTP1
+        co_await drive_http1(pool, std::move(tunnel), options);
+        co_return;
+#endif
+    }
+#endif
     co_await drive_tcp(pool, co_await http_url::connect_url(pool.io, url), options);
 #endif
 }
@@ -252,13 +357,14 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
 task<void> run_connection(
     std::shared_ptr<pool_connection> pool,
     destination url,
-    std::shared_ptr<const pool_options> options
+    std::shared_ptr<const pool_options> options,
+    std::shared_ptr<const proxy::chain> route
 )
 {
     std::exception_ptr failure;
     try
     {
-        co_await task_access::bind(connect_and_drive(*pool, url, *options), pool->stop.token());
+        co_await task_access::bind(connect_and_drive(*pool, url, *options, route), pool->stop.token());
         if (std::any_of(pool->jobs.begin(), pool->jobs.end(), [](const auto& job) { return !job->done; }))
         {
             throw protocol_error("connection closed before response");
@@ -287,7 +393,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
 {
     io_context& io;
     std::shared_ptr<const pool_options> options;
-    using origin = std::tuple<bool, std::string, std::uint16_t>;
+    using origin = std::tuple<bool, std::string, std::uint16_t, std::string>;
     std::multimap<origin, std::shared_ptr<pool_connection>> connections;
     std::size_t streams = 1, requests = 1;
     bool upgrade;
@@ -372,7 +478,31 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         }
     }
 
-    std::shared_ptr<pool_connection> acquire(const destination& url, bool http1_fallback)
+    selected_route route_for([[maybe_unused]] const destination& url) const
+    {
+#ifdef PACE_HAS_PROXY
+        if (options->proxy)
+        {
+            if (options->proxy->empty())
+            {
+                return {};
+            }
+            return {{}, std::shared_ptr<const proxy::chain>(options, &*options->proxy)};
+        }
+        if (options->use_environment_proxy)
+        {
+            if (auto key = proxy::environment_url({url.host, url.port}, url.secure); !key.empty())
+            {
+                auto route = std::make_shared<proxy::chain>();
+                route->append(key);
+                return {std::move(key), std::move(route)};
+            }
+        }
+#endif
+        return {};
+    }
+
+    std::shared_ptr<pool_connection> acquire(const destination& url, bool http1_fallback, const selected_route& route)
     {
         auto host = ascii::to_lower(url.host);
         if (host.find(':') != std::string::npos)
@@ -380,7 +510,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
             const auto address = net::parse_socket_address(host, url.port, address_family::ipv6);
             host = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
         }
-        const origin key{url.secure, std::move(host), url.port};
+        const origin key{url.secure, std::move(host), url.port, route.key};
         auto [first, last] = connections.equal_range(key);
         for (auto it = first; it != last; ++it)
         {
@@ -413,7 +543,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         auto it = connections.emplace(key, pool);
         try
         {
-            io.spawn(run_connection(pool, url, options));
+            io.spawn(run_connection(pool, url, options, route.proxy));
         }
         catch (...)
         {
@@ -445,6 +575,7 @@ task<response> client::fetch(std::string url, request outgoing)
     }
     (co_await this_task::cancellation()).throw_if_cancelled();
     const auto target = http_url::parse_url(url);
+    const auto route = state_->route_for(target);
     const bool keep_alive = outgoing.keep_alive;
     http_url::prepare_url_request(target, outgoing);
     outgoing.keep_alive = keep_alive;
@@ -453,7 +584,7 @@ task<response> client::fetch(std::string url, request outgoing)
     for (;;)
     {
         auto job = std::make_shared<pool_request>(state_->io, std::move(outgoing), target.authority);
-        auto pool = state_->acquire(target, http1_fallback);
+        auto pool = state_->acquire(target, http1_fallback, route);
         pool->jobs.push_back(job);
         pool->idle_timer.cancel();
         pool->idle_since.reset();

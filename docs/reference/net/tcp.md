@@ -448,6 +448,25 @@ the connection's task so one failing peer does not end the program.
 - Tutorial: [TCP](../../tutorial/05-tcp.md), [graceful shutdown](../../tutorial/09-graceful-shutdown.md)
 - Guide: [protocol tuning](../../guides/protocol-tuning.md)
 
+## PROXY protocol
+
+Set `tcp::listen_options::proxy_protocol` on a listener behind a trusted load balancer. Supply
+`tcp::proxy_protocol_options` with the trusted source networks, a positive header deadline and a maximum header
+size. Defaults are 1 second and 4096 bytes. A configured listener requires the header on every connection. It
+discards untrusted socket peers and malformed, oversized or incomplete headers. A trusted peer must send the
+header before TLS or application bytes. The listener checks the header before returning from `accept()`.
+
+Version 1 TCP4 and TCP6 and version 2 TCP addresses set `stream.remote_endpoint()`. V1 UNKNOWN, V2 LOCAL and
+V2 UNSPEC keep the socket peer address. `stream.proxy_header()` returns the parsed metadata, including
+the announced destination, V2 TLVs and opaque LOCAL payload. TLS modules and HTTP handlers can read this
+connection metadata after accepting the transport.
+
+Include `<pace/net/proxy_protocol.hpp>` for `proxy_protocol::parse(bytes, maximum)` and `encode(header)`.
+The parser returns the header and number of bytes consumed, or an empty optional while input is incomplete.
+Malformed input throws `std::invalid_argument`. Use `forward(version, source, destination, previous)` to
+copy trusted metadata or build a header from socket endpoints, then write the encoded bytes before TLS or
+application data. [Edge gateway tutorial](../../tutorial/16-edge-gateway.md)
+
 ## Proxy connections
 
 Pass `{.proxy = chain}` to `tcp::connect(host, port, options)` to obtain a tunneled byte stream. Set first-hop socket options in `options.client.transport`. [Proxy options](../proxy/README.md)

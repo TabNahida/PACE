@@ -152,6 +152,27 @@ value holds its own copy, so the original may be destroyed or changed afterwards
 | Default response for an empty router | 404 `Not Found\n` |
 | Default methods of `get` / `post` | `GET` / `POST` |
 
+## Virtual hosts
+
+Build a path router for each host and register it with `routes.host(pattern, paths)`. Host patterns are ASCII
+DNS names, IP literals or wildcard DNS suffixes such as `*.example.com`. Use brackets for IPv6 and append
+`:port` to constrain a pattern to that port. Names match case-insensitively and ignore one trailing dot.
+An absent port has the same meaning as the scheme's default port. An unqualified pattern matches any port.
+
+The exact host wins over any wildcard. The longest wildcard wins among matching suffixes and matches one or
+more labels below its apex. For the same pattern, a matching explicit port wins. Routes registered on the outer
+router form the default table. A request uses only the chosen host's path table.
+
+HTTP/1 reads `Host`. The multiplexed servers use the authority received in the request head. The router answers
+400 for a missing or invalid authority that reaches it, 421 for an unmatched secure request without a default,
+and 404 for the corresponding cleartext request. HTTP/2 and HTTP/3 also enforce their own pseudo-field and
+message validation.
+
+On a TCP TLS listener, configure the certificate contexts with the same DNS suffixes in
+`tls::context::add_server_name`. SNI contains a DNS name without a port. When the request authority and the
+TLS name identify different virtual hosts, the router answers 421. HTTP/1 and HTTP/2 request heads expose their
+connection metadata through `request.connection`. [TLS SNI routing](../tls/README.md#server-name-routing-sni)
+
 ## Reading and writing a body incrementally
 
 Register a callable with signature `task<void>(request, body_reader&, body_writer&)` through the same

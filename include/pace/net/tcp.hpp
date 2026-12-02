@@ -16,10 +16,23 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
+
+namespace pace::proxy_protocol
+{
+struct header;
+} // namespace pace::proxy_protocol
+
+namespace pace::net
+{
+struct proxy_policy;
+} // namespace pace::net
 
 namespace pace::tcp
 {
@@ -38,6 +51,14 @@ struct endpoint
     std::uint32_t scope_id = 0;
 };
 
+/// Require a PROXY v1 or v2 header from one of these numeric CIDR networks.
+struct proxy_protocol_options
+{
+    std::vector<std::string> trusted_sources;
+    std::chrono::milliseconds timeout{1000};
+    std::size_t max_header_bytes = 4096;
+};
+
 /// Options for listener construction.
 struct listen_options
 {
@@ -48,6 +69,7 @@ struct listen_options
     /// Sets IPV6_V6ONLY on an IPv6 endpoint. Set false for explicit dual-stack; must stay true on IPv4.
     bool ipv6_only = true;
     socket_options socket{};
+    std::optional<proxy_protocol_options> proxy_protocol{};
 };
 
 /// Move-only, context-affine TCP socket. The context must outlive the socket.
@@ -127,8 +149,15 @@ public:
 
     /// The local address and port of the native socket. Throws std::system_error.
     [[nodiscard]] endpoint local_endpoint() const;
-    /// The connected peer's address and port. Throws std::system_error.
+    /// The peer reported by a trusted PROXY header, or the socket peer. Throws std::system_error.
     [[nodiscard]] endpoint remote_endpoint() const;
+
+    /// Metadata from a trusted PROXY header, including LOCAL and unknown TLVs.
+    [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept
+    {
+        return proxy_header_;
+    }
+
     /// Destination before NAT redirect (Linux netfilter or BSD/macOS PF). Requires a matching state entry.
     /// For a Linux TPROXY socket, local_endpoint() already contains the unmodified destination.
     [[nodiscard]] endpoint original_destination() const;
@@ -159,6 +188,7 @@ private:
     bool no_delay_ = false;
     bool reading_ = false;
     bool writing_ = false;
+    std::shared_ptr<const proxy_protocol::header> proxy_header_;
 };
 
 /// Connects a new stream on the running context, under the supplied client budget.
@@ -234,6 +264,7 @@ private:
     unsigned accept_attempts_ = 0;
     cancellation_source* accept_backoff_ = nullptr;
     bool accepting_ = false;
+    std::shared_ptr<const net::proxy_policy> proxy_policy_;
 };
 
 /// Bind immediately. Current-context form is for a running task/callback.

@@ -1,4 +1,4 @@
-<!-- source-hash: 7a082ba72596 -->
+<!-- source-hash: 8b018f7ed1ed -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -125,6 +125,23 @@ handler make_handler(Function&& function);
 | 挂载查找 | 线性扫描挂载，仅在没有精确路径时进行 |
 | 空路由器的默认响应 | 404 `Not Found\n` |
 | `get` / `post` 的方法 | `GET` / `POST` |
+
+## 虚拟主机
+
+为每个主机构建路径路由表，再用 `routes.host(pattern, paths)` 注册。模式可以是 ASCII 域名、IP 字面量或
+`*.example.com` 这样的通配域名后缀。IPv6 地址使用方括号。模式可加 `:port` 限定端口。比较时忽略 ASCII
+大小写和一个末尾点号。请求未写端口时按 scheme 的默认端口匹配，未写端口的模式匹配任意端口。
+
+精确主机优先于通配主机。多个通配模式命中时选最长后缀，且至少需要一个下级标签。同一主机模式下，显式端口
+匹配时优先。外层路由器直接注册的路由组成默认表。每个请求只在选中的主机内匹配路径。
+
+HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。请求到达路由器后，缺少或无效的 authority 得到
+400。没有匹配主机且没有默认表时，加密连接得到 421，明文连接得到 404。HTTP/2 和 HTTP/3 还会按各自协议检查
+伪字段和消息格式。
+
+在 TCP TLS 监听器上，用 `tls::context::add_server_name` 按相同的域名模式配置证书 context。SNI 只包含域名，
+不携带端口。请求 authority 与 TLS 名称选中不同虚拟主机时，路由器返回 421。HTTP/1 和 HTTP/2 的请求头通过
+`request.connection` 提供连接信息。[TLS SNI 路由](../tls/README.zh.md)
 
 ## 边读请求边写响应
 

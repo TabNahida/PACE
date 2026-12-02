@@ -243,7 +243,8 @@ public:
     /// Receives NSS key log lines without a newline. Invocations may be concurrent.
     /// An empty callback disables logging. Exceptions from the diagnostic sink are ignored.
     void set_key_log_callback(std::function<void(std::string_view)> callback);
-    /// Exact ASCII DNS names, case-insensitive; no wildcards or IP literals.
+    /// Exact ASCII DNS names and wildcard suffixes such as "*.example.com".
+    /// Exact names win, then the longest suffix. Wildcards require at least one more label.
     /// Registration freezes and retains the server target. Targets cannot contain
     /// their own SNI mappings. A selected target's failure never uses the default.
     void add_server_name(std::string name, const context& configuration);
@@ -428,6 +429,13 @@ public:
     [[nodiscard]] io_context& context() const noexcept;
     /// The negotiated ALPN protocol, or an empty string.
     [[nodiscard]] std::string selected_protocol() const;
+
+    /// The TLS Server Name Indication, or an empty string when the client sent none.
+    [[nodiscard]] std::string server_name() const;
+    /// Endpoints and trusted PROXY metadata of the TCP transport.
+    [[nodiscard]] tcp::endpoint remote_endpoint() const;
+    [[nodiscard]] tcp::endpoint local_endpoint() const;
+    [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept;
 
 private:
     struct implementation;

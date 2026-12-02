@@ -319,14 +319,25 @@ nonincremental bodies are sent in stream order, while incremental bodies share a
 every 64 KiB of DATA, the longest-waiting writable stream gets a frame.
 Legacy PRIORITY frames do not change scheduling.
 
-Servers advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL`. To start a tunnel, use a streaming request with method
-`CONNECT`, a target path and `request.connect_protocol`. The client waits for the peer's setting before
-sending that request. Register a streaming handler for the CONNECT path on the server. A successful response
-allows DATA to carry bytes in both directions. See the [WebSocket transport](../websocket/README.md#http2)
-for an RFC 8441 example.
+Register a streaming `CONNECT` handler on `/` for classic CONNECT. Its target is the request authority, which
+identifies the host and port to authorize. Extended CONNECT uses the target path and puts the protocol token
+in `request.connect_protocol`. The server advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL` and the client waits
+for that setting before opening an extended tunnel.
 
-HTTP/2 uses prior knowledge on cleartext TCP. HTTP/1.1 `Upgrade: h2c`, classic CONNECT, and server push are
-outside this API.
+On either kind of request, `co_await writer.accept_tunnel()` sends the successful response head and hands the
+handler an `http::tunnel`. `shutdown_write()` sends END_STREAM in that direction. In-flight DATA in the other
+direction is still readable, and credit follows bytes the handler consumes. Return or cancel only after any
+operations on the tunnel have joined. Reject a tunnel by sending a non-2xx through `writer.start()`.
+
+Use `co_await connection.open_tunnel(request)` to open a client tunnel. A connection for classic CONNECT
+uses the destination authority as its constructor's authority. For extended CONNECT, fill in the target path and
+protocol. The connection lives through the tunnel's use. For WebSocket framing, use the
+[WebSocket transport](../websocket/README.md#http2).
+
+An HTTP/2 streaming response can send trailers determined at the end of the exchange. For example, call
+`co_await writer.finish({{"grpc-status", "0"}})` after the last write. The client receives trailers after EOF.
+The handler can continue reading the request after finishing its response. HTTP/2 on cleartext TCP uses prior
+knowledge.
 
 ## Local benchmark
 

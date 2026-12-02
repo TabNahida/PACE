@@ -1,6 +1,8 @@
+#include <pace/net/relay.hpp>
 #include <pace/proxy/stream.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
+#include "tls/protocol_driver.hpp"
 #endif
 #include <cstring>
 #include <variant>
@@ -11,7 +13,8 @@ struct stream::implementation
 {
     using transport = std::variant<
         tcp::stream,
-        stream
+        stream,
+        http::tunnel
 #ifdef PACE_HAS_TLS
         ,
         tls::stream
@@ -25,6 +28,19 @@ struct stream::implementation
     std::string pending;
     std::size_t offset{};
     bool duplex;
+#ifdef PACE_HAS_TLS
+    struct tls_view
+    {
+        decltype(relay_access::endpoint(std::declval<tls::stream&>())) stream;
+
+        explicit tls_view(tls::stream& value)
+            : stream(relay_access::endpoint(value))
+        {
+        }
+    };
+
+    std::unique_ptr<tls_view> secure_view;
+#endif
 
     template <class T>
     implementation(T value, tcp::endpoint local, tcp::endpoint peer, bool duplex)
@@ -35,13 +51,38 @@ struct stream::implementation
     {
     }
 
-    task<void> read_raw(std::span<std::byte> bytes)
+    task<std::size_t> read(std::span<std::byte> bytes)
     {
-        return std::visit([&](auto& inner) { return pace::read_exact(inner, bytes); }, socket);
+#ifdef PACE_HAS_TLS
+        if (secure_view)
+        {
+            return secure_view->stream.read_some(bytes);
+        }
+#endif
+        return std::visit([&](auto& inner) { return inner.read_some(bytes); }, socket);
+    }
+
+    task<void> read_exact(std::span<std::byte> bytes)
+    {
+        while (!bytes.empty())
+        {
+            const auto count = co_await read(bytes);
+            if (!count)
+            {
+                throw std::system_error(std::make_error_code(std::errc::connection_reset));
+            }
+            bytes = bytes.subspan(count);
+        }
     }
 
     task<void> write_raw(std::span<const std::byte> bytes)
     {
+#ifdef PACE_HAS_TLS
+        if (secure_view)
+        {
+            return secure_view->stream.write_all(bytes);
+        }
+#endif
         return std::visit([&](auto& inner) { return inner.write_all(bytes); }, socket);
     }
 };
@@ -53,6 +94,12 @@ stream::stream(tcp::stream socket, std::string pre_read)
     auto peer = socket.remote_endpoint();
     impl_ = std::make_unique<implementation>(std::move(socket), std::move(local), std::move(peer), true);
     impl_->pending = std::move(pre_read);
+}
+
+stream::stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer)
+    : impl_(std::make_unique<implementation>(std::move(transport), std::move(local), std::move(peer), true))
+    , io_(&std::get<http::tunnel>(impl_->socket).context())
+{
 }
 
 stream::~stream() = default;
@@ -105,19 +152,72 @@ void stream::replay(std::string_view bytes)
 
 task<void> stream::close_gracefully(std::chrono::milliseconds timeout)
 {
-    return std::visit([&](auto& inner) { return inner.close_gracefully(timeout); }, impl_->socket);
+#ifdef PACE_HAS_TLS
+    impl_->secure_view.reset();
+#endif
+    if (auto* inner = std::get_if<http::tunnel>(&impl_->socket))
+    {
+        try
+        {
+            co_await with_deadline(
+                deadline::after(timeout),
+                [&]() -> task<void>
+                {
+                    co_await inner->shutdown_write();
+                    std::array<std::byte, 4096> bytes{};
+                    while (co_await inner->read_some(bytes))
+                    {
+                        co_await this_context().yield();
+                    }
+                }
+            );
+        }
+        catch (const std::system_error& error)
+        {
+            inner->close();
+            if (error.code() != std::errc::timed_out)
+            {
+                throw;
+            }
+        }
+        inner->close();
+        co_return;
+    }
+    co_await std::visit(
+        [&](auto& inner) -> task<void>
+        {
+            if constexpr (!std::same_as<std::remove_cvref_t<decltype(inner)>, http::tunnel>)
+            {
+                co_await inner.close_gracefully(timeout);
+            }
+        },
+        impl_->socket
+    );
 }
 
 void stream::close() noexcept
 {
     if (impl_)
     {
+#ifdef PACE_HAS_TLS
+        if (impl_->secure_view)
+        {
+            impl_->secure_view->stream.close();
+            return;
+        }
+#endif
         std::visit([](auto& inner) { inner.close(); }, impl_->socket);
     }
 }
 
 task<void> stream::shutdown_write()
 {
+#ifdef PACE_HAS_TLS
+    if (impl_->secure_view)
+    {
+        return impl_->secure_view->stream.shutdown_write();
+    }
+#endif
     return std::visit([](auto& inner) { return inner.shutdown_write(); }, impl_->socket);
 }
 
@@ -161,24 +261,23 @@ task<std::size_t> stream::read_some(std::span<std::byte> bytes)
     auto& state = *impl_;
     if ((!state.unwrap && state.offset == state.pending.size()) || bytes.empty())
     {
-        co_return co_await std::visit([&](auto& inner) { return inner.read_some(bytes); }, state.socket);
+        co_return co_await state.read(bytes);
     }
     while (state.offset == state.pending.size())
     {
         std::string record(4, '\0');
-        const auto received =
-            co_await std::visit([&](auto& inner) { return inner.read_some(as_writable_bytes(record)); }, state.socket);
+        const auto received = co_await state.read(as_writable_bytes(record));
         if (!received)
         {
             co_return 0;
         }
-        co_await state.read_raw(as_writable_bytes(record).subspan(received));
+        co_await state.read_exact(as_writable_bytes(record).subspan(received));
         if (record[1] != 3)
         {
             throw std::system_error(std::make_error_code(std::errc::protocol_error));
         }
         record.resize(frame_size(phase::gss, record));
-        co_await state.read_raw(as_writable_bytes(record).subspan(4));
+        co_await state.read_exact(as_writable_bytes(record).subspan(4));
         state.pending = state.unwrap(record, false);
         state.offset = 0;
     }
@@ -206,6 +305,11 @@ task<void> stream::write_all(std::span<const std::byte> bytes)
 
 task<void> stream::start_tls(std::string peer, const tls::context* trust)
 {
+    return start_proxy_tls(std::move(peer), trust, false);
+}
+
+task<void> stream::start_proxy_tls(std::string peer, const tls::context* trust, bool negotiate_http2)
+{
 #ifdef PACE_HAS_TLS
     auto local = impl_->local;
     auto remote = impl_->peer;
@@ -215,11 +319,17 @@ task<void> stream::start_tls(std::string peer, const tls::context* trust)
         trust = &system.emplace();
     }
     tls::stream secure(std::move(*this), *trust);
+    if (negotiate_http2)
+    {
+        tls::tls_driver::set_client_alpn(secure, {"h2", "http/1.1"});
+    }
     co_await secure.handshake(std::move(peer));
-    impl_ = std::make_unique<implementation>(std::move(secure), std::move(local), std::move(remote), false);
+    impl_ = std::make_unique<implementation>(std::move(secure), std::move(local), std::move(remote), true);
+    impl_->secure_view = std::make_unique<implementation::tls_view>(std::get<tls::stream>(impl_->socket));
 #else
     (void)peer;
     (void)trust;
+    (void)negotiate_http2;
     throw std::system_error(std::make_error_code(std::errc::operation_not_supported), "HTTPS proxy requires TLS");
     co_return;
 #endif

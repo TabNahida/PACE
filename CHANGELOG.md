@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Route HTTP requests by virtual host and path. TLS supports wildcard SNI and answers 421 when SNI and authority select different hosts.
+- Relay HTTP/1 Upgrade and HTTP/2 WebSocket CONNECT through HTTP/1 upstreams, including ordinary upstream refusals.
+- Accept classic and extended CONNECT as byte streams and let HTTP/1 handlers take over connections with their buffered bytes.
+- Finish duplex HTTP/2 responses with application trailers.
+- Accept trusted PROXY v1 and v2 headers on TCP listeners and forward them to gateway or SOCKS upstreams.
+- Pool HTTP connections by origin and proxy route. HTTPS proxy hops can negotiate HTTP/2 CONNECT.
+- Avoid colliding with a local UDP listener when the Windows DNS resolver selects a random source port.
+
 - HTTP/2 servers drain accepted requests after reaching the connection quota and refuse new streams with `REFUSED_STREAM`.
 - HTTP/2 clients multiplex buffered requests up to the stream limit and honor raised body limits on HTTPS upgrades.
   Servers use `REFUSED_STREAM` when the aggregate request-body budget is exhausted before dispatch.

@@ -1,4 +1,4 @@
-<!-- source-hash: 972285e1a431 -->
+<!-- source-hash: fe60ac07475f -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -24,10 +24,18 @@ HTTP/3 的 URL limits 均接受 `.proxy = &chain`。WebSocket 可调用 `websock
 客户端的超时、截止时间和取消令牌同时覆盖建隧道和 Upgrade 握手。
 HTTP/3 通过 SOCKS UDP 关联通信，沿途各跳都必须支持 UDP ASSOCIATE。
 
-空链表示直连。只有显式调用 `chain::from_environment(destination, secure)` 才读取环境变量。HTTPS 目标先查
-HTTPS_PROXY，再查 ALL_PROXY，其余目标查 ALL_PROXY。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
+空链表示直连。调用 `chain::from_environment(destination, secure)` 或启用统一客户端的环境代理选项时，
+才读取环境变量。HTTPS 目标先查 HTTPS_PROXY，HTTP 目标先查 HTTP_PROXY，然后都查 ALL_PROXY。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
 或通配符 `*`，各项用逗号分隔。数字地址按字节匹配，IPv4 映射的 IPv6 地址也可匹配 IPv4 规则。域名后缀按标签边界
 匹配，忽略 ASCII 大小写，也接受末尾的根域点号。小写环境变量优先。链、信任配置和反应器必须在使用期间保持有效。
+
+启用 HTTP/2 后，HTTPS 代理跳在 ALPN 中提供 `h2` 和 `http/1.1`。代理选中 `h2` 时使用普通 HTTP/2
+CONNECT。明文 HTTP 跳和选中 HTTP/1.1 的 TLS 跳沿用 HTTP/1.1 CONNECT。
+
+统一 `http::client` 同样支持代理链，HTTP/3 经 SOCKS UDP 关联发送。设定
+`server_options::upstream_proxy_protocol` 可在 SOCKS 服务端的出站 CONNECT 流上发送 PROXY 头部。
+监听器接收可信 PROXY 头部时，`access_request::source` 为所报告的客户端地址。
+[统一客户端](../http/clients.zh.md) · [PROXY 协议](../net/tcp.zh.md)
 
 ## 命令与认证
 

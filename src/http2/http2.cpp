@@ -1,4 +1,5 @@
 #include <pace/http2/protocol.hpp>
+#include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http/dispatch.hpp"
@@ -191,6 +192,128 @@ pace::tls::tls_driver driver_for(tls::stream& stream)
 }
 #endif
 
+class tunnel_driver
+{
+public:
+    explicit tunnel_driver(http::tunnel& stream)
+        : stream_(stream)
+        , ready_(stream.context(), 1)
+    {
+    }
+
+    task_group* group = nullptr;
+
+    void notify()
+    {
+        ready_.try_send(true);
+    }
+
+    task<void> wait()
+    {
+        (void)co_await ready_.receive();
+    }
+
+    bool read_allowed() const noexcept
+    {
+        return true;
+    }
+
+    bool write_allowed() const noexcept
+    {
+        return !writing_;
+    }
+
+    bool drained() const noexcept
+    {
+        return !writing_;
+    }
+
+    bool progress()
+    {
+        if (failure_)
+        {
+            std::rethrow_exception(failure_);
+        }
+        return false;
+    }
+
+    std::optional<std::size_t> read(std::span<char> bytes)
+    {
+        if (count_)
+        {
+            const auto size = *count_;
+            count_.reset();
+            std::copy_n(input_.data(), size, bytes.data());
+            return size;
+        }
+        if (!reading_)
+        {
+            reading_ = true;
+            (void)group->spawn(read_input());
+        }
+        return {};
+    }
+
+    std::size_t write(std::string_view bytes)
+    {
+        // One bounded copy owns bytes while the HTTP/2 pump prepares its next write.
+        const auto size = std::min(bytes.size(), input_.size());
+        writing_ = true;
+        (void)group->spawn(write_output(std::string(bytes.substr(0, size))));
+        return size;
+    }
+
+private:
+    http::tunnel& stream_;
+    channel<bool> ready_;
+    std::array<char, std::size_t{16} * 1024> input_{};
+    std::optional<std::size_t> count_;
+    std::exception_ptr failure_;
+    bool reading_ = false;
+    bool writing_ = false;
+
+    task<void> read_input()
+    {
+        try
+        {
+            count_ = co_await stream_.read_some(as_writable_bytes(input_));
+        }
+        catch (...)
+        {
+            failure_ = std::current_exception();
+        }
+        reading_ = false;
+        notify();
+    }
+
+    task<void> write_output(std::string bytes)
+    {
+        try
+        {
+            co_await stream_.write_all(as_bytes(bytes));
+        }
+        catch (...)
+        {
+            failure_ = std::current_exception();
+        }
+        writing_ = false;
+        notify();
+    }
+};
+
+template <class Driver>
+void wake_driver(io_context& io, Driver& driver)
+{
+    if constexpr (requires { driver.notify(); })
+    {
+        driver.notify();
+    }
+    else
+    {
+        io.cancel(driver.native_handle());
+    }
+}
+
 void check(int result)
 {
     if (result < 0)
@@ -317,6 +440,8 @@ struct stream_state
     fields trailers;
     std::size_t offset = 0, header_bytes = 0, header_fields = 0, decoded_bytes = 0, result_index = 0;
     std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
+    std::size_t response_header_bytes = 0, response_header_fields = 0;
+    std::uint16_t authority_default_port = 0;
     bool wire_closed = false;
 #ifdef PACE_HTTP2_NGHTTP2
     bool head_sent = false, end_queued = false, provider = false;
@@ -650,6 +775,10 @@ struct session
         {
             state.request.headers.push_back({"host", std::move(text), field.never_index});
         }
+        else if (key == ":scheme" && server)
+        {
+            state.authority_default_port = text == "https" ? 443 : text == "http" ? 80 : 0;
+        }
         else if (key == ":status" && !server)
         {
             unsigned status = 0;
@@ -776,7 +905,7 @@ struct session
                 const bool buffer_full =
                     self.server && !state.flow && size > self.bounds.max_buffered_body_bytes - self.buffered;
                 if (state.resetting || too_large || buffer_full
-                    || (!self.server && state.response.status == 205 && size != 0))
+                    || (!self.server && state.request.method != "CONNECT" && state.response.status == 205 && size != 0))
                 {
                     check(wire::consume_connection(self.native, size));
                     if (!state.resetting)
@@ -873,9 +1002,21 @@ struct session
                 }
                 if (self.server && frame->hd.type == wire::headers && frame->headers.cat == wire::hcat_request)
                 {
+                    state.request.connection = self.dispatch->connection;
+                    if (state.authority_default_port
+                        && state.authority_default_port != (self.dispatch->connection->secure ? 443 : 80))
+                    {
+                        auto info = std::make_shared<http::connection_info>(*self.dispatch->connection);
+                        info->authority_default_port = state.authority_default_port;
+                        state.request.connection = std::move(info);
+                    }
                     http::join_cookie_fields(state.request.headers);
+                    if (state.request.method == "CONNECT" && state.request.connect_protocol.empty())
+                    {
+                        state.request.target = state.request.header(http::header_names::host);
+                    }
                     state.flow = self.dispatch->select(state.request, self.bounds.max_streamed_body_bytes);
-                    if (state.flow || !state.request.connect_protocol.empty())
+                    if (state.flow || state.request.method == "CONNECT")
                     {
                         self.ready.push_back(frame->hd.stream_id);
                     }
@@ -894,7 +1035,7 @@ struct session
                     {
                         state.flow->end_input();
                     }
-                    else if (self.server && state.request.connect_protocol.empty())
+                    else if (self.server && state.request.method != "CONNECT")
                     {
                         self.ready.push_back(frame->hd.stream_id);
                     }
@@ -1080,7 +1221,7 @@ struct session
                 auto& flow = *state.flow;
                 if (flow.output.empty())
                 {
-                    if (!flow.finished)
+                    if (!flow.write_finished)
                     {
                         flow.deferred = true;
                         return wire::err_deferred;
@@ -1163,22 +1304,30 @@ struct session
     ) const
     {
         const bool connect = request.method == "CONNECT";
+        const bool extended = connect && !request.connect_protocol.empty();
+        const bool classic = connect && !extended;
         if (request.method.empty() || !valid_name(ascii::to_lower(request.method))
-            || (connect && (!flow || !valid_name(request.connect_protocol)))
-            || (!connect && !request.connect_protocol.empty()) || request.target.empty()
-            || (request.target.front() != '/' && request.target != "*")
-            || (request.target == "*" && request.method != "OPTIONS") || !valid_value(request.target)
-            || request.target.find_first_of(" \t") != std::string::npos || request.body.size() > bounds.max_body_bytes)
+            || (connect
+                && (!flow || flow->declared || (extended && !valid_name(ascii::to_lower(request.connect_protocol)))))
+            || (!connect && !request.connect_protocol.empty())
+            || (!classic
+                && (request.target.empty() || (request.target.front() != '/' && request.target != "*")
+                    || (request.target == "*" && request.method != "OPTIONS")))
+            || !valid_value(request.target) || request.target.find_first_of(" \t") != std::string::npos
+            || request.body.size() > bounds.max_body_bytes)
         {
             throw std::invalid_argument("invalid HTTP/2 request");
         }
         fields headers;
         headers.reserve(5 + request.headers.size());
         headers.push_back({":method", request.method});
-        headers.push_back({":scheme", scheme});
         headers.push_back({":authority", authority});
-        headers.push_back({":path", request.target});
-        if (connect)
+        if (!classic)
+        {
+            headers.push_back({":scheme", scheme});
+            headers.push_back({":path", request.target});
+        }
+        if (extended)
         {
             headers.push_back({":protocol", request.connect_protocol});
         }
@@ -1236,7 +1385,7 @@ struct session
 #endif
         const auto id = wire::submit_request(native, std::move(fields.headers), has_provider ? &provider : nullptr);
         check(id);
-        if (streaming ? state.flow->finished && state.flow->output.empty() : state.outgoing.empty())
+        if (streaming ? state.flow->write_finished && state.flow->output.empty() : state.outgoing.empty())
         {
             finish_data(id, state);
         }
@@ -1254,8 +1403,10 @@ struct session
         {
             throw std::invalid_argument("invalid HTTP/2 response");
         }
+        const bool tunnel = state.request.method == "CONNECT" && result.status < 300;
         const bool no_body =
-            state.request.method == "HEAD" || result.status == 204 || result.status == 205 || result.status == 304;
+            !tunnel
+            && (state.request.method == "HEAD" || result.status == 204 || result.status == 205 || result.status == 304);
         fields headers;
         headers.reserve(3 + result.headers.size());
         headers.push_back({":status", std::to_string(result.status)});
@@ -1279,6 +1430,14 @@ struct session
             add_headers(state.trailers, result.trailers, bounds, field_kind::trailer);
         }
         check_combined_headers(headers, state.trailers, bounds);
+        if (streaming)
+        {
+            for (const auto& field : headers)
+            {
+                state.response_header_bytes += field.name.size() + field.value.size() + 32;
+            }
+            state.response_header_fields = headers.size();
+        }
         wire::data_provider provider{};
         provider.source.ptr = &state;
         provider.read_callback = provide;
@@ -1325,7 +1484,7 @@ struct session
                     for (auto& [id, stream] : streams)
                     {
                         if (!stream.end_queued && stream.provider
-                            && (stream.flow ? stream.flow->finished && stream.flow->output.empty()
+                            && (stream.flow ? stream.flow->write_finished && stream.flow->output.empty()
                                             : stream.outgoing.empty()))
                         {
                             finish_data(id, stream);
@@ -1398,7 +1557,7 @@ struct pump
                   {
                       state.abort(wire::settings_timeout);
                       timeout = true;
-                      io.cancel(driver.native_handle());
+                      wake_driver(io, driver);
                   }
               }
           ))
@@ -1472,7 +1631,11 @@ task<void> wait_driver(
 {
     try
     {
-        if (!output_only && driver.either_wait())
+        if constexpr (requires { driver.wait(); })
+        {
+            co_await driver.wait();
+        }
+        else if (!output_only && driver.either_wait())
         {
             co_await io.wait_ready(driver.native_handle());
         }
@@ -1632,18 +1795,25 @@ task<std::vector<http::response>> exchange_impl(
     co_return std::move(state.responses);
 }
 
-template <class Stream>
-task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, std::string scheme)
+template <class Driver>
+task<void> pooled_impl(
+    http::pool_connection& pool,
+    session& state,
+    Driver& driver,
+    limits bounds,
+    const std::string& scheme
+)
 {
-    session state(false, bounds);
     {
-        auto driver = driver_for(transport);
-        pump pending{state, driver, transport.context()};
+        pump pending{state, driver, pool.io};
+
+        const http::reset_pool_wake reset(pool);
+
         bool wake = false;
         pool.wake = [&]
         {
             wake = true;
-            pool.io.cancel(driver.native_handle());
+            wake_driver(pool.io, driver);
         };
         bool terminating = false;
         while (!pool.closing)
@@ -1682,7 +1852,7 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
                 state.return_credit(id, stream);
                 if (std::exchange(flow.resume, false))
                 {
-                    if (flow.finished && flow.output.empty())
+                    if (flow.write_finished && flow.output.empty())
                     {
                         state.finish_data(id, stream);
                     }
@@ -1745,9 +1915,46 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
                 co_await wait_driver(pool.io, driver, &wake, false, &pending.timeout);
             }
         }
-        pool.wake = {};
+    }
+}
+
+template <class Stream>
+task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, std::string scheme)
+{
+    session state(false, bounds);
+    {
+        auto driver = driver_for(transport);
+        co_await pooled_impl(pool, state, driver, bounds, scheme);
     }
     co_await finish_transport(transport, state, pool.close_timeout);
+}
+
+task<void> pooled(http::pool_connection& pool, http::tunnel transport, limits bounds, std::string scheme)
+{
+    session state(false, bounds);
+    tunnel_driver driver(transport);
+    try
+    {
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                driver.group = &group;
+                co_await pooled_impl(pool, state, driver, bounds, scheme);
+                group.cancel();
+            }
+        );
+    }
+    catch (...)
+    {
+        transport.close();
+        throw;
+    }
+    transport.close();
+    if (const auto error = state.protocol_failure(); error != wire::no_error)
+    {
+        state.rethrow();
+        throw http::protocol_error("HTTP/2 tunnel connection error " + std::to_string(error));
+    }
 }
 
 template <class Stream>
@@ -1760,6 +1967,8 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
         co_await this_task::cancellation()
     );
     state.dispatch = dispatch.get();
+    dispatch->connect_tunnels = true;
+    dispatch->connection = http::describe_connection(transport);
     std::exception_ptr failure;
     try
     {
@@ -1840,8 +2049,29 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                         }
                         if (std::exchange(flow.resume, false))
                         {
-                            if (flow.finished && flow.output.empty())
+                            if (flow.write_finished && flow.output.empty())
                             {
+                                if (!flow.outgoing_trailers.empty())
+                                {
+                                    try
+                                    {
+                                        auto remaining = bounds;
+                                        remaining.max_header_bytes -= stream.response_header_bytes;
+                                        remaining.max_header_fields -= stream.response_header_fields;
+                                        add_headers(
+                                            stream.trailers,
+                                            flow.outgoing_trailers,
+                                            remaining,
+                                            field_kind::trailer
+                                        );
+                                        flow.outgoing_trailers.clear();
+                                    }
+                                    catch (const std::logic_error&)
+                                    {
+                                        state.reset(id, stream, wire::internal_error);
+                                        continue;
+                                    }
+                                }
                                 state.finish_data(id, stream);
                             }
                             if (std::exchange(flow.deferred, false))
@@ -2061,7 +2291,7 @@ struct connection::impl : http::pool_connection
             {
                 throw std::length_error("HTTP/2 upload shorter than its declared length");
             }
-            flow.finished = true;
+            flow.finished = flow.write_finished = true;
             flow.resume = true;
             flow.wake();
         }
@@ -2074,44 +2304,141 @@ struct connection::impl : http::pool_connection
         }
     }
 
-    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
+    static channel<http::response>& enable_streaming(
+        const std::shared_ptr<impl>& self,
+        http::pool_request& job,
+        std::optional<std::size_t> content_length
+    )
+    {
+        if (!job.outgoing.body.empty() || (self->body_limit && content_length > self->body_limit))
+        {
+            throw std::invalid_argument("invalid HTTP/2 streaming upload");
+        }
+        job.flow = std::make_shared<http::stream_exchange>(
+            self->io,
+            http::streaming_handler{},
+            [owner = std::weak_ptr(self)]
+            {
+                if (const auto current = owner.lock())
+                {
+                    current->notify();
+                }
+            },
+            self->body_limit
+        );
+        job.flow->started = true;
+        job.flow->declared = content_length;
+        job.flow->remaining = content_length ? content_length : self->body_limit;
+        return job.flow->response_head.emplace(self->io, 1);
+    }
+
+    static void check_request(const std::shared_ptr<impl>& self)
     {
         if (!self || io_context::current() != &self->io || self->retired || self->closing || self->drain_requested)
         {
             throw std::logic_error("HTTP/2 connection is unavailable on this context");
         }
-        (co_await this_task::cancellation()).throw_if_cancelled();
         if (self->issued >= self->request_limit)
         {
             throw std::length_error("HTTP/2 connection request limit");
         }
-        if (!body.receive && (body.upload || body.content_length || !message.connect_protocol.empty()))
+    }
+
+    struct client_tunnel
+    {
+        std::weak_ptr<impl> owner;
+        std::shared_ptr<http::pool_request> job;
+        http::stream_exchange::tunnel_stream stream;
+
+        client_tunnel(const std::shared_ptr<impl>& session, std::shared_ptr<http::pool_request> value)
+            : owner(session)
+            , job(std::move(value))
+            , stream{*job->flow, session->io}
+        {
+        }
+
+        client_tunnel(client_tunnel&&) noexcept = default;
+
+        ~client_tunnel()
+        {
+            close();
+        }
+
+        task<std::size_t> read_some(std::span<std::byte> bytes)
+        {
+            return stream.read_some(bytes);
+        }
+
+        task<void> write_all(std::span<const std::byte> bytes)
+        {
+            return stream.write_all(bytes);
+        }
+
+        task<void> shutdown_write()
+        {
+            return stream.shutdown_write();
+        }
+
+        io_context& context() const noexcept
+        {
+            return stream.context();
+        }
+
+        void close() noexcept
+        {
+            if (job && !job->done && !std::exchange(job->abandoned, true))
+            {
+                stream.close();
+                if (const auto session = owner.lock())
+                {
+                    session->notify();
+                }
+            }
+        }
+    };
+
+    static task<http::tunnel> connect_tunnel(std::shared_ptr<impl> self, http::request outgoing)
+    {
+        check_request(self);
+        (co_await this_task::cancellation()).throw_if_cancelled();
+        if (outgoing.method != "CONNECT")
+        {
+            throw std::invalid_argument("HTTP/2 tunnel requires CONNECT");
+        }
+        auto job = std::make_shared<http::pool_request>(self->io, std::move(outgoing), self->authority);
+        auto& response_head = enable_streaming(self, *job, {});
+        self->jobs.push_back(job);
+        ++self->issued;
+        self->notify();
+        client_tunnel stream(self, job);
+        const auto head = co_await response_head.receive();
+        if (!head)
+        {
+            (void)co_await reply(job);
+            throw http::protocol_error("HTTP/2 tunnel ended before its response head");
+        }
+        if (head->status >= 300)
+        {
+            throw std::system_error(
+                std::make_error_code(std::errc::permission_denied),
+                "HTTP/2 CONNECT returned " + std::to_string(head->status)
+            );
+        }
+        co_return http::tunnel::own(std::move(stream));
+    }
+
+    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
+    {
+        check_request(self);
+        (co_await this_task::cancellation()).throw_if_cancelled();
+        if (!body.receive && (body.upload || body.content_length || message.method == "CONNECT"))
         {
             throw std::invalid_argument("HTTP/2 streaming requires a response handler");
         }
         const auto job = std::make_shared<http::pool_request>(self->io, std::move(message), self->authority);
         if (body.receive)
         {
-            if (!job->outgoing.body.empty() || (self->body_limit && body.content_length > self->body_limit))
-            {
-                throw std::invalid_argument("invalid HTTP/2 streaming upload");
-            }
-            job->flow = std::make_shared<http::stream_exchange>(
-                self->io,
-                http::streaming_handler{},
-                [owner = std::weak_ptr(self)]
-                {
-                    if (const auto current = owner.lock())
-                    {
-                        current->notify();
-                    }
-                },
-                self->body_limit
-            );
-            job->flow->started = true;
-            job->flow->declared = body.content_length;
-            job->flow->remaining = body.content_length ? body.content_length : self->body_limit;
-            job->flow->response_head.emplace(self->io, 1);
+            enable_streaming(self, *job, body.content_length);
         }
         self->jobs.push_back(job);
         ++self->issued;
@@ -2175,6 +2502,11 @@ struct connection::impl : http::pool_connection
     bool driver_finished = false;
 };
 
+connection::connection(http::tunnel transport, std::string authority, limits bounds, bool secure)
+    : state_(impl::start(std::move(transport), std::move(authority), bounds, secure ? "https" : "http"))
+{
+}
+
 connection::connection(tcp::stream transport, std::string authority, limits bounds)
     : state_(impl::start(std::move(transport), std::move(authority), bounds, "http"))
 {
@@ -2218,6 +2550,11 @@ task<http::response> connection::request(http::request outgoing, request_stream 
     return impl::exchange(state_, std::move(outgoing), std::move(body));
 }
 
+task<http::tunnel> connection::open_tunnel(http::request outgoing)
+{
+    return impl::connect_tunnel(state_, std::move(outgoing));
+}
+
 task<void> connection::close_gracefully()
 {
     return close_gracefully(std::chrono::milliseconds{100});
@@ -2256,6 +2593,11 @@ task<void> drive_pool(http::pool_connection& pool, tcp::stream transport, limits
 {
     return pooled(pool, std::move(transport), bounds, "http");
 }
+
+task<void> drive_pool(http::pool_connection& pool, http::tunnel transport, limits bounds, bool secure)
+{
+    return pooled(pool, std::move(transport), bounds, secure ? "https" : "http");
+}
 #ifdef PACE_HAS_TLS
 task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits bounds)
 {
@@ -2267,57 +2609,6 @@ task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits
 }
 #endif
 
-#ifdef PACE_HAS_PROXY
-task<std::vector<http::response>> async_exchange(
-    proxy::stream transport,
-    std::string authority,
-    std::vector<http::request> requests,
-    limits bounds,
-    bool secure
-)
-{
-    if (secure && transport.selected_protocol() != "h2")
-    {
-        throw std::runtime_error("HTTP/2 requires negotiated ALPN h2");
-    }
-    session state(false, bounds);
-    state.submit_batch(authority, requests, secure ? "https" : "http");
-    // A proxied stream may wrap TLS or GSS-API protection, so it is driven with ordinary awaits
-    // instead of the native-socket pump.
-    std::string output;
-    std::array<char, 16384> input{};
-    for (;;)
-    {
-        for (state.output(output); !output.empty(); state.output(output))
-        {
-            co_await pace::write(transport, output);
-        }
-        if (state.protocol_failure() != wire::no_error)
-        {
-            throw http::protocol_error("HTTP/2 proxied session failed");
-        }
-        if (state.completed == state.responses.size())
-        {
-            break;
-        }
-        auto count = co_await transport.read_some(as_writable_bytes(std::span(input)));
-        if (!count)
-        {
-            throw std::runtime_error("HTTP/2 truncated response");
-        }
-        state.receive(std::span<const char>(input).first(count));
-    }
-    check(wire::terminate_session(state.native, wire::no_error));
-    state.output(output);
-    co_await pace::write(transport, output);
-    co_await transport.close_gracefully();
-    if (state.refused)
-    {
-        std::rethrow_exception(state.refused);
-    }
-    co_return std::move(state.responses);
-}
-#endif
 task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds)
 {
     return serve_impl(std::move(transport), std::move(handle), bounds);

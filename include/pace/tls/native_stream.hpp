@@ -229,6 +229,25 @@ public:
         }
     }
 
+    /// The peer and listener endpoints and trusted PROXY metadata, when the transport has them.
+    [[nodiscard]] auto remote_endpoint() const
+    requires requires(const Transport& stream) { stream.remote_endpoint(); }
+    {
+        return transport_.remote_endpoint();
+    }
+
+    [[nodiscard]] auto local_endpoint() const
+    requires requires(const Transport& stream) { stream.local_endpoint(); }
+    {
+        return transport_.local_endpoint();
+    }
+
+    [[nodiscard]] auto proxy_header() const noexcept
+    requires requires(const Transport& stream) { stream.proxy_header(); }
+    {
+        return transport_.proxy_header();
+    }
+
 private:
     Transport transport_;
     session session_;

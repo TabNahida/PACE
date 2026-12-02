@@ -1,4 +1,4 @@
-<!-- source-hash: d58f71ab0231 -->
+<!-- source-hash: ee2399b404ec -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -291,12 +291,21 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 增量正文共享可用的流控额度。每发送 64 KiB DATA，调度器会让等待最久且可写的流发送一帧。
 旧式 PRIORITY 帧不影响调度。
 
-服务端通告 `SETTINGS_ENABLE_CONNECT_PROTOCOL`。建立隧道时，使用流式 `CONNECT` 请求，
-填写目标路径和 `request.connect_protocol`。客户端收到对端的设置后才发送该请求。服务端应为目标路径注册
-流式 CONNECT handler。成功响应后，两端通过 DATA 帧双向传输字节。参见
-[WebSocket 传输](../websocket/README.zh.md#http2)中的 RFC 8441 用法。
+为 `/` 注册流式 `CONNECT` 处理器即可接收普通 CONNECT。请求目标为 authority，用其中的主机和端口做访问检查。
+扩展 CONNECT 按目标路径路由，协议 token 位于 `request.connect_protocol`。服务端通告
+`SETTINGS_ENABLE_CONNECT_PROTOCOL`，客户端收到该设置后才发起扩展 CONNECT。
 
-明文 TCP 使用基于先验知识的 HTTP/2。此 API 的范围不包括 HTTP/1.1 `Upgrade: h2c`、传统 CONNECT 和服务端推送。
+两种请求都用 `co_await writer.accept_tunnel()` 发送成功应答头并取得 `http::tunnel`。
+`shutdown_write()` 在该方向发送 END_STREAM，仍可读取反方向的数据。应用消费数据后才返还额度。
+处理器返回或取消前应等待隧道操作结束。拒绝隧道时，用 `writer.start()` 发送非 2xx 应答。
+
+客户端用 `co_await connection.open_tunnel(request)` 打开隧道。普通 CONNECT 使用连接构造器中的 authority
+指定目标。扩展 CONNECT 还需填写目标路径与协议。使用隧道期间连接必须保持有效。WebSocket 帧可交给
+[WebSocket 传输适配器](../websocket/README.zh.md#http2)。
+
+HTTP/2 流式应答可以在交换末尾发送确定的 trailer。例如，写完最后一段数据后，调用
+`co_await writer.finish({{"grpc-status", "0"}})`。客户端读到 EOF 后即可取得 trailer。结束应答后，处理器仍可
+继续读取请求。明文 TCP 上的 HTTP/2 使用 prior knowledge。
 
 ## 本地性能测试
 

@@ -13,6 +13,7 @@
 #include "dns/configuration.hpp"
 #include "dns/happy_eyeballs.hpp"
 #include "dns/tcp_pipeline.hpp"
+#include "dns/transport.hpp"
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
 
@@ -678,6 +679,19 @@ TEST_CASE("DNS lookup to a silent server reports deadline expiry")
     io.spawn(nameserver(server, queries));
     io.spawn(client());
     io.run();
+}
+
+TEST_CASE("DNS query sockets skip ports already bound on a specific address")
+{
+    for (const auto family : {pace::address_family::ipv4, pace::address_family::ipv6})
+    {
+        pace::io_context io;
+        const auto loopback = family == pace::address_family::ipv4 ? "127.0.0.1" : "::1";
+        const pace::udp::socket server(io, {loopback, 0, family});
+        const auto reserved = server.local_endpoint().port;
+        auto query = pace::dns::open_udp_query_socket(io, family, reserved);
+        CHECK(query.local_endpoint().port != reserved);
+    }
 }
 
 TEST_CASE("Concurrent identical questions share a datagram and NXDOMAIN spans record types")

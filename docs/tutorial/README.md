@@ -58,3 +58,5 @@ Once a chapter's exercise works, its reference page gives the defaults, limits a
 read [API design](../explanation/api-design.md).
 
 [Use and run a SOCKS5 proxy](15-socks5.md)
+
+[An edge gateway](16-edge-gateway.md)

@@ -1,0 +1,114 @@
+# An edge gateway
+
+[简体中文](16-edge-gateway.zh.md) · [Tutorial](README.md)
+
+This gateway serves two virtual hosts behind HAProxy. It forwards API and WebSocket traffic and runs a
+separate loopback CONNECT listener for one approved destination.
+
+## Build the gateway
+
+Save this as `xmake.lua` in a new project.
+
+```lua
+add_rules("mode.debug", "mode.release")
+set_languages("cxx20")
+add_requires("pace", {configs = {proxy = true, http1 = true}})
+
+target("edge")
+    set_kind("binary")
+    add_files("main.cpp")
+    add_packages("pace")
+```
+
+Save this as `main.cpp`. PACE's listener trusts PROXY headers from the local HAProxy socket.
+The forward-proxy handler checks the target before it connects.
+
+```cpp
+#include <pace/pace.hpp>
+
+using namespace pace;
+
+task<void> connect_local(http::request request, http::body_reader&, http::body_writer& writer)
+{
+    proxy::access_request access{
+        request.connection->peer.value(), {}, proxy::command::connect, {"127.0.0.1", 9000}
+    };
+    if (access.source.address != "127.0.0.1" || request.target != "127.0.0.1:9000")
+    {
+        co_await writer.start(http::text("", 403), 0);
+        co_return;
+    }
+
+    auto origin = co_await tcp::connect(tcp::endpoint{access.target.host, access.target.port});
+    auto tunnel = co_await writer.accept_tunnel();
+    (void)co_await relay(tunnel, origin, {.idle_timeout = std::chrono::seconds(30)});
+}
+
+int main()
+{
+    run([](io_context& io) -> task<void>
+    {
+        http::router api, events, edge, forward;
+        api.mount("/", http::reverse_proxy("/", {"http://127.0.0.1:9000"}));
+        events.mount("/socket", http::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
+        edge.host("api.example.test", std::move(api));
+        edge.host("*.events.example.test", std::move(events));
+        edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
+        forward.add("CONNECT", "/", connect_local);
+
+        tcp::listener gateway(io, {"127.0.0.1", 8080},
+            {.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1/32"}}});
+        tcp::listener connect_proxy(io, {"127.0.0.1", 8081});
+        co_await with_task_group([&](task_group& group) -> task<void>
+        {
+            (void)group.spawn(http::serve(gateway, edge));
+            (void)group.spawn(http::serve(connect_proxy, forward));
+            co_await group.join();
+        });
+    });
+}
+```
+
+Build and run `xmake` and `xmake run edge`. Run an HTTP origin with
+`python3 -m http.server 9000 --bind 127.0.0.1`. For the WebSocket origin, run PACE's WebSocket example
+with `xmake run -P . tutorial_websocket serve 9092` from its configured source checkout.
+
+## Send traffic through HAProxy
+
+Run HAProxy with the file below using `haproxy -f haproxy.cfg`.
+
+```text
+defaults
+    mode tcp
+    timeout connect 3s
+    timeout client 30s
+    timeout server 30s
+
+frontend public
+    bind 127.0.0.1:8000
+    default_backend pace
+
+backend pace
+    server edge 127.0.0.1:8080 send-proxy-v2
+```
+
+```sh
+curl --noproxy '*' --resolve api.example.test:8000:127.0.0.1 http://api.example.test:8000/
+curl --noproxy '' --proxytunnel --proxy http://127.0.0.1:8081 http://127.0.0.1:9000/
+```
+
+Both commands reach the HTTP origin. The gateway selects the API host from `Host` and stores the address
+HAProxy supplied in `request.connection->peer`. Use `request.connection->proxy_header` to read V2 TLVs.
+
+Connect a WebSocket client to `ws://127.0.0.1:8000/socket` with the authority
+`chat.events.example.test:8000`. The wildcard selects the events router, which forwards the Upgrade to
+the echo server. A 101 lets the relay carry WebSocket frames in both directions. An HTTPS listener can serve
+the same routers. Register its certificates by SNI, and use an HTTP/2 listener or ALPN dispatch to support
+WebSockets over HTTP/2. [TLS reference](../reference/tls/README.md#server-name-routing-sni) · [HTTP/2 reference](../reference/http2/README.md)
+
+## Forward PROXY metadata to an upstream
+
+Set `http::proxy_options::upstream_proxy_protocol` to `proxy_protocol::version::v2` when the upstream
+expects a PROXY header. The gateway sends the header before TLS or HTTP and carries TLVs from the trusted
+incoming connection. Use V1 for a peer that only accepts textual headers.
+[Gateway reference](../reference/gateway/README.md) · [TCP listener reference](../reference/net/tcp.md#proxy-protocol)

@@ -1,4 +1,4 @@
-<!-- source-hash: a1a1245fae51 -->
+<!-- source-hash: 75e08bdd9de5 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -85,6 +85,16 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 
 单次请求可显式传入协议，例如 `http::get(http::protocol::http2, url)`。`post`、`fetch` 及其 `async_` 形式也支持这一参数。
 阻塞调用的默认总截止时间为 30 秒。
+
+## 通过代理复用连接
+
+启用 `proxy = true` 后，可把 `proxy::chain` 赋给 `http::pool_options::proxy`，连接池保留链的副本。
+设置 `use_environment_proxy = true` 后，每个请求查看 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY。
+同名的小写变量优先。显式代理链优先于环境变量，显式空链表示直连。
+
+连接池按源站和所选代理路径区分连接。HTTPS 在已建立的隧道中完成源站 TLS 和 ALPN。HTTP/3 复用 SOCKS UDP
+关联，路径上每一跳必须支持 UDP ASSOCIATE。普通 HTTP CONNECT 承载 TCP，因此无法用于 HTTP/3。
+HTTP/1 隧道会在再次发送请求或达到空闲期限时检查连接。[出站代理链](../proxy/README.zh.md)
 
 ## 函数
 

@@ -24,7 +24,7 @@ also expose these operations.
 | Any request | `fetch(url, request)` | `co_await async_fetch(url, request)` |
 
 Each call opens its own connection, sends one request, reads one response and closes the connection. There is
-no redirect following, retry, proxy, cookie store, decompression or connection reuse between calls. For several
+no redirect following, retry, cookie store, decompression or connection reuse between calls. For several
 requests on one connection, use the HTTP/1 [`connection_client`](../http1/client.md), a multiplexed [HTTP/2 connection](../http2/README.md) or `async_exchange` over [HTTP/3](../http3/README.md).
 
 ## Synopsis
@@ -96,6 +96,19 @@ idle, with the oldest idle connections closed first. Set the cap to zero to clos
 
 For a single exchange, pass a protocol first, for example `http::get(http::protocol::http2, url)`. The same
 selector works with `post`, `fetch` and their `async_` forms. Blocking calls use the 30-second default deadline.
+
+## Pooling through a proxy
+
+With `proxy = true`, set `http::pool_options::proxy` to a `proxy::chain`. The pool keeps its own copy. Set
+`use_environment_proxy = true` to consult HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY on each request.
+Lowercase variable names take precedence. An explicit chain overrides environment selection, including an empty
+chain for direct connections.
+
+The pool key contains the origin and the selected route. An HTTPS request runs origin TLS and ALPN through
+the established tunnel. HTTP/3 uses a pooled SOCKS UDP association. Each hop on an HTTP/3 route needs UDP
+ASSOCIATE. Classic HTTP CONNECT carries TCP, so an HTTP CONNECT route is unavailable to HTTP/3.
+For HTTP/1 tunnels, the pool checks the connection when it sends another request or reaches its idle deadline.
+[Outbound proxy chains](../proxy/README.md)
 
 ## Functions
 

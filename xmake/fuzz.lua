@@ -10,7 +10,7 @@ local native_tls = has_config("native_tls") or native_quic
 local pace_root = path.directory(os.scriptdir())
 local mode = get_config("fuzz")
 if mode == "libfuzzer" or mode == "replay" then
-    local fuzzers = {header_map = "pace_http"}
+    local fuzzers = {header_map = "pace_http", proxy_protocol = "pace_net"}
     if has_config("proxy") or has_config("socks5_gssapi") then
         fuzzers.http_connect = "pace_proxy"
         for _, name in ipairs({"methods","password","request","udp","reassembly","gss"}) do

@@ -3,6 +3,9 @@
 #include <pace/runtime/operation.hpp>
 #include "gateway/content_hash.hpp"
 #include "http/url.hpp"
+#include "http1/upgrade.hpp"
+#include "runtime/random_bytes.hpp"
+#include "websocket/upgrade.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1020,6 +1023,57 @@ void strip_headers(header_map& headers, bool outgoing_request)
     );
 }
 
+bool has_connection_upgrade(const header_map& headers)
+{
+    return std::ranges::any_of(
+        headers,
+        [](const auto& field)
+        {
+            if (!iequals(field.name, "Connection"))
+            {
+                return false;
+            }
+            const auto list = tokens(field.value);
+            return std::ranges::find(list, "upgrade") != list.end();
+        }
+    );
+}
+
+std::string upgrade_protocols(const header_map& headers)
+{
+    std::string result;
+    for (const auto& field : headers)
+    {
+        if (iequals(field.name, "Upgrade"))
+        {
+            if (!result.empty())
+            {
+                result += ", ";
+            }
+            result += field.value;
+        }
+    }
+    return result;
+}
+
+bool websocket_connect(const request& req)
+{
+    return req.version == "HTTP/2" && req.method == "CONNECT" && req.connect_protocol == "websocket";
+}
+
+bool wants_upgrade(const request& req)
+{
+    const bool http1 = req.version == "HTTP/1.1";
+    return websocket_connect(req) || (http1 && has_connection_upgrade(req.headers) && !req.header("Upgrade").empty());
+}
+
+struct upgrade_request
+{
+    bool extended;
+    std::string protocols;
+    std::string key;
+};
+
 bool cache_request(const request& req)
 {
     if (req.method != "GET" || !req.body.empty() || req.target.size() > 4096)
@@ -1202,6 +1256,22 @@ struct reverse_proxy::implementation
     std::vector<destination> upstreams;
     response_cache cache;
 
+    task<void> send_proxy_header(tcp::stream& stream, const request& req) const
+    {
+        if (const auto format = options.upstream_proxy_protocol)
+        {
+            const auto* connection = req.connection.get();
+            auto info = connection && connection->peer && connection->local ? proxy_protocol::forward(
+                                                                                  *format,
+                                                                                  *connection->peer,
+                                                                                  *connection->local,
+                                                                                  connection->proxy_header.get()
+                                                                              )
+                                                                            : proxy_protocol::header{.format = *format};
+            co_await pace::write(stream, proxy_protocol::encode(info));
+        }
+    }
+
     implementation(std::string p, const std::vector<std::string>& urls, proxy_options o)
         : prefix(prefix_path(std::move(p)))
         , options(o)
@@ -1256,6 +1326,10 @@ struct reverse_proxy::implementation
             const auto& dest = upstreams[index];
             auto stream = co_await pace::http::http_url::connect_url(this_context(), dest);
             stream.set_no_delay();
+            if (options.upstream_proxy_protocol)
+            {
+                co_await send_proxy_header(stream, req);
+            }
             limits bounds;
             bounds.max_body_bytes = options.max_response_bytes;
 #ifdef PACE_HAS_TLS
@@ -1279,7 +1353,7 @@ struct reverse_proxy::implementation
 #endif
         }
         auto result = co_await transport->send(std::move(req));
-        if (transport->open() && state.idle.size() < options.max_idle_connections)
+        if (!options.upstream_proxy_protocol && transport->open() && state.idle.size() < options.max_idle_connections)
         {
             transport->used = clock_type::now();
             state.idle.push_back(std::move(transport));
@@ -1287,14 +1361,124 @@ struct reverse_proxy::implementation
         co_return result;
     }
 
-    static task<response> serve(std::shared_ptr<implementation> self, request req)
+    template <class Stream>
+    task<response> upgrade(
+        Stream& stream,
+        const request& req,
+        const upgrade_request& change,
+        body_writer& writer,
+        bool& committed,
+        limits bounds
+    )
+    {
+        std::string pending;
+        auto result = co_await request_upgrade(stream, req, pending, bounds);
+        if (result.status != 101)
+        {
+            if (change.extended && result.status < 300)
+            {
+                throw protocol_error("WebSocket upstream refused to switch protocols");
+            }
+            co_return result;
+        }
+        auto protocols = upgrade_protocols(result.headers);
+        const auto offered = tokens(change.protocols);
+        const auto selected = tokens(protocols);
+        if (!has_connection_upgrade(result.headers) || selected.empty()
+            || !std::ranges::all_of(
+                selected,
+                [&](const auto& token) { return !token.empty() && std::ranges::find(offered, token) != offered.end(); }
+            ))
+        {
+            throw protocol_error("unexpected upstream Upgrade");
+        }
+        std::string accept;
+        if (std::ranges::find(selected, "websocket") != selected.end())
+        {
+            accept = websocket::accept_key(change.key);
+            if (change.key.empty() || result.header("Sec-WebSocket-Accept") != accept)
+            {
+                throw protocol_error("invalid upstream WebSocket challenge");
+            }
+        }
+        if (change.extended && selected != std::vector<std::string>{"websocket"})
+        {
+            throw protocol_error("upstream did not switch to WebSocket");
+        }
+        strip_headers(result.headers, false);
+        result.headers.erase_if([](const auto& field) { return iequals(field.name, "Sec-WebSocket-Accept"); });
+        if (change.extended)
+        {
+            result.status = 200;
+        }
+        else
+        {
+            result.headers.push_back({"Upgrade", std::move(protocols)});
+            if (!accept.empty())
+            {
+                result.headers.push_back({"Sec-WebSocket-Accept", std::move(accept)});
+            }
+        }
+        auto downstream = co_await writer.accept_tunnel(std::move(result));
+        committed = true;
+        raw_connection<Stream> upstream(stream, pending);
+        (void)co_await pace::relay(
+            downstream,
+            upstream,
+            {.idle_timeout = options.idle_timeout, .linger = options.timeout}
+        );
+        co_return response{};
+    }
+
+    task<response> exchange_upgrade(
+        worker_state& worker,
+        std::size_t index,
+        const request& req,
+        const upgrade_request& change,
+        body_writer& writer,
+        bool& committed
+    )
+    {
+        const auto& dest = upstreams[index];
+        auto stream = co_await http_url::connect_url(this_context(), dest);
+        stream.set_no_delay();
+        if (options.upstream_proxy_protocol)
+        {
+            co_await send_proxy_header(stream, req);
+        }
+        limits bounds;
+        bounds.max_body_bytes = options.max_response_bytes;
+#ifdef PACE_HAS_TLS
+        if (dest.secure)
+        {
+            if (!worker.tls_config)
+            {
+                worker.tls_config.emplace();
+                worker.tls_config->set_alpn_protocols({"http/1.1"});
+            }
+            tls::stream secure(std::move(stream), *worker.tls_config);
+            co_await secure.handshake(dest.host);
+            co_return co_await upgrade(secure, req, change, writer, committed, bounds);
+        }
+#else
+        (void)worker;
+#endif
+        co_return co_await upgrade(stream, req, change, writer, committed, bounds);
+    }
+
+    static task<response> serve(
+        std::shared_ptr<implementation> self,
+        request req,
+        body_writer* writer = nullptr,
+        bool* committed = nullptr
+    )
     {
         const auto path = std::string_view(req.target).substr(0, req.target.find('?'));
         if (!matches(path, self->prefix))
         {
             co_return text("Not Found\n", 404);
         }
-        if (req.method == "CONNECT" || !req.header("Upgrade").empty())
+        if (!writer && (req.method == "CONNECT" || !req.header("Upgrade").empty()))
         {
             co_return text("Upgrade/tunnel unsupported\n", 501);
         }
@@ -1304,7 +1488,7 @@ struct reverse_proxy::implementation
         }
         const auto parent = co_await this_task::cancellation();
         parent.throw_if_cancelled();
-        const bool eligible = self->options.cache.max_bytes && cache_request(req);
+        const bool eligible = !writer && self->options.cache.max_bytes && cache_request(req);
         const std::string key = eligible ? std::string(req.header("Host")) + "\n" + req.target : std::string{};
         if (eligible)
         {
@@ -1399,7 +1583,43 @@ struct reverse_proxy::implementation
                 req.headers.end(),
                 [](const header_field& field) { return iequals(field.name, "Early-Data") && field.value == "1"; }
             );
+        std::optional<upgrade_request> change;
+        if (writer)
+        {
+            const bool extended = websocket_connect(req);
+            change.emplace(extended, extended ? "websocket" : upgrade_protocols(req.headers), std::string{});
+        }
         strip_headers(req.headers, true);
+        if (change)
+        {
+            const auto protocols = tokens(change->protocols);
+            if (std::ranges::find(protocols, "websocket") != protocols.end())
+            {
+                if (req.header("Sec-WebSocket-Version") != "13")
+                {
+                    co_return text("Invalid WebSocket version\n", 400);
+                }
+                if (change->extended)
+                {
+                    std::array<unsigned char, 16> nonce{};
+                    random_bytes(nonce);
+                    change->key = websocket::base64(nonce);
+                    req.headers.erase_if([](const auto& field) { return iequals(field.name, "Sec-WebSocket-Key"); });
+                    req.headers.push_back({"Sec-WebSocket-Key", change->key});
+                    req.method = "GET";
+                    req.connect_protocol.clear();
+                }
+                else
+                {
+                    change->key = req.header("Sec-WebSocket-Key");
+                    if (!websocket::valid_key(change->key))
+                    {
+                        co_return text("Invalid WebSocket challenge\n", 400);
+                    }
+                }
+            }
+            req.headers.push_back({"Upgrade", change->protocols});
+        }
         if (early)
         {
             req.headers.erase_if([](const header_field& f) { return iequals(f.name, "Early-Data"); });
@@ -1413,15 +1633,18 @@ struct reverse_proxy::implementation
         response result;
         try
         {
-            result = co_await with_deadline(
-                deadline::after(self->options.timeout),
-                self->exchange(*worker, chosen, std::move(req))
-            );
+            auto exchange = change ? self->exchange_upgrade(*worker, chosen, req, *change, *writer, *committed)
+                                   : self->exchange(*worker, chosen, std::move(req));
+            result = co_await with_deadline(deadline::after(self->options.timeout), std::move(exchange));
+            if (committed && *committed)
+            {
+                co_return result;
+            }
         }
         catch (const std::system_error& error)
         {
             parent.throw_if_cancelled();
-            if (error.code() == std::errc::operation_canceled)
+            if ((committed && *committed) || error.code() == std::errc::operation_canceled)
             {
                 throw;
             }
@@ -1463,6 +1686,35 @@ struct reverse_proxy::implementation
         }
         co_return result;
     }
+
+    static task<void> serve_upgrade(
+        std::shared_ptr<implementation> self,
+        request req,
+        body_reader& reader,
+        body_writer& writer
+    )
+    {
+        if (!websocket_connect(req))
+        {
+            for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+            {
+                if (chunk.size() > limits{}.max_body_bytes - req.body.size())
+                {
+                    co_await writer.start({.status = 413, .body = {}}, 0);
+                    co_return;
+                }
+                req.body += chunk;
+            }
+        }
+        bool committed = false;
+        auto reply = co_await serve(std::move(self), std::move(req), &writer, &committed);
+        if (!committed)
+        {
+            auto body = std::exchange(reply.body, {});
+            co_await writer.start(std::move(reply), body.size());
+            co_await writer.write(body);
+        }
+    }
 };
 
 // NOLINTNEXTLINE(performance-unnecessary-value-param): public API; the by-value signature is kept for ABI stability
@@ -1474,6 +1726,22 @@ reverse_proxy::reverse_proxy(std::string prefix, std::vector<std::string> upstre
 task<response> reverse_proxy::operator()(request incoming) const
 {
     return implementation::serve(impl_, std::move(incoming));
+}
+
+handler reverse_proxy::as_handler() const
+{
+    return streaming_route{
+        [state = impl_](request req, body_reader& reader, body_writer& writer)
+        { return implementation::serve_upgrade(state, std::move(req), reader, writer); },
+        [state = impl_](request req) { return implementation::serve(state, std::move(req)); },
+        wants_upgrade
+    };
+}
+
+// NOLINTNEXTLINE(performance-unnecessary-value-param): by-value matches the forwarding adapter on rvalues.
+handler make_handler(reverse_proxy service)
+{
+    return service.as_handler();
 }
 
 void reverse_proxy::clear_cache() const

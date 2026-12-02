@@ -117,6 +117,7 @@ nav:
       - tutorial/13-quic-and-http3.md
       - tutorial/14-gateway.md
       - tutorial/15-socks5.md
+      - tutorial/16-edge-gateway.md
   - Guides:
       - guides/README.md
       - guides/http-recipes.md

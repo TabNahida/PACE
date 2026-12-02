@@ -157,6 +157,33 @@ jobs:
           name: interop-results
           path: interop-results/
           if-no-files-found: warn
+  edge:
+    name: HAProxy PROXY protocol and grpc-go duplex
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: tests/interop/edge_grpc/go.sum
+      - name: Build pinned peers
+        run: |
+          mkdir -p build/edge-peers
+          curl -fsSL https://www.haproxy.org/download/3.2/src/haproxy-3.2.28.tar.gz -o build/edge-peers/haproxy-3.2.28.tar.gz
+          (cd build/edge-peers && echo '56d08f65cfa756e95e8b64b76e28bdd5163c52d8a633dfa6a553f641e575698e  haproxy-3.2.28.tar.gz' | sha256sum -c)
+          tar -xzf build/edge-peers/haproxy-3.2.28.tar.gz -C build/edge-peers
+          make -C build/edge-peers/haproxy-3.2.28 TARGET=linux-glibc -j4
+          go -C tests/interop/edge_grpc build -mod=readonly -buildvcs=false -o ../../../build/edge-peers/grpc-peer .
+          xmake f -P . -c -m release --http1=y --http2=y --examples=n -o build/edge-interop -y
+          xmake build -P . pace_edge_peer
+      - name: Run edge interoperability
+        run: >-
+          python3 tests/interop/edge_peers.py build/edge-interop/linux/x86_64/release/pace_edge_peer
+          --haproxy build/edge-peers/haproxy-3.2.28/haproxy --grpc build/edge-peers/grpc-peer
   http2-containers:
     name: HTTP/2 with nginx, h2o, curl and Go
     runs-on: ubuntu-24.04

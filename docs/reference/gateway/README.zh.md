@@ -1,4 +1,4 @@
-<!-- source-hash: 56dd5af38774 -->
+<!-- source-hash: 0b654f92daa3 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -13,7 +13,7 @@
 
 网关目前没有自己的目标：它编译在 `pace_http1` 中，随 HTTP/1 一起启用，因为 `http::app` 使用它，而代理又使用 HTTP/1 客户端。`<pace/http1.hpp>` 也声明了它。具名模块为 `pace.gateway`；名字位于命名空间 `pace::http`。HTTPS 上游需要 `tls = true`，以主机名表示的上游需要 `dns = true`。
 
-两个服务都是普通的 `http::handler` 值。可以用 [`app::mount` 和 `app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)。一切都是缓冲的：没有配置语言、进程监管、压缩、磁盘缓存、证书管理、主动健康检查，也没有 WebSocket/`CONNECT` 隧道。
+两个服务都是普通的 `http::handler` 值。可以用 [`app::mount` 和 `app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)。普通转发会缓冲正文，协议升级成功后则双向传输原始字节。
 
 ## 概要
 
@@ -108,9 +108,19 @@ public:
 
 把 `prefix` 之下的请求通过 HTTP/1.1 转发给 `upstreams` 之一，并返回上游的响应。副本共享同一个服务及其缓存。
 
-**上游**是不带查询串和片段的绝对 `http://` 或 `https://` 基础 URL，解析方式与[客户端 URL](../http/clients.zh.md#url-规则) 相同。HTTPS 上游依据系统根证书验证，使用 ALPN `http/1.1`。上游只使用 HTTP/1.1；没有 HTTP/2 或 HTTP/3 上游，也不做协议转换。
+**上游**是不带查询串和片段的绝对 `http://` 或 `https://` 基础 URL，解析方式与[客户端 URL](../http/clients.zh.md#url-规则) 相同。HTTPS 上游依据系统根证书验证，使用 ALPN `http/1.1`。上游使用 HTTP/1.1。
 
-**转发。** 开启 `strip_prefix` 时，先从目标中去掉前缀（挂载在 `/api` 的 `/api/a?x=1` 变为 `/a?x=1`），再在前面加上上游的基础路径。方法、正文和查询串保持不变。`Host` 改为上游的 authority。逐跳字段、`Connection` 点名的字段、分帧与 trailer 字段，以及传入的 `Forwarded` 和 `X-Forwarded-*` 字段会被删除；不会添加客户端地址，上游需要时请自行添加身份头部。`CONNECT` 和带 `Upgrade` 的请求得到 501。上游响应最多缓冲 `max_response_bytes`，其 trailer 被丢弃，HTTP/1 分帧重新生成。`HEAD` 响应通过 `response::representation_length` 保留上游的 `Content-Length`。
+**转发。** 开启 `strip_prefix` 时，先从目标中去掉前缀（挂载在 `/api` 的 `/api/a?x=1` 变为 `/a?x=1`），再在前面加上上游的基础路径。方法、正文和查询串保持不变。`Host` 改为上游的 authority。逐跳字段、`Connection` 点名的字段、分帧与 trailer 字段，以及传入的 `Forwarded` 和 `X-Forwarded-*` 字段会被删除。上游响应最多缓冲 `max_response_bytes`，其 trailer 被丢弃，HTTP/1 分帧重新生成。`HEAD` 响应通过 `response::representation_length` 保留上游的 `Content-Length`。
+
+**升级透传。** 用 `router::mount` 注册代理，或在直接调用服务器时传入 `reverse_proxy::as_handler()`。
+HTTP/1 的 `Connection: Upgrade` 与协议 token 发给上游，上游返回 101 后双向转发。非 101 应答仍按普通
+HTTP 应答转发。HTTP/2 WebSocket 扩展 CONNECT 转成 HTTP/1.1 WebSocket Upgrade，代理校验上游
+`Sec-WebSocket-Accept`，成功后向下游发送 200。隧道占用一个并发连接额度，并受 `timeout` 与
+`idle_timeout` 限制。其他 CONNECT 隧道可由应用自行注册处理器。
+
+**PROXY 协议。** 设置 `upstream_proxy_protocol` 后，代理在上游的 TLS 或 HTTP 之前发送 V1 或 V2 头部。
+来自受信任监听器的地址和 V2 TLV 会转发。每个客户端的头部绑定在上游连接上，因此该模式为每次交换新建连接。
+[边缘网关教程](../../tutorial/16-edge-gateway.zh.md)
 
 **负载均衡。** 每个 worker context 为每个上游维护自己的连接池和计数器；线程之间除缓存外不共享任何东西。
 
@@ -243,7 +253,7 @@ struct cache_statistics
 | 代理：连接、TLS 或传输失败 | 502 响应 |
 | 代理：上游响应格式错误 | 502 响应 |
 | 代理：到达 `timeout` | 504 响应 |
-| 代理：`CONNECT` 或 `Upgrade` | 501 响应 |
+| 代理：普通 `CONNECT` 或其他扩展 CONNECT 协议 | 501 或 405 响应 |
 | 下游请求被取消 | 以 `std::system_error` 传播 |
 
 截止时间只能打断处于等待中的操作，无法停止同步工作。

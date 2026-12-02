@@ -1,4 +1,4 @@
-<!-- source-hash: a19f7197f445 -->
+<!-- source-hash: 5a030780ba0b -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -99,3 +99,5 @@ DoT 查询携带零长度的 EDNS0 Keepalive 请求，并在添加两字节的 T
 DNS 错误抛出 `std::system_error`，类别为 `dns::error_category()`，名称为 `pace.dns`。常见数值为 1（无该类型数据）、3（SERVFAIL）、4（NXDOMAIN）、6（REFUSED）、10（应答格式错误）。取消和超时分别报告 `std::errc::operation_canceled` 和 `std::errc::timed_out`。无效的配置或名称抛出 `std::invalid_argument`，在错误的上下文执行查询会抛出 `std::logic_error`。
 
 参见 [DNS 与 TLS 教程](../../tutorial/10-tls-and-dns.zh.md)和 [TCP 参考](../net/tcp.zh.md)。
+
+Windows 上的解析器通过独占绑定保留随机选出的 UDP 源端口。如果本地接口已占用该端口，解析器会另选端口。

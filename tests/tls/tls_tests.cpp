@@ -916,7 +916,7 @@ void configuration_freeze_and_atomicity(const std::filesystem::path& fixtures)
                    { target.set_server_name_policy(pace::tls::sni_policy::reject, pace::tls::sni_policy::reject); });
 
     for (const auto& name :
-         {"a.example", "A.EXAMPLE", "*.example", "127.0.0.1", "-a.example", "a..example", "a.example."})
+         {"a.example", "A.EXAMPLE", "a.*.example", "127.0.0.1", "-a.example", "a..example", "a.example."})
     {
         rejected = false;
         try

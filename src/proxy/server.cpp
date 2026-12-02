@@ -426,6 +426,13 @@ task<void> serve_connection(
         }
         limits.negotiation = std::chrono::floor<std::chrono::milliseconds>(negotiation.time() - deadline::clock::now());
     }
+    std::optional<tcp::endpoint> downstream;
+    std::shared_ptr<const proxy_protocol::header> proxy_header;
+    if (options.upstream_proxy_protocol)
+    {
+        downstream = socket.local_endpoint();
+        proxy_header = socket.proxy_header();
+    }
     stream control(std::move(socket), std::move(prefix));
     access_request req{control.peer_endpoint(), {}, command::connect, {}};
     req.source.address = normalize_host(std::move(req.source.address));
@@ -480,6 +487,12 @@ task<void> serve_connection(
             else
             {
                 remote.emplace(co_await with_deadline(request_deadline, connect_target(options, req, choice.socket)));
+                if (const auto version = options.upstream_proxy_protocol)
+                {
+                    const auto info =
+                        proxy_protocol::forward(*version, control.peer_endpoint(), *downstream, proxy_header.get());
+                    co_await with_deadline(request_deadline, pace::write(*remote, proxy_protocol::encode(info)));
+                }
                 co_await with_deadline(
                     request_deadline,
                     respond(control, limits.request_bytes, reply::success, from_endpoint(remote->local_endpoint()))

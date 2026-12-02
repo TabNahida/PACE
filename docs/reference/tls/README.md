@@ -262,11 +262,12 @@ server.set_server_name_policy(pace::tls::sni_policy::use_default, pace::tls::sni
 // Missing SNI uses the default; unknown SNI fails this handshake.
 ```
 
-`add_server_name(name, configuration)` routes ClientHellos whose SNI equals `name` to the server context
-`configuration`, which supplies the certificate chain and ALPN policy for that connection. Names match exactly,
-ignoring ASCII case; use ASCII labels (A-labels for IDNs). Wildcards, IP literals, trailing dots, empty or invalid
-labels, duplicate names, client contexts, the context itself and targets that have their own SNI table throw
-`std::invalid_argument`. One target may serve several names or several routing contexts.
+`add_server_name(name, configuration)` selects a server context for an exact DNS name or a wildcard suffix
+such as `*.example.com`. That context supplies the certificate chain and ALPN. Matching ignores ASCII case
+and one trailing dot. An exact match wins over any wildcard. Wildcards match at least one extra label and the
+longest matching suffix wins. Use ASCII labels (A-labels for IDNs). IP literals, invalid labels, duplicates,
+client contexts, the context itself, and targets that have their own SNI table throw `std::invalid_argument`.
+`stream.server_name()` reads the offered name, or returns an empty string if the client sent none.
 
 `set_server_name_policy(missing, unrecognized)` chooses what happens without SNI and with an unknown name; both start
 as `use_default`. A client whose peer name is an IP address sends no SNI and falls under `missing`. Malformed SNI is

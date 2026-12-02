@@ -115,7 +115,7 @@ if has_config("components") then
     target("pace_router_bench")
         set_kind("binary")
         add_files(path.join(pace_root, "benchmarks/router_bench.cpp"))
-        add_deps("pace_runtime")
+        add_deps("pace_http")
     target_end()
     target("pace_components")
         set_kind("binary")

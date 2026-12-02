@@ -141,3 +141,6 @@ and deadline expiry use `std::errc::operation_canceled` and `std::errc::timed_ou
 `std::invalid_argument`. Running on the wrong context throws `std::logic_error`.
 
 See the [DNS and TLS tutorial](../../tutorial/10-tls-and-dns.md) and [TCP reference](../net/tcp.md).
+
+The Windows resolver reserves each randomly selected UDP source port with an exclusive bind. If the port is
+already in use on a local interface, it chooses another port.

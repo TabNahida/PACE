@@ -1,7 +1,10 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
+#include "http/request_transport.hpp"
 #include "http/serve_group.hpp"
+#include "http/url.hpp"
+#include "http1/upgrade.hpp"
 
 #include <algorithm>
 #include <array>
@@ -96,6 +99,8 @@ std::string_view reason(unsigned status) noexcept
             return "Content Too Large";
         case 417:
             return "Expectation Failed";
+        case 421:
+            return "Misdirected Request";
         case 425:
             return "Too Early";
         case 431:
@@ -283,10 +288,6 @@ framing parse_framing(const header_map& fields, std::string_view version, bool r
                     }
                     close |= iequals(token, "close");
                     persistent |= iequals(token, "keep-alive");
-                    if (request_message && iequals(token, "upgrade"))
-                    {
-                        throw parse_failure{501};
-                    }
                     result.connection_fields.emplace_back(token);
                 }
             );
@@ -298,10 +299,6 @@ framing parse_framing(const header_map& fields, std::string_view version, bool r
         else if (request_message && iequals(name, "expect"))
         {
             throw parse_failure{417};
-        }
-        else if (request_message && iequals(name, "upgrade"))
-        {
-            throw parse_failure{501};
         }
     }
     if (request_message && version == "HTTP/1.1" && !host)
@@ -708,10 +705,26 @@ task<std::optional<parsed_request>> read_request_head(
     }
     if (result.method == "CONNECT")
     {
-        throw parse_failure{501};
+        try
+        {
+            if (result.target.find_first_of("/?#") != std::string::npos || result.target.rfind(':') == std::string::npos
+                || result.target.ends_with(']'))
+            {
+                throw parse_failure{400};
+            }
+            (void)http_url::parse_url("http://" + result.target);
+        }
+        catch (const std::invalid_argument&)
+        {
+            throw parse_failure{400};
+        }
     }
     parse_fields(result.headers, std::string_view(*head).substr(line_end + 2), bounds.max_header_fields);
     auto frame = parse_framing(result.headers, result.version, true);
+    if (result.method == "CONNECT" && (frame.chunked || frame.length.value_or(0)))
+    {
+        throw parse_failure{400};
+    }
     result.keep_alive = frame.keep_alive;
     result.chunked = frame.chunked;
     co_return parsed_request{std::move(result), std::move(frame)};
@@ -871,7 +884,7 @@ std::string encode_response(
     return output;
 }
 
-std::string encode_request(const request& outgoing)
+std::string encode_request(const request& outgoing, bool upgrade = false)
 {
     const auto version = outgoing.version.empty() ? std::string_view("HTTP/1.1") : std::string_view(outgoing.version);
     if (!valid_token(outgoing.method) || outgoing.method == "CONNECT" || outgoing.target.empty()
@@ -900,7 +913,7 @@ std::string encode_request(const request& outgoing)
     for (const auto& field : outgoing.headers)
     {
         validate_output_field(field);
-        if (managed_field(field.name) || iequals(field.name, "expect") || iequals(field.name, "upgrade"))
+        if (managed_field(field.name) || iequals(field.name, "expect") || (!upgrade && iequals(field.name, "upgrade")))
         {
             throw std::invalid_argument("HTTP framing/upgrade/expect header is managed or unsupported");
         }
@@ -918,7 +931,9 @@ std::string encode_request(const request& outgoing)
     {
         throw std::invalid_argument("HTTP/1.1 client requires Host");
     }
-    result += outgoing.keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
+    result += upgrade               ? "Connection: Upgrade\r\n"
+              : outgoing.keep_alive ? "Connection: keep-alive\r\n"
+                                    : "Connection: close\r\n";
     if (outgoing.chunked)
     {
         result += "Transfer-Encoding: chunked\r\n" + trailer_declaration(outgoing.trailers);
@@ -944,7 +959,13 @@ std::string encode_request(const request& outgoing)
 }
 
 template <class Transport>
-task<response> read_response(Transport& stream, std::string& pending, limits bounds, std::string_view method)
+task<response> read_response(
+    Transport& stream,
+    std::string& pending,
+    limits bounds,
+    std::string_view method,
+    bool upgrade = false
+)
 {
     for (std::size_t informational = 0;;)
     {
@@ -977,6 +998,10 @@ task<response> read_response(Transport& stream, std::string& pending, limits bou
         result.close = !frame.keep_alive;
         if (result.status < 200)
         {
+            if (result.status == 101 && upgrade && !frame.length && !frame.chunked && result.version == "HTTP/1.1")
+            {
+                co_return result;
+            }
             if (result.status == 101 || frame.length || frame.chunked
                 || ++informational > bounds.max_informational_responses)
             {
@@ -1383,6 +1408,34 @@ struct request_body_cursor
     }
 };
 
+std::string encode_switch(const response& head, bool connect)
+{
+    const bool upgrade = head.status == 101;
+    if ((upgrade && connect) || (!upgrade && (!connect || head.status < 200 || head.status >= 300))
+        || !head.body.empty() || !head.trailers.empty() || head.chunked)
+    {
+        throw std::invalid_argument("invalid HTTP tunnel response");
+    }
+    std::string encoded =
+        "HTTP/1.1 " + std::to_string(head.status)
+        + (upgrade ? " Switching Protocols\r\nConnection: Upgrade\r\n" : " Connection Established\r\n");
+    for (const auto& field : head.headers)
+    {
+        validate_output_field(field);
+        if (managed_field(field.name))
+        {
+            throw std::invalid_argument("invalid HTTP tunnel response field");
+        }
+        encoded.append(field.name).append(": ").append(field.value).append("\r\n");
+    }
+    if (upgrade && head.header("Upgrade").empty())
+    {
+        throw std::invalid_argument("HTTP 101 requires an Upgrade field");
+    }
+    encoded.append("\r\n");
+    return encoded;
+}
+
 template <class Transport>
 task<bool> serve_stream(
     Transport& stream,
@@ -1410,8 +1463,27 @@ task<bool> serve_stream(
     }
     read_deadline.pause();
     request_body_cursor<Transport> cursor{stream, pending, incoming.frame, input_bounds, read_deadline, length};
-    body_reader reader{[&] { return cursor.read(); }, cursor.trailers};
+    bool body_read = false;
+    std::optional<raw_connection<Transport>> raw;
+    body_reader reader{
+        [&]
+        {
+            if (raw)
+            {
+                throw std::logic_error("HTTP transport taken over");
+            }
+            body_read = true;
+            return cursor.read();
+        },
+        cursor.trailers
+    };
     const bool head = incoming.message.method == "HEAD";
+    const bool connect = incoming.message.method == "CONNECT";
+    const bool upgrade = !incoming.message.header("Upgrade").empty()
+                         && std::ranges::any_of(
+                             incoming.frame.connection_fields,
+                             [](const auto& field) { return iequals(field, "upgrade"); }
+                         );
     const bool http10 = incoming.message.version == "HTTP/1.0";
     std::optional<std::size_t> remaining;
     bool fixed_length = false;
@@ -1451,7 +1523,7 @@ task<bool> serve_stream(
         },
         [&](std::string_view bytes) -> task<void>
         {
-            if (!committed || (remaining && bytes.size() > *remaining))
+            if (!committed || raw || (remaining && bytes.size() > *remaining))
             {
                 throw std::logic_error("invalid streamed response length");
             }
@@ -1480,6 +1552,25 @@ task<bool> serve_stream(
                 co_await stream.write_all(pace::as_bytes(bytes));
             }
             write_deadline.check();
+        },
+        [&](std::optional<response> metadata) -> task<tunnel>
+        {
+            if (committed || (!metadata && body_read) || (metadata && (!cursor.finished() || (!connect && !upgrade))))
+            {
+                throw std::logic_error("HTTP transport cannot be taken over");
+            }
+            if (metadata)
+            {
+                const auto encoded = encode_switch(*metadata, connect);
+                write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
+                committed = true;
+                co_await pace::write(stream, encoded);
+                write_deadline.check();
+                write_deadline.pause();
+            }
+            raw.emplace(stream, pending);
+            committed = true;
+            co_return tunnel(*raw);
         }
     };
     auto work = handle(std::move(incoming.message), reader, writer);
@@ -1488,6 +1579,10 @@ task<bool> serve_stream(
         work = task_access::bind(std::move(work), write_stop->token());
     }
     co_await std::move(work);
+    if (raw)
+    {
+        co_return false;
+    }
     if (cursor.failure)
     {
         std::rethrow_exception(cursor.failure);
@@ -1520,6 +1615,7 @@ task<void> process_connection(
 )
 {
     const auto bounds = options.bounds;
+    const auto connection = describe_connection(stream);
     if constexpr (requires { stream.take_early_data(); })
     {
         auto early = stream.take_early_data();
@@ -1552,6 +1648,7 @@ task<void> process_connection(
                 co_return;
             }
             auto& message = incoming->message;
+            message.connection = connection;
             head_request = message.method == "HEAD";
             http10 = message.version == "HTTP/1.0";
             auto selected_bounds = bounds;
@@ -1561,8 +1658,15 @@ task<void> process_connection(
                 outgoing = response{.status = 425, .body = "Too Early\n"};
                 rejected = true;
             }
+            if constexpr (std::is_same_v<Handler, handler>)
+            {
+                if (!rejected)
+                {
+                    error_status = route_authority_status(handle, message);
+                }
+            }
             std::optional<std::size_t> admitted_body_limit;
-            if (!rejected && options.admit)
+            if (!rejected && !error_status && options.admit)
             {
                 admission selected;
                 try
@@ -1575,7 +1679,8 @@ task<void> process_connection(
                             message.headers,
                             incoming->frame.length,
                             message.chunked,
-                            message.keep_alive
+                            message.keep_alive,
+                            message.connection.get()
                         }
                     );
                 }
@@ -1651,6 +1756,14 @@ task<void> process_connection(
                         }
                     }
                 }
+                if (message.method == "CONNECT" || !message.header("Upgrade").empty()
+                    || std::ranges::any_of(
+                        incoming->frame.connection_fields,
+                        [](const auto& field) { return iequals(field, "upgrade"); }
+                    ))
+                {
+                    throw parse_failure{501};
+                }
                 if (!consume_buffered_body(pending, incoming->frame, selected_bounds, message.body))
                 {
                     co_await read_body(
@@ -1710,6 +1823,20 @@ task<void> process_connection(
             co_await close_after_response(stream, unread_body);
             co_return;
         }
+    }
+}
+
+template <class Transport>
+task<response> exchange_upgrade(Transport& stream, const request& outgoing, std::string& pending, limits bounds)
+{
+    try
+    {
+        co_await pace::write(stream, encode_request(outgoing, true));
+        co_return co_await read_response(stream, pending, bounds, outgoing.method, true);
+    }
+    catch (const parse_failure&)
+    {
+        throw protocol_error("invalid HTTP upgrade response");
     }
 }
 
@@ -1947,6 +2074,18 @@ task<response> basic_client<Transport>::send(request outgoing)
         throw;
     }
 }
+
+task<response> request_upgrade(tcp::stream& stream, const request& outgoing, std::string& pending, limits bounds)
+{
+    return exchange_upgrade(stream, outgoing, pending, bounds);
+}
+#ifdef PACE_HAS_TLS
+task<response> request_upgrade(tls::stream& stream, const request& outgoing, std::string& pending, limits bounds)
+{
+    return exchange_upgrade(stream, outgoing, pending, bounds);
+}
+#endif
+
 template class basic_client<tcp::stream>;
 #ifdef PACE_HAS_PROXY
 template class basic_client<proxy::stream>;

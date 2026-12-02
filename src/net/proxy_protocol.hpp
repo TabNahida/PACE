@@ -1,0 +1,27 @@
+#pragma once
+
+#include <pace/net/proxy_protocol.hpp>
+
+#include <array>
+
+namespace pace::net
+{
+struct proxy_policy
+{
+    struct network
+    {
+        address_family family;
+        std::array<unsigned char, 16> bytes;
+        unsigned prefix;
+    };
+
+    std::vector<network> trusted;
+    std::chrono::milliseconds timeout;
+    std::size_t maximum;
+
+    explicit proxy_policy(const tcp::proxy_protocol_options& options);
+    bool trusts(const tcp::endpoint& peer) const;
+};
+
+task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::stream& stream, const proxy_policy& policy);
+} // namespace pace::net

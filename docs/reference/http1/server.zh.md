@@ -1,4 +1,4 @@
-<!-- source-hash: c9d9b6254886 -->
+<!-- source-hash: ab20f5154962 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -306,6 +306,21 @@ task<void> serve(
 - [路由](../http/router.zh.md)、[网关服务](../gateway/README.zh.md)
 - [TCP](../net/tcp.zh.md)、[TLS](../tls/README.zh.md)、[结构化并发](../runtime/structured-concurrency.zh.md)
 - 教程：[HTTP 服务器](../../tutorial/03-http-server.zh.md)、[优雅关闭](../../tutorial/09-graceful-shutdown.zh.md)
+
+## CONNECT 与接管传输
+
+通过 `routes.add("CONNECT", "/", handler)` 注册流式处理器。`request.target` 是 authority 形式的目标。
+先鉴别客户端身份、检查访问策略，再连接允许的上游，然后调用 `co_await writer.accept_tunnel()`。
+该调用发送没有 HTTP 正文分帧的 200，并返回符合 `pace::byte_stream` 的 `http::tunnel`。
+需要拒绝时，使用 `writer.start()` 发送普通 HTTP 应答。对于协商好的 HTTP/1 Upgrade，传入含已选 `Upgrade`
+字段的 101 应答头。
+
+在读取正文或开始应答前调用 `co_await writer.takeover()`，不发送 HTTP 应答头即可接管连接。先读到的是
+解析器读过请求头边界的字节。已经读入的流水线请求也作为原始字节交给处理器。传输可用至处理器返回，所有
+未完成的 I/O 须在返回前结束。TCP 和 `tls::stream` 隧道支持并行读写，原生 TLS 流仍按自身的串行规则操作。
+
+`request.connection` 提供客户端和监听地址、可用的 TLS 服务器名以及受信任的 PROXY 信息。准入回调可通过
+`request_head::connection` 在调用期间借用相同的信息。[PROXY 监听配置](../net/tcp.zh.md)
 
 ## 代理连接
 

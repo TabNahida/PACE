@@ -622,8 +622,10 @@ struct session
                 return false;
             }
             state.received_head = code >= 200;
-            state.no_response_body = state.head_request || code < 200 || code == 204 || code == 205 || code == 304;
-            if (state.no_response_body || (state.connect_request && code >= 200 && code < 300))
+            const bool tunnel = state.connect_request && code >= 200 && code < 300;
+            state.no_response_body =
+                !tunnel && (state.head_request || code < 200 || code == 204 || code == 205 || code == 304);
+            if (state.no_response_body || tunnel)
             {
                 length.reset();
             }

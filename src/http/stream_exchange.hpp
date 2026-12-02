@@ -14,6 +14,7 @@ struct stream_exchange
     channel<bool> readable, writable;
     cancellation_source cancellation;
     header_map trailers;
+    header_map outgoing_trailers;
     std::string input, output;
     std::optional<response> head;
     std::optional<channel<response>> response_head;
@@ -23,6 +24,8 @@ struct stream_exchange
     std::optional<std::size_t> limit;
     bool eof = false, started = false, finished = false, suppress = false, resume = false, deferred = false,
          closed = false;
+    bool http2 = false;
+    bool write_finished = false;
 
     stream_exchange(
         io_context& io,
@@ -107,7 +110,7 @@ struct stream_exchange
     task<void> write(std::string_view bytes)
     {
         check_open();
-        if (!started || (remaining && bytes.size() > *remaining) || !output.empty())
+        if (!started || write_finished || (remaining && bytes.size() > *remaining) || !output.empty())
         {
             throw std::logic_error("invalid streamed response write");
         }
@@ -128,27 +131,130 @@ struct stream_exchange
         }
     }
 
+    void start_output(response metadata, std::optional<std::size_t> size, bool head_request, bool tunneled = false)
+    {
+        check_open();
+        if (started || !metadata.body.empty() || !metadata.trailers.empty() || (limit && size > limit))
+        {
+            throw std::invalid_argument("invalid streamed response head or length");
+        }
+        suppress =
+            !tunneled && (head_request || metadata.status == 204 || metadata.status == 205 || metadata.status == 304);
+        declared = size;
+        remaining = size ? size : limit;
+        head.emplace(std::move(metadata));
+        started = true;
+        wake();
+    }
+
+    task<void> finish_output(header_map fields)
+    {
+        check_open();
+        if (!started || write_finished || !output.empty() || (!suppress && declared && remaining.value_or(0)))
+        {
+            throw std::logic_error("invalid streamed response completion");
+        }
+        outgoing_trailers = std::move(fields);
+        write_finished = resume = true;
+        wake();
+        co_return;
+    }
+
+    struct tunnel_stream
+    {
+        stream_exchange& owner;
+        io_context& io;
+
+        task<std::size_t> read_some(std::span<std::byte> bytes)
+        {
+            while (!bytes.empty() && owner.input.empty() && !owner.eof && !owner.closed)
+            {
+                (void)co_await owner.readable.receive();
+            }
+            if (!owner.response_head || !owner.eof)
+            {
+                owner.check_open();
+            }
+            const auto size = std::min(bytes.size(), owner.input.size());
+            std::copy_n(as_bytes(owner.input).data(), size, bytes.data());
+            owner.input.erase(0, size);
+            owner.credit += size;
+            owner.wake();
+            co_return size;
+        }
+
+        task<void> write_all(std::span<const std::byte> bytes)
+        {
+            return owner.write({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        }
+
+        task<void> shutdown_write()
+        {
+            return owner.finish_output({});
+        }
+
+        void close() noexcept
+        {
+            owner.close();
+        }
+
+        io_context& context() const noexcept
+        {
+            return io;
+        }
+    };
+
     task<void> invoke(request incoming)
     {
         const bool head_request = incoming.method == "HEAD";
-        body_reader reader{[this] { return read(); }, trailers};
+        const bool connect = incoming.method == "CONNECT";
+        bool claimed = false;
+        bool body_read = false;
+        tunnel_stream stream{*this, this_context()};
+        body_reader reader{
+            [&]
+            {
+                if (claimed)
+                {
+                    throw std::logic_error("HTTP stream taken over");
+                }
+                body_read = true;
+                return read();
+            },
+            trailers
+        };
         body_writer writer{
             [&](response metadata, std::optional<std::size_t> size) -> task<void>
             {
-                check_open();
-                if (started || !metadata.body.empty() || !metadata.trailers.empty() || (limit && size > limit))
-                {
-                    throw std::invalid_argument("invalid streamed response head or length");
-                }
-                suppress = head_request || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
-                declared = size;
-                remaining = size ? size : limit;
-                head.emplace(std::move(metadata));
-                started = true;
-                wake();
+                start_output(std::move(metadata), size, head_request);
                 co_return;
             },
-            [this](std::string_view bytes) { return write(bytes); }
+            [&](std::string_view bytes)
+            {
+                if (claimed)
+                {
+                    throw std::logic_error("HTTP stream taken over");
+                }
+                return write(bytes);
+            },
+            [&](std::optional<response> metadata) -> task<tunnel>
+            {
+                if (!http2 || !connect || !metadata || body_read || metadata->status < 200 || metadata->status >= 300)
+                {
+                    throw std::logic_error("HTTP stream cannot be taken over");
+                }
+                start_output(std::move(*metadata), {}, false, true);
+                claimed = true;
+                co_return tunnel(stream);
+            },
+            [&](header_map fields)
+            {
+                if (!http2 || claimed)
+                {
+                    throw std::logic_error("cannot finish this HTTP response explicitly");
+                }
+                return finish_output(std::move(fields));
+            }
         };
         co_await handle(std::move(incoming), reader, writer);
         if (!started || (!suppress && declared && remaining.value_or(0)))
@@ -160,7 +266,7 @@ struct stream_exchange
 
     void finish()
     {
-        finished = resume = true;
+        finished = write_finished = resume = true;
         credit += input.size();
         input.clear();
         wake();

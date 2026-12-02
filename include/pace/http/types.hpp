@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/http/header_map.hpp>
+#include <pace/net/tcp.hpp>
 #include <pace/runtime/task.hpp>
 
 #include <cstddef>
@@ -16,6 +17,16 @@
 // Transport-independent messages shared by HTTP/1.1, HTTP/2 and HTTP/3.
 namespace pace::http
 {
+/// Transport metadata shared by the requests on a connection.
+struct connection_info
+{
+    bool secure = false;
+    /// Default authority port from an explicit scheme. Zero uses the transport scheme.
+    std::uint16_t authority_default_port = 0;
+    std::string server_name{};
+    std::optional<tcp::endpoint> peer{}, local{};
+    std::shared_ptr<const proxy_protocol::header> proxy_header{};
+};
 
 /// A complete, owned HTTP request, shared by HTTP/1, HTTP/2 and HTTP/3.
 struct request
@@ -40,6 +51,8 @@ struct request
     bool early_data = false;
     /// HTTP/2 extended CONNECT protocol. Empty on ordinary requests.
     std::string connect_protocol{};
+    /// Downstream transport information, if supplied by the server.
+    std::shared_ptr<const connection_info> connection{};
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

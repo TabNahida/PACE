@@ -1,4 +1,5 @@
 #pragma once
+#include <pace/net/proxy_protocol.hpp>
 #include <pace/net/relay.hpp>
 #include <pace/proxy/client.hpp>
 
@@ -37,6 +38,8 @@ struct server_options
     /// Checks numeric endpoints after rewriting and resolution, or the accepted BIND peer.
     /// An empty callback uses the allow result from authorize.
     std::function<bool(const access_request&)> authorize_endpoint{};
+    /// Send this PROXY header version on outbound CONNECT streams before relaying bytes.
+    std::optional<proxy_protocol::version> upstream_proxy_protocol{};
 };
 
 task<void> serve_listener(

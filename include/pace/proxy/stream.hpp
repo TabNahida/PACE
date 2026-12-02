@@ -1,4 +1,5 @@
 #pragma once
+#include <pace/http/body.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/proxy/protocol.hpp>
 
@@ -7,7 +8,7 @@
 
 namespace pace::proxy
 {
-/// Connected SOCKS or CONNECT tunnel. Move only while idle. TLS tunnels serialize operations.
+/// Connected SOCKS or CONNECT tunnel. Move only while idle.
 class stream
 {
 public:
@@ -41,6 +42,8 @@ private:
     struct implementation;
     std::unique_ptr<implementation> impl_;
     io_context* io_;
+    stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer);
+    task<void> start_proxy_tls(std::string peer, const tls::context* trust, bool negotiate_http2);
     void replay(std::string_view bytes);
     void protect(
         std::function<std::string(std::string_view)> wrap,

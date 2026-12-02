@@ -1,6 +1,6 @@
 #pragma once
-
 #include <pace/http/types.hpp>
+#include <pace/net/proxy_protocol.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -130,10 +130,12 @@ struct proxy_options
     std::chrono::milliseconds fail_timeout{1000};
     /// Shared cache; only public or s-maxage GET 200 responses without Vary or cookies are stored.
     cache_options cache{};
+    /// Send a PROXY header before any HTTP or TLS bytes to the upstream.
+    std::optional<proxy_protocol::version> upstream_proxy_protocol{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP/1.1 upstreams: keeps method, body and query, replaces Host and
-/// removes hop-by-hop and forwarding fields. Nothing is queued, retried or replayed; CONNECT and Upgrade get 501.
+/// removes hop-by-hop and forwarding fields. HTTP/1 upgrades and HTTP/2 WebSocket CONNECT can relay raw bytes.
 /// Connection pools and balancing state belong to each worker context; the cache is shared. Copies share one
 /// service; usable as a handler.
 class reverse_proxy
@@ -144,6 +146,8 @@ public:
     reverse_proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
     /// Forwards one request. No eligible upstream gives 503, a transport or response failure 502, a timeout 504.
     task<response> operator()(request incoming) const;
+    /// Adapts the service for an HTTP server, including its upgrade paths.
+    [[nodiscard]] handler as_handler() const;
     /// Empties the proxy cache; thread-safe.
     void clear_cache() const;
     /// The proxy cache's counters; thread-safe.
@@ -153,4 +157,7 @@ private:
     struct implementation;
     std::shared_ptr<implementation> impl_;
 };
+
+/// Registers a reverse proxy as a buffered handler with streaming takeover for upgrades.
+handler make_handler(reverse_proxy service);
 } // namespace pace::http

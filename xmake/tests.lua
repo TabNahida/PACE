@@ -62,6 +62,7 @@ if has_config("tests") then
         target("pace_" .. name .. "_tests")
             set_kind("binary")
             add_files(test_file(name))
+            if name == "http_services" then add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp")) end
             if name == "http2" and get_config("http2_backend") ~= "nghttp2" then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))
             end
@@ -142,6 +143,14 @@ if has_config("tests") then
             set_kind("binary")
             add_files(path.join(pace_root, "tests/interop/pace_http2_client.cpp"))
             add_deps("pace_http2")
+            if has_config("proxy") or has_config("socks5_gssapi") then add_deps("pace_proxy") end
+        target_end()
+    end
+    if has_config("http1") and has_config("http2") then
+        target("pace_edge_peer")
+            set_kind("binary")
+            add_files(path.join(pace_root, "tests/interop/edge_peer.cpp"))
+            add_deps("pace")
         target_end()
     end
     target("pace_interop_server")

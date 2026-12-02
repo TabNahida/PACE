@@ -3,7 +3,11 @@
 #include "http/url.hpp"
 #include "net/client_operation.hpp"
 #include "proxy/endpoints.hpp"
+#include "proxy/environment.hpp"
 #include "proxy/http_connect.hpp"
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+#include <pace/http2/protocol.hpp>
+#endif
 
 #include <array>
 #include <charconv>
@@ -69,13 +73,68 @@ std::string basic(const credentials& login)
     return output;
 }
 
+std::string connect_authority(const address& dest)
+{
+    (void)encode_request(command::connect, dest);
+    return (dest.host.find(':') == std::string_view::npos ? dest.host : "[" + dest.host + "]") + ":"
+           + std::to_string(dest.port);
+}
+
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+struct h2_proxy_stream
+{
+    http2::connection connection;
+    http::tunnel inner;
+
+    task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        return inner.read_some(bytes);
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return inner.write_all(bytes);
+    }
+
+    task<void> shutdown_write()
+    {
+        return inner.shutdown_write();
+    }
+
+    io_context& context() const noexcept
+    {
+        return inner.context();
+    }
+
+    void close() noexcept
+    {
+        inner.close();
+        connection.close();
+    }
+};
+
+task<http::tunnel> h2_connect(stream transport, const address& destination, const std::optional<credentials>& login)
+{
+    http2::connection connection(http::tunnel::own(std::move(transport)), connect_authority(destination), {}, true);
+    http::request request{.method = "CONNECT", .target = {}, .version = {}, .body = {}};
+    if (login)
+    {
+        request.headers.push_back({"Proxy-Authorization", "Basic " + basic(*login), true});
+    }
+    auto inner = co_await connection.open_tunnel(std::move(request));
+    co_return http::tunnel::own(h2_proxy_stream{std::move(connection), std::move(inner)});
+}
+
+constexpr bool negotiate_http2 = true;
+#else
+constexpr bool negotiate_http2 = false;
+#endif
+
 } // namespace
 
 task<void> chain::http_connect(stream& conn, const address& dest, const std::optional<credentials>& login)
 {
-    (void)encode_request(command::connect, dest); // Validate the host before including it in a request line.
-    auto authority = (dest.host.find(':') == std::string_view::npos ? dest.host : "[" + dest.host + "]") + ":"
-                     + std::to_string(dest.port);
+    auto authority = connect_authority(dest);
     auto request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n";
     if (login)
     {
@@ -275,7 +334,7 @@ void chain::append(std::string_view url, client_authenticator auth)
     hops_.push_back({std::move(scheme), {std::move(peer.host), peer.port}, std::move(login), std::move(auth)});
 }
 
-chain chain::from_environment(const address& destination, bool secure)
+std::string environment_url(const address& destination, bool secure)
 {
     const auto env = [](const char* name, const char* fallback)
     {
@@ -286,13 +345,18 @@ chain chain::from_environment(const address& destination, bool secure)
     {
         return {};
     }
-    const char* url = secure ? env("https_proxy", "HTTPS_PROXY") : nullptr;
+    const char* url = secure ? env("https_proxy", "HTTPS_PROXY") : env("http_proxy", "HTTP_PROXY");
     if (!url || !*url)
     {
         url = env("all_proxy", "ALL_PROXY");
     }
+    return url ? url : "";
+}
+
+chain chain::from_environment(const address& destination, bool secure)
+{
     chain result;
-    if (url && *url)
+    if (auto url = environment_url(destination, secure); !url.empty())
     {
         result.append(url);
     }
@@ -318,9 +382,22 @@ task<connection> chain::establish(std::size_t count, command cmd, address target
             {
                 co_await with_deadline(
                     deadline::after(limits.authentication),
-                    transport.start_tls(hop.proxy.host, trust)
+                    transport.start_proxy_tls(hop.proxy.host, trust, negotiate_http2)
                 );
             }
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+            if (transport.selected_protocol() == "h2")
+            {
+                auto local = transport.local_endpoint();
+                auto peer = transport.peer_endpoint();
+                auto tunnel = co_await with_deadline(
+                    deadline::after(limits.request),
+                    h2_connect(std::move(transport), next, hop.login)
+                );
+                transport = stream(std::move(tunnel), std::move(local), std::move(peer));
+                continue;
+            }
+#endif
             co_await with_deadline(deadline::after(limits.request), http_connect(transport, next, hop.login));
         }
         else

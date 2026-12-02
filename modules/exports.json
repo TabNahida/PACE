@@ -329,13 +329,45 @@
         {
           "name": "pace::write",
           "requires": null
+        },
+        {
+          "name": "pace::tcp::proxy_protocol_options",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::header",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::parsed_header",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::tlv",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::version",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::encode",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::parse",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::forward",
+          "requires": null
         }
       ]
     },
     "http": {
       "header": "http.hpp",
       "deps": [
-        "runtime"
+        "net"
       ],
       "feature": null,
       "exports": [
@@ -402,6 +434,14 @@
         },
         {
           "name": "pace::http::text",
+          "requires": null
+        },
+        {
+          "name": "pace::http::connection_info",
+          "requires": null
+        },
+        {
+          "name": "pace::http::tunnel",
           "requires": null
         }
       ]

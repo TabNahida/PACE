@@ -1,9 +1,48 @@
 #include <pace/http2/protocol.hpp>
+#include <pace/runtime/task_group.hpp>
 #ifdef PACE_HAS_HTTP2
 #include "http/url.hpp"
 
 namespace pace::http2
 {
+#ifdef PACE_HAS_PROXY
+task<std::vector<http::response>> async_exchange(
+    proxy::stream transport,
+    std::string authority,
+    std::vector<http::request> requests,
+    limits bounds,
+    bool secure
+)
+{
+    if (secure && transport.selected_protocol() != "h2")
+    {
+        throw http::protocol_error("HTTP/2 requires negotiated ALPN h2");
+    }
+    if (requests.empty() || requests.size() > bounds.max_concurrent_streams
+        || requests.size() > bounds.max_requests_per_connection)
+    {
+        throw std::invalid_argument("HTTP/2 batch exceeds configured stream limit");
+    }
+    connection client(http::tunnel::own(std::move(transport)), std::move(authority), bounds, secure);
+    std::vector<http::response> responses(requests.size());
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            for (std::size_t index = 0; index < requests.size(); ++index)
+            {
+                (void)group.spawn(
+                    [&, index]() -> task<void>
+                    { responses[index] = co_await client.request(std::move(requests[index])); }
+                );
+            }
+            co_await group.join();
+        }
+    );
+    co_await client.close_gracefully();
+    co_return responses;
+}
+#endif
+
 namespace
 {
 template <class Transport>

@@ -18,9 +18,7 @@ module is `pace.gateway`; the names are in namespace `pace::http`. An HTTPS upst
 with a host name `dns = true`.
 
 Both services are ordinary `http::handler` values. Mount them with [`app::mount` and `app::proxy`](../http1/app.md)
-or with [`router::mount`](../http/router.md). Everything is buffered: there is no configuration language, process
-supervision, compression, disk cache, certificate management, active health check or WebSocket/`CONNECT`
-tunnelling.
+or with [`router::mount`](../http/router.md). Ordinary exchanges buffer the bodies. Upgraded exchanges relay bytes in both directions.
 
 ## Synopsis
 
@@ -138,15 +136,26 @@ share one service, including its cache.
 
 **Upstreams** are absolute `http://` or `https://` base URLs without query or fragment, parsed like
 [client URLs](../http/clients.md#url-rules). HTTPS upstreams are verified against the system roots with ALPN
-`http/1.1`. Upstreams speak HTTP/1.1 only; there is no HTTP/2 or HTTP/3 upstream and no protocol translation.
+`http/1.1`. Upstreams speak HTTP/1.1.
 
 **Forwarding.** With `strip_prefix`, the prefix is removed from the target (`/api/a?x=1` mounted at `/api` becomes
 `/a?x=1`), then the upstream's base path is prepended. Method, body and query are kept. `Host` becomes the
 upstream's authority. Hop-by-hop fields, fields named by `Connection`, framing and trailer fields, and incoming
-`Forwarded` and `X-Forwarded-*` fields are removed; no client address is added, so add your own identity header if
-the upstream needs one. `CONNECT` and requests with `Upgrade` get 501. The upstream response is buffered up to
+`Forwarded` and `X-Forwarded-*` fields are removed. The upstream response is buffered up to
 `max_response_bytes`, its trailers are dropped and HTTP/1 framing is regenerated. A `HEAD` response keeps the
 upstream's `Content-Length` through `response::representation_length`.
+
+**Upgrade passthrough.** Register the proxy with `router::mount` or use `reverse_proxy::as_handler()` when
+passing the proxy directly to a server. HTTP/1 Upgrade tokens are forwarded to the upstream. A 101 starts a
+bidirectional relay. Any other reply goes back as a regular HTTP response. The proxy translates WebSocket
+extended CONNECT on HTTP/2 to an HTTP/1.1 WebSocket handshake, checks the upstream
+`Sec-WebSocket-Accept`, and returns 200 to the HTTP/2 client. An upgraded exchange occupies one connection
+slot and is bounded by `timeout` and `idle_timeout`. Application routes can accept other CONNECT tunnels.
+
+**PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TLS or HTTP.
+Trusted incoming metadata supplies the original address and V2 TLVs. The upstream header describes one
+client, so a proxy with this setting opens a new upstream connection per exchange.
+[Edge gateway tutorial](../../tutorial/16-edge-gateway.md)
 
 **Balancing.** Each worker context keeps its own connection pools and counters for each upstream; nothing is shared
 between threads except the cache.
@@ -293,7 +302,7 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | Proxy: connection, TLS or transport failure | 502 response |
 | Proxy: malformed upstream response | 502 response |
 | Proxy: `timeout` reached | 504 response |
-| Proxy: `CONNECT` or `Upgrade` | 501 response |
+| Proxy: classic CONNECT or another extended CONNECT protocol | 501 or 405 response |
 | Cancellation of the downstream request | Propagates as `std::system_error` |
 
 The deadline can interrupt only operations that wait; it cannot stop synchronous work.

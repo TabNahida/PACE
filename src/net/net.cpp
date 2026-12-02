@@ -6,6 +6,7 @@
 #include <pace/runtime/this_context.hpp>
 #include "net/adopt_socket.hpp"
 #include "net/client_operation.hpp"
+#include "net/proxy_protocol.hpp"
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
@@ -330,6 +331,7 @@ stream::stream(stream&& other) noexcept
     , automatic_family_(other.automatic_family_)
     , connect_started_(other.connect_started_)
     , no_delay_(other.no_delay_)
+    , proxy_header_(std::move(other.proxy_header_))
 {
 }
 
@@ -345,6 +347,7 @@ stream& stream::operator=(stream&& other) noexcept
         automatic_family_ = other.automatic_family_;
         connect_started_ = other.connect_started_;
         no_delay_ = other.no_delay_;
+        proxy_header_ = std::move(other.proxy_header_);
     }
     return *this;
 }
@@ -700,6 +703,10 @@ endpoint stream::local_endpoint() const
 endpoint stream::remote_endpoint() const
 {
     check_operation(*context_, fd_);
+    if (proxy_header_ && proxy_header_->source)
+    {
+        return *proxy_header_->source;
+    }
     net::socket_address address;
     if (::getpeername(fd_, address.data(), &address.length) < 0)
     {
@@ -823,6 +830,10 @@ listener::listener(io_context& context, endpoint endpoint, listen_options option
     {
         throw std::invalid_argument("dual-stack listen requires an IPv6 endpoint");
     }
+    if (options.proxy_protocol)
+    {
+        proxy_policy_ = std::make_shared<net::proxy_policy>(*options.proxy_protocol);
+    }
     family_ = address.family();
     fd_ = create_socket(family_);
     try
@@ -908,6 +919,7 @@ listener::listener(listener&& other) noexcept
     , fd_(std::exchange(other.fd_, invalid_socket))
     , family_(other.family_)
     , accept_attempts_(other.accept_attempts_)
+    , proxy_policy_(std::move(other.proxy_policy_))
 {
 }
 
@@ -920,6 +932,7 @@ listener& listener::operator=(listener&& other) noexcept
         fd_ = std::exchange(other.fd_, invalid_socket);
         family_ = other.family_;
         accept_attempts_ = other.accept_attempts_;
+        proxy_policy_ = std::move(other.proxy_policy_);
     }
     return *this;
 }
@@ -950,6 +963,27 @@ task<result_access::value<Report, stream>> listener::accept_impl()
         }
     }
     net::pending_operation guard(accepting_, "another TCP accept is pending");
+
+    struct accept_wait
+    {
+        cancellation_source source;
+        cancellation_source*& slot;
+
+        explicit accept_wait(cancellation_source*& active)
+            : slot(active)
+        {
+            slot = &source;
+        }
+
+        accept_wait(const accept_wait&) = delete;
+        accept_wait& operator=(const accept_wait&) = delete;
+
+        ~accept_wait()
+        {
+            slot = nullptr;
+        }
+    };
+
     for (;;)
     {
         if (auto error = net::socket_state(*context_, fd_))
@@ -975,7 +1009,42 @@ task<result_access::value<Report, stream>> listener::accept_impl()
             profiling::measure(profiling::stage::accept, [&] { return accept_socket(fd_); });
         if (accepted != invalid_socket)
         {
-            co_return stream(*context_, accepted, family_);
+            auto connection = stream(*context_, accepted, family_);
+            if (proxy_policy_)
+            {
+                auto parent = co_await this_task::cancellation();
+                accept_wait wait(accept_backoff_);
+                try
+                {
+                    connection.proxy_header_ = co_await with_cancellation(
+                        wait.source.token(),
+                        with_deadline(
+                            deadline::after(proxy_policy_->timeout),
+                            net::read_proxy_header(connection, *proxy_policy_)
+                        )
+                    );
+                }
+                catch (const std::invalid_argument&)
+                {
+                    connection.close();
+                }
+                catch (const std::system_error&)
+                {
+                    connection.close();
+                }
+                if (const auto error = parent.error(); error || fd_ == invalid_socket)
+                {
+                    co_return result_access::fail<Report, stream>(
+                        error ? error : std::make_error_code(std::errc::operation_canceled),
+                        "TCP accept"
+                    );
+                }
+                if (!connection.proxy_header_)
+                {
+                    continue;
+                }
+            }
+            co_return std::move(connection);
         }
         const auto error = last_socket_error();
         if (interrupted(error) || retry_accept(error))
@@ -992,29 +1061,9 @@ task<result_access::value<Report, stream>> listener::accept_impl()
         }
         else if (accept_resource_pressure(error))
         {
-            cancellation_source source;
-
-            struct clear_backoff
-            {
-                cancellation_source*& active;
-
-                explicit clear_backoff(cancellation_source*& slot) noexcept
-                    : active(slot)
-                {
-                }
-
-                clear_backoff(const clear_backoff&) = delete;
-                clear_backoff& operator=(const clear_backoff&) = delete;
-
-                ~clear_backoff()
-                {
-                    active = nullptr;
-                }
-            } reset{accept_backoff_};
-
-            accept_backoff_ = &source;
+            accept_wait wait(accept_backoff_);
             co_await with_cancellation(
-                source.token(),
+                wait.source.token(),
                 [io = context_, resource_backoff]() -> task<void> { co_await io->sleep_for(resource_backoff); }
             );
         }

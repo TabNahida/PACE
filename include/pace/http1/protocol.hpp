@@ -100,6 +100,8 @@ struct request_head
     bool chunked = false;
     /// The client asked to keep the connection open.
     bool keep_alive = true;
+    /// Transport metadata borrowed for this admission call.
+    const connection_info* connection = nullptr;
     /// The first header whose name matches ignoring ASCII case, or an empty view.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };

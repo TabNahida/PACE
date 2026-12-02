@@ -1,4 +1,4 @@
-<!-- source-hash: 18d9fa39c28b -->
+<!-- source-hash: dfdf3623110c -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -44,3 +44,5 @@ QUIC 和 HTTP/3 需要 POSIX 平台。TLS 和 QUIC 练习使用 `tests/certs` �
 某一章的练习跑通之后，它对应的参考页给出默认值、限制和生命周期规则。[实用指南](../guides/README.zh.md)收录面向任务的配方，例如 [HTTP 实用配方](../guides/http-recipes.zh.md)和[协议调优](../guides/protocol-tuning.zh.md)。想了解简短的客户端、入口和路由写法背后的考虑，请阅读 [API 设计](../explanation/api-design.zh.md)。
 
 [使用和运行 SOCKS5 代理](15-socks5.zh.md)
+
+[搭建边缘网关](16-edge-gateway.zh.md)

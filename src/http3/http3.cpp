@@ -413,6 +413,15 @@ struct session
                 {
                     state.request.headers.push_back({"host", text, never_index});
                 }
+                else if (key == ":scheme" && self.server)
+                {
+                    if (text == "http")
+                    {
+                        state.request.connection = std::make_shared<http::connection_info>(
+                            http::connection_info{.secure = true, .authority_default_port = 80}
+                        );
+                    }
+                }
                 else if (key == ":status" && !self.server)
                 {
                     unsigned status = 0;
@@ -1256,13 +1265,14 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
 }
 } // namespace
 
-task<void> drive_pool(http::pool_connection& pool, transport_connection transport, limits bounds)
+template <class Transport>
+static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transport, limits bounds)
 {
     struct close_connection
     {
-        transport_connection& connection;
+        Transport& connection;
 
-        explicit close_connection(transport_connection& transport)
+        explicit close_connection(Transport& transport)
             : connection(transport)
         {
         }
@@ -1279,6 +1289,9 @@ task<void> drive_pool(http::pool_connection& pool, transport_connection transpor
     require_h3(transport);
     session state(false, bounds);
     co_await state.initialize(transport);
+
+    const http::reset_pool_wake reset(pool);
+
     pool.wake = [&] { pace::quic::quic_driver::wake(transport); };
     while (!pool.closing)
     {
@@ -1343,6 +1356,11 @@ task<void> drive_pool(http::pool_connection& pool, transport_connection transpor
     }
 }
 
+task<void> drive_pool(http::pool_connection& pool, transport_connection transport, limits bounds)
+{
+    co_await drive_pool_impl(pool, transport, bounds);
+}
+
 handed_off_connection::handed_off_connection(transport_connection connection, std::vector<quic::stream> retained)
     : transport(std::move(connection))
     , retained_(std::move(retained))
@@ -1350,18 +1368,35 @@ handed_off_connection::handed_off_connection(transport_connection connection, st
 }
 
 #ifdef PACE_HAS_PROXY
-task<http::response> fetch_proxied(
+template <class Result, class Work>
+static task<Result> with_proxy_transport(
     io_context& io,
     const quic::context& trust,
     proxy::address target,
-    std::string authority,
-    http::request request,
-    limits bounds
+    const proxy::chain& route,
+    Work work
 )
 {
-    auto association = co_await bounds.proxy->associate();
-    std::vector<http::request> requests;
-    requests.push_back(std::move(request));
+    auto association = co_await route.associate();
+
+    struct stop_receiving
+    {
+        task_group& group;
+
+        explicit stop_receiving(task_group& tasks)
+            : group(tasks)
+        {
+        }
+
+        stop_receiving(const stop_receiving&) = delete;
+        stop_receiving& operator=(const stop_receiving&) = delete;
+
+        ~stop_receiving()
+        {
+            group.cancel();
+        }
+    };
+
     // The UDP relay carries only this QUIC connection. Preserve the origin name for TLS and remote DNS.
 #ifdef PACE_QUIC_NATIVE
     struct policies : quic::default_policies
@@ -1377,7 +1412,7 @@ task<http::response> fetch_proxied(
     quic::basic_connection<policies> transport(io, trust, std::move(port));
     udp::endpoint logical_peer{"127.0.0.1", target.port};
     co_return co_await with_task_group(
-        [&](task_group& group) -> task<http::response>
+        [&](task_group& group) -> task<Result>
         {
             (void)group.spawn(
                 [&]() -> task<void>
@@ -1393,11 +1428,8 @@ task<http::response> fetch_proxied(
                 }
             );
             co_await transport.connect(logical_peer, target.host);
-            session state(false, bounds);
-            auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
-            transport.close(NGHTTP3_H3_NO_ERROR);
-            group.cancel();
-            co_return std::move(replies.front());
+            stop_receiving stop{group};
+            co_return co_await work(transport);
         }
     );
 #else
@@ -1405,7 +1437,7 @@ task<http::response> fetch_proxied(
     udp::socket bridge(io, {"127.0.0.1", 0});
     std::optional<udp::endpoint> client;
     co_return co_await with_task_group(
-        [&](task_group& group) -> task<http::response>
+        [&](task_group& group) -> task<Result>
         {
             (void)group.spawn(
                 [&]() -> task<void>
@@ -1438,14 +1470,56 @@ task<http::response> fetch_proxied(
                 }
             );
             auto transport = co_await quic::connect(io, trust, bridge.local_endpoint(), target.host);
-            auto replies =
-                co_await async_exchange(std::move(transport), std::move(authority), std::move(requests), bounds);
-            group.cancel();
-            co_return std::move(replies.front());
+            stop_receiving stop{group};
+            co_return co_await work(transport);
         }
     );
 #endif
 }
+
+task<http::response> fetch_proxied(
+    io_context& io,
+    const quic::context& trust,
+    proxy::address target,
+    std::string authority,
+    http::request request,
+    limits bounds
+)
+{
+    co_return co_await with_proxy_transport<http::response>(
+        io,
+        trust,
+        std::move(target),
+        *bounds.proxy,
+        [&](auto& transport) -> task<http::response>
+        {
+            session state(false, bounds);
+            std::vector<http::request> requests;
+            requests.push_back(std::move(request));
+            auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
+            transport.close(NGHTTP3_H3_NO_ERROR);
+            co_return std::move(replies.front());
+        }
+    );
+}
+
+task<void> drive_pool_proxied(
+    http::pool_connection& pool,
+    const quic::context& trust,
+    proxy::address target,
+    const proxy::chain& route,
+    limits bounds
+)
+{
+    co_await with_proxy_transport<void>(
+        pool.io,
+        trust,
+        std::move(target),
+        route,
+        [&](auto& transport) { return drive_pool_impl(pool, transport, bounds); }
+    );
+}
+
 #endif
 task<std::vector<http::response>> async_exchange(
     transport_connection transport,
