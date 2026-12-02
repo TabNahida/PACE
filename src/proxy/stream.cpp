@@ -190,6 +190,8 @@ task<void> stream::close_gracefully(std::chrono::milliseconds timeout)
             {
                 co_await inner.close_gracefully(timeout);
             }
+            // Keep the already-handled tunnel specialization a coroutine on MSVC.
+            co_return;
         },
         impl_->socket
     );

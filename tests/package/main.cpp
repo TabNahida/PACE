@@ -2,6 +2,7 @@
 #include <pace/pace.hpp>
 
 #include <iostream>
+#include <utility>
 
 int main()
 {
@@ -13,6 +14,17 @@ int main()
             ++steps;
         }
     );
+    pace::http::router host_routes;
+    host_routes.get("/", [] { return pace::http::text("ok"); });
+    pace::http::router routes;
+    routes.host("example.test", std::move(host_routes));
+    pace::http::request request{.method = "GET", .target = "/", .version = {}, .body = {}};
+    request.headers.push_back({"Host", "example.test"});
+    if (pace::run(routes(std::move(request))).body != "ok")
+    {
+        return 1;
+    }
+    ++steps;
 #ifdef PACE_HAS_HTTP_CLIENT
     pace::io_context client_io;
     pace::http::client pool(client_io);

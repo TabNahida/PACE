@@ -102,7 +102,7 @@ package("pace")
             tls_native = native_tls,
             crypto = crypto,
         }
-        for _, name in ipairs({"module", "http_client", "http3", "http1", "websocket", "http2", "quic", "dns_encrypted", "proxy", "dns", "tls",
+        for _, name in ipairs({"module", "http_client", "http3", "http1", "websocket", "proxy", "http2", "quic", "dns_encrypted", "dns", "tls",
                                "tls_native", "crypto"}) do
             if enabled[name] then
                 package:add("links", "pace_" .. name)
@@ -113,7 +113,7 @@ package("pace")
                 end
             end
         end
-        package:add("links", "pace_net", "pace_runtime")
+        package:add("links", "pace_http", "pace_net", "pace_runtime")
         if quic and package:config("quic_backend") == "ngtcp2" then
             package:add("defines", "PACE_QUIC_NGTCP2")
         elseif native_quic then

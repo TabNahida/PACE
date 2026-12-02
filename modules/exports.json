@@ -271,6 +271,10 @@
           "requires": null
         },
         {
+          "name": "pace::tcp::proxy_protocol_options",
+          "requires": null
+        },
+        {
           "name": "pace::tcp::stream",
           "requires": null
         },
@@ -331,11 +335,19 @@
           "requires": null
         },
         {
-          "name": "pace::tcp::proxy_protocol_options",
+          "name": "pace::proxy_protocol::encode",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::forward",
           "requires": null
         },
         {
           "name": "pace::proxy_protocol::header",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy_protocol::parse",
           "requires": null
         },
         {
@@ -348,18 +360,6 @@
         },
         {
           "name": "pace::proxy_protocol::version",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy_protocol::encode",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy_protocol::parse",
-          "requires": null
-        },
-        {
-          "name": "pace::proxy_protocol::forward",
           "requires": null
         }
       ]
@@ -382,6 +382,10 @@
         },
         {
           "name": "pace::http::body_writer",
+          "requires": null
+        },
+        {
+          "name": "pace::http::connection_info",
           "requires": null
         },
         {
@@ -434,10 +438,6 @@
         },
         {
           "name": "pace::http::text",
-          "requires": null
-        },
-        {
-          "name": "pace::http::connection_info",
           "requires": null
         },
         {

@@ -168,6 +168,18 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
             base.add_server_name("A.EXAMPLE.", exact);
             h::router routes;
             routes.host("a.example", reply_with("a")).host("*.example", reply_with("wild"));
+            auto serve_accepted = [&](tcp::stream accepted) -> task<void>
+            {
+                auto connection = co_await tls::accept(std::move(accepted), base);
+                if (connection.selected_protocol() == "h2")
+                {
+                    co_await http2::serve_connection(std::move(connection), routes);
+                }
+                else
+                {
+                    co_await h::serve_connection(std::move(connection), routes);
+                }
+            };
             auto accept = [&]() -> task<void>
             {
                 co_await with_task_group(
@@ -175,20 +187,8 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
                     {
                         for (int i = 0; i < 3; ++i)
                         {
-                            (void)group.spawn(
-                                [&, accepted = co_await edge.accept()]() mutable -> task<void>
-                                {
-                                    auto connection = co_await tls::accept(std::move(accepted), base);
-                                    if (connection.selected_protocol() == "h2")
-                                    {
-                                        co_await http2::serve_connection(std::move(connection), routes);
-                                    }
-                                    else
-                                    {
-                                        co_await h::serve_connection(std::move(connection), routes);
-                                    }
-                                }
-                            );
+                            auto accepted = co_await edge.accept();
+                            (void)group.spawn(serve_accepted(std::move(accepted)));
                         }
                         co_await group.join();
                     }
@@ -438,7 +438,8 @@ TEST_CASE("CONNECT routes carry origin TLS end to end over HTTP/1 and HTTP/2")
                 h::secure_client client(std::move(secure));
                 auto request = get("localhost");
                 request.keep_alive = false;
-                require((co_await client.send(std::move(request))).body == "origin", "TLS origin through CONNECT");
+                const auto reply = co_await client.send(std::move(request));
+                require(reply.body == "origin", "TLS origin through CONNECT");
             };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>

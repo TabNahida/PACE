@@ -39,6 +39,7 @@ using ::pace::tcp::exchange;
 using ::pace::tcp::listen;
 using ::pace::tcp::listen_options;
 using ::pace::tcp::listener;
+using ::pace::tcp::proxy_protocol_options;
 using ::pace::tcp::stream;
 } // namespace pace::tcp
 
@@ -64,18 +65,13 @@ export namespace pace
 using ::pace::write;
 } // namespace pace
 
-export namespace pace::tcp
-{
-using ::pace::tcp::proxy_protocol_options;
-} // namespace pace::tcp
-
 export namespace pace::proxy_protocol
 {
+using ::pace::proxy_protocol::encode;
+using ::pace::proxy_protocol::forward;
 using ::pace::proxy_protocol::header;
+using ::pace::proxy_protocol::parse;
 using ::pace::proxy_protocol::parsed_header;
 using ::pace::proxy_protocol::tlv;
 using ::pace::proxy_protocol::version;
-using ::pace::proxy_protocol::encode;
-using ::pace::proxy_protocol::parse;
-using ::pace::proxy_protocol::forward;
 } // namespace pace::proxy_protocol

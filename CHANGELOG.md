@@ -9,6 +9,7 @@
 - Accept trusted PROXY v1 and v2 headers on TCP listeners and forward them to gateway or SOCKS upstreams.
 - Pool HTTP connections by origin and proxy route. HTTPS proxy hops can negotiate HTTP/2 CONNECT.
 - Avoid colliding with a local UDP listener when the Windows DNS resolver selects a random source port.
+- Fix xmake package linking for the shared HTTP router and HTTP/2 proxy support.
 
 - HTTP/2 servers drain accepted requests after reaching the connection quota and refuse new streams with `REFUSED_STREAM`.
 - HTTP/2 clients multiplex buffered requests up to the stream limit and honor raised body limits on HTTPS upgrades.
