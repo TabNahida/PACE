@@ -1120,6 +1120,48 @@ TEST_CASE("native ACK_ECN counts authenticated packet numbers once in each numbe
     CHECK(other.ack_frame(now).front() == 2);
 }
 
+TEST_CASE("native ECN allows an application ACK delay before handshake confirmation")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto config = std::make_shared<configuration>(pace::tls::config{}, quic::role::client);
+            auto owner = std::make_shared<engine>(
+                io,
+                pace::udp::endpoint{"127.0.0.1", 0},
+                config,
+                quic::engine_access::factory<fixed_policies>()
+            );
+            connection_state c(owner);
+            REQUIRE_FALSE(c.confirmed);
+            c.srtt = 1ms;
+            c.variance = 0ms;
+            c.remote.ack_delay = 25;
+
+            c.set_ecn(0, quic::ecn_state::testing, "new_path");
+            const auto sent = quic::cc::clock::now();
+            auto& space = c.space(kind::application);
+            space.next = 1;
+            auto& packet = space.sent[0];
+            packet.ect0 = true;
+            packet.time = packet.delivery_time = packet.delivery_sent = sent;
+            c.sent_marked();
+            c.check_ecn_timer(0, sent + 15ms);
+            CHECK(c.ecn == quic::ecn_state::testing);
+            c.check_ecn_timer(0, sent + 25ms);
+
+            quic::wire::frame feedback{};
+            feedback.type = 3;
+            feedback.ranges = {{0, 0}};
+            feedback.ecn = {1, 0, 0};
+            c.ack<false>(kind::application, feedback, true);
+            CHECK(c.ecn == quic::ecn_state::capable);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("native ECN rejects invalid advancing counters and ignores reordered ACKs")
 {
     using namespace quic::native;

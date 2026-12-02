@@ -225,6 +225,7 @@ and `done` when the search settles. Multipath traces include `data.path_id` even
 
 The native backend tests each active IPv4 or IPv6 path by marking ordinary ack-eliciting 1-RTT packets
 with ECT(0). The trial marks up to ten packets and runs for at most three probe timeouts (PTOs).
+The trial budget includes the peer's maximum ACK delay, including before handshake confirmation.
 ACK-only traffic, path-validation packets, MTU probes and PTO probes stay unmarked. On receive, each
 successfully processed packet contributes its IP codepoint once to that packet number space's ACK_ECN
 counters, including when several QUIC packets share one UDP datagram.

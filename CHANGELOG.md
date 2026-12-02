@@ -35,6 +35,7 @@
 - Match numeric `NO_PROXY` rules by address value and validate complete HTTP CONNECT response heads.
 - Accept HTTP CONNECT status lines that end immediately after the status code.
 - Read HTTP CONNECT responses with bounded stack use and preserve tunnel bytes received with the response head.
+- Native QUIC includes the peer's maximum ACK delay in ECN validation before handshake confirmation.
 
 - Applications install PACE as an xmake package: this repository is also a package repository, and each module is
   a config of the `pace` package (`add_requires("pace", {configs = {tls = true}})`, then `add_packages("pace")`).

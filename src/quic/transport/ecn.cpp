@@ -48,6 +48,12 @@ void connection_state::start_ecn(std::uint32_t id)
     }
 }
 
+micros connection_state::ecn_trial_duration(std::uint32_t id) const
+{
+    // 1-RTT packets can receive delayed ACKs before the client sees HANDSHAKE_DONE.
+    return 3 * (pto(false, id) + std::chrono::milliseconds(remote.ack_delay));
+}
+
 void connection_state::check_ecn_timer(std::uint32_t id, stamp now)
 {
     auto& r = recovery_for(id);
@@ -58,7 +64,7 @@ void connection_state::check_ecn_timer(std::uint32_t id, stamp now)
     if (r.ecn == ecn_state::testing)
     {
         set_ecn(id, ecn_state::unknown, "testing_period_ended");
-        r.ecn_deadline = now + 3 * pto(true, id);
+        r.ecn_deadline = now + ecn_trial_duration(id);
     }
     else if (r.ecn == ecn_state::unknown)
     {
@@ -98,7 +104,7 @@ void connection_state::sent_marked(std::uint32_t id)
         }
         if (r.ecn_deadline == never)
         {
-            r.ecn_deadline = clock::now() + 3 * pto(true, id);
+            r.ecn_deadline = clock::now() + ecn_trial_duration(id);
         }
     }
 }

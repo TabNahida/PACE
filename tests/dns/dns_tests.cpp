@@ -1153,7 +1153,10 @@ TEST_CASE("A CNAME can lead into another packet but a cycle fails")
     };
     auto client = [&]() -> pace::task<void>
     {
-        pace::dns::resolver resolver(io, configuration(server));
+        auto options = configuration(server);
+        // Leave time for both loopback replies before checking the cycle error.
+        options.timeout = 3s;
+        pace::dns::resolver resolver(io, options);
         auto answer = co_await resolver.query("start.test.", pace::dns::record_type::a);
         require(answer.canonical_name == "target.test", "CNAME chain lost its terminal name");
         try
@@ -1163,7 +1166,10 @@ TEST_CASE("A CNAME can lead into another packet but a cycle fails")
         }
         catch (const std::system_error& e)
         {
-            require(e.code() == std::error_code(10, pace::dns::error_category()), "CNAME cycle did not terminate");
+            require(
+                e.code() == std::error_code(10, pace::dns::error_category()),
+                std::string("CNAME cycle returned ") + e.what()
+            );
         }
         io.stop();
     };

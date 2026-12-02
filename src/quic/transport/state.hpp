@@ -521,6 +521,7 @@ struct connection_state
     std::array<packet_space, 3> spaces;
     void start_ecn(std::uint32_t id = 0);
     void set_ecn(std::uint32_t id, ecn_state, std::string_view);
+    micros ecn_trial_duration(std::uint32_t id) const;
     void check_ecn_timer(std::uint32_t id, stamp);
     bool mark_ecn(std::uint32_t id);
     void sent_marked(std::uint32_t id = 0);
