@@ -3,6 +3,7 @@
 #include "support/pace_test.hpp"
 
 #include <filesystem>
+#include <system_error>
 #include <thread>
 using namespace std::chrono_literals;
 
@@ -579,10 +580,17 @@ pace::task<void> check_unsolicited(unsigned mode)
                     // A close with unread unsolicited bytes can arrive as a TCP reset.
                     std::array<std::byte, 1> byte{};
                     const auto result = co_await old.read_some(pace::as_result, byte);
-                    require(
-                        result ? result.value() == 0 : mode == 1 && result.error() == std::errc::connection_reset,
-                        "pool sent bytes on the old connection or failed to close it"
-                    );
+#ifdef _WIN32
+                    // MinGW's libstdc++ does not map this Winsock code to std::errc::connection_reset.
+                    const std::error_code reset(WSAECONNRESET, std::system_category());
+#else
+                    const auto reset = std::make_error_code(std::errc::connection_reset);
+#endif
+                    if (mode == 1 && result.error() == reset)
+                    {
+                        co_return;
+                    }
+                    require(result.value() == 0, "pool sent bytes on the old connection");
                 }
             );
             const auto first = co_await pool.get(url);
