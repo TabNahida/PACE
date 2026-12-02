@@ -22,7 +22,8 @@
     {"name": "msquic", "version": "sha256:fa750de55337ea466e30aa82b576b945f41189ce8ff3a30baddd33fa0aa8a5e3", "source": "ghcr.io/microsoft/msquic/qns", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "picoquic", "version": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce", "source": "privateoctopus/picoquic", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "nginx / h2o", "version": "distribution", "source": "ubuntu-24.04 packages", "suite": [], "phase": "P7"},
-    {"name": "Dante, 3proxy", "version": "distribution", "source": "ubuntu-24.04 packages", "suite": [], "phase": "P7"},
+    {"name": "Dante", "version": "1.4.4", "source": "https://www.inet.no/dante/", "suite": ["socks_peers.py"], "phase": "P7"},
+    {"name": "3proxy", "version": "346880eb2e73836385e5f7648f738efcece580ac", "source": "https://github.com/3proxy/3proxy", "suite": ["socks_peers.py"], "phase": "P7"},
     {"name": "h3spec", "version": "pin when the native HTTP/3 server lands", "source": "https://github.com/kazu-yamamoto/h3spec", "suite": [], "phase": "P8"},
     {"name": "masque-go", "version": "pin when CONNECT-UDP lands", "source": "https://github.com/quic-go/masque-go", "suite": [], "phase": "P8"}
   ]

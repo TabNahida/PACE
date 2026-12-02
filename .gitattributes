@@ -2,3 +2,6 @@
 # artifacts retain CRLF; source patches contain intentional blank context lines.
 benchmarks/results/** -text whitespace=cr-at-eol
 benchmarks/results/**/*.patch -text whitespace=-blank-at-eol
+
+# WSL runs this script directly from the Windows checkout.
+tests/interop/build_dante.sh text eol=lf

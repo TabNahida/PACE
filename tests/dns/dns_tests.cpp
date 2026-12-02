@@ -26,6 +26,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <sstream>
@@ -274,16 +275,16 @@ pace::task<void> tcp_nameserver(pace::tcp::listener& listener, unsigned& queries
     }
 }
 
-// TCP and UDP have independent allocations/reservations. A UDP ephemeral port
-// may be excluded for TCP on Windows. Reserve TCP first, then retain both sockets;
-// retry only fixture port collisions/exclusions, never resolver failures.
+// A TCP ephemeral port can fall in a whole range excluded for UDP on Windows.
+// After a collision, sample independent unprivileged ports for the pair.
 std::pair<pace::tcp::listener, pace::udp::socket> bind_nameservers(pace::io_context& io)
 {
+    std::uint16_t port = 0;
     for (unsigned attempt = 0;; ++attempt)
     {
-        pace::tcp::listener tcp(io, {"127.0.0.1", 0});
         try
         {
+            pace::tcp::listener tcp(io, {"127.0.0.1", port});
             pace::udp::socket udp(io, {"127.0.0.1", tcp.local_endpoint().port});
             return {std::move(tcp), std::move(udp)};
         }
@@ -299,6 +300,8 @@ std::pair<pace::tcp::listener, pace::udp::socket> bind_nameservers(pace::io_cont
             {
                 throw;
             }
+            std::random_device random;
+            port = static_cast<std::uint16_t>(std::uniform_int_distribution<unsigned>(1024, 65535)(random));
         }
     }
 }

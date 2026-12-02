@@ -588,6 +588,7 @@ struct producer_state
     std::uint64_t produced = 0;
 };
 
+constexpr auto case_timeout = 15s;
 constexpr std::uint64_t large_response_bytes = 4 * 1024 * 1024 + 113;
 constexpr std::uint64_t stalled_response_bytes = 128 * 1024 * 1024;
 
@@ -1397,7 +1398,8 @@ pace::task<void> consume_large(pace::io_context& io, const http_fixture& fixture
 template <class Transport>
 pace::task<void> streaming_scenarios(pace::io_context& io)
 {
-    auto fixture = start_admitted_server<Transport>(io);
+    // Checking every streamed byte shares the case budget on slower runners.
+    auto fixture = start_admitted_server<Transport>(io, case_timeout, case_timeout);
     for (const auto* target : {"/generated", "/file"})
     {
         const auto destroyed = fixture.state->destroyed;
@@ -1893,7 +1895,7 @@ void run_test(test_body body)
         [&]
         {
             std::unique_lock lock(mutex);
-            if (!condition.wait_for(lock, 15s, [&] { return finished; }))
+            if (!condition.wait_for(lock, case_timeout, [&] { return finished; }))
             {
                 timed_out = true;
                 io.stop();

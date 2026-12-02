@@ -3,6 +3,9 @@
 #endif
 #include <pace/net/tcp.hpp>
 #include <pace/pace.hpp>
+#ifdef __linux__
+#include "fuzz/loopback.hpp"
+#endif
 #include "net/socket_address.hpp"
 #include "support/pace_test.hpp"
 #ifndef _WIN32
@@ -1753,6 +1756,37 @@ TEST_CASE("TCP binary roundtrip and ownership")
 {
     run_test(tcp_roundtrip);
 }
+
+#ifdef __linux__
+TEST_CASE("loopback fuzz inputs reuse the listener port and recover if it is occupied")
+{
+    const auto receive_input = []
+    {
+        std::uint16_t port = 0;
+        pace::fuzz::feed_server(
+            "x",
+            [&](pace::tcp::stream stream) -> pace::task<void>
+            {
+                if (co_await stream.read_exact(1) == "x")
+                {
+                    port = stream.local_endpoint().port;
+                }
+            }
+        );
+        return port;
+    };
+    const auto first = receive_input();
+    REQUIRE(first != 0);
+    REQUIRE(receive_input() == first);
+
+    pace::io_context io;
+    pace::tcp::listener occupied(io, {"127.0.0.1", first});
+    const auto replacement = receive_input();
+    REQUIRE(replacement != 0);
+    REQUIRE(replacement != first);
+    REQUIRE(receive_input() == replacement);
+}
+#endif
 
 TEST_CASE("queued accepts yield to the reactor")
 {

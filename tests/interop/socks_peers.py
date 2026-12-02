@@ -87,14 +87,18 @@ def linux_peers(peer, origin, root):
     dante(peer, origin, root)
 
 
-def dante(peer, origin, root, sspi=False):
+def dante(peer, origin, root, sspi=None):
+    import pwd
+
     port = free_port()
     config = root / "danted.conf"
+    user = pwd.getpwuid(os.geteuid()).pw_name
+    server = ["sockd", "-f", config, "-p", root / "sockd.pid"]
     base = f"""logoutput: stderr
 internal: 127.0.0.1 port = {port}
 external: 127.0.0.1
-user.privileged: root
-user.unprivileged: nobody
+user.privileged: {user}
+user.unprivileged: {"nobody" if os.geteuid() == 0 else user}
 clientmethod: none
 """
     rules = """
@@ -102,21 +106,40 @@ socks pass { from: 127.0.0.0/8 to: 127.0.0.0/8 command: connect bind udpassociat
 socks pass { from: 127.0.0.0/8 to: 127.0.0.0/8 command: bindreply udpreply }
 """
     config.write_text(base + "socksmethod: none\nclient pass { from: 127.0.0.0/8 to: 0.0.0.0/0 }\n" + rules)
-    check_server(["danted", "-f", config], port, peer, origin, "all")
+    check_server(server, port, peer, origin, "all")
 
-    with kdc(root, 88 if sspi else free_port()):
+    with kdc(root, free_port()):
+        if sspi:
+            sspi_login(sspi, root)
         for level, enctype in enumerate(["clear", "integrity", "confidentiality"]):
             config.write_text(base + f"""socksmethod: gssapi
 client pass {{
     from: 127.0.0.0/8 to: 0.0.0.0/0
-    gssapi.keytab: "FILE:{root}/service.keytab"
-    gssapi.servicename: "socks/localhost@PACE.TEST"
+    gssapi.keytab: FILE:{root}/service.keytab
+    gssapi.servicename: socks/localhost@PACE.TEST
     gssapi.enctype: {enctype}
 }}
 """ + rules)
-            check_server(["danted", "-f", config], port, peer, origin, "all", str(level))
+            check_server(server, port, peer, origin, "all", str(level))
+            print(f"Dante {enctype}: CONNECT, BIND and UDP passed", flush=True)
         if not sspi:
             gss_server(peer, origin)
+
+
+def sspi_login(kinit, root):
+    # Request just the fixture service ticket in the current Windows logon session.
+    # The shared directory gives the Windows MIT client access to its profile and keytab.
+    with tempfile.TemporaryDirectory(dir="build") as shared:
+        shared = Path(shared).resolve()
+        conf = shared / "krb5.ini"
+        conf.write_bytes((root / "krb5.conf").read_bytes())
+        keytab = shared / "client.keytab"
+        subprocess.run(["kadmin.local", "ktadd", "-k", keytab, "-norandkey", "client"], check=True)
+        win_keytab = subprocess.check_output(["wslpath", "-w", keytab], text=True).strip()
+        env = dict(os.environ, KRB5_CONFIG=str(conf))
+        env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "KRB5_CONFIG/pw"]))
+        subprocess.run([kinit, "-c", "MSLSA:", "-k", "-t", win_keytab, "-l", "5m",
+                        "-S", "socks/localhost@PACE.TEST", "client@PACE.TEST"], env=env, check=True)
 
 
 def gss_server(peer, origin):
@@ -134,6 +157,8 @@ def kdc(root, port):
  default_realm = PACE.TEST
  dns_lookup_kdc = false
  dns_canonicalize_hostname = false
+ # Preserve socks/localhost even when the runner has a DNS search suffix.
+ qualify_shortname = ""
  rdns = false
 [realms]
  PACE.TEST = {{
@@ -165,7 +190,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("peer", type=Path)
     parser.add_argument("go", type=Path, nargs="?")
-    parser.add_argument("--sspi", action="store_true")
+    parser.add_argument("--sspi", type=Path, metavar="WINDOWS_KINIT")
     parser.add_argument("--linux", action="store_true")
     parser.add_argument("--gss", action="store_true")
     args = parser.parse_args()
@@ -177,7 +202,7 @@ def main():
                 external_clients(args.peer.resolve(), args.go.resolve(), port)
             with tempfile.TemporaryDirectory() as tmp:
                 if args.sspi:
-                    dante(args.peer.resolve(), port, Path(tmp), sspi=True)
+                    dante(args.peer.resolve(), port, Path(tmp), sspi=args.sspi)
                 elif args.linux:
                     linux_peers(args.peer.resolve(), port, Path(tmp))
                 elif args.gss:

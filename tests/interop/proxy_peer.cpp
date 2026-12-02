@@ -51,7 +51,8 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
     {
         std::string large(2048, 'x');
         co_await association.send_to(as_bytes(large), {"127.0.0.1", echo.local_endpoint().port}, 256);
-        expect((co_await echo.receive()).data == large);
+        auto reassembled = co_await echo.receive();
+        expect(reassembled.data == large);
     }
 }
 
@@ -104,25 +105,6 @@ task<void> peer(std::span<char*> args)
     {
         auto level = static_cast<protection>(std::stoi(args[5]));
 #ifdef _WIN32
-        // SSPI uses the current logon session. Supply the fixture realm's outbound identity.
-        HANDLE token{};
-        if (!LogonUserW(
-                L"client",
-                L"PACE.TEST",
-                L"fixture-client",
-                LOGON32_LOGON_NEW_CREDENTIALS,
-                LOGON32_PROVIDER_WINNT50,
-                &token
-            ))
-        {
-            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "fixture logon");
-        }
-        const auto ok = ImpersonateLoggedOnUser(token);
-        CloseHandle(token);
-        if (!ok)
-        {
-            throw std::runtime_error("could not select the fixture logon session");
-        }
         const std::string service = "socks/localhost@PACE.TEST";
 #else
         const std::string service = "socks@localhost";
