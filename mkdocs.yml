@@ -123,6 +123,7 @@ nav:
       - guides/http-recipes.md
       - guides/protocol-tuning.md
       - guides/tun-devices.md
+      - guides/connect-udp.md
   - Reference:
       - reference/README.md
       - Runtime:

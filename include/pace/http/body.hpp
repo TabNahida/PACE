@@ -84,6 +84,9 @@ public:
     }
 };
 
+class datagram_tunnel;
+struct datagram_inbox;
+
 /// Send the response head and optional length, then await each write before reusing its bytes.
 /// The server completes the message when the handler returns.
 class body_writer
@@ -96,6 +99,9 @@ class body_writer
     write_function write_;
     takeover_function takeover_;
     finish_function finish_;
+    friend struct stream_exchange;
+    std::shared_ptr<datagram_inbox> datagrams_;
+    bool* datagram_protocol_ = nullptr;
 
 public:
     body_writer(start_function begin, write_function send, takeover_function claim = {}, finish_function end = {})
@@ -126,6 +132,9 @@ public:
         }
         return takeover_(std::move(head));
     }
+
+    /// Accept extended CONNECT or Upgrade and advertise the Capsule Protocol.
+    task<datagram_tunnel> accept_datagrams(response head = {}) const;
 
     /// Claim an HTTP/1 connection after its request head. Buffered bytes become raw input.
     task<tunnel> takeover() const

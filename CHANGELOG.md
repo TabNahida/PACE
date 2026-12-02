@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Send HTTP Datagrams over HTTP/3 QUIC DATAGRAM or RFC 9297 capsules, with capsule tunnels for HTTP/1.1 and HTTP/2.
+- Proxy UDP and DNS using CONNECT-UDP, serve authorized UDP sessions from the HTTP router, and carry HTTP/3 origin traffic through a MASQUE tunnel.
+- Expose QUIC DATAGRAM on the ngtcp2 backend.
+
 - Use native HTTP/3 and dynamic QPACK by default. Select `http3_backend = "nghttp3"` to retain nghttp3.
 - Stream HTTP/3 request and response bodies concurrently on a shared connection, and open CONNECT and WebSocket tunnels.
 - Route HTTP/3 by authority and QUIC SNI, returning 421 when they select different virtual hosts.

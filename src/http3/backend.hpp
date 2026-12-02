@@ -9,6 +9,8 @@ namespace pace::http3::wire
 {
 using stream_id = std::int64_t;
 
+inline constexpr std::uint64_t datagram_error = 0x33;
+inline constexpr std::uint64_t datagram_setting = 0x33;
 inline constexpr std::uint64_t no_error = 0x100;
 inline constexpr std::uint64_t general_protocol_error = 0x101;
 inline constexpr std::uint64_t internal_error = 0x102;
@@ -79,6 +81,7 @@ public:
     void submit_priority(stream_id, std::string_view priority);
     bool settings_received() const noexcept;
     bool extended_connect() const noexcept;
+    bool datagrams() const noexcept;
     bool blocked_input(stream_id) const;
     void peer_reset(stream_id);
     void stop_output(stream_id);

@@ -617,6 +617,14 @@ context::context(role mode)
     set_alpn_protocols({"pace-quic"});
 }
 
+void context::set_max_datagram_frame_size(std::size_t bytes)
+{
+    if (bytes)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+}
+
 void context::load_verify_file(const std::string& path)
 {
     required(SSL_CTX_load_verify_locations(state_->ssl, path.c_str(), nullptr), "QUIC trust file");
@@ -693,6 +701,41 @@ bool connection::is_open() const noexcept
     }
     SSL_CONN_CLOSE_INFO info{};
     return !SSL_get_conn_close_info(state_->ssl, &info, sizeof(info));
+}
+
+bool connection::datagrams_negotiated() const noexcept
+{
+    return false;
+}
+
+std::size_t connection::max_datagram_size() const
+{
+    return 0;
+}
+
+void connection::send_datagram(std::span<const std::byte>)
+{
+    throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+}
+
+task<std::vector<std::byte>> connection::receive_datagram()
+{
+    throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    co_return std::vector<std::byte>{};
+}
+
+std::optional<std::vector<std::byte>> connection::try_receive_datagram()
+{
+    return {};
+}
+
+std::optional<udp::endpoint> connection::observed_peer() const
+{
+    return {};
+}
+
+void connection::limit_udp_payload(std::size_t)
+{
 }
 
 std::string connection::server_name() const

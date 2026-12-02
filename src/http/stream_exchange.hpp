@@ -2,6 +2,7 @@
 
 #include <pace/http/router.hpp>
 #include <pace/runtime/channel.hpp>
+#include "http/datagram.hpp"
 
 namespace pace::http
 {
@@ -19,6 +20,7 @@ struct stream_exchange
     std::optional<response> head;
     std::exception_ptr failure;
     std::optional<channel<response>> response_head;
+    std::shared_ptr<datagram_inbox> datagrams;
     std::size_t received = 0, credit = 0, offset = 0;
     std::optional<std::size_t> remaining;
     std::optional<std::size_t> declared;
@@ -26,7 +28,7 @@ struct stream_exchange
     bool eof = false, started = false, finished = false, suppress = false, resume = false, deferred = false,
          closed = false;
     bool multiplexed = false, tunneled = false;
-    bool write_finished = false;
+    bool write_finished = false, datagram_protocol = false;
 
     stream_exchange(
         io_context& io,
@@ -72,12 +74,21 @@ struct stream_exchange
     void end_input()
     {
         eof = true;
+        if (datagrams && datagrams->active)
+        {
+            datagrams->parser.finish();
+            datagrams->finish();
+        }
         readable.close();
     }
 
     void close()
     {
         closed = true;
+        if (datagrams)
+        {
+            datagrams->finish();
+        }
         // Let tunnel I/O report a peer failure through its channels and stored exception.
         if (!tunneled || !failure)
         {
@@ -283,6 +294,8 @@ struct stream_exchange
                 return finish_output(std::move(fields));
             }
         };
+        writer.datagrams_ = datagrams;
+        writer.datagram_protocol_ = incoming.connect_protocol.empty() ? nullptr : &datagram_protocol;
         co_await handle(std::move(incoming), reader, writer);
         if (!started || (!suppress && declared && remaining.value_or(0)))
         {

@@ -367,3 +367,10 @@ connection windows.
 ## Proxy connections
 
 Set `.proxy = &chain` in the URL client limits to use HTTP/2 over a tunneled TCP connection. HTTPS requests verify the origin inside the tunnel. [Proxy options](../proxy/README.md)
+
+## Datagram tunnels
+
+`connection::open_datagrams(request)` opens an extended CONNECT after the peer enables
+`SETTINGS_ENABLE_CONNECT_PROTOCOL`. The streaming handler accepts it with `body_writer::accept_datagrams()`.
+HTTP/2 carries each HTTP Datagram in a DATAGRAM capsule on the request stream. Each capsule value is bounded
+to 65,528 bytes and unknown capsule types are skipped. See [CONNECT-UDP](../../guides/connect-udp.md).

@@ -3,7 +3,7 @@
 #include <pace/proxy/chain.hpp>
 #endif
 
-#include <pace/http/body.hpp>
+#include <pace/http/datagram.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/tls/stream.hpp>
@@ -95,6 +95,8 @@ public:
     task<http::response> request(http::request outgoing, request_stream body);
     /// Open a classic or extended CONNECT stream. The connection must stay open until the returned tunnel closes.
     task<http::tunnel> open_tunnel(http::request outgoing);
+    /// Open an extended CONNECT carrying HTTP datagrams.
+    task<http::datagram_tunnel> open_datagrams(http::request outgoing);
 
     /// Decline new requests and finish outstanding streams before sending GOAWAY and closing.
     task<void> close_gracefully();

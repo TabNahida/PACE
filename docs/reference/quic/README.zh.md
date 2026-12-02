@@ -1,4 +1,4 @@
-<!-- source-hash: 736c0eda1a76 -->
+<!-- source-hash: 8658945cbaa5 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -62,7 +62,7 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 由策略保存共享状态。`encode` 和 `decode` 均可改变 UDP 载荷长度，返回 false 会丢弃该包。
 
 原生连接分别协商两个方向的 RFC 9221 DATAGRAM。在连接或监听前，用
-`context::set_max_datagram_frame_size(n)` 设置可接收的帧大小（含帧头，默认 1200 字节，0 表示关闭接收）。
+`context::set_max_datagram_frame_size(n)` 设置可接收的帧大小（含帧头，默认 65,527 字节，0 表示关闭接收）。
 连接建立后，`max_datagram_size()` 返回可发送的最大载荷。`send_datagram(bytes)` 将一条消息入队，
 `co_await receive_datagram()` 返回一条拥有独立缓冲区的消息。发送遵循拥塞控制和速率限制，丢失后不重传。
 每个方向最多排队 128 条。发送队列满时报告 `no_buffer_space`，接收队列满时丢弃新消息。
@@ -172,8 +172,8 @@ using listener_type = pace::quic::basic_endpoint<standby>;
 握手确认后，原生传输层在每条已验证路径上发送加密的 PING，用 PADDING 填充到指定的 UDP 载荷大小。
 只有在该路径的包号空间内覆盖探测包号的 ACK 才能确认这个大小。`connection.statistics().path_mtu` 返回当前路径的
 UDP 载荷上限，单位为字节，不含 IP 和 UDP 头。`connection.max_datagram_size()` 以可用路径中最大的 MTU 为基础，扣除 QUIC
-封装开销，并受对端 DATAGRAM 帧上限约束。要接收超过默认 1200 字节帧上限的数据，可在连接或监听前
-调用 `context::set_max_datagram_frame_size(4096)`。
+封装开销，并受对端 DATAGRAM 帧上限约束。在连接或监听前调用
+`context::set_max_datagram_frame_size(n)` 可调整接收帧上限。
 
 每条新路径从 1200 字节开始探测。IPv4 的搜索上限为 1472 字节，IPv6 为 1452 字节，对端声明的
 UDP 载荷上限更小时取较小值。同一尺寸连续三次探测失败后会缩小搜索范围。结果低于上限时，
@@ -593,3 +593,12 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 - [可运行示例](../../../examples/tutorial_quic.cpp)
 - [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)、[ngtcp2 programmer's guide](https://nghttp2.org/ngtcp2/programmers-guide.html)、
   [OpenSSL QUIC](https://docs.openssl.org/3.5/man7/openssl-quic/)
+
+## 经 CONNECT-UDP 传输 QUIC
+
+HTTP/3 URL 客户端可以经由以 CONNECT-UDP 结尾的 `proxy::chain` 向源站发送 QUIC 数据包。
+自研 QUIC 传输使用注入式数据包 I/O，其他后端使用同一上下文中的 UDP 桥接。
+隧道无法承载 1200 字节 UDP 载荷时，PACE 返回 `message_size`。
+
+自研和 ngtcp2 传输支持 RFC 9221 DATAGRAM。OpenSSL 3.5 传输通过 HTTP Capsule 承载 CONNECT-UDP，
+授权回调无法取得已接受连接的对端地址。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

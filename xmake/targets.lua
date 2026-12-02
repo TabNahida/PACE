@@ -133,9 +133,10 @@ if has_config("http2") then
 end
 if proxy then
     local gss = has_config("socks5_gssapi")
-    -- The proxy-aware URL adapter links both modules. The HTTP/2 engine itself does not depend on proxy.
-    module("proxy", {files = join({"src/proxy/*.cpp"}, when(has_config("http2"), "src/http2/url.cpp")),
-                     deps = join({"net", "dns", "http"}, tls, when(has_config("http2"), "http2")),
+    -- Proxy-aware HTTP/2 and HTTP/3 URL adapters link both modules. The engines do not depend on proxy.
+    module("proxy", {files = join({"src/proxy/*.cpp"}, when(has_config("http2"), "src/http2/url.cpp"),
+                                  when(has_config("http3"), "src/http3/url.cpp")),
+                     deps = join({"net", "dns", "http"}, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")),
                      feature = "PROXY", defines = when(gss, "PACE_HAS_SOCKS5_GSSAPI"),
                      frameworks = when(gss and is_plat("macosx"), "GSS"),
                      syslinks = join(when(gss and is_plat("linux"), "gssapi_krb5"),
@@ -155,9 +156,9 @@ end
 if has_config("http3") then
     local nghttp3 = get_config("http3_backend") == "nghttp3"
     module("http3", {
-        files = join({"src/http3/http3.cpp", "src/http3/backend.cpp", "src/http3/url.cpp"},
+        files = join({"src/http3/http3.cpp", "src/http3/backend.cpp"}, when(not proxy, "src/http3/url.cpp"),
                      nghttp3 and {"src/http3/nghttp3.cpp"} or {"src/http3/native.cpp", "src/http3/qpack.cpp"}),
-        deps = join({"net", "http", "quic"}, outbound, dns), packages = when(nghttp3, "nghttp3"),
+        deps = join({"net", "http", "quic"}, dns), packages = when(nghttp3, "nghttp3"),
         defines = when(nghttp3, "PACE_HTTP3_NGHTTP3"), feature = "HTTP3",
     })
 end

@@ -24,7 +24,7 @@ expected certificate name and `{.proxy = chain}`. The nested `client` field carr
 cancellation, TLS trust and first-hop socket options. HTTP/1 client options, HTTP/2 and HTTP/3 URL limits accept
 `.proxy = &chain`. WebSocket accepts `websocket::connect(peer, authority, {.proxy = chain})`. Its client timeout,
 deadline and cancellation cover both the tunnel setup and the Upgrade.
-HTTP/3 uses a SOCKS UDP association. Every hop on that route must support UDP ASSOCIATE.
+HTTP/3 uses a SOCKS UDP association or a CONNECT-UDP tunnel.
 
 An empty chain connects directly. Use `chain::from_environment(destination, secure)` or opt in through the
 unified client to consult the environment. HTTPS uses HTTPS_PROXY and HTTP uses HTTP_PROXY. Both fall back to ALL_PROXY. NO_PROXY accepts a
@@ -35,10 +35,10 @@ Keep the chain, its trust context and the reactor alive through use.
 
 With HTTP/2 enabled, an HTTPS proxy hop offers `h2` and `http/1.1` by ALPN. A proxy that selects `h2` receives
 a classic HTTP/2 CONNECT when establishing a tunnel. HTTP/1 URL requests to `http://` origins use absolute-form
-forwarding at a final HTTP or HTTPS proxy, with Basic proxy authorization when the proxy URL supplies credentials.
+forwarding at a final HTTPS proxy, with Basic proxy authorization when the proxy URL supplies credentials.
 A final HTTPS proxy used this way offers HTTP/1.1. Earlier hops still establish the route to the final proxy.
 
-The unified `http::client` also uses chains, including a SOCKS UDP association for HTTP/3.
+The unified `http::client` also uses chains, including SOCKS UDP and CONNECT-UDP for HTTP/3.
 Use `server_options::upstream_proxy_protocol` to emit a PROXY header on the SOCKS server's outbound CONNECT
 stream. When the listener accepts trusted PROXY metadata, `access_request::source` is the reported client.
 [Unified client](../http/clients.md) · [PROXY protocol](../net/tcp.md#proxy-protocol)
@@ -130,3 +130,19 @@ unreachable, host unreachable, connection refused, timeout, operation unsupporte
 `to_reply` maps equivalent system errors back and uses general failure for other errors. Coroutine operations
 throw on failure and work with `pace::as_result`. Keep each stream and borrowed buffer alive and unmoved through
 the operation. TCP permits one reader and one writer. A TLS tunnel serializes operations.
+
+
+## CONNECT-UDP
+
+`chain::associate(target)` uses CONNECT-UDP for a final HTTPS hop, or for a standalone
+`masque://` hop (HTTP/3, default port 443). Earlier TCP hops can reach the final HTTPS proxy.
+For SOCKS chains, `associate(target)` and `associate()` both open a UDP ASSOCIATE chain. A CONNECT-UDP
+association preserves `send_to`, `receive_from`, and `close`, and `send_to` requires the original target.
+`max_payload_size()` reports the tunnel's limit and oversize sends throw `std::length_error`.
+
+`connect_udp_template` expands and parses the configured path and query. The server uses
+`connect_udp(options)` and shares its session limit across handler copies. It returns 400 for malformed
+targets, 403 for policy rejection, 407 for failed authentication, 502 for unavailable destinations or
+DNS failures, and 503 when the session limit is reached. Authorization denies by default.
+`udp_dns_transport(chain)` supplies a UDP upstream for a DNS resolver with explicitly configured servers.
+See [CONNECT-UDP](../../guides/connect-udp.md).

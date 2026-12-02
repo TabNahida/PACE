@@ -375,3 +375,9 @@ Pass the shared `http::router` to `http3::serve()` to use the same path and virt
 over QUIC. The router returns 421 when the authority and QUIC SNI select different virtual hosts.
 A streaming CONNECT route can accept a duplex tunnel with `body_writer::accept_tunnel()`.
 [HTTP/3 reference](../http3/README.md)
+
+## CONNECT-UDP
+
+Mount `proxy::connect_udp(options)` in an HTTP router to relay UDP from HTTP/1.1 Upgrade and HTTP/2 or
+HTTP/3 extended CONNECT. The handler validates the target, calls the configured authorization policy, and
+resolves and binds the UDP socket before accepting the tunnel. See [CONNECT-UDP](../../guides/connect-udp.md).

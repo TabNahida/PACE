@@ -1,9 +1,11 @@
 #pragma once
-#ifdef PACE_HAS_PROXY
-#include <pace/proxy/chain.hpp>
-#endif
 
-#include <pace/http/body.hpp>
+namespace pace::proxy
+{
+class chain;
+} // namespace pace::proxy
+
+#include <pace/http/datagram.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/quic/connection.hpp>
 
@@ -39,10 +41,8 @@ struct limits
     std::size_t max_concurrent_handlers = 32;
     /// Optional total bytes per streamed body and direction. Empty leaves the total unlimited.
     std::optional<std::size_t> max_streamed_body_bytes{};
-#ifdef PACE_HAS_PROXY
-    /// Borrowed through each URL or endpoint client operation.
+    /// Borrowed through each URL or endpoint client operation when proxy support is enabled.
     const proxy::chain* proxy = nullptr;
-#endif
     /// Connection-wide limit on incoming buffered request or response bodies.
     std::size_t max_buffered_body_bytes = std::size_t{32} * 1024 * 1024;
     /// Dynamic table capacity in each QPACK direction. Zero disables dynamic compression.
@@ -55,6 +55,8 @@ struct limits
     std::size_t max_control_bytes = std::size_t{64} * 1024;
     /// Maximum peer-induced resets and refused streams per second.
     std::size_t max_peer_resets_per_second = 100;
+    /// Enable HTTP/3 Datagrams when the QUIC transport negotiates DATAGRAM.
+    bool enable_datagrams = true;
 };
 
 /// Upload and response callbacks run concurrently on the owning context. An empty upload chunk ends input.
@@ -80,6 +82,8 @@ public:
     task<http::response> request(http::request outgoing, request_stream body);
     /// Opens a classic or extended CONNECT byte stream.
     task<http::tunnel> open_tunnel(http::request outgoing);
+    /// Open an extended CONNECT carrying HTTP datagrams.
+    task<http::datagram_tunnel> open_datagrams(http::request outgoing);
 
     /// Declines new requests, finishes the active streams, sends GOAWAY and closes.
     task<void> close_gracefully();

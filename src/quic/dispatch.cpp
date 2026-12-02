@@ -80,6 +80,11 @@ context::context(role mode, const tls::config& settings)
 {
 }
 
+void context::set_max_datagram_frame_size(std::size_t bytes)
+{
+    state_->visit([&](auto& c) { c.set_max_datagram_frame_size(bytes); });
+}
+
 void context::load_verify_file(const std::string& path)
 {
     state_->visit([&](auto& c) { c.load_verify_file(path); });
@@ -336,6 +341,41 @@ void stream::reset(std::uint64_t error) noexcept
         return;
     }
     state_->visit([&](auto& impl) -> void { return impl.reset(error); });
+}
+
+bool connection::datagrams_negotiated() const noexcept
+{
+    return state_->visit([](const auto& impl) { return quic_driver::datagrams_negotiated(impl); });
+}
+
+std::size_t connection::max_datagram_size() const
+{
+    return state_->visit([](const auto& impl) { return impl.max_datagram_size(); });
+}
+
+void connection::send_datagram(std::span<const std::byte> data)
+{
+    state_->visit([&](auto& impl) { impl.send_datagram(data); });
+}
+
+task<std::vector<std::byte>> connection::receive_datagram()
+{
+    return state_->visit([](auto& impl) { return impl.receive_datagram(); });
+}
+
+std::optional<std::vector<std::byte>> connection::try_receive_datagram()
+{
+    return state_->visit([](auto& impl) { return quic_driver::try_receive_datagram(impl); });
+}
+
+std::optional<udp::endpoint> connection::observed_peer() const
+{
+    return state_->visit([](const auto& impl) { return quic_driver::observed_peer(impl); });
+}
+
+void connection::limit_udp_payload(std::size_t size)
+{
+    state_->visit([&](auto& impl) { quic_driver::limit_udp_payload(impl, size); });
 }
 
 std::string connection::server_name() const

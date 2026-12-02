@@ -1,8 +1,4 @@
 #include <pace/http3/protocol.hpp>
-#include "http3/proxy_client.hpp"
-#if defined(PACE_HAS_PROXY) && defined(PACE_QUIC_NATIVE)
-#include <pace/quic/engine_impl.hpp>
-#endif
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
@@ -10,6 +6,7 @@
 #include "http/multiplex_fields.hpp"
 #include "http/serve_group.hpp"
 #include "http3/backend.hpp"
+#include "http3/datagram.hpp"
 #include "http3/pool.hpp"
 #include "quic/driver.hpp"
 #ifdef PACE_HAS_HTTP3
@@ -160,6 +157,13 @@ struct transport_state
     }
 };
 
+template <class Transport>
+limits transport_limits(Transport& transport, limits bounds)
+{
+    bounds.enable_datagrams = bounds.enable_datagrams && quic::quic_driver::datagrams_negotiated(transport);
+    return bounds;
+}
+
 struct session
 {
     limits bounds;
@@ -178,8 +182,13 @@ struct session
     std::chrono::steady_clock::time_point reset_window{};
     std::size_t reset_count = 0;
     wire::stream_id highest_accepted = -4;
-    bool draining = false, goaway_queued = false, handoff = false;
+    bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
     std::shared_ptr<const http::connection_info> connection_info;
+    transport_connection* datagram_transport = nullptr;
+    wire::stream_id control_id = -1;
+    std::array<char, 24> settings_prefix{};
+    std::size_t settings_prefix_size = 0, settings_end = 0;
+    bool settings_sent = false;
 
     explicit session(bool is_server, limits value)
         : bounds(validate_limits(value))
@@ -191,6 +200,147 @@ struct session
           )
         , server(is_server)
     {
+    }
+
+    ~session()
+    {
+        for (auto& [id, state] : streams)
+        {
+            if (state.flow && state.flow->datagrams)
+            {
+                state.flow->datagrams->finish();
+            }
+        }
+    }
+
+    void note_settings_output(std::string_view bytes, std::uint64_t offset)
+    {
+        if (settings_sent)
+        {
+            return;
+        }
+        if (!settings_end)
+        {
+            const auto count = std::min(bytes.size(), settings_prefix.size() - settings_prefix_size);
+            std::copy_n(
+                bytes.begin(),
+                count,
+                settings_prefix.begin() + static_cast<std::ptrdiff_t>(settings_prefix_size)
+            );
+            settings_prefix_size += count;
+            std::string_view header(settings_prefix.data(), settings_prefix_size);
+            if (http::take_varint(header) && http::take_varint(header))
+            {
+                if (const auto length = http::take_varint(header))
+                {
+                    settings_end = settings_prefix_size - header.size() + static_cast<std::size_t>(*length);
+                }
+            }
+        }
+        settings_sent = settings_end && offset + bytes.size() >= settings_end;
+    }
+
+    void stop_datagram_tunnels()
+    {
+        for (const auto& [id, state] : streams)
+        {
+            if (state.flow && state.flow->datagrams && state.flow->datagrams->active)
+            {
+                schedule_reset(this, id, wire::request_cancelled);
+            }
+        }
+    }
+
+    void bind_datagrams(wire::stream_id id, http::datagram_inbox& inbox)
+    {
+        if (bounds.enable_datagrams)
+        {
+            inbox.quic_limit = [this, id]() -> std::optional<std::size_t>
+            {
+                if (!engine.datagrams() || !datagram_transport || !datagram_transport->is_open())
+                {
+                    return {};
+                }
+                const auto limit = datagram_transport->max_datagram_size();
+                const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
+                return limit > prefix ? limit - prefix : 0;
+            };
+            inbox.quic_send = [this, id](std::span<const std::byte> bytes)
+            {
+                const auto& transport = transports.at(id);
+                // Delay until this side's SETTINGS and response are queued in QUIC.
+                if (!settings_sent || transport.write_fin || transport.stopped || (server && !streams.at(id).replied))
+                {
+                    return false;
+                }
+                const auto quarter = static_cast<std::uint64_t>(id) / 4;
+                if (datagram_transport->max_datagram_size() < http::varint_size(quarter))
+                {
+                    return false;
+                }
+                std::string packet;
+                http::append_varint(packet, quarter);
+                if (!bytes.empty())
+                {
+                    packet.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                }
+                try
+                {
+                    datagram_transport->send_datagram(as_bytes(packet));
+                }
+                catch (const std::system_error& error)
+                {
+                    if (error.code() == std::errc::no_buffer_space)
+                    {
+                        return false;
+                    }
+                    throw;
+                }
+                return true;
+            };
+        }
+    }
+
+    bool receive_datagrams()
+    {
+        bool progress = false;
+        for (unsigned batch = 0; batch < 64; ++batch)
+        {
+            auto bytes = quic::quic_driver::try_receive_datagram(*datagram_transport);
+            if (!bytes)
+            {
+                break;
+            }
+            progress = true;
+            if (!engine.datagrams())
+            {
+                continue;
+            }
+            const auto header = wire::parse_datagram({reinterpret_cast<const char*>(bytes->data()), bytes->size()});
+            if (!header)
+            {
+                throw wire::connection_error(wire::datagram_error, "invalid HTTP/3 Datagram Quarter Stream ID");
+            }
+            const auto found = streams.find(header->stream);
+            if (found == streams.end() || found->second.incoming_complete || found->second.reset_pending)
+            {
+                continue;
+            }
+            const auto& stream = found->second;
+            if (stream.flow && stream.flow->datagrams)
+            {
+                auto& inbox = *stream.flow->datagrams;
+                if (inbox.active && !inbox.ended && (server || stream.tunnel))
+                {
+                    inbox.incoming.try_send(std::string(header->payload));
+                }
+            }
+            else
+            {
+                schedule_reset(this, header->stream, wire::datagram_error);
+            }
+        }
+        return progress;
     }
 
     session(const session&) = delete;
@@ -424,6 +574,23 @@ struct session
                 stream.flow = self.dispatch->select(stream.request, self.bounds.max_streamed_body_bytes);
                 if (stream.flow)
                 {
+                    if (!stream.request.connect_protocol.empty())
+                    {
+                        stream.flow->datagrams = std::make_shared<http::datagram_inbox>(self.dispatch->io);
+                        stream.flow->datagrams->on_accept = [flow = stream.flow.get()]
+                        {
+                            auto input = std::exchange(flow->input, {});
+                            flow->credit += input.size();
+                            flow->datagrams->feed(input);
+                            // The handler may run after the peer already ended its request stream.
+                            if (flow->eof)
+                            {
+                                flow->datagrams->parser.finish();
+                                flow->datagrams->finish();
+                            }
+                        };
+                        self.bind_datagrams(id, *stream.flow->datagrams);
+                    }
                     self.ready.push_back(id);
                 }
             }
@@ -461,6 +628,18 @@ struct session
             throw wire::stream_error{wire::message_error};
         }
         state.received += bytes.size();
+        if (state.flow && state.flow->datagrams && state.flow->datagrams->active)
+        {
+            try
+            {
+                state.flow->datagrams->feed(bytes);
+            }
+            catch (const http::protocol_error&)
+            {
+                throw wire::stream_error{wire::message_error};
+            }
+            return bytes.size();
+        }
         if (state.flow)
         {
             if (!state.flow->accepts(bytes.size()))
@@ -497,7 +676,14 @@ struct session
         state.incoming_complete = true;
         if (state.flow)
         {
-            state.flow->end_input();
+            try
+            {
+                state.flow->end_input();
+            }
+            catch (const http::protocol_error&)
+            {
+                throw wire::stream_error{wire::message_error};
+            }
         }
         else if (self.server)
         {
@@ -540,6 +726,7 @@ struct session
     static void shutdown(void* pointer, wire::stream_id id)
     {
         auto& self = *static_cast<session*>(pointer);
+        self.peer_goaway = true;
         if (!self.server)
         {
             self.goaway = id;
@@ -722,6 +909,7 @@ struct session
             ids[i] = static_cast<int64_t>(controls[i].id());
             transports.try_emplace(ids[i], std::move(controls[i]));
         }
+        control_id = ids.front();
         engine.bind(ids);
     }
 
@@ -843,6 +1031,10 @@ struct session
         state.job = job;
         state.flow = job ? job->flow : nullptr;
         state.request.method = request.method;
+        if (state.flow && state.flow->datagrams)
+        {
+            bind_datagrams(id, *state.flow->datagrams);
+        }
         if (!job)
         {
             state.outgoing = std::move(request.body);
@@ -924,6 +1116,7 @@ struct session
     template <class Transport>
     bool receive(Transport& connection)
     {
+        datagram_transport = &connection;
         bool progress = false;
         while (auto stream = quic::quic_driver::try_accept_stream(connection))
         {
@@ -1055,6 +1248,11 @@ struct session
             engine.submit_goaway(highest_accepted + 4);
             goaway_queued = true;
         }
+        if (peer_goaway)
+        {
+            stop_datagram_tunnels();
+        }
+        progress = receive_datagrams() || progress;
         return process_resets() || progress;
     }
 
@@ -1086,6 +1284,10 @@ struct session
                     continue;
                 }
                 const auto size = quic::quic_driver::try_write(transport.stream, pace::as_bytes(chunk));
+                if (output.id == control_id && size)
+                {
+                    note_settings_output(chunk.substr(0, size), transport.written + written);
+                }
                 written += size;
                 if (size < chunk.size())
                 {
@@ -1341,6 +1543,15 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     auto connection_info = std::make_shared<http::connection_info>();
     connection_info->secure = true;
     connection_info->server_name = quic::quic_driver::server_name(transport);
+#ifdef PACE_QUIC_NATIVE
+    const auto peer = transport.peer_endpoint();
+    connection_info->peer.emplace(peer.address, peer.port, peer.family, peer.scope_id);
+#else
+    if (const auto peer = quic::quic_driver::observed_peer(transport))
+    {
+        connection_info->peer.emplace(peer->address, peer->port, peer->family, peer->scope_id);
+    }
+#endif
     state.connection_info = std::move(connection_info);
     state.handoff = handoff;
     state.dispatch = handoff ? nullptr : dispatch.get();
@@ -1557,7 +1768,7 @@ static task<void> drive_pool_impl(
     } close{transport};
 
     require_h3(transport);
-    session state(false, bounds);
+    session state(false, transport_limits(transport, bounds));
     if (control)
     {
         state.bind_control(*control);
@@ -1645,6 +1856,10 @@ static task<void> drive_pool_impl(
                     }
                     progress = true;
                 }
+            }
+            if (pool.drain_requested)
+            {
+                state.stop_datagram_tunnels();
             }
             if (pool.drain_requested && pool.jobs.empty() && !goaway_sent)
             {
@@ -1888,7 +2103,11 @@ struct connection::impl : http::pool_connection
         }
     };
 
-    static task<http::tunnel> connect_tunnel(std::shared_ptr<impl> self, http::request outgoing)
+    static task<std::pair<http::tunnel, std::shared_ptr<http::datagram_inbox>>> connect_tunnel(
+        std::shared_ptr<impl> self,
+        http::request outgoing,
+        bool datagrams = false
+    )
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
@@ -1898,6 +2117,11 @@ struct connection::impl : http::pool_connection
         }
         auto job = std::make_shared<http::pool_request>(self->io, std::move(outgoing), self->authority);
         auto& response_head = enable_streaming(self, *job, {});
+        if (datagrams)
+        {
+            job->flow->datagrams = std::make_shared<http::datagram_inbox>(self->io);
+            job->flow->datagrams->active = true;
+        }
         self->jobs.push_back(job);
         ++self->issued;
         self->notify();
@@ -1915,7 +2139,24 @@ struct connection::impl : http::pool_connection
                 "HTTP/3 CONNECT returned " + std::to_string(head->status)
             );
         }
-        co_return http::tunnel::own(std::move(stream));
+        if (datagrams)
+        {
+            http::datagram_access::validate(*head, job->outgoing.connect_protocol != "connect-udp");
+        }
+        co_return std::pair{http::tunnel::own(std::move(stream)), job->flow->datagrams};
+    }
+
+    static task<http::tunnel> open_bytes(std::shared_ptr<impl> self, http::request request)
+    {
+        auto opened = co_await connect_tunnel(std::move(self), std::move(request));
+        co_return std::move(opened.first);
+    }
+
+    static task<http::datagram_tunnel> open_packets(std::shared_ptr<impl> self, http::request request)
+    {
+        http::datagram_access::prepare(request);
+        auto opened = co_await connect_tunnel(std::move(self), std::move(request), true);
+        co_return http::datagram_access::bind(std::move(opened.first), opened.second);
     }
 
     static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
@@ -2042,7 +2283,12 @@ task<http::response> connection::request(http::request outgoing, request_stream 
 
 task<http::tunnel> connection::open_tunnel(http::request outgoing)
 {
-    return impl::connect_tunnel(state_, std::move(outgoing));
+    return impl::open_bytes(state_, std::move(outgoing));
+}
+
+task<http::datagram_tunnel> connection::open_datagrams(http::request outgoing)
+{
+    return impl::open_packets(state_, std::move(outgoing));
 }
 
 task<void> connection::close_gracefully()
@@ -2070,160 +2316,26 @@ handed_off_connection::handed_off_connection(transport_connection connection, st
 {
 }
 
-#ifdef PACE_HAS_PROXY
-template <class Result, class Work>
-static task<Result> with_proxy_transport(
-    io_context& io,
-    const quic::context& trust,
-    proxy::address target,
-    const proxy::chain& route,
-    Work work
-)
-{
-    auto association = co_await route.associate();
-
-    struct stop_receiving
-    {
-        task_group& group;
-
-        explicit stop_receiving(task_group& tasks)
-            : group(tasks)
-        {
-        }
-
-        stop_receiving(const stop_receiving&) = delete;
-        stop_receiving& operator=(const stop_receiving&) = delete;
-
-        ~stop_receiving()
-        {
-            group.cancel();
-        }
-    };
-
-    // The UDP relay carries only this QUIC connection. Preserve the origin name for TLS and remote DNS.
-#ifdef PACE_QUIC_NATIVE
-    struct policies : quic::default_policies
-    {
-        using packet_io = quic::io::injected;
-    };
-
-    quic::io::injected port{
-        association.local_endpoint(),
-        [&](std::span<const std::byte> data, const udp::endpoint&, const udp::packet_info&)
-        { return association.send_to(data, target); }
-    };
-    quic::basic_connection<policies> transport(io, trust, std::move(port));
-    udp::endpoint logical_peer{"127.0.0.1", target.port};
-    co_return co_await with_task_group(
-        [&](task_group& group) -> task<Result>
-        {
-            (void)group.spawn(
-                [&]() -> task<void>
-                {
-                    for (;;)
-                    {
-                        auto packet = co_await association.receive_from();
-                        if (packet.target.port == target.port)
-                        {
-                            transport.inject(as_bytes(packet.data), logical_peer);
-                        }
-                    }
-                }
-            );
-            co_await transport.connect(logical_peer, target.host);
-            stop_receiving stop{group};
-            co_return co_await work(transport);
-        }
-    );
-#else
-    // These backends own their UDP sockets. A context-local loopback socket connects one to the association.
-    udp::socket bridge(io, {"127.0.0.1", 0});
-    std::optional<udp::endpoint> client;
-    co_return co_await with_task_group(
-        [&](task_group& group) -> task<Result>
-        {
-            (void)group.spawn(
-                [&]() -> task<void>
-                {
-                    for (;;)
-                    {
-                        auto packet = co_await bridge.receive();
-                        if (!client)
-                        {
-                            client = packet.sender;
-                        }
-                        if (packet.sender.address == client->address && packet.sender.port == client->port)
-                        {
-                            co_await association.send_to(as_bytes(packet.data), target);
-                        }
-                    }
-                }
-            );
-            (void)group.spawn(
-                [&]() -> task<void>
-                {
-                    for (;;)
-                    {
-                        auto packet = co_await association.receive_from();
-                        if (client && packet.target.port == target.port)
-                        {
-                            co_await bridge.send(std::move(packet.data), *client);
-                        }
-                    }
-                }
-            );
-            auto transport = co_await quic::connect(io, trust, bridge.local_endpoint(), target.host);
-            stop_receiving stop{group};
-            co_return co_await work(transport);
-        }
-    );
-#endif
-}
-
-task<http::response> fetch_proxied(
-    io_context& io,
-    const quic::context& trust,
-    proxy::address target,
-    std::string authority,
+task<http::response> exchange_proxied(
+    transport_connection& transport,
+    const std::string& authority,
     http::request request,
     limits bounds
 )
 {
-    co_return co_await with_proxy_transport<http::response>(
-        io,
-        trust,
-        std::move(target),
-        *bounds.proxy,
-        [&](auto& transport) -> task<http::response>
-        {
-            session state(false, bounds);
-            std::vector<http::request> requests;
-            requests.push_back(std::move(request));
-            auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
-            transport.close(wire::no_error);
-            co_return std::move(replies.front());
-        }
-    );
+    session state(false, transport_limits(transport, bounds));
+    std::vector<http::request> requests;
+    requests.push_back(std::move(request));
+    auto replies = co_await run_client(state, transport, authority, std::move(requests), false);
+    transport.close(wire::no_error);
+    co_return std::move(replies.front());
 }
 
-task<void> drive_pool_proxied(
-    http::pool_connection& pool,
-    const quic::context& trust,
-    proxy::address target,
-    const proxy::chain& route,
-    limits bounds
-)
+task<void> drive_transport_pool(http::pool_connection& pool, transport_connection& transport, limits bounds)
 {
-    co_await with_proxy_transport<void>(
-        pool.io,
-        trust,
-        std::move(target),
-        route,
-        [&](auto& transport) { return drive_pool_impl(pool, transport, bounds); }
-    );
+    return drive_pool_impl(pool, transport, bounds);
 }
 
-#endif
 task<std::vector<http::response>> async_exchange(
     transport_connection transport,
     std::string authority,
@@ -2231,7 +2343,7 @@ task<std::vector<http::response>> async_exchange(
     limits bounds
 )
 {
-    session state(false, bounds);
+    session state(false, transport_limits(transport, bounds));
     co_return co_await run_client(state, transport, std::move(authority), std::move(requests), false);
 }
 
@@ -2242,7 +2354,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     limits bounds
 )
 {
-    session state(false, bounds);
+    session state(false, transport_limits(transport, bounds));
     std::vector<http::request> requests;
     requests.push_back(std::move(request));
     auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), true);
@@ -2261,7 +2373,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
 
 task<void> serve_connection(transport_connection transport, http::handler handle, limits bounds)
 {
-    session state(true, bounds);
+    session state(true, transport_limits(transport, bounds));
     co_await run_server(state, transport, std::move(handle), false);
 }
 
@@ -2272,7 +2384,7 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
 )
 {
     bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
-    session state(true, bounds);
+    session state(true, transport_limits(transport, bounds));
     if (co_await run_server(state, transport, std::move(handle), true))
     {
         co_return handed_off_connection(std::move(transport), state.take_streams());

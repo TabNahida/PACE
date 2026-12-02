@@ -81,7 +81,7 @@ struct engine::state
     std::optional<std::uint64_t> peer_goaway, sent_goaway, push_limit;
     std::uint64_t peer_field_limit = max_varint, bidi_limit = 64;
     stream_id next_request = 0;
-    bool got_settings = false, connect = false, prioritized = false;
+    bool got_settings = false, connect = false, peer_datagrams = false, prioritized = false;
     std::size_t blocked_count = 0, blocked_bytes = 0;
     std::size_t clock = 0, sent_body_bytes = 0, fair_at = 0;
     std::array<stream_id, 8> last_incremental{};
@@ -123,6 +123,10 @@ struct engine::state
         {
             setting(settings, connect_protocol, 1);
         }
+        if (bounds.enable_datagrams)
+        {
+            setting(settings, datagram_setting, 1);
+        }
         append_frame(control_output, settings_frame, settings);
         check_control_output();
     }
@@ -150,6 +154,13 @@ struct engine::state
                     break;
                 case qpack_blocked:
                     blocked = value;
+                    break;
+                case datagram_setting:
+                    if (value > 1)
+                    {
+                        throw connection_error(settings_error, "HTTP/3 invalid DATAGRAM setting");
+                    }
+                    peer_datagrams = value == 1;
                     break;
                 case connect_protocol:
                     if (value > 1 || (server && value != 0))
@@ -756,6 +767,11 @@ bool engine::settings_received() const noexcept
 bool engine::extended_connect() const noexcept
 {
     return state_->connect;
+}
+
+bool engine::datagrams() const noexcept
+{
+    return state_->bounds.enable_datagrams && state_->peer_datagrams;
 }
 
 bool engine::blocked_input(stream_id id) const

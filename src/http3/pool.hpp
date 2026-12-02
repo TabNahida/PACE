@@ -4,6 +4,9 @@
 #include "http/url.hpp"
 
 #include <array>
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 
 namespace pace::http3
 {
@@ -18,6 +21,13 @@ struct ready_transport
 task<ready_transport> open_control_streams(transport_connection transport, deadline expires);
 task<void> drive_pool(http::pool_connection& pool, ready_transport transport, limits bounds);
 task<void> drive_pool(http::pool_connection& pool, transport_connection transport, limits bounds);
+task<void> drive_transport_pool(http::pool_connection& pool, transport_connection& transport, limits bounds);
+task<http::response> exchange_proxied(
+    transport_connection& transport,
+    const std::string& authority,
+    http::request request,
+    limits bounds
+);
 #ifdef PACE_HAS_PROXY
 task<void> drive_pool_proxied(
     http::pool_connection& pool,

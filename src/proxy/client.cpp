@@ -1,4 +1,5 @@
 #include <pace/proxy/client.hpp>
+#include "proxy/connect_udp.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/fragment_queue.hpp"
 
@@ -100,6 +101,11 @@ udp_association::udp_association(
     }
 }
 
+udp_association::udp_association(std::shared_ptr<masque_state> tunnel)
+    : masque_(std::move(tunnel))
+{
+}
+
 udp_association::~udp_association()
 {
     close();
@@ -111,13 +117,24 @@ udp_association& udp_association::operator=(udp_association&& other) noexcept
     {
         close();
         state_ = std::move(other.state_);
+        masque_ = std::move(other.masque_);
     }
     return *this;
 }
 
 udp::endpoint udp_association::local_endpoint() const
 {
-    return state_->socket.local_endpoint();
+    return masque_ ? masque_->local : state_->socket.local_endpoint();
+}
+
+std::size_t udp_association::max_payload_size() const
+{
+    return masque_ ? udp_limit(masque_->tunnel) : udp_payload_limit;
+}
+
+bool udp_association::uses_quic_datagrams() const
+{
+    return masque_ && masque_->tunnel.uses_quic_datagrams();
 }
 
 task<udp_association> udp_association::attach(connection control)
@@ -166,6 +183,18 @@ task<udp_association> udp_association::attach(
 
 task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, address target, std::size_t mtu)
 {
+    if (auto association = masque_)
+    {
+        if (target != association->target)
+        {
+            throw std::invalid_argument("CONNECT-UDP association is bound to one target");
+        }
+        if (bytes.size() > std::min(mtu, udp_limit(association->tunnel)))
+        {
+            throw std::length_error("CONNECT-UDP payload exceeds the tunnel MTU");
+        }
+        co_return (co_await send_udp(association->tunnel, bytes)) ? bytes.size() : 0;
+    }
     const std::string_view data{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     if (state_->resolve_local && !numeric(target.host))
     {
@@ -217,6 +246,10 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
 
 task<datagram> udp_association::receive_from()
 {
+    if (auto association = masque_)
+    {
+        co_return co_await association->receive();
+    }
     for (;;)
     {
         auto packet = co_await state_->socket.receive();
@@ -255,6 +288,10 @@ task<datagram> udp_association::receive_from()
 
 void udp_association::close() noexcept
 {
+    if (masque_)
+    {
+        masque_->tunnel.close();
+    }
     if (state_)
     {
         state_->close();

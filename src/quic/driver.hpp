@@ -97,6 +97,32 @@ struct quic_driver
         return c.try_accept_stream();
     }
 
+    template <class Connection>
+    static bool datagrams_negotiated(const Connection& c) noexcept
+    {
+        return c.datagrams_negotiated();
+    }
+
+    template <class Connection>
+    static auto try_receive_datagram(Connection& c)
+    {
+        return c.try_receive_datagram();
+    }
+
+#ifndef PACE_QUIC_NATIVE
+    template <class Connection>
+    static auto observed_peer(const Connection& c)
+    {
+        return c.observed_peer();
+    }
+
+    template <class Connection>
+    static void limit_udp_payload(Connection& c, std::size_t size)
+    {
+        c.limit_udp_payload(size);
+    }
+#endif
+
 #ifdef PACE_QUIC_NATIVE
     static auto accept(native::listener& l)
     {

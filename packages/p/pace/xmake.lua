@@ -104,7 +104,7 @@ package("pace")
             tls_native = native_tls,
             crypto = crypto,
         }
-        for _, name in ipairs({"module", "http_client", "websocket", "http1", "dns_encrypted", "http3", "proxy", "http2", "quic", "dns", "tls",
+        for _, name in ipairs({"module", "http_client", "websocket", "http1", "dns_encrypted", "proxy", "http3", "http2", "quic", "dns", "tls",
                                "tls_native", "crypto"}) do
             if enabled[name] then
                 package:add("links", "pace_" .. name)

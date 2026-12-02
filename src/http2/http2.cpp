@@ -1183,6 +1183,17 @@ struct session
         }
     }
 
+    void stop_datagram_tunnels()
+    {
+        for (auto& [id, stream] : streams)
+        {
+            if (stream.flow && stream.flow->datagram_protocol && !stream.resetting && !stream.wire_closed)
+            {
+                reset(id, stream, wire::cancel);
+            }
+        }
+    }
+
     void reset(int32_t id, stream_state& stream, uint32_t code)
     {
         check(wire::submit_rst_stream(native, wire::flag_none, id, code));
@@ -1917,6 +1928,10 @@ task<void> pooled_impl(
                     }
                 }
             }
+            if (pool.drain_requested)
+            {
+                state.stop_datagram_tunnels();
+            }
             // Retiring the last wire-closed stream can make GOAWAY ready without any more socket activity.
             if (pool.drain_requested && pool.jobs.empty() && state.streams.empty() && !terminating)
             {
@@ -1952,6 +1967,7 @@ task<void> pooled_impl(
             const bool progress = pending.step();
             if (state.goaway)
             {
+                state.stop_datagram_tunnels();
                 pool.retire();
             }
             pool.refresh();
@@ -2140,6 +2156,10 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
             progress = true;
         }
         progress = pending.step() || progress;
+        if (state.goaway)
+        {
+            state.stop_datagram_tunnels();
+        }
 #ifdef PACE_HTTP2_NGHTTP2
         if (state.finish_quota_drain())
         {
@@ -2494,7 +2514,7 @@ struct connection::impl : http::pool_connection
         }
     };
 
-    static task<http::tunnel> connect_tunnel(std::shared_ptr<impl> self, http::request outgoing)
+    static task<http::tunnel> connect_tunnel(std::shared_ptr<impl> self, http::request outgoing, bool datagrams = false)
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
@@ -2504,6 +2524,7 @@ struct connection::impl : http::pool_connection
         }
         auto job = std::make_shared<http::pool_request>(self->io, std::move(outgoing), self->authority);
         auto& response_head = enable_streaming(self, *job, {});
+        job->flow->datagram_protocol = datagrams;
         self->jobs.push_back(job);
         ++self->issued;
         self->notify();
@@ -2521,7 +2542,18 @@ struct connection::impl : http::pool_connection
                 "HTTP/2 CONNECT returned " + std::to_string(head->status)
             );
         }
+        if (datagrams)
+        {
+            http::datagram_access::validate(*head, job->outgoing.connect_protocol != "connect-udp");
+        }
         co_return http::tunnel::own(std::move(stream));
+    }
+
+    static task<http::datagram_tunnel> open_packets(std::shared_ptr<impl> self, http::request request)
+    {
+        http::datagram_access::prepare(request);
+        auto stream = co_await connect_tunnel(std::move(self), std::move(request), true);
+        co_return http::datagram_tunnel(std::move(stream));
     }
 
     static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
@@ -2650,6 +2682,11 @@ task<http::response> connection::request(http::request outgoing, request_stream 
 task<http::tunnel> connection::open_tunnel(http::request outgoing)
 {
     return impl::connect_tunnel(state_, std::move(outgoing));
+}
+
+task<http::datagram_tunnel> connection::open_datagrams(http::request outgoing)
+{
+    return impl::open_packets(state_, std::move(outgoing));
 }
 
 task<void> connection::close_gracefully()

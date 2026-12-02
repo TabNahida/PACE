@@ -1,4 +1,4 @@
-<!-- source-hash: 77dfdb93f79c -->
+<!-- source-hash: 9e377a654a8e -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -314,4 +314,11 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 
 ## 代理连接
 
-在 URL 客户端的 limits 中设置 `.proxy = &chain` 即可通过 SOCKS5 UDP ASSOCIATE 传输 QUIC 数据报。每一跳均须支持 UDP。 [代理选项](../proxy/README.zh.md)
+在 URL 客户端的 limits 中设置 `.proxy = &chain`，可通过 SOCKS5 UDP ASSOCIATE 或 CONNECT-UDP 承载 QUIC 数据包。
+隧道的 UDP 载荷上限须达到 1200 字节。 [代理选项](../proxy/README.zh.md)
+
+`connection::open_datagrams(request)` 打开承载 RFC 9297 HTTP 数据报的扩展 CONNECT。
+在流式处理器中用 `body_writer::accept_datagrams()` 接受隧道。在 QUIC 传输支持 DATAGRAM 时，
+两套 HTTP/3 引擎都与对端协商 `SETTINGS_H3_DATAGRAM`。将 `limits::enable_datagrams` 设为 `false`
+可使用 Capsule。双方都可以在请求流上接收 DATAGRAM Capsule。`max_payload_size()` 已扣除 QUIC DATAGRAM 中
+四分之一流 ID 的长度。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

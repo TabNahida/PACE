@@ -1,5 +1,8 @@
 #pragma once
 #include <pace/proxy/client.hpp>
+#ifdef PACE_HAS_HTTP3
+#include <pace/quic/connection.hpp>
+#endif
 
 namespace pace::proxy
 {
@@ -30,6 +33,14 @@ public:
 
     task<stream> connect(address destination, tcp::connect_options options = {}) const;
     task<udp_association> associate() const;
+    /// Open a target-bound CONNECT-UDP session or an ordinary SOCKS UDP association.
+    task<udp_association> associate(address destination) const;
+    /// Optional CONNECT-UDP URI template path and query. Empty uses the well-known path.
+    std::string connect_udp_path{};
+#ifdef PACE_HAS_HTTP3
+    /// Trust configuration for masque:// hops. Null uses verified system trust.
+    const quic::context* quic_trust = nullptr;
+#endif
     /// Borrow until every operation using the chain completes. Null uses verified system trust.
     const tls::context* trust = nullptr;
     handshake_limits limits{};
@@ -47,6 +58,11 @@ private:
     };
 
     void append(std::string_view url, client_authenticator auth);
+    static task<http::datagram_tunnel> upgrade_udp(
+        stream transport,
+        const std::string& authority,
+        const http::request& request
+    );
     static task<void> http_connect(stream& conn, const address& dest, const std::optional<credentials>& login);
     std::vector<hop> hops_;
     task<connection> establish(

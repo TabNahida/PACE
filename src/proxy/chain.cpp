@@ -1,13 +1,19 @@
 #include <pace/proxy/chain.hpp>
 #include <pace/runtime/ascii.hpp>
+#include "http/datagram.hpp"
 #include "http/url.hpp"
 #include "net/client_operation.hpp"
+#include "proxy/connect_udp.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/environment.hpp"
 #include "proxy/http_connect.hpp"
 #include "proxy/http_forward.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include <pace/http2/protocol.hpp>
+#endif
+
+#ifdef PACE_HAS_HTTP3
+#include "http3/pool.hpp"
 #endif
 
 #include <array>
@@ -290,7 +296,7 @@ void chain::append(std::string_view url, client_authenticator auth)
     }
     auto scheme = ascii::to_lower(std::string(url.substr(0, split)));
     const bool socks = scheme == "socks5" || scheme == "socks5h";
-    if (!socks && scheme != "http" && scheme != "https")
+    if (!socks && scheme != "http" && scheme != "https" && scheme != "masque")
     {
         throw std::invalid_argument("unsupported proxy scheme");
     }
@@ -321,7 +327,8 @@ void chain::append(std::string_view url, client_authenticator auth)
         authority.remove_prefix(at + 1);
     }
     auto peer = http::http_url::parse_url(
-        (scheme == "https" ? std::string("https://") : std::string("http://")) + std::string(authority)
+        ((scheme == "https" || scheme == "masque") ? std::string("https://") : std::string("http://"))
+        + std::string(authority)
     );
     auto host_end = authority.starts_with('[') ? authority.find(']') : 0;
     if (socks && authority.find(':', host_end) == std::string_view::npos)
@@ -379,6 +386,10 @@ task<connection> chain::establish(
         const auto& hop = hops_[i];
         auto next = i + 1 < count ? hops_[i + 1].proxy : target;
         const auto operation = i + 1 < count ? command::connect : cmd;
+        if (hop.scheme == "masque")
+        {
+            throw std::system_error(make_error_code(reply::command_unsupported), "masque:// requires CONNECT-UDP");
+        }
         if (hop.scheme == "http" || hop.scheme == "https")
         {
             if (operation != command::connect)
@@ -466,11 +477,217 @@ void http_forward::prepare(const chain& route, const http::http_url::destination
     }
 }
 
+namespace
+{
+http::header_map upgrade_fields(std::string_view head)
+{
+    http::header_map headers;
+    head.remove_prefix(head.find("\r\n") + 2);
+    while (head != "\r\n")
+    {
+        const auto end = head.find("\r\n");
+        const auto line = head.substr(0, end);
+        const auto colon = line.find(':');
+        auto value = line.substr(colon + 1);
+        const auto first = value.find_first_not_of(" \t");
+        if (first != std::string_view::npos)
+        {
+            value = value.substr(first, value.find_last_not_of(" \t") - first + 1);
+        }
+        else
+        {
+            value = {};
+        }
+        headers.push_back({std::string(line.substr(0, colon)), std::string(value)});
+        head.remove_prefix(end + 2);
+    }
+    return headers;
+}
+
+} // namespace
+
+task<http::datagram_tunnel> chain::upgrade_udp(
+    stream transport,
+    const std::string& authority,
+    const http::request& request
+)
+{
+    auto wire = "GET " + request.target + " HTTP/1.1\r\nHost: " + authority
+                + "\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n";
+    if (const auto auth = request.header("Proxy-Authorization"); !auth.empty())
+    {
+        wire.append("Proxy-Authorization: ").append(auth).append("\r\n");
+    }
+    co_await pace::write(transport, wire + "\r\n");
+    constexpr std::size_t limit = 16384;
+    constexpr std::string_view delimiter = "\r\n\r\n";
+    std::array<char, 1024> buffer{};
+    std::string response;
+    std::size_t total = 0;
+    while (total < limit)
+    {
+        const auto size = co_await transport.read_some(
+            as_writable_bytes(std::span(buffer)).first(std::min(buffer.size(), limit - total))
+        );
+        if (!size)
+        {
+            throw http::protocol_error("EOF in CONNECT-UDP response");
+        }
+        const auto search = response.size() > 3 ? response.size() - 3 : 0;
+        total += size;
+        response.append(buffer.data(), size);
+        for (auto marker = response.find(delimiter, search); marker != std::string::npos;
+             marker = response.find(delimiter))
+        {
+            const auto end = marker + delimiter.size();
+            const auto head = std::string_view(response).substr(0, end);
+            const auto status = connect_status(head);
+            if (status == 101)
+            {
+                http::response incoming{.status = status, .body = {}, .headers = upgrade_fields(head)};
+                http::datagram_access::validate(incoming);
+                if (!head.starts_with("HTTP/1.1 ") || !has_connect_udp_upgrade(incoming.headers))
+                {
+                    throw http::protocol_error("invalid CONNECT-UDP Upgrade response");
+                }
+                transport.replay(std::string_view(response).substr(end));
+                co_return http::datagram_tunnel(http::tunnel::own(std::move(transport)));
+            }
+            if (status / 100 != 1)
+            {
+                throw std::system_error(
+                    make_error_code(reply::denied),
+                    "CONNECT-UDP returned " + std::to_string(status)
+                );
+            }
+            response.erase(0, end);
+        }
+    }
+    throw std::length_error("CONNECT-UDP response exceeds 16 KiB");
+}
+
+#ifdef PACE_HAS_HTTP3
+namespace
+{
+task<quic::connection> dial_masque(const address& peer, const quic::context* trust)
+{
+    std::optional<quic::context> defaults;
+    if (!trust)
+    {
+        defaults.emplace();
+        defaults->set_alpn_protocols({"h3"});
+        trust = &*defaults;
+    }
+    const auto url = http::http_url::parse_url("https://" + connect_authority(peer));
+    co_return co_await http3::connect_url(this_context(), *trust, url);
+}
+} // namespace
+#endif
+
+task<udp_association> chain::associate(address destination) const
+{
+    if (hops_.empty() || hops_.back().scheme.starts_with("socks5"))
+    {
+        co_return co_await associate();
+    }
+
+    const auto& hop = hops_.back();
+    if (hop.scheme == "http")
+    {
+        throw std::system_error(
+            make_error_code(reply::command_unsupported),
+            "CONNECT-UDP requires https:// or masque://"
+        );
+    }
+    const connect_udp_template uri(
+        connect_udp_path.empty() ? default_connect_udp_template : std::string_view(connect_udp_path)
+    );
+    http::request request{
+        .method = "CONNECT",
+        .target = uri.expand(destination),
+        .version = {},
+        .body = {},
+        .connect_protocol = "connect-udp"
+    };
+    if (hop.login)
+    {
+        request.headers.push_back({"Proxy-Authorization", "Basic " + basic(*hop.login), true});
+    }
+    const auto authority = connect_authority(hop.proxy);
+    if (hop.scheme == "masque")
+    {
+#ifdef PACE_HAS_HTTP3
+        if (hops_.size() != 1)
+        {
+            throw std::invalid_argument("masque:// requires a direct HTTP/3 proxy hop");
+        }
+        const auto expires = deadline::after(limits.request);
+        auto transport = co_await with_deadline(expires, dial_masque(hop.proxy, quic_trust));
+        udp::endpoint local{"127.0.0.1", 0};
+#ifdef PACE_QUIC_NATIVE
+        local = transport.local_endpoint();
+#endif
+        auto connection = std::make_shared<http3::connection>(std::move(transport), authority);
+        auto tunnel = co_await with_deadline(expires, connection->open_datagrams(std::move(request)));
+        co_return udp_association(
+            std::make_shared<udp_association::masque_state>(
+                std::move(connection),
+                std::move(tunnel),
+                std::move(destination),
+                std::move(local)
+            )
+        );
+#else
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported), "masque:// requires HTTP/3");
+#endif
+    }
+
+    const auto expires = deadline::after(limits.request);
+    auto prior = co_await with_deadline(expires, establish(hops_.size() - 1, command::connect, hop.proxy, {}));
+    auto& transport = prior.transport;
+    co_await with_deadline(expires, transport.start_proxy_tls(hop.proxy.host, trust, negotiate_http2, false));
+    const auto socket = transport.local_endpoint();
+    udp::endpoint local{socket.address, socket.port, socket.family, socket.scope_id};
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+    if (transport.selected_protocol() == "h2")
+    {
+        auto connection = std::make_shared<http2::connection>(
+            http::tunnel::own(std::move(transport)),
+            authority,
+            http2::limits{},
+            true
+        );
+        auto tunnel = co_await with_deadline(expires, connection->open_datagrams(std::move(request)));
+        co_return udp_association(
+            std::make_shared<udp_association::masque_state>(
+                std::move(connection),
+                std::move(tunnel),
+                std::move(destination),
+                std::move(local)
+            )
+        );
+    }
+#endif
+    auto tunnel = co_await with_deadline(expires, upgrade_udp(std::move(transport), authority, request));
+    co_return udp_association(
+        std::make_shared<udp_association::masque_state>(
+            std::shared_ptr<void>{},
+            std::move(tunnel),
+            std::move(destination),
+            std::move(local)
+        )
+    );
+}
+
 task<udp_association> chain::associate() const
 {
     if (hops_.empty())
     {
         throw std::invalid_argument("UDP ASSOCIATE requires a SOCKS5 proxy");
+    }
+    if (std::ranges::any_of(hops_, [](const auto& hop) { return !hop.scheme.starts_with("socks5"); }))
+    {
+        throw std::system_error(make_error_code(reply::command_unsupported), "CONNECT-UDP requires a UDP destination");
     }
     std::vector<connection> controls;
     for (std::size_t i = 0; i < hops_.size(); ++i)

@@ -1,4 +1,4 @@
-<!-- source-hash: 1e015bc2b716 -->
+<!-- source-hash: 2cc919c1242a -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -21,7 +21,7 @@ CONNECT 校验状态行与全部头字段，临时应答与最终应答的头部
 嵌套的 `client` 字段可设置上下文、截止时间、取消、TLS 信任和首跳套接字选项。HTTP/1 客户端选项和 HTTP/2、
 HTTP/3 的 URL limits 均接受 `.proxy = &chain`。WebSocket 可调用 `websocket::connect(peer, authority, {.proxy = chain})`。
 客户端的超时、截止时间和取消令牌同时覆盖建隧道和 Upgrade 握手。
-HTTP/3 通过 SOCKS UDP 关联通信，沿途各跳都必须支持 UDP ASSOCIATE。
+HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 
 空链表示直连。调用 `chain::from_environment(destination, secure)` 或启用统一客户端的环境代理选项时，
 才读取环境变量。HTTPS 目标先查 HTTPS_PROXY，HTTP 目标先查 HTTP_PROXY，然后都查 ALL_PROXY。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
@@ -33,7 +33,7 @@ HTTP/3 通过 SOCKS UDP 关联通信，沿途各跳都必须支持 UDP ASSOCIATE
 请求。代理 URL 含凭据时附带 Basic 代理认证。用于转发的最后一跳 HTTPS 代理只协商 HTTP/1.1，前面的代理跳仍用于建立
 通往最后一跳的隧道。
 
-统一 `http::client` 同样支持代理链，HTTP/3 经 SOCKS UDP 关联发送。设定
+统一 `http::client` 同样支持代理链，HTTP/3 可经 SOCKS UDP 关联或 CONNECT-UDP 发送。设定
 `server_options::upstream_proxy_protocol` 可在 SOCKS 服务端的出站 CONNECT 流上发送 PROXY 头部。
 监听器接收可信 PROXY 头部时，`access_request::source` 为所报告的客户端地址。
 [统一客户端](../http/clients.zh.md) · [PROXY 协议](../net/tcp.zh.md)
@@ -111,3 +111,18 @@ TCP 中继会排队等待，每个连接的每个方向最多有一次待写入�
 连接被拒、超时、不支持的操作及不支持的地址族。`to_reply` 将等价的系统错误映射回应答码，其他错误返回一般失败。
 协程操作在失败时抛出异常，可配合 `pace::as_result`。流和借用的缓冲区在操作期间必须有效且不得移动。
 TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操作。
+
+
+## CONNECT-UDP
+
+`chain::associate(target)` 可在末跳 HTTPS 代理上建立 CONNECT-UDP 隧道，也可使用单独的
+`masque://` 跳点（HTTP/3，默认端口 443）。可通过前置 TCP 跳点连接末跳 HTTPS 代理。
+对于 SOCKS 链路，`associate(target)` 和 `associate()` 都建立 UDP ASSOCIATE 链路。CONNECT-UDP
+关联同样支持 `send_to`、`receive_from` 和 `close`，调用 `send_to` 时须指定原目标。
+`max_payload_size()` 返回隧道上限，发送超限时抛出 `std::length_error`。
+
+`connect_udp_template` 展开和解析配置的路径和查询串。服务端使用 `connect_udp(options)`，
+处理器副本共享会话上限。目标有误时返回 400，策略拒绝时返回 403，认证失败时返回 407，
+目标不可用或 DNS 解析失败时返回 502，达到会话上限时返回 503。默认拒绝授权。
+`udp_dns_transport(chain)` 可为显式配置服务器地址的 DNS 解析器提供 UDP 上游。
+见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

@@ -1,4 +1,4 @@
-<!-- source-hash: 3a31f9fca2e1 -->
+<!-- source-hash: be9111eaae2b -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -316,3 +316,9 @@ struct cache_statistics
 如果请求 authority 与 QUIC SNI 指向不同的虚拟主机，路由器返回 421。流式 CONNECT 路由可使用
 `body_writer::accept_tunnel()` 接受双工隧道。
 [HTTP/3 参考](../http3/README.zh.md)
+
+## CONNECT-UDP
+
+将 `proxy::connect_udp(options)` 挂载到 HTTP 路由器，即可通过 HTTP/1.1 Upgrade 或 HTTP/2、HTTP/3 的扩展
+CONNECT 转发 UDP。处理器在接受隧道前检查目标，调用配置的授权策略，并完成解析和 UDP 套接字绑定。
+见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

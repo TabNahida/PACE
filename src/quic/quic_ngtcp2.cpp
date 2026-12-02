@@ -41,7 +41,8 @@ namespace
 using clock = std::chrono::steady_clock;
 using address = net::socket_address;
 constexpr std::size_t stream_window = std::size_t{256} * 1024, connection_window = std::size_t{4} * 1024 * 1024;
-constexpr std::size_t cid_size = 18, packet_size = 1200, batch_size = 64;
+constexpr std::size_t cid_size = 18, packet_size = 1350, batch_size = 64;
+constexpr std::size_t datagram_queue_limit = 128;
 
 ngtcp2_tstamp timestamp()
 {
@@ -140,6 +141,7 @@ struct configuration
     SSL_CTX* ssl = nullptr;
     role mode;
     std::vector<unsigned char> alpn;
+    std::size_t datagram_limit = 65527;
 
     explicit configuration(role value, bool native_only = false)
         : mode(value)
@@ -310,6 +312,10 @@ struct connection_state : std::enable_shared_from_this<connection_state>
     std::vector<std::string> cids;
     std::map<int64_t, std::unique_ptr<stream_buffer>> streams;
     std::deque<int64_t> incoming;
+    std::deque<std::vector<std::byte>> received_datagrams, sending_datagrams;
+    std::size_t udp_payload_limit = packet_size;
+    std::uint16_t mtu_probe = packet_size;
+    bool reading_datagram = false;
     uint64_t pending_bytes = 0, remote_bidi_limit = 64;
     int64_t last_stream = -1;
     io_context::timer_handle timer;
@@ -618,6 +624,20 @@ ngtcp2_callbacks connection_state::callbacks()
     };
     cb.stream_open = [](ngtcp2_conn*, int64_t id, void* data)
     { return callback(data, [&](auto& self) { self.get_stream(id, true); }); };
+    cb.recv_datagram = [](ngtcp2_conn*, uint32_t, const uint8_t* bytes, size_t size, void* data)
+    {
+        return callback(
+            data,
+            [&](auto& self)
+            {
+                if (self.received_datagrams.size() < datagram_queue_limit)
+                {
+                    const auto* first = reinterpret_cast<const std::byte*>(bytes);
+                    self.received_datagrams.emplace_back(first, first + size);
+                }
+            }
+        );
+    };
     cb.recv_stream_data =
         [](ngtcp2_conn*, uint32_t flags, int64_t id, uint64_t, const uint8_t* bytes, size_t size, void* data, void*)
     {
@@ -702,9 +722,26 @@ void connection_state::init(
     ngtcp2_settings settings;
     ngtcp2_settings_default(&settings);
     settings.initial_ts = timestamp();
-    settings.max_tx_udp_payload_size = packet_size;
-    settings.no_tx_udp_payload_size_shaping = 1;
+    settings.max_tx_udp_payload_size = udp_payload_limit;
     settings.no_pmtud = 1;
+    if (udp_payload_limit > 1200)
+    {
+        try
+        {
+            owner->socket.set_dont_fragment(true);
+            mtu_probe = static_cast<std::uint16_t>(udp_payload_limit);
+            settings.pmtud_probes = &mtu_probe;
+            settings.pmtud_probeslen = 1;
+            settings.no_pmtud = 0;
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::operation_not_supported && error.code() != std::errc::no_protocol_option)
+            {
+                throw;
+            }
+        }
+    }
     // Bound incomplete handshakes even when the application is not accepting.
     settings.handshake_timeout = initial ? 10 * NGTCP2_SECONDS : UINT64_MAX;
     ngtcp2_transport_params params;
@@ -717,6 +754,8 @@ void connection_state::init(
     params.active_connection_id_limit = 2;
     params.disable_active_migration = 1;
     params.max_idle_timeout = 30 * NGTCP2_SECONDS;
+    params.max_udp_payload_size = udp_payload_limit;
+    params.max_datagram_frame_size = owner->config->datagram_limit;
     if (initial)
     {
         params.original_dcid = original ? *original : initial->dcid;
@@ -952,6 +991,12 @@ bool connection_state::transmit()
             packet_length = 0;
             return true;
         }
+        if (errno == EMSGSIZE)
+        {
+            // A probe above the path MTU is ordinary packet loss.
+            packet_length = 0;
+            return true;
+        }
         if (errno == EINTR)
         {
             continue;
@@ -964,6 +1009,31 @@ bool connection_state::transmit()
         throw std::system_error(errno, std::generic_category(), "QUIC UDP send");
     }
     return true;
+}
+
+static ngtcp2_ssize write_datagram(connection_state& state, ngtcp2_path& path, ngtcp2_tstamp now)
+{
+    auto& data = state.sending_datagrams.front();
+    ngtcp2_vec vector{reinterpret_cast<std::uint8_t*>(data.data()), data.size()};
+    int accepted = 0;
+    const auto length = ngtcp2_conn_writev_datagram(
+        state.conn,
+        &path,
+        nullptr,
+        state.packet.data(),
+        state.packet.size(),
+        &accepted,
+        0,
+        0,
+        &vector,
+        1,
+        now
+    );
+    if (accepted || length == NGTCP2_ERR_INVALID_ARGUMENT)
+    {
+        state.sending_datagrams.pop_front();
+    }
+    return length == NGTCP2_ERR_INVALID_ARGUMENT ? 0 : length;
 }
 
 void connection_state::flush()
@@ -996,7 +1066,11 @@ void connection_state::flush()
             can_send_stream = !native->engine.connected() || native->engine.early_data_accepted();
         }
 #endif
-        while (can_send_stream && candidates--)
+        if (connected && produced % 2 == 0 && !sending_datagrams.empty())
+        {
+            length = write_datagram(*this, path.path, now);
+        }
+        while (!length && can_send_stream && candidates--)
         {
             if (it == streams.end())
             {
@@ -1061,6 +1135,10 @@ void connection_state::flush()
                 continue;
             }
             break;
+        }
+        if (!length && connected && produced % 2 != 0 && !sending_datagrams.empty())
+        {
+            length = write_datagram(*this, path.path, now);
         }
         if (!length)
         {
@@ -1458,6 +1536,15 @@ crypto::certificate_chain read_certificates(const std::string& path)
 } // namespace
 #endif
 
+void context::set_max_datagram_frame_size(std::size_t bytes)
+{
+    if (bytes > 65527)
+    {
+        throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
+    }
+    state_->datagram_limit = bytes;
+}
+
 void context::load_verify_file(const std::string& path)
 {
 #ifdef PACE_HAS_NATIVE_TLS
@@ -1685,6 +1772,85 @@ io_context& connection::context() const noexcept
 bool connection::is_open() const noexcept
 {
     return state_ && state_->open && state_->owner->open && !state_->owner->io.stopped();
+}
+
+bool connection::datagrams_negotiated() const noexcept
+{
+    const auto* peer = state_->conn ? ngtcp2_conn_get_remote_transport_params2(state_->conn) : nullptr;
+    return peer && peer->max_datagram_frame_size && state_->owner->config->datagram_limit;
+}
+
+std::size_t connection::max_datagram_size() const
+{
+    state_->check();
+    const auto* peer = ngtcp2_conn_get_remote_transport_params2(state_->conn);
+    if (!peer || peer->max_datagram_frame_size < 3)
+    {
+        return 0;
+    }
+    // Allow for the short header, packet number, tag and DATAGRAM type and length.
+    constexpr std::size_t packet_overhead = 64;
+    const auto limit = ngtcp2_conn_get_path_max_tx_udp_payload_size2(state_->conn);
+    return std::min<std::uint64_t>(limit - packet_overhead, peer->max_datagram_frame_size - 3);
+}
+
+void connection::send_datagram(std::span<const std::byte> data)
+{
+    const auto limit = max_datagram_size();
+    if (!limit)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    if (data.size() > limit)
+    {
+        throw std::length_error("QUIC DATAGRAM too large");
+    }
+    if (state_->sending_datagrams.size() >= datagram_queue_limit)
+    {
+        throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
+    }
+    state_->sending_datagrams.emplace_back(data.begin(), data.end());
+    state_->schedule();
+}
+
+std::optional<std::vector<std::byte>> connection::try_receive_datagram()
+{
+    if (state_->received_datagrams.empty())
+    {
+        return {};
+    }
+    auto bytes = std::move(state_->received_datagrams.front());
+    state_->received_datagrams.pop_front();
+    return bytes;
+}
+
+task<std::vector<std::byte>> connection::receive_datagram()
+{
+    auto state = state_;
+    state->check();
+    if (!state->owner->config->datagram_limit)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+    const guard operation(state->reading_datagram);
+    while (state->received_datagrams.empty())
+    {
+        co_await state->events.wait();
+        state->check();
+    }
+    auto bytes = std::move(state->received_datagrams.front());
+    state->received_datagrams.pop_front();
+    co_return bytes;
+}
+
+std::optional<udp::endpoint> connection::observed_peer() const
+{
+    return net::socket_endpoint<udp::endpoint>(state_->remote.data(), state_->remote.length);
+}
+
+void connection::limit_udp_payload(std::size_t size)
+{
+    state_->udp_payload_limit = std::clamp(size, std::size_t{1200}, packet_size);
 }
 
 std::string connection::server_name() const

@@ -51,6 +51,10 @@ public:
     udp_association(const udp_association&) = delete;
     udp_association& operator=(const udp_association&) = delete;
     udp::endpoint local_endpoint() const;
+    /// The maximum unfragmented CONNECT-UDP payload, or 65507 for SOCKS with reassembly.
+    std::size_t max_payload_size() const;
+    /// True when this association sends HTTP/3 datagrams as QUIC DATAGRAM frames.
+    bool uses_quic_datagrams() const;
     task<std::size_t> send_to(std::span<const std::byte> bytes, address target, std::size_t mtu = 65507);
     task<datagram> receive_from();
     void close() noexcept;
@@ -63,6 +67,9 @@ private:
         std::optional<udp::socket> socket
     );
     udp_association(std::vector<connection> controls, bool resolve_local, udp::socket socket, udp::endpoint relay);
+    struct masque_state;
+    explicit udp_association(std::shared_ptr<masque_state> tunnel);
+    std::shared_ptr<masque_state> masque_;
     struct state;
     std::shared_ptr<state> state_;
 };

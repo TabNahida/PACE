@@ -67,7 +67,7 @@ struct engine::state
     callbacks cb;
     limits bounds;
     bool server;
-    bool connect = false, draining = false, got_settings = false;
+    bool connect = false, peer_datagrams = false, draining = false, got_settings = false;
     std::size_t consumed_data = 0, priority_bytes = 0;
     std::exception_ptr failure;
     std::map<stream_id, section> sections{};
@@ -114,6 +114,7 @@ struct engine::state
         settings.qpack_max_dtable_capacity = 0;
         settings.qpack_encoder_max_dtable_capacity = 0;
         settings.qpack_blocked_streams = 0;
+        settings.h3_datagram = static_cast<std::uint8_t>(bounds.enable_datagrams);
         settings.enable_connect_protocol = static_cast<std::uint8_t>(server);
         check(
             server ? nghttp3_conn_server_new(&native, &callbacks, &settings, nullptr, this)
@@ -286,6 +287,7 @@ struct engine::state
         auto& self = *static_cast<state*>(pointer);
         self.got_settings = true;
         self.connect = settings->enable_connect_protocol != 0;
+        self.peer_datagrams = settings->h3_datagram != 0;
         return 0;
     }
 
@@ -349,6 +351,10 @@ struct engine::state
                 if (!read_varint(payload, id) || !read_varint(payload, value))
                 {
                     throw connection_error(frame_error, "HTTP/3 truncated setting");
+                }
+                if (id == datagram_setting && value > 1)
+                {
+                    throw connection_error(settings_error, "HTTP/3 invalid DATAGRAM setting");
                 }
                 if (!ids.insert(id).second)
                 {
@@ -535,6 +541,11 @@ bool engine::settings_received() const noexcept
 bool engine::extended_connect() const noexcept
 {
     return state_->connect;
+}
+
+bool engine::datagrams() const noexcept
+{
+    return state_->bounds.enable_datagrams && state_->peer_datagrams;
 }
 
 bool engine::blocked_input(stream_id) const

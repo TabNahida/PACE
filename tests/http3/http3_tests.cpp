@@ -1827,6 +1827,28 @@ void priority_update(std::string& output, std::uint64_t id, std::string_view val
 }
 } // namespace
 
+TEST_CASE("HTTP/3 DATAGRAM requires both SETTINGS and rejects a value greater than one")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    for (const bool local : {false, true})
+    {
+        for (const bool peer : {false, true})
+        {
+            pace::http3::limits bounds;
+            bounds.enable_datagrams = local;
+            engine conn(true, bounds, &calls, calls.get());
+            conn.bind({3, 7, 11});
+            CHECK_FALSE(conn.datagrams());
+            (void)conn.read(2, bytes({0, 4, 2, 0x33, static_cast<std::uint8_t>(peer)}), false);
+            CHECK(conn.datagrams() == (local && peer));
+        }
+    }
+    engine conn(true, {}, &calls, calls.get());
+    conn.bind({3, 7, 11});
+    CHECK(frame_error_for(conn, 2, bytes({0, 4, 2, 0x33, 2})) == settings_error);
+}
+
 TEST_CASE("HTTP/3 ignores delayed priorities for retired requests and validates future IDs")
 {
     using namespace pace::http3::wire;

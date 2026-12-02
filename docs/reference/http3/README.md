@@ -343,4 +343,11 @@ The server accepts MAX_PUSH_ID. Server push, HTTP Datagrams and WebTransport are
 
 ## Proxy connections
 
-Set `.proxy = &chain` in the URL client limits to carry QUIC datagrams through SOCKS5 UDP ASSOCIATE. Each hop must support UDP. [Proxy options](../proxy/README.md)
+Set `.proxy = &chain` in the URL client limits to carry QUIC packets through SOCKS5 UDP ASSOCIATE or
+CONNECT-UDP. The tunnel must carry at least 1,200 bytes of UDP payload. [Proxy options](../proxy/README.md)
+
+`connection::open_datagrams(request)` opens an extended CONNECT that carries RFC 9297 HTTP Datagrams.
+Use `body_writer::accept_datagrams()` in the streaming handler. Both HTTP/3 engines negotiate
+`SETTINGS_H3_DATAGRAM` with the peer when the QUIC transport supports DATAGRAM. Set
+`limits::enable_datagrams = false` to use capsules. Both sides can receive DATAGRAM capsules on the stream.
+`max_payload_size()` accounts for the Quarter Stream ID on QUIC DATAGRAM. See [CONNECT-UDP](../../guides/connect-udp.md).

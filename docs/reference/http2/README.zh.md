@@ -1,4 +1,4 @@
-<!-- source-hash: d23448624457 -->
+<!-- source-hash: 8da67947eff6 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -332,3 +332,9 @@ HTTP/2 流式应答可以在交换末尾发送确定的 trailer。例如，写�
 ## 代理连接
 
 在 URL 客户端的 limits 中设置 `.proxy = &chain` 即可通过 TCP 隧道使用 HTTP/2。HTTPS 请求在隧道内验证源站。 [代理选项](../proxy/README.zh.md)
+
+## 数据报隧道
+
+对端启用 `SETTINGS_ENABLE_CONNECT_PROTOCOL` 后，`connection::open_datagrams(request)` 可以打开扩展 CONNECT。
+流式处理器用 `body_writer::accept_datagrams()` 接受隧道。HTTP/2 在请求流上用 DATAGRAM Capsule
+承载 HTTP 数据报。每个 Capsule 的值最多 65,528 字节，未知类型会被跳过。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

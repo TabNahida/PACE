@@ -69,7 +69,7 @@ struct configuration
     role mode{};
     std::vector<std::uint32_t> versions{wire::v1, wire::v2};
     std::uint32_t initial_version = wire::v1;
-    std::size_t datagram_limit = base_mtu;
+    std::size_t datagram_limit = 65527;
     std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
     std::optional<std::uint32_t> initial_max_path_id;
     bool retry = false, disable_migration = false;

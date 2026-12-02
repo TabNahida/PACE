@@ -71,7 +71,7 @@ ports should share a counter or other mutable data. The `encode` and `decode` ho
 the UDP payload or return false to discard it.
 
 Native connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or listening,
-`context::set_max_datagram_frame_size(n)` sets the receive limit including framing (default 1200,
+`context::set_max_datagram_frame_size(n)` sets the receive limit including framing (default 65,527 bytes,
 zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget.
 `send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one owned message.
 The sender applies congestion control and pacing. Loss is final. Each queue holds up to 128 messages.
@@ -206,8 +206,8 @@ After handshake confirmation, the native transport probes each validated path wi
 padded to an exact UDP payload size. Only an ACK covering that packet number in the probed path’s number space confirms the size.
 `connection.statistics().path_mtu` reports the current UDP payload limit in bytes, excluding IP and
 UDP headers. `connection.max_datagram_size()` uses the largest eligible path MTU and accounts for QUIC framing and the peer's
-DATAGRAM limit. Set `context::set_max_datagram_frame_size(4096)` on the receiver before connecting
-or listening to allow the sender to use payloads larger than the default frame limit of 1200.
+DATAGRAM limit. Set `context::set_max_datagram_frame_size(n)` on the receiver before connecting
+or listening to change that receive frame limit.
 
 Each new path starts at 1200 bytes. PACE caps its search at 1472 bytes on IPv4 and 1452 on IPv6,
 subject to the peer's UDP payload limit. Three missed probes narrow the search. A result below the
@@ -665,3 +665,13 @@ context before connecting or listening.
 - [Runnable example](../../../examples/tutorial_quic.cpp)
 - [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000), [ngtcp2 programmer's guide](https://nghttp2.org/ngtcp2/programmers-guide.html),
   [OpenSSL QUIC](https://docs.openssl.org/3.5/man7/openssl-quic/)
+
+## QUIC through CONNECT-UDP
+
+An HTTP/3 URL client can send QUIC packets to the origin through a `proxy::chain` ending with a CONNECT-UDP
+hop. The native QUIC transport uses injected packet I/O, while the other backends use a context-local UDP
+bridge. PACE fails the connection with `message_size` if the tunnel cannot carry a 1,200-byte UDP payload.
+
+The native and ngtcp2 transports support RFC 9221 DATAGRAM. The OpenSSL 3.5 transport uses HTTP capsules
+for CONNECT-UDP and leaves the accepted connection's peer address unavailable to the authorization callback.
+See [CONNECT-UDP](../../guides/connect-udp.md).

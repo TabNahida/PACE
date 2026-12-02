@@ -445,6 +445,10 @@
           "requires": null
         },
         {
+          "name": "pace::http::datagram_tunnel",
+          "requires": null
+        },
+        {
           "name": "pace::http::tunnel",
           "requires": null
         }
@@ -1439,6 +1443,26 @@
         },
         {
           "name": "pace::proxy::command",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::connect_udp",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::connect_udp_options",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::connect_udp_template",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::default_connect_udp_template",
+          "requires": null
+        },
+        {
+          "name": "pace::proxy::udp_dns_transport",
           "requires": null
         },
         {

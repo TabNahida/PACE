@@ -74,7 +74,10 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/quic/wire_tests.cpp"), path.join(pace_root, "tests/quic/engine_tests.cpp"),
                           path.join(pace_root, "tests/quic/load_balancer_tests.cpp"))
             end
-            if name == "proxy" and has_config("socks5_gssapi") then add_includedirs(path.join(pace_root, "src")) end
+            if name == "proxy" then
+                add_files(path.join(pace_root, "tests/proxy/connect_udp_tests.cpp"))
+                add_includedirs(path.join(pace_root, "src"))
+            end
             use_doctest()
             add_deps("pace")
             if name == "network" and not has_config("http1") then add_defines("PACE_CORE_ONLY_TESTS") end
@@ -177,5 +180,14 @@ if has_config("tests") and native_quic and has_config("http3") and not is_plat("
         set_kind("binary")
         add_files(path.join(pace_root, "tests/interop/quic/endpoint.cpp"))
         add_deps("pace_http3")
+    target_end()
+end
+
+
+if has_config("tests") and has_config("http3") and (has_config("proxy") or has_config("socks5_gssapi")) then
+    target("pace_masque_peer")
+        set_kind("binary")
+        add_files(path.join(pace_root, "tests/interop/masque_peer.cpp"))
+        add_deps("pace_proxy")
     target_end()
 end

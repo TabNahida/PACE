@@ -493,6 +493,22 @@ void connection::send_datagram(std::span<const std::byte> data)
     state_->schedule();
 }
 
+bool connection::datagrams_negotiated() const noexcept
+{
+    return state_->local.max_datagram_frame_size && state_->remote.max_datagram_frame_size;
+}
+
+std::optional<std::vector<std::byte>> connection::try_receive_datagram()
+{
+    if (state_->datagrams.empty())
+    {
+        return std::nullopt;
+    }
+    auto result = std::move(state_->datagrams.front());
+    state_->datagrams.pop_front();
+    return result;
+}
+
 task<std::vector<std::byte>> connection::receive_datagram()
 {
     auto state = state_;

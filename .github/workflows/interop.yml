@@ -218,6 +218,10 @@ jobs:
           xmake-version: '3.1.1'
           package-cache: true
           package-cache-key: http3-interop
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: tests/interop/masque_go/go.sum
       - name: Install pinned h3spec and build both PACE HTTP/3 backends
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
@@ -226,12 +230,19 @@ jobs:
           chmod +x "$RUNNER_TEMP/bin/h3spec"
           echo "PACE_INTEROP_H3SPEC=$RUNNER_TEMP/bin/h3spec" >> "$GITHUB_ENV"
           for backend in nghttp3 native; do
-            xmake f -P . -c -m release --quic_backend=native --http3=y --http3_backend="$backend" --tests=y --examples=n -o "build/h3-$backend" -y
+            xmake f -P . -c -m release --quic_backend=native --http3=y --http3_backend="$backend" --proxy=y --tests=y --examples=n -o "build/h3-$backend" -y
             xmake build -P . -y pace_interop_server
+            xmake build -P . -y pace_masque_peer
           done
           xmake build -P . -y pace_quic_interop_endpoint
       - name: Run all HTTP/3 h3spec cases with no skips
         run: python3 tests/interop/run_interop.py --build-dir build/h3-native --suites h3spec --require h3spec
+      - name: Exchange CONNECT-UDP datagrams with masque-go in both directions
+        run: |
+          (cd tests/interop/masque_go && go build -mod=readonly -o "$GITHUB_WORKSPACE/build/masque_go" .)
+          for backend in native nghttp3; do
+            python3 tests/interop/masque_peers.py "build/h3-$backend/linux/x86_64/release/pace_masque_peer" build/masque_go
+          done
       - name: Build curl 8.17.0 with HTTP/3
         run: |
           curl -fsSL https://curl.se/download/curl-8.17.0.tar.xz -o "$RUNNER_TEMP/curl.tar.xz"

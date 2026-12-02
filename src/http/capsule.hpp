@@ -1,0 +1,151 @@
+#pragma once
+
+#include <pace/http/types.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+
+namespace pace::http
+{
+inline constexpr std::size_t capsule_payload_limit = 65528;
+inline constexpr std::uint64_t datagram_capsule = 0;
+
+inline std::size_t varint_size(std::uint64_t value)
+{
+    if (value < (1ULL << 6))
+    {
+        return 1;
+    }
+    if (value < (1ULL << 14))
+    {
+        return 2;
+    }
+    return value < (1ULL << 30) ? 4 : 8;
+}
+
+inline std::size_t varint_size(char first)
+{
+    return std::size_t{1} << (static_cast<unsigned char>(first) >> 6);
+}
+
+inline void append_varint(std::string& output, std::uint64_t value)
+{
+    const auto size = varint_size(value);
+    const auto start = output.size();
+    output.resize(start + size);
+    for (std::size_t i = size; i > 0; --i)
+    {
+        output[start + i - 1] = static_cast<char>(value & 0xff);
+        value >>= 8;
+    }
+    output[start] = static_cast<char>(static_cast<unsigned char>(output[start]) | ((std::bit_width(size) - 1) << 6));
+}
+
+inline std::optional<std::uint64_t> take_varint(std::string_view& input)
+{
+    if (input.empty() || input.size() < varint_size(input.front()))
+    {
+        return {};
+    }
+    const auto size = varint_size(input.front());
+    std::uint64_t result = static_cast<unsigned char>(input.front()) & 0x3f;
+    for (std::size_t i = 1; i < size; ++i)
+    {
+        result = (result << 8) | static_cast<unsigned char>(input[i]);
+    }
+    input.remove_prefix(size);
+    return result;
+}
+
+// A known type retains only its own value. Unknown values are skipped incrementally.
+class capsule_parser
+{
+public:
+    using type_filter = bool (*)(std::uint64_t);
+
+    explicit capsule_parser(type_filter accepts = is_datagram)
+        : accepts_(accepts)
+    {
+    }
+
+    template <class Dispatch>
+    void feed(std::string_view input, Dispatch dispatch)
+    {
+        while (!input.empty())
+        {
+            if (phase_ != phase::value)
+            {
+                const auto size = used_ ? varint_size(header_.front()) : varint_size(input.front());
+                const auto count = std::min(size - used_, input.size());
+                std::copy_n(input.begin(), count, header_.begin() + static_cast<std::ptrdiff_t>(used_));
+                input.remove_prefix(count);
+                used_ += count;
+                if (used_ != size)
+                {
+                    break;
+                }
+                auto encoded = std::string_view(header_.data(), size);
+                const auto value = take_varint(encoded).value();
+                used_ = 0;
+                if (phase_ == phase::type)
+                {
+                    type_ = value;
+                    phase_ = phase::length;
+                    continue;
+                }
+                if (value > capsule_payload_limit)
+                {
+                    throw protocol_error("HTTP capsule exceeds the payload limit");
+                }
+                remaining_ = static_cast<std::size_t>(value);
+                collect_ = accepts_(type_);
+                phase_ = phase::value;
+            }
+            const auto count = std::min(remaining_, input.size());
+            if (collect_)
+            {
+                value_.append(input.substr(0, count));
+            }
+            input.remove_prefix(count);
+            remaining_ -= count;
+            if (!remaining_)
+            {
+                phase_ = phase::type;
+                if (collect_)
+                {
+                    dispatch(type_, std::exchange(value_, {}));
+                }
+            }
+        }
+    }
+
+    void finish() const
+    {
+        if (phase_ != phase::type || used_)
+        {
+            throw protocol_error("truncated HTTP capsule");
+        }
+    }
+
+private:
+    static bool is_datagram(std::uint64_t type)
+    {
+        return type == datagram_capsule;
+    }
+
+    type_filter accepts_;
+    bool collect_ = false;
+    enum class phase
+    {
+        type,
+        length,
+        value
+    };
+    phase phase_ = phase::type;
+    std::array<char, 8> header_{};
+    std::size_t used_ = 0, remaining_ = 0;
+    std::uint64_t type_ = 0;
+    std::string value_;
+};
+} // namespace pace::http

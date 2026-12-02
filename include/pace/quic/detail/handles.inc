@@ -17,9 +17,10 @@ public:
     /// Creates a configuration for `mode` with the system trust store and ALPN `{"pace-quic"}`.
     /// Throws std::invalid_argument for an invalid role, std::system_error(protocol_error) if TLS initialization fails.
     explicit context(role mode = role::client);
-#ifdef PACE_QUIC_NATIVE
     /// Largest incoming DATAGRAM frame in bytes, including framing. Zero disables reception.
+    /// A backend without DATAGRAM support rejects a nonzero limit.
     void set_max_datagram_frame_size(std::size_t bytes);
+#ifdef PACE_QUIC_NATIVE
     void set_version(std::uint32_t version);
     void set_idle_timeout(std::chrono::milliseconds timeout);
     void set_versions(std::vector<std::uint32_t> versions);
@@ -142,10 +143,6 @@ public:
     transport_statistics statistics() const;
     /// Query an established connection by path ID. Returns nullopt for unknown, validating or abandoned paths.
     std::optional<path_statistics> statistics(std::uint32_t path_id) const;
-    std::size_t max_datagram_size() const;
-    /// Queue one unreliable application message. A full send queue reports no_buffer_space.
-    void send_datagram(std::span<const std::byte> data);
-    task<std::vector<std::byte>> receive_datagram();
     bool can_update_keys() const noexcept;
     void update_keys();
     void rotate_connection_id();
@@ -243,6 +240,11 @@ public:
     bool ech_accepted() const noexcept;
     bool early_data_accepted() const noexcept;
 #endif
+    /// Largest sendable DATAGRAM payload, or zero when the peer did not offer DATAGRAM.
+    std::size_t max_datagram_size() const;
+    /// Queue one unreliable application message. A full send queue reports no_buffer_space.
+    void send_datagram(std::span<const std::byte> data);
+    task<std::vector<std::byte>> receive_datagram();
     /// Opens a stream, waiting while the peer's stream limit is reached.
     task<stream> open_stream(stream_type type = stream_type::bidirectional);
     /// Waits for the next stream the peer opened. A stream becomes visible when its first data or FIN arrives.
@@ -260,6 +262,12 @@ public:
 private:
     friend struct ::pace::quic::quic_driver;
     std::string server_name() const;
+    bool datagrams_negotiated() const noexcept;
+    std::optional<std::vector<std::byte>> try_receive_datagram();
+#ifndef PACE_QUIC_NATIVE
+    std::optional<udp::endpoint> observed_peer() const;
+    void limit_udp_payload(std::size_t size);
+#endif
     std::uint64_t peer_bidi_limit() const;
     bool close_gracefully(std::uint64_t application_error);
     /// Opens a stream without suspending; nullopt while the peer's stream limit is reached.
