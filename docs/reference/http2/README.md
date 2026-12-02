@@ -73,10 +73,12 @@ the transport's `io_context`.
 Call `co_await connection.request(request)` for an owned response. Concurrent callers get independent
 streams on the same connection. Requests wait for an available stream slot, and cancelling one request
 resets its stream. The connection does not replay requests. `close_gracefully()` declines new work, waits
-for outstanding streams and sends GOAWAY. Pass a timeout to control how long it waits for the transport
-peer after sending the local close. The default is 100 ms. Zero sends only the local close.
+for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Pass a
+timeout to control how long it waits for the transport peer after sending the local close. The default is
+100 ms. Zero sends only the local close.
 `close()` cancels outstanding calls and closes the connection, including after a peer GOAWAY. GOAWAY
 fails requests whose HEADERS have yet to be sent and allows accepted streams to finish.
+After a graceful peer GOAWAY and completion of all streams, a TCP reset during transport shutdown is treated as completion.
 
 For a streaming exchange, pass `request_stream` as the second argument:
 

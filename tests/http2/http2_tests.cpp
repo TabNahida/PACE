@@ -2343,6 +2343,141 @@ TEST_CASE("HTTP/2 streams event bodies larger than the buffered-body limit")
     );
 }
 
+TEST_CASE("HTTP/2 graceful close drains a streaming response that ends with DATA")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto peer = co_await listener.accept();
+                            (void)co_await read_exact(peer, preface.size());
+                            co_await peer.write_all(pace::as_bytes(frame(4, 0, 0) + frame(4, 1, 0)));
+                            for (;;)
+                            {
+                                const auto incoming = co_await next_frame(peer);
+                                if (incoming.id == 1 && (incoming.flags & 1) != 0)
+                                {
+                                    break;
+                                }
+                            }
+                            const auto reply = frame(1, 4, 1, std::string("\x88", 1)) + frame(0, 1, 1, "last chunk");
+                            co_await peer.write_all(pace::as_bytes(reply));
+                            while ((co_await next_frame(peer)).type != 7)
+                            {
+                            }
+                            co_await peer.close_gracefully();
+                        }
+                    );
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        "localhost"
+                    );
+                    std::string body;
+                    pace::http2::request_stream stream;
+                    stream.receive = [&](const pace::http::response&,
+                                         pace::http::body_reader& reader) -> pace::task<void>
+                    {
+                        for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+                        {
+                            body += chunk;
+                        }
+                    };
+                    auto request = pace::http::request{.method = "GET", .target = "/"};
+                    const auto reply = co_await connection.request(std::move(request), std::move(stream));
+                    require(reply.status == 200 && body == "last chunk", "lost the final DATA");
+                    co_await connection.close_gracefully();
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+
+#ifdef PACE_HAS_TLS
+TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful GOAWAY")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            const auto certs = pace::test::certificates();
+            pace::tls::context server_config(pace::tls::role::server), trust;
+            server_config.use_certificate_chain(
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            server_config.set_alpn_protocols({"h2"});
+            trust.load_verify_file((certs / "ca.pem").string());
+            trust.set_alpn_protocols({"h2"});
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream secure(co_await listener.accept(), server_config);
+                            co_await secure.handshake();
+                            co_await pace::http2::serve_connection(std::move(secure), echo);
+                        }
+                    );
+                    auto tcp = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto handle = tcp.native_handle();
+                    pace::tls::stream secure(std::move(tcp), trust);
+                    co_await secure.handshake("localhost");
+                    const auto request =
+                        std::string(preface) + frame(4, 0, 0)
+                        + frame(1, 5, 1, std::string("\x82\x87\x84", 3) + literal(":authority", "localhost"));
+                    co_await secure.write_all(pace::as_bytes(request));
+                    std::string body;
+                    for (;;)
+                    {
+                        const auto incoming = co_await next_frame(secure);
+                        if (incoming.type == 4 && incoming.flags == 0)
+                        {
+                            co_await secure.write_all(pace::as_bytes(frame(4, 1, 0)));
+                        }
+                        if (incoming.type == 0 && incoming.id == 1)
+                        {
+                            body += incoming.payload;
+                            if ((incoming.flags & 1) != 0)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    require(body == "ok", "response before GOAWAY");
+                    co_await secure.write_all(pace::as_bytes(frame(7, 0, 0, std::string(8, '\0'))));
+                    std::array<std::byte, 64> bytes{};
+                    // The close alert confirms the server processed GOAWAY before we reset TCP.
+                    require(co_await secure.read_some(bytes) == 0, "server did not send close_notify after GOAWAY");
+                    const struct linger reset{1, 0};
+                    require(
+                        ::setsockopt(
+                            handle,
+                            SOL_SOCKET,
+                            SO_LINGER,
+                            reinterpret_cast<const char*>(&reset),
+                            sizeof(reset)
+                        ) == 0,
+                        "configure a TCP reset after GOAWAY"
+                    );
+                    secure.close();
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
+
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
 TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close options")
 {

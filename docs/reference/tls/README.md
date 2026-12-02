@@ -519,6 +519,7 @@ otherwise; use `close()` to abandon a connection that never completed one).
 
 - A cancellable reactor timer bounds the operation; reaching `timeout` closes normally without promising the peer
   received anything. A TLS error or cancellation closes the transport and propagates.
+- A socket I/O failure during TCP-backed shutdown propagates its socket error code in `std::system_error`.
 - A non-positive `timeout` makes one attempt on a TCP transport and closes other transports immediately.
 - On a custom transport, a `shutdown(std::chrono::milliseconds) -> task<void>` member, if present, runs before
   `close()`. A QUIC-style transport (one with `finish_write()`) sends FIN with `shutdown_write()` and waits for the

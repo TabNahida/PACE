@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- HTTP/2 graceful close sends GOAWAY after the last streamed response is consumed. Completed server exchanges
+  survive a TCP reset during shutdown after a graceful peer GOAWAY.
+- HTTP/3 batches available QUIC input for streaming handlers, reducing ACK waits during streamed uploads and echoes.
+- TLS shutdown preserves the socket error code when TCP I/O fails.
+
 - HTTP/1, HTTP/2 and HTTP/3 support an optional per-direction total for streamed bodies. HTTP/2 WebSocket
   tunnels can exceed the buffered-body limit, and an incomplete WebSocket close handshake cancels the tunnel.
 - HTTP/2 advertises larger configurable receive windows, returns streaming credit on consumption or discard,

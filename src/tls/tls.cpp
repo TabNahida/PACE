@@ -3,6 +3,7 @@
 #include <pace/tls/stream.hpp>
 #include "crypto/provider_access.hpp"
 #include "net/client_operation.hpp"
+#include "net/socket_ops.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "tls/protocol_driver.hpp"
 
@@ -280,6 +281,7 @@ struct transport_bio
     // Buffered I/O for asynchronous transports, TCP multiplexing and handoff.
     // Input stays with the stream across operations, including prefetched close_notify.
     std::unique_ptr<ciphertext_buffers> buffers{};
+    int socket_failure = 0;
     bool multiplexing = false, input_eof = false;
     shutdown_writer* writer = nullptr;
     std::optional<std::string> hello_reads{};
@@ -365,9 +367,17 @@ int bio_read(BIO* bio, char* bytes, int size)
         return -1;
     }
     const int result = socket_read(*state.socket, bytes, size);
-    if (result < 0 && socket_would_block())
+    if (result < 0)
     {
-        BIO_set_retry_read(bio);
+        const int error = net::last_socket_error();
+        if (net::would_block(error))
+        {
+            BIO_set_retry_read(bio);
+        }
+        else
+        {
+            state.socket_failure = error;
+        }
     }
     return result;
 }
@@ -383,9 +393,17 @@ int bio_write(BIO* bio, const char* bytes, int size)
     if (state.socket && !state.multiplexing && !state.writer && !state.relay_buffered)
     {
         const int result = socket_write(*state.socket, bytes, size);
-        if (result < 0 && socket_would_block())
+        if (result < 0)
         {
-            BIO_set_retry_write(bio);
+            const int error = net::last_socket_error();
+            if (net::would_block(error))
+            {
+                BIO_set_retry_write(bio);
+            }
+            else
+            {
+                state.socket_failure = error;
+            }
         }
         return result;
     }
@@ -2348,6 +2366,7 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
             }
             p.check(true);
             ERR_clear_error();
+            p.bio_state.socket_failure = 0;
             int result = SSL_shutdown(p.ssl.get());
             const int error = result < 0 ? SSL_get_error(p.ssl.get(), result) : SSL_ERROR_WANT_READ;
             if (result != 1 && error == SSL_ERROR_WANT_READ && p.has_output())
@@ -2389,6 +2408,10 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
             }
             if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE)
             {
+                if (error == SSL_ERROR_SYSCALL && p.bio_state.socket_failure)
+                {
+                    throw std::system_error(net::socket_error_code(p.bio_state.socket_failure), "TLS shutdown");
+                }
                 co_await p.fail("TLS shutdown failed");
             }
             if (timeout <= std::chrono::milliseconds::zero())

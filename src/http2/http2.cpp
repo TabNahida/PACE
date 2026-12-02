@@ -1490,13 +1490,15 @@ task<void> finish_transport(
     catch (const std::system_error& error)
     {
         const auto code = error.code();
-        const bool reset = code == std::errc::connection_reset
+        const bool reset = code == std::errc::connection_reset || code == std::errc::broken_pipe
+                           || code == std::errc::connection_aborted
 #ifdef _WIN32
                            || code == std::error_code(WSAECONNRESET, std::system_category())
+                           || code == std::error_code(WSAECONNABORTED, std::system_category())
 #endif
             ;
-        // A peer can reset TCP after receiving GOAWAY. Completed replies are already owned by their callers.
-        if (state.server || !state.streams.empty() || !reset)
+        // Once exchanges are complete, a reset during transport close cannot undo the peer's graceful GOAWAY.
+        if (!reset || !state.streams.empty() || (state.server && (!state.goaway || state.peer_error != wire::no_error)))
         {
             throw;
         }
@@ -1591,11 +1593,6 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
             {
                 break;
             }
-            if (pool.drain_requested && pool.jobs.empty() && state.streams.empty() && !terminating)
-            {
-                check(wire::terminate_session(state.native, wire::no_error));
-                terminating = true;
-            }
             for (auto it = state.streams.begin(); it != state.streams.end();)
             {
                 auto& [id, stream] = *it++;
@@ -1633,6 +1630,12 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
                         check(wire::resume_data(state.native, id));
                     }
                 }
+            }
+            // Retiring the last wire-closed stream can make GOAWAY ready without any more socket activity.
+            if (pool.drain_requested && pool.jobs.empty() && state.streams.empty() && !terminating)
+            {
+                check(wire::terminate_session(state.native, wire::no_error));
+                terminating = true;
             }
             for (const auto& job : pool.jobs)
             {

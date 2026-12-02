@@ -98,6 +98,7 @@ Per-connection bounds, applied to incoming and outgoing messages by clients and 
 - `max_header_fields`: header fields per stream.
 - `max_body_bytes`: buffered body per stream, in each direction. 0 allows only empty bodies.
 - `max_streamed_body_bytes`: optional total streamed bytes per direction on a streaming route. Unset by default.
+  The server batches available request data in chunks of up to 16 KiB before handing it to the streaming handler.
   QUIC flow control bounds the amount in flight.
 - `max_concurrent_streams`: request streams open at once. It is also the largest client batch; the peer may allow
   fewer, in which case the client opens more streams as credit arrives.

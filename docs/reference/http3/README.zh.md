@@ -1,4 +1,4 @@
-<!-- source-hash: 2ad2882b5b68 -->
+<!-- source-hash: e3a0121214c3 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -98,6 +98,7 @@ struct limits
 - `max_header_fields`：每个流的头部字段数。
 - `max_body_bytes`：每个流每个方向缓冲的消息体。0 只允许空消息体。
 - `max_streamed_body_bytes`：流式路由上每个方向的可选总字节上限。默认未设置。QUIC 流控限制传输中尚未消费的数据量。
+  服务端将已到达的请求数据合并成最多 16 KiB 的块，再交给流式 handler。
 - `max_concurrent_streams`：同时打开的请求流数，也是客户端批量请求的最大数量；对端允许的数量可能更少，此时客户端
   随额度到达再打开更多的流。
 - `max_requests_per_connection`：一条连接整个生命周期内的请求数。

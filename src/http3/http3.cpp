@@ -826,12 +826,19 @@ struct session
             // A busy stream must not starve control/QPACK or other requests.
             for (unsigned batch = 0; batch < 16; ++batch)
             {
+                std::span<char> input(bytes);
                 const auto found = streams.find(id);
-                if (found != streams.end() && found->second.flow && !found->second.flow->input.empty())
+                if (found != streams.end() && found->second.flow)
                 {
-                    break;
+                    // Several QUIC fragments may already be ready. Fill one bounded
+                    // read so echo handlers don't wait for an ACK per fragment.
+                    input = input.first(input.size() - found->second.flow->input.size());
+                    if (input.empty())
+                    {
+                        break;
+                    }
                 }
-                const auto size = pace::quic::quic_driver::try_read(wire.stream, pace::as_writable_bytes(bytes));
+                const auto size = pace::quic::quic_driver::try_read(wire.stream, pace::as_writable_bytes(input));
                 if (!size)
                 {
                     break;

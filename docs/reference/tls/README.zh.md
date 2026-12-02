@@ -1,4 +1,4 @@
-<!-- source-hash: 0c2524549eb1 -->
+<!-- source-hash: ce006932e27a -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -496,6 +496,7 @@ void close() noexcept;
 
 - 一个可取消的反应器定时器约束整个操作；达到 `timeout` 时正常关闭，但不保证对端收到任何内容。TLS 错误或取消会关闭
   传输层并传播。
+- 使用 TCP 的 TLS 流在关闭期间遇到套接字 I/O 失败时，通过 `std::system_error` 传播套接字错误码。
 - `timeout` 不为正数时，在 TCP 传输层上尝试一次，其他传输层则立即关闭。
 - 对于自定义传输层，如果它有 `shutdown(std::chrono::milliseconds) -> task<void>` 成员，会在 `close()` 之前调用。
   QUIC 风格的传输层（带 `finish_write()` 的）用 `shutdown_write()` 发送 FIN，并等待对端的 FIN。其他传输层直接关闭。
