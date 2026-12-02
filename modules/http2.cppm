@@ -19,10 +19,12 @@ using ::pace::http2::async_exchange;
 using ::pace::http2::async_fetch;
 using ::pace::http2::async_get;
 using ::pace::http2::async_post;
+using ::pace::http2::connection;
 using ::pace::http2::fetch;
 using ::pace::http2::get;
 using ::pace::http2::limits;
 using ::pace::http2::post;
+using ::pace::http2::request_stream;
 using ::pace::http2::serve;
 using ::pace::http2::serve_connection;
 } // namespace pace::http2

@@ -20,6 +20,16 @@ namespace
 {
 using http_url::destination;
 
+bool permits_http2_upgrade(const pool_options& options)
+{
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+    return options.version == protocol::http1 && options.auto_upgrade && options.auto_upgrade_http2;
+#else
+    (void)options;
+    return false;
+#endif
+}
+
 #ifdef PACE_HAS_HTTP1
 bool peer_input(tcp::stream& stream)
 {
@@ -107,11 +117,14 @@ task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
 template <class Transport>
 task<void> drive_http1(pool_connection& pool, Transport transport, const pool_options& options)
 {
+    pool.serial_http1 = true;
+    pool.capacity = 1;
+    pool.request_limit = options.h1.max_requests_per_connection;
     basic_client<Transport> connection(std::move(transport), options.h1, options.close);
     while (connection.is_open())
     {
         pool.refresh();
-        if (pool.closing)
+        if (pool.closing || pool.retired)
         {
             co_await connection.transport().close_gracefully();
             break;
@@ -126,9 +139,10 @@ task<void> drive_http1(pool_connection& pool, Transport transport, const pool_op
             continue;
         }
         const auto job = pool.jobs.front();
+        job->outgoing.headers.push_back({"Host", job->authority});
         job->submitted = true;
         auto reply = co_await connection.send(std::move(job->outgoing));
-        if (!connection.is_open())
+        if (!connection.is_open() || pool.retired)
         {
             pool.retire();
         }
@@ -187,11 +201,33 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
         if (!options.tls_config)
         {
             defaults.emplace();
-            defaults->set_alpn_protocols({options.version == protocol::http2 ? "h2" : "http/1.1"});
         }
         const auto& trust = defaults ? *defaults : *options.tls_config;
         tls::stream transport(co_await http_url::connect_url(pool.io, url), trust);
+        const bool upgrade = permits_http2_upgrade(options);
+        if (upgrade)
+        {
+            tls::tls_driver::set_client_alpn(transport, {"h2", "http/1.1"});
+        }
+        else if (
+            defaults
+#ifdef PACE_HAS_HTTP2
+            || options.version == protocol::http1
+#endif
+        )
+        {
+            tls::tls_driver::set_client_alpn(transport, {options.version == protocol::http2 ? "h2" : "http/1.1"});
+        }
         co_await transport.handshake(url.host);
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2)
+        if (upgrade && transport.selected_protocol() == "h2")
+        {
+            pool.capacity = options.h2.max_concurrent_streams;
+            pool.request_limit = options.h2.max_requests_per_connection;
+            co_await http2::drive_pool(pool, std::move(transport), options.h2);
+            co_return;
+        }
+#endif
         co_await drive_tcp(pool, std::move(transport), options);
         co_return;
 #else
@@ -243,10 +279,12 @@ struct client::impl : std::enable_shared_from_this<client::impl>
     using origin = std::tuple<bool, std::string, std::uint16_t>;
     std::multimap<origin, std::shared_ptr<pool_connection>> connections;
     std::size_t streams = 1, requests = 1;
+    bool upgrade;
 
     impl(io_context& context, pool_options settings)
         : io(context)
         , options(std::make_shared<pool_options>(std::move(settings)))
+        , upgrade(permits_http2_upgrade(*options))
     {
         switch (options->version)
         {
@@ -270,6 +308,12 @@ struct client::impl : std::enable_shared_from_this<client::impl>
             default:
                 throw std::system_error(std::make_error_code(std::errc::not_supported), "HTTP protocol unavailable");
         }
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2)
+        if (upgrade && (!options->h2.max_concurrent_streams || !options->h2.max_requests_per_connection))
+        {
+            throw std::invalid_argument("invalid HTTP/2 pool limits");
+        }
+#endif
         if (!streams || !requests || options->idle_timeout.count() < 0)
         {
             throw std::invalid_argument("invalid HTTP pool limits");
@@ -284,7 +328,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
 
     void set_idle(pool_connection& pool)
     {
-        if (pool.retired || pool.issued >= requests || !options->max_idle_connections)
+        if (pool.retired || pool.issued >= pool.request_limit || !options->max_idle_connections)
         {
             remove(pool);
             return;
@@ -331,12 +375,21 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         {
             auto& pool = *it->second;
             pool.prune();
-            if (!pool.retired && pool.issued < requests && pool.jobs.size() < streams)
+            if (!pool.retired && pool.issued < pool.request_limit && pool.jobs.size() < pool.capacity)
             {
                 return it->second;
             }
         }
         auto pool = std::make_shared<pool_connection>(io);
+        pool->capacity = streams;
+        pool->request_limit = requests;
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2)
+        if (upgrade && url.secure)
+        {
+            pool->capacity = options->h2.max_concurrent_streams;
+            pool->request_limit = std::min(requests, options->h2.max_requests_per_connection);
+        }
+#endif
         pool->on_idle = [owner = weak_from_this()](pool_connection& idle)
         {
             if (auto self = owner.lock())
@@ -381,11 +434,7 @@ task<response> client::fetch(std::string url, request outgoing)
     const auto target = http_url::parse_url(url);
     const bool keep_alive = outgoing.keep_alive;
     http_url::prepare_url_request(target, outgoing);
-    if (state_->options->version == protocol::http1)
-    {
-        outgoing.keep_alive = keep_alive;
-        outgoing.headers.push_back({"Host", target.authority});
-    }
+    outgoing.keep_alive = keep_alive;
     bool reassigned = false;
     for (;;)
     {
@@ -406,7 +455,7 @@ task<response> client::fetch(std::string url, request outgoing)
         catch (...)
         {
             job->abandoned = true;
-            const bool exchanging_http1 = state_->options->version == protocol::http1 && job->submitted && !job->done;
+            const bool exchanging_http1 = pool->serial_http1 && job->submitted && !job->done;
             const bool unused_connection = !pool->wake
                                            && std::none_of(
                                                pool->jobs.begin(),

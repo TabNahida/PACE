@@ -1,4 +1,4 @@
-<!-- source-hash: 111091640099 -->
+<!-- source-hash: 24994d6922ff -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -182,7 +182,7 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 ```
 
 运行在自有传输层之上的 WebSocket：传输层是已连接的 `tcp::stream`，或已完成握手且未协商 ALPN 或协商为
-`http/1.1` 的 `tls::stream`（`h2` 会被拒绝：未实现基于 HTTP/2 的 WebSocket）。在从传输层读取任何 HTTP 字节之前
+`http/1.1` 的 `tls::stream`。在从传输层读取任何 HTTP 字节之前
 就把它交给 WebSocket：流自行解析 Upgrade，包括与头部一起到达的帧字节。不支持从 HTTP 服务端已解析的请求转换。
 
 - `basic_stream(transport, mode, bounds)` 接管 `transport` 并校验 `bounds`。
@@ -286,7 +286,7 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 | 默认关闭码 | 1000 | |
 | 接收缓冲区 | 每流 8 KiB | 固定 |
 
-不提供：`permessage-deflate` 压缩、基于 HTTP/2 的 WebSocket（RFC 8441）、URL 解析、自动重连、部分消息的流式交付
+不提供：`permessage-deflate` 压缩、URL 解析、自动重连、部分消息的流式交付
 以及同时读写。
 
 ## 参见
@@ -302,3 +302,27 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 调用 `websocket::connect(peer, authority, {.proxy = chain})` 即可经代理链建立 WebSocket 连接。开启握手携带源站的
 authority。可在嵌套的 `client` 选项中设置超时、截止时间或取消令牌，同时覆盖建隧道与 HTTP Upgrade 握手。
 [代理选项](../proxy/README.zh.md)
+
+## HTTP/2
+
+同时启用包配置 `websocket = true` 和 `http2 = true`，即可使用 RFC 8441 扩展 CONNECT。
+服务端把 `websocket::accept_http2(handler, protocols, authorize, bounds)` 注册到路由器的
+CONNECT 路径。客户端建立 [HTTP/2 连接](../http2/README.zh.md)，调用
+`co_await websocket::connect_http2(connection, target, handler, protocols, bounds)`。
+
+```cpp
+pace::http::router routes;
+routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
+    [](pace::websocket::http2_stream& socket) -> pace::task<void>
+    {
+        while (auto message = co_await socket.receive())
+        {
+            co_await socket.send(std::move(*message));
+        }
+    }
+));
+```
+
+客户端和服务端回调都接收一个已建立的 `websocket::http2_stream&`。回调期间可以收发消息，
+也可以完成 WebSocket 关闭握手。其他 HTTP/2 请求可同时使用同一连接。连接的
+`http2::limits::max_body_bytes` 限制隧道每个方向的总字节数。

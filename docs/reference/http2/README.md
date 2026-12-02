@@ -4,21 +4,16 @@
 
 ## Overview
 
-`pace::http2` is an HTTP/2 client and server over cleartext TCP (prior knowledge) or verified TLS with ALPN `h2`,
-built on nghttp2. Requests and responses are the protocol-independent `http::request` and `http::response` of
-[`<pace/http.hpp>`](../http/README.md). Clients return owned bodies. Servers also support [streaming routes](../http/router.md).
+PACE serves HTTP/2 over cleartext TCP with prior knowledge or verified TLS with ALPN `h2`.
+Clients and servers share the [HTTP messages and router](../http/README.md).
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http2.hpp>` | `http2 = true`; the TLS forms also need `tls = true` |
+| `<pace/http2.hpp>` | `http2 = true`. Add `tls = true` for HTTPS and `dns = true` for host names. |
 
-The module depends on nghttp2 1.70.0 and defines `PACE_HAS_HTTP2`. It does not use the HTTP/1 module. With
-`dns = true` the URL client resolves host names; otherwise URLs need numeric addresses. The C++ named module is
-`pace.http2`.
-
-The module has two kinds of client: a batch client (`async_exchange`, `async_get`) that sends requests over a
-connection you have opened, and a URL client (`fetch`, `get`, `post` and their `async_` forms) that opens one
-connection per call.
+The default `http2_backend = "native"` uses PACE's HTTP/2 engine and HPACK codec. Select
+`http2_backend = "nghttp2"` to use nghttp2 1.70.0 with the same connection API. C++ module users
+can import `pace.http2`.
 
 ## Synopsis
 
@@ -44,18 +39,19 @@ int main()
                 {
                     auto server = group.spawn(pace::http2::serve(listener, hello));
 
-                    std::vector<pace::http::request> requests(2);
-                    requests[0].method = "GET";
-                    requests[0].target = "/one";
-                    requests[1].method = "GET";
-                    requests[1].target = "/two";
-                    auto responses = co_await pace::http2::async_exchange(
-                        co_await pace::tcp::connect(listener.local_endpoint()), "localhost", std::move(requests)
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()), "localhost"
                     );
-                    for (const auto& response : responses) // In request order.
-                    {
-                        std::cout << response.status << ' ' << response.body << '\n';
-                    }
+                    pace::http::request one;
+                    one.method = "GET";
+                    one.target = "/one";
+                    pace::http::request two = one;
+                    two.target = "/two";
+                    auto pending = group.spawn(connection.request(std::move(one)));
+                    auto second = co_await connection.request(std::move(two));
+                    auto first = co_await pending;
+                    std::cout << first.body << '\n' << second.body << '\n';
+                    co_await connection.close_gracefully();
 
                     listener.close(); // serve() joins its connections and returns.
                     co_await server;
@@ -68,35 +64,61 @@ int main()
 
 ## Types
 
-### `limits`
+### `connection` and `request_stream`
+
+Construct `http2::connection(transport, authority, bounds)` with an owned, connected TCP stream or a
+TLS stream that has negotiated `h2`. The authority contains the host and optional port. Use the connection on
+the transport's `io_context`.
+
+Call `co_await connection.request(request)` for an owned response. Concurrent callers get independent
+streams on the same connection. Requests wait for an available stream slot, and cancelling one request
+resets its stream. The connection does not replay requests. `close_gracefully()` declines new work, waits
+for outstanding streams and sends GOAWAY. `close()` cancels outstanding calls and closes the connection.
+
+For a streaming exchange, pass `request_stream` as the second argument:
 
 ```cpp
-struct limits
+struct request_stream
 {
-    std::size_t max_header_bytes = std::size_t{16} * 1024;
-    std::size_t max_header_fields = 100;
-    std::size_t max_body_bytes = std::size_t{1024} * 1024;
-    std::size_t max_concurrent_streams = 100;
-    std::size_t max_requests_per_connection = 1000;
-    std::size_t max_concurrent_handlers = 100;
+    std::function<task<std::string>()> upload;
+    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    std::optional<std::size_t> content_length;
 };
 ```
 
-Per-connection bounds, used by clients and servers. Every function takes a `limits` as its last argument.
+Supply request metadata in `http::request` and leave `request.body` empty. The optional upload callback
+returns owned chunks and signals EOF with an empty string. An optional `content_length` sets the length
+of the upload. The receive callback gets the final response head and reads body chunks through
+`http::body_reader`. It can run while the upload is still pending. The result owns the final response
+metadata and trailers and its body is empty. The library drains any unread response chunks after the
+callback returns.
 
-- `max_header_bytes`: header bytes per stream, counted as in HTTP/2's header-list size (name and value lengths plus
-  32 bytes per field). Initial headers, informational headers and trailers share this allowance.
-- `max_header_fields`: header fields per stream.
-- `max_body_bytes`: buffered body per stream, in each direction. 0 allows only empty bodies; it never means
-  unlimited.
-- `max_concurrent_streams`: streams open at once. It is also the largest client batch.
-- `max_requests_per_connection`: requests over the life of a connection.
-- `max_concurrent_handlers`: server handler tasks running at once on one connection; the effective cap is
-  `min(max_concurrent_handlers, max_concurrent_streams)`. 1 serializes handlers.
+### Limits
 
-`max_header_bytes`, `max_header_fields` and `max_requests_per_connection` must be nonzero;
-`max_concurrent_streams` and `max_concurrent_handlers` must be 1–10,000. A bound violation by the peer fails the
-connection.
+| Setting | Default | Scope |
+|:--|--:|:--|
+| `max_header_bytes` | 16 KiB | Name and value lengths plus 32 bytes per field, across initial fields, informational fields and trailers on a stream |
+| `max_header_fields` | 100 | Fields per stream |
+| `max_body_bytes` | 1 MiB | Body bytes on one stream in one direction, including streaming bodies. Zero allows empty bodies. |
+| `max_concurrent_streams` | 100 | Simultaneously open streams |
+| `max_requests_per_connection` | 1,000 | Requests accepted over a connection's lifetime |
+| `max_concurrent_handlers` | 100 | Handler tasks per server connection, also limited by `max_concurrent_streams` |
+| `max_header_block_bytes` | 64 KiB | Compressed bytes in one incoming field section |
+| `max_header_block_frames` | 16 | HEADERS and CONTINUATION frames in one incoming field section |
+| `max_decoded_header_bytes` | 16 KiB | Decoded names and values in one field section |
+| `max_dynamic_table_bytes` | 4 KiB | HPACK dynamic table capacity. Zero disables it. |
+| `max_resets_per_window` | 100 | Received RST_STREAM frames |
+| `max_settings_per_window` | 32 | Received SETTINGS frames, including acknowledgments |
+| `max_pings_per_window` | 32 | Received PING frames, including acknowledgments |
+| `max_empty_frames_per_window` | 100 | Empty nonfinal DATA frames and unknown empty frames |
+| `abuse_window` | 1 second | Interval used by the frame counters |
+| `settings_ack_timeout` | 10 seconds | Time allowed for the peer to acknowledge local SETTINGS |
+
+Stream and handler concurrency must be 1–10,000. Header, request, and field-section limits and time
+intervals must be positive. A zero frame-rate limit forbids that kind of received frame. The connection
+sends GOAWAY with `ENHANCE_YOUR_CALM` for abuse and `SETTINGS_TIMEOUT` for a missing SETTINGS
+acknowledgment. Dynamic table and decoded-header limits bound HPACK memory use. Both backends
+encode Authorization, Proxy-Authorization, Cookie and Set-Cookie as never-indexed literals.
 
 ### Message fields on HTTP/2
 
@@ -104,8 +126,8 @@ connection.
 
 - Received messages have `version` `"HTTP/2"`. Header names are sent in lowercase.
 - The `authority` argument (or the URL) supplies `:authority`; the request's `target` supplies `:path`. Targets
-  start with `/`; only `OPTIONS` may use `*`. `CONNECT` is not supported: the client rejects it and the server
-  answers 405.
+  start with `/`. Only `OPTIONS` may use `*`. Extended CONNECT supplies `:protocol` through
+  `request.connect_protocol`.
 - `Content-Length` and `Host` fields in `headers` are replaced by generated framing and the authority. A request's
   `Content-Type` header is kept; a response's comes from `response.content_type`.
 - Connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`) and a
@@ -117,7 +139,7 @@ connection.
 
 ## Functions
 
-### Batch client
+### Compatibility client
 
 ```cpp
 task<std::vector<http::response>> async_exchange(tcp::stream transport, std::string authority,
@@ -142,8 +164,7 @@ task<http::response> async_get(Transport transport, std::string authority, std::
                                limits bounds = {});
 ```
 
-A batch of one `GET` of `target`. Returns that response; the connection is closed afterwards. For other methods,
-custom headers or several requests, use `async_exchange`.
+A batch of one `GET` of `target`. Returns that response; the connection is closed afterwards. For new multiplexed code, use `connection::request()`. See the [migration guide](../../migration/0.6-to-1.0.md#http2-connections).
 
 ### Server
 
@@ -208,7 +229,7 @@ URL clients; see [URL clients](../http/clients.md). The blocking forms run on a 
 | Invalid `limits`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` | `std::invalid_argument` |
 | Outgoing headers over the limits | `std::length_error` |
 | TLS transport without ALPN `h2`, peer protocol error, reset or incomplete stream, GOAWAY that refuses a request | `std::runtime_error` |
-| Incoming headers or body over the limits | `std::length_error`; the connection fails |
+| Incoming headers or body over the limits | `std::length_error` or a protocol error |
 | Server: request truncated by end of input, or response output blocked after it | `http::protocol_error` |
 | Call from another context | `std::logic_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
@@ -221,7 +242,7 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
 ## Threads and concurrency
 
 - All calls run on the context that owns the transport; one connection is driven by one coroutine that owns the
-  nghttp2 session and the transport.
+  protocol session and the transport.
 - Within one connection, completed requests run their handlers concurrently, up to
   `min(max_concurrent_handlers, max_concurrent_streams)`. A handler suspended on asynchronous I/O does not block
   other streams or protocol progress, and handler completions wake the driver without polling. This is
@@ -246,29 +267,28 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
   then.
 - A reset stream discards its pending response, but its handler keeps its slot until it finishes.
 
-## Limits and defaults
-
-| Setting | Default | Bounds |
-|:--|--:|:--|
-| `max_header_bytes` | 16 KiB per stream, headers and trailers together | nonzero |
-| `max_header_fields` | 100 per stream | nonzero |
-| `max_body_bytes` | 1 MiB per stream and direction | 0 = empty bodies only |
-| `max_concurrent_streams` | 100 | 1–10,000 |
-| `max_requests_per_connection` | 1,000 | nonzero |
-| `max_concurrent_handlers` | 100 | 1–10,000 |
-| URL client `https://` trust | System store, ALPN `h2` | |
-| TLS staging buffers (HTTP/2 over TLS) | 64 KiB out + 64 KiB in per connection | |
-| Plaintext per TLS write | at most 16 KiB | |
-
-Peak memory grows with active streams times body size; choose the limits for your concurrency.
+## Flow control
 
 [Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
-A handler failure before sending its head returns 500 on that stream. After the head, the server sends
-`RST_STREAM(INTERNAL_ERROR)`. If a peer half-closes TCP, any streaming response blocked by exhausted flow
-credit is reset and its pending write fails. Other streams can finish with their available credit.
-Use [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex connections across calls.
+A handler failure before starting the response produces a 500. After the response starts, the server sends
+`RST_STREAM(INTERNAL_ERROR)`. A TCP half-close still lets completed requests send within existing credit.
+Use [`http::client`](../http/clients.md#per-origin-connections) to pool sessions by origin.
 
-HTTP/1.1 `Upgrade: h2c`, CONNECT tunnels (including WebSocket over HTTP/2) and server push are unsupported.
+## Priorities and extended CONNECT
+
+The native scheduler applies RFC 9218 urgency `u=0` through `u=7` and incremental delivery `i` from
+the `Priority` field and incoming `PRIORITY_UPDATE` frames. The default urgency is 3. Equal-priority
+nonincremental bodies are sent in stream order, while incremental bodies share available credit.
+Legacy PRIORITY frames do not change scheduling.
+
+Servers advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL`. To start a tunnel, use a streaming request with method
+`CONNECT`, a target path and `request.connect_protocol`. The client waits for the peer's setting before
+sending that request. Register a streaming handler for the CONNECT path on the server. A successful response
+allows DATA to carry bytes in both directions. See the [WebSocket transport](../websocket/README.md#http2)
+for an RFC 8441 example.
+
+HTTP/2 uses prior knowledge on cleartext TCP. HTTP/1.1 `Upgrade: h2c`, classic CONNECT, and server push are
+outside this API.
 
 ## See also
 

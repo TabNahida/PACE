@@ -1,5 +1,6 @@
 #include <pace/http2/protocol.hpp>
 #include <pace/http3/protocol.hpp>
+#include <pace/runtime/task_group.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -147,7 +148,7 @@ pace::http2::limits h2_limits(const options& config)
 {
     pace::http2::limits bounds;
     bounds.max_concurrent_streams = config.streams;
-    bounds.max_requests_per_connection = config.streams;
+    bounds.max_requests_per_connection = static_cast<std::size_t>(config.streams) * config.batches;
     bounds.max_concurrent_handlers = config.handlers;
     return bounds;
 }
@@ -194,21 +195,36 @@ pace::task<void> tcp_accept(pace::tcp::listener& listener, run_state& state)
 
 pace::task<void> tcp_client(pace::tcp::endpoint endpoint, run_state& state)
 {
+    pace::tcp::stream transport(state.io);
+    transport.set_no_delay();
+    co_await transport.connect(endpoint);
+    pace::http2::connection connection(std::move(transport), "localhost", h2_limits(state.config));
     for (unsigned trial = 0; trial < state.config.batches; ++trial)
     {
-        pace::tcp::stream stream(state.io);
-        stream.set_no_delay();
-        co_await stream.connect(endpoint);
         auto requests = state.requests();
         const auto begin = clock_type::now();
-        const auto replies = co_await pace::http2::async_exchange(
-            std::move(stream),
-            "localhost",
-            std::move(requests),
-            h2_limits(state.config)
+        auto replies = co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<std::vector<pace::http::response>>
+            {
+                std::vector<pace::join_handle<pace::http::response>> pending;
+                pending.reserve(requests.size());
+                for (auto& request : requests)
+                {
+                    pending.push_back(group.spawn(connection.request(std::move(request))));
+                }
+                std::vector<pace::http::response> result;
+                result.reserve(pending.size());
+                for (auto& reply : pending)
+                {
+                    auto response = co_await reply;
+                    result.push_back(std::move(response));
+                }
+                co_return result;
+            }
         );
         state.record(replies, begin, trial);
     }
+    co_await connection.close_gracefully();
     state.io.stop();
 }
 #ifdef PACE_HAS_TLS
@@ -325,7 +341,7 @@ void run(const options& config)
         pace::quic::listener listener(state.io, {"127.0.0.1", 0}, server);
         pace::http3::limits bounds;
         bounds.max_concurrent_streams = config.streams;
-        bounds.max_requests_per_connection = config.streams;
+        bounds.max_requests_per_connection = static_cast<std::size_t>(config.streams) * config.batches;
         bounds.max_concurrent_handlers = config.handlers;
         state.io.spawn(
             pace::http3::serve(

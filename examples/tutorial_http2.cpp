@@ -14,17 +14,22 @@ pace::task<void> client(pace::io_context& io, pace::tcp::endpoint endpoint)
     {
         throw std::runtime_error("HTTP2 GET mismatch");
     }
-    auto stream = co_await pace::tcp::connect(endpoint);
-    std::vector<pace::http::request> requests(2);
-    requests[0].method = "GET";
-    requests[0].target = "/one";
-    requests[1].method = "GET";
-    requests[1].target = "/two";
-    auto responses = co_await pace::http2::async_exchange(std::move(stream), "localhost", std::move(requests));
-    for (const auto& response : responses)
-    {
-        std::cout << response.body << '\n';
-    }
+    pace::http2::connection connection(co_await pace::tcp::connect(endpoint), "localhost");
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            pace::http::request one;
+            one.method = "GET";
+            one.target = "/one";
+            auto two = one;
+            two.target = "/two";
+            auto pending = group.spawn(connection.request(std::move(one)));
+            const auto second = co_await connection.request(std::move(two));
+            const auto first_reply = co_await pending;
+            std::cout << first_reply.body << '\n' << second.body << '\n';
+        }
+    );
+    co_await connection.close_gracefully();
     io.stop();
 }
 

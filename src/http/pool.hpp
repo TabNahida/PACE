@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/http/types.hpp>
 #include <pace/runtime/channel.hpp>
+#include "http/stream_exchange.hpp"
 
 #include <list>
 
@@ -12,6 +13,7 @@ struct pool_request
     std::string authority;
     channel<response> reply;
     std::exception_ptr failure;
+    std::shared_ptr<stream_exchange> flow;
     bool submitted = false, done = false, abandoned = false, reschedule = false;
 
     pool_request(io_context& io, request message, std::string name)
@@ -51,6 +53,10 @@ struct pool_request
     {
         failure = std::move(error);
         done = true;
+        if (flow)
+        {
+            flow->close();
+        }
         reply.close();
     }
 };
@@ -67,6 +73,9 @@ struct pool_connection
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     io_context::timer_handle idle_timer;
     std::size_t issued = 0;
+    std::size_t capacity = 1, request_limit = 1;
+    bool serial_http1 = false;
+    bool drain_requested = false;
     bool retired = false;
     bool closing = false;
 
@@ -83,7 +92,7 @@ struct pool_connection
     void refresh()
     {
         prune();
-        if (jobs.empty())
+        if (jobs.empty() && on_idle)
         {
             on_idle(*this);
         }

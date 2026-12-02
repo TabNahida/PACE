@@ -1,4 +1,4 @@
-<!-- source-hash: 20716e103453 -->
+<!-- source-hash: 219bfb94679c -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -96,7 +96,7 @@ int main()
 | [QUIC](docs/reference/quic/README.zh.md) | `<pace/quic.hpp>` | net | `quic = true` | PACE 自研、ngtcp2 或 OpenSSL QUIC |
 | [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | runtime | 启用任一 HTTP 时 | PACE：消息、路由 |
 | [HTTP/1.1](docs/reference/http1/README.zh.md) | `<pace/http1.hpp>` | net、http | `http1`，默认开启 | PACE |
-| [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | net、http | `http2 = true` | nghttp2 |
+| [HTTP/2](docs/reference/http2/README.zh.md) | `<pace/http2.hpp>` | net、http | `http2 = true` | PACE 自研或 nghttp2 |
 | [HTTP/3](docs/reference/http3/README.zh.md) | `<pace/http3.hpp>` | quic、http | `http3 = true` | nghttp3 |
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：静态文件、反向代理、缓存、负载均衡 |
@@ -128,8 +128,8 @@ xmake f -m release -y
 xmake -y
 ```
 
-不写 `configs` 时，包里只有 HTTP/1.1 和 WebSocket，不需要任何第三方库；第一次启用 TLS、HTTP/2 或 HTTP/3 时，
-xmake 会获取 OpenSSL、nghttp2 等依赖。`add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。xmake 官方仓库
+默认包包含 HTTP/1.1 和 WebSocket，不需要第三方库。启用 HTTP/2 时默认使用 PACE 的引擎。
+启用 TLS、HTTP/3 等功能时，xmake 会获取对应的库依赖。`add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。xmake 官方仓库
 目前仍提供 0.6 系列；1.0 的包会在 API 冻结后迁入官方仓库。C++20 命名模块用 `modules = true` 启用：`import pace;`，
 或按模块导入，如 `import pace.runtime;` 和 `import pace.net;`。[包 config 与构建选项 →](docs/reference/build-options.zh.md)
 

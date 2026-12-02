@@ -1,4 +1,4 @@
-<!-- source-hash: 23a1f2b208b6 -->
+<!-- source-hash: 7ceb5adfb537 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -46,7 +46,7 @@ HTTP/1 模块（`<pace/http1/protocol.hpp>`）包含 HTTP/1 的客户端和服�
 目前编译在 `pace_http1` 中，因为 `http::app` 的 `mount()` 和 `proxy()` 会调用它们，而反向代理使用 HTTP/1 客户端。
 
 HTTP/1 和 WebSocket 默认开启，可以关闭；所有需要第三方库的模块默认关闭。TLS 使用 OpenSSL，
-HTTP/2 使用 nghttp2，HTTP/3 在 QUIC 模块之上使用 nghttp3。QUIC 默认使用 ngtcp2 加 OpenSSL；
+HTTP/2 默认使用 PACE 的引擎，HTTP/3 在 QUIC 模块之上使用 nghttp3。QUIC 默认使用 ngtcp2 加 OpenSSL；
 `quic_backend = "openssl"` 改用 OpenSSL 原生 QUIC。两种 QUIC 后端都不依赖 TCP 上的 TLS 模块，HTTP/3 也既不依赖
 HTTP/1，也不依赖 HTTP/2。QUIC 和 HTTP/3 需要 POSIX；Windows 构建会拒绝这些选项。参见
 [平台矩阵](../reference/platform-support.zh.md)和[构建选项](../reference/build-options.zh.md)。
@@ -224,10 +224,10 @@ HTTP/1 模块支持客户端和服务端、Content-Length 与 chunked 分帧、t
 读和写也算在一起。OpenSSL 通过一个构建在 PACE 自身传输之上的自定义 BIO 读写，从不直接接触 socket；这样能保持
 Windows 句柄宽度，并在支持的平台上抑制 SIGPIPE。
 
-[HTTP/2](../reference/http2/README.zh.md) 使用可选的 nghttp2 处理分帧、HPACK 和流控。客户端为一批多路复用的请求
-持有一个连接。服务端在限额内缓冲各个流的 body；一个 driver 持有会话和传输，收齐的请求被分派给并发运行的 handler，
-并发数最多为 `max_concurrent_handlers`。[WebSocket](../reference/websocket/README.zh.md) 在自己持有的传输上处理
-HTTP 升级，然后验证掩码、分片、UTF-8 和控制帧。HTTP/1 解析器不会把自己已缓冲的传输转交给其他协议。
+[HTTP/2](../reference/http2/README.zh.md) 默认使用 PACE 的引擎处理分帧、HPACK 和流控。
+客户端在一条连接上复用多个请求，支持双向流式正文。一个 driver 持有会话和传输，服务端 handler
+在配置的上限内并发运行。[WebSocket](../reference/websocket/README.zh.md) 在升级后的 HTTP/1 传输和
+HTTP/2 扩展 CONNECT 流上使用相同的帧编解码器。
 
 [DNS](../reference/dns/README.zh.md) 使用反应器套接字和定时器。它解析 A/AAAA 和 CNAME 记录，
 不需要阻塞的网络查询线程。

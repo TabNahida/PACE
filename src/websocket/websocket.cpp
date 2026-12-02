@@ -1,3 +1,7 @@
+#ifdef PACE_HAS_HTTP2
+#include <pace/runtime/channel.hpp>
+#include <pace/websocket/http2.hpp>
+#endif
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/websocket/stream.hpp>
@@ -367,6 +371,94 @@ head parse_head(std::string_view bytes)
 }
 } // namespace
 
+#ifdef PACE_HAS_HTTP2
+class h2_transport
+{
+public:
+    h2_transport(
+        http::body_reader& reader,
+        std::function<task<void>(std::string_view)> write,
+        std::function<void()> finish,
+        std::string subprotocol,
+        cancellation_token parent
+    )
+        : io_(this_context())
+        , reader_(reader)
+        , write_(std::move(write))
+        , finish_(std::move(finish))
+        , protocol_(std::move(subprotocol))
+        , stop_(parent.expires())
+    {
+        stop_.link(std::move(parent));
+    }
+
+    io_context& context() const noexcept
+    {
+        return io_;
+    }
+
+    bool is_open() const noexcept
+    {
+        return !closed_;
+    }
+
+    const std::string& protocol() const noexcept
+    {
+        return protocol_;
+    }
+
+    void close() noexcept
+    {
+        if (!std::exchange(closed_, true))
+        {
+            stop_.request_cancellation();
+            if (finish_)
+            {
+                finish_();
+            }
+        }
+    }
+
+    task<void> close_gracefully()
+    {
+        close();
+        co_return;
+    }
+
+    task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        if (offset_ == pending_.size())
+        {
+            pending_ = co_await task_access::bind(reader_.read(), stop_.token());
+            offset_ = 0;
+        }
+        const auto count = std::min(bytes.size(), pending_.size() - offset_);
+        std::copy_n(as_bytes(std::string_view(pending_)).data() + offset_, count, bytes.data());
+        offset_ += count;
+        co_return count;
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        return task_access::bind(
+            write_(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size())),
+            stop_.token()
+        );
+    }
+
+private:
+    io_context& io_;
+    http::body_reader& reader_;
+    std::function<task<void>(std::string_view)> write_;
+    std::function<void()> finish_;
+    std::string protocol_;
+    cancellation_source stop_;
+    std::string pending_;
+    std::size_t offset_ = 0;
+    bool closed_ = false;
+};
+#endif
+
 template <class Transport>
 struct basic_stream<Transport>::implementation
 {
@@ -395,6 +487,13 @@ struct basic_stream<Transport>::implementation
         {
             throw std::invalid_argument("invalid WebSocket role/limits");
         }
+#ifdef PACE_HAS_HTTP2
+        if constexpr (std::is_same_v<Transport, h2_transport>)
+        {
+            upgraded = true;
+            protocol = transport.protocol();
+        }
+#endif
     }
 
     void check(bool require_upgrade = true) const
@@ -1402,6 +1501,179 @@ task<void> message_stream<T>::shutdown_write()
         co_await s.finish_if_duplex_eof();
     }
 }
+
+#ifdef PACE_HAS_HTTP2
+namespace
+{
+std::vector<std::string> http2_protocols(const http::header_map& fields)
+{
+    std::vector<std::string> protocols;
+    for (const auto& field : fields)
+    {
+        if (iequals(field.name, "sec-websocket-protocol"))
+        {
+            auto list = tokens(field.value);
+            protocols
+                .insert(protocols.end(), std::make_move_iterator(list.begin()), std::make_move_iterator(list.end()));
+        }
+    }
+    validate_protocols(protocols);
+    return protocols;
+}
+
+task<void> accept_http2_stream(
+    const http2_handler& handle,
+    const std::vector<std::string>& protocols,
+    const std::function<bool(const upgrade_request&)>& authorize,
+    limits bounds,
+    http::request request,
+    http::body_reader& reader,
+    http::body_writer& writer
+)
+{
+    if (request.method != "CONNECT" || request.connect_protocol != "websocket"
+        || request.header("sec-websocket-version") != "13")
+    {
+        http::response rejected;
+        rejected.status = 400;
+        co_await writer.start(std::move(rejected), 0);
+        co_return;
+    }
+    upgrade_request
+        offered{request.target, std::string(request.header("host")), std::string(request.header("origin")), {}};
+    try
+    {
+        offered.protocols = http2_protocols(request.headers);
+    }
+    catch (const std::exception&)
+    {
+        offered.target.clear();
+    }
+    if (offered.target.empty() || (authorize && !authorize(offered)))
+    {
+        http::response rejected;
+        rejected.status = offered.target.empty() ? 400 : 403;
+        co_await writer.start(std::move(rejected), 0);
+        co_return;
+    }
+    std::string selected;
+    http::response response;
+    response.content_type.clear();
+    for (const auto& protocol : protocols)
+    {
+        if (std::find(offered.protocols.begin(), offered.protocols.end(), protocol) != offered.protocols.end())
+        {
+            response.headers.push_back({"sec-websocket-protocol", protocol});
+            selected = protocol;
+            break;
+        }
+    }
+    co_await writer.start(std::move(response));
+    auto cancellation = co_await this_task::cancellation();
+    h2_transport transport(
+        reader,
+        [&writer](std::string_view bytes) { return writer.write(bytes); },
+        {},
+        std::move(selected),
+        std::move(cancellation)
+    );
+    http2_stream socket(std::move(transport), role::server, bounds);
+    co_await handle(socket);
+    socket.close();
+}
+} // namespace
+
+task<void> connect_http2(
+    http2::connection& connection,
+    std::string target,
+    http2_handler handle,
+    std::vector<std::string> protocols,
+    limits bounds
+)
+{
+    validate_protocols(protocols);
+    if (!handle || target.empty() || target.front() != '/' || !clean(target) || target.find('#') != std::string::npos)
+    {
+        throw std::invalid_argument("invalid HTTP/2 WebSocket request");
+    }
+    http::request request;
+    request.method = "CONNECT";
+    request.target = std::move(target);
+    request.connect_protocol = "websocket";
+    request.headers.push_back({"sec-websocket-version", "13"});
+    if (!protocols.empty())
+    {
+        std::string list;
+        for (const auto& protocol : protocols)
+        {
+            if (!list.empty())
+            {
+                list += ", ";
+            }
+            list += protocol;
+        }
+        request.headers.push_back({"sec-websocket-protocol", std::move(list)});
+    }
+    channel<std::string> outgoing(this_context(), 1);
+    http2::request_stream body;
+    body.upload = [&]() -> task<std::string>
+    {
+        auto chunk = co_await outgoing.receive();
+        co_return chunk ? std::move(*chunk) : std::string{};
+    };
+    body.receive = [&](const http::response& response, http::body_reader& reader) -> task<void>
+    {
+        if (response.status >= 300 || response.headers.find("sec-websocket-extensions") != response.headers.end())
+        {
+            throw protocol_error(
+                1002,
+                "invalid HTTP/2 WebSocket response (status " + std::to_string(response.status) + ")"
+            );
+        }
+        const auto selected = http2_protocols(response.headers);
+        if (selected.size() > 1
+            || (!selected.empty()
+                && std::find(protocols.begin(), protocols.end(), selected.front()) == protocols.end()))
+        {
+            invalid("server selected an unoffered WebSocket subprotocol");
+        }
+        const auto send = [&](std::string_view bytes) -> task<void> { co_await outgoing.send(std::string(bytes)); };
+        auto cancellation = co_await this_task::cancellation();
+        h2_transport transport(
+            reader,
+            send,
+            [&] { outgoing.close(); },
+            selected.empty() ? std::string{} : selected.front(),
+            std::move(cancellation)
+        );
+        http2_stream socket(std::move(transport), role::client, bounds);
+        co_await handle(socket);
+        socket.close();
+    };
+    (void)co_await connection.request(std::move(request), std::move(body));
+}
+
+http::streaming_handler accept_http2(
+    http2_handler handle,
+    std::vector<std::string> protocols,
+    std::function<bool(const upgrade_request&)> authorize,
+    limits bounds
+)
+{
+    if (!handle)
+    {
+        throw std::invalid_argument("HTTP/2 WebSocket needs a handler");
+    }
+    validate_protocols(protocols);
+    return [handle = std::move(handle),
+            protocols = std::move(protocols),
+            authorize = std::move(authorize),
+            bounds](http::request request, http::body_reader& reader, http::body_writer& writer)
+    { return accept_http2_stream(handle, protocols, authorize, bounds, std::move(request), reader, writer); };
+}
+
+template class basic_stream<h2_transport>;
+#endif
 
 template class message_stream<tcp::stream>;
 #ifdef PACE_HAS_TLS

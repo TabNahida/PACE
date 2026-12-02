@@ -187,7 +187,7 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 ```
 
 A WebSocket over an owned transport: a connected `tcp::stream`, or a `tls::stream` whose handshake has completed
-and negotiated no ALPN or `http/1.1` (`h2` is rejected: WebSocket over HTTP/2 is not implemented). Give the
+and negotiated no ALPN or `http/1.1`. Give the
 transport to the WebSocket before reading any HTTP bytes from it: the stream parses the Upgrade itself, including
 frame bytes that arrive with the headers. There is no conversion from a request already parsed by an HTTP server.
 
@@ -305,7 +305,7 @@ rejection, which leaves the running operation alone.
 | Default close code | 1000 | |
 | Receive buffer | 8 KiB per stream | fixed |
 
-Not provided: `permessage-deflate` compression, WebSocket over HTTP/2 (RFC 8441), URL parsing, automatic
+Not provided: `permessage-deflate` compression, URL parsing, automatic
 reconnection, streaming delivery of partial messages, and simultaneous reading and writing.
 
 ## See also
@@ -321,3 +321,27 @@ reconnection, streaming delivery of partial messages, and simultaneous reading a
 Use `websocket::connect(peer, authority, {.proxy = chain})` to open a WebSocket over a proxy chain. The opening
 handshake carries the origin authority. Set the timeout, deadline or cancellation token in the nested `client`
 options to give tunnel setup and the HTTP Upgrade one operation budget. [Proxy options](../proxy/README.md)
+
+## HTTP/2
+
+Enable the `websocket = true` and `http2 = true` package configs for RFC 8441 extended CONNECT.
+On the server, register `websocket::accept_http2(handler, protocols, authorize, bounds)` on a CONNECT
+route. On the client, open an [HTTP/2 connection](../http2/README.md) and await
+`websocket::connect_http2(connection, target, handler, protocols, bounds)`.
+
+```cpp
+pace::http::router routes;
+routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
+    [](pace::websocket::http2_stream& socket) -> pace::task<void>
+    {
+        while (auto message = co_await socket.receive())
+        {
+            co_await socket.send(std::move(*message));
+        }
+    }
+));
+```
+
+Both callbacks receive an established `websocket::http2_stream&` and can send, receive and close
+messages while the callback is running. Other HTTP/2 requests can use the same connection concurrently.
+The connection's `http2::limits::max_body_bytes` bounds total tunnel bytes in each direction.

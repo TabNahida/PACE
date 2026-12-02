@@ -922,14 +922,11 @@ void context::set_key_log_callback(std::function<void(std::string_view)> callbac
     SSL_CTX_set_keylog_callback(impl_->handle.get(), impl_->key_log ? sink : nullptr);
 }
 
-void context::set_alpn_protocols(const std::vector<std::string>& protocols)
+namespace
 {
-    if (!impl_)
-    {
-        throw std::logic_error("moved-from TLS context");
-    }
-    std::scoped_lock lock(impl_->mutex);
-    impl_->check_mutable();
+template <class Protocols>
+std::vector<unsigned char> encode_alpn(const Protocols& protocols)
+{
     std::vector<unsigned char> encoded;
     for (const auto& protocol : protocols)
     {
@@ -940,6 +937,19 @@ void context::set_alpn_protocols(const std::vector<std::string>& protocols)
         encoded.push_back(static_cast<unsigned char>(protocol.size()));
         encoded.insert(encoded.end(), protocol.begin(), protocol.end());
     }
+    return encoded;
+}
+} // namespace
+
+void context::set_alpn_protocols(const std::vector<std::string>& protocols)
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from TLS context");
+    }
+    std::scoped_lock lock(impl_->mutex);
+    impl_->check_mutable();
+    auto encoded = encode_alpn(protocols);
     ERR_clear_error();
     if (impl_->mode == role::client)
     {
@@ -2408,6 +2418,21 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
 
 namespace pace::tls
 {
+void tls_driver::set_client_alpn(tls::stream& stream, std::initializer_list<std::string_view> protocols)
+{
+    if (!stream.impl_ || stream.impl_->active || stream.impl_->handshaken
+        || stream.impl_->configuration->mode != role::client)
+    {
+        throw std::logic_error("ALPN requires a TLS client before its handshake");
+    }
+    const auto encoded = encode_alpn(protocols);
+    ERR_clear_error();
+    if (SSL_set_alpn_protos(stream.impl_->ssl.get(), encoded.data(), static_cast<unsigned>(encoded.size())) != 0)
+    {
+        tls_error("configure TLS client ALPN");
+    }
+}
+
 tls_driver::tls_driver(tls::stream& stream)
     : stream_(stream)
 {

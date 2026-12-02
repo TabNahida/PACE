@@ -792,3 +792,75 @@ TEST_CASE("WebSocket echo roundtrip over TLS")
     secure_roundtrip(pace::test::certificates());
 }
 #endif
+
+#ifdef PACE_HAS_HTTP2
+#include <pace/http/router.hpp>
+#include <pace/runtime/run.hpp>
+#include <pace/runtime/task_group.hpp>
+#include <pace/websocket/http2.hpp>
+
+TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary requests")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.add(
+                "CONNECT",
+                "/chat",
+                ws::accept_http2(
+                    [](ws::http2_stream& stream) -> pace::task<void>
+                    {
+                        require(stream.selected_protocol() == "chat", "server selected subprotocol");
+                        const auto message = co_await stream.receive();
+                        require(message && message->data == "hello", "WebSocket stream payload");
+                        co_await stream.send_text("world");
+                        const auto end = co_await stream.receive();
+                        require(!end, "server WebSocket close");
+                    },
+                    {"chat"},
+                    [](const ws::upgrade_request& offered) { return offered.host == "localhost"; }
+                )
+            );
+            routes.get("/", [] { return pace::http::text("ok"); });
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), routes); }
+                    );
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        "localhost"
+                    );
+                    auto chat = group.spawn(
+                        ws::connect_http2(
+                            connection,
+                            "/chat",
+                            [](ws::http2_stream& stream) -> pace::task<void>
+                            {
+                                require(stream.selected_protocol() == "chat", "client selected subprotocol");
+                                co_await stream.send_text("hello");
+                                const auto reply = co_await stream.receive();
+                                require(reply && reply->data == "world", "WebSocket reply");
+                                require(co_await stream.close_gracefully(1000, {}, 1s), "client WebSocket close");
+                            },
+                            {"other", "chat"}
+                        )
+                    );
+                    auto request = pace::http::url_calls::get_request();
+                    request.target = "/";
+                    const auto reply = co_await connection.request(std::move(request));
+                    require(reply.body == "ok", "WebSocket affected a concurrent request");
+                    co_await chat;
+                    co_await connection.close_gracefully();
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(5s)}
+            );
+        }
+    );
+}
+#endif

@@ -14,7 +14,9 @@ after another on a connection you opened; one-shot calls to a numeric endpoint; 
 
 Responses are buffered within the [limits](README.md#limits); a 4xx or 5xx status is a normal response. No call
 follows redirects, retries, uses a proxy, stores cookies or decompresses. The URL calls follow the
-[rules shared by HTTP/1, HTTP/2 and HTTP/3](../http/clients.md).
+[rules shared by HTTP/1, HTTP/2 and HTTP/3](../http/clients.md). When HTTP/2 and TLS are built alongside
+HTTP/1, the HTTPS URL helpers offer both ALPNs. Set `client_options::auto_upgrade_http2` to false to
+select HTTP/1. The connected HTTP/1 client always uses HTTP/1.
 
 ## Synopsis
 

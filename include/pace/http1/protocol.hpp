@@ -72,6 +72,8 @@ struct client_options
     client_close_policy close_policy = client_close_policy::no_wait;
     /// Nonnegative wait of the graceful policy; zero sends the close notification once without waiting.
     std::chrono::milliseconds close_timeout{100};
+    /// Allow HTTPS URL helpers to negotiate HTTP/2 when it is enabled in the build.
+    bool auto_upgrade_http2 = true;
 #ifdef PACE_HAS_PROXY
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;

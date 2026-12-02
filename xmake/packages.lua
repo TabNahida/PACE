@@ -28,5 +28,5 @@ if enable_quic and not native_quic and (get_config("quic_backend") == "ngtcp2" o
         add_requireconfs("ngtcp2.openssl3", {version = "3.5.7", configs = openssl_configs, override = true})
     end
 end
-if has_config("http2") then add_requires("nghttp2 1.70.0") end
+if has_config("http2") and get_config("http2_backend") == "nghttp2" then add_requires("nghttp2 1.70.0") end
 if has_config("http3") then add_requires("nghttp3 v1.18.0") end

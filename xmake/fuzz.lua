@@ -26,6 +26,11 @@ if mode == "libfuzzer" or mode == "replay" then
         fuzzers.http1_server = "pace_http1"
         fuzzers.http1_client = "pace_http1"
     end
+    if has_config("http2") and get_config("http2_backend") ~= "nghttp2" then
+        fuzzers.http2_frame = "pace_http2"
+        fuzzers.http2_hpack = "pace_http2"
+        fuzzers.http2_server = "pace_http2"
+    end
     if has_config("websocket") then
         fuzzers.websocket_server = "pace_websocket"
     end

@@ -85,6 +85,7 @@ struct request
     bool chunked = false;
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
+    std::string connect_protocol{};
 };
 ```
 
@@ -98,6 +99,7 @@ struct request
 | `keep_alive` | HTTP/1 only: whether the connection stays open after this exchange |
 | `trailers` | Trailer fields, kept separate from `headers` |
 | `chunked` | HTTP/1 only: the body was, or is to be, sent with chunked transfer coding |
+| `connect_protocol` | Protocol token for HTTP/2 extended CONNECT. Ordinary requests leave it empty. |
 
 `header(name)` returns the value of the first field in `headers` whose name equals `name` ignoring ASCII case,
 or an empty view when there is none, so a missing field and an empty one look the same. The view points into

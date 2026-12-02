@@ -25,8 +25,7 @@ also expose these operations.
 
 Each call opens its own connection, sends one request, reads one response and closes the connection. There is
 no redirect following, retry, proxy, cookie store, decompression or connection reuse between calls. For several
-requests on one connection, use the HTTP/1 [`connection_client`](../http1/client.md), or `async_exchange` on an
-[HTTP/2](../http2/README.md) or [HTTP/3](../http3/README.md) connection.
+requests on one connection, use the HTTP/1 [`connection_client`](../http1/client.md), a multiplexed [HTTP/2 connection](../http2/README.md) or `async_exchange` over [HTTP/3](../http3/README.md).
 
 ## Synopsis
 
@@ -63,6 +62,15 @@ until outstanding calls finish and destroy it on the owning thread. Destruction 
 enabled protocol in that order. Set `h1`, `h2` or `h3` for that protocol's limits, `close` for HTTP/1 close
 behavior, and `tls_config` or `quic_config` for trust and ALPN. Configure these contexts before constructing
 the pool. Each URL supplies its own authority, including its spelling, even on a reused connection.
+
+With HTTP/1, HTTP/2 and TLS enabled, an HTTPS connection using the `http1` selection offers `h2` and
+`http/1.1` through ALPN by default. When the peer selects `h2`, the pool multiplexes calls to that origin
+over the negotiated connection and applies `h2` limits. An HTTP/1.1 selection or absent ALPN keeps HTTP/1.
+Set `auto_upgrade = false` to disable all upgrades or `auto_upgrade_http2 = false` to disable this upgrade.
+Cleartext URLs use the selected protocol directly.
+
+One-shot HTTPS URL helpers use the same ALPN rule by default. Pass
+`http::client_options{.auto_upgrade_http2 = false}` to an HTTP/1 URL helper to select HTTP/1 only.
 
 The pool groups URLs by scheme, normalized host and effective port. HTTP/1 runs one request at a time on
 a connection. Concurrent HTTP/2 and HTTP/3 calls may open streams on the same connection, including while an

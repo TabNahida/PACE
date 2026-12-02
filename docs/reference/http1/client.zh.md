@@ -1,4 +1,4 @@
-<!-- source-hash: b4491ad6f9d2 -->
+<!-- source-hash: 9930fdf351c9 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -11,7 +11,8 @@
 |:--|:--|
 | `<pace/http1.hpp>` | `http1`（默认开启）；`secure_client`、`https://` 和 `tls::context` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true` |
 
-响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不走代理、不保存 Cookie、不解压。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。
+响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不走代理、不保存 Cookie、不解压。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。 同时启用 HTTP/1、HTTP/2 和 TLS 时，HTTPS URL 便捷函数会提供两种 ALPN。
+将 `client_options::auto_upgrade_http2` 设为 false 可选择 HTTP/1。基于已连接传输的 HTTP/1 客户端始终使用 HTTP/1。
 
 ## 概要
 

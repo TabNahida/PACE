@@ -910,3 +910,86 @@ TEST_CASE("pooled HTTP/3 isolates streaming errors and cancellation and sends th
 }
 #endif
 #endif
+
+#if defined(PACE_HAS_HTTP_CLIENT) && defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
+{
+    for (int mode : {0, 1, 2, 3})
+    {
+        CAPTURE(mode);
+        pace::run(
+            [mode]() -> pace::task<void>
+            {
+                const auto certs = pace::test::certificates();
+                pace::tls::context server(pace::tls::role::server);
+                server.use_certificate_chain(
+                    (certs / "localhost.pem").string(),
+                    (certs / "localhost-key.pem").string()
+                );
+                server.set_alpn_protocols(
+                    mode == 3 ? std::vector<std::string>{"http/1.1"} : std::vector<std::string>{"h2", "http/1.1"}
+                );
+                pace::http::pool_options options;
+                options.auto_upgrade = mode != 1;
+                options.auto_upgrade_http2 = mode != 2;
+                options.tls_config.emplace();
+                options.tls_config->load_verify_file((certs / "ca.pem").string());
+                pace::tls::context trust;
+                trust.load_verify_file((certs / "ca.pem").string());
+                auto listener = pace::tcp::listen({"127.0.0.1", 0});
+                const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+                auto accept = [&]() -> pace::task<void>
+                {
+                    pace::tls::stream stream(co_await listener.accept(), server);
+                    co_await stream.handshake();
+                    auto handler = routes();
+                    if (stream.selected_protocol() == "h2")
+                    {
+                        co_await pace::http2::serve_connection(std::move(stream), handler);
+                    }
+                    else
+                    {
+                        co_await pace::http::serve_connection(std::move(stream), handler);
+                    }
+                };
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto first = group.spawn(accept());
+                        {
+                            pace::http::client client(pace::this_context(), std::move(options));
+                            const std::string_view expected = mode == 0 ? "HTTP/2" : "HTTP/1.1";
+                            if (mode == 0)
+                            {
+                                auto pending = group.spawn(client.get(url));
+                                const auto second = co_await client.get(url);
+                                require(second.version == expected, "multiplexed HTTPS ALPN");
+                                const auto first_reply = co_await pending;
+                                require(first_reply.version == expected, "first multiplexed HTTPS response");
+                            }
+                            else
+                            {
+                                for (unsigned i = 0; i < 2; ++i)
+                                {
+                                    const auto reply = co_await client.get(url);
+                                    require(reply.version == expected, "HTTPS pooled fallback");
+                                }
+                            }
+                        }
+                        // Graceful HTTP/1 teardown can observe the peer's transport close.
+                        co_await first;
+                        auto second = group.spawn(accept());
+                        pace::http::client_options http1_options;
+                        http1_options.auto_upgrade_http2 = mode != 2;
+                        const auto result =
+                            co_await pace::http::async_get(pace::this_context(), trust, url, {}, http1_options);
+                        require(result.version == (mode < 2 ? "HTTP/2" : "HTTP/1.1"), "one-shot ALPN");
+                        co_await second;
+                    },
+                    {.deadline = pace::deadline::after(5s)}
+                );
+            }
+        );
+    }
+}
+#endif

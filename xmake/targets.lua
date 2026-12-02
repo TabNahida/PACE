@@ -133,19 +133,24 @@ end
 local outbound = when(proxy, "proxy")
 local tls = when(has_config("tls"), "tls")
 local dns = when(has_config("dns"), "dns")
+if has_config("http2") then
+    local nghttp2 = get_config("http2_backend") == "nghttp2"
+    module("http2", {
+        files = join({"src/http2/http2.cpp", "src/http2/url.cpp"}, when(not nghttp2, "src/http2/native.cpp", "src/http2/hpack.cpp")),
+        deps = join({"net", "http"}, outbound, tls, dns), packages = when(nghttp2, "nghttp2"),
+        defines = when(nghttp2, "PACE_HTTP2_NGHTTP2"),
+        feature = "HTTP2",
+    })
+end
 if has_config("http1") then
     -- The gateway services stay in this target until P7: http::app's mount()/proxy() call them and
     -- the reverse proxy uses the HTTP/1 client, so a separate pace_gateway target would be circular.
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},
         headers = {"gateway"},
-        deps = join({"net", "http"}, outbound, tls, dns, when(native_tls, "tls_native")),
+        deps = join({"net", "http"}, outbound, tls, dns, when(native_tls, "tls_native"), when(has_config("http2") and has_config("tls"), "http2")),
         feature = "HTTP1",
     })
-end
-if has_config("http2") then
-    module("http2", {files = "src/http2/*.cpp", deps = join({"net", "http"}, outbound, tls, dns), packages = {"nghttp2"},
-                     feature = "HTTP2"})
 end
 if has_config("http3") then
     module("http3", {files = "src/http3/*.cpp", deps = join({"net", "http", "quic"}, outbound, dns), packages = {"nghttp3"},
@@ -157,7 +162,7 @@ if has_config("http_client") and (has_config("http1") or has_config("http2") or 
                     when(has_config("http3"), "http3"), dns, tls), feature = "HTTP_CLIENT"})
 end
 if has_config("websocket") then
-    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls), feature = "WEBSOCKET"})
+    module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls, when(has_config("http2"), "http2")), feature = "WEBSOCKET"})
 end
 
 -- Every enabled module: add_deps("pace").

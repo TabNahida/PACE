@@ -1,4 +1,4 @@
-<!-- source-hash: 6d172275a105 -->
+<!-- source-hash: 64f523034958 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -80,6 +80,7 @@ struct request
     bool chunked = false;
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
+    std::string connect_protocol{};
 };
 ```
 
@@ -93,6 +94,7 @@ struct request
 | `keep_alive` | 仅 HTTP/1：本次交换后是否保持连接 |
 | `trailers` | trailer 字段，与 `headers` 分开存放 |
 | `chunked` | 仅 HTTP/1：正文已经或将要以 chunked 传输编码发送 |
+| `connect_protocol` | HTTP/2 扩展 CONNECT 的协议名。常规请求将其留空。 |
 
 `header(name)` 返回 `headers` 中第一个名字与 `name` 在忽略 ASCII 大小写时相等的字段值，没有时返回空视图，因此缺失的字段与空值字段无法区分。该视图指向请求内部，请求被修改或销毁前应先复制。不查找 trailer。
 

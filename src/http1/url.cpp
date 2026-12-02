@@ -1,6 +1,10 @@
 #include "http/url.hpp"
 
 #include <pace/http1/protocol.hpp>
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+#include <pace/http2/protocol.hpp>
+#include "tls/protocol_driver.hpp"
+#endif
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_DNS
 #include <pace/dns/resolver.hpp>
@@ -38,7 +42,6 @@ task<response> send_url(
         throw std::invalid_argument("negative close timeout");
     }
     http_url::prepare_url_request(destination, outgoing);
-    outgoing.headers.push_back({"Host", destination.authority});
 #ifdef PACE_HAS_TLS
     if (configuration && !destination.secure)
     {
@@ -61,16 +64,42 @@ task<response> send_url(
                 destination.host,
                 {.proxy = *options.proxy, .client = {.context = &io, .tls = configuration}}
             );
+            outgoing.headers.push_back({"Host", destination.authority});
             secure_client connection(std::move(transport), bounds, options);
             co_return co_await connection.send(std::move(outgoing));
         }
 #endif
         tls::stream transport(co_await connect_url(io, destination), *configuration);
+#ifdef PACE_HAS_HTTP2
+        if (options.auto_upgrade_http2)
+        {
+            tls::tls_driver::set_client_alpn(transport, {"h2", "http/1.1"});
+        }
+        else
+        {
+            tls::tls_driver::set_client_alpn(transport, {"http/1.1"});
+        }
+#endif
         co_await transport.handshake(destination.host);
+#ifdef PACE_HAS_HTTP2
+        if (options.auto_upgrade_http2 && transport.selected_protocol() == "h2")
+        {
+            http2::limits h2;
+            h2.max_header_bytes = std::max<std::size_t>(1, bounds.max_header_bytes);
+            h2.max_header_fields = std::max<std::size_t>(1, bounds.max_header_fields);
+            h2.max_body_bytes = bounds.max_body_bytes;
+            http2::connection connection(std::move(transport), destination.authority, h2);
+            auto response = co_await connection.request(std::move(outgoing));
+            co_await connection.close_gracefully();
+            co_return response;
+        }
+#endif
+        outgoing.headers.push_back({"Host", destination.authority});
         secure_client connection(std::move(transport), bounds, options);
         co_return co_await connection.send(std::move(outgoing));
     }
 #endif
+    outgoing.headers.push_back({"Host", destination.authority});
 #ifdef PACE_HAS_PROXY
     if (options.proxy)
     {

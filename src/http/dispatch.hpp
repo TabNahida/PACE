@@ -172,7 +172,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     std::shared_ptr<stream_exchange> select(const http::request& request, std::size_t limit)
     {
         const auto* route = select_stream(handle, request);
-        if (!route || request.method == "CONNECT")
+        if (!route || (request.method == "CONNECT" && request.connect_protocol.empty()))
         {
             return {};
         }
@@ -220,7 +220,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         result finished{id, {}, {}};
         try
         {
-            if (request.method == "CONNECT")
+            if (request.method == "CONNECT" && !stream)
             {
                 finished.response = {.status = 405, .body = "CONNECT is not supported\n"};
             }

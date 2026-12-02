@@ -1,0 +1,1434 @@
+#include "http2/native.hpp"
+
+#include "http2/hpack.hpp"
+
+#include <array>
+#include <charconv>
+#include <limits>
+#include <map>
+#include <set>
+
+namespace pace::http2::wire
+{
+namespace
+{
+using clock = std::chrono::steady_clock;
+constexpr std::int32_t initial_window = 65535;
+constexpr std::int64_t max_window = stream_id_mask;
+constexpr std::uint32_t default_frame_size = 16384;
+constexpr std::uint32_t max_frame_size = 0xff'ffff;
+
+struct rate
+{
+    clock::time_point since{};
+    std::size_t count = 0;
+
+    bool accept(clock::time_point now, std::chrono::milliseconds window, std::size_t maximum)
+    {
+        if (now - since >= window)
+        {
+            since = now;
+            count = 0;
+        }
+        if (count == maximum)
+        {
+            return false;
+        }
+        ++count;
+        return true;
+    }
+};
+
+struct priority_parameters
+{
+    unsigned urgency = 3;
+    bool incremental = false;
+};
+
+priority_parameters parse_priority(std::string_view value)
+{
+    priority_parameters result;
+    while (!value.empty())
+    {
+        const auto begin = value.find_first_not_of(" \t");
+        if (begin == std::string_view::npos)
+        {
+            break;
+        }
+        value.remove_prefix(begin);
+        bool quoted = false;
+        std::size_t end = 0;
+        for (; end < value.size(); ++end)
+        {
+            const auto c = value[end];
+            if (quoted && c == '\\' && end + 1 < value.size())
+            {
+                ++end;
+            }
+            else if (c == '"')
+            {
+                quoted = !quoted;
+            }
+            else if (c == ',' && !quoted)
+            {
+                break;
+            }
+        }
+        auto member = value.substr(0, end);
+        member = member.substr(0, member.find(';'));
+        const auto last = member.find_last_not_of(" \t");
+        member = member.substr(0, last == std::string_view::npos ? 0 : last + 1);
+        if (member.size() == 3 && member.starts_with("u=") && member[2] >= '0' && member[2] <= '7')
+        {
+            result.urgency = static_cast<unsigned>(member[2] - '0');
+        }
+        else if (member == "i" || member == "i=?1")
+        {
+            result.incremental = true;
+        }
+        else if (member == "i=?0")
+        {
+            result.incremental = false;
+        }
+        value.remove_prefix(std::min(end + 1, value.size()));
+    }
+    return result;
+}
+
+struct receive_credit
+{
+    std::int64_t available = initial_window;
+    std::size_t consumed = 0;
+
+    bool debit(std::size_t count)
+    {
+        available -= static_cast<std::int64_t>(count);
+        return available >= 0;
+    }
+
+    void credit(std::string& output, std::int32_t id, std::size_t count)
+    {
+        consumed += count;
+        if (consumed >= default_frame_size || (available == 0 && consumed != 0))
+        {
+            std::string update;
+            append_uint(update, static_cast<std::uint32_t>(consumed), 4);
+            write_frame(output, window_update, flag_none, id, update);
+            available += static_cast<std::int64_t>(std::exchange(consumed, 0));
+        }
+    }
+};
+
+struct stream
+{
+    std::int64_t send_window = initial_window;
+    receive_credit receive_window;
+    data_provider body;
+    http::header_map pending_head;
+    http::header_map trailers;
+    std::optional<std::uint64_t> content_length;
+    std::uint64_t received_bytes = 0;
+    priority_parameters priority;
+    bool priority_overridden = false;
+    bool local_closed = false;
+    bool remote_closed = false;
+    bool received_head = false;
+    bool deferred = false;
+    bool data_finished = false;
+    bool head_request = false;
+    bool connect_request = false;
+    bool no_response_body = false;
+};
+
+struct field_section
+{
+    frame first;
+    std::string block;
+    std::size_t count = 0;
+    std::uint32_t stream_error = no_error;
+    bool discard = false;
+};
+
+bool has_flag(const frame_header& head, std::uint8_t flag)
+{
+    return (head.flags & flag) != 0;
+}
+
+bool valid_regular_field(std::string_view name, std::string_view value)
+{
+    if (name.empty() || name == "connection" || name == "proxy-connection" || name == "keep-alive" || name == "upgrade"
+        || name == "transfer-encoding" || (name == "te" && !ascii::iequals(value, "trailers")))
+    {
+        return false;
+    }
+    const auto token = [](unsigned char c)
+    {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+               || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
+    };
+    return std::all_of(name.begin(), name.end(), token);
+}
+
+bool valid_field_value(std::string_view value)
+{
+    return (value.empty()
+            || (value.front() != ' ' && value.front() != '\t' && value.back() != ' ' && value.back() != '\t'))
+           && std::all_of(
+               value.begin(),
+               value.end(),
+               [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); }
+           );
+}
+
+} // namespace
+
+struct session
+{
+    bool server;
+    limits bounds;
+    void* context;
+    frame_callback begin_headers, received_frame;
+    header_callback received_header;
+    data_callback received_data;
+    close_callback closed;
+    hpack encoder;
+    hpack decoder;
+    std::map<std::int32_t, stream> streams;
+    std::map<std::int32_t, priority_parameters> idle_priorities;
+    std::set<std::int32_t> resets_sent;
+    std::deque<std::int32_t> reset_order;
+    std::deque<std::int32_t> local_requests;
+    std::vector<std::pair<std::int32_t, std::uint32_t>> local_resets;
+    std::vector<std::int32_t> local_ends;
+    std::array<std::int32_t, 8> last_incremental{};
+    receive_credit receive_window;
+    std::int64_t send_window = initial_window;
+    std::int64_t peer_initial_window = initial_window;
+    std::uint32_t peer_max_frame = default_frame_size;
+    std::uint32_t peer_concurrency = stream_id_mask;
+    std::uint32_t next_stream = 1;
+    std::int32_t last_peer_stream = 0, last_local_stream = 0, last_processed_stream = 0;
+    std::uint32_t peer_last_stream = stream_id_mask;
+    std::size_t active_local = 0, accepted = 0;
+    std::size_t preface_bytes = 0;
+    std::uint32_t error = no_error;
+    bool peer_goaway = false, local_goaway = false, failed = false, first_frame = true;
+    bool peer_connect = false, prioritized = false;
+    std::optional<bool> peer_no_priorities;
+    rate reset_rate, settings_rate, ping_rate, empty_rate;
+    clock::time_point now = clock::now();
+    std::optional<clock::time_point> settings_sent;
+    std::optional<field_section> section;
+    std::string queued, input;
+    std::array<std::uint8_t, default_frame_size> body_buffer{};
+
+    session(
+        bool is_server,
+        const limits& value,
+        void* user,
+        frame_callback begin,
+        header_callback header,
+        data_callback chunk,
+        frame_callback received,
+        close_callback close
+    )
+        : server(is_server)
+        , bounds(value)
+        , context(user)
+        , begin_headers(begin)
+        , received_frame(received)
+        , received_header(header)
+        , received_data(chunk)
+        , closed(close)
+        , decoder(value.max_dynamic_table_bytes)
+        , preface_bytes(is_server ? 0 : client_preface.size())
+        , queued(is_server ? std::string{} : std::string(client_preface))
+    {
+        encoder.encoder_limit(std::min<std::size_t>(4096, bounds.max_dynamic_table_bytes));
+    }
+
+    bool notify(int result)
+    {
+        if (result != 0)
+        {
+            fail(internal_error);
+            return false;
+        }
+        return true;
+    }
+
+    void send_goaway(std::uint32_t code)
+    {
+        std::string body;
+        append_uint(body, static_cast<std::uint32_t>(last_processed_stream), 4);
+        append_uint(body, code, 4);
+        write_frame(queued, goaway, flag_none, 0, body);
+        local_goaway = true;
+    }
+
+    void fail(std::uint32_t code)
+    {
+        if (!failed)
+        {
+            error = code;
+            failed = true;
+            queued.clear();
+            send_goaway(code);
+        }
+    }
+
+    bool idle(std::int32_t id) const
+    {
+        return id % 2 == 0 || id > (server ? last_peer_stream : last_local_stream);
+    }
+
+    void retire(std::int32_t id, std::uint32_t code)
+    {
+        auto it = streams.find(id);
+        if (it != streams.end())
+        {
+            if (!server && id <= last_local_stream)
+            {
+                --active_local;
+            }
+            streams.erase(it);
+            notify(closed(this, id, code, context));
+        }
+    }
+
+    void maybe_retire(std::int32_t id, const stream& state)
+    {
+        if (state.local_closed && state.remote_closed)
+        {
+            retire(id, no_error);
+        }
+    }
+
+    void reset(std::int32_t id, std::uint32_t code)
+    {
+        std::string body;
+        append_uint(body, code, 4);
+        write_frame(queued, rst_stream, flag_none, id, body);
+        if (resets_sent.insert(id).second)
+        {
+            reset_order.push_back(id);
+            if (reset_order.size() > bounds.max_concurrent_streams + bounds.max_resets_per_window)
+            {
+                resets_sent.erase(reset_order.front());
+                reset_order.pop_front();
+            }
+        }
+        retire(id, code);
+    }
+
+    bool allow(rate& counter, std::size_t maximum)
+    {
+        if (!counter.accept(now, bounds.abuse_window, maximum))
+        {
+            fail(enhance_your_calm);
+            return false;
+        }
+        return true;
+    }
+
+    void send_headers(std::int32_t id, const http::header_map& fields, std::uint8_t flags)
+    {
+        const auto encoded = encoder.encode(fields);
+        std::string_view block = encoded;
+        bool initial = true;
+        do
+        {
+            const auto count = std::min<std::size_t>(block.size(), peer_max_frame);
+            auto frame_flags = initial ? flags : flag_none;
+            if (count == block.size())
+            {
+                frame_flags |= flag_end_headers;
+            }
+            write_frame(queued, initial ? headers : continuation, frame_flags, id, block.substr(0, count));
+            block.remove_prefix(count);
+            initial = false;
+        } while (!block.empty());
+    }
+
+    bool validate_fields(const http::header_map& fields, stream& state, bool end_stream)
+    {
+        bool regular = false;
+        std::string_view method;
+        std::string_view scheme;
+        std::string_view path;
+        std::string_view authority;
+        std::string_view host;
+        std::string_view protocol;
+        std::string_view status;
+        std::uint32_t pseudo = 0;
+        std::optional<std::uint64_t> length;
+        std::optional<priority_parameters> requested_priority;
+        for (const auto& [name, value] : fields)
+        {
+            if (!valid_field_value(value))
+            {
+                return false;
+            }
+            if (name.starts_with(':'))
+            {
+                if (regular || state.received_head)
+                {
+                    return false;
+                }
+                const std::array<std::string_view, 6>
+                    names{":method", ":scheme", ":path", ":authority", ":protocol", ":status"};
+                const std::array<std::string_view*, 6> values{&method, &scheme, &path, &authority, &protocol, &status};
+                const auto index =
+                    static_cast<std::size_t>(std::find(names.begin(), names.end(), name) - names.begin());
+                if (index == names.size() || (pseudo & (1U << index)) != 0)
+                {
+                    return false;
+                }
+                pseudo |= 1U << index;
+                *values[index] = value;
+                continue;
+            }
+            regular = true;
+            if (!valid_regular_field(name, value))
+            {
+                return false;
+            }
+            if (name == "host")
+            {
+                if (state.received_head || !host.empty())
+                {
+                    return false;
+                }
+                host = value;
+            }
+            else if (name == "content-length")
+            {
+                std::uint64_t bytes = 0;
+                const auto result = std::from_chars(value.data(), value.data() + value.size(), bytes);
+                if (state.received_head || result.ec != std::errc{} || result.ptr != value.data() + value.size()
+                    || (length && *length != bytes))
+                {
+                    return false;
+                }
+                length = bytes;
+            }
+            else if (name == "priority")
+            {
+                requested_priority = parse_priority(value);
+            }
+        }
+        if (state.received_head)
+        {
+            return end_stream && (!state.content_length || state.received_bytes == *state.content_length);
+        }
+        if (server)
+        {
+            constexpr unsigned status_bit = 1U << 5;
+            constexpr unsigned protocol_bit = 1U << 4;
+            if ((pseudo & status_bit) != 0 || method.empty()
+                || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host)))
+            {
+                return false;
+            }
+            if (method == "CONNECT" && (pseudo & protocol_bit) == 0)
+            {
+                if (authority.empty() || (pseudo & ((1U << 1) | (1U << 2))) != 0)
+                {
+                    return false;
+                }
+            }
+            else if (
+                scheme.empty() || path.empty() || (authority.empty() && host.empty())
+                || (path.front() != '/' && (method != "OPTIONS" || path != "*"))
+                || ((pseudo & protocol_bit) != 0 && (method != "CONNECT" || protocol.empty() || authority.empty()))
+            )
+            {
+                return false;
+            }
+            state.received_head = true;
+            state.head_request = method == "HEAD";
+            state.connect_request = method == "CONNECT";
+            if (requested_priority && !state.priority_overridden)
+            {
+                state.priority = *requested_priority;
+                prioritized = true;
+            }
+        }
+        else
+        {
+            unsigned code = 0;
+            if (pseudo != (1U << 5) || status.size() != 3)
+            {
+                return false;
+            }
+            const auto parsed = std::from_chars(status.data(), status.data() + status.size(), code);
+            if (parsed.ec != std::errc{} || parsed.ptr != status.data() + status.size() || code < 100 || code > 599
+                || code == 101 || (code < 200 && end_stream))
+            {
+                return false;
+            }
+            state.received_head = code >= 200;
+            state.no_response_body = state.head_request || code < 200 || code == 204 || code == 205 || code == 304;
+            if (state.no_response_body || (state.connect_request && code >= 200 && code < 300))
+            {
+                length.reset();
+            }
+        }
+        state.content_length = length;
+        return !end_stream || !length || *length == 0;
+    }
+
+    void finish_headers(const field_section& pending)
+    {
+        auto decoded = decoder.decode(
+            pending.block,
+            bounds.max_header_bytes,
+            bounds.max_decoded_header_bytes,
+            bounds.max_header_fields
+        );
+        if (decoded.error != hpack_error::none)
+        {
+            fail(decoded.error == hpack_error::header_limit ? enhance_your_calm : compression_error);
+            return;
+        }
+        const auto id = pending.first.hd.stream_id;
+        if (pending.stream_error != no_error)
+        {
+            reset(id, pending.stream_error);
+            return;
+        }
+        if (pending.discard)
+        {
+            return;
+        }
+        auto& state = streams.at(id);
+        const bool ended = has_flag(pending.first.hd, flag_end_stream);
+        if (!validate_fields(decoded.fields, state, ended))
+        {
+            reset(id, protocol_error);
+            return;
+        }
+        if (pending.first.headers.cat == hcat_request)
+        {
+            last_processed_stream = id;
+        }
+        if (!notify(begin_headers(this, &pending.first, context)))
+        {
+            return;
+        }
+        if (!notify(received_header(this, &pending.first, decoded.fields, decoded.list_size, context)))
+        {
+            return;
+        }
+        if (notify(received_frame(this, &pending.first, context)) && ended)
+        {
+            state.remote_closed = true;
+            maybe_retire(id, state);
+        }
+    }
+
+    void append_headers(field_section& pending, const frame_header& head, std::string_view payload)
+    {
+        if (++pending.count > bounds.max_header_block_frames
+            || payload.size() > bounds.max_header_block_bytes - pending.block.size())
+        {
+            fail(enhance_your_calm);
+            return;
+        }
+        pending.block.append(payload);
+        if (has_flag(head, flag_end_headers))
+        {
+            finish_headers(pending);
+            section.reset();
+        }
+    }
+
+    bool unpad(const frame_header& head, std::string_view& payload)
+    {
+        if (!has_flag(head, flag_padded))
+        {
+            return true;
+        }
+        if (payload.empty())
+        {
+            fail(protocol_error);
+            return false;
+        }
+        const auto padding = static_cast<unsigned char>(payload.front());
+        if (padding >= payload.size())
+        {
+            fail(protocol_error);
+            return false;
+        }
+        payload.remove_prefix(1);
+        payload.remove_suffix(padding);
+        return true;
+    }
+
+    void read_headers(const frame_header& head, std::string_view payload)
+    {
+        if (!unpad(head, payload))
+        {
+            return;
+        }
+        const auto id = head.stream_id;
+        auto& pending = section.emplace();
+        pending.first.hd = head;
+        if (has_flag(head, flag_priority))
+        {
+            if (payload.size() < 5)
+            {
+                fail(frame_size_error);
+                return;
+            }
+            if ((read_uint(payload.substr(0, 4)) & stream_id_mask) == static_cast<std::uint32_t>(id))
+            {
+                pending.stream_error = protocol_error;
+            }
+            payload.remove_prefix(5);
+        }
+        auto it = streams.find(id);
+        if (id % 2 == 0 || (!server && idle(id)))
+        {
+            fail(protocol_error);
+            return;
+        }
+        if (it != streams.end() && it->second.remote_closed)
+        {
+            pending.stream_error = stream_closed;
+        }
+        else if (it == streams.end() && !idle(id))
+        {
+            if (!resets_sent.contains(id))
+            {
+                fail(stream_closed);
+                return;
+            }
+            pending.discard = true;
+        }
+        else if (it == streams.end())
+        {
+            last_peer_stream = id;
+            pending.first.headers.cat = hcat_request;
+            if (local_goaway || peer_goaway || streams.size() >= bounds.max_concurrent_streams
+                || accepted == bounds.max_requests_per_connection)
+            {
+                pending.stream_error = refused_stream;
+            }
+            else
+            {
+                ++accepted;
+                auto& state = streams[id];
+                state.send_window = peer_initial_window;
+                if (auto saved = idle_priorities.extract(id))
+                {
+                    state.priority = saved.mapped();
+                    state.priority_overridden = true;
+                }
+            }
+            idle_priorities.erase(idle_priorities.begin(), idle_priorities.upper_bound(id));
+        }
+        append_headers(pending, head, payload);
+    }
+
+    void read_data(const frame_header& head, std::string_view payload)
+    {
+        const auto id = head.stream_id;
+        if (idle(id))
+        {
+            fail(protocol_error);
+            return;
+        }
+        if (!unpad(head, payload))
+        {
+            return;
+        }
+        if (payload.empty() && !has_flag(head, flag_end_stream)
+            && !allow(empty_rate, bounds.max_empty_frames_per_window))
+        {
+            return;
+        }
+        if (!receive_window.debit(head.length))
+        {
+            fail(flow_control_error);
+            return;
+        }
+        auto it = streams.find(id);
+        if (it == streams.end() || it->second.remote_closed)
+        {
+            receive_window.credit(queued, 0, head.length);
+            if (it != streams.end())
+            {
+                reset(id, stream_closed);
+            }
+            else if (!resets_sent.contains(id))
+            {
+                fail(stream_closed);
+            }
+            return;
+        }
+        auto& state = it->second;
+        if (!state.receive_window.debit(head.length))
+        {
+            receive_window.credit(queued, 0, head.length);
+            reset(id, flow_control_error);
+            return;
+        }
+        const bool ended = has_flag(head, flag_end_stream);
+        state.received_bytes += payload.size();
+        if (!state.received_head || (state.no_response_body && !payload.empty())
+            || (state.content_length
+                && (state.received_bytes > *state.content_length
+                    || (ended && state.received_bytes != *state.content_length))))
+        {
+            receive_window.credit(queued, 0, head.length);
+            reset(id, protocol_error);
+            return;
+        }
+        const auto padding = head.length - payload.size();
+        receive_window.credit(queued, 0, padding);
+        state.receive_window.credit(queued, id, padding);
+        if (!payload.empty()
+            && !notify(received_data(
+                this,
+                head.flags,
+                id,
+                reinterpret_cast<const std::uint8_t*>(payload.data()),
+                payload.size(),
+                context
+            )))
+        {
+            return;
+        }
+        const frame incoming{.hd = head};
+        if (notify(received_frame(this, &incoming, context)) && ended)
+        {
+            state.remote_closed = true;
+            maybe_retire(id, state);
+        }
+    }
+
+    void read_settings(const frame_header& head, std::string_view payload)
+    {
+        if (!allow(settings_rate, bounds.max_settings_per_window))
+        {
+            return;
+        }
+        if (has_flag(head, flag_ack))
+        {
+            if (!settings_sent)
+            {
+                fail(protocol_error);
+                return;
+            }
+            settings_sent.reset();
+            decoder.require_table_update();
+            const frame incoming{.hd = head};
+            notify(received_frame(this, &incoming, context));
+            return;
+        }
+        for (std::size_t i = 0; i < payload.size(); i += 6)
+        {
+            const auto name = read_uint(payload.substr(i, 2));
+            const auto value = read_uint(payload.substr(i + 2, 4));
+            switch (name)
+            {
+                case settings_header_table_size:
+                    encoder.encoder_limit(std::min<std::size_t>(value, bounds.max_dynamic_table_bytes));
+                    break;
+                case settings_enable_push:
+                    if (value > 1 || (!server && value != 0))
+                    {
+                        fail(protocol_error);
+                    }
+                    break;
+                case settings_max_concurrent_streams:
+                    peer_concurrency = value;
+                    break;
+                case settings_initial_window_size:
+                {
+                    if (value > max_window)
+                    {
+                        fail(flow_control_error);
+                        break;
+                    }
+                    const auto change = value - peer_initial_window;
+                    for (auto& [id, item] : streams)
+                    {
+                        (void)id;
+                        item.send_window += change;
+                        if (item.send_window > max_window)
+                        {
+                            fail(flow_control_error);
+                            break;
+                        }
+                    }
+                    peer_initial_window = value;
+                    break;
+                }
+                case settings_max_frame_size:
+                    if (value < default_frame_size || value > max_frame_size)
+                    {
+                        fail(protocol_error);
+                    }
+                    else
+                    {
+                        peer_max_frame = value;
+                    }
+                    break;
+                case settings_enable_connect_protocol:
+                    if (value > 1 || (peer_connect && value == 0))
+                    {
+                        fail(protocol_error);
+                    }
+                    else if (!server)
+                    {
+                        peer_connect = value == 1;
+                    }
+                    break;
+                case settings_no_rfc7540_priorities:
+                    if (value > 1 || (peer_no_priorities && *peer_no_priorities != (value != 0)))
+                    {
+                        fail(protocol_error);
+                    }
+                    else
+                    {
+                        peer_no_priorities = value != 0;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (failed)
+            {
+                return;
+            }
+        }
+        write_frame(queued, settings, flag_ack, 0, {});
+        const frame incoming{.hd = head};
+        notify(received_frame(this, &incoming, context));
+    }
+
+    void read_window(std::int32_t id, std::string_view payload)
+    {
+        const auto increment = read_uint(payload) & stream_id_mask;
+        if (id == 0)
+        {
+            send_window += increment;
+            if (increment == 0 || send_window > max_window)
+            {
+                fail(increment == 0 ? protocol_error : flow_control_error);
+            }
+            return;
+        }
+        if (idle(id))
+        {
+            fail(protocol_error);
+            return;
+        }
+        if (auto it = streams.find(id); it != streams.end())
+        {
+            it->second.send_window += increment;
+            if (increment == 0 || it->second.send_window > max_window)
+            {
+                reset(id, increment == 0 ? protocol_error : flow_control_error);
+            }
+        }
+    }
+
+    void read_goaway(const frame_header& head, std::string_view payload)
+    {
+        const auto id = read_uint(payload.substr(0, 4)) & stream_id_mask;
+        if (id > peer_last_stream)
+        {
+            fail(protocol_error);
+            return;
+        }
+        peer_last_stream = id;
+        peer_goaway = true;
+        frame incoming{.hd = head};
+        incoming.goaway.error_code = read_uint(payload.substr(4, 4));
+        if (!notify(received_frame(this, &incoming, context)))
+        {
+            return;
+        }
+        if (incoming.goaway.error_code != no_error)
+        {
+            failed = true;
+            error = incoming.goaway.error_code;
+        }
+        if (!server)
+        {
+            for (auto it = streams.upper_bound(static_cast<std::int32_t>(id)); it != streams.end();)
+            {
+                retire((it++)->first, refused_stream);
+            }
+        }
+    }
+
+    void read_priority_update(std::string_view payload)
+    {
+        const auto id = static_cast<std::int32_t>(read_uint(payload.substr(0, 4)) & stream_id_mask);
+        if (id == 0 || id % 2 == 0)
+        {
+            fail(protocol_error);
+            return;
+        }
+        const auto value = parse_priority(payload.substr(4));
+        prioritized = true;
+        if (auto it = streams.find(id); it != streams.end())
+        {
+            it->second.priority = value;
+            it->second.priority_overridden = true;
+        }
+        else if (idle(id))
+        {
+            if (!idle_priorities.contains(id)
+                && idle_priorities.size() + streams.size() >= bounds.max_concurrent_streams)
+            {
+                fail(enhance_your_calm);
+                return;
+            }
+            idle_priorities.insert_or_assign(id, value);
+        }
+    }
+
+    bool validate_frame(const frame_header& head)
+    {
+        if (head.length > default_frame_size)
+        {
+            fail(frame_size_error);
+            return false;
+        }
+        if (first_frame && (head.type != settings || has_flag(head, flag_ack)))
+        {
+            fail(protocol_error);
+            return false;
+        }
+        if (section ? (head.type != continuation || head.stream_id != section->first.hd.stream_id)
+                    : head.type == continuation)
+        {
+            fail(protocol_error);
+            return false;
+        }
+        const auto id = head.stream_id;
+        const auto length = head.length;
+        switch (head.type)
+        {
+            case settings:
+                if (id != 0 || length % 6 != 0 || (has_flag(head, flag_ack) && length != 0))
+                {
+                    fail(id != 0 ? protocol_error : frame_size_error);
+                }
+                break;
+            case ping:
+            case goaway:
+            case priority_update:
+                if (id != 0 || (head.type == priority_update && !server))
+                {
+                    fail(protocol_error);
+                }
+                else if (head.type == ping ? length != 8 : length < (head.type == goaway ? 8U : 4U))
+                {
+                    fail(frame_size_error);
+                }
+                break;
+            case data:
+            case headers:
+            case priority:
+            case rst_stream:
+                if (id == 0)
+                {
+                    fail(protocol_error);
+                }
+                else if (head.type == rst_stream && length != 4)
+                {
+                    fail(frame_size_error);
+                }
+                else if (head.type == priority && length != 5)
+                {
+                    if (idle(id))
+                    {
+                        fail(frame_size_error);
+                    }
+                }
+                break;
+            case push_promise:
+                fail(protocol_error);
+                break;
+            case window_update:
+                if (length != 4)
+                {
+                    fail(frame_size_error);
+                }
+                break;
+            default:
+                break;
+        }
+        return !failed;
+    }
+
+    void read_frame(const frame_header& head, std::string_view payload)
+    {
+        first_frame = false;
+        const auto id = head.stream_id;
+        switch (head.type)
+        {
+            case data:
+                read_data(head, payload);
+                break;
+            case headers:
+                read_headers(head, payload);
+                break;
+            case continuation:
+                if (section)
+                {
+                    append_headers(*section, head, payload);
+                }
+                break;
+            case settings:
+                read_settings(head, payload);
+                break;
+            case ping:
+                if (allow(ping_rate, bounds.max_pings_per_window) && !has_flag(head, flag_ack))
+                {
+                    write_frame(queued, ping, flag_ack, 0, payload);
+                }
+                break;
+            case priority:
+                if (payload.size() != 5
+                    || (read_uint(payload.substr(0, 4)) & stream_id_mask) == static_cast<std::uint32_t>(id))
+                {
+                    if (idle(id))
+                    {
+                        fail(protocol_error);
+                    }
+                    else
+                    {
+                        reset(id, payload.size() == 5 ? protocol_error : frame_size_error);
+                    }
+                }
+                break;
+            case priority_update:
+                read_priority_update(payload);
+                break;
+            case window_update:
+                read_window(id, payload);
+                break;
+            case rst_stream:
+                if (idle(id))
+                {
+                    fail(protocol_error);
+                }
+                else if (allow(reset_rate, bounds.max_resets_per_window))
+                {
+                    retire(id, read_uint(payload));
+                }
+                break;
+            case goaway:
+                read_goaway(head, payload);
+                break;
+            default:
+                if (payload.empty())
+                {
+                    allow(empty_rate, bounds.max_empty_frames_per_window);
+                }
+                break;
+        }
+    }
+
+    std::size_t parse(std::string_view bytes)
+    {
+        std::size_t consumed = 0;
+        while (!failed)
+        {
+            const auto head = read_frame_header(bytes);
+            if (!head || !validate_frame(*head))
+            {
+                break;
+            }
+            const auto size = frame_header_size + head->length;
+            if (bytes.size() < size)
+            {
+                break;
+            }
+            read_frame(*head, bytes.substr(frame_header_size, head->length));
+            bytes.remove_prefix(size);
+            consumed += size;
+        }
+        return consumed;
+    }
+
+    bool writable(const stream& state) const
+    {
+        return state.body.read_callback && !state.deferred
+               && (state.data_finished || (send_window > 0 && state.send_window > 0));
+    }
+
+    auto choose_data()
+    {
+        auto chosen = streams.end();
+        for (auto it = streams.begin(); it != streams.end(); ++it)
+        {
+            const auto& item = it->second;
+            if (!item.pending_head.empty() || !writable(item))
+            {
+                continue;
+            }
+            if (!prioritized)
+            {
+                return it;
+            }
+            if (chosen == streams.end() || item.priority.urgency < chosen->second.priority.urgency)
+            {
+                chosen = it;
+                continue;
+            }
+            const auto& current = chosen->second.priority;
+            if (item.priority.urgency == current.urgency && current.incremental
+                && (!item.priority.incremental
+                    || (chosen->first <= last_incremental[current.urgency]
+                        && it->first > last_incremental[current.urgency])))
+            {
+                chosen = it;
+            }
+        }
+        return chosen;
+    }
+
+    void produce_data(std::int32_t id, stream& item)
+    {
+        const auto capacity = static_cast<std::size_t>(std::max<std::int64_t>(
+            0,
+            std::min({send_window, item.send_window, static_cast<std::int64_t>(body_buffer.size())})
+        ));
+        std::uint32_t flags = 0;
+        const auto count =
+            item.body.read_callback(this, id, body_buffer.data(), capacity, &flags, &item.body.source, context);
+        if (count == err_deferred)
+        {
+            item.deferred = true;
+            return;
+        }
+        if (count < 0 || std::cmp_greater(count, capacity))
+        {
+            fail(internal_error);
+            return;
+        }
+        const bool eof = (flags & data_flag_eof) != 0;
+        const bool end = eof && (flags & data_flag_no_end_stream) == 0;
+        if (count != 0 || end)
+        {
+            write_frame(
+                queued,
+                data,
+                end ? flag_end_stream : flag_none,
+                id,
+                {reinterpret_cast<const char*>(body_buffer.data()), static_cast<std::size_t>(count)}
+            );
+        }
+        send_window -= count;
+        item.send_window -= count;
+        last_incremental[item.priority.urgency] = id;
+        if (eof)
+        {
+            item.body = {};
+            if (!end)
+            {
+                send_headers(id, item.trailers, flag_end_stream);
+            }
+            item.local_closed = true;
+            maybe_retire(id, item);
+        }
+        else if (count == 0)
+        {
+            item.deferred = true;
+        }
+    }
+
+    void produce()
+    {
+        constexpr std::size_t batch_size = std::size_t{64} * 1024;
+        while (!failed && queued.size() < batch_size && !local_requests.empty() && active_local < peer_concurrency)
+        {
+            const auto id = local_requests.front();
+            local_requests.pop_front();
+            auto it = streams.find(id);
+            if (it == streams.end())
+            {
+                continue;
+            }
+            last_local_stream = id;
+            ++active_local;
+            auto& item = it->second;
+            send_headers(id, item.pending_head, item.body.read_callback ? flag_none : flag_end_stream);
+            item.pending_head.clear();
+            item.local_closed = item.body.read_callback == nullptr;
+        }
+        while (!failed && queued.size() < batch_size)
+        {
+            const auto it = choose_data();
+            if (it == streams.end())
+            {
+                break;
+            }
+            produce_data(it->first, it->second);
+        }
+    }
+};
+
+session* create(
+    bool server,
+    const limits& bounds,
+    void* context,
+    frame_callback begin,
+    header_callback header,
+    data_callback chunk,
+    frame_callback received,
+    close_callback closed
+)
+{
+    return new session(server, bounds, context, begin, header, chunk, received, closed);
+}
+
+void del(session* state)
+{
+    delete state;
+}
+
+const char* strerror(int)
+{
+    return "protocol engine callback failed";
+}
+
+std::uint32_t get_next_stream_id(const session* state)
+{
+    return state->next_stream;
+}
+
+std::int32_t get_remote_window_size(const session* state)
+{
+    return static_cast<std::int32_t>(state->send_window);
+}
+
+std::int32_t get_stream_remote_window_size(const session* state, std::int32_t id)
+{
+    const auto it = state->streams.find(id);
+    return it == state->streams.end() ? 0 : static_cast<std::int32_t>(it->second.send_window);
+}
+
+bool can_submit(const session* state)
+{
+    return !state->failed && !state->local_goaway && !state->peer_goaway && state->next_stream <= stream_id_mask;
+}
+
+bool extended_connect(const session* state)
+{
+    return state->peer_connect;
+}
+
+std::uint32_t connection_error(const session* state)
+{
+    return state->error;
+}
+
+bool want_read(const session* state)
+{
+    return !state->failed && (!state->peer_goaway || !state->streams.empty());
+}
+
+bool want_write(session* state)
+{
+    if (!state->queued.empty() || !state->local_resets.empty() || !state->local_ends.empty())
+    {
+        return true;
+    }
+    return !state->failed
+           && ((!state->local_requests.empty() && state->active_local < state->peer_concurrency)
+               || state->choose_data() != state->streams.end());
+}
+
+std::ptrdiff_t mem_recv(session* state, const std::uint8_t* input, std::size_t size)
+{
+    std::string_view bytes(reinterpret_cast<const char*>(input), size);
+    if (state->failed)
+    {
+        return static_cast<std::ptrdiff_t>(size);
+    }
+    state->now = clock::now();
+    if (state->preface_bytes < client_preface.size())
+    {
+        const auto count = std::min(bytes.size(), client_preface.size() - state->preface_bytes);
+        if (bytes.substr(0, count) != client_preface.substr(state->preface_bytes, count))
+        {
+            state->fail(protocol_error);
+            return static_cast<std::ptrdiff_t>(size);
+        }
+        state->preface_bytes += count;
+        bytes.remove_prefix(count);
+    }
+    if (!state->input.empty())
+    {
+        // TCP passes at most one maximum-sized frame per read. Preserve only an incomplete suffix.
+        state->input.append(bytes);
+        const auto consumed = state->parse(state->input);
+        state->input.erase(0, consumed);
+    }
+    else
+    {
+        bytes.remove_prefix(state->parse(bytes));
+        state->input.assign(bytes);
+    }
+    if (state->failed)
+    {
+        state->input.clear();
+    }
+    return static_cast<std::ptrdiff_t>(size);
+}
+
+void take_output(session* state, std::string& output)
+{
+    for (const auto& [id, code] : std::exchange(state->local_resets, {}))
+    {
+        if (state->failed)
+        {
+            break;
+        }
+        if (!state->idle(id))
+        {
+            state->reset(id, code);
+        }
+        else
+        {
+            state->retire(id, code);
+        }
+    }
+    for (const auto id : std::exchange(state->local_ends, {}))
+    {
+        state->retire(id, no_error);
+    }
+    state->produce();
+    output.clear();
+    state->queued.swap(output);
+}
+
+void check_timeout(session* state, std::chrono::steady_clock::time_point now)
+{
+    if (state->settings_sent && now - *state->settings_sent >= state->bounds.settings_ack_timeout)
+    {
+        state->fail(settings_timeout);
+    }
+}
+
+int terminate_session(session* state, std::uint32_t error)
+{
+    if (error != no_error)
+    {
+        state->fail(error);
+    }
+    else if (!state->local_goaway)
+    {
+        state->send_goaway(error);
+    }
+    return 0;
+}
+
+int consume_connection(session* state, std::size_t size)
+{
+    state->receive_window.credit(state->queued, 0, size);
+    return 0;
+}
+
+int consume_stream(session* state, std::int32_t id, std::size_t size)
+{
+    if (const auto it = state->streams.find(id); it != state->streams.end() && !it->second.remote_closed)
+    {
+        it->second.receive_window.credit(state->queued, id, size);
+    }
+    return 0;
+}
+
+int resume_data(session* state, std::int32_t id)
+{
+    if (const auto it = state->streams.find(id); it != state->streams.end())
+    {
+        it->second.deferred = false;
+    }
+    return 0;
+}
+
+void mark_data_finished(session* state, std::int32_t id)
+{
+    if (const auto it = state->streams.find(id); it != state->streams.end())
+    {
+        it->second.data_finished = true;
+    }
+}
+
+int submit_settings(session* state, std::uint8_t flags, const setting* entries, std::size_t count)
+{
+    std::string payload;
+    payload.reserve(count * 6);
+    for (const auto& entry : std::span(entries, count))
+    {
+        append_uint(payload, static_cast<std::uint32_t>(entry.settings_id), 2);
+        append_uint(payload, entry.value, 4);
+    }
+    write_frame(state->queued, settings, flags, 0, payload);
+    state->settings_sent = clock::now();
+    return 0;
+}
+
+int submit_request(session* state, http::header_map fields, const data_provider* provider)
+{
+    if (!can_submit(state))
+    {
+        return err_callback_failure;
+    }
+    const auto id = static_cast<std::int32_t>(state->next_stream);
+    state->next_stream += 2;
+    auto& item = state->streams[id];
+    item.pending_head = std::move(fields);
+    item.head_request = item.pending_head.get(":method") == "HEAD";
+    item.connect_request = item.pending_head.get(":method") == "CONNECT";
+    item.send_window = state->peer_initial_window;
+    if (provider)
+    {
+        item.body = *provider;
+    }
+    state->local_requests.push_back(id);
+    return id;
+}
+
+int submit_response(session* state, std::int32_t id, const http::header_map& fields, const data_provider* provider)
+{
+    auto& item = state->streams.at(id);
+    state->send_headers(id, fields, provider ? flag_none : flag_end_stream);
+    if (provider)
+    {
+        item.body = *provider;
+    }
+    else
+    {
+        item.local_closed = true;
+        // Closing invokes the application callback. Defer it until the driver returns from submission.
+        if (item.remote_closed)
+        {
+            state->local_ends.push_back(id);
+        }
+    }
+    return 0;
+}
+
+int submit_trailer(session* state, std::int32_t id, http::header_map fields)
+{
+    state->streams.at(id).trailers = std::move(fields);
+    return 0;
+}
+
+int submit_rst_stream(session* state, std::uint8_t, std::int32_t id, std::uint32_t error)
+{
+    state->local_resets.emplace_back(id, error);
+    return 0;
+}
+} // namespace pace::http2::wire

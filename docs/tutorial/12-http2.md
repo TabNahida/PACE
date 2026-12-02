@@ -2,8 +2,7 @@
 
 [中文](12-http2.zh.md) · [Learning path](README.md) · [Previous: WebSocket](11-websocket.md)
 
-HTTP/2 is optional: enable `http2 = true` in the `hello` project's `add_requires` and configure again (xmake
-downloads nghttp2 the first time). Set up `h2_server` and `h2_client` targets the same way as the TCP pair in
+HTTP/2 is optional: enable `http2 = true` in the `hello` project's `add_requires` and configure again. Set up `h2_server` and `h2_client` targets the same way as the TCP pair in
 [chapter 5](05-tcp.md). This chapter starts with cleartext HTTP/2 with prior knowledge: there is no HTTP/1 upgrade
 step.
 
@@ -75,15 +74,31 @@ See [URL clients](../reference/http/clients.md).
 Build both targets. Start `xmake run h2_server`, then run `xmake run h2_client`; expect `200 ok`. Start the server
 again before the next client. Request another path and look at the 404 response.
 
-The companion [`tutorial_http2.cpp`](../../examples/tutorial_http2.cpp) serves a coroutine handler with
-`http2::serve`, sends one GET over a connection it opened itself with `http2::async_get(stream, authority, target)`,
-then sends `/one` and `/two` as one batch on a second connection with `http2::async_exchange`. `xmake run
-tutorial_http2` (configured with `--http2=y --examples=y`) prints `Hello, /one!` and `Hello, /two!`.
+Hand the connected stream to `http2::connection` to issue several requests. Start the first
+request in a task group and await the second in the group body. Each call gets its own stream.
 
-`async_exchange` is how several requests share one connection: the batch is sent together and the responses come
-back in request order. A loop of single GETs opens a connection for each and loses that multiplexing. For verified
-TLS, set ALPN `h2` on both sides with the contexts from [chapter 10](10-tls-and-dns.md), and pass the handshaken TLS
-stream to `async_get` or `async_exchange`. [Protocol tuning](../guides/protocol-tuning.md) covers batches and handler
-limits; the [HTTP/2 reference](../reference/http2/README.md) covers the TLS server overloads and flow control.
+```cpp
+pace::http2::connection connection(co_await pace::tcp::connect(endpoint), "localhost");
+co_await pace::with_task_group(
+    [&](pace::task_group& group) -> pace::task<void>
+    {
+        pace::http::request one;
+        one.method = "GET";
+        one.target = "/one";
+        auto two = one;
+        two.target = "/two";
+        auto pending = group.spawn(connection.request(std::move(one)));
+        const auto second = co_await connection.request(std::move(two));
+        const auto first = co_await pending;
+        std::cout << first.body << '\n' << second.body << '\n';
+    }
+);
+co_await connection.close_gracefully();
+```
 
-Next: [13. QUIC and HTTP/3](13-quic-and-http3.md)
+Keep the connection for later requests. Await `close_gracefully()` to finish its streams and send
+GOAWAY. For verified TLS, configure ALPN `h2` on both peers and pass the handshaken stream to
+the same connection type. The [HTTP/2 reference](../reference/http2/README.md) covers limits
+and duplex streaming bodies.
+
+The complete example is in [`tutorial_http2.cpp`](../../examples/tutorial_http2.cpp).

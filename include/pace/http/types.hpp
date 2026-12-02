@@ -38,6 +38,8 @@ struct request
     bool chunked = false;
     /// Some bytes of this incoming request arrived as TLS early data.
     bool early_data = false;
+    /// HTTP/2 extended CONNECT protocol. Empty on ordinary requests.
+    std::string connect_protocol{};
 
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept

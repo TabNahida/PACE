@@ -129,14 +129,13 @@ jobs:
           h2spec --version
       - name: Build the interop server
         run: |
-          xmake f -c -m release --http1=y --websocket=y --tls=y --dns=y --quic=y --http2=y --http3=y --tests=y --examples=n -y
-          xmake build -y pace_interop_server
+          xmake f -P . -c -m release --http2_backend=native --http1=y --websocket=y --tls=y --dns=y --quic=y --http2=y --http3=y --tests=y --examples=n -o build/interop -y
+          xmake build -P . -y pace_interop_server
       - name: Run peers
-        # h2spec is informational until its first results fill tests/interop/h2spec-known-failures.txt.
         run: |
-          python3 tests/interop/run_interop.py --build-dir build \
+          python3 tests/interop/run_interop.py --build-dir build/interop \
             --require curl-http1,curl-https1,curl-h2c,curl-h2,openssl-tls,h2spec \
-            --informational h2spec --output interop-results/report.json
+            --output interop-results/report.json
         env:
           PACE_INTEROP_OUTPUT_DIR: interop-results
       - uses: actions/upload-artifact@v4
@@ -145,6 +144,29 @@ jobs:
           name: interop-results
           path: interop-results/
           if-no-files-found: warn
+  http2-containers:
+    name: HTTP/2 with nginx, h2o, curl and Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build HTTP/2 fixture and peers
+        run: |
+          xmake f -P . -c -m release --http2=y --tls=y --tests=y --examples=n -o build/http2-interop -y
+          xmake build -P . -y pace_interop_server
+          xmake build -P . -y pace_http2_client
+          CGO_ENABLED=0 go build -o build/http2-interop/go-peer tests/interop/go_http2_peer.go
+          docker build -f tests/interop/http2/Dockerfile.h2o -t pace-h2o-peer tests/interop/http2
+      - name: Verify HTTP/2 requests in both roles
+        run: |
+          python3 tests/interop/http2_peers.py build/http2-interop/linux/x86_64/release build/http2-interop/go-peer --containers
   dns:
     name: DNS peers over UDP, TCP and TLS
     runs-on: ubuntu-24.04

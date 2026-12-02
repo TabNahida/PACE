@@ -6,6 +6,37 @@ namespace pace::http2
 {
 namespace
 {
+template <class Transport>
+task<http::response> request_once(
+    Transport transport,
+    const http::http_url::destination& destination,
+    http::request request,
+    limits bounds
+)
+{
+    connection client(std::move(transport), destination.authority, bounds);
+    auto response = co_await client.request(std::move(request));
+    co_await client.close_gracefully();
+    co_return response;
+}
+
+#ifdef PACE_HAS_PROXY
+task<http::response> proxied_once(
+    proxy::stream transport,
+    const http::http_url::destination& destination,
+    http::request request,
+    limits bounds,
+    bool secure
+)
+{
+    std::vector<http::request> requests;
+    requests.push_back(std::move(request));
+    auto replies =
+        co_await async_exchange(std::move(transport), destination.authority, std::move(requests), bounds, secure);
+    co_return std::move(replies.front());
+}
+#endif
+
 task<http::response> send_url(
     io_context& io,
     std::string url,
@@ -19,8 +50,6 @@ task<http::response> send_url(
 {
     const auto destination = pace::http::http_url::parse_url(url);
     pace::http::http_url::prepare_url_request(destination, request);
-    std::vector<http::request> requests;
-    requests.push_back(std::move(request));
 #ifdef PACE_HAS_TLS
     if (trust && !destination.secure)
     {
@@ -44,16 +73,12 @@ task<http::response> send_url(
                 {.proxy = *bounds.proxy, .client = {.context = &io}}
             );
             co_await stream.start_tls(destination.host, trust);
-            auto replies =
-                co_await async_exchange(std::move(stream), destination.authority, std::move(requests), bounds, true);
-            co_return std::move(replies.front());
+            co_return co_await proxied_once(std::move(stream), destination, std::move(request), bounds, true);
         }
 #endif
         tls::stream transport(co_await pace::http::http_url::connect_url(io, destination), *trust);
         co_await transport.handshake(destination.host);
-        auto replies =
-            co_await async_exchange(std::move(transport), destination.authority, std::move(requests), bounds);
-        co_return std::move(replies.front());
+        co_return co_await request_once(std::move(transport), destination, std::move(request), bounds);
     }
 #else
     if (destination.secure)
@@ -69,18 +94,11 @@ task<http::response> send_url(
             destination.port,
             {.proxy = *bounds.proxy, .client = {.context = &io}}
         );
-        auto replies =
-            co_await async_exchange(std::move(stream), destination.authority, std::move(requests), bounds, false);
-        co_return std::move(replies.front());
+        co_return co_await proxied_once(std::move(stream), destination, std::move(request), bounds, false);
     }
 #endif
-    auto replies = co_await async_exchange(
-        co_await pace::http::http_url::connect_url(io, destination),
-        destination.authority,
-        std::move(requests),
-        bounds
-    );
-    co_return std::move(replies.front());
+    auto transport = co_await pace::http::http_url::connect_url(io, destination);
+    co_return co_await request_once(std::move(transport), destination, std::move(request), bounds);
 }
 } // namespace
 

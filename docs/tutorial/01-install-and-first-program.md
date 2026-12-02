@@ -132,8 +132,8 @@ add_requires("pace", {configs = {tls = true, dns = true}})
 Change the configs and configure again before building; xmake installs a matching build of the package. Include
 `<pace/pace.hpp>` for every enabled module, or the umbrella header of one module such as `<pace/http1.hpp>`. A
 config that enables a module also adds it to HTTP/1 where it applies: with `dns = true` the URL clients accept
-hostnames, and with `tls = true` they accept `https://`. Optional modules bring their third-party libraries
-(OpenSSL, nghttp2, ngtcp2, nghttp3), which xmake fetches the first time. On Windows, QUIC and HTTP/3 need
+hostnames, and with `tls = true` they accept `https://`. With `http2 = true`, HTTPS clients can negotiate
+HTTP/2. xmake fetches third-party dependencies such as OpenSSL and nghttp3 during the first build that needs them. On Windows, QUIC and HTTP/3 need
 `quic_backend = "native"`. `{http1 = false, websocket = false}` gives a package with only the runtime, TCP/UDP and
 the shared HTTP types, without any optional dependency.
 

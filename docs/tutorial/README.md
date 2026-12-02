@@ -42,7 +42,7 @@ configure again. For the companions, configure the PACE checkout with the source
 |:--|:--|:--|
 | 10. TLS and DNS | `tls = true, dns = true` | OpenSSL |
 | 11. WebSocket | `websocket` (on by default) | |
-| 12. HTTP/2 | `http2 = true`, plus `tls = true` for HTTPS | nghttp2 |
+| 12. HTTP/2 | `http2 = true`, plus `tls = true` for HTTPS | nghttp2 only with `http2_backend = "nghttp2"` |
 | 13. QUIC and HTTP/3 | `quic = true` for QUIC only, `http3 = true` for both | OpenSSL, ngtcp2, nghttp3 |
 
 QUIC and HTTP/3 need a POSIX platform. The TLS and QUIC exercises use the public test certificates in

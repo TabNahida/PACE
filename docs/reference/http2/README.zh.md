@@ -1,23 +1,19 @@
-<!-- source-hash: 6aa1ff7c75f9 -->
+<!-- source-hash: f17c1d2a44e4 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
 
 ## 概述
 
-`pace::http2` 是基于 nghttp2 的 HTTP/2 客户端和服务端，运行在明文 TCP（prior knowledge）或协商了 ALPN `h2` 的
-已验证 TLS 之上。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的 `http::request` 和
-`http::response`。客户端返回完整正文。服务器也支持[流式路由](../http/router.zh.md)。
+PACE 支持基于先验知识的明文 TCP HTTP/2，也支持经过校验并协商出 ALPN `h2` 的 TLS。
+客户端和服务端共用 [HTTP 消息类型和路由器](../http/README.zh.md)。
 
-| 头文件 | 包 config |
+| 头文件 | 包配置 |
 |:--|:--|
-| `<pace/http2.hpp>` | `http2 = true`；TLS 形式还需要 `tls = true` |
+| `<pace/http2.hpp>` | `http2 = true`。HTTPS 另需 `tls = true`，主机名解析另需 `dns = true`。 |
 
-本模块依赖 nghttp2 1.70.0，定义 `PACE_HAS_HTTP2`，不使用 HTTP/1 模块。启用 `dns = true` 后 URL 客户端会解析主机名，
-否则 URL 中必须是数字地址。对应的 C++ 命名模块是 `pace.http2`。
-
-本模块有两类客户端：批量客户端（`async_exchange`、`async_get`）在你已打开的连接上发送请求；URL 客户端
-（`fetch`、`get`、`post` 及其 `async_` 形式）每次调用打开一条连接。
+默认的 `http2_backend = "native"` 使用 PACE 的 HTTP/2 引擎和 HPACK 编解码器。也可以选择
+`http2_backend = "nghttp2"` 使用 nghttp2 1.70.0，连接 API 相同。C++ 命名模块用户可导入 `pace.http2`。
 
 ## 概要
 
@@ -43,18 +39,19 @@ int main()
                 {
                     auto server = group.spawn(pace::http2::serve(listener, hello));
 
-                    std::vector<pace::http::request> requests(2);
-                    requests[0].method = "GET";
-                    requests[0].target = "/one";
-                    requests[1].method = "GET";
-                    requests[1].target = "/two";
-                    auto responses = co_await pace::http2::async_exchange(
-                        co_await pace::tcp::connect(listener.local_endpoint()), "localhost", std::move(requests)
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()), "localhost"
                     );
-                    for (const auto& response : responses) // In request order.
-                    {
-                        std::cout << response.status << ' ' << response.body << '\n';
-                    }
+                    pace::http::request one;
+                    one.method = "GET";
+                    one.target = "/one";
+                    pace::http::request two = one;
+                    two.target = "/two";
+                    auto pending = group.spawn(connection.request(std::move(one)));
+                    auto second = co_await connection.request(std::move(two));
+                    auto first = co_await pending;
+                    std::cout << first.body << '\n' << second.body << '\n';
+                    co_await connection.close_gracefully();
 
                     listener.close(); // serve() joins its connections and returns.
                     co_await server;
@@ -67,33 +64,56 @@ int main()
 
 ## 类型
 
-### `limits`
+### `connection` 和 `request_stream`
+
+把已连接的 TCP 流或已经协商出 `h2` 的 TLS 流交给 `http2::connection(transport, authority, bounds)`。
+authority 包含主机和可选端口。所有操作都在传输层所属的 `io_context` 上运行。
+
+用 `co_await connection.request(request)` 取回完整响应。多个协程可以在同一连接上发起独立的流。
+请求等待可用的流名额，取消请求时只重置该流。连接不会重发请求。`close_gracefully()` 停止接受新请求，
+等待现有流结束后发送 GOAWAY。`close()` 取消未完成的请求并关闭连接。
+
+需要流式交换时，将 `request_stream` 作为第二个参数传入。
 
 ```cpp
-struct limits
+struct request_stream
 {
-    std::size_t max_header_bytes = std::size_t{16} * 1024;
-    std::size_t max_header_fields = 100;
-    std::size_t max_body_bytes = std::size_t{1024} * 1024;
-    std::size_t max_concurrent_streams = 100;
-    std::size_t max_requests_per_connection = 1000;
-    std::size_t max_concurrent_handlers = 100;
+    std::function<task<std::string>()> upload;
+    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    std::optional<std::size_t> content_length;
 };
 ```
 
-每条连接的上限，客户端和服务端都使用。每个函数的最后一个参数都是 `limits`。
+将请求头放入 `http::request`，并将 `request.body` 留空。可选的上传回调返回独立持有的正文分块，
+并用空字符串表示结束。可通过 `content_length` 设置上传长度。接收回调拿到最终响应头，通过
+`http::body_reader` 读取正文分块。回调可在上传完成前运行。返回结果持有最终响应头和尾部字段，
+正文为空。接收回调返回后，库会读完剩余的响应正文。
 
-- `max_header_bytes`：每个流的头部字节数，按 HTTP/2 头部列表大小计算（名称与值的长度之和，每个字段另加 32 字节）。
-  初始头部、信息性头部和 trailers 共用这一额度。
-- `max_header_fields`：每个流的头部字段数。
-- `max_body_bytes`：每个流每个方向缓冲的消息体。0 只允许空消息体，从不表示无限制。
-- `max_concurrent_streams`：同时打开的流数，也是客户端批量请求的最大数量。
-- `max_requests_per_connection`：一条连接整个生命周期内的请求数。
-- `max_concurrent_handlers`：一条连接上同时运行的服务端 handler 任务数；实际上限为
-  `min(max_concurrent_handlers, max_concurrent_streams)`。设为 1 时 handler 串行执行。
+### 上限
 
-`max_header_bytes`、`max_header_fields` 和 `max_requests_per_connection` 必须大于零；`max_concurrent_streams` 和
-`max_concurrent_handlers` 必须在 1–10,000 之间。对端违反上限会使连接失败。
+| 设置 | 默认值 | 作用范围 |
+|:--|--:|:--|
+| `max_header_bytes` | 16 KiB | 单流的初始头部、信息性头部和尾部字段，按名称和值的长度之和加每字段 32 字节计算 |
+| `max_header_fields` | 100 | 单流字段数 |
+| `max_body_bytes` | 1 MiB | 单流单方向的正文总字节数，包括流式正文。0 只允许空正文。 |
+| `max_concurrent_streams` | 100 | 同时打开的流数 |
+| `max_requests_per_connection` | 1,000 | 连接生命周期内接受的请求数 |
+| `max_concurrent_handlers` | 100 | 每条服务端连接的 handler 任务数，同时受 `max_concurrent_streams` 限制 |
+| `max_header_block_bytes` | 64 KiB | 一段入站字段块的压缩字节数 |
+| `max_header_block_frames` | 16 | 一段入站字段块中的 HEADERS 和 CONTINUATION 帧数 |
+| `max_decoded_header_bytes` | 16 KiB | 一段字段块解码后的名称和值的总字节数 |
+| `max_dynamic_table_bytes` | 4 KiB | HPACK 动态表容量。0 禁用动态表。 |
+| `max_resets_per_window` | 100 | 接收的 RST_STREAM 帧数 |
+| `max_settings_per_window` | 32 | 接收的 SETTINGS 帧数，包括确认帧 |
+| `max_pings_per_window` | 32 | 接收的 PING 帧数，包括确认帧 |
+| `max_empty_frames_per_window` | 100 | 空的非终止 DATA 帧和未知类型的空帧 |
+| `abuse_window` | 1 秒 | 帧计数的时间窗口 |
+| `settings_ack_timeout` | 10 秒 | 等待对端确认本端 SETTINGS 的时限 |
+
+流和 handler 的并发上限必须在 1–10,000 之间。头部、请求、字段块上限以及时间间隔必须大于零。
+帧频率上限为零时不允许接收该类帧。连接检测到滥用时发送带 `ENHANCE_YOUR_CALM` 的 GOAWAY，
+未收到 SETTINGS 确认时发送 `SETTINGS_TIMEOUT`。动态表和解码大小的上限共同限制 HPACK 内存占用。
+两个后端都以禁止索引的字面量形式编码 Authorization、Proxy-Authorization、Cookie 和 Set-Cookie。
 
 ### HTTP/2 上的消息字段
 
@@ -101,7 +121,7 @@ struct limits
 
 - 收到的消息 `version` 为 `"HTTP/2"`。头部名称以小写发送。
 - `authority` 参数（或 URL）提供 `:authority`；请求的 `target` 提供 `:path`。target 以 `/` 开头；只有
-  `OPTIONS` 可以使用 `*`。不支持 `CONNECT`：客户端拒绝它，服务端回应 405。
+  `OPTIONS` 可以使用 `*`。扩展 CONNECT 通过 `request.connect_protocol` 提供 `:protocol`。
 - `headers` 中的 `Content-Length` 和 `Host` 字段会被生成的帧信息和 authority 取代。请求的 `Content-Type` 头部
   会保留；响应的 Content-Type 取自 `response.content_type`。
 - 连接级字段（`Connection`、`Keep-Alive`、`Proxy-Connection`、`Transfer-Encoding`、`Upgrade`）以及值不是
@@ -112,7 +132,7 @@ struct limits
 
 ## 函数
 
-### 批量客户端
+### 兼容客户端
 
 ```cpp
 task<std::vector<http::response>> async_exchange(tcp::stream transport, std::string authority,
@@ -135,8 +155,7 @@ task<http::response> async_get(Transport transport, std::string authority, std::
                                limits bounds = {});
 ```
 
-只含一个 `GET target` 的批量请求。返回该响应，之后关闭连接。其他方法、自定义头部或多个请求请使用
-`async_exchange`。
+只含一个 `GET target` 的批量请求。返回该响应，之后关闭连接。新的多路复用代码请使用 `connection::request()`。参见[迁移指南](../../migration/0.6-to-1.0.zh.md)。
 
 ### 服务端
 
@@ -210,7 +229,7 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 
 ## 线程与并发
 
-- 所有调用都在拥有传输层的 context 上运行；一条连接由一个协程驱动，它独占 nghttp2 会话和传输层。
+- 所有调用都在拥有传输层的 context 上运行；一条连接由一个协程驱动，它独占 协议会话和传输层。
 - 在一条连接内，已完整接收的请求并发运行各自的 handler，最多
   `min(max_concurrent_handlers, max_concurrent_streams)` 个。挂起等待异步 I/O 的 handler 不会阻塞其他流或协议推进，
   handler 完成时会唤醒驱动协程，无需轮询。这是单个 context 上的协作式并发，不是并行的 CPU 计算：执行同步工作的
@@ -229,28 +248,24 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
   一切都必须保持有效直到那时。
 - 被重置的流会丢弃其待发送的响应，但它的 handler 在结束前仍占用槽位。
 
-## 限制与默认值
+## 流量控制
 
-| 设置 | 默认值 | 范围 |
-|:--|--:|:--|
-| `max_header_bytes` | 每流 16 KiB，头部与 trailers 合计 | 非零 |
-| `max_header_fields` | 每流 100 | 非零 |
-| `max_body_bytes` | 每流每方向 1 MiB | 0 = 只允许空消息体 |
-| `max_concurrent_streams` | 100 | 1–10,000 |
-| `max_requests_per_connection` | 1,000 | 非零 |
-| `max_concurrent_handlers` | 100 | 1–10,000 |
-| URL 客户端 `https://` 信任 | 系统信任库，ALPN `h2` | |
-| TLS 暂存缓冲区（基于 TLS 的 HTTP/2） | 每连接发送 64 KiB + 接收 64 KiB | |
-| 每次 TLS 写入的明文 | 最多 16 KiB | |
+[流式路由](../http/router.zh.md)依据流控额度读取请求正文和写入响应。响应开始前 handler 失败会返回 500。
+响应开始后服务端会发送 `RST_STREAM(INTERNAL_ERROR)`。TCP 半关闭后，收到完整请求的流仍可使用已有额度发送响应。
+使用 [`http::client`](../http/clients.zh.md) 按源复用会话。
 
-内存峰值随活动流数量与消息体大小的乘积增长；请按应用的并发度选择上限。
+## 优先级与扩展 CONNECT
 
-[流式路由](../http/router.zh.md)的请求读取和响应写出都受该流的流量控制约束。处理器在发送响应头前失败时会在该流上返回
-500，发送响应头后失败时会发送 `RST_STREAM(INTERNAL_ERROR)`。如果对端半关闭 TCP 写端，因流控额度耗尽而阻塞的流式响应会
-被重置，挂起的写入会失败。其他流仍可用已有额度完成响应。
-使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
+原生调度器从 `Priority` 字段和收到的 `PRIORITY_UPDATE` 帧读取 RFC 9218 的紧急程度
+`u=0` 至 `u=7` 和增量标志 `i`，默认紧急程度为 3。同优先级的非增量正文按流顺序发送，
+增量正文共享可用的流控额度。旧式 PRIORITY 帧不影响调度。
 
-暂不支持 HTTP/1.1 `Upgrade: h2c`、CONNECT 隧道（包括基于 HTTP/2 的 WebSocket）和服务器推送。
+服务端通告 `SETTINGS_ENABLE_CONNECT_PROTOCOL`。建立隧道时，使用流式 `CONNECT` 请求，
+填写目标路径和 `request.connect_protocol`。客户端收到对端的设置后才发送该请求。服务端应为目标路径注册
+流式 CONNECT handler。成功响应后，两端通过 DATA 帧双向传输字节。参见
+[WebSocket 传输](../websocket/README.zh.md#http2)中的 RFC 8441 用法。
+
+明文 TCP 使用基于先验知识的 HTTP/2。此 API 的范围不包括 HTTP/1.1 `Upgrade: h2c`、传统 CONNECT 和服务端推送。
 
 ## 参见
 

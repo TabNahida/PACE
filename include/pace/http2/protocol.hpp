@@ -3,6 +3,7 @@
 #include <pace/proxy/chain.hpp>
 #endif
 
+#include <pace/http/body.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/tls/stream.hpp>
@@ -10,7 +11,7 @@
 #ifdef PACE_HAS_HTTP2
 namespace pace::http2
 {
-/// Per-connection bounds for clients and servers. Every violation fails the connection.
+/// Per-connection bounds for clients and servers.
 /// Header byte and field limits and max_requests_per_connection must be nonzero; the two concurrency limits must
 /// be 1-10000. Otherwise the call that receives them throws std::invalid_argument.
 struct limits
@@ -28,10 +29,61 @@ struct limits
     /// Cooperative handler tasks per server connection; 1 serializes handlers.
     /// The effective cap is min(this value, max_concurrent_streams).
     std::size_t max_concurrent_handlers = 100;
+    /// Maximum compressed bytes and frames in one field section, including its HEADERS frame.
+    std::size_t max_header_block_bytes = std::size_t{64} * 1024;
+    std::size_t max_header_block_frames = 16;
+    /// Maximum decoded name and value bytes in one field section and dynamic table storage.
+    std::size_t max_decoded_header_bytes = std::size_t{16} * 1024;
+    std::size_t max_dynamic_table_bytes = 4096;
+    /// Maximum received control or empty DATA frames in each abuse_window.
+    std::size_t max_resets_per_window = 100;
+    std::size_t max_settings_per_window = 32;
+    std::size_t max_pings_per_window = 32;
+    std::size_t max_empty_frames_per_window = 100;
+    std::chrono::milliseconds abuse_window{1000};
+    std::chrono::milliseconds settings_ack_timeout{10000};
 #ifdef PACE_HAS_PROXY
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;
 #endif
+};
+
+/// Streaming callbacks run on the connection context. Return an empty upload chunk to end the request.
+struct request_stream
+{
+    std::function<task<std::string>()> upload;
+    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    std::optional<std::size_t> content_length;
+};
+
+/// A client session over an owned, connected transport. All operations belong to its I/O context.
+class connection
+{
+public:
+    explicit connection(tcp::stream transport, std::string authority, limits bounds = {});
+#ifdef PACE_HAS_TLS
+    /// Requires a completed TLS handshake with ALPN "h2".
+    explicit connection(tls::stream transport, std::string authority, limits bounds = {});
+#endif
+    connection(connection&& other) noexcept;
+    connection& operator=(connection&& other) noexcept;
+    ~connection();
+
+    /// Starts a stream. Independent calls can be awaited concurrently.
+    task<http::response> request(http::request outgoing);
+    /// Upload and response callbacks can run concurrently. The returned response has an empty body.
+    task<http::response> request(http::request outgoing, request_stream body);
+
+    /// Decline new requests and finish outstanding streams before sending GOAWAY and closing.
+    task<void> close_gracefully();
+    /// Cancel outstanding streams and close the transport.
+    void close() noexcept;
+
+    [[nodiscard]] bool is_open() const noexcept;
+
+private:
+    struct impl;
+    std::shared_ptr<impl> state_;
 };
 
 /// Sends `requests` as one batch of streams over HTTP/2 prior knowledge on cleartext TCP and returns the

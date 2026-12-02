@@ -138,17 +138,12 @@ def suite_h2spec(ports):
     if "h2" not in ports:
         raise Skip("pace_interop_server has no TLS HTTP/2 endpoint in this build")
     report = Path(os.environ.get("PACE_INTEROP_OUTPUT_DIR", ".")) / "h2spec-junit.xml"
+    report.parent.mkdir(parents=True, exist_ok=True)
     code, out, err = run([h2spec, "--tls", "--insecure", "--host", "127.0.0.1", "--port", str(ports["h2"]),
-                          "--timeout", "5", "--junit-report", str(report)], timeout=600)
+                          "--strict", "--timeout", "5", "--junit-report", str(report)], timeout=600)
     summary = [line for line in out.splitlines() if "tests," in line]
-    # h2spec exits non-zero when any test fails. The 0.6.1 HTTP/2 server is built on nghttp2; a known
-    # failure list is kept beside this script so regressions stand out while known gaps stay visible.
-    known = ROOT / "tests" / "interop" / "h2spec-known-failures.txt"
-    failures = [line.strip() for line in out.splitlines() if line.strip().startswith("× ")]
-    expected = set(known.read_text().splitlines()) if known.is_file() else set()
-    unexpected = [line for line in failures if line[2:].strip() not in expected]
-    expect(not unexpected, "unexpected h2spec failures:\n" + "\n".join(unexpected[:40]))
-    return {"exit": code, "summary": summary[-1] if summary else out.strip()[-200:], "known_failures": len(failures)}
+    expect(code == 0, "h2spec failed:\n" + out[-5000:] + err[-1000:])
+    return {"exit": code, "summary": summary[-1] if summary else out.strip()[-200:]}
 
 
 SUITES = {

@@ -51,8 +51,7 @@ calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http::app`.
 because `http::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1 client.
 
 HTTP/1 and WebSocket are on by default and can be disabled; all modules that need third-party libraries are
-off by default. TLS uses OpenSSL, HTTP/2 uses nghttp2, and HTTP/3 uses nghttp3 over the QUIC
-module. QUIC uses ngtcp2 with OpenSSL by default; `quic_backend = "openssl"` selects OpenSSL's native QUIC
+off by default. TLS uses OpenSSL. HTTP/2 defaults to PACE's engine, and HTTP/3 uses nghttp3 over QUIC. QUIC uses ngtcp2 with OpenSSL by default; `quic_backend = "openssl"` selects OpenSSL's native QUIC
 instead. Both QUIC backends are independent of the TCP TLS module, and HTTP/3 depends on neither HTTP/1 nor
 HTTP/2. QUIC and HTTP/3 require POSIX; Windows builds reject these options. See the
 [platform matrix](../reference/platform-support.md) and the [build options](../reference/build-options.md).
@@ -187,7 +186,10 @@ The HTTP/1 module supports clients and servers, Content-Length and chunked frami
 
 [UDP](../reference/net/udp.md) preserves datagram boundaries and reports source addresses and truncation. [TLS](../reference/tls/README.md) uses optional OpenSSL with certificate-chain and hostname verification, SNI and ALPN. A TLS stream permits one outstanding asynchronous operation in total, including read versus write. OpenSSL reads and writes through a custom BIO over PACE's own transport, so it never touches the socket directly; this keeps Windows handle width intact and suppresses SIGPIPE on supported platforms.
 
-[HTTP/2](../reference/http2/README.md) uses optional nghttp2 for framing, HPACK and flow control. The client owns one connection for a batch of multiplexed requests. The server buffers bounded stream bodies; one driver owns the session and transport, and completed requests are dispatched to handlers that run concurrently up to `max_concurrent_handlers`. [WebSocket](../reference/websocket/README.md) handles HTTP upgrades on its own owned transport, then validates masking, fragmentation, UTF-8 and control frames. The HTTP/1 parser does not transfer its buffered transport into another protocol.
+[HTTP/2](../reference/http2/README.md) defaults to PACE's engine for framing, HPACK and flow control.
+A client connection multiplexes requests and streams bodies in both directions. One driver owns the session
+and transport while server handlers run concurrently within the configured limit. [WebSocket](../reference/websocket/README.md)
+uses the same frame codec over an upgraded HTTP/1 transport and an HTTP/2 extended CONNECT stream.
 
 [DNS](../reference/dns/README.md) uses reactor sockets and timers. It resolves
 A/AAAA and CNAME records without a blocking network lookup thread.

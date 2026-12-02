@@ -16,6 +16,7 @@ struct stream_exchange
     header_map trailers;
     std::string input, output;
     std::optional<response> head;
+    std::optional<channel<response>> response_head;
     std::size_t received = 0, credit = 0, offset = 0, remaining = 0;
     std::optional<std::size_t> declared;
     std::size_t limit;
@@ -38,7 +39,7 @@ struct stream_exchange
             throw std::length_error("HTTP streamed request body limit");
         }
         received += size;
-        if (finished)
+        if (finished && !response_head)
         {
             credit += size;
             wake();
@@ -60,6 +61,10 @@ struct stream_exchange
         cancellation.request_cancellation();
         readable.close();
         writable.close();
+        if (response_head)
+        {
+            response_head->close();
+        }
     }
 
     void check_open() const
@@ -76,7 +81,10 @@ struct stream_exchange
         {
             (void)co_await readable.receive();
         }
-        check_open();
+        if (!response_head || !eof)
+        {
+            check_open();
+        }
         credit += input.size();
         wake();
         co_return std::exchange(input, {});

@@ -962,6 +962,10 @@
           "requires": null
         },
         {
+          "name": "pace::http2::connection",
+          "requires": null
+        },
+        {
           "name": "pace::http2::fetch",
           "requires": null
         },
@@ -975,6 +979,10 @@
         },
         {
           "name": "pace::http2::post",
+          "requires": null
+        },
+        {
+          "name": "pace::http2::request_stream",
           "requires": null
         },
         {
@@ -1061,12 +1069,28 @@
           "requires": null
         },
         {
+          "name": "pace::websocket::accept_http2",
+          "requires": "PACE_HAS_HTTP2"
+        },
+        {
           "name": "pace::websocket::basic_stream",
           "requires": null
         },
         {
           "name": "pace::websocket::connect",
           "requires": null
+        },
+        {
+          "name": "pace::websocket::connect_http2",
+          "requires": "PACE_HAS_HTTP2"
+        },
+        {
+          "name": "pace::websocket::http2_handler",
+          "requires": "PACE_HAS_HTTP2"
+        },
+        {
+          "name": "pace::websocket::http2_stream",
+          "requires": "PACE_HAS_HTTP2"
         },
         {
           "name": "pace::websocket::limits",

@@ -1,0 +1,10 @@
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates cmake curl libssl-dev libuv1-dev pkg-config zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+ARG H2O_REVISION=d3e43fcf00c3e6b17826b95d2d362d646185918a
+RUN mkdir /h2o && curl -fsSL "https://codeload.github.com/h2o/h2o/tar.gz/${H2O_REVISION}" \
+    | tar -xz --strip-components=1 -C /h2o \
+    && cmake -S /h2o -B /h2o/build -DCMAKE_BUILD_TYPE=Release -DWITH_MRUBY=OFF \
+    && cmake --build /h2o/build --target h2o -j 2
+ENTRYPOINT ["/h2o/build/h2o"]

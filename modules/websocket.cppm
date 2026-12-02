@@ -16,8 +16,36 @@ export module pace.websocket;
 export namespace pace::websocket
 {
 using ::pace::websocket::accept;
+} // namespace pace::websocket
+#endif
+
+#if defined(PACE_HAS_WEBSOCKET) && defined(PACE_HAS_HTTP2)
+export namespace pace::websocket
+{
+using ::pace::websocket::accept_http2;
+} // namespace pace::websocket
+#endif
+
+#if defined(PACE_HAS_WEBSOCKET)
+export namespace pace::websocket
+{
 using ::pace::websocket::basic_stream;
 using ::pace::websocket::connect;
+} // namespace pace::websocket
+#endif
+
+#if defined(PACE_HAS_WEBSOCKET) && defined(PACE_HAS_HTTP2)
+export namespace pace::websocket
+{
+using ::pace::websocket::connect_http2;
+using ::pace::websocket::http2_handler;
+using ::pace::websocket::http2_stream;
+} // namespace pace::websocket
+#endif
+
+#if defined(PACE_HAS_WEBSOCKET)
+export namespace pace::websocket
+{
 using ::pace::websocket::limits;
 using ::pace::websocket::message;
 using ::pace::websocket::message_stream;

@@ -52,6 +52,10 @@ struct pool_options
     std::chrono::milliseconds idle_timeout{30000};
     /// Maximum idle connections across all origins in this client. Zero disables idle retention.
     std::size_t max_idle_connections = 16;
+    /// Allow TLS negotiation to upgrade the selected HTTP/1 protocol.
+    bool auto_upgrade = true;
+    /// Allow ALPN to select HTTP/2 when both HTTP/1 and HTTP/2 are enabled.
+    bool auto_upgrade_http2 = true;
 };
 
 /// Context-local pool. A call borrows the client and context through completion.

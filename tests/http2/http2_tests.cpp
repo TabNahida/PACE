@@ -284,6 +284,35 @@ pace::task<void> raw_server(pace::tcp::listener& listener, completion& done, uns
         reply += frame(1, 4, 1, headers) + frame(0, 1, 1, variant == 2 ? "too large" : "ok");
     }
     co_await stream.write_all(pace::as_bytes(reply));
+    if (variant == 9)
+    {
+        for (;;)
+        {
+            const auto head = co_await read_exact(stream, 9);
+            const auto size = (static_cast<unsigned char>(head[0]) << 16) | (static_cast<unsigned char>(head[1]) << 8)
+                              | static_cast<unsigned char>(head[2]);
+            (void)co_await read_exact(stream, size);
+            if (head[3] == 7)
+            {
+                break;
+            }
+        }
+        const struct linger reset{1, 0};
+        require(
+            ::setsockopt(
+                stream.native_handle(),
+                SOL_SOCKET,
+                SO_LINGER,
+                reinterpret_cast<const char*>(&reset),
+                sizeof(reset)
+            ) == 0,
+            "configure a TCP reset after GOAWAY"
+        );
+        stream.close();
+        done.arrive();
+        co_return;
+    }
+
     std::array<char, 1024> bytes{};
     try
     {
@@ -1542,3 +1571,176 @@ TEST_CASE("HTTP/2 GOAWAY refuses only higher streams and retires the pooled conn
     );
 }
 #endif
+
+TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests")
+{
+    using namespace std::chrono_literals;
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get("/", [] { return pace::http::text("independent"); });
+            routes.post(
+                "/duplex",
+                [](pace::http::request,
+                   pace::http::body_reader& reader,
+                   pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({});
+                    co_await writer.write("ready");
+                    for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+                    {
+                        co_await writer.write(chunk);
+                    }
+                    require(reader.trailers.get("x-check") == "end", "incoming request trailers");
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto serving = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), routes); }
+                    );
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        "localhost"
+                    );
+                    pace::channel<bool> permit_upload(pace::this_context(), 1);
+                    pace::http::request request;
+                    request.method = "POST";
+                    request.target = "/duplex";
+                    request.trailers.push_back({"x-check", "end"});
+                    std::string received;
+                    bool uploaded = false;
+                    pace::http2::request_stream body;
+                    body.upload = [&]() -> pace::task<std::string>
+                    {
+                        if (std::exchange(uploaded, true))
+                        {
+                            co_return std::string{};
+                        }
+                        (void)co_await permit_upload.receive();
+                        co_return std::string(200000, 'd');
+                    };
+                    body.receive = [&](const pace::http::response& head,
+                                       pace::http::body_reader& reader) -> pace::task<void>
+                    {
+                        require(head.version == "HTTP/2" && head.status == 200, "streaming response head");
+                        auto first = co_await reader.read();
+                        require(first == "ready", "response arrived before the request body");
+                        permit_upload.try_send(true);
+                        for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
+                        {
+                            received += chunk;
+                        }
+                    };
+                    auto streaming = group.spawn(connection.request(std::move(request), std::move(body)));
+                    auto independent = pace::http::url_calls::get_request();
+                    independent.target = "/";
+                    const auto reply = co_await connection.request(std::move(independent));
+                    require(reply.body == "independent", "independent request on the same connection");
+                    const auto streamed = co_await streaming;
+                    require(streamed.body.empty() && received == std::string(200000, 'd'), "streamed response body");
+                    co_await connection.close_gracefully();
+                    co_await serving;
+                    require(!connection.is_open(), "session reported open after GOAWAY");
+                },
+                {.deadline = pace::deadline::after(5s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 sends GOAWAY on configured SETTINGS and PING limits")
+{
+    using namespace std::chrono_literals;
+    for (bool timeout : {false, true})
+    {
+        CAPTURE(timeout);
+        pace::run(
+            [timeout]() -> pace::task<void>
+            {
+                auto listener = pace::tcp::listen({"127.0.0.1", 0});
+                pace::http2::limits bounds;
+                bounds.settings_ack_timeout = 50ms;
+                bounds.max_pings_per_window = 1;
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto server = group.spawn(
+                            [&]() -> pace::task<void>
+                            {
+                                try
+                                {
+                                    co_await pace::http2::serve_connection(co_await listener.accept(), echo, bounds);
+                                }
+                                catch (const pace::http::protocol_error&)
+                                {
+                                    co_return;
+                                }
+                                FAIL("HTTP/2 limit did not fail the connection");
+                            }
+                        );
+                        auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                        std::string bytes = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+                        bytes += frame(4, 0, 0);
+                        if (!timeout)
+                        {
+                            const auto ping = frame(6, 0, 0, "12345678");
+                            bytes += frame(4, 1, 0) + ping + ping;
+                        }
+                        co_await peer.write_all(pace::as_bytes(bytes));
+                        for (;;)
+                        {
+                            const auto head = co_await read_exact(peer, 9);
+                            const auto size = (static_cast<unsigned char>(head[0]) << 16)
+                                              | (static_cast<unsigned char>(head[1]) << 8)
+                                              | static_cast<unsigned char>(head[2]);
+                            const auto body = co_await read_exact(peer, size);
+                            if (head[3] == 7)
+                            {
+                                require(
+                                    body.size() >= 8 && body.substr(4, 3) == std::string(3, '\0'),
+                                    "GOAWAY payload"
+                                );
+                                require(body[7] == (timeout ? 4 : 11), "GOAWAY error code");
+                                break;
+                            }
+                        }
+                        co_await peer.close_gracefully();
+                        co_await server;
+                    },
+                    {.deadline = pace::deadline::after(3s)}
+                );
+            }
+        );
+    }
+}
+
+TEST_CASE("a peer reset after HTTP/2 GOAWAY preserves the completed one-shot response")
+{
+    using namespace std::chrono_literals;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            completion done{io};
+            const auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(raw_server(listener, done, 9));
+                    const auto response = co_await pace::http2::async_get(url);
+                    require(
+                        response.status == 200 && response.body == "ok",
+                        "one-shot response survives peer teardown"
+                    );
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}

@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/tls/stream.hpp>
 
+#include <initializer_list>
 #include <optional>
 
 namespace pace::tls
@@ -12,6 +13,8 @@ namespace pace::tls
 class tls_driver
 {
 public:
+    static void set_client_alpn(tls::stream& stream, std::initializer_list<std::string_view> protocols);
+
     explicit tls_driver(tls::stream& stream);
     ~tls_driver();
     tls_driver(const tls_driver&) = delete;

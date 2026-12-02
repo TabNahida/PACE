@@ -31,7 +31,8 @@ target("app")
 | `socks5_gssapi` | `false` | Enables the proxy with system Kerberos GSS-API or SSPI |
 | `quic` | `false` | QUIC |
 | `quic_backend` | `"ngtcp2"` | `"ngtcp2"`, `"openssl"` or `"native"`; Windows needs `"native"` |
-| `http2` | `false` | HTTP/2 with nghttp2 |
+| `http2` | `false` | HTTP/2 |
+| `http2_backend` | `"native"` | HTTP/2 engine, `"native"` or `"nghttp2"` |
 | `http3` | `false` | HTTP/3 with nghttp3; turns QUIC on |
 | `crypto` | `"openssl"` | `"openssl"` or `"aws-lc"` |
 | `certificate_compression` | `"none"` | `"zlib"` or `"brotli"` for native TLS 1.3 |
@@ -88,7 +89,8 @@ third-party library; each optional module adds only its own packages.
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
 | `--quic=y/n` | `n` | QUIC (`pace_quic`) |
 | `--quic_backend=ngtcp2/openssl/native` | `ngtcp2` | Select ngtcp2, OpenSSL QUIC, or the PACE transport with PACE TLS 1.3 |
-| `--http2=y/n` | `n` | HTTP/2 with nghttp2 (`pace_http2`); HTTPS needs `--tls=y` as well |
+| `--http2=y/n` | `n` | HTTP/2 (`pace_http2`); HTTPS needs `--tls=y` as well |
+| `--http2_backend=native/nghttp2` | `native` | HTTP/2 engine |
 | `--http3=y/n` | `n` | HTTP/3 with nghttp3 (`pace_http3`); turns QUIC on |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
@@ -128,7 +130,7 @@ xmake fetches these pinned versions the first time an option needs them, which c
 |:--|:--|:--|
 | OpenSSL | 3.5.7 | `--tls`, `--quic`, `--http3` |
 | ngtcp2 | 1.26.0 | `--quic` / `--http3` with `--quic_backend=ngtcp2` |
-| nghttp2 | 1.70.0 | `--http2` |
+| nghttp2 | 1.70.0 | `--http2=y --http2_backend=nghttp2` |
 | nghttp3 | 1.18.0 | `--http3` |
 | liburing | 2.12 | `--uring` on Linux |
 | doctest | 2.5.3 | `--tests` (test executables only) |
@@ -152,9 +154,9 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_dns_encrypted` | static | DNS over TLS client | `pace_dns`, `pace_tls_native` | — |
 | `pace_quic` | static | QUIC (one backend) | `pace_net` | Native uses `pace_tls_native` and `pace_crypto`. The other backends use OpenSSL and optionally ngtcp2 |
 | `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
-| `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | nghttp2 |
+| `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | `http2_backend = "nghttp2"` |
 | `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | nghttp3 |
-| `pace_websocket` | static | WebSocket | `pace_net`, and `pace_tls` when enabled | — |
+| `pace_websocket` | static | WebSocket | `pace_net`, and `pace_tls`, `pace_http2` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |
 

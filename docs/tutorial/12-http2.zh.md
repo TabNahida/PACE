@@ -1,9 +1,9 @@
-<!-- source-hash: 0429b320fd21 -->
+<!-- source-hash: db437ab4f3c5 -->
 # 12. HTTP/2
 
 [English](12-http2.md) · [学习路线](README.zh.md) · [上一章：WebSocket](11-websocket.zh.md)
 
-HTTP/2 是可选模块：在 `hello` 项目的 `add_requires` 中启用 `http2 = true` 并重新配置（xmake 第一次会下载 nghttp2）。按照[第 5 章](05-tcp.zh.md) TCP 那对程序的方式，建立 `h2_server` 和 `h2_client` 两个目标。本章从基于先验知识的明文 HTTP/2 开始：没有 HTTP/1 升级步骤。
+HTTP/2 是可选模块：在 `hello` 项目的 `add_requires` 中启用 `http2 = true` 并重新配置。按照[第 5 章](05-tcp.zh.md) TCP 那对程序的方式，建立 `h2_server` 和 `h2_client` 两个目标。本章从基于先验知识的明文 HTTP/2 开始：没有 HTTP/1 升级步骤。
 
 ## 路由不变，协议更换
 
@@ -70,6 +70,30 @@ int main()
 
 配套程序 [`tutorial_http2.cpp`](../../examples/tutorial_http2.cpp) 用 `http2::serve` 提供一个协程处理函数，先在自己打开的连接上用 `http2::async_get(stream, authority, target)` 发送一个 GET，再在第二个连接上用 `http2::async_exchange` 把 `/one` 和 `/two` 作为一批发送。`xmake run tutorial_http2`（以 `--http2=y --examples=y` 配置）输出 `Hello, /one!` 和 `Hello, /two!`。
 
-`async_exchange` 让多个请求共享一个连接：这一批请求一起发出，响应按请求顺序返回。循环发送单个 GET 会为每个请求各开一个连接，失去多路复用的好处。要使用经过校验的 TLS，用[第 10 章](10-tls-and-dns.zh.md)的 context 在两端设置 ALPN `h2`，再把握手完成的 TLS 流交给 `async_get` 或 `async_exchange`。[协议调优](../guides/protocol-tuning.zh.md)介绍批量请求和处理函数的限制；[HTTP/2 参考](../reference/http2/README.zh.md)介绍 TLS 服务器重载和流量控制。
+将已连接的流交给 `http2::connection`，即可在一条连接上发起多个请求。
+用任务组启动第一个请求，同时等待第二个。两个请求分别占用独立的流。
 
-下一章：[13. QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
+```cpp
+pace::http2::connection connection(co_await pace::tcp::connect(endpoint), "localhost");
+co_await pace::with_task_group(
+    [&](pace::task_group& group) -> pace::task<void>
+    {
+        pace::http::request one;
+        one.method = "GET";
+        one.target = "/one";
+        auto two = one;
+        two.target = "/two";
+        auto pending = group.spawn(connection.request(std::move(one)));
+        const auto second = co_await connection.request(std::move(two));
+        const auto first = co_await pending;
+        std::cout << first.body << '\n' << second.body << '\n';
+    }
+);
+co_await connection.close_gracefully();
+```
+
+连接可以继续处理之后的请求。用 `close_gracefully()` 等待现有流结束并向对端发送 GOAWAY。
+要使用经过校验的 TLS，在两端配置 ALPN `h2`，再把完成握手的流交给同一个连接类型。
+[HTTP/2 参考](../reference/http2/README.zh.md)介绍了并发上限和双工流式正文。
+
+完整示例见 [`tutorial_http2.cpp`](../../examples/tutorial_http2.cpp)。

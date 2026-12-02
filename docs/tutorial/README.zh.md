@@ -1,4 +1,4 @@
-<!-- source-hash: d5d82786ed68 -->
+<!-- source-hash: 18d9fa39c28b -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -34,7 +34,7 @@
 |:--|:--|:--|
 | 10. TLS 与 DNS | `tls = true, dns = true` | OpenSSL |
 | 11. WebSocket | `websocket`（默认开启） | |
-| 12. HTTP/2 | `http2 = true`，HTTPS 另加 `tls = true` | nghttp2 |
+| 12. HTTP/2 | `http2 = true`，HTTPS 另加 `tls = true` | 仅 `http2_backend = "nghttp2"` 时依赖 nghttp2 |
 | 13. QUIC 与 HTTP/3 | 只用 QUIC 时 `quic = true`，两者都用时 `http3 = true` | OpenSSL、ngtcp2、nghttp3 |
 
 QUIC 和 HTTP/3 需要 POSIX 平台。TLS 和 QUIC 练习使用 `tests/certs` 中公开的测试证书，它们仅供本地练习。DNS 默认解析数字形式的 `127.0.0.1`，只有解析真实主机名时才需要外部网络。具体配置见[构建选项](../reference/build-options.zh.md)和[平台支持](../reference/platform-support.zh.md)。
