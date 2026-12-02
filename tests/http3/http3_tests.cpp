@@ -2340,7 +2340,8 @@ TEST_CASE("HTTP/3 pooled client retries an explicitly refused buffered request")
                     test.io,
                     {.version = pace::http::protocol::http3, .quic_config = test.client}
                 );
-                const auto url = "https://localhost:" + std::to_string(test.listener->local_endpoint().port) + "/";
+                // Keep the retry test independent of the optional DNS module.
+                const auto url = "https://127.0.0.1:" + std::to_string(test.listener->local_endpoint().port) + "/";
                 const auto response = co_await client.post(url, "replayed", "text/plain");
                 CHECK(response.body == "replayed");
                 group.cancel();
