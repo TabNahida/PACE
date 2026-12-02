@@ -1,4 +1,4 @@
-<!-- source-hash: 8e7859e317ca -->
+<!-- source-hash: 983910b6e352 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -240,7 +240,11 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`ser
 
 内存峰值随并发流数量与消息体大小的乘积增长。
 
-不提供：流式消息体、CONNECT 隧道、服务器推送、HTTP Datagram、WebTransport 以及可复用的客户端连接。
+[流式路由](../http/router.zh.md)的请求读取和响应写出都受流量控制约束。处理器在发送响应头前失败时会在该流上返回 500，
+发送响应头后失败时会以 `H3_INTERNAL_ERROR` 重置该流。
+使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
+
+暂不支持 CONNECT 隧道、服务器推送、HTTP Datagram 和 WebTransport。
 
 ## 参见
 

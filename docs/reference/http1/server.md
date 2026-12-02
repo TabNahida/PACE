@@ -6,8 +6,8 @@
 
 `serve` accepts connections and `serve_connection` handles an existing connection. Both accept a shared router
 with buffered and streaming routes. The native TLS overload of `serve_connection` performs the handshake before
-routing. The `server_handler` overload with `server_options` supports admission before reading the body,
-per-request body limits, read and write deadlines, and responses produced by a `body_source`.
+routing. Pass `server_options` with a shared handler to set admission, per-request body limits and deadlines.
+Use `server_handler` to provide a response produced by a `body_source`.
 
 | Header | Package config |
 |:--|:--|
@@ -59,8 +59,8 @@ using server_handler = std::function<task<server_response>(request)>;
 
 A `handler` returns a buffered `response`; a [`router`](../http/router.md) or a lambda adapted with
 `make_handler` is a `handler`. A `server_handler` may return either a buffered `response` or a
-`streaming_response`. The `handler` overloads take `limits`; the `server_handler` overloads take
-`server_options`.
+`streaming_response`. The `handler` overloads accept `limits` or `server_options`. For example,
+`serve(listener, routes, options)` applies admission and deadlines without buffering streaming routes.
 
 ### `server_options`
 
@@ -84,18 +84,24 @@ struct server_options
 | `response_buffer_bytes` | Largest span handed to `body_source::read`; must not be zero |
 
 **Request deadline.** Starts before the request head is read, which includes waiting for the next request on a
-keep-alive connection, and ends when the body and trailers are complete or admission rejects. It includes the
-admission call. It is an absolute budget, not an idle timer: bytes trickling in do not extend it.
+keep-alive connection. It covers admission and reception of the body and trailers. A streaming route uses
+that same absolute deadline whenever it reads through `body_reader`. The timer is disarmed between those reads.
+If the route resumes reading after the deadline, the next read fails.
 
-**Write deadline.** Starts when the response is ready, before its head is encoded, and covers every byte of the
-response and every `body_source::read` call. Error replies and admission rejections use it too. It ends before
-the graceful close, which keeps its own bound.
+**Write deadline.** Starts before writing the response head. It covers writes, `body_source::read` calls and,
+for a streaming route, the entire interval from `body_writer::start` through response completion, including
+pauses between writes. Error replies and admission rejections use it too. Graceful close has its own bound.
 
-When a deadline expires, the connection is closed and its pending operations are cancelled. No 408 or other reply
-is sent, and a response that was partly written stays incomplete. Neither deadline covers the handler, the TCP
-accept or the TLS handshake: bound handler work yourself, for example with `with_deadline`. A synchronous
-callback (`admit`, `body_source::read`) cannot be interrupted; expiry is checked after it returns. Timers are
-cancelled when their phase ends, so a long keep-alive connection does not accumulate them.
+Expiry closes the connection and cancels pending I/O. Write expiry also cancels the streaming handler’s
+cancellable waits. A partly written response remains incomplete. Handler work
+before the response starts can have its own deadline via `with_deadline`. TCP accept and TLS handshake are outside
+these budgets. PACE checks expiry after a synchronous `admit` or `body_source::read` callback returns.
+
+With unread request input, a streaming error response (status 400 or above) or a response whose head has
+`close = true` sends `Connection: close`. If an otherwise persistent response has already started when the
+handler stops reading, the server closes after the response. For a complete reply with an unfinished upload,
+the server half-closes its write side and allows up to 100 ms for the peer to close. It discards up to 64 KiB of
+additional input during that interval.
 
 ### `request_head`
 
@@ -249,9 +255,11 @@ writer from changing it; if it shrinks, `read` returns zero early and the connec
 
 ```cpp
 task<void> serve_connection(tcp::stream stream, handler handle, limits bounds = {});
+task<void> serve_connection(tcp::stream stream, handler handle, server_options options);
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
 // With PACE_HAS_TLS:
 task<void> serve_connection(tls::stream stream, handler handle, limits bounds = {});
+task<void> serve_connection(tls::stream stream, handler handle, server_options options);
 task<void> serve_connection(tls::stream stream, server_handler handle, server_options options = {});
 ```
 
@@ -269,10 +277,12 @@ Transport errors, TLS errors and cancellation end this connection only: the task
 
 ```cpp
 task<void> serve(tcp::listener& listener, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, handler handle, server_options options);
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds = {});
 // With PACE_HAS_TLS:
 task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options);
 task<void> serve(
     tcp::listener& listener,
     const tls::context& configuration,
@@ -292,8 +302,7 @@ returns only after every one of them has finished.
   task, so a slow handshake does not delay other clients. Configure the certificate (and ALPN `http/1.1` if you
   offer ALPN) before calling. A failed handshake ends only that connection.
 - The `io_context&, tcp::endpoint` overload creates and owns the listener. It binds when the task starts, not when
-  it is created, and bind errors are thrown from the task. It exists for the buffered `handler` over TCP only; use
-  a listener you create for immediate bind errors, an ephemeral port's number, TLS, `server_options` or closing
+  it is created, and bind errors are thrown from the task. It accepts a shared `handler` over TCP. Use a listener you create for immediate bind errors, an ephemeral port's number, TLS, `server_options` or closing
   the listener separately.
 
 There is no connection limit, no connection registry and no built-in drain of in-flight requests: closing the

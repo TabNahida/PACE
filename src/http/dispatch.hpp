@@ -176,7 +176,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         {
             return {};
         }
-        return std::make_shared<stream_exchange>(
+        auto stream = std::make_shared<stream_exchange>(
             io,
             *route,
             [this]
@@ -186,6 +186,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             },
             limit
         );
+        stream->cancellation.link(source.token());
+        return stream;
     }
 
     void start(std::int64_t id, http::request request, std::shared_ptr<stream_exchange> stream)
@@ -224,7 +226,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             }
             else if (stream)
             {
-                co_await task_access::bind(stream->invoke(std::move(request)), self->source.token());
+                co_await task_access::bind(stream->invoke(std::move(request)), stream->cancellation.token());
             }
             else
             {
@@ -246,8 +248,9 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         {
             finished.response = {.status = 500, .body = "Internal Server Error\n"};
         }
-        if (stream && !stream->finished && stream->started)
+        if (stream && !stream->finished)
         {
+            finished.response = {.status = 500};
             finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
         }
         self->child_finished();

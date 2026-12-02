@@ -524,3 +524,366 @@ TEST_CASE("HTTP origin pool multiplexes late HTTP/3 requests and reuses the sess
 }
 #endif
 #endif
+
+#if defined(PACE_HAS_HTTP_CLIENT) && defined(PACE_HAS_HTTP1)
+namespace
+{
+pace::task<void> read_request_head(pace::tcp::stream& socket)
+{
+    std::string head;
+    std::array<std::byte, 512> buffer{};
+    while (!head.ends_with("\r\n\r\n"))
+    {
+        const auto count = co_await socket.read_some(buffer);
+        require(count != 0, "pool closed before sending a request");
+        head.append(pace::as_text(std::span(buffer).first(count)));
+    }
+}
+
+constexpr std::string_view first_response = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst";
+constexpr std::string_view unsolicited = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nextra";
+
+pace::task<void> check_unsolicited(unsigned mode)
+{
+    auto listener = pace::tcp::listen({"127.0.0.1", 0});
+    auto& io = pace::this_context();
+    auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+    pace::channel<bool> sent(io, 1);
+    pace::http::client pool(io);
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn(
+                [&]() -> pace::task<void>
+                {
+                    auto old = co_await listener.accept();
+                    co_await read_request_head(old);
+                    auto wire = std::string(first_response);
+                    if (mode == 0)
+                    {
+                        wire += unsolicited;
+                    }
+                    co_await old.write_all(pace::as_bytes(wire));
+                    if (mode != 0)
+                    {
+                        co_await pace::sleep_for(20ms);
+                        if (mode == 1)
+                        {
+                            co_await old.write_all(pace::as_bytes(unsolicited));
+                        }
+                        else
+                        {
+                            co_await old.shutdown_write();
+                        }
+                    }
+                    sent.try_send(true);
+                    auto fresh = co_await listener.accept();
+                    co_await read_request_head(fresh);
+                    co_await fresh.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfresh"));
+                }
+            );
+            const auto first = co_await pool.get(url);
+            require(first.body == "first", "valid response was lost");
+            if (mode == 0)
+            {
+                require(first.close, "coalesced surplus did not immediately retire the connection");
+            }
+            (void)co_await sent.receive();
+            co_await pace::sleep_for(20ms);
+            const auto fresh = co_await pool.get(url);
+            require(fresh.body == "fresh", "pooled HTTP/1 call used a contaminated or closed connection");
+        },
+        {.deadline = pace::deadline::after(2s)}
+    );
+}
+
+pace::task<void> expect_idle_fin(pace::tcp::listener& listener)
+{
+    auto peer = co_await listener.accept();
+    co_await read_request_head(peer);
+    co_await peer.write_all(pace::as_bytes(first_response));
+    std::array<std::byte, 1> byte{};
+    require(co_await peer.read_some(byte) == 0, "client sent another request on the evicted connection");
+}
+} // namespace
+
+TEST_CASE("HTTP/1 pool retires coalesced responses, idle unsolicited responses and idle FIN")
+{
+    for (unsigned mode : {0u, 1u, 2u})
+    {
+        CAPTURE(mode);
+        pace::run(check_unsolicited(mode));
+    }
+}
+
+#ifdef PACE_HAS_TLS
+TEST_CASE("pooled HTTPS/1 reuses its connection for a duplex streaming upload")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            const auto certs = pace::test::certificates();
+            pace::tls::context server(pace::tls::role::server);
+            server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+            server.set_alpn_protocols({"http/1.1"});
+            pace::http::pool_options options{.version = pace::http::protocol::http1};
+            options.tls_config.emplace();
+            options.tls_config->load_verify_file((certs / "ca.pem").string());
+            options.tls_config->set_alpn_protocols({"http/1.1"});
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+            pace::http::client pool(pace::this_context(), std::move(options));
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream stream(co_await listener.accept(), server);
+                            co_await stream.handshake();
+                            co_await pace::http::serve_connection(std::move(stream), routes());
+                        }
+                    );
+                    const auto first = co_await pool.get(url + "/");
+                    require(first.body == "ok", "initial HTTPS request");
+                    const std::string upload(700000, 'r');
+                    const auto echo = co_await pool.post(url + "/stream", upload);
+                    require(echo.body == upload, "TLS upload stalled or the pool discarded the connection");
+                    const auto reused = co_await pool.get(url + "/");
+                    require(reused.body == "ok", "duplex TLS exchange lost reuse");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
+
+TEST_CASE("HTTP pool caps idle connections at completion and expires them without another call")
+{
+    for (bool expire : {false, true})
+    {
+        CAPTURE(expire);
+        pace::run(
+            [&]() -> pace::task<void>
+            {
+                auto& io = pace::this_context();
+                auto first = pace::tcp::listen({"127.0.0.1", 0});
+                auto second = pace::tcp::listen({"127.0.0.1", 0});
+                auto url = [](auto& listener)
+                { return "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/"; };
+                pace::http::client pool(
+                    io,
+                    {.version = pace::http::protocol::http1,
+                     .idle_timeout = expire ? 30ms : 0ms,
+                     .max_idle_connections = 1}
+                );
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto oldest = group.spawn(expect_idle_fin(first));
+                        const auto one = co_await pool.get(url(first));
+                        require(one.body == "first", "first origin response");
+                        if (!expire)
+                        {
+                            (void)group.spawn(expect_idle_fin(second));
+                            const auto two = co_await pool.get(url(second));
+                            require(two.body == "first", "second origin response");
+                        }
+                        co_await oldest;
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(2s)}
+                );
+            }
+        );
+    }
+}
+#endif
+
+#if defined(PACE_HAS_HTTP_CLIENT) && (defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3))
+namespace
+{
+template <class Listener, class Serve>
+pace::task<void> test_stream_isolation(
+    Listener& listener,
+    std::string url,
+    pace::http::pool_options options,
+    Serve serve
+)
+{
+    auto& io = pace::this_context();
+    pace::channel<bool> holding(io, 1), release(io, 1), cancellable(io, 1), reset(io, 1);
+    pace::http::router router;
+    router.get(
+        "/hold",
+        [&]() -> pace::task<pace::http::response>
+        {
+            holding.try_send(true);
+            (void)co_await release.receive();
+            co_return pace::http::text("held");
+        }
+    );
+    router.get(
+        "/cancel",
+        [&](pace::http::request, pace::http::body_reader&, pace::http::body_writer&) -> pace::task<void>
+        {
+            cancellable.try_send(true);
+            try
+            {
+                co_await pace::sleep_for(1h);
+            }
+            catch (const std::system_error& error)
+            {
+                if (error.code() == std::errc::operation_canceled)
+                {
+                    reset.try_send(true);
+                }
+                throw;
+            }
+        }
+    );
+    router.get(
+        "/partial",
+        [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+        {
+            co_await writer.start({}, 8);
+            co_await writer.write("part");
+            throw std::runtime_error("response interrupted");
+        }
+    );
+    router.get(
+        "/fail",
+        [](pace::http::request, pace::http::body_reader&, pace::http::body_writer&) -> pace::task<void>
+        {
+            co_await pace::yield();
+            throw std::runtime_error("failed before response head");
+        }
+    );
+    router.get(
+        "/staged",
+        [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+        {
+            co_await writer.start({}, 4);
+            throw std::runtime_error("failed before the staged head was sent");
+        }
+    );
+    router.get(
+        "/authority",
+        [](const pace::http::request& incoming) { return pace::http::text(std::string(incoming.header("Host"))); }
+    );
+    pace::http::client pool(io, std::move(options));
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn([&]() -> pace::task<void> { co_await serve(co_await listener.accept(), router); });
+            auto held = group.spawn([&] { return pool.get(url + "/hold"); });
+            (void)co_await holding.receive();
+            const auto failed = co_await pool.get(url + "/fail");
+            require(failed.status == 500, "failure before the head did not return 500");
+            const auto staged = co_await pool.get(url + "/staged");
+            require(staged.status == 500, "failure before sending a staged head did not return 500");
+            bool interrupted = false;
+            try
+            {
+                (void)co_await pool.get(url + "/partial");
+            }
+            catch (const pace::http::protocol_error&)
+            {
+                interrupted = true;
+            }
+            require(interrupted, "partial streamed response did not reset");
+
+            pace::cancellation_source cancellation;
+            auto wait = group.spawn(
+                [&]() -> pace::task<bool>
+                {
+                    try
+                    {
+                        (void)co_await pace::with_cancellation(cancellation.token(), pool.get(url + "/cancel"));
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        co_return error.code() == std::errc::operation_canceled;
+                    }
+                    co_return false;
+                }
+            );
+            (void)co_await cancellable.receive();
+            cancellation.request_cancellation();
+            const bool cancelled = co_await wait;
+            require(cancelled, "pooled caller was not cancelled");
+            (void)co_await reset.receive();
+
+            // A new connection cannot serve these requests. The other stream still occupies one of two slots.
+            const auto authority = url.substr(url.find("://") + 3);
+            const auto first = co_await pool.get(url + "/authority");
+            require(first.body == authority, "first URL authority");
+            auto equivalent = url;
+            equivalent.insert(equivalent.rfind(':') + 1, "0");
+            if (const auto ipv6 = equivalent.find("[::1]"); ipv6 != equivalent.npos)
+            {
+                equivalent.replace(ipv6, 5, "[0:0:0:0:0:0:0:1]");
+            }
+            const auto second = co_await pool.get(equivalent + "/authority");
+            require(
+                second.body == equivalent.substr(equivalent.find("://") + 3),
+                "pool reused the first URL's authority"
+            );
+            release.try_send(true);
+            const auto alive = co_await held;
+            require(alive.body == "held", "a failed or cancelled stream interrupted an unrelated call");
+            group.cancel();
+        },
+        {.deadline = pace::deadline::after(3s)}
+    );
+}
+} // namespace
+
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("pooled HTTP/2 isolates streaming errors and cancellation and sends the authority of each URL")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"::1", 0});
+            pace::http::pool_options options{.version = pace::http::protocol::http2};
+            options.h2.max_concurrent_streams = 2;
+            co_await test_stream_isolation(
+                listener,
+                "http://[::1]:" + std::to_string(listener.local_endpoint().port),
+                std::move(options),
+                [](auto stream, auto routes) { return pace::http2::serve_connection(std::move(stream), routes); }
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("pooled HTTP/3 isolates streaming errors and cancellation and sends the authority of each URL")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            const auto certs = pace::test::certificates();
+            pace::quic::context security(pace::quic::role::server), trust;
+            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+            security.set_alpn_protocols({"h3"});
+            trust.load_verify_file((certs / "ca.pem").string());
+            trust.set_alpn_protocols({"h3"});
+            auto listener = pace::quic::listen({"127.0.0.1", 0}, security);
+            pace::http::pool_options options{.version = pace::http::protocol::http3, .quic_config = trust};
+            options.h3.max_concurrent_streams = 2;
+            co_await test_stream_isolation(
+                listener,
+                "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port),
+                std::move(options),
+                [](auto stream, auto routes) { return pace::http3::serve_connection(std::move(stream), routes); }
+            );
+        }
+    );
+}
+#endif
+#endif

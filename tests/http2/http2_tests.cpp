@@ -1,5 +1,8 @@
 #include <pace/http2/protocol.hpp>
+#include <pace/http_client/client.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/run.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "http2_diagnostics.hpp"
 #include "support/pace_test.hpp"
 #include "tls/protocol_driver.hpp"
@@ -1408,5 +1411,133 @@ TEST_CASE("TLS protocol driver stages ciphertext under backpressure and honors t
 TEST_CASE("TLS protocol driver closes the stream when it abandons queued ciphertext")
 {
     tls_driver_abandonment(tls_configs(certificates()));
+}
+#endif
+
+TEST_CASE("HTTP/2 streaming writer wakes when TCP EOF leaves it without response credit")
+{
+    bool interrupted = false;
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router router;
+            router.get(
+                "/",
+                [&](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({});
+                    try
+                    {
+                        co_await writer.write("blocked");
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        interrupted = error.code() == std::errc::operation_canceled;
+                        throw;
+                    }
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), router); }
+                    );
+                    auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                    const std::string headers = std::string("\x82\x86\x84\x01\x09", 5) + "localhost";
+                    const auto wire = std::string("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+                                      + frame(4, 0, 0, std::string("\0\x04\0\0\0\0", 6)) + frame(1, 5, 1, headers);
+                    co_await socket.write_all(pace::as_bytes(wire));
+                    co_await socket.shutdown_write();
+                    std::array<std::byte, 256> buffer{};
+                    std::string reply;
+                    while (const auto count = co_await socket.read_some(buffer))
+                    {
+                        reply.append(pace::as_text(std::span(buffer).first(count)));
+                    }
+                    require(
+                        reply.find(frame(3, 0, 1, std::string("\0\0\0\x02", 4))) != reply.npos,
+                        "response without credit was not reset"
+                    );
+                },
+                {.deadline = pace::deadline::after(2s)}
+            );
+        }
+    );
+    CHECK(interrupted);
+}
+
+#ifdef PACE_HAS_HTTP_CLIENT
+TEST_CASE("HTTP/2 GOAWAY refuses only higher streams and retires the pooled connection")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto& io = pace::this_context();
+            const auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+            pace::http::client pool(io, {.version = pace::http::protocol::http2});
+            pace::channel<bool> first_pending(io, 1);
+            pace::channel<bool> release(io, 1);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto peer = co_await listener.accept();
+                            (void)co_await read_exact(peer, 24);
+                            unsigned requests = 0;
+                            while (requests < 2)
+                            {
+                                const auto head = co_await read_exact(peer, 9);
+                                const auto size = (static_cast<unsigned char>(head[0]) << 16)
+                                                  | (static_cast<unsigned char>(head[1]) << 8)
+                                                  | static_cast<unsigned char>(head[2]);
+                                (void)co_await read_exact(peer, size);
+                                if (head[3] == 1)
+                                {
+                                    if (++requests == 1)
+                                    {
+                                        first_pending.try_send(true);
+                                    }
+                                }
+                            }
+                            std::string goaway(8, '\0');
+                            goaway[3] = 1;
+                            co_await peer.write_all(pace::as_bytes(frame(4, 0, 0) + frame(7, 0, 0, goaway)));
+                            auto fresh = co_await listener.accept();
+                            auto answer = group.spawn(pace::http2::serve_connection(std::move(fresh), echo));
+                            (void)co_await release.receive();
+                            const auto response = frame(1, 4, 1, std::string("\x88", 1)) + frame(0, 1, 1, "accepted");
+                            co_await peer.write_all(pace::as_bytes(response));
+                            co_await answer;
+                        }
+                    );
+                    auto first = group.spawn([&] { return pool.get(url); });
+                    (void)co_await first_pending.receive();
+                    bool refused = false;
+                    try
+                    {
+                        (void)co_await pool.get(url);
+                    }
+                    catch (const pace::http::protocol_error&)
+                    {
+                        refused = true;
+                    }
+                    require(refused, "GOAWAY did not refuse the higher stream");
+                    const auto fresh = co_await pool.get(url);
+                    require(fresh.body == "ok", "GOAWAY session admitted new work");
+                    release.try_send(true);
+                    const auto accepted = co_await first;
+                    require(accepted.body == "accepted", "GOAWAY killed an accepted request");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
 }
 #endif

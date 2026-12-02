@@ -9,12 +9,14 @@ namespace pace::http
 struct pool_request
 {
     request outgoing;
+    std::string authority;
     channel<response> reply;
     std::exception_ptr failure;
-    bool submitted = false, done = false, abandoned = false;
+    bool submitted = false, done = false, abandoned = false, reschedule = false;
 
-    pool_request(io_context& io, request message)
+    pool_request(io_context& io, request message, std::string name)
         : outgoing(std::move(message))
+        , authority(std::move(name))
         , reply(io, 1)
     {
     }
@@ -34,9 +36,7 @@ struct pool_request
         }
         catch (const std::logic_error&)
         {
-            failure = std::current_exception();
-            done = true;
-            reply.close();
+            fail(std::current_exception());
         }
         return true;
     }
@@ -46,6 +46,13 @@ struct pool_request
         done = true;
         reply.try_send(std::move(message));
     }
+
+    void fail(std::exception_ptr error)
+    {
+        failure = std::move(error);
+        done = true;
+        reply.close();
+    }
 };
 
 // Shared by the caller and the connection's sole driver. Jobs are registered before DNS/handshake,
@@ -53,28 +60,45 @@ struct pool_request
 struct pool_connection
 {
     io_context& io;
-    std::string authority;
     std::list<std::shared_ptr<pool_request>> jobs;
     cancellation_source stop;
     std::function<void()> wake;
-    channel<bool> available;
+    std::function<void(pool_connection&)> on_idle;
+    std::optional<std::chrono::steady_clock::time_point> idle_since;
+    io_context::timer_handle idle_timer;
     std::size_t issued = 0;
     bool retired = false;
     bool closing = false;
 
-    pool_connection(io_context& context, std::string name)
+    explicit pool_connection(io_context& context)
         : io(context)
-        , authority(std::move(name))
-        , available(io, 1)
     {
     }
 
     void prune()
     {
         jobs.remove_if([](const auto& job) { return job->done || (job->abandoned && !job->submitted); });
-        if (!jobs.empty() && std::all_of(jobs.begin(), jobs.end(), [](const auto& job) { return job->abandoned; }))
+    }
+
+    void refresh()
+    {
+        prune();
+        if (jobs.empty())
         {
-            cancel();
+            on_idle(*this);
+        }
+    }
+
+    void retire()
+    {
+        retired = true;
+        for (const auto& job : jobs)
+        {
+            if (!job->submitted && !job->done && !job->abandoned)
+            {
+                job->reschedule = true;
+                job->fail({});
+            }
         }
     }
 
@@ -87,6 +111,7 @@ struct pool_connection
     void close()
     {
         retired = true;
+        idle_timer.cancel();
         closing = true;
         if (std::any_of(jobs.begin(), jobs.end(), [](const auto& job) { return !job->done; }))
         {
@@ -100,7 +125,6 @@ struct pool_connection
 
     void notify()
     {
-        available.try_send(true);
         if (wake)
         {
             wake();

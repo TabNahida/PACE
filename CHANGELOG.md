@@ -5,6 +5,16 @@
 - The shared HTTP router accepts streaming handlers that read request chunks while writing a response over HTTP/1, HTTP/2 or HTTP/3.
 - `http::client` pools connections by origin, with HTTP/1 keep-alive and independent HTTP/2 and HTTP/3 streams. URL helpers accept an explicit protocol. The connected TCP client is now `http::connection_client`.
 
+- HTTP handler adapters retain plain coroutine callables and streaming request references through completion.
+- HTTP/1 `serve` and `serve_connection` accept shared handlers with `server_options`. Streaming routes apply
+  the request deadline to reads and the write deadline to the response. Early replies close gracefully with
+  unread input.
+- HTTP/1 clients read responses while uploading and retire connections after early final responses or unsolicited
+  data. The shared pool watches idle HTTP/1 connections for EOF and enforces a configurable idle timeout and cap.
+- HTTP/2 and HTTP/3 isolate stream failures and cancellation, let accepted requests finish after graceful GOAWAY,
+  and send each URL's own authority on pooled requests. HTTP/2 also interrupts writes stranded by EOF and
+  exhausted flow credit.
+
 - HTTP messages use an ordered, case-insensitive `header_map` for headers and trailers across all three protocols.
 
 - Applications install PACE as an xmake package: this repository is also a package repository, and each module is

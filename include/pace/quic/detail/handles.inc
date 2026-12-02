@@ -103,6 +103,7 @@ private:
     std::size_t try_write(std::span<const std::byte> bytes);
     /// Bytes written but not yet acknowledged by the peer. Does not cover the FIN itself.
     std::uint64_t pending_write_bytes() const;
+    bool is_reset() const noexcept;
     explicit stream(std::shared_ptr<stream_state> state);
     std::shared_ptr<stream_state> state_;
     friend class connection;
@@ -152,14 +153,21 @@ public:
         std::chrono::milliseconds timeout = std::chrono::seconds(5)
     );
     /// Bind the new path's UDP socket to a specific OS interface in addition to its local address.
-    task<std::uint32_t> add_path(udp::endpoint local, udp::endpoint remote, unsigned interface_index,
-                                 std::chrono::milliseconds timeout = std::chrono::seconds(5));
+    task<std::uint32_t> add_path(
+        udp::endpoint local,
+        udp::endpoint remote,
+        unsigned interface_index,
+        std::chrono::milliseconds timeout = std::chrono::seconds(5)
+    );
     /// Validate a new local socket before moving the connection. Port zero selects an ephemeral port.
     task<void> rebind(udp::endpoint local, std::chrono::milliseconds timeout = std::chrono::seconds(5));
     /// Visit each remote port in order, waiting interval before each validated migration.
     /// A failed probe reports its error and leaves the previous route usable.
-    task<void> hop_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval,
-                         std::chrono::milliseconds validation_timeout = std::chrono::seconds(5));
+    task<void> hop_ports(
+        std::vector<std::uint16_t> ports,
+        std::chrono::milliseconds interval,
+        std::chrono::milliseconds validation_timeout = std::chrono::seconds(5)
+    );
     /// Probe an alternative route to the same server. Client only, after handshake confirmation.
     task<void> migrate(
         udp::endpoint local,
@@ -204,12 +212,19 @@ public:
     /// Offer one replay-safe request per bidirectional stream. Returns the accepted prefix, in order.
     /// After authentication the caller can send the remaining requests on ordinary streams.
     task<std::vector<stream>> connect_early_batch(
-        udp::endpoint peer, std::string expected_name, std::vector<std::string> requests,
-        std::chrono::milliseconds timeout = std::chrono::seconds(10));
+        udp::endpoint peer,
+        std::string expected_name,
+        std::vector<std::string> requests,
+        std::chrono::milliseconds timeout = std::chrono::seconds(10)
+    );
     /// With finish_requests, send FIN with the last bytes of each early request.
     task<std::vector<stream>> connect_early_batch(
-        udp::endpoint peer, std::string expected_name, std::vector<std::string> requests,
-        std::chrono::milliseconds timeout, bool finish_requests);
+        udp::endpoint peer,
+        std::string expected_name,
+        std::vector<std::string> requests,
+        std::chrono::milliseconds timeout,
+        bool finish_requests
+    );
 #endif
     bool resumed() const noexcept;
     bool ech_accepted() const noexcept;

@@ -322,7 +322,7 @@ struct stream_state
     std::string outgoing;
     fields trailers;
     std::size_t offset = 0, header_bytes = 0, header_fields = 0, result_index = 0;
-    bool incoming_complete = false, trailer_block = false, final_status = false, replied = false;
+    bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
 
 struct session
@@ -334,7 +334,7 @@ struct session
     std::map<int32_t, stream_state> streams;
     std::deque<int32_t> ready;
     std::vector<http::response> responses;
-    std::exception_ptr failure;
+    std::exception_ptr failure, refused;
     std::size_t accepted = 0, completed = 0;
     bool goaway = false;
 
@@ -587,17 +587,6 @@ struct session
                     {
                         throw std::runtime_error("HTTP/2 peer reported a connection error");
                     }
-                    if (!self.server)
-                    {
-                        for (const auto& [id, state] : self.streams)
-                        {
-                            (void)state;
-                            if (id > frame->goaway.last_stream_id)
-                            {
-                                throw std::runtime_error("HTTP/2 GOAWAY refused an outstanding request");
-                            }
-                        }
-                    }
                 }
                 if (self.server && frame->hd.type == NGHTTP2_HEADERS && frame->headers.cat == NGHTTP2_HCAT_REQUEST)
                 {
@@ -642,9 +631,26 @@ struct session
                     auto& state = found->second;
                     if (error != NGHTTP2_NO_ERROR || !state.incoming_complete || !state.final_status)
                     {
-                        throw std::runtime_error("HTTP/2 stream reset or incomplete response");
+                        auto failure = std::make_exception_ptr(
+                            http::protocol_error(
+                                error == NGHTTP2_REFUSED_STREAM ? "HTTP/2 request refused"
+                                                                : "HTTP/2 stream reset or incomplete response"
+                            )
+                        );
+                        if (state.job)
+                        {
+                            state.job->fail(std::move(failure));
+                        }
+                        else if (error == NGHTTP2_REFUSED_STREAM && self.goaway)
+                        {
+                            self.refused = std::move(failure);
+                        }
+                        else
+                        {
+                            std::rethrow_exception(failure);
+                        }
                     }
-                    if (state.job)
+                    else if (state.job)
                     {
                         state.job->complete(std::move(state.response));
                     }
@@ -662,6 +668,16 @@ struct session
                 self.streams.erase(found);
             }
         );
+    }
+
+    void reset(int32_t id, stream_state& stream, uint32_t code)
+    {
+        check(nghttp2_submit_rst_stream(native, NGHTTP2_FLAG_NONE, id, code));
+        stream.resetting = true;
+        if (stream.flow)
+        {
+            stream.flow->close();
+        }
     }
 
     static ssize_t provide(
@@ -1030,6 +1046,10 @@ task<std::vector<http::response>> exchange_impl(
         transport.close();
         throw;
     }
+    if (state.refused)
+    {
+        std::rethrow_exception(state.refused);
+    }
     co_return std::move(state.responses);
 }
 
@@ -1049,29 +1069,37 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
         while (!pool.closing)
         {
             wake = false;
-            pool.prune();
-            if (state.goaway)
+            pool.refresh();
+            if (pool.closing)
             {
-                pool.retired = true;
+                break;
+            }
+            for (auto& [id, stream] : state.streams)
+            {
+                if (!stream.resetting && stream.job->abandoned)
+                {
+                    state.reset(id, stream, NGHTTP2_CANCEL);
+                }
             }
             for (const auto& job : pool.jobs)
             {
                 if (!job->submitted)
                 {
-                    if (state.goaway)
-                    {
-                        throw http::protocol_error("HTTP/2 peer ended session");
-                    }
                     job->submit(
                         [&]
                         {
-                            state.submit_one(pool.authority, job->outgoing, scheme, 0, job);
+                            state.submit_one(job->authority, job->outgoing, scheme, 0, job);
                             return true;
                         }
                     );
                 }
             }
             const bool progress = pending.step();
+            if (state.goaway)
+            {
+                pool.retire();
+            }
+            pool.refresh();
             if (pending.eof || (!nghttp2_session_want_read(state.native) && pending.drained()))
             {
                 break;
@@ -1124,11 +1152,40 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                 {
                     std::rethrow_exception(dispatch->failure);
                 }
+                while (!dispatch->completed.empty())
+                {
+                    auto result = std::move(dispatch->completed.front());
+                    dispatch->completed.pop_front();
+                    const auto id = static_cast<int32_t>(result.id);
+                    auto found = state.streams.find(id);
+                    if (found == state.streams.end() || found->second.resetting)
+                    {
+                        continue;
+                    }
+                    auto& stream = found->second;
+                    if (result.error && !stream.flow)
+                    {
+                        std::rethrow_exception(result.error);
+                    }
+                    if (result.error && stream.replied)
+                    {
+                        state.reset(id, stream, NGHTTP2_INTERNAL_ERROR);
+                    }
+                    else if (!stream.flow || result.error)
+                    {
+                        if (stream.flow)
+                        {
+                            stream.flow->discard_response();
+                        }
+                        state.respond(id, std::move(result.response));
+                    }
+                    progress = true;
+                }
                 if (std::exchange(dispatch->stream_activity, false))
                 {
                     for (auto& [id, stream] : state.streams)
                     {
-                        if (!stream.flow)
+                        if (!stream.flow || stream.resetting)
                         {
                             continue;
                         }
@@ -1146,25 +1203,6 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                         {
                             check(nghttp2_session_resume_data(state.native, id));
                         }
-                    }
-                    progress = true;
-                }
-                while (!dispatch->completed.empty())
-                {
-                    auto result = std::move(dispatch->completed.front());
-                    dispatch->completed.pop_front();
-                    if (result.error && state.streams.contains(static_cast<int32_t>(result.id)))
-                    {
-                        std::rethrow_exception(result.error);
-                    }
-                    if (auto it = state.streams.find(static_cast<int32_t>(result.id));
-                        it != state.streams.end() && (!it->second.flow || !it->second.flow->started))
-                    {
-                        if (it->second.flow)
-                        {
-                            it->second.flow->finish();
-                        }
-                        state.respond(static_cast<int32_t>(result.id), std::move(result.response));
                     }
                     progress = true;
                 }
@@ -1228,7 +1266,21 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                 }
                 else if (dispatch->active)
                 {
-                    co_await dispatch->wait_completion();
+                    bool reset = false;
+                    for (auto& [id, stream] : state.streams)
+                    {
+                        if (!stream.resetting && stream.flow && !stream.flow->output.empty()
+                            && (nghttp2_session_get_remote_window_size(state.native) <= 0
+                                || nghttp2_session_get_stream_remote_window_size(state.native, id) <= 0))
+                        {
+                            state.reset(id, stream, NGHTTP2_INTERNAL_ERROR);
+                            reset = true;
+                        }
+                    }
+                    if (!reset)
+                    {
+                        co_await dispatch->wait_completion();
+                    }
                 }
                 else
                 {

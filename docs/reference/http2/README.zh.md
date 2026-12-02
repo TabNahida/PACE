@@ -1,4 +1,4 @@
-<!-- source-hash: 2ff215b07c31 -->
+<!-- source-hash: 3afd90495ad0 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -245,8 +245,12 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 
 内存峰值随活动流数量与消息体大小的乘积增长；请按应用的并发度选择上限。
 
-不提供：HTTP/1.1 `Upgrade: h2c`、CONNECT 隧道（包括基于 HTTP/2 的 WebSocket）、服务器推送、流式消息体以及可复用的
-客户端连接。
+[流式路由](../http/router.zh.md)的请求读取和响应写出都受该流的流量控制约束。处理器在发送响应头前失败时会在该流上返回
+500，发送响应头后失败时会发送 `RST_STREAM(INTERNAL_ERROR)`。如果对端半关闭 TCP 写端，因流控额度耗尽而阻塞的流式响应会
+被重置，挂起的写入会失败。其他流仍可用已有额度完成响应。
+使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
+
+暂不支持 HTTP/1.1 `Upgrade: h2c`、CONNECT 隧道（包括基于 HTTP/2 的 WebSocket）和服务器推送。
 
 ## 参见
 

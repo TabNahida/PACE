@@ -1,4 +1,4 @@
-<!-- source-hash: 9878145aa826 -->
+<!-- source-hash: f9ae1709c1e3 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -73,14 +73,18 @@ using secure_client = basic_client<tls::stream>;  // with PACE_HAS_TLS
 | 成员 | 作用 |
 |:--|:--|
 | 构造函数 | 接管一个已连接的 `tcp::stream`，或一个已完成握手的 `tls::stream`。`options` 无效时抛出 `std::invalid_argument` |
-| `send(outgoing)` | 校验并写出 `outgoing`，然后读取一个最终响应。之后收到的字节保留给下一次交换 |
+| `send(outgoing)` | 校验 `outgoing` 并返回一个完整的最终响应 |
 | `transport()` | 所拥有的流，供没有交换进行时做配置。不要直接读写它 |
 | `is_open()` | 流是否打开、连接是否可以复用。不会探测对端 |
 | `close()` | 立即关闭流；可重复调用。请在所属 context 上调用 |
 
-`send` 按 [HTTP/1 页面](README.zh.md#http1-如何使用-request-与-response)所述写出请求。HTTP/1.1 请求必须自带 `Host`。对支持 ALPN 的 `tls::stream`，协商出的协议必须是 `http/1.1` 或没有。客户端先发完整个请求再读取；不做流水线。
+`send` 按 [HTTP/1 页面](README.zh.md)描述的规则发送请求。HTTP/1.1 请求必须带有自己的 `Host`。使用支持 ALPN 的
+`tls::stream` 时，协商结果必须是 `http/1.1` 或为空。基于 TCP 和 `tls::stream` 的已连接客户端在上传请求正文的
+同时读取响应。如果最终响应先收齐，就停止上传、返回该响应并停用连接。每条连接同时处理一次交换。
 
-收到以 Content-Length 或 chunked 分帧的响应后，连接仍可使用，除非任一方要求关闭（`request::keep_alive = false`，或响应的 `close == true`）。没有分帧的响应会一直读到服务器关闭连接，并结束这条连接。当连接在一个完整响应之后结束时，由 `client_options` 决定如何关闭。在响应完整之前发生任何失败，连接都会立即关闭。
+以 Content-Length 或分块编码界定的响应在请求已发完、双方都允许保持连接且解析器未读到多余字节时可以复用。
+读到响应之后的多余字节会关闭连接，并设置 `response::close`。没有分帧的响应会一直读到服务器关闭连接。
+常规的响应后关闭行为由 `client_options` 控制。交换失败时立即关闭连接。
 
 ### `client_close_policy`, `client_options`
 

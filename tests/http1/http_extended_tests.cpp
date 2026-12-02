@@ -1,4 +1,5 @@
 #include <pace/http1/protocol.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "support/pace_test.hpp"
 
@@ -2126,3 +2127,266 @@ TEST_CASE("TLS context stop cancels streamed response")
     );
 }
 #endif
+
+TEST_CASE("HTTP router retains a plain coroutine handler after destruction")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            pace::task<response> buffered;
+            std::weak_ptr<std::string> capture;
+            {
+                auto state = std::make_shared<std::string>("owned target");
+                capture = state;
+                pace::http::handler plain = [state](request) -> pace::task<response>
+                {
+                    co_await pace::yield();
+                    co_return response{.body = *state};
+                };
+                pace::http::router routes;
+                routes.get("/", std::move(plain));
+                buffered = routes(message());
+            }
+            require(!capture.expired(), "plain handler lost its coroutine lambda");
+            const auto result = co_await std::move(buffered);
+            require(result.body == "owned target", "plain handler target did not survive the router");
+        }
+    );
+}
+
+TEST_CASE("HTTP streaming adapters retain a request passed by reference")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            const auto check = []<class Request>() -> pace::task<void>
+            {
+                const auto target = "/" + std::string(150, 'r');
+                pace::task<response> streamed;
+                {
+                    auto handle = pace::http::make_handler(
+                        [expected = target](Request incoming, pace::http::body_reader&, pace::http::body_writer& writer)
+                            -> pace::task<void>
+                        {
+                            co_await pace::yield();
+                            require(incoming.target == expected, "streaming handler lost the request head");
+                            co_await writer.start({}, incoming.target.size());
+                            co_await writer.write(incoming.target);
+                        }
+                    );
+                    auto wrapped = pace::http::make_handler(std::move(handle));
+                    require(
+                        wrapped.template target<pace::http::streaming_route>() != nullptr,
+                        "stream adapter was hidden"
+                    );
+                    streamed = wrapped(message("GET", target));
+                }
+                const auto reply = co_await std::move(streamed);
+                require(reply.body == target, "stream invocation did not retain the head");
+            };
+            co_await check.template operator()<const request&>();
+            co_await check.template operator()<request&&>();
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get(
+                "/long",
+                [](const request&, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({}, 4);
+                    co_await pace::sleep_for(150ms);
+                    co_await writer.write("long");
+                }
+            );
+            pace::channel<bool> write_timed_out(pace::this_context(), 1);
+            routes.get(
+                "/write",
+                [&](const request&, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({});
+                    co_await writer.write("first");
+                    try
+                    {
+                        co_await pace::sleep_for(1h);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        write_timed_out.try_send(error.code() == std::errc::timed_out);
+                        throw;
+                    }
+                }
+            );
+            routes.post(
+                "/read",
+                [](const request&, pace::http::body_reader& reader, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    const auto body = co_await reader.read();
+                    co_await writer.start({}, body.size());
+                    co_await writer.write(body);
+                }
+            );
+            unsigned admitted = 0;
+            pace::http::server_options options{
+                .admit =
+                    [&](const pace::http::request_head&)
+                {
+                    ++admitted;
+                    return pace::http::admission{.max_body_bytes = 8};
+                },
+                .request_timeout = 100ms,
+                .write_timeout = 400ms
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http::serve(listener, routes, options));
+
+                    const auto wire = [&](std::string_view request) -> pace::task<std::string>
+                    {
+                        auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                        co_await socket.write_all(pace::as_bytes(request));
+                        std::string reply;
+                        std::array<std::byte, 1024> bytes{};
+                        while (const auto size = co_await socket.read_some(bytes))
+                        {
+                            reply.append(pace::as_text(std::span(bytes).first(size)));
+                        }
+                        co_return reply;
+                    };
+                    const auto streamed =
+                        co_await wire("GET /long HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+                    require(streamed.ends_with("long"), "request timeout cut off response writes");
+                    const auto slow = co_await wire("GET /write HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+                    require(slow.ends_with("5\r\nfirst\r\n"), "write timeout did not stop the stream");
+                    const auto timed_out = co_await write_timed_out.receive();
+                    require(timed_out.value_or(false), "write deadline left the handler waiting");
+                    const auto stalled =
+                        co_await wire("POST /read HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\n");
+                    require(stalled.empty(), "streamed body did not time out");
+                    const auto oversized =
+                        co_await wire("POST /read HTTP/1.1\r\nHost: test\r\nContent-Length: 9\r\n\r\n");
+                    require(oversized.starts_with("HTTP/1.1 413"), "streaming route skipped the admission body limit");
+                    require(admitted == 4, "streaming listener skipped admission");
+                    listener.close();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 early streaming rejection closes gracefully with an unfinished upload")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.post(
+                "/",
+                [](request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({.status = 413}, 4);
+                    co_await writer.write("stop");
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http::serve(listener, routes));
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    co_await peer.write_all(
+                        pace::as_bytes("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 32768\r\n\r\n")
+                    );
+                    std::string wire;
+                    std::array<std::byte, 256> bytes{};
+                    while (wire.find("\r\n\r\n") == wire.npos)
+                    {
+                        const auto count = co_await peer.read_some(bytes);
+                        require(count != 0, "connection closed before rejection");
+                        wire.append(pace::as_text(std::span(bytes).first(count)));
+                    }
+                    require(wire.find("Connection: close\r\n") != wire.npos, "rejection advertised keep-alive");
+                    const std::string tail(32768, 'x');
+                    co_await peer.write_all(pace::as_bytes(tail));
+                    co_await peer.shutdown_write();
+                    while (const auto count = co_await peer.read_some(bytes))
+                    {
+                        wire.append(pace::as_text(std::span(bytes).first(count)));
+                    }
+                    require(wire.ends_with("stop"), "peer did not receive a complete rejection followed by EOF");
+                    listener.close();
+                },
+                {.deadline = pace::deadline::after(2s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an early final response")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            constexpr std::size_t size = 8 * 1024 * 1024;
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.post(
+                "/echo",
+                [size](request, pace::http::body_reader& reader, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({}, size);
+                    while (true)
+                    {
+                        const auto data = co_await reader.read();
+                        if (data.empty())
+                        {
+                            break;
+                        }
+                        co_await writer.write(data);
+                    }
+                }
+            );
+            routes.post(
+                "/stop",
+                [](request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({.status = 413}, 3);
+                    co_await writer.write("sto");
+                }
+            );
+            const pace::http::limits limits{.max_body_bytes = size};
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http::serve(listener, routes, limits));
+                    auto stream = co_await pace::tcp::connect(listener.local_endpoint());
+                    pace::http::connection_client client(std::move(stream), limits);
+                    auto outgoing = message("POST", "/echo");
+                    outgoing.body.assign(size, 'x');
+                    const auto echo = co_await client.send(outgoing);
+                    require(
+                        echo.body == outgoing.body && client.is_open(),
+                        "upload and response stalled under backpressure"
+                    );
+                    outgoing.target = "/stop";
+                    const auto rejected = co_await client.send(std::move(outgoing));
+                    require(
+                        rejected.status == 413 && rejected.body == "sto" && !client.is_open(),
+                        "early final response lost"
+                    );
+                    listener.close();
+                },
+                {.deadline = pace::deadline::after(5s)}
+            );
+        }
+    );
+}

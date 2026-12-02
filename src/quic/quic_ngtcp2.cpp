@@ -1867,6 +1867,11 @@ io_context& stream::context() const noexcept
     return state_->owner->owner->io;
 }
 
+bool stream::is_reset() const noexcept
+{
+    return state_->buffer.reset;
+}
+
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
 {
     guard operation(state_->reading);

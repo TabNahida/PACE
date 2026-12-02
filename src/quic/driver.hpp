@@ -19,6 +19,12 @@ struct quic_driver
     }
 
     template <class Stream>
+    static bool is_reset(const Stream& s) noexcept
+    {
+        return s.is_reset();
+    }
+
+    template <class Stream>
     static auto try_read(Stream& s, std::span<std::byte> bytes)
     {
         return s.try_read(bytes);

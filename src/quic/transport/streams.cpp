@@ -510,6 +510,11 @@ bool stream::received_early_data() const noexcept
     return state_ && state_->data->early;
 }
 
+bool stream::is_reset() const noexcept
+{
+    return state_->data->receive_reset || state_->data->send_reset;
+}
+
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
 {
     guard operation(state_->reading);

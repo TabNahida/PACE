@@ -48,6 +48,10 @@ struct pool_options
 #ifdef PACE_HAS_TLS
     std::optional<tls::context> tls_config{};
 #endif
+    /// Retire a connection after this much continuous idle time. Zero disables the timer.
+    std::chrono::milliseconds idle_timeout{30000};
+    /// Maximum idle connections across all origins in this client. Zero disables idle retention.
+    std::size_t max_idle_connections = 16;
 };
 
 /// Context-local pool. A call borrows the client and context through completion.
@@ -66,7 +70,7 @@ public:
 
 private:
     struct impl;
-    std::unique_ptr<impl> state_;
+    std::shared_ptr<impl> state_;
 };
 
 inline namespace url_client

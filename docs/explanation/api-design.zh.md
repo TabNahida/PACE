@@ -1,4 +1,4 @@
-<!-- source-hash: 5bb3c9a92ecf -->
+<!-- source-hash: 418568f13799 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -69,8 +69,7 @@ router 有意只做精确、区分大小写的方法与路径匹配，自己回�
 `run(port)` 在调用线程上提供服务，只给端口时绑定回环地址。它在开始服务时快照路由，不安装信号处理器，也不创建
 worker 线程；`run_workers` 是显式启用“每个 worker 一个 listener”的入口。
 
-需要立即得到绑定结果、查询端口 0 分配到的端口、使用 TLS、准入和流式响应选项，或者单独停止接收新连接时，
-保留 `serve(listener, …)` 重载。更短的入口不提供信号处理，也不提供连接的优雅排空；
+需要立即得到绑定结果、查询端口 0 分配到的端口、使用 TLS，或单独停止接收新连接时，请使用 `serve(listener, …)` 重载。HTTP/1 的共享路由器可搭配 `server_options` 执行准入并设置读写截止时间。更短的入口不提供信号处理，也不提供连接的优雅排空；
 [优雅关闭](../tutorial/09-graceful-shutdown.zh.md)演示了如何用显式 API 实现这两者。教程循序渐进地讲解两种
 形式及其生命周期限制：[学习路线](../tutorial/README.zh.md)。
 

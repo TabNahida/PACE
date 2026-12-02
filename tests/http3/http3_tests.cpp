@@ -1,4 +1,7 @@
 #include <pace/http3/protocol.hpp>
+#include <pace/http_client/client.hpp>
+#include <pace/runtime/channel.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 
@@ -1075,5 +1078,84 @@ TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
     io.run();
     CHECK(body == "native /path");
     CHECK_FALSE(lines.empty()); // The caller's configuration, not a default one, made the connection.
+}
+#endif
+
+#ifdef PACE_HAS_HTTP_CLIENT
+TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled connection")
+{
+    fixture test(pace::test::certificates());
+    bool complete = false;
+    auto exercise = [&]() -> pace::task<void>
+    {
+        const auto url = "https://127.0.0.1:" + std::to_string(test.listener->local_endpoint().port) + "/";
+        pace::http::client pool(test.io, {.version = pace::http::protocol::http3, .quic_config = test.client});
+        pace::channel<bool> first_pending(test.io, 1), release(test.io, 1);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(
+                    [&]() -> pace::task<void>
+                    {
+                        auto peer = co_await test.listener->accept();
+                        auto controls = co_await raw_controls(peer);
+                        std::vector<pace::quic::stream> peer_controls, requests;
+                        while (requests.size() != 2)
+                        {
+                            auto stream = co_await peer.accept_stream();
+                            if (stream.is_unidirectional())
+                            {
+                                peer_controls.push_back(std::move(stream));
+                            }
+                            else
+                            {
+                                require(!(co_await read_all(stream)).empty(), "request missing on GOAWAY peer");
+                                requests.push_back(std::move(stream));
+                                first_pending.try_send(true);
+                            }
+                        }
+                        require(requests[0].id() == 0 && requests[1].id() == 4, "unexpected client stream IDs");
+                        co_await controls.front().write_all(pace::as_bytes(bytes({7, 1, 4})));
+                        auto fresh = co_await test.listener->accept();
+                        auto answer = group.spawn(
+                            pace::http3::serve_connection(
+                                std::move(fresh),
+                                pace::http::make_handler([] { return pace::http::text("fresh"); })
+                            )
+                        );
+                        (void)co_await release.receive();
+                        auto response = bytes({1, 3, 0, 0, 0xd9, 0, 8}) + "accepted";
+                        co_await requests.front().write_all(pace::as_bytes(response));
+                        requests.front().finish_write();
+                        co_await answer;
+                    }
+                );
+                auto first = group.spawn([&] { return pool.get(url); });
+                (void)co_await first_pending.receive();
+                bool refused = false;
+                try
+                {
+                    (void)co_await pool.get(url);
+                }
+                catch (const pace::http::protocol_error&)
+                {
+                    refused = true;
+                }
+                require(refused, "GOAWAY did not refuse the higher stream");
+                const auto fresh = co_await pool.get(url);
+                require(fresh.body == "fresh", "GOAWAY session admitted new work");
+                release.try_send(true);
+                const auto accepted = co_await first;
+                require(accepted.body == "accepted", "GOAWAY killed an accepted request");
+                group.cancel();
+            },
+            {.deadline = pace::deadline::after(3s)}
+        );
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(exercise());
+    test.io.run();
+    require(complete, "HTTP/3 GOAWAY test incomplete");
 }
 #endif

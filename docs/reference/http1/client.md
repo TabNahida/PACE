@@ -76,19 +76,21 @@ A persistent HTTP/1 connection. Only these two instantiations exist. The client 
 | Member | Effect |
 |:--|:--|
 | Constructor | Takes ownership of a connected `tcp::stream`, or of a `tls::stream` whose handshake has completed. Throws `std::invalid_argument` if `options` is invalid |
-| `send(outgoing)` | Validates and writes `outgoing`, then reads one final response. Bytes received after it are kept for the next exchange |
+| `send(outgoing)` | Validates `outgoing` and returns one complete final response |
 | `transport()` | The owned stream, for configuration while no exchange runs. Do not read or write it directly |
 | `is_open()` | Whether the stream is open and the connection may be reused. It does not probe the peer |
 | `close()` | Closes the stream at once; idempotent. Call it on the owning context |
 
 `send` writes the request as described on the [HTTP/1 page](README.md#how-http1-uses-request-and-response). An
 HTTP/1.1 request must carry its own `Host`. With an ALPN-capable `tls::stream`, the negotiated protocol must be
-`http/1.1` or none. The client sends the whole request before reading; it does not pipeline.
+`http/1.1` or none. The connected clients over TCP and `tls::stream` read the response while uploading a request
+body. If the final response completes first, they stop uploading, return the response and retire the connection.
+Each connection handles one exchange at a time.
 
-After a response with Content-Length or chunked framing, the connection stays usable unless either side asked to
-close (`request::keep_alive = false`, or a response with `close == true`). A response with no framing is read until
-the server closes and ends the connection. When the connection ends after a complete response, `client_options`
-decides how it is closed. When anything fails before the response is complete, the connection is closed at once.
+A Content-Length or chunked response allows reuse when the full request was sent, both sides allow persistence
+and the parser has no surplus bytes after the response. Surplus received bytes close the connection and set
+`response::close`. A response with no framing is read until the server closes. `client_options` controls ordinary
+close after a complete response. A failed exchange closes the connection immediately.
 
 ### `client_close_policy`, `client_options`
 

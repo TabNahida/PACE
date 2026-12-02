@@ -112,17 +112,15 @@ handler make_handler(Function&& function);
 Adapts `function` to `http::handler`. `function` is called either with the `request` or with no arguments (the
 request form is used when both are possible), and must return exactly `response` or `task<response>`; anything
 else fails to compile with a `static_assert`. The adapter takes ownership of the callable, including one with
-move-only captures, and keeps it alive through every invocation that has started, even if the adapter or router
-is destroyed while that invocation is suspended. Captured references are not extended; what they refer to must
-outlive the server.
+move-only captures or an existing `http::handler`. An invocation's task keeps its callable alive from creation
+through completion, even if the adapter or router is destroyed. Objects captured by reference must outlive
+the server.
 
 The call is lazy: `function` runs when the returned task is first resumed, and an exception it throws is stored
 in the task and rethrown at `co_await`. A function that returns `response` runs synchronously on the server's
 event loop and must not block.
 
-`<pace/http/router.hpp>` also declares `handler_access`, `invoke_shared_handler`, `invoke_copied_handler` and
-`immediate_response`, the implementation of `make_handler` and `router`. They are not exported by the `pace.http`
-module and are not part of the API.
+The adapter's implementation helpers are private to the library.
 
 ## Errors
 
@@ -158,7 +156,8 @@ value holds its own copy, so the original may be destroyed or changed afterwards
 
 Register a callable with signature `task<void>(request, body_reader&, body_writer&)` through the same
 `add`, `get`, `post` and `mount` methods. Pass the router or `make_handler(callable)` to the server. The
-handler starts after the request head arrives. Its request owns the metadata and has an empty body.
+handler starts after the request head arrives. The adapter keeps the callable and request head alive through
+completion, including when the callable takes `const request&` or `request&&`. The head has an empty body.
 
 Await `reader.read()` for an owned chunk. An empty string marks the end and makes `reader.trailers` available.
 Call `co_await writer.start(response_head)` once, optionally passing the exact body length as a second argument.
@@ -168,8 +167,9 @@ outstanding operation and lives only for this invocation.
 
 Without a declared length, HTTP/1.1 uses chunked framing and HTTP/1.0 closes the connection. HTTP/2 and HTTP/3
 use DATA frames and enforce the configured per-stream body limit across all chunks. The transports apply
-backpressure to both directions. HTTP/1 closes a connection when the handler returns with unread request bytes.
-An error after sending the head terminates the exchange.
+backpressure to both directions. HTTP/1 uses a bounded drain when the handler completes a response with unread
+request bytes. HTTP/2 and HTTP/3 send 500 if a handler fails before the response head and reset just that stream
+after the head has been sent. See the [HTTP/1 server options](../http1/server.md#server_options) for deadlines.
 
 ## See also
 

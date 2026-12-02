@@ -918,6 +918,14 @@ io_context& stream::context() const noexcept
     return state_->owner->owner->io;
 }
 
+bool stream::is_reset() const noexcept
+{
+    const auto reset = [](int status)
+    { return status == SSL_STREAM_STATE_RESET_LOCAL || status == SSL_STREAM_STATE_RESET_REMOTE; };
+    return state_->reset || reset(SSL_get_stream_read_state(state_->ssl))
+           || reset(SSL_get_stream_write_state(state_->ssl));
+}
+
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
 {
     guard operation(state_->reading);

@@ -1,4 +1,4 @@
-<!-- source-hash: 8b80113694af -->
+<!-- source-hash: d336fe8be2ea -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -78,6 +78,13 @@ app.get(
 ## 用配套程序检查
 
 在 PACE 源码目录中，`xmake run tutorial_http` 在一个空闲端口上以显式的请求限制提供 `/health`、`/echo` 和 `/slow`，用 `async_get` 请求 `/health?probe=1` 和 `/slow`，输出 `HTTP /health and /slow verified` 后退出。`xmake run tutorial_http serve` 在 8080 端口上保持同样的服务器直到按下 Ctrl-C，并通过[第 9 章](09-graceful-shutdown.zh.md)讲解的信号处理干净地停止。
+
+## 给流式路由设置截止时间
+
+调用 `http::serve(listener, routes, options)`，直接传入路由器和 `http::server_options` 类型的选项。
+`request_timeout` 限制读取请求头及路由通过 `body_reader` 读取正文的时间。对于服务器发送事件等长时间响应，
+可按整个响应所需的时间设置 `write_timeout`，也可以保留默认值零以禁用写出计时器。
+[HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)
 
 ## 添加 HTTPS
 

@@ -12,6 +12,7 @@ struct stream_exchange
     streaming_handler handle;
     std::function<void()> wake;
     channel<bool> readable, writable;
+    cancellation_source cancellation;
     header_map trailers;
     std::string input, output;
     std::optional<response> head;
@@ -56,6 +57,7 @@ struct stream_exchange
     void close()
     {
         closed = true;
+        cancellation.request_cancellation();
         readable.close();
         writable.close();
     }
@@ -137,6 +139,13 @@ struct stream_exchange
         credit += input.size();
         input.clear();
         wake();
+    }
+
+    void discard_response()
+    {
+        head.reset();
+        started = false;
+        finish();
     }
 
     void release_output()

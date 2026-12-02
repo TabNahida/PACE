@@ -101,6 +101,13 @@ on a free port, requests `/health?probe=1` and `/slow` with `async_get`, prints 
 and exits. `xmake run tutorial_http serve` keeps the same server on port 8080 until Ctrl-C, and stops it cleanly
 through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
 
+## Set deadlines for streaming routes
+
+Pass the router directly to `http::serve(listener, routes, options)` with a typed `http::server_options`.
+Set `request_timeout` to bound the request head and the route's reads from `body_reader`. For a long-lived
+response such as server-sent events, choose `write_timeout` for the full response lifetime or leave it at zero
+to disable the write timer. [HTTP/1 server options](../reference/http1/server.md#server_options)
+
 ## Add HTTPS
 
 Serving HTTPS needs a certificate and the `tls = true` package config. [Chapter 10](10-tls-and-dns.md) sets up TLS with local

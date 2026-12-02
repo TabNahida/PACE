@@ -1,4 +1,5 @@
 #include <pace/http1/protocol.hpp>
+#include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include "http/serve_group.hpp"
 
@@ -922,9 +923,13 @@ std::string encode_request(const request& outgoing)
     {
         result += "Transfer-Encoding: chunked\r\n" + trailer_declaration(outgoing.trailers);
     }
+    else if (outgoing.body.empty())
+    {
+        result += "Content-Length: 0\r\n";
+    }
     else
     {
-        result += "Content-Length: " + std::to_string(outgoing.body.size()) + "\r\n";
+        result.append("Content-Length: ").append(std::to_string(outgoing.body.size())).append("\r\n");
     }
     result += "\r\n";
     if (outgoing.chunked)
@@ -1033,20 +1038,51 @@ task<response> read_response(Transport& stream, std::string& pending, limits bou
 class phase_deadline
 {
 public:
+    phase_deadline() = default;
+
     template <class Transport>
     phase_deadline(Transport& stream, std::chrono::milliseconds duration)
+    {
+        start(stream, duration);
+    }
+
+    template <class Transport>
+    void start(Transport& stream, std::chrono::milliseconds duration, cancellation_source* stop = nullptr)
     {
         if (duration.count() == 0)
         {
             return;
         }
-        close_ = [&stream] { stream.close(); };
+        close_ = [&stream, stop]
+        {
+            stream.close();
+            if (stop)
+            {
+                stop->request_timeout();
+            }
+        };
         const auto now = std::chrono::steady_clock::now();
         const auto room = std::chrono::steady_clock::time_point::max() - now;
         end_ = duration >= std::chrono::duration_cast<std::chrono::milliseconds>(room)
                    ? std::chrono::steady_clock::time_point::max()
                    : now + duration;
-        timer_ = stream.context().call_at(
+        io_ = &stream.context();
+        resume();
+    }
+
+    void pause() noexcept
+    {
+        timer_.cancel();
+    }
+
+    void resume()
+    {
+        if (!io_)
+        {
+            return;
+        }
+        check();
+        timer_ = io_->call_at(
             end_,
             [this]
             {
@@ -1071,6 +1107,7 @@ public:
 
 private:
     std::function<void()> close_;
+    io_context* io_ = nullptr;
     std::chrono::steady_clock::time_point end_{};
     bool expired_ = false;
     io_context::timer_handle timer_;
@@ -1210,6 +1247,34 @@ struct native_http_server : tls::native_stream<tcp::stream>
 };
 #endif
 
+template <class Transport>
+task<void> close_after_response(Transport& stream, bool unread_body)
+{
+    if (!unread_body)
+    {
+        co_await stream.close_gracefully();
+        co_return;
+    }
+    constexpr auto grace = std::chrono::milliseconds{100};
+    const auto end = std::chrono::steady_clock::now() + grace;
+    phase_deadline deadline(stream, grace);
+    co_await stream.shutdown_write();
+    std::array<std::byte, 4096> discarded{};
+    for (std::size_t total = 0; total < std::size_t{64} * 1024;)
+    {
+        deadline.check();
+        const auto count = co_await stream.read_some(discarded);
+        if (!count)
+        {
+            co_return;
+        }
+        total += count;
+    }
+    // A fast uploader can exhaust the discard budget before reading the reply.
+    // Leave the write side half-closed for the rest of the grace period.
+    co_await stream.context().sleep_for(end - std::chrono::steady_clock::now());
+}
+
 // Pull at most one transport read per call, including when a peer pauses mid-chunk.
 template <class Transport>
 struct request_body_cursor
@@ -1218,10 +1283,16 @@ struct request_body_cursor
     std::string& pending;
     const framing& frame;
     limits bounds;
+    phase_deadline& deadline;
     std::size_t remaining = 0, total = 0, chunks = 0;
     bool eof = false;
     header_map trailers{};
     std::exception_ptr failure{};
+
+    bool finished() const noexcept
+    {
+        return eof || (!frame.chunked && !remaining);
+    }
 
     task<std::string> read()
     {
@@ -1229,12 +1300,21 @@ struct request_body_cursor
         {
             std::rethrow_exception(failure);
         }
+        if (finished())
+        {
+            co_return std::string{};
+        }
         try
         {
-            co_return co_await next_chunk();
+            deadline.resume();
+            auto data = co_await next_chunk();
+            deadline.check();
+            deadline.pause();
+            co_return data;
         }
         catch (...)
         {
+            deadline.pause();
             failure = std::current_exception();
             throw;
         }
@@ -1308,7 +1388,9 @@ task<bool> serve_stream(
     const streaming_handler& handle,
     limits bounds,
     bool keep_alive,
-    bool& committed
+    bool& committed,
+    phase_deadline& read_deadline,
+    std::chrono::milliseconds write_timeout
 )
 {
     const auto length = incoming.frame.length.value_or(0);
@@ -1316,11 +1398,20 @@ task<bool> serve_stream(
     {
         throw parse_failure{413};
     }
-    request_body_cursor<Transport> cursor{stream, pending, incoming.frame, bounds, length};
+    read_deadline.pause();
+    request_body_cursor<Transport> cursor{stream, pending, incoming.frame, bounds, read_deadline, length};
     body_reader reader{[&] { return cursor.read(); }, cursor.trailers};
     const bool head = incoming.message.method == "HEAD";
     const bool http10 = incoming.message.version == "HTTP/1.0";
     std::optional<std::size_t> remaining;
+    std::optional<cancellation_source> write_stop;
+    if (write_timeout.count())
+    {
+        auto parent = co_await this_task::cancellation();
+        write_stop.emplace(parent.expires());
+        write_stop->link(std::move(parent));
+    }
+    phase_deadline write_deadline;
     bool suppress = false;
     bool chunked = false;
     body_writer writer{
@@ -1330,13 +1421,17 @@ task<bool> serve_stream(
             {
                 throw std::logic_error("streamed response already started");
             }
-            keep_alive = keep_alive && !metadata.close && (bytes || !http10);
+            write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
+            const bool rejects_input = metadata.status >= 400 && !cursor.finished();
+            keep_alive = keep_alive && !metadata.close && !rejects_input && (bytes || !http10);
             chunked = !bytes && !http10;
             auto encoded = encode_response(metadata, keep_alive, head, http10, bytes, !bytes);
             remaining = bytes;
             suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
+            write_deadline.check();
             committed = true;
             co_await stream.write_all(pace::as_bytes(encoded));
+            write_deadline.check();
         },
         [&](std::string_view bytes) -> task<void>
         {
@@ -1344,6 +1439,7 @@ task<bool> serve_stream(
             {
                 throw std::logic_error("invalid streamed response length");
             }
+            write_deadline.check();
             if (remaining)
             {
                 *remaining -= bytes.size();
@@ -1367,9 +1463,15 @@ task<bool> serve_stream(
             {
                 co_await stream.write_all(pace::as_bytes(bytes));
             }
+            write_deadline.check();
         }
     };
-    co_await handle(std::move(incoming.message), reader, writer);
+    auto work = handle(std::move(incoming.message), reader, writer);
+    if (write_stop)
+    {
+        work = task_access::bind(std::move(work), write_stop->token());
+    }
+    co_await std::move(work);
     if (cursor.failure)
     {
         std::rethrow_exception(cursor.failure);
@@ -1378,11 +1480,19 @@ task<bool> serve_stream(
     {
         throw std::logic_error("incomplete streamed response");
     }
+    write_deadline.check();
     if (chunked && !suppress)
     {
         co_await stream.write_all(pace::as_bytes("0\r\n\r\n"));
+        write_deadline.check();
     }
-    co_return keep_alive && (cursor.eof || (!incoming.frame.chunked && !cursor.remaining));
+    write_deadline.pause();
+    if (!keep_alive || !cursor.finished())
+    {
+        co_await close_after_response(stream, !cursor.finished());
+        co_return false;
+    }
+    co_return true;
 }
 
 template <class Transport, class Handler>
@@ -1487,14 +1597,16 @@ task<void> process_connection(Transport& stream, const Handler& handle, const se
                                     *route,
                                     selected_bounds,
                                     message.keep_alive && count + 1 < bounds.max_requests_per_connection,
-                                    committed
+                                    committed,
+                                    deadline,
+                                    options.write_timeout
                                 ))
                             {
                                 co_return;
                             }
                             continue;
                         }
-                        catch (const parse_failure& error)
+                        catch (const parse_failure&)
                         {
                             if (committed)
                             {
@@ -1570,7 +1682,9 @@ task<void> process_connection(Transport& stream, const Handler& handle, const se
         }
         if (!keep_alive)
         {
-            co_await stream.close_gracefully();
+            const bool unread_body = (rejected || error_status) && incoming
+                                     && (incoming->frame.chunked || incoming->frame.length.value_or(0));
+            co_await close_after_response(stream, unread_body);
             co_return;
         }
     }
@@ -1634,6 +1748,69 @@ void validate_client_options(const client_options& options)
         throw std::invalid_argument("HTTP client close policy must be valid and its timeout nonnegative");
     }
 }
+
+template <class Transport>
+task<void> upload_request(
+    Transport& stream,
+    std::string_view encoded,
+    bool& uploaded,
+    std::exception_ptr& upload_failure
+)
+{
+    try
+    {
+        co_await stream.write_all(pace::as_bytes(encoded));
+        uploaded = true;
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() != std::errc::broken_pipe && error.code() != std::errc::connection_reset
+            && error.code() != std::errc::connection_aborted && error.code() != std::errc::not_connected)
+        {
+            throw;
+        }
+        // The peer may have closed after sending a valid final response. Let the reader finish.
+        upload_failure = std::current_exception();
+    }
+}
+
+template <class Transport>
+task<response> exchange_upload(
+    Transport& transport,
+    std::string_view encoded,
+    std::string& pending,
+    const limits& bounds,
+    std::string_view method,
+    bool& uploaded
+)
+{
+    decltype(auto) stream = relay_access::endpoint(transport);
+    std::exception_ptr upload_failure;
+    co_return co_await task_group::run(
+        [&](task_group& group) -> task<response>
+        {
+            const auto cancellation = co_await this_task::cancellation();
+            (void)group.spawn(upload_request(stream, encoded, uploaded, upload_failure));
+            try
+            {
+                auto result = co_await read_response(stream, pending, bounds, method);
+                if (!uploaded)
+                {
+                    group.cancel();
+                }
+                co_return result;
+            }
+            catch (...)
+            {
+                if (upload_failure && !cancellation.error())
+                {
+                    std::rethrow_exception(upload_failure);
+                }
+                throw;
+            }
+        }
+    );
+}
 } // namespace
 
 template <class Transport>
@@ -1685,32 +1862,47 @@ task<response> basic_client<Transport>::send(request outgoing)
     try
     {
         check_http_protocol(stream_);
-        co_await stream_.write_all(pace::as_bytes(encoded));
-        auto incoming = co_await read_response(stream_, pending_, bounds_, outgoing.method);
-        if (incoming.close || !outgoing.keep_alive)
+        bool uploaded = outgoing.body.empty() && !outgoing.chunked;
+        if (uploaded)
         {
-            incoming.close = true;
-            reusable_ = false;
-            if (options_.close_policy == client_close_policy::graceful)
+            co_await stream_.write_all(pace::as_bytes(encoded));
+        }
+        auto incoming = co_await (
+            uploaded ? read_response(stream_, pending_, bounds_, outgoing.method)
+                     : exchange_upload(stream_, encoded, pending_, bounds_, outgoing.method, uploaded)
+        );
+        const bool surplus = !pending_.empty();
+        if (!surplus && uploaded && !incoming.close && outgoing.keep_alive)
+        {
+            co_return incoming;
+        }
+        incoming.close = true;
+        if (surplus || (!uploaded && !std::is_same_v<Transport, tcp::stream>))
+        {
+            // Surplus bytes belong to no request. A cancelled TLS write may also have left a partial record.
+            close();
+            co_return incoming;
+        }
+        reusable_ = false;
+        if (uploaded && options_.close_policy == client_close_policy::graceful)
+        {
+            co_await stream_.close_gracefully(options_.close_timeout);
+        }
+        else
+        {
+            // Framing is complete. Attempt this endpoint's FIN/close_notify
+            // without waiting for the peer. Teardown must not invalidate the
+            // complete HTTP message already collected.
+            try
             {
-                co_await stream_.close_gracefully(options_.close_timeout);
+                co_await stream_.close_gracefully(std::chrono::milliseconds::zero());
             }
-            else
+            catch (const std::system_error& error)
             {
-                // Framing is complete. Attempt this endpoint's FIN/close_notify
-                // without waiting for the peer; teardown cannot add latency or
-                // invalidate the authenticated HTTP message already collected.
-                try
+                stream_.close();
+                if (error.code() == std::errc::operation_canceled || stream_.context().stopped())
                 {
-                    co_await stream_.close_gracefully(std::chrono::milliseconds::zero());
-                }
-                catch (const std::system_error& error)
-                {
-                    stream_.close();
-                    if (error.code() == std::errc::operation_canceled || stream_.context().stopped())
-                    {
-                        throw;
-                    }
+                    throw;
                 }
             }
         }
@@ -1751,6 +1943,11 @@ task<void> serve_native(tls::native_stream<tcp::stream> stream, Handler handle, 
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds)
 {
     return serve_native(std::move(stream), std::move(handle), server_options{.bounds = bounds});
+}
+
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, server_options options)
+{
+    return serve_native(std::move(stream), std::move(handle), std::move(options));
 }
 
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options)
@@ -1836,50 +2033,10 @@ task<response> async_fetch(
 }
 #endif
 
-task<void> serve_connection(tcp::stream stream, handler handle, limits bounds)
+namespace
 {
-    try
-    {
-        stream.set_no_delay();
-        co_await process_connection(stream, handle, server_options{.bounds = bounds});
-    }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection transport error
-    {
-        // A transport error belongs to this client; the listener keeps serving.
-    }
-}
-
-task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds)
-{
-    tcp::listener listener(context, std::move(endpoint));
-    co_await serve(listener, std::move(handle), bounds);
-}
-
-task<void> serve(tcp::listener& listener, handler handle, limits bounds)
-{
-    co_await serve_group(
-        [&](task_group& group) -> task<void>
-        {
-            for (;;)
-            {
-                try
-                {
-                    (void)group.spawn(serve_connection(co_await listener.accept(), handle, bounds));
-                }
-                catch (const std::system_error& error)
-                {
-                    if (error.code() == std::errc::operation_canceled || error.code() == std::errc::bad_file_descriptor)
-                    {
-                        co_return;
-                    }
-                    throw;
-                }
-            }
-        }
-    );
-}
-
-task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options)
+template <class Handler>
+task<void> serve_tcp_connection(tcp::stream stream, Handler handle, server_options options)
 {
     validate_options(options);
     try
@@ -1893,7 +2050,8 @@ task<void> serve_connection(tcp::stream stream, server_handler handle, server_op
     }
 }
 
-task<void> serve(tcp::listener& listener, server_handler handle, server_options options)
+template <class Handler>
+task<void> serve_tcp(tcp::listener& listener, Handler handle, server_options options)
 {
     co_await serve_group(
         [&](task_group& group) -> task<void>
@@ -1903,7 +2061,7 @@ task<void> serve(tcp::listener& listener, server_handler handle, server_options 
             {
                 try
                 {
-                    (void)group.spawn(serve_connection(co_await listener.accept(), handle, options));
+                    (void)group.spawn(serve_tcp_connection(co_await listener.accept(), handle, options));
                 }
                 catch (const std::system_error& error)
                 {
@@ -1916,6 +2074,43 @@ task<void> serve(tcp::listener& listener, server_handler handle, server_options 
             }
         }
     );
+}
+} // namespace
+
+task<void> serve_connection(tcp::stream stream, handler handle, limits bounds)
+{
+    return serve_tcp_connection(std::move(stream), std::move(handle), server_options{.bounds = bounds});
+}
+
+task<void> serve_connection(tcp::stream stream, handler handle, server_options options)
+{
+    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
+}
+
+task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options)
+{
+    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
+}
+
+task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds)
+{
+    tcp::listener listener(context, std::move(endpoint));
+    co_await serve(listener, std::move(handle), bounds);
+}
+
+task<void> serve(tcp::listener& listener, handler handle, limits bounds)
+{
+    return serve_tcp(listener, std::move(handle), server_options{.bounds = bounds});
+}
+
+task<void> serve(tcp::listener& listener, handler handle, server_options options)
+{
+    return serve_tcp(listener, std::move(handle), std::move(options));
+}
+
+task<void> serve(tcp::listener& listener, server_handler handle, server_options options)
+{
+    return serve_tcp(listener, std::move(handle), std::move(options));
 }
 
 task<response> async_fetch(
@@ -1950,21 +2145,10 @@ task<response> async_get(
 #ifdef PACE_HAS_TLS
 template class basic_client<tls::stream>;
 
-task<void> serve_connection(tls::stream stream, handler handle, limits bounds)
+namespace
 {
-    try
-    {
-        check_http_protocol(stream);
-        stream.set_no_delay();
-        co_await process_connection(stream, handle, server_options{.bounds = bounds});
-    }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection TLS/transport error
-    {
-        // TLS/transport failure is per connection; the listener keeps serving.
-    }
-}
-
-task<void> serve_connection(tls::stream stream, server_handler handle, server_options options)
+template <class Handler>
+task<void> serve_tls_connection(tls::stream stream, Handler handle, server_options options)
 {
     validate_options(options);
     try
@@ -1979,14 +2163,13 @@ task<void> serve_connection(tls::stream stream, server_handler handle, server_op
     }
 }
 
-namespace
-{
-task<void> handshake_and_serve(tls::stream stream, handler handle, limits bounds)
+template <class Handler>
+task<void> handshake_and_serve(tls::stream stream, Handler handle, server_options options)
 {
     try
     {
         co_await stream.handshake();
-        co_await serve_connection(std::move(stream), std::move(handle), bounds);
+        co_await serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a bad TLS peer only ends its connection
     {
@@ -1994,51 +2177,8 @@ task<void> handshake_and_serve(tls::stream stream, handler handle, limits bounds
     }
 }
 
-task<void> handshake_and_serve(tls::stream stream, server_handler handle, server_options options)
-{
-    try
-    {
-        co_await stream.handshake();
-        co_await serve_connection(std::move(stream), std::move(handle), std::move(options));
-    }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a bad TLS peer only ends its connection
-    {
-        // A bad TLS peer must not stop the listener.
-    }
-}
-} // namespace
-
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds)
-{
-    co_await serve_group(
-        [&](task_group& group) -> task<void>
-        {
-            for (;;)
-            {
-                try
-                {
-                    tls::stream stream(co_await listener.accept(), configuration);
-                    (void)group.spawn(handshake_and_serve(std::move(stream), handle, bounds));
-                }
-                catch (const std::system_error& error)
-                {
-                    if (error.code() == std::errc::operation_canceled || error.code() == std::errc::bad_file_descriptor)
-                    {
-                        co_return;
-                    }
-                    throw;
-                }
-            }
-        }
-    );
-}
-
-task<void> serve(
-    tcp::listener& listener,
-    const tls::context& configuration,
-    server_handler handle,
-    server_options options
-)
+template <class Handler>
+task<void> serve_tls(tcp::listener& listener, const tls::context& configuration, Handler handle, server_options options)
 {
     co_await serve_group(
         [&](task_group& group) -> task<void>
@@ -2062,6 +2202,43 @@ task<void> serve(
             }
         }
     );
+}
+
+} // namespace
+
+task<void> serve_connection(tls::stream stream, handler handle, limits bounds)
+{
+    return serve_tls_connection(std::move(stream), std::move(handle), server_options{.bounds = bounds});
+}
+
+task<void> serve_connection(tls::stream stream, handler handle, server_options options)
+{
+    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
+}
+
+task<void> serve_connection(tls::stream stream, server_handler handle, server_options options)
+{
+    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
+}
+
+task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds)
+{
+    return serve_tls(listener, configuration, std::move(handle), server_options{.bounds = bounds});
+}
+
+task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options)
+{
+    return serve_tls(listener, configuration, std::move(handle), std::move(options));
+}
+
+task<void> serve(
+    tcp::listener& listener,
+    const tls::context& configuration,
+    server_handler handle,
+    server_options options
+)
+{
+    return serve_tls(listener, configuration, std::move(handle), std::move(options));
 }
 
 task<response> async_fetch(

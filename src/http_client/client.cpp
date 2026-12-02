@@ -2,6 +2,8 @@
 #include <pace/http_client/client.hpp>
 #include "http/pool.hpp"
 #include "http/url.hpp"
+#include "net/socket_ops.hpp"
+#include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_HTTP2
 #include "http2/pool.hpp"
 #endif
@@ -19,21 +21,108 @@ namespace
 using http_url::destination;
 
 #ifdef PACE_HAS_HTTP1
+bool peer_input(tcp::stream& stream)
+{
+    char byte = 0;
+    for (;;)
+    {
+        if (::recv(stream.native_handle(), &byte, 1, MSG_PEEK) >= 0)
+        {
+            return true;
+        }
+        const auto error = net::last_socket_error();
+        if (!net::interrupted(error))
+        {
+            return !net::would_block(error);
+        }
+    }
+}
+
+task<void> wait_idle(pool_connection& pool, native_socket_type socket, bool writing)
+{
+    pool.wake = [&io = pool.io, socket] { io.cancel(socket); };
+    try
+    {
+        if (writing)
+        {
+            co_await pool.io.wait_ready(socket);
+        }
+        else
+        {
+            co_await pool.io.wait_readable(socket);
+        }
+    }
+    catch (const std::system_error& error)
+    {
+        pool.wake = {};
+        if (pool.io.stopped() || (!pool.closing && pool.jobs.empty()) || error.code() != std::errc::operation_canceled)
+        {
+            throw;
+        }
+    }
+    pool.wake = {};
+}
+
+task<bool> wait_for_job(pool_connection& pool, tcp::stream& stream)
+{
+    while (!peer_input(stream))
+    {
+        if (pool.closing || !pool.jobs.empty())
+        {
+            co_return true;
+        }
+        co_await wait_idle(pool, stream.native_handle(), false);
+    }
+    co_return false;
+}
+
+#ifdef PACE_HAS_TLS
+task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
+{
+    tls::tls_driver driver(stream);
+    std::array<char, 1> byte{};
+    for (;;)
+    {
+        try
+        {
+            driver.progress();
+            if (driver.read(byte))
+            {
+                co_return false;
+            }
+        }
+        catch (const std::system_error&)
+        {
+            co_return false;
+        }
+        if (pool.closing || (!pool.jobs.empty() && driver.drained()))
+        {
+            co_return true;
+        }
+        co_await wait_idle(pool, driver.native_handle(), driver.write_wait());
+    }
+}
+#endif
+
 template <class Transport>
 task<void> drive_http1(pool_connection& pool, Transport transport, const pool_options& options)
 {
     basic_client<Transport> connection(std::move(transport), options.h1, options.close);
     while (connection.is_open())
     {
+        pool.refresh();
         if (pool.closing)
         {
             co_await connection.transport().close_gracefully();
             break;
         }
-        pool.prune();
         if (pool.jobs.empty())
         {
-            (void)co_await pool.available.receive();
+            if (!co_await wait_for_job(pool, connection.transport()))
+            {
+                pool.retire();
+                break;
+            }
             continue;
         }
         const auto job = pool.jobs.front();
@@ -41,7 +130,7 @@ task<void> drive_http1(pool_connection& pool, Transport transport, const pool_op
         auto reply = co_await connection.send(std::move(job->outgoing));
         if (!connection.is_open())
         {
-            pool.retired = true;
+            pool.retire();
         }
         job->complete(std::move(reply));
     }
@@ -138,17 +227,16 @@ task<void> run_connection(
     {
         if (!job->done)
         {
-            job->failure = failure;
-            job->done = true;
-            job->reply.close();
+            job->fail(failure);
         }
     }
     pool->jobs.clear();
+    pool->refresh();
 }
 
 } // namespace
 
-struct client::impl
+struct client::impl : std::enable_shared_from_this<client::impl>
 {
     io_context& io;
     std::shared_ptr<const pool_options> options;
@@ -182,15 +270,62 @@ struct client::impl
             default:
                 throw std::system_error(std::make_error_code(std::errc::not_supported), "HTTP protocol unavailable");
         }
-        if (!streams || !requests)
+        if (!streams || !requests || options->idle_timeout.count() < 0)
         {
             throw std::invalid_argument("invalid HTTP pool limits");
         }
     }
 
+    void remove(pool_connection& pool)
+    {
+        pool.close();
+        std::erase_if(connections, [&](const auto& entry) { return entry.second.get() == &pool; });
+    }
+
+    void set_idle(pool_connection& pool)
+    {
+        if (pool.retired || pool.issued >= requests || !options->max_idle_connections)
+        {
+            remove(pool);
+            return;
+        }
+        if (pool.idle_since)
+        {
+            return;
+        }
+        pool.idle_since = std::chrono::steady_clock::now();
+        if (options->idle_timeout.count())
+        {
+            pool.idle_timer = io.call_after(options->idle_timeout, [this, &pool] { remove(pool); });
+        }
+        std::size_t idle_count = 0;
+        auto* oldest = &pool;
+        for (const auto& [key, entry] : connections)
+        {
+            if (entry->idle_since)
+            {
+                ++idle_count;
+                if (entry->idle_since < oldest->idle_since)
+                {
+                    oldest = entry.get();
+                }
+            }
+        }
+        if (idle_count > options->max_idle_connections)
+        {
+            remove(*oldest);
+        }
+    }
+
     std::shared_ptr<pool_connection> acquire(const destination& url)
     {
-        const origin key{url.secure, ascii::to_lower(url.host), url.port};
+        auto host = ascii::to_lower(url.host);
+        if (host.find(':') != std::string::npos)
+        {
+            const auto address = net::parse_socket_address(host, url.port, address_family::ipv6);
+            host = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
+        }
+        const origin key{url.secure, std::move(host), url.port};
         auto [first, last] = connections.equal_range(key);
         for (auto it = first; it != last; ++it)
         {
@@ -201,23 +336,14 @@ struct client::impl
                 return it->second;
             }
         }
-        // Bound retained idle transports when a long-lived client visits many origins.
-        std::size_t idle = 0;
-        std::erase_if(
-            connections,
-            [&](const auto& entry)
+        auto pool = std::make_shared<pool_connection>(io);
+        pool->on_idle = [owner = weak_from_this()](pool_connection& idle)
+        {
+            if (auto self = owner.lock())
             {
-                auto& pool = *entry.second;
-                pool.prune();
-                if (pool.jobs.empty() && (pool.retired || pool.issued >= requests || ++idle >= 16))
-                {
-                    pool.close();
-                    return true;
-                }
-                return false;
+                self->set_idle(idle);
             }
-        );
-        auto pool = std::make_shared<pool_connection>(io, url.authority);
+        };
         auto it = connections.emplace(key, pool);
         try
         {
@@ -233,7 +359,7 @@ struct client::impl
 };
 
 client::client(io_context& io, pool_options options)
-    : state_(std::make_unique<impl>(io, std::move(options)))
+    : state_(std::make_shared<impl>(io, std::move(options)))
 {
 }
 
@@ -260,36 +386,58 @@ task<response> client::fetch(std::string url, request outgoing)
         outgoing.keep_alive = keep_alive;
         outgoing.headers.push_back({"Host", target.authority});
     }
-    auto job = std::make_shared<pool_request>(state_->io, std::move(outgoing));
-    auto pool = state_->acquire(target);
-    pool->jobs.push_back(job);
-    ++pool->issued;
-    pool->notify();
-    try
+    bool reassigned = false;
+    for (;;)
     {
-        if (auto result = co_await job->reply.receive())
+        auto job = std::make_shared<pool_request>(state_->io, std::move(outgoing), target.authority);
+        auto pool = state_->acquire(target);
+        pool->jobs.push_back(job);
+        pool->idle_timer.cancel();
+        pool->idle_since.reset();
+        ++pool->issued;
+        pool->notify();
+        try
         {
-            co_return std::move(*result);
+            if (auto result = co_await job->reply.receive())
+            {
+                co_return std::move(*result);
+            }
         }
-    }
-    catch (...)
-    {
-        job->abandoned = true;
-        if (std::none_of(
-                pool->jobs.begin(),
-                pool->jobs.end(),
-                [](const auto& call) { return !call->abandoned && !call->done; }
-            ))
+        catch (...)
         {
-            pool->cancel();
+            job->abandoned = true;
+            const bool exchanging_http1 = state_->options->version == protocol::http1 && job->submitted && !job->done;
+            const bool unused_connection = !pool->wake
+                                           && std::none_of(
+                                               pool->jobs.begin(),
+                                               pool->jobs.end(),
+                                               [](const auto& call) { return !call->done && !call->abandoned; }
+                                           );
+            if (exchanging_http1 || unused_connection)
+            {
+                pool->cancel();
+            }
+            else
+            {
+                pool->notify();
+            }
+            throw;
         }
-        throw;
+        if (job->reschedule)
+        {
+            if (std::exchange(reassigned, true))
+            {
+                throw protocol_error("HTTP connection retired before request submission");
+            }
+            outgoing = std::move(job->outgoing);
+            continue;
+        }
+        if (job->failure)
+        {
+            std::rethrow_exception(job->failure);
+        }
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
     }
-    if (job->failure)
-    {
-        std::rethrow_exception(job->failure);
-    }
-    throw std::system_error(std::make_error_code(std::errc::operation_canceled));
 }
 
 task<response> client::get(std::string url)

@@ -269,6 +269,11 @@ task<void> stream::wait_events()
     return state_->visit([&](auto& impl) -> task<void> { return pace::quic::quic_driver::wait_events(impl); });
 }
 
+bool stream::is_reset() const noexcept
+{
+    return state_->visit([](const auto& impl) -> bool { return pace::quic::quic_driver::is_reset(impl); });
+}
+
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer)
 {
     return state_->visit(

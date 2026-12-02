@@ -256,8 +256,12 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 
 Peak memory grows with concurrent streams times body size.
 
-Not provided: streaming bodies, CONNECT tunnels, server push, HTTP Datagrams, WebTransport and a reusable client
-connection.
+[Streaming routes](../http/router.md) apply stream flow control to request reads and response writes. A handler
+failure before sending its head returns 500 on that stream. After the head, the server resets that stream with
+`H3_INTERNAL_ERROR`. Use [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex
+connections across calls.
+
+CONNECT tunnels, server push, HTTP Datagrams and WebTransport are unsupported.
 
 ## See also
 

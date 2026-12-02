@@ -262,8 +262,13 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
 
 Peak memory grows with active streams times body size; choose the limits for your concurrency.
 
-Not provided: HTTP/1.1 `Upgrade: h2c`, CONNECT tunnels (including WebSocket over HTTP/2), server push, streaming
-bodies and a reusable client connection.
+[Streaming routes](../http/router.md) apply the stream's flow control to request reads and response writes.
+A handler failure before sending its head returns 500 on that stream. After the head, the server sends
+`RST_STREAM(INTERNAL_ERROR)`. If a peer half-closes TCP, any streaming response blocked by exhausted flow
+credit is reset and its pending write fails. Other streams can finish with their available credit.
+Use [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex connections across calls.
+
+HTTP/1.1 `Upgrade: h2c`, CONNECT tunnels (including WebSocket over HTTP/2) and server push are unsupported.
 
 ## See also
 

@@ -140,10 +140,10 @@ struct streaming_response
 
 /// What a server_handler returns: a buffered response or a streamed one.
 using server_response = std::variant<response, streaming_response>;
-/// Handler of the server_options overloads; copied into every connection.
+/// Handler that provides a buffered response or body_source; copied into every connection.
 using server_handler = std::function<task<server_response>(request)>;
 
-/// Options of the server_handler overloads. Negative timeouts or a zero buffer throw std::invalid_argument.
+/// Negative timeouts or a zero response buffer throw std::invalid_argument.
 struct server_options
 {
     /// Receive limits.
@@ -152,9 +152,11 @@ struct server_options
     /// Empty accepts every request. Throwing yields a 500 and closes the connection.
     std::function<admission(const request_head&)> admit{};
     /// Absolute budget for receiving one request (head, admission, body), including the wait for it on a
-    /// keep-alive connection. Zero disables it. Expiry closes the connection without a reply.
+    /// keep-alive connection. On streaming routes it is enforced during reads from body_reader, using the
+    /// same absolute deadline as the request head. Zero disables it.
     std::chrono::milliseconds request_timeout{0};
-    /// Absolute budget for writing one response, body_source calls included. Zero disables it.
+    /// Absolute budget for one response, including body_source calls. On streaming routes it runs from
+    /// body_writer::start through the final write, including time between writes. Zero disables it.
     std::chrono::milliseconds write_timeout{0};
     /// Largest span passed to body_source::read; must not be zero.
     std::size_t response_buffer_bytes = std::size_t{64} * 1024;
@@ -172,6 +174,10 @@ task<void> serve(tcp::listener& listener, handler handle, limits bounds = {});
 /// errors are thrown from the task.
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds = {});
 
+/// Serve a shared handler (including streaming routes) with admission, body limits and deadlines.
+task<void> serve_connection(tcp::stream stream, handler handle, server_options options);
+task<void> serve(tcp::listener& listener, handler handle, server_options options);
+
 /// serve_connection with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
 /// serve with admission, per-request body limits, deadlines and streamed responses.
@@ -182,6 +188,7 @@ task<void> serve(tcp::listener& listener, server_handler handle, server_options 
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options = {});
 /// Serves buffered and streaming routes after a native TLS handshake.
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds = {});
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, server_options options);
 /// HTTPS exchange with native TLS. Eligible requests may use an explicitly enabled ticket.
 /// A 425 reply to an early request retries once after a fresh handshake.
 task<response> async_fetch(
@@ -480,6 +487,9 @@ task<void> serve_connection(tls::stream stream, handler handle, limits bounds = 
 /// serve over TLS: each accepted connection runs its handshake in its own task before HTTP. `configuration` and
 /// the listener must outlive the task.
 task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds = {});
+/// TLS server with admission, body limits and deadlines for buffered or streaming routes.
+task<void> serve_connection(tls::stream stream, handler handle, server_options options);
+task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options);
 /// TLS serve_connection with server_options.
 task<void> serve_connection(tls::stream stream, server_handler handle, server_options options = {});
 /// TLS serve with server_options.

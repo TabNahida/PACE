@@ -1,11 +1,11 @@
-<!-- source-hash: 1c0b7945dc2a -->
+<!-- source-hash: 15d4724f4ead -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-`serve` 接受新连接，`serve_connection` 处理已有连接。共享路由器可以同时注册缓冲式和流式处理器，也可以传给接受原生 TLS 流的 `serve_connection` 重载，由它完成握手。`server_handler` 搭配 `server_options` 还提供正文读取前的准入、按请求设置的正文上限、读取和写出截止时间，以及由 `body_source` 产生的响应。
+`serve` 接受新连接，`serve_connection` 处理已有连接。共享路由器可以同时注册缓冲式和流式处理器，也可以传给接受原生 TLS 流的 `serve_connection` 重载，由它完成握手。共享处理器可以搭配 `server_options`，在读取正文前执行准入检查，并设置单个请求的正文上限和读写截止时间。要使用 `body_source` 生成响应，请使用 `server_handler`。
 
 | 头文件 | 包 config |
 |:--|:--|
@@ -55,7 +55,7 @@ using server_response = std::variant<response, streaming_response>;
 using server_handler = std::function<task<server_response>(request)>;
 ```
 
-`handler` 返回缓冲的 `response`；[`router`](../http/router.zh.md) 或经 `make_handler` 适配的 lambda 都是 `handler`。`server_handler` 可以返回缓冲的 `response`，也可以返回 `streaming_response`。`handler` 重载接收 `limits`，`server_handler` 重载接收 `server_options`。
+`handler` 返回缓冲的 `response`；[`router`](../http/router.zh.md) 或经 `make_handler` 适配的 lambda 都是 `handler`。`server_handler` 可以返回缓冲的 `response`，也可以返回 `streaming_response`。`handler` 重载接收 `limits` 或 `server_options`。例如，`serve(listener, routes, options)` 会执行准入检查和读写截止时间，流式路由仍可按块处理正文。
 
 ### `server_options`
 
@@ -78,11 +78,13 @@ struct server_options
 | `write_timeout` | 写出一个响应的预算；零表示禁用 |
 | `response_buffer_bytes` | 交给 `body_source::read` 的最大缓冲区；不得为零 |
 
-**请求截止时间。** 在读取请求头之前开始计时（因此包括在 keep-alive 连接上等待下一个请求的时间），在正文和 trailer 收齐或准入拒绝时结束，包含准入回调的时间。这是绝对预算而非空闲计时器：零星到达的字节不会延长它。
+**请求截止时间。** 在读取请求头之前开始计时，包括在 keep-alive 连接上等待下一条请求的时间。预算涵盖准入、接收正文和尾字段。流式路由通过 `body_reader` 读取时沿用同一个绝对截止时间，两次读取之间取消计时器。如果处理器超过截止时间才继续读，下一次读取会失败。
 
-**写出截止时间。** 在响应就绪、编码响应头之前开始，涵盖响应的每个字节以及每次 `body_source::read` 调用。错误应答和准入拒绝同样受它约束。它在优雅关闭之前结束，优雅关闭有自己的上限。
+**写出截止时间。** 在写出响应头之前开始，涵盖写出操作和 `body_source::read` 调用。对于流式路由，从 `body_writer::start` 到响应完成的整个过程都受它约束，包括两次写出之间的间隔。错误应答和准入拒绝也受它约束。优雅关闭有独立的上限。
 
-截止时间到期时，连接被关闭，挂起的操作被取消。不会发送 408 或其他应答，已经写出一部分的响应保持不完整。两个截止时间都不覆盖处理器、TCP accept 和 TLS 握手：处理器的工作需要自行限制，例如使用 `with_deadline`。同步回调（`admit`、`body_source::read`）无法被打断，到期检查在它返回之后进行。各阶段结束时计时器即被取消，因此长时间的 keep-alive 连接不会积累计时器。
+到期时，服务器关闭连接并取消挂起的 I/O。写出到期也会取消流式处理器中可取消的等待。已写出一部分的响应保持不完整。处理器在开始响应前的工作可用 `with_deadline` 单独限制。TCP accept 和 TLS 握手有独立的生命周期。同步回调 `admit` 或 `body_source::read` 返回后，PACE 会检查是否到期。
+
+请求正文尚未读完时，流式错误应答（状态码 400 及以上）或响应头设置了 `close = true` 的应答会发送 `Connection: close`。如果处理器在已经开始发送持久连接的响应后停止读取，服务器会在响应完成后关闭连接。完整应答写出后若上传仍未结束，服务器会先半关闭写端，最多等待对端关闭 100 ms，并在此期间最多丢弃 64 KiB 的额外输入。
 
 ### `request_head`
 
@@ -215,9 +217,11 @@ pace::task<pace::http::server_response> backup(pace::http::request)
 
 ```cpp
 task<void> serve_connection(tcp::stream stream, handler handle, limits bounds = {});
+task<void> serve_connection(tcp::stream stream, handler handle, server_options options);
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
 // With PACE_HAS_TLS:
 task<void> serve_connection(tls::stream stream, handler handle, limits bounds = {});
+task<void> serve_connection(tls::stream stream, handler handle, server_options options);
 task<void> serve_connection(tls::stream stream, server_handler handle, server_options options = {});
 ```
 
@@ -229,10 +233,12 @@ task<void> serve_connection(tls::stream stream, server_handler handle, server_op
 
 ```cpp
 task<void> serve(tcp::listener& listener, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, handler handle, server_options options);
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds = {});
 // With PACE_HAS_TLS:
 task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options);
 task<void> serve(
     tcp::listener& listener,
     const tls::context& configuration,
@@ -245,7 +251,7 @@ task<void> serve(
 
 - 监听器重载借用监听器，监听器必须比 task 活得更久。监听器被关闭或 task 被取消（例如停止 context）时停止接受，`serve` 随即正常返回。其他 accept 错误会被抛出。
 - TLS 重载用 `configuration` 包装每个已接受的套接字，并在该连接自己的 task 中进行握手，因此一次缓慢的握手不会拖慢其他客户端。调用前配置好证书（如果提供 ALPN，还要包含 `http/1.1`）。握手失败只结束那一条连接。
-- `io_context&, tcp::endpoint` 重载自行创建并拥有监听器。它在 task 开始运行时才绑定，而不是在创建时，绑定错误从 task 中抛出。它只用于基于 TCP 的缓冲式 `handler`；如果需要立即得到绑定错误、得知临时端口号、使用 TLS、使用 `server_options` 或单独关闭监听器，请自己创建监听器。
+- `io_context&, tcp::endpoint` 重载自行创建并拥有监听器。它在 task 开始运行时才绑定，而不是在创建时，绑定错误从 task 中抛出。它只用于基于 TCP 的共享 `handler`；如果需要立即得到绑定错误、得知临时端口号、使用 TLS、使用 `server_options` 或单独关闭监听器，请自己创建监听器。
 
 没有连接数上限，没有连接注册表，也没有内置的进行中请求排空：关闭监听器会取消它所接受的连接。需要自定义关闭策略时，自己编写 accept 循环，并用 `with_task_group` 管理这些连接（见[结构化并发](../runtime/structured-concurrency.zh.md)）。
 

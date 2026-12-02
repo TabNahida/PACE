@@ -1,4 +1,4 @@
-<!-- source-hash: 0680c4df5408 -->
+<!-- source-hash: 7a082ba72596 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -94,11 +94,11 @@ template <class Function>
 handler make_handler(Function&& function);
 ```
 
-把 `function` 适配为 `http::handler`。调用 `function` 时要么传入 `request`，要么不传参数（两者都可行时使用传入请求的形式），返回类型必须恰好是 `response` 或 `task<response>`，否则由 `static_assert` 报编译错误。适配器接管可调用对象的所有权（包括带有仅可移动捕获的对象），并让它在每一次已经开始的调用期间保持存活，即使适配器或路由器在调用挂起时被销毁也是如此。引用捕获的生命周期不会被延长，其所指对象必须比服务器活得更久。
+把 `function` 适配为 `http::handler`。调用 `function` 时要么传入 `request`，要么不传参数（两者都可行时使用传入请求的形式），返回类型必须恰好是 `response` 或 `task<response>`，否则由 `static_assert` 报编译错误。适配器接管可调用对象的所有权，包括带有只能移动的捕获对象的函数和已有的 `http::handler`。即使适配器或路由器被销毁，调用的 task 也会从创建起一直持有可调用对象，直至调用完成。通过引用捕获的对象必须比服务器活得更久。
 
 调用是惰性的：`function` 在返回的 task 第一次恢复时才运行，它抛出的异常保存在 task 中，并在 `co_await` 时重新抛出。返回 `response` 的函数在服务器的事件循环上同步运行，不得阻塞。
 
-`<pace/http/router.hpp>` 还声明了 `handler_access`、`invoke_shared_handler`、`invoke_copied_handler` 和 `immediate_response`，它们是 `make_handler` 和 `router` 的实现，不由 `pace.http` 模块导出，不属于 API。
+适配器的辅助函数属于库的内部实现。
 
 ## 错误
 
@@ -129,8 +129,8 @@ handler make_handler(Function&& function);
 ## 边读请求边写响应
 
 把签名为 `task<void>(request, body_reader&, body_writer&)` 的函数注册到同样的 `add`、`get`、`post` 或
-`mount` 方法，再把路由器或 `make_handler(callable)` 交给服务器。收到请求头后即可运行处理器，其 `request`
-拥有元数据，正文为空。
+`mount` 方法，再把路由器或 `make_handler(callable)` 交给服务器。收到请求头后即可运行处理器。适配器会让处理器及请求头一直存活到调用完成，处理器也可接收 `const request&` 或
+`request&&`。请求头中的正文为空。
 
 等待 `reader.read()` 得到一段由调用方持有的数据。空字符串表示读完，此时可读取 `reader.trailers`。
 调用一次 `co_await writer.start(response_head)`，可用第二个参数给出准确的正文长度。响应头中的正文和尾字段留空。
@@ -138,8 +138,9 @@ handler make_handler(Function&& function);
 每个读端或写端同时只允许一个操作，且仅在本次调用中有效。
 
 未给出长度时，HTTP/1.1 使用分块编码，HTTP/1.0 通过关闭连接结束正文。HTTP/2 和 HTTP/3 使用 DATA 帧，所有数据块
-合计仍受每流正文上限约束。传输层对两个方向都施加背压。处理器返回时若请求正文尚未读完，HTTP/1 会关闭连接。
-发送响应头之后出错会终止交换。
+合计仍受每流正文上限约束。传输层对两个方向都施加背压。响应已完成而请求正文尚未读完时，HTTP/1 会在有限范围内排空输入。
+在 HTTP/2 和 HTTP/3 中，处理器在发送响应头前失败时会返回 500，发送响应头后失败时只重置该流。
+截止时间见 [HTTP/1 服务器选项](../http1/server.zh.md#server_options)。
 
 ## 参见
 

@@ -77,8 +77,8 @@ further: it collects routes, mounts and proxies, and `run(port)` serves them on 
 loopback when only a port is given. It snapshots its routes when serving starts and installs no signal handlers
 and no worker threads; `run_workers` is the explicit opt-in to one listener per worker.
 
-Keep the `serve(listener, …)` overload for immediate bind results, port-zero lookup, TLS, admission and streaming
-options, or stopping acceptance independently. A shorter entry does not provide signal handling or graceful
+Use the `serve(listener, …)` overload for immediate bind results, port-zero lookup, TLS or stopping acceptance
+independently. HTTP/1 accepts `server_options` with the shared router for admission and read and write deadlines. A shorter entry does not provide signal handling or graceful
 connection draining; [graceful shutdown](../tutorial/09-graceful-shutdown.md) shows how to build both from the
 explicit API. The tutorials teach both forms step by step, including their lifetime limits:
 [learning path](../tutorial/README.md).

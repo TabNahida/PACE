@@ -155,6 +155,7 @@ struct stream_state
     fields trailers;
     std::size_t header_bytes = 0, header_fields = 0, result_index = 0;
     bool incoming_complete = false, trailer_block = false, final_status = false, supplied = false;
+    bool replied = false;
 };
 
 struct transport_state
@@ -184,13 +185,13 @@ struct session
     nghttp3_conn* native = nullptr;
     limits bounds;
     bool server;
-    bool goaway = false;
+    std::optional<int64_t> goaway;
     http::http_dispatch* dispatch = nullptr;
     std::map<int64_t, stream_state> streams;
     std::map<int64_t, transport_state> transports;
     std::deque<int64_t> ready;
     std::vector<http::response> responses;
-    std::exception_ptr failure;
+    std::exception_ptr failure, refused;
     std::size_t accepted = 0, completed = 0;
 
     explicit session(bool is_server, limits value)
@@ -526,23 +527,54 @@ struct session
 
     static int shutdown(nghttp3_conn*, int64_t id, void* pointer)
     {
-        return callback(
-            pointer,
-            [&](session& self)
+        return callback(pointer, [&](session& self) { self.goaway = id; });
+    }
+
+    void reset(int64_t id, uint64_t code, const char* message)
+    {
+        if (auto found = streams.find(id); found != streams.end())
+        {
+            auto& state = found->second;
+            if (state.flow)
             {
-                self.goaway = true;
-                if (!self.server)
-                {
-                    for (const auto& [stream_id, state] : self.streams)
-                    {
-                        if (stream_id >= id && !state.incoming_complete)
-                        {
-                            throw http::protocol_error("HTTP/3 GOAWAY refused an outstanding request");
-                        }
-                    }
-                }
+                state.flow->close();
             }
-        );
+            if (!server && !state.incoming_complete)
+            {
+                auto error = std::make_exception_ptr(http::protocol_error(message));
+                if (state.job)
+                {
+                    state.job->fail(std::move(error));
+                }
+                else
+                {
+                    refused = std::move(error);
+                }
+                ++completed;
+            }
+        }
+        auto wire = transports.find(id);
+        wire->second.stream.reset(code);
+        const auto result = nghttp3_conn_close_stream(native, id, code);
+        if (result != NGHTTP3_ERR_STREAM_NOT_FOUND)
+        {
+            checked(result);
+        }
+        std::erase(ready, id);
+        streams.erase(id);
+        transports.erase(wire);
+    }
+
+    void refuse_after_goaway(int64_t first_refused)
+    {
+        for (auto it = streams.lower_bound(first_refused); it != streams.end();)
+        {
+            const auto& [id, state] = *it++;
+            if (!state.incoming_complete)
+            {
+                reset(id, NGHTTP3_H3_REQUEST_REJECTED, "HTTP/3 request refused by GOAWAY");
+            }
+        }
     }
 
     static nghttp3_ssize provide(
@@ -751,6 +783,7 @@ struct session
             wire.size(),
             (no_body || (!streaming && state.outgoing.empty() && state.trailers.empty())) ? nullptr : &reader
         ));
+        state.replied = true;
     }
 
     bool receive(transport_connection& connection)
@@ -767,8 +800,15 @@ struct session
             progress = true;
         }
         std::array<char, 16384> bytes{};
-        for (auto& [id, wire] : transports)
+        for (auto it = transports.begin(); it != transports.end();)
         {
+            auto& [id, wire] = *it++;
+            if (!wire.stream.is_unidirectional() && pace::quic::quic_driver::is_reset(wire.stream))
+            {
+                reset(id, NGHTTP3_H3_REQUEST_CANCELLED, "HTTP/3 peer reset the request stream");
+                progress = true;
+                continue;
+            }
             if (!wire.readable() || wire.read_fin)
             {
                 continue;
@@ -968,10 +1008,20 @@ task<std::vector<http::response>> run_client(
         std::size_t next = 0;
         for (;;)
         {
-            bool progress = state.submit(transport, authority, requests, next);
-            if (state.completed < state.responses.size())
+            bool progress = state.completed < state.responses.size() && state.receive(transport);
+            if (const auto limit = state.goaway)
             {
-                progress = state.receive(transport) || progress;
+                state.refuse_after_goaway(*limit);
+                if (next < requests.size())
+                {
+                    state.refused = std::make_exception_ptr(http::protocol_error("HTTP/3 peer ended session"));
+                    state.completed += requests.size() - next;
+                    next = requests.size();
+                }
+            }
+            else
+            {
+                progress = state.submit(transport, authority, requests, next) || progress;
             }
             progress = state.flush() || progress;
             state.acknowledge();
@@ -987,6 +1037,10 @@ task<std::vector<http::response>> run_client(
             {
                 co_await pace::quic::quic_driver::wait_events(transport);
             }
+        }
+        if (state.refused)
+        {
+            std::rethrow_exception(state.refused);
         }
         co_return std::move(state.responses);
     }
@@ -1041,6 +1095,35 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
             {
                 std::rethrow_exception(dispatch->failure);
             }
+            while (!dispatch->completed.empty())
+            {
+                auto result = std::move(dispatch->completed.front());
+                dispatch->completed.pop_front();
+                auto found = state.streams.find(result.id);
+                if (found == state.streams.end())
+                {
+                    continue;
+                }
+                auto& stream = found->second;
+                if (result.error && !stream.flow)
+                {
+                    std::rethrow_exception(result.error);
+                }
+                if (result.error && stream.replied)
+                {
+                    state.reset(result.id, NGHTTP3_H3_INTERNAL_ERROR, "HTTP/3 streamed response interrupted");
+                }
+                else if (!stream.flow || result.error)
+                {
+                    if (stream.flow)
+                    {
+                        stream.flow->discard_response();
+                    }
+                    accepted = result.response.status >= 200 && result.response.status < 300;
+                    state.respond(result.id, std::move(result.response));
+                }
+                progress = true;
+            }
             if (std::exchange(dispatch->stream_activity, false))
             {
                 for (auto& [id, stream] : state.streams)
@@ -1060,26 +1143,6 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                     {
                         check(nghttp3_conn_resume_stream(state.native, id));
                     }
-                }
-                progress = true;
-            }
-            while (!dispatch->completed.empty())
-            {
-                auto result = std::move(dispatch->completed.front());
-                dispatch->completed.pop_front();
-                if (result.error)
-                {
-                    std::rethrow_exception(result.error);
-                }
-                if (auto it = state.streams.find(result.id);
-                    it != state.streams.end() && (!it->second.flow || !it->second.flow->started))
-                {
-                    if (it->second.flow)
-                    {
-                        it->second.flow->finish();
-                    }
-                    accepted = result.response.status >= 200 && result.response.status < 300;
-                    state.respond(result.id, std::move(result.response));
                 }
                 progress = true;
             }
@@ -1202,24 +1265,34 @@ task<void> drive_pool(http::pool_connection& pool, transport_connection transpor
     pool.wake = [&] { pace::quic::quic_driver::wake(transport); };
     while (!pool.closing)
     {
-        pool.prune();
-        bool progress = state.receive(transport);
-        if (state.goaway)
+        pool.refresh();
+        if (pool.closing)
         {
-            pool.retired = true;
+            break;
+        }
+        bool progress = state.receive(transport);
+        if (const auto limit = state.goaway)
+        {
+            pool.retire();
+            state.refuse_after_goaway(*limit);
+        }
+        for (auto it = state.streams.begin(); it != state.streams.end();)
+        {
+            const auto& [id, stream] = *it++;
+            if (stream.job->abandoned && !stream.job->done)
+            {
+                state.reset(id, NGHTTP3_H3_REQUEST_CANCELLED, "HTTP/3 request cancelled");
+                progress = true;
+            }
         }
         for (const auto& job : pool.jobs)
         {
-            if (!job->submitted)
+            if (!job->submitted && !job->done && !job->abandoned)
             {
-                if (state.goaway)
-                {
-                    throw http::protocol_error("HTTP/3 peer ended session");
-                }
                 if (!job->submit(
                         [&]
                         {
-                            auto headers = state.request_headers(pool.authority, job->outgoing);
+                            auto headers = state.request_headers(job->authority, job->outgoing);
                             auto stream = pace::quic::quic_driver::try_open_stream(transport);
                             if (!stream)
                             {
@@ -1237,6 +1310,11 @@ task<void> drive_pool(http::pool_connection& pool, transport_connection transpor
         }
         progress = state.flush() || progress;
         state.acknowledge();
+        pool.refresh();
+        if (pool.closing)
+        {
+            break;
+        }
         if (progress)
         {
             co_await pool.io.yield();

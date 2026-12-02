@@ -157,21 +157,44 @@ inline task<response> streaming_route::operator()(request incoming) const
 }
 
 template <class Function>
+task<void> invoke_shared_stream(
+    std::shared_ptr<Function> function,
+    request incoming,
+    body_reader& reader,
+    body_writer& writer
+)
+{
+    co_await std::invoke(*function, std::move(incoming), reader, writer);
+}
+
+template <class Function>
 requires std::is_invocable_r_v<task<void>, Function&, request, body_reader&, body_writer&>
 handler make_handler(Function&& function)
 {
     auto owned = std::make_shared<std::decay_t<Function>>(std::forward<Function>(function));
     return streaming_route{[owned = std::move(owned)](request incoming, body_reader& reader, body_writer& writer)
-                           { return (*owned)(std::move(incoming), reader, writer); }};
+                           { return invoke_shared_stream(owned, std::move(incoming), reader, writer); }};
 }
 
 class router;
 
 template <class Function>
-requires(std::is_same_v<std::decay_t<Function>, router> || std::is_same_v<std::decay_t<Function>, handler>)
+requires std::is_same_v<std::decay_t<Function>, router>
 handler make_handler(Function&& function)
 {
     return handler(std::forward<Function>(function));
+}
+
+template <class Function>
+requires std::is_same_v<std::decay_t<Function>, handler>
+handler make_handler(Function&& function)
+{
+    if (function.template target<router>() || function.template target<streaming_route>())
+    {
+        return std::forward<Function>(function);
+    }
+    auto owned = std::make_shared<handler>(std::forward<Function>(function));
+    return [owned = std::move(owned)](request&& incoming) { return invoke_shared_handler(owned, std::move(incoming)); };
 }
 
 /// Adapts a callable taking `request` (or nothing) and returning `response` or `task<response>` to `handler`.

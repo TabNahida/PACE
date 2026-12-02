@@ -62,12 +62,22 @@ until outstanding calls finish and destroy it on the owning thread. Destruction 
 `http::pool_options::version` selects `http::protocol::http1`, `http2` or `http3`. It defaults to the first
 enabled protocol in that order. Set `h1`, `h2` or `h3` for that protocol's limits, `close` for HTTP/1 close
 behavior, and `tls_config` or `quic_config` for trust and ALPN. Configure these contexts before constructing
-the pool. The URL determines the certificate name and authority.
+the pool. Each URL supplies its own authority, including its spelling, even on a reused connection.
 
-The pool groups URLs by scheme, case-insensitive host and effective port. HTTP/1 runs one request at a time on
+The pool groups URLs by scheme, normalized host and effective port. HTTP/1 runs one request at a time on
 a connection. Concurrent HTTP/2 and HTTP/3 calls may open streams on the same connection, including while an
 earlier response is pending. At the configured stream or request cap, another connection can serve new calls.
-A failed exchange propagates to its caller. The client never retries or follows redirects.
+When an HTTP/1 peer sends unsolicited bytes or closes while idle, the pool retires that connection. It also retires
+a connection with surplus bytes after a final response.
+
+On graceful GOAWAY, the pool stops assigning work to that HTTP/2 or HTTP/3 connection and lets accepted streams
+finish. Refused streams fail. A queued call that has yet to be submitted to the protocol can move to a fresh
+connection once because no request has been sent. The pool never replays a submitted request or follows redirects.
+Cancelling a submitted HTTP/2 or HTTP/3 call resets its stream and releases its slot.
+
+`idle_timeout` defaults to 30 seconds of continuous idle time. Set it to zero to disable time-based eviction.
+`max_idle_connections` defaults to 16 across all origins in the client. The cap is enforced as connections become
+idle, with the oldest idle connections closed first. Set the cap to zero to close each connection when it becomes idle.
 
 For a single exchange, pass a protocol first, for example `http::get(http::protocol::http2, url)`. The same
 selector works with `post`, `fetch` and their `async_` forms. Blocking calls use the 30-second default deadline.
