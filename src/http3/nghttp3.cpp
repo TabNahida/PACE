@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <set>
 
 #include <nghttp3/nghttp3.h>
 #include <openssl/rand.h>
@@ -38,18 +39,24 @@ std::vector<nghttp3_nv> wire_headers(const http::header_map& headers)
     return result;
 }
 
+constexpr std::size_t fair_interval = std::size_t{64} * 1024;
+constexpr std::size_t write_slice = std::size_t{16} * 1024;
+constexpr std::uint64_t cancel_push = 3;
+constexpr std::uint64_t settings_frame = 4;
+constexpr std::uint64_t max_push_id = 0xd;
+
 struct incoming_uni
 {
     std::optional<std::uint64_t> type;
-    std::string prefix;
-    std::uint64_t remaining = 0;
+    std::string prefix, control_payload;
+    std::uint64_t remaining = 0, control_type = 0;
+    bool settings = false;
 };
 
 struct section
 {
     http::header_map fields;
     std::size_t bytes = 0;
-    bool exceeded = false;
 };
 } // namespace
 
@@ -64,6 +71,11 @@ struct engine::state
     std::size_t consumed_data = 0, priority_bytes = 0;
     std::exception_ptr failure;
     std::map<stream_id, section> sections{};
+    std::map<stream_id, std::size_t> last_service;
+    std::set<stream_id> tunnels;
+    std::size_t service_clock = 0, bytes_since_turn = 0;
+    std::optional<std::uint64_t> push_limit;
+    std::uint64_t bidi_limit = 0;
     std::map<stream_id, incoming_uni> stream_types{};
     std::array<stream_id, 3> local{-1, -1, -1};
     std::array<stream_id, 3> peer{-1, -1, -1};
@@ -75,7 +87,8 @@ struct engine::state
         , server(is_server)
     {
         nghttp3_callbacks callbacks{};
-        callbacks.begin_headers = callbacks.begin_trailers = begin;
+        callbacks.begin_headers = begin;
+        callbacks.begin_trailers = begin_trailers;
         callbacks.recv_header = callbacks.recv_trailer = field;
         callbacks.end_headers = end_section<false>;
         callbacks.end_trailers = end_section<true>;
@@ -96,9 +109,10 @@ struct engine::state
         nghttp3_settings settings;
         nghttp3_settings_default(&settings);
         settings.max_field_section_size = bounds.max_header_bytes;
-        // Keep the fallback's static decoder to avoid storing a second copy of blocked request data.
+        // nghttp3 counts queued inserts before QUIC accepts them, so keep QPACK
+        // static in both directions on this backend.
         settings.qpack_max_dtable_capacity = 0;
-        settings.qpack_encoder_max_dtable_capacity = std::min(bounds.max_qpack_table_bytes, bounds.max_control_bytes);
+        settings.qpack_encoder_max_dtable_capacity = 0;
         settings.qpack_blocked_streams = 0;
         settings.enable_connect_protocol = static_cast<std::uint8_t>(server);
         check(
@@ -106,10 +120,6 @@ struct engine::state
                    : nghttp3_conn_client_new(&native, &callbacks, &settings, nullptr, this)
         );
         nghttp3_conn_set_max_concurrent_streams(native, bounds.max_concurrent_streams + 16);
-        if (server)
-        {
-            nghttp3_conn_set_max_client_streams_bidi(native, max_varint / 4);
-        }
     }
 
     state(const state&) = delete;
@@ -169,6 +179,21 @@ struct engine::state
         return callback(pointer, [&](state& self) { self.sections[id] = {}; });
     }
 
+    static int begin_trailers(nghttp3_conn*, stream_id id, void* pointer, void*)
+    {
+        return callback(
+            pointer,
+            [&](state& self)
+            {
+                if (self.tunnels.contains(id))
+                {
+                    throw connection_error(frame_unexpected, "HTTP/3 HEADERS in CONNECT tunnel");
+                }
+                self.sections[id] = {};
+            }
+        );
+    }
+
     static int field(
         nghttp3_conn*,
         stream_id id,
@@ -187,13 +212,12 @@ struct engine::state
                 auto& section = self.sections.at(id);
                 const auto key = nghttp3_rcbuf_get_buf(name);
                 const auto text = nghttp3_rcbuf_get_buf(value);
-                if (section.exceeded || section.fields.size() == self.bounds.max_header_fields
+                if (section.fields.size() == self.bounds.max_header_fields
                     || self.bounds.max_header_bytes - section.bytes < 32
                     || key.len > self.bounds.max_header_bytes - section.bytes - 32
                     || text.len > self.bounds.max_header_bytes - section.bytes - 32 - key.len)
                 {
-                    section.exceeded = true;
-                    return;
+                    throw stream_error{excessive_load};
                 }
                 section.bytes += 32 + key.len + text.len;
                 section.fields.push_back(
@@ -214,10 +238,6 @@ struct engine::state
             [&](state& self)
             {
                 auto section = self.sections.extract(id);
-                if (section.mapped().exceeded)
-                {
-                    throw stream_error{excessive_load};
-                }
                 self.cb.headers(self.user, id, std::move(section.mapped().fields), trailers);
             }
         );
@@ -316,6 +336,42 @@ struct engine::state
         }
     }
 
+    void validate_control_payload(incoming_uni& stream)
+    {
+        std::string_view payload(stream.control_payload);
+        if (stream.control_type == settings_frame)
+        {
+            std::set<std::uint64_t> ids;
+            while (!payload.empty())
+            {
+                std::uint64_t id = 0;
+                std::uint64_t value = 0;
+                if (!read_varint(payload, id) || !read_varint(payload, value))
+                {
+                    throw connection_error(frame_error, "HTTP/3 truncated setting");
+                }
+                if (!ids.insert(id).second)
+                {
+                    throw connection_error(settings_error, "HTTP/3 duplicate setting");
+                }
+            }
+        }
+        else
+        {
+            std::uint64_t push = 0;
+            if (!read_varint(payload, push) || !payload.empty())
+            {
+                throw connection_error(frame_error, "HTTP/3 invalid MAX_PUSH_ID payload");
+            }
+            if (push_limit && push < *push_limit)
+            {
+                throw connection_error(id_error, "HTTP/3 decreasing MAX_PUSH_ID");
+            }
+            push_limit = push;
+        }
+        std::string{}.swap(stream.control_payload);
+    }
+
     bool inspect_unidirectional(stream_id id, std::string_view bytes)
     {
         if ((id & 2) == 0)
@@ -331,6 +387,10 @@ struct engine::state
                 return true;
             }
             stream.type = type;
+            if (type == 1)
+            {
+                throw connection_error(server ? stream_creation_error : id_error, "HTTP/3 unpermitted push stream");
+            }
             if (type == 0 || type == 2 || type == 3)
             {
                 auto& previous = peer[type == 0 ? 0 : static_cast<std::size_t>(type - 1)];
@@ -353,16 +413,49 @@ struct engine::state
                         break;
                     }
                     const auto type = frame.type;
-                    if ((type == 3 || type == 4 || type == 7 || type == 0xd || type == 0xf0700 || type == 0xf0701)
+                    if (!stream.settings && type != settings_frame)
+                    {
+                        throw connection_error(missing_settings, "HTTP/3 expected SETTINGS first");
+                    }
+                    if (stream.settings && type == settings_frame)
+                    {
+                        throw connection_error(frame_unexpected, "HTTP/3 duplicate SETTINGS frame");
+                    }
+                    stream.settings = true;
+                    if ((type == cancel_push || type == settings_frame || type == 7 || type == max_push_id
+                         || type == 0xf0700 || type == 0xf0701)
                         && frame.length > bounds.max_control_bytes)
                     {
                         throw connection_error(excessive_load, "HTTP/3 control frame limit");
                     }
+                    if (type == cancel_push)
+                    {
+                        if (!frame.length || frame.length > 8)
+                        {
+                            throw connection_error(frame_error, "HTTP/3 invalid CANCEL_PUSH length");
+                        }
+                        throw connection_error(id_error, "HTTP/3 CANCEL_PUSH for unpermitted push");
+                    }
+                    if (server && type == max_push_id && (!frame.length || frame.length > 8))
+                    {
+                        throw connection_error(frame_error, "HTTP/3 invalid MAX_PUSH_ID length");
+                    }
+                    stream.control_type = type;
                     stream.remaining = frame.length;
                 }
                 const auto skip = static_cast<std::size_t>(std::min<std::uint64_t>(stream.remaining, bytes.size()));
+                const bool inspect =
+                    stream.control_type == settings_frame || (server && stream.control_type == max_push_id);
+                if (inspect)
+                {
+                    stream.control_payload.append(bytes.substr(0, skip));
+                }
                 bytes.remove_prefix(skip);
                 stream.remaining -= skip;
+                if (inspect && !stream.remaining)
+                {
+                    validate_control_payload(stream);
+                }
             }
         }
         // HTTP/3 reserves all other unidirectional types for extensions.
@@ -386,6 +479,10 @@ void engine::bind(const std::array<stream_id, 3>& ids)
 
 void engine::submit(stream_id id, const http::header_map& headers, bool has_body)
 {
+    if (state_->server)
+    {
+        state_->last_service.try_emplace(id, 0);
+    }
     const auto fields = wire_headers(headers);
     const nghttp3_data_reader reader{state::provide};
     state_->checked(
@@ -445,6 +542,29 @@ bool engine::blocked_input(stream_id) const
     return false;
 }
 
+void engine::stop_output(stream_id id)
+{
+    nghttp3_conn_shutdown_stream_write(state_->native, id);
+}
+
+void engine::peer_bidi_limit(std::uint64_t limit)
+{
+    if (limit > state_->bidi_limit)
+    {
+        state_->bidi_limit = limit;
+        nghttp3_conn_set_max_client_streams_bidi(state_->native, limit);
+    }
+}
+
+void engine::open_request(stream_id)
+{
+}
+
+void engine::establish_tunnel(stream_id id)
+{
+    state_->tunnels.insert(id);
+}
+
 void engine::peer_reset(stream_id id)
 {
     if (std::ranges::find(state_->peer, id) != state_->peer.end()
@@ -457,6 +577,8 @@ void engine::peer_reset(stream_id id)
 void engine::close(stream_id id, std::uint64_t code)
 {
     state_->sections.erase(id);
+    state_->last_service.erase(id);
+    state_->tunnels.erase(id);
     state_->stream_types.erase(id);
     const auto result = nghttp3_conn_close_stream(state_->native, id, code);
     if (result != NGHTTP3_ERR_STREAM_NOT_FOUND)
@@ -481,6 +603,18 @@ std::size_t engine::read(stream_id id, std::string_view bytes, bool fin)
         static_cast<int>(fin),
         static_cast<nghttp3_tstamp>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count())
     );
+    if (state_->failure)
+    {
+        try
+        {
+            state_->checked(result);
+        }
+        catch (const stream_error& error)
+        {
+            state_->cb.reset(state_->user, id, error.code);
+            return 0;
+        }
+    }
     if ((id & 2) == 0
         && (result == NGHTTP3_ERR_MALFORMED_HTTP_HEADER || result == NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING))
     {
@@ -497,13 +631,59 @@ output engine::write()
     std::array<nghttp3_vec, 16> vectors{};
     output result;
     int fin = 0;
-    const auto count = nghttp3_conn_writev_stream(state_->native, &result.id, &fin, vectors.data(), vectors.size());
+    std::vector<stream_id> deferred;
+    if (state_->bytes_since_turn >= fair_interval)
+    {
+        const auto writable = [&](stream_id id) { return nghttp3_conn_is_stream_writable2(state_->native, id); };
+        auto oldest = state_->last_service.end();
+        for (auto it = state_->last_service.begin(); it != state_->last_service.end(); ++it)
+        {
+            if ((oldest == state_->last_service.end() || it->second < oldest->second) && writable(it->first))
+            {
+                oldest = it;
+            }
+        }
+        if (oldest != state_->last_service.end())
+        {
+            for (const auto& [id, service] : state_->last_service)
+            {
+                if (id != oldest->first && writable(id))
+                {
+                    deferred.push_back(id);
+                }
+            }
+            for (auto id : deferred)
+            {
+                nghttp3_conn_block_stream(state_->native, id);
+            }
+        }
+        state_->bytes_since_turn = 0;
+    }
+    auto count = nghttp3_conn_writev_stream(state_->native, &result.id, &fin, vectors.data(), vectors.size());
+    for (auto id : deferred)
+    {
+        check(nghttp3_conn_unblock_stream(state_->native, id));
+    }
+    if (count == 0 && result.id < 0 && !deferred.empty())
+    {
+        count = nghttp3_conn_writev_stream(state_->native, &result.id, &fin, vectors.data(), vectors.size());
+    }
     state_->checked(count);
     result.fin = fin != 0;
-    result.count = static_cast<std::size_t>(count);
+    std::size_t remaining = (result.id >= 0 && (result.id & 2) == 0) ? write_slice : SIZE_MAX;
     for (nghttp3_ssize i = 0; i < count; ++i)
     {
-        result.chunks[static_cast<std::size_t>(i)] = {reinterpret_cast<const char*>(vectors[i].base), vectors[i].len};
+        const auto size = std::min(remaining, vectors[i].len);
+        if (size)
+        {
+            result.chunks[result.count++] = {reinterpret_cast<const char*>(vectors[i].base), size};
+        }
+        remaining -= size;
+        if (size < vectors[i].len)
+        {
+            result.fin = false;
+            break;
+        }
     }
     return result;
 }
@@ -511,6 +691,14 @@ output engine::write()
 void engine::advance(stream_id id, std::size_t count)
 {
     state_->checked(nghttp3_conn_add_write_offset(state_->native, id, count));
+    if (count)
+    {
+        if (const auto found = state_->last_service.find(id); found != state_->last_service.end())
+        {
+            found->second = ++state_->service_clock;
+            state_->bytes_since_turn += count;
+        }
+    }
     if (id == state_->local[0])
     {
         state_->priority_bytes -= std::min(state_->priority_bytes, count);

@@ -703,6 +703,10 @@ task<response> client::fetch(std::string url, request outgoing)
                 }
                 throw protocol_error("HTTP connection retired before request submission");
             }
+            if (job->submitted)
+            {
+                pool->retire();
+            }
             http1_fallback = http1_fallback || job->http1_fallback;
             outgoing = std::move(job->outgoing);
             continue;

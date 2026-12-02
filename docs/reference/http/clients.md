@@ -97,6 +97,10 @@ Cancelling a submitted HTTP/2 or HTTP/3 call resets its stream and releases its 
 `max_idle_connections` defaults to 16 across all origins in the client. The cap is enforced as connections become
 idle, with the oldest idle connections closed first. Set the cap to zero to close each connection when it becomes idle.
 
+The pool can also retry a buffered request once when the peer explicitly rejects it with HTTP/2
+`REFUSED_STREAM` or HTTP/3 `H3_REQUEST_REJECTED`. The peer uses these codes for unprocessed requests.
+A submitted request refused during GOAWAY surfaces as `http::request_refused`.
+
 For a single exchange, pass a protocol first, for example `http::get(http::protocol::http2, url)`. The same
 selector works with `post`, `fetch` and their `async_` forms. Blocking calls use the 30-second default deadline.
 

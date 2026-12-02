@@ -81,6 +81,10 @@ public:
     bool extended_connect() const noexcept;
     bool blocked_input(stream_id) const;
     void peer_reset(stream_id);
+    void stop_output(stream_id);
+    void peer_bidi_limit(std::uint64_t);
+    void open_request(stream_id);
+    void establish_tunnel(stream_id);
     void close(stream_id, std::uint64_t code);
     std::size_t read(stream_id, std::string_view, bool fin);
     output write();

@@ -3261,3 +3261,66 @@ TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both
         }
     );
 }
+
+TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            pace::channel<bool> started(io, 1);
+            bool cancelled = false;
+            auto handler = [&](pace::http::request request) -> pace::task<pace::http::response>
+            {
+                if (request.target == "/cancel")
+                {
+                    started.try_send(true);
+                    try
+                    {
+                        co_await io.sleep_for(20s);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        cancelled = error.code() == std::errc::operation_canceled;
+                        throw;
+                    }
+                }
+                co_return pace::http::text("next");
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    pace::http2::limits bounds;
+                    bounds.max_concurrent_handlers = 1;
+                    (void)group.spawn(pace::http2::serve(listener, handler, bounds));
+                    pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    pace::cancellation_source stop;
+                    auto abandoned = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::http::request request{.method = "GET", .target = "/cancel"};
+                            auto pending = client.request(std::move(request));
+                            try
+                            {
+                                (void)co_await pace::task_access::bind(std::move(pending), stop.token());
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                require(error.code() == std::errc::operation_canceled, "unexpected request failure");
+                            }
+                        }
+                    );
+                    (void)co_await started.receive();
+                    stop.request_cancellation();
+                    co_await abandoned;
+                    pace::http::request request{.method = "GET", .target = "/"};
+                    const auto reply = co_await client.request(std::move(request));
+                    CHECK(reply.body == "next");
+                    CHECK(cancelled);
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(4s)}
+            );
+        }
+    );
+}

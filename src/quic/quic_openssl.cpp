@@ -422,9 +422,11 @@ struct engine : std::enable_shared_from_this<engine>
 
 struct connection_state
 {
+    std::uint64_t remote_bidi_opened = 0;
     std::shared_ptr<engine> owner;
     SSL* ssl = nullptr;
     bool owned_ssl = false, connected = false, open = true, connecting = false, accepting = false, opening = false;
+    bool flushing = false;
 
     connection_state() = default;
     connection_state(const connection_state&) = delete;
@@ -435,6 +437,20 @@ struct connection_state
         if (owned_ssl)
         {
             SSL_free(ssl);
+        }
+    }
+
+    void finish_close() noexcept
+    {
+        SSL_handle_events(owner->ssl);
+        open = false;
+        if (owned_ssl)
+        {
+            owner->notify();
+        }
+        else
+        {
+            owner->close();
         }
     }
 
@@ -693,6 +709,46 @@ std::string connection::selected_protocol() const
     return size ? std::string(reinterpret_cast<const char*>(bytes), size) : std::string{};
 }
 
+std::uint64_t connection::peer_bidi_limit() const
+{
+    std::uint64_t available = 0;
+    required(SSL_get_quic_stream_bidi_remote_avail(state_->ssl, &available), "QUIC peer bidirectional stream credit");
+    return state_->remote_bidi_opened + available;
+}
+
+bool connection::close_gracefully(std::uint64_t application_error)
+{
+    auto state = state_;
+    if (!state->open)
+    {
+        return true;
+    }
+    SSL_SHUTDOWN_EX_ARGS args{application_error, nullptr};
+    const auto result =
+        SSL_shutdown_ex(state->ssl, SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_BLOCK, &args, sizeof(args));
+    required(result >= 0, "QUIC graceful shutdown");
+    SSL_CONN_CLOSE_INFO info{};
+    // Nonblocking shutdown can return zero after the flush has completed and
+    // CONNECTION_CLOSE is queued. There is no need to wait out the closing period.
+    const bool close_queued = SSL_get_conn_close_info(state->ssl, &info, sizeof(info)) == 1;
+    if (close_queued
+        && ((info.flags & (SSL_CONN_CLOSE_FLAG_LOCAL | SSL_CONN_CLOSE_FLAG_TRANSPORT)) != SSL_CONN_CLOSE_FLAG_LOCAL
+            || info.error_code != application_error))
+    {
+        throw std::system_error(std::make_error_code(std::errc::connection_aborted), "QUIC shutdown interrupted");
+    }
+    if (!result && !close_queued)
+    {
+        if (!std::exchange(state->flushing, true))
+        {
+            state->owner->schedule_tick();
+        }
+        return false;
+    }
+    state->finish_close();
+    return true;
+}
+
 void connection::close(std::uint64_t application_error) noexcept
 {
     // Waking an operation may destroy its public connection/stream handle.
@@ -711,16 +767,7 @@ void connection::close(std::uint64_t application_error) noexcept
         &args,
         sizeof(args)
     );
-    SSL_handle_events(state->owner->ssl);
-    state->open = false;
-    if (!state->owned_ssl)
-    {
-        state->owner->close();
-    }
-    else
-    {
-        state->owner->notify();
-    }
+    state->finish_close();
 }
 
 task<void> connection::connect(udp::endpoint peer, std::string name, std::chrono::milliseconds timeout)
@@ -835,6 +882,10 @@ std::shared_ptr<stream_state> accept_stream(const std::shared_ptr<connection_sta
     state->check();
     ERR_clear_error();
     std::unique_ptr<SSL, decltype(&SSL_free)> ssl(SSL_accept_stream(state->ssl, SSL_ACCEPT_STREAM_NO_BLOCK), SSL_free);
+    if (ssl && (SSL_get_stream_id(ssl.get()) & 2) == 0)
+    {
+        state->remote_bidi_opened = std::max(state->remote_bidi_opened, SSL_get_stream_id(ssl.get()) / 4 + 1);
+    }
     if (!ssl)
     {
         if (ERR_peek_error())
@@ -926,12 +977,39 @@ io_context& stream::context() const noexcept
     return state_->owner->owner->io;
 }
 
-bool stream::is_reset() const noexcept
+std::optional<std::uint64_t> stream::peer_reset() const noexcept
 {
-    const auto reset = [](int status)
-    { return status == SSL_STREAM_STATE_RESET_LOCAL || status == SSL_STREAM_STATE_RESET_REMOTE; };
-    return state_->reset || reset(SSL_get_stream_read_state(state_->ssl))
-           || reset(SSL_get_stream_write_state(state_->ssl));
+    std::uint64_t code = 0;
+    if (SSL_get_stream_read_state(state_->ssl) == SSL_STREAM_STATE_RESET_REMOTE
+        && SSL_get_stream_read_error_code(state_->ssl, &code) == 1)
+    {
+        return code;
+    }
+    return {};
+}
+
+std::optional<std::uint64_t> stream::peer_stop() const noexcept
+{
+    std::uint64_t code = 0;
+    const auto status = SSL_get_stream_write_state(state_->ssl);
+    if (!state_->reset && (status == SSL_STREAM_STATE_RESET_REMOTE || status == SSL_STREAM_STATE_RESET_LOCAL)
+        && SSL_get_stream_write_error_code(state_->ssl, &code) == 1)
+    {
+        return code;
+    }
+    return {};
+}
+
+bool stream::send_complete() const noexcept
+{
+    // OpenSSL retains concluded streams for its connection-wide shutdown flush.
+    return true;
+}
+
+bool stream::stop_read(std::uint64_t)
+{
+    // OpenSSL sends STOP_SENDING only when the SSL stream handle is freed.
+    return false;
 }
 
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
@@ -1065,8 +1143,11 @@ void stream::reset(std::uint64_t application_error) noexcept
     {
         return;
     }
-    SSL_STREAM_RESET_ARGS args{application_error};
-    SSL_stream_reset(state->ssl, &args, sizeof(args));
+    if (!is_unidirectional() || is_local())
+    {
+        SSL_STREAM_RESET_ARGS args{application_error};
+        SSL_stream_reset(state->ssl, &args, sizeof(args));
+    }
     state->reset = true;
     try
     {

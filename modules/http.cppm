@@ -30,6 +30,7 @@ using ::pace::http::html;
 using ::pace::http::json;
 using ::pace::http::make_handler;
 using ::pace::http::protocol_error;
+using ::pace::http::request_refused;
 using ::pace::http::request;
 using ::pace::http::response;
 using ::pace::http::router;

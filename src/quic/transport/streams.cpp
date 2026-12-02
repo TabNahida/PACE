@@ -186,11 +186,15 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
         // Reads fail from now on and the credit returns to the connection below, so the
         // unread payload must not stay resident until the application drops its handle.
         s->receive_reset = true;
+        if (!s->peer_reset)
+        {
+            s->peer_reset = f.value;
+        }
         s->ready.clear();
         s->position = 0;
         s->fragments.parts.clear();
     }
-    if (s->reset || s->receive_reset || s->released)
+    if (s->reset || s->receive_reset || s->read_stopped || s->released)
     {
         consumed(*s, s->highest - s->window.consumed);
         return;
@@ -268,7 +272,7 @@ void connection_state::release(stream_buffer& s)
         s.send_reset = true;
         enqueue(kind::application, control({4, s.id, 0, s.total}));
     }
-    if (!s.final_size && !s.reset && (!uni || !ours))
+    if (!s.final_size && !s.reset && !s.read_stopped && (!uni || !ours))
     {
         enqueue(kind::application, control({5, s.id, 0}));
     }
@@ -409,7 +413,7 @@ std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out, b
     {
         throw std::logic_error("cannot read send-only QUIC stream");
     }
-    if (s.receive_reset)
+    if (s.receive_reset || s.read_stopped)
     {
         throw std::system_error(std::make_error_code(std::errc::operation_canceled));
     }
@@ -514,9 +518,36 @@ bool stream::received_early_data() const noexcept
     return state_ && state_->data->early;
 }
 
-bool stream::is_reset() const noexcept
+std::optional<std::uint64_t> stream::peer_reset() const noexcept
 {
-    return state_->data->receive_reset || state_->data->send_reset;
+    return state_->data->peer_reset;
+}
+
+std::optional<std::uint64_t> stream::peer_stop() const noexcept
+{
+    return state_->data->peer_stop;
+}
+
+bool stream::send_complete() const noexcept
+{
+    return state_->data->fin_acked;
+}
+
+bool stream::stop_read(std::uint64_t application_error)
+{
+    state_->check();
+    auto& s = *state_->data;
+    auto& c = *state_->owner;
+    if (!s.final_size)
+    {
+        c.enqueue(kind::application, control({5, s.id, application_error}));
+    }
+    s.read_stopped = true;
+    s.ready.clear();
+    s.fragments.parts.clear();
+    c.consumed(s, s.highest - s.window.consumed);
+    c.events.notify();
+    return true;
 }
 
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
@@ -528,7 +559,7 @@ std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool de
 void stream::credit(std::size_t bytes)
 {
     auto& s = *state_->data;
-    if (!s.reset && !s.receive_reset)
+    if (!s.reset && !s.receive_reset && !s.read_stopped)
     {
         state_->owner->consumed(s, bytes);
     }
@@ -589,6 +620,10 @@ task<void> stream::drain()
 std::uint64_t stream::pending_write_bytes() const
 {
     state_->check();
+    if (state_->data->send_reset)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
     return state_->data->total - state_->data->acknowledged;
 }
 

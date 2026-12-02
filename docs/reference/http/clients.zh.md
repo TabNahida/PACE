@@ -1,4 +1,4 @@
-<!-- source-hash: f6cad42bbc9c -->
+<!-- source-hash: 7eefcee9b333 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -86,6 +86,9 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 
 单次请求可显式传入协议，例如 `http::get(http::protocol::http2, url)`。`post`、`fetch` 及其 `async_` 形式也支持这一参数。
 阻塞调用的默认总截止时间为 30 秒。
+
+对端通过 HTTP/2 的 `REFUSED_STREAM` 或 HTTP/3 的 `H3_REQUEST_REJECTED` 明确拒绝尚未处理的缓冲请求时，
+连接池也可重试一次。GOAWAY 拒绝已提交的请求时，调用会抛出 `http::request_refused`。
 
 ## 通过代理复用连接
 

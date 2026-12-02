@@ -213,5 +213,7 @@ Next: [14. Static files and a reverse proxy](14-gateway.md)
 
 To upload while reading the response or keep the connection open across requests, construct an `http3::connection`
 from the verified QUIC connection. Run several `request()` calls in a task group or pass an `http3::request_stream`
-with upload and receive callbacks. Await `close_gracefully()` after the requests complete.
+with upload and receive callbacks. If the server rejects an upload early and asks the client to stop sending,
+PACE cancels the upload callback and keeps the response reader open through FIN. Await `close_gracefully()`
+after the requests complete.
 [Streaming connection reference](../reference/http3/README.md#connection-and-request_stream)

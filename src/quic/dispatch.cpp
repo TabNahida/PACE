@@ -269,9 +269,24 @@ task<void> stream::wait_events()
     return state_->visit([&](auto& impl) -> task<void> { return pace::quic::quic_driver::wait_events(impl); });
 }
 
-bool stream::is_reset() const noexcept
+std::optional<std::uint64_t> stream::peer_reset() const noexcept
 {
-    return state_->visit([](const auto& impl) -> bool { return pace::quic::quic_driver::is_reset(impl); });
+    return state_->visit([](const auto& impl) { return pace::quic::quic_driver::peer_reset(impl); });
+}
+
+std::optional<std::uint64_t> stream::peer_stop() const noexcept
+{
+    return state_->visit([](const auto& impl) { return pace::quic::quic_driver::peer_stop(impl); });
+}
+
+bool stream::send_complete() const noexcept
+{
+    return state_->visit([](const auto& impl) { return pace::quic::quic_driver::send_complete(impl); });
+}
+
+bool stream::stop_read(std::uint64_t application_error)
+{
+    return state_->visit([&](auto& impl) { return pace::quic::quic_driver::stop_read(impl, application_error); });
 }
 
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
@@ -349,6 +364,17 @@ bool connection::is_open() const noexcept
         return false;
     }
     return state_->visit([&](auto& impl) -> bool { return impl.is_open(); });
+}
+
+std::uint64_t connection::peer_bidi_limit() const
+{
+    return state_->visit([](const auto& impl) { return pace::quic::quic_driver::peer_bidi_limit(impl); });
+}
+
+bool connection::close_gracefully(std::uint64_t application_error)
+{
+    return state_->visit([&](auto& impl)
+                         { return pace::quic::quic_driver::close_gracefully(impl, application_error); });
 }
 
 void connection::close(std::uint64_t error) noexcept

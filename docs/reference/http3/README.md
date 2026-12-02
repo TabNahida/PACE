@@ -239,11 +239,12 @@ called inside a PACE context.
 |:--|:--|
 | Invalid `limits`, connection without ALPN `h3`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT`, non-`https` URL | `std::invalid_argument` |
 | Headers or body over the limits | `std::length_error` for the affected client request |
-| Peer protocol error, malformed message, refused, reset or incomplete stream, GOAWAY that refuses a request, excess peer streams | `http::protocol_error` |
+| Peer refused an unprocessed request with `H3_REQUEST_REJECTED` or GOAWAY | `http::request_refused`, derived from `http::protocol_error` |
+| Peer protocol error, malformed message, reset or incomplete stream, excess peer streams | `http::protocol_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
 | QUIC failures | as listed for [QUIC](../quic/README.md#errors) |
 
-A handler that throws produces a `500 Internal Server Error` response for its stream. `serve()` isolates accepted
+A handler failure before sending headers produces a `500 Internal Server Error` response for its stream. `serve()` isolates accepted
 connections; `serve_connection()` and `async_exchange()` propagate their errors.
 
 ## Threads and concurrency
@@ -286,19 +287,34 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 | `max_peer_resets_per_second` | 100 | peer resets and refusals |
 | URL client trust | System store, ALPN `h3` | |
 
-The native engine sends and receives dynamic QPACK instructions. The nghttp3 decoder advertises a zero table
-capacity. The native engine bounds outstanding control output and skips unknown frame and unidirectional stream
-types. It schedules responses using the Priority field and PRIORITY_UPDATE (RFC 9218), reserving periodic turns
-for streams waiting behind higher priorities.
+The native engine sends and receives dynamic QPACK instructions. It resets only the affected stream with
+`H3_EXCESSIVE_LOAD` when its local blocked-byte budget is full. Exceeding the advertised blocked-stream count
+is a connection error. The nghttp3 backend uses static QPACK in both directions because its encoder counts queued
+inserts before QUIC accepts them. PACE applies its decoded field budget in the per-field callback, after nghttp3
+has decoded the individual field into its own buffers.
 
-Reaching the server's request limit sends GOAWAY and drains accepted streams. The client stops opening streams
-after receiving GOAWAY. `connection::close_gracefully()` drains its requests and sends a client GOAWAY.
+Both engines use the Priority field and PRIORITY_UPDATE (RFC 9218) to schedule responses, giving waiting
+lower-priority streams a turn every 64 KiB. Updates for retired streams are ignored.
+
+Reaching the server's request limit sends GOAWAY and drains accepted streams, including delivery of their
+response FINs. The client stops opening streams after GOAWAY and cancels the streams the server refused.
+`connection::close_gracefully()` drains the client's requests and sends a client GOAWAY.
+`http::client` can retry a buffered request rejected by a peer reset once on another connection.
+GOAWAY refusals on submitted streams, explicit connections and one-shot calls report
+`http::request_refused`. For batches, this result describes a single stream. Replay each request
+according to its own safety requirements.
 The shared router uses authority and QUIC SNI for virtual hosts and returns 421 if they select different hosts.
 
-[Streaming routes](../http/router.md) apply stream flow control to request reads and response writes. A handler
-failure before sending its head returns 500 on that stream. After the head, the server resets that stream with
-`H3_INTERNAL_ERROR`. Use [`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex
-connections across calls.
+[Streaming routes](../http/router.md) apply stream flow control to request reads and response writes. A peer
+`STOP_SENDING(H3_NO_ERROR)` ends the upload while the client reads the response through FIN. Otherwise a
+one-shot client waits for its upload to finish even if the response arrives first. An early rejection by a
+streaming server handler requests that the client stop sending when the QUIC backend supports it.
+
+A request reset cancels its handler and keeps any buffered body charged until the handler exits. A handler failure
+before sending its head returns 500 on that stream. After the head, a failure resets the stream with
+`H3_INTERNAL_ERROR`. Cancellation uses `H3_REQUEST_CANCELLED`. A successful CONNECT carries tunnel bytes in
+DATA frames. A later HEADERS frame is a protocol error. Use
+[`http::client`](../http/clients.md#per-origin-connections) to reuse and multiplex connections across calls.
 
 The server accepts MAX_PUSH_ID. Server push, HTTP Datagrams and WebTransport are unsupported.
 

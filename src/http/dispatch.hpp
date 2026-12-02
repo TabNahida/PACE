@@ -5,8 +5,11 @@
 
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace pace::http
 {
@@ -40,8 +43,18 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         std::int64_t id;
         http::response response;
         std::exception_ptr error;
+        std::size_t buffered_body = 0;
         bool cancelled = false;
         bool tunnel_transport_failure = false;
+    };
+
+    static constexpr auto no_slot = std::numeric_limits<std::size_t>::max();
+
+    struct child_slot
+    {
+        std::int64_t id;
+        std::size_t next_free;
+        std::optional<cancellation_source> cancellation;
     };
 
     io_context& io;
@@ -51,16 +64,42 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     std::exception_ptr failure;
     std::function<void()> wake;
     bool open = true;
-    cancellation_source source;
+    cancellation_token parent;
+    std::vector<child_slot> children;
+    std::size_t free_slot = no_slot;
     std::coroutine_handle<> drain_waiter{};
     std::coroutine_handle<> waiter{};
+    io_context::cancellation_handle parent_cancel;
 
-    http_dispatch(io_context& context, http::handler handler, cancellation_token parent)
+    http_dispatch(io_context& context, http::handler handler, cancellation_token token)
         : io(context)
         , handle(std::move(handler))
-        , source(parent.expires())
+        , parent(std::move(token))
+        , parent_cancel(io.on_cancel(parent, [this](std::error_code reason) { cancel_children(reason); }))
     {
-        source.link(std::move(parent));
+    }
+
+    static void cancel_child(const cancellation_source& child, std::error_code reason) noexcept
+    {
+        if (reason == std::errc::timed_out)
+        {
+            child.request_timeout();
+        }
+        else
+        {
+            child.request_cancellation();
+        }
+    }
+
+    void cancel_children(std::error_code reason) noexcept
+    {
+        for (const auto& child : children)
+        {
+            if (child.cancellation)
+            {
+                cancel_child(*child.cancellation, reason);
+            }
+        }
     }
 
     void close() noexcept
@@ -68,11 +107,15 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         open = false;
         wake = {};
         completed.clear();
-        source.request_cancellation();
+        parent_cancel.cancel();
+        cancel_children(parent.error());
     }
 
-    void child_finished()
+    void child_finished(std::size_t slot)
     {
+        auto& child = children[slot];
+        child.cancellation.reset();
+        child.next_free = std::exchange(free_slot, slot);
         if (--active == 0 && drain_waiter)
         {
             scheduler_access::schedule(io, std::exchange(drain_waiter, {}));
@@ -211,23 +254,63 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
                 stream_activity = true;
                 notify();
             },
-            limit
+            limit,
+            parent.expires()
         );
-        stream->cancellation.link(source.token());
         stream->multiplexed = connect_tunnels;
         return stream;
     }
 
-    void start(std::int64_t id, http::request request, std::shared_ptr<stream_exchange> stream)
+    void cancel(std::int64_t id)
     {
+        for (const auto& child : children)
+        {
+            if (child.id == id && child.cancellation)
+            {
+                child.cancellation->request_cancellation();
+                break;
+            }
+        }
+    }
+
+    std::size_t add_child(std::int64_t id, cancellation_source child)
+    {
+        if (free_slot == no_slot)
+        {
+            children.push_back({id, no_slot, std::move(child)});
+            return children.size() - 1;
+        }
+        const auto slot = free_slot;
+        auto& entry = children[slot];
+        free_slot = entry.next_free;
+        entry.id = id;
+        entry.cancellation.emplace(std::move(child));
+        return slot;
+    }
+
+    void start(
+        std::int64_t id,
+        http::request request,
+        std::shared_ptr<stream_exchange> stream,
+        std::size_t buffered_body
+    )
+    {
+        auto child = stream ? stream->cancellation : cancellation_source(parent.expires());
+        if (const auto reason = parent.error())
+        {
+            cancel_child(child, reason);
+        }
+        const auto token = child.token();
+        const auto slot = add_child(id, std::move(child));
         ++active;
         try
         {
-            io.spawn(invoke(shared_from_this(), id, std::move(request), std::move(stream)));
+            auto handler = invoke(shared_from_this(), id, std::move(request), std::move(stream), buffered_body, slot);
+            io.spawn(task_access::bind(std::move(handler), token));
         }
         catch (...)
         {
-            --active;
+            child_finished(slot);
             throw;
         }
     }
@@ -236,18 +319,22 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         std::shared_ptr<http_dispatch> self,
         std::int64_t id,
         http::request request,
-        std::shared_ptr<stream_exchange> stream
+        std::shared_ptr<stream_exchange> stream,
+        std::size_t buffered_body,
+        std::size_t slot
     )
     {
         // A connection may close while this task is still queued to start.
         if (!self->open)
         {
-            self->child_finished();
+            self->child_finished(slot);
             co_return;
         }
-        result finished{id, {}, {}};
+        result finished{id, {}, {}, buffered_body};
         try
         {
+            const auto token = co_await this_task::cancellation();
+            token.throw_if_cancelled();
             if (request.method == "CONNECT" && !stream)
             {
                 const auto status = route_authority_status(self->handle, request);
@@ -260,11 +347,11 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             }
             else if (stream)
             {
-                co_await task_access::bind(stream->invoke(std::move(request)), stream->cancellation.token());
+                co_await stream->invoke(std::move(request));
             }
             else
             {
-                finished.response = co_await task_access::bind(self->handle(std::move(request)), self->source.token());
+                finished.response = co_await self->handle(std::move(request));
             }
         }
         catch (const std::system_error& error)
@@ -296,7 +383,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
                 finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
             }
         }
-        self->child_finished();
+        self->child_finished(slot);
         if (!self->open)
         {
             co_return;

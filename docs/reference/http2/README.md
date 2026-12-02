@@ -142,8 +142,8 @@ Each buffered response is capped by `max_body_bytes`. One-shot HTTP/1 URL calls 
 carry over the configured `max_body_bytes`.
 
 On a server connection, the effective buffered request receive budget is the larger of `max_body_bytes` and
-`max_buffered_body_bytes`. The server counts buffered request bytes until the stream completes or resets. If
-the aggregate budget runs out while buffering an otherwise valid request, the server resets that stream with
+`max_buffered_body_bytes`. Buffered request bytes stay charged while the handler runs, even if the stream resets.
+If the aggregate budget runs out while buffering an otherwise valid request, the server resets that stream with
 `REFUSED_STREAM` before it dispatches the request. Clients can retry the refused request on another stream.
 Oversized bodies and invalid trailers reset their stream with `PROTOCOL_ERROR`.
 See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113#section-8.7).
@@ -266,6 +266,7 @@ URL clients; see [URL clients](../http/clients.md). The blocking forms run on a 
 | Invalid `limits`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` | `std::invalid_argument` |
 | Outgoing headers over the limits | `std::length_error` |
 | TLS transport without ALPN `h2`, peer protocol error, reset or incomplete stream, GOAWAY that refuses a request | `std::runtime_error` |
+| Peer refused an unprocessed request with `REFUSED_STREAM` | `http::request_refused`, derived from `http::protocol_error` |
 | Incoming headers or body over the limits | `std::length_error` or a protocol error |
 | Server: request truncated by end of input, or response output blocked after it | `http::protocol_error` |
 | Call from another context | `std::logic_error` |
@@ -302,7 +303,8 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
   call returns. PACE waits inside a handler observe that cancellation automatically; custom awaiters must take
   part in [cancellation](../runtime/structured-concurrency.md). Anything a handler captures must stay valid until
   then.
-- A reset stream discards its pending response, but its handler keeps its slot until it finishes.
+- A reset stream discards its pending response and cancels its handler. The slot and any buffered body
+  remain charged until the handler exits.
 
 ## Flow control
 

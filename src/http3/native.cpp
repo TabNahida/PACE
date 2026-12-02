@@ -48,7 +48,7 @@ struct input_stream
     std::string after_blocked;
     bool fin_while_blocked = false;
     bool got_head = false, got_trailers = false, rejected = false;
-    bool priority_update = false;
+    bool priority_update = false, tunnel = false;
     http::priority_parameters priority;
 };
 
@@ -79,7 +79,8 @@ struct engine::state
     std::array<stream_id, 3> local{-1, -1, -1}, peer{-1, -1, -1};
     std::string control_output, encoder_output, decoder_output;
     std::optional<std::uint64_t> peer_goaway, sent_goaway, push_limit;
-    std::uint64_t peer_field_limit = max_varint;
+    std::uint64_t peer_field_limit = max_varint, bidi_limit = 64;
+    stream_id next_request = 0;
     bool got_settings = false, connect = false, prioritized = false;
     std::size_t blocked_count = 0, blocked_bytes = 0;
     std::size_t clock = 0, sent_body_bytes = 0, fair_at = 0;
@@ -172,24 +173,27 @@ struct engine::state
             throw connection_error(frame_unexpected, "HTTP/3 PRIORITY_UPDATE from server");
         }
         const auto target = identifier(payload);
-        if (type == priority_push || (target & 3) != 0)
+        if (type == priority_push || (target & 3) != 0 || target / 4 >= bidi_limit)
         {
             throw connection_error(id_error, "HTTP/3 invalid priority element");
         }
         const auto id = static_cast<stream_id>(target);
-        const auto value = http::parse_priority(payload);
         if (auto found = incoming.find(id); found != incoming.end())
         {
-            found->second.priority = value;
+            found->second.priority = http::parse_priority(payload);
             found->second.priority_update = true;
         }
-        else
+        else if (id >= next_request)
         {
             if (!priorities.contains(id) && priorities.size() >= bounds.max_concurrent_streams)
             {
                 throw connection_error(excessive_load, "HTTP/3 idle priority limit");
             }
-            priorities.insert_or_assign(id, value);
+            priorities.insert_or_assign(id, http::parse_priority(payload));
+        }
+        else
+        {
+            return;
         }
         prioritized = true;
     }
@@ -268,6 +272,10 @@ struct engine::state
                 throw connection_error(excessive_load, "HTTP/3 control frame limit");
             }
             return;
+        }
+        if (stream.tunnel && (header.type == headers_frame || header.type == push_promise))
+        {
+            throw connection_error(frame_unexpected, "HTTP/3 unexpected frame in CONNECT tunnel");
         }
         switch (header.type)
         {
@@ -433,10 +441,16 @@ struct engine::state
     )
     {
         const auto count = block.size() + remaining.size();
-        if (blocked_count == std::min(bounds.max_qpack_blocked_streams, bounds.max_concurrent_streams)
-            || count > bounds.max_qpack_blocked_bytes - blocked_bytes)
+        const auto advertised = bounds.max_qpack_blocked_bytes
+                                    ? std::min(bounds.max_qpack_blocked_streams, bounds.max_concurrent_streams)
+                                    : 0;
+        if (blocked_count == advertised)
         {
             throw qpack::error(qpack::error_code::decompression);
+        }
+        if (count > bounds.max_qpack_blocked_bytes - blocked_bytes)
+        {
+            throw stream_error{excessive_load};
         }
         ++blocked_count;
         blocked_bytes += count;
@@ -750,6 +764,36 @@ bool engine::blocked_input(stream_id id) const
     return found != state_->incoming.end() && found->second.blocked_prefix.has_value();
 }
 
+void engine::stop_output(stream_id id)
+{
+    auto& output = state_->outgoing.at(id);
+    output = {};
+    output.blocked = true;
+    state_->sendable.erase(id);
+}
+
+void engine::peer_bidi_limit(std::uint64_t limit)
+{
+    state_->bidi_limit = limit;
+    state_->priorities.erase(state_->priorities.begin(), state_->priorities.lower_bound(state_->next_request));
+}
+
+void engine::open_request(stream_id id)
+{
+    state_->next_request = std::max(state_->next_request, id + 4);
+    if (auto priority = state_->priorities.extract(id))
+    {
+        auto& stream = state_->incoming[id];
+        stream.priority = priority.mapped();
+        stream.priority_update = true;
+    }
+}
+
+void engine::establish_tunnel(stream_id id)
+{
+    state_->incoming[id].tunnel = true;
+}
+
 void engine::peer_reset(stream_id id)
 {
     if (std::ranges::find(state_->peer, id) != state_->peer.end()
@@ -861,6 +905,10 @@ void engine::advance(stream_id id, std::size_t count)
 {
     if (auto* bytes = state_->control_buffer(id))
     {
+        if (id == state_->local[1])
+        {
+            state_->compression.advance_encoder(count);
+        }
         bytes->erase(0, count);
         return;
     }

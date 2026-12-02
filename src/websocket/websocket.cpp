@@ -352,7 +352,8 @@ public:
     {
         if (offset_ == pending_.size())
         {
-            pending_ = co_await task_access::bind(reader_.read(), stop_.token());
+            auto pending = reader_.read();
+            pending_ = co_await task_access::bind(std::move(pending), stop_.token());
             offset_ = 0;
         }
         const auto count = std::min(bytes.size(), pending_.size() - offset_);

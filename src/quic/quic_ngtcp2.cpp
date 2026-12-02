@@ -222,7 +222,9 @@ struct stream_buffer
     std::size_t read_offset = 0;
     std::deque<chunk> sending;
     uint64_t total = 0, submitted = 0, acknowledged = 0;
-    bool fin = false, finish = false, fin_sent = false, reset = false, closed = false;
+    std::optional<std::uint64_t> peer_reset, peer_stop;
+    bool read_stopped = false;
+    bool fin = false, finish = false, fin_sent = false, fin_acked = false, reset = false, closed = false;
     std::size_t unread = 0, uncredited = 0;
     bool retained = false, queued = false, early = false;
 
@@ -308,7 +310,7 @@ struct connection_state : std::enable_shared_from_this<connection_state>
     std::vector<std::string> cids;
     std::map<int64_t, std::unique_ptr<stream_buffer>> streams;
     std::deque<int64_t> incoming;
-    uint64_t pending_bytes = 0;
+    uint64_t pending_bytes = 0, remote_bidi_limit = 64;
     int64_t last_stream = -1;
     io_context::timer_handle timer;
     ngtcp2_tstamp timer_expiry = UINT64_MAX;
@@ -535,7 +537,7 @@ struct stream_state
             }
             if (!(buffer.id & 2) || !local)
             {
-                if (!buffer.fin || buffer.unread)
+                if (!buffer.read_stopped && (!buffer.fin || buffer.unread))
                 {
                     ngtcp2_conn_shutdown_stream_read(owner->conn, 0, buffer.id, 0);
                 }
@@ -650,6 +652,7 @@ ngtcp2_callbacks connection_state::callbacks()
             {
                 auto& stream = self.get_stream(id);
                 const auto end = offset + size;
+                stream.fin_acked |= size == 0 && stream.fin_sent && end == stream.total;
                 self.pending_bytes -= end - stream.acknowledged;
                 stream.acknowledged = end;
                 while (!stream.sending.empty() && stream.sending.front().end <= end)
@@ -659,9 +662,13 @@ ngtcp2_callbacks connection_state::callbacks()
             }
         );
     };
-    cb.stream_reset = [](ngtcp2_conn*, int64_t id, uint64_t, uint64_t, void* data, void*)
-    { return callback(data, [&](auto& self) { self.get_stream(id, (id & 1) != self.server()).reset = true; }); };
-    cb.stream_close2 = [](ngtcp2_conn*, uint32_t flags, int64_t id, uint64_t, uint64_t, void* data, void*)
+    cb.stream_reset = [](ngtcp2_conn*, int64_t id, uint64_t, uint64_t code, void* data, void*)
+    { return callback(data, [&](auto& self) { self.get_stream(id, (id & 1) != self.server()).peer_reset = code; }); };
+    cb.recv_stop_sending = [](ngtcp2_conn*, int64_t id, uint64_t code, void* data, void*)
+    { return callback(data, [&](auto& self) { self.get_stream(id, (id & 1) != self.server()).peer_stop = code; }); };
+    cb.extend_max_remote_streams_bidi = [](ngtcp2_conn*, uint64_t limit, void* data)
+    { return callback(data, [&](auto& self) { self.remote_bidi_limit = limit; }); };
+    cb.stream_close2 = [](ngtcp2_conn*, uint32_t, int64_t id, uint64_t, uint64_t, void* data, void*)
     {
         return callback(
             data,
@@ -669,10 +676,7 @@ ngtcp2_callbacks connection_state::callbacks()
             {
                 auto& stream = self.get_stream(id);
                 stream.closed = true;
-                if (flags)
-                {
-                    stream.reset = true;
-                }
+                stream.fin_acked |= stream.fin_sent && !stream.reset && !stream.peer_stop;
                 self.pending_bytes -= stream.total - stream.acknowledged;
                 stream.acknowledged = stream.total;
                 stream.sending.clear();
@@ -708,7 +712,8 @@ void connection_state::init(
     params.initial_max_stream_data_bidi_local = params.initial_max_stream_data_bidi_remote =
         params.initial_max_stream_data_uni = stream_window;
     params.initial_max_data = connection_window;
-    params.initial_max_streams_bidi = params.initial_max_streams_uni = 64;
+    params.initial_max_streams_bidi = remote_bidi_limit;
+    params.initial_max_streams_uni = 64;
     params.active_connection_id_limit = 2;
     params.disable_active_migration = 1;
     params.max_idle_timeout = 30 * NGTCP2_SECONDS;
@@ -1000,7 +1005,7 @@ void connection_state::flush()
             auto& stream = *it->second;
             last_stream = it->first;
             ++it;
-            if (stream.reset || stream.closed
+            if (stream.reset || stream.peer_stop || stream.closed
                 || (stream.submitted == stream.total && (!stream.finish || stream.fin_sent)))
             {
                 continue;
@@ -1578,6 +1583,10 @@ std::shared_ptr<stream_state> accept_stream(const std::shared_ptr<connection_sta
 std::optional<std::size_t> read(stream_state& state, std::span<char> bytes, bool defer_credit = false)
 {
     state.check();
+    if (state.buffer.peer_reset || state.buffer.read_stopped)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
     auto& stream = state.buffer;
     if ((stream.id & 2) && ((stream.id & 1) == state.owner->server()))
     {
@@ -1617,6 +1626,10 @@ std::optional<std::size_t> read(stream_state& state, std::span<char> bytes, bool
 std::size_t write(stream_state& state, std::string_view bytes)
 {
     state.check();
+    if (state.buffer.peer_stop)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
     auto& stream = state.buffer;
     if ((stream.id & 2) && ((stream.id & 1) != state.owner->server()))
     {
@@ -1701,6 +1714,17 @@ std::string connection::selected_protocol() const
     unsigned size = 0;
     SSL_get0_alpn_selected(state_->ssl, &bytes, &size);
     return size ? std::string(reinterpret_cast<const char*>(bytes), size) : std::string{};
+}
+
+std::uint64_t connection::peer_bidi_limit() const
+{
+    return state_->remote_bidi_limit;
+}
+
+bool connection::close_gracefully(std::uint64_t application_error)
+{
+    close(application_error);
+    return true;
 }
 
 void connection::close(std::uint64_t application_error) noexcept
@@ -1887,9 +1911,33 @@ io_context& stream::context() const noexcept
     return state_->owner->owner->io;
 }
 
-bool stream::is_reset() const noexcept
+std::optional<std::uint64_t> stream::peer_reset() const noexcept
 {
-    return state_->buffer.reset;
+    return state_->buffer.peer_reset;
+}
+
+std::optional<std::uint64_t> stream::peer_stop() const noexcept
+{
+    return state_->buffer.peer_stop;
+}
+
+bool stream::send_complete() const noexcept
+{
+    return state_->buffer.fin_acked;
+}
+
+bool stream::stop_read(std::uint64_t application_error)
+{
+    state_->check();
+    auto& s = state_->buffer;
+    auto& c = *state_->owner;
+    if (!s.closed)
+    {
+        required(ngtcp2_conn_shutdown_stream_read(c.conn, 0, s.id, application_error) == 0, "QUIC stop reading");
+    }
+    s.read_stopped = true;
+    c.schedule();
+    return true;
 }
 
 std::optional<std::size_t> stream::try_read(std::span<std::byte> buffer, bool defer_credit)
@@ -1976,6 +2024,10 @@ task<void> stream::drain()
 std::uint64_t stream::pending_write_bytes() const
 {
     state_->check();
+    if (state_->buffer.peer_stop)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+    }
     return state_->buffer.total - state_->buffer.acknowledged;
 }
 

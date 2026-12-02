@@ -354,5 +354,6 @@ ends the HTTP/2 stream with END_STREAM. A close timeout or abrupt closure resets
 Use `websocket::accept_http3()` on a streaming CONNECT route. On the client, establish QUIC with ALPN
 `h3`, construct an `http3::connection` and await `websocket::connect_http3()`. The callback API,
 subprotocol list and authorization callback match the HTTP/2 versions. Each WebSocket uses one request
-stream while other requests can use the same connection.
+stream while other requests can use the same connection. An orderly WebSocket close sends a stream FIN.
+An abrupt server close resets the stream with `H3_REQUEST_CANCELLED`.
 [HTTP/3 connection](../http3/README.md#connection-and-request_stream)

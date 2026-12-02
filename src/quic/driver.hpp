@@ -19,9 +19,39 @@ struct quic_driver
     }
 
     template <class Stream>
-    static bool is_reset(const Stream& s) noexcept
+    static auto peer_reset(const Stream& s) noexcept
     {
-        return s.is_reset();
+        return s.peer_reset();
+    }
+
+    template <class Stream>
+    static auto peer_stop(const Stream& s) noexcept
+    {
+        return s.peer_stop();
+    }
+
+    template <class Stream>
+    static bool send_complete(const Stream& s) noexcept
+    {
+        return s.send_complete();
+    }
+
+    template <class Stream>
+    static bool stop_read(Stream& s, std::uint64_t code)
+    {
+        return s.stop_read(code);
+    }
+
+    template <class Connection>
+    static std::uint64_t peer_bidi_limit(const Connection& c)
+    {
+        return c.peer_bidi_limit();
+    }
+
+    template <class Connection>
+    static bool close_gracefully(Connection& c, std::uint64_t code)
+    {
+        return c.close_gracefully(code);
     }
 
     template <class Stream>

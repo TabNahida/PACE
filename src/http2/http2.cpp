@@ -1098,17 +1098,25 @@ struct session
                 {
                     if (tunnel_failure || error != wire::no_error || !state.incoming_complete || !state.final_status)
                     {
-                        auto failure = std::make_exception_ptr(
-                            http::protocol_error(
-                                error == wire::refused_stream ? "HTTP/2 request refused"
-                                                              : "HTTP/2 stream reset or incomplete response"
-                            )
-                        );
+                        const bool refused = error == wire::refused_stream && !state.final_status;
+                        auto failure = refused
+                                           ? std::make_exception_ptr(http::request_refused("HTTP/2 request refused"))
+                                           : std::make_exception_ptr(
+                                                 http::protocol_error("HTTP/2 stream reset or incomplete response")
+                                             );
                         if (state.job)
                         {
                             if (!state.job->done)
                             {
-                                state.job->fail(tunnel_failure ? tunnel_failure : failure);
+                                if (refused && !self.goaway && !state.flow)
+                                {
+                                    state.job->outgoing.body = std::move(state.outgoing);
+                                    state.job->refuse(failure);
+                                }
+                                else
+                                {
+                                    state.job->fail(tunnel_failure ? tunnel_failure : failure);
+                                }
                             }
                         }
                         else if (error == wire::refused_stream && self.goaway)
@@ -1129,6 +1137,10 @@ struct session
                         self.responses.at(state.result_index) = std::move(state.response);
                     }
                     ++self.completed;
+                }
+                if (self.dispatch && error != wire::no_error)
+                {
+                    self.dispatch->cancel(id);
                 }
                 self.buffered -= std::exchange(state.buffered, 0);
                 if (state.flow)
@@ -1175,6 +1187,10 @@ struct session
     {
         check(wire::submit_rst_stream(native, wire::flag_none, id, code));
         stream.resetting = true;
+        if (dispatch)
+        {
+            dispatch->cancel(id);
+        }
         buffered -= std::exchange(stream.buffered, 0);
         std::string{}.swap(server ? stream.request.body : stream.response.body);
         if (stream.flow)
@@ -2023,6 +2039,7 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
             auto result = std::move(dispatch.completed.front());
             dispatch.completed.pop_front();
             const auto id = static_cast<int32_t>(result.id);
+            state.buffered -= result.buffered_body;
             auto found = state.streams.find(id);
             if (found == state.streams.end() || found->second.resetting)
             {
@@ -2035,11 +2052,11 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
                 state.streams.erase(found);
                 continue;
             }
-            if (result.error && !stream.flow)
+            if (result.cancelled)
             {
-                std::rethrow_exception(result.error);
+                state.reset(id, stream, wire::cancel);
             }
-            if (result.tunnel_transport_failure)
+            else if (result.tunnel_transport_failure)
             {
                 state.reset(id, stream, wire::connect_error);
             }
@@ -2119,7 +2136,7 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
             auto request = std::move(found->second.request);
             found->second.request.method = request.method;
             found->second.request.connect_protocol = request.connect_protocol;
-            dispatch.start(id, std::move(request), found->second.flow);
+            dispatch.start(id, std::move(request), found->second.flow, std::exchange(found->second.buffered, 0));
             progress = true;
         }
         progress = pending.step() || progress;

@@ -40,6 +40,7 @@ public:
     // A false result leaves the bytes and table untouched, awaiting more input.
     bool read_encoder(std::string_view& input);
     bool read_decoder(std::string_view& input);
+    void advance_encoder(std::size_t bytes);
     prefix read_prefix(std::string_view& input) const;
     http::header_map decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count) const;
     std::string encode(
@@ -91,5 +92,7 @@ private:
     std::uint64_t peer_capacity_ = 0, peer_blocked_ = 0, known_ = 0, reported_ = 0;
     std::map<std::uint64_t, std::deque<section>> pending_;
     std::size_t pending_count_ = 0;
+    std::uint64_t encoder_bytes_ = 0, sent_inserts_ = 0;
+    std::deque<std::uint64_t> insert_ends_;
 };
 } // namespace pace::http3

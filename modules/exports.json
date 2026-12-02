@@ -421,6 +421,10 @@
           "requires": null
         },
         {
+          "name": "pace::http::request_refused",
+          "requires": null
+        },
+        {
           "name": "pace::http::request",
           "requires": null
         },

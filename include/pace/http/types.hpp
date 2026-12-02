@@ -120,6 +120,13 @@ public:
     }
 };
 
+/// The peer refused a request it did not process. The caller may replay the request.
+class request_refused : public protocol_error
+{
+public:
+    using protocol_error::protocol_error;
+};
+
 /// Server handler of HTTP/1, HTTP/2 and HTTP/3: receives the complete request, returns the complete response.
 /// A server copies it into every connection; copies may run concurrently on different worker threads.
 using handler = std::function<task<response>(request)>;

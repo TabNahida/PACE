@@ -1,4 +1,4 @@
-<!-- source-hash: 3c4dc19c647f -->
+<!-- source-hash: 653ff0ca1282 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -458,6 +458,10 @@ public:
 - `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。
 
 读取单向流的只发送端、写入其只接收端以及在 `finish_write()` 之后写入都是错误。
+
+原生 QUIC 和 ngtcp2 可以在流的两个方向上发送应用错误码。OpenSSL QUIC API 在发送方向的 RESET_STREAM 中
+携带指定的错误码。如果接收方向仍打开，释放流句柄会发送错误码为 0 的 STOP_SENDING。OpenSSL 可以接收并区分
+对端发来的两种事件及其错误码。
 
 ### `listener`
 

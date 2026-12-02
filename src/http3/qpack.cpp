@@ -408,6 +408,10 @@ bool qpack::read_decoder(std::string_view& input)
             auto& sections = found->second;
             if (ack)
             {
+                if (sections.front().required > sent_inserts_)
+                {
+                    throw error(error_code::decoder_stream);
+                }
                 known_ = std::max(known_, sections.front().required);
                 release(sections.front());
                 sections.pop_front();
@@ -432,7 +436,7 @@ bool qpack::read_decoder(std::string_view& input)
     }
     else
     {
-        if (!value || value > encoder_.count - known_)
+        if (!value || value > sent_inserts_ - known_)
         {
             throw error(error_code::decoder_stream);
         }
@@ -440,6 +444,16 @@ bool qpack::read_decoder(std::string_view& input)
     }
     input = rest;
     return true;
+}
+
+void qpack::advance_encoder(std::size_t bytes)
+{
+    encoder_bytes_ += bytes;
+    while (!insert_ends_.empty() && insert_ends_.front() <= encoder_bytes_)
+    {
+        insert_ends_.pop_front();
+        ++sent_inserts_;
+    }
 }
 
 qpack::prefix qpack::read_prefix(std::string_view& input) const
@@ -531,17 +545,19 @@ http::header_map qpack::decode(
                 throw error(code);
             }
             field.never_index = name_reference ? (flags & 0x20) != 0 : !indexed && !post_indexed && (flags & 8) != 0;
+            std::string_view name;
+            std::string_view value;
             if ((indexed && (flags & 0x40)) || (name_reference && (flags & 0x10)))
             {
                 if (index >= static_table.size())
                 {
                     throw error(code);
                 }
-                const auto [name, value] = static_table[static_cast<std::size_t>(index)];
-                field.name = name;
+                const auto& entry = static_table[static_cast<std::size_t>(index)];
+                name = entry.name;
                 if (indexed)
                 {
-                    field.value = value;
+                    value = entry.value;
                 }
             }
             else
@@ -564,16 +580,18 @@ http::header_map qpack::decode(
                     throw error(code);
                 }
                 largest_reference = std::max(largest_reference, index + 1);
-                field.name = entry->name;
+                name = entry->name;
                 if (indexed || post_indexed)
                 {
-                    field.value = entry->value;
+                    value = entry->value;
                 }
             }
-        }
-        if (field.name.size() > bytes)
-        {
-            throw error(error_code::field_limit);
+            if (name.size() > bytes || value.size() > bytes - name.size())
+            {
+                throw error(error_code::field_limit);
+            }
+            field.name = name;
+            field.value = value;
         }
         bytes -= field.name.size();
         if (!indexed && !post_indexed && !read_string(input, 7, field.value, bytes, code))
@@ -674,6 +692,7 @@ std::string qpack::encode(
                     const auto inserted = encoder_.count;
                     encoder_.insert(field);
                     instructions += instruction;
+                    insert_ends_.push_back(encoder_bytes_ + instructions.size());
                     if (may_block)
                     {
                         index = inserted;

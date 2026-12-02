@@ -439,6 +439,42 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
     detect_loss<tracing>(s, now, id);
 }
 
+void connection_state::abandon_output(const stream_buffer& stream)
+{
+    const auto discard = [&](const auto& self, const item& content) -> void
+    {
+        if (!content || content->done)
+        {
+            return;
+        }
+        if (content->stream.lock().get() == &stream)
+        {
+            content->done = true;
+            buffered_send -= content->bytes;
+        }
+        for (const auto& part : content->parts)
+        {
+            self(self, part);
+        }
+    };
+    const auto discard_from = [&](const packet_space& packets)
+    {
+        for (const auto& content : packets.pending)
+        {
+            discard(discard, content);
+        }
+        for (const auto& [number, packet] : packets.sent)
+        {
+            discard(discard, packet.content);
+        }
+    };
+    discard_from(spaces[2]);
+    for (const auto& [id, path] : paths)
+    {
+        discard_from(path.packets);
+    }
+}
+
 void connection_state::settle(const item& content)
 {
     if (!content || std::exchange(content->done, true))

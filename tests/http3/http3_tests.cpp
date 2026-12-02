@@ -5,6 +5,7 @@
 #include <pace/runtime/task_group.hpp>
 #include <pace/websocket/http3.hpp>
 #include "http3/backend.hpp"
+#include "http3/frame.hpp"
 #include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 
@@ -1147,7 +1148,7 @@ TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled conn
                 {
                     (void)co_await pool.get(url);
                 }
-                catch (const pace::http::protocol_error&)
+                catch (const pace::http::request_refused&)
                 {
                     refused = true;
                 }
@@ -1446,3 +1447,754 @@ TEST_CASE("HTTP/3 reset budget limits malformed requests on a single connection"
     test.io.run();
     require(finished.ready, "server did not enforce reset budget");
 }
+
+TEST_CASE("HTTP/3 graceful drain delivers a FIN after the last DATA was acknowledged")
+{
+    fixture test(certificates());
+    pace::channel<bool> finish(test.io, 1);
+    pace::http::router routes;
+    routes.get(
+        "/",
+        [&](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
+        {
+            co_await writer.start(pace::http::response{}, 4);
+            co_await writer.write("tail");
+            (void)co_await finish.receive();
+        }
+    );
+    pace::http3::limits bounds;
+    bounds.max_requests_per_connection = 1;
+    bool complete = false;
+    auto exchange = [&]() -> pace::task<void>
+    {
+        auto connection = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(connection);
+        auto stream = co_await connection.open_stream();
+        auto request = bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+        co_await stream.write_all(pace::as_bytes(request));
+        stream.finish_write();
+        std::array<char, 256> buffer{};
+        std::string response;
+        while (!response.ends_with("tail"))
+        {
+            const auto size = co_await stream.read_some(pace::as_writable_bytes(buffer));
+            require(size != 0, "FIN arrived before response body");
+            response.append(buffer.data(), size);
+        }
+        // Let the transport ACK the DATA while the handler is still suspended.
+        co_await test.io.sleep_for(100ms);
+        finish.try_send(true);
+        require((co_await stream.read_some(pace::as_writable_bytes(buffer))) == 0, "response did not end with FIN");
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, routes, bounds));
+    test.io.spawn(exchange());
+    test.io.run();
+    REQUIRE(complete);
+}
+
+TEST_CASE("HTTP/3 batch waits for a flow-controlled upload after an early response")
+{
+    fixture test(certificates());
+    const std::string upload(800 * 1024, 'a');
+    bool received = false;
+    pace::channel<bool> finished(test.io, 1);
+    auto server = [&]() -> pace::task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto controls = co_await raw_controls(connection);
+        std::vector<pace::quic::stream> peer_controls;
+        for (;;)
+        {
+            auto stream = co_await connection.accept_stream();
+            if (stream.is_unidirectional())
+            {
+                peer_controls.push_back(std::move(stream));
+                continue;
+            }
+            auto response = bytes({1, 3, 0, 0, 0xd9, 0, 2}) + "ok";
+            co_await stream.write_all(pace::as_bytes(response));
+            stream.finish_write();
+            co_await test.io.sleep_for(100ms);
+            auto request = co_await read_all(stream);
+            received = std::count(request.begin(), request.end(), 'a') >= static_cast<std::ptrdiff_t>(upload.size());
+            (void)co_await finished.receive();
+            break;
+        }
+    };
+    auto exchange = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto peer = group.spawn(server());
+                auto connection =
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+                auto batch = one_request();
+                batch[0].method = "POST";
+                batch[0].body = upload;
+                auto replies =
+                    co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(batch));
+                require(replies.front().body == "ok", "early response not delivered");
+                finished.try_send(true);
+                co_await peer;
+            },
+            {.deadline = pace::deadline::after(5s)}
+        );
+        test.io.stop();
+    };
+    test.io.spawn(exchange());
+    test.io.run();
+    CHECK(received);
+}
+
+TEST_CASE("HTTP/3 exposes peer refusal as a replayable request error")
+{
+    fixture test(certificates());
+    bool refused = false;
+    auto server = [&]() -> pace::task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto controls = co_await raw_controls(connection);
+        std::vector<pace::quic::stream> peer_controls;
+        for (;;)
+        {
+            auto stream = co_await connection.accept_stream();
+            if (stream.is_unidirectional())
+            {
+                peer_controls.push_back(std::move(stream));
+                continue;
+            }
+            stream.reset(pace::http3::wire::request_rejected);
+            pace::channel<bool> keep_open(test.io, 1);
+            (void)co_await keep_open.receive();
+            break;
+        }
+    };
+    auto exchange = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(server());
+                auto transport =
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+                try
+                {
+                    (void)co_await pace::http3::async_get(std::move(transport), "localhost");
+                }
+                catch (const pace::http::request_refused&)
+                {
+                    refused = true;
+                }
+                group.cancel();
+            },
+            {.deadline = pace::deadline::after(5s)}
+        );
+        test.io.stop();
+    };
+    test.io.spawn(exchange());
+    test.io.run();
+    CHECK(refused);
+}
+
+TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
+{
+    fixture test(certificates());
+#if defined(PACE_HAS_NATIVE_TLS) && !defined(PACE_QUIC_NATIVE) && !defined(PACE_QUIC_NGTCP2)
+    // Keep the OpenSSL client and use an ngtcp2 peer that can send a coded STOP_SENDING.
+    const auto load = [](const char* name)
+    {
+        std::ifstream input(certificates() / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto key = load("localhost-key.pem");
+    pace::tls::config tls;
+    tls.identity = std::make_shared<pace::crypto::credentials>(
+        pace::crypto::certificates_from_pem(load("localhost.pem")),
+        pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
+    );
+    tls.alpn = {"h3"};
+    test.listener = std::make_unique<pace::quic::listener>(test.io, pace::udp::endpoint{"127.0.0.1", 0}, tls);
+#endif
+    pace::channel<bool> waiting(test.io, 1), response_head(test.io, 1);
+    bool stopped = false, cancelled = false, received = false;
+    auto server = [&]() -> pace::task<void>
+    {
+        auto connection = co_await test.listener->accept();
+        auto controls = co_await raw_controls(connection);
+        std::vector<pace::quic::stream> peer_controls;
+        for (;;)
+        {
+            auto stream = co_await connection.accept_stream();
+            if (stream.is_unidirectional())
+            {
+                peer_controls.push_back(std::move(stream));
+                continue;
+            }
+            (void)co_await waiting.receive();
+            stopped = pace::quic::quic_driver::stop_read(stream, pace::http3::wire::no_error);
+            // QPACK literal :status=413 and a short response body.
+            auto response = bytes({1, 8, 0, 0, 0x5f, 9, 3, '4', '1', '3', 0, 4}) + "stop";
+            co_await test.io.sleep_for(30ms);
+            co_await stream.write_all(pace::as_bytes(response));
+            stream.finish_write();
+            if (!stopped)
+            {
+                (void)co_await read_all(stream);
+            }
+            pace::channel<bool> keep_open(test.io, 1);
+            (void)co_await keep_open.receive();
+            break;
+        }
+    };
+    auto exchange = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(server());
+                auto transport =
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+                pace::http3::connection client(std::move(transport), "localhost");
+                pace::http3::request_stream body;
+                body.upload = [&]() -> pace::task<std::string>
+                {
+                    waiting.try_send(true);
+                    try
+                    {
+                        (void)co_await response_head.receive();
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        cancelled = error.code() == std::errc::operation_canceled;
+                        throw;
+                    }
+                    co_return "";
+                };
+                body.receive = [&](const pace::http::response& head, pace::http::body_reader& input) -> pace::task<void>
+                {
+                    require(head.status == 413, "early response status");
+                    if (!stopped)
+                    {
+                        response_head.try_send(true);
+                    }
+                    received = (co_await input.read()) == "stop" && (co_await input.read()).empty();
+                };
+                pace::http::request request{.method = "POST", .target = "/"};
+                const auto reply = co_await client.request(std::move(request), std::move(body));
+                require(reply.status == 413, "early response was discarded");
+                group.cancel();
+            },
+            {.deadline = pace::deadline::after(5s)}
+        );
+        test.io.stop();
+    };
+    test.io.spawn(exchange());
+    test.io.run();
+    CHECK(received);
+#if defined(PACE_HAS_NATIVE_TLS) || defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
+    CHECK(stopped);
+#endif
+    CHECK(cancelled == stopped);
+}
+
+TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
+{
+    fixture test(certificates());
+    pace::channel<bool> started(test.io, 1);
+    bool cancelled = false, completed = false;
+    auto handler = [&](pace::http::request request) -> pace::task<pace::http::response>
+    {
+        if (request.target == "/cancel")
+        {
+            started.try_send(true);
+            try
+            {
+                co_await test.io.sleep_for(20s);
+            }
+            catch (const std::system_error& error)
+            {
+                cancelled = error.code() == std::errc::operation_canceled;
+                throw;
+            }
+        }
+        co_return pace::http::text("next");
+    };
+    auto exchange = [&]() -> pace::task<void>
+    {
+        auto transport = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        pace::http3::connection client(std::move(transport), "localhost");
+        pace::cancellation_source stop;
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(
+                    [&]() -> pace::task<void>
+                    {
+                        pace::http::request request{.method = "GET", .target = "/cancel"};
+                        auto pending = client.request(std::move(request));
+                        try
+                        {
+                            (void)co_await pace::task_access::bind(std::move(pending), stop.token());
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            require(error.code() == std::errc::operation_canceled, "unexpected request failure");
+                        }
+                    }
+                );
+                (void)co_await started.receive();
+                stop.request_cancellation();
+                pace::http::request request{.method = "GET", .target = "/"};
+                const auto reply = co_await client.request(std::move(request));
+                completed = reply.body == "next";
+            },
+            {.deadline = pace::deadline::after(4s)}
+        );
+        test.io.stop();
+    };
+    pace::http3::limits bounds;
+    bounds.max_concurrent_handlers = 1;
+    test.io.spawn(pace::http3::serve(*test.listener, handler, bounds));
+    test.io.spawn(exchange());
+    test.io.run();
+    CHECK(cancelled);
+    CHECK(completed);
+}
+
+namespace
+{
+using pace::http3::wire::append_frame;
+using pace::http3::wire::body_chunk;
+using pace::http3::wire::callbacks;
+using pace::http3::wire::connection_error;
+using pace::http3::wire::engine;
+using pace::http3::wire::stream_id;
+using pace::http3::wire::write_varint;
+
+struct wire_callbacks
+{
+    std::string large = std::string(128 * 1024, 'a');
+    std::string_view small = "ok";
+    std::vector<std::pair<stream_id, std::uint64_t>> resets;
+
+    callbacks get()
+    {
+        return {
+            [](void*, stream_id, pace::http::header_map&&, bool) {},
+            [](void*, stream_id, std::string_view data) { return data.size(); },
+            [](void*, stream_id) {},
+            [](void*, stream_id, std::size_t) {},
+            [](void* state, stream_id id, std::uint64_t code)
+            { static_cast<wire_callbacks*>(state)->resets.emplace_back(id, code); },
+            [](void*, stream_id) {},
+            [](void*, stream_id, std::size_t) {},
+            [](void* state, stream_id id)
+            {
+                auto& self = *static_cast<wire_callbacks*>(state);
+                return body_chunk{id == 4 ? std::string_view(self.large) : self.small, nullptr, true};
+            }
+        };
+    }
+};
+
+std::uint64_t frame_error_for(engine& conn, stream_id id, std::string_view input)
+{
+    try
+    {
+        (void)conn.read(id, input, false);
+        return pace::http3::wire::no_error;
+    }
+    catch (const connection_error& error)
+    {
+        return error.code;
+    }
+}
+
+std::string request_head()
+{
+    return bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+}
+
+void priority_update(std::string& output, std::uint64_t id, std::string_view value)
+{
+    std::string payload;
+    write_varint(payload, id);
+    payload.append(value);
+    append_frame(output, 0xf0700, payload);
+}
+} // namespace
+
+TEST_CASE("HTTP/3 ignores delayed priorities for retired requests and validates future IDs")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    engine conn(true, {}, &calls, calls.get());
+    conn.bind({3, 7, 11});
+    conn.peer_bidi_limit(100);
+    const auto request = request_head();
+    for (stream_id id = 0; id < 200; id += 4)
+    {
+        conn.open_request(id);
+        (void)conn.read(id, request, true);
+        conn.close(id, no_error);
+    }
+    auto control = bytes({0, 4, 0});
+    for (std::uint64_t id = 0; id < 200; id += 4)
+    {
+        priority_update(control, id, "u=2");
+    }
+    CHECK(frame_error_for(conn, 2, control) == no_error);
+    control.clear();
+    priority_update(control, 400, "u=0");
+    CHECK(frame_error_for(conn, 2, control) == id_error);
+}
+
+TEST_CASE("HTTP/3 gives a low urgency response a turn during high urgency output")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    engine conn(true, {}, &calls, calls.get());
+    conn.bind({3, 7, 11});
+    conn.peer_bidi_limit(64);
+    auto control = bytes({0, 4, 0});
+    priority_update(control, 0, "u=7");
+    priority_update(control, 4, "u=0");
+    (void)conn.read(2, control, false);
+    for (const auto id : {0, 4})
+    {
+        conn.open_request(id);
+        (void)conn.read(id, request_head(), true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+    std::size_t high_bytes = 0;
+    bool served = false;
+    for (unsigned i = 0; i < 20; ++i)
+    {
+        const auto output = conn.write();
+        REQUIRE(output.id >= 0);
+        if (output.id == 0)
+        {
+            served = true;
+            break;
+        }
+        std::size_t written = 0;
+        for (const auto chunk : output.chunks)
+        {
+            written += chunk.size();
+        }
+        if (output.id == 4)
+        {
+            high_bytes += written;
+        }
+        conn.advance(output.id, written);
+    }
+    CHECK(served);
+    CHECK(high_bytes >= 64 * 1024);
+    CHECK(high_bytes < 96 * 1024);
+}
+
+TEST_CASE("HTTP/3 rejects HEADERS in an established CONNECT tunnel")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    engine conn(true, {}, &calls, calls.get());
+    conn.bind({3, 7, 11});
+    conn.peer_bidi_limit(64);
+    const auto request = bytes({1, 14, 0, 0, 0xcf, 0x50, 9}) + "localhost";
+    REQUIRE(frame_error_for(conn, 0, request) == no_error);
+    conn.establish_tunnel(0);
+    conn.submit(0, {{":status", "200"}}, true);
+    CHECK(frame_error_for(conn, 0, bytes({0, 2, 'o', 'k'})) == no_error);
+    CHECK(frame_error_for(conn, 0, bytes({1, 2, 0, 0})) == frame_unexpected);
+}
+
+TEST_CASE("HTTP/3 push identifier errors agree across engines")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    engine server(true, {}, &calls, calls.get());
+    server.bind({3, 7, 11});
+    CHECK(frame_error_for(server, 2, bytes({0, 4, 0, 0xd, 1, 1, 0xd, 1})) == no_error);
+    CHECK(frame_error_for(server, 2, bytes({0})) == id_error);
+    engine client(false, {}, &calls, calls.get());
+    client.bind({2, 6, 10});
+    CHECK(frame_error_for(client, 3, bytes({1})) == id_error);
+    engine cancelled(true, {}, &calls, calls.get());
+    cancelled.bind({3, 7, 11});
+    CHECK(frame_error_for(cancelled, 2, bytes({0, 4, 0, 3, 1, 0})) == id_error);
+    engine trailing(true, {}, &calls, calls.get());
+    trailing.bind({3, 7, 11});
+    CHECK(frame_error_for(trailing, 2, bytes({0, 4, 0, 0xd, 2, 0, 0})) == frame_error);
+    engine settings(true, {}, &calls, calls.get());
+    settings.bind({3, 7, 11});
+    CHECK(frame_error_for(settings, 2, bytes({0, 4, 4, 0x21, 0, 0x21, 1})) == settings_error);
+}
+
+#ifdef PACE_HAS_WEBSOCKET
+TEST_CASE("HTTP/3 server WebSocket abort sends H3_REQUEST_CANCELLED")
+{
+    fixture test(certificates());
+    pace::http::router routes;
+    routes.add(
+        "CONNECT",
+        "/",
+        pace::websocket::accept_http3(
+            [](pace::websocket::http3_stream& stream) -> pace::task<void>
+            {
+                (void)co_await stream.receive();
+                stream.close();
+            }
+        )
+    );
+    std::optional<std::uint64_t> reset;
+    auto run = [&]() -> pace::task<void>
+    {
+        auto conn = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(conn);
+        auto stream = co_await conn.open_stream();
+        // Extended CONNECT and a masked, empty WebSocket text message.
+        auto field_section = bytes({0, 0, 0xcf, 0xd7, 0xc1, 0x50, 9}) + "localhost" + bytes({0x27, 2}) + ":protocol"
+                             + bytes({9}) + "websocket" + bytes({0x27, 14}) + "sec-websocket-version" + bytes({2})
+                             + "13";
+        std::string frames;
+        append_frame(frames, 1, field_section);
+        append_frame(frames, 0, bytes({0x81, 0x80, 0, 0, 0, 0}));
+        co_await stream.write_all(pace::as_bytes(frames));
+        while (!(reset = pace::quic::quic_driver::peer_reset(stream)))
+        {
+            co_await pace::quic::quic_driver::wait_events(stream);
+        }
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, routes));
+    test.io.spawn(run());
+    test.io.run();
+    CHECK(reset == pace::http3::wire::request_cancelled);
+}
+#endif
+
+TEST_CASE("HTTP/3 stops decoding a field section at the configured decoded limit")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    pace::http3::limits bounds;
+    bounds.max_header_bytes = 4096;
+    engine conn(true, bounds, &calls, calls.get());
+    conn.bind({3, 7, 11});
+    conn.peer_bidi_limit(64);
+    const auto request = request_head();
+    auto section = request.substr(2) + bytes({0x21, 'x', 0x7f, 0x89, 0x26});
+    section.append(5000, 'a');
+    // A malformed representation after the oversized field must never be decoded.
+    section += bytes({0xff});
+    std::string frame;
+    append_frame(frame, 1, section);
+    CHECK(frame_error_for(conn, 0, frame) == no_error);
+    REQUIRE(calls.resets.size() == 1);
+    CHECK(calls.resets.front().second == excessive_load);
+    conn.close(0, excessive_load);
+    CHECK(frame_error_for(conn, 4, request) == no_error);
+}
+
+TEST_CASE("HTTP/3 client cancels the upload of a stream refused by GOAWAY")
+{
+    fixture test(certificates());
+    pace::channel<bool> reset_seen(test.io, 1), upload(test.io, 1);
+    std::optional<std::uint64_t> reset;
+    bool refused = false;
+    auto server = [&]() -> pace::task<void>
+    {
+        auto conn = co_await test.listener->accept();
+        auto controls = co_await raw_controls(conn);
+        std::vector<pace::quic::stream> peer_controls;
+        for (;;)
+        {
+            auto stream = co_await conn.accept_stream();
+            if (stream.is_unidirectional())
+            {
+                peer_controls.push_back(std::move(stream));
+                continue;
+            }
+            co_await controls.front().write_all(pace::as_bytes(bytes({7, 1, 0})));
+            while (!(reset = pace::quic::quic_driver::peer_reset(stream)))
+            {
+                co_await pace::quic::quic_driver::wait_events(stream);
+            }
+            reset_seen.try_send(true);
+            (void)co_await upload.receive();
+            break;
+        }
+    };
+    auto run = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(server());
+                auto transport =
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+                pace::http3::connection client(std::move(transport), "localhost");
+                pace::http3::request_stream body;
+                body.upload = [&]() -> pace::task<std::string>
+                {
+                    (void)co_await upload.receive();
+                    co_return "";
+                };
+                body.receive = [](const pace::http::response&, pace::http::body_reader&) -> pace::task<void>
+                { co_return; };
+                try
+                {
+                    pace::http::request request{.method = "POST", .target = "/"};
+                    (void)co_await client.request(std::move(request), std::move(body));
+                }
+                catch (const pace::http::request_refused&)
+                {
+                    refused = true;
+                }
+                (void)co_await reset_seen.receive();
+                group.cancel();
+            },
+            {.deadline = pace::deadline::after(5s)}
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+    CHECK(refused);
+    CHECK(reset == pace::http3::wire::request_cancelled);
+}
+
+#ifdef PACE_HAS_HTTP_CLIENT
+TEST_CASE("HTTP/3 pooled client retries an explicitly refused buffered request")
+{
+    fixture test(certificates());
+    auto server = [&]() -> pace::task<void>
+    {
+        auto conn = co_await test.listener->accept();
+        auto controls = co_await raw_controls(conn);
+        std::vector<pace::quic::stream> peer_controls;
+        for (;;)
+        {
+            auto stream = co_await conn.accept_stream();
+            if (stream.is_unidirectional())
+            {
+                peer_controls.push_back(std::move(stream));
+                continue;
+            }
+            stream.reset(pace::http3::wire::request_rejected);
+            break;
+        }
+        auto next = co_await test.listener->accept();
+        co_await pace::http3::serve_connection(
+            std::move(next),
+            pace::http::make_handler([](const pace::http::request& request) { return pace::http::text(request.body); })
+        );
+    };
+    auto run = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(server());
+                pace::http::client client(
+                    test.io,
+                    {.version = pace::http::protocol::http3, .quic_config = test.client}
+                );
+                const auto url = "https://localhost:" + std::to_string(test.listener->local_endpoint().port) + "/";
+                const auto response = co_await client.post(url, "replayed", "text/plain");
+                CHECK(response.body == "replayed");
+                group.cancel();
+            },
+            {.deadline = pace::deadline::after(6s)}
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+}
+#endif
+
+TEST_CASE("HTTP/3 rejects outgoing trailers on a successful CONNECT")
+{
+    fixture test(certificates());
+    pace::http::router routes;
+    routes.add(
+        "CONNECT",
+        "/",
+        [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& output) -> pace::task<void>
+        {
+            co_await output.start(pace::http::response{});
+            pace::http::header_map trailers{{"x-unexpected", "yes"}};
+            co_await output.finish(std::move(trailers));
+        }
+    );
+    auto run = [&]() -> pace::task<void>
+    {
+        auto conn = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(conn);
+        auto stream = co_await conn.open_stream();
+        auto section = bytes({0, 0, 0xcf, 0x50, 13}) + "localhost:443";
+        std::string request;
+        append_frame(request, 1, section);
+        co_await stream.write_all(pace::as_bytes(request));
+        std::optional<std::uint64_t> reset;
+        while (!(reset = pace::quic::quic_driver::peer_reset(stream)))
+        {
+            co_await pace::quic::quic_driver::wait_events(stream);
+        }
+        CHECK(reset == pace::http3::wire::frame_unexpected);
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, routes));
+    test.io.spawn(run());
+    test.io.run();
+}
+
+#ifdef PACE_HTTP3_NGHTTP3
+TEST_CASE("HTTP/3 nghttp3 keeps the encoder static when a peer offers a dynamic table")
+{
+    using namespace pace::http3::wire;
+    wire_callbacks calls;
+    engine conn(true, {}, &calls, calls.get());
+    conn.bind({3, 7, 11});
+    conn.peer_bidi_limit(64);
+    (void)conn.read(2, bytes({0, 4, 5, 1, 0x50, 0, 7, 1}), false);
+    std::string encoder;
+    const auto drain = [&]
+    {
+        while (true)
+        {
+            const auto output = conn.write();
+            if (output.id < 0)
+            {
+                break;
+            }
+            std::size_t written = 0;
+            for (const auto chunk : output.chunks)
+            {
+                written += chunk.size();
+                if (output.id == 7)
+                {
+                    encoder.append(chunk);
+                }
+            }
+            conn.advance(output.id, written);
+            if (output.fin)
+            {
+                conn.block(output.id, true);
+            }
+        }
+    };
+    for (const auto id : {0, 4})
+    {
+        (void)conn.read(id, request_head(), true);
+        conn.submit(id, {{":status", "200"}, {"content-type", "application/x-pace-long-repeated-media-type"}}, false);
+        drain();
+    }
+    CHECK(encoder == bytes({2}));
+    CHECK(frame_error_for(conn, 10, bytes({3, 1})) == 0x202);
+}
+#endif

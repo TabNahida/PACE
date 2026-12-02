@@ -104,7 +104,11 @@ private:
     std::size_t try_write(std::span<const std::byte> bytes);
     /// Bytes written but not yet acknowledged by the peer. Does not cover the FIN itself.
     std::uint64_t pending_write_bytes() const;
-    bool is_reset() const noexcept;
+    std::optional<std::uint64_t> peer_reset() const noexcept;
+    std::optional<std::uint64_t> peer_stop() const noexcept;
+    // OpenSSL defers the FIN check to close_gracefully's stream flush.
+    bool send_complete() const noexcept;
+    bool stop_read(std::uint64_t application_error);
     explicit stream(std::shared_ptr<stream_state> state);
     std::shared_ptr<stream_state> state_;
     friend class connection;
@@ -248,6 +252,8 @@ public:
 private:
     friend struct ::pace::quic::quic_driver;
     std::string server_name() const;
+    std::uint64_t peer_bidi_limit() const;
+    bool close_gracefully(std::uint64_t application_error);
     /// Opens a stream without suspending; nullopt while the peer's stream limit is reached.
     std::optional<stream> try_open_stream(stream_type type = stream_type::bidirectional);
     /// Takes the next peer-opened stream without suspending; nullopt if none is waiting.

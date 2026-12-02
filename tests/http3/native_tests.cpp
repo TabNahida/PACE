@@ -183,6 +183,11 @@ TEST_CASE("QPACK encoder respects the blocked count and never indexes marked fie
     decoder_wire.clear();
     decoder.report_inserts(decoder_wire);
     feedback = decoder_wire;
+    CHECK_THROWS_AS(encoder.read_decoder(feedback), const qpack::error&);
+    encoder.advance_encoder(encoder_wire.size() - 1);
+    CHECK_THROWS_AS(encoder.read_decoder(feedback), const qpack::error&);
+    encoder.advance_encoder(1);
+    encoder_wire.clear();
     CHECK(encoder.read_decoder(feedback));
     auto third = encoder.encode(8, fields, encoder_wire, 1024);
     auto third_view = std::string_view(third);
@@ -366,6 +371,35 @@ TEST_CASE("HTTP/3 bounds blocked field bytes and queued control output independe
     bounds.max_control_bytes = 256;
     engine conn(true, bounds, &calls, calls.handlers());
     conn.bind({3, 7, 11});
-    CHECK(error_for(conn, 0, frame(1, hex("0381 10 11"))) == 0x200);
+    CHECK(error_for(conn, 0, frame(1, hex("0381 10 11"))) == no_error);
+    REQUIRE(calls.resets.size() == 1);
+    CHECK(calls.resets[0].second == excessive_load);
+    conn.close(0, excessive_load);
+    CHECK(drain(conn, 11) == hex("03 40"));
+    CHECK(error_for(conn, 4, frame(1, hex("0000 d1"))) == no_error);
+    CHECK(calls.heads == std::vector<stream_id>{4});
     CHECK_THROWS_AS(conn.submit_priority(4, std::string(256, 'x')), const connection_error&);
+}
+
+TEST_CASE("QPACK checks a large indexed field against the decoded section budget")
+{
+    qpack encoder(32 * 1024), decoder(32 * 1024);
+    encoder.peer_settings(32 * 1024, 1);
+    const pace::http::header_map fields{{"x-large", std::string(5000, 'a')}};
+    std::string encoder_wire;
+    const auto encoded = encoder.encode(0, fields, encoder_wire, 32 * 1024);
+    insert(decoder, encoder_wire);
+    auto block = std::string_view(encoded);
+    const auto prefix = decoder.read_prefix(block);
+    REQUIRE(prefix.required == 1);
+    try
+    {
+        (void)decoder.decode(block, prefix, 4096, 100);
+        FAIL("large indexed field exceeded the decoded budget");
+    }
+    catch (const qpack::error& error)
+    {
+        CHECK(error.code == qpack::error_code::field_limit);
+    }
+    CHECK(decoder.decode(block, prefix, 8192, 100)[0].value == fields[0].value);
 }

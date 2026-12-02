@@ -873,8 +873,13 @@ void connection_state::handle(kind level, const wire::frame& f)
                 throw wire::error(5, "STOP_SENDING on receive-only stream");
             }
             auto stream = stream_for(f.id, true);
-            stream->send_reset = true;
-            enqueue(kind::application, control({4, f.id, f.value, stream->total}));
+            if (!stream->send_reset && (!stream->fin_acked || stream->acknowledged != stream->total))
+            {
+                stream->peer_stop = f.value;
+                stream->send_reset = true;
+                abandon_output(*stream);
+                enqueue(kind::application, control({4, f.id, f.value, stream->total}));
+            }
             break;
         }
         case 6:

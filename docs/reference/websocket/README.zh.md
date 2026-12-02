@@ -1,4 +1,4 @@
-<!-- source-hash: 06e5b969927f -->
+<!-- source-hash: 96392a6bce79 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -334,4 +334,5 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
 在流式 CONNECT 路由中使用 `websocket::accept_http3()`。在客户端建立协商了 `h3` 的 QUIC
 连接，用它构造 `http3::connection`，再等待 `websocket::connect_http3()`。回调接口、子协议列表
 和授权回调与 HTTP/2 版本相同。每个 WebSocket 占用一个请求流，同一连接仍可处理其他请求。
+正常完成 WebSocket 关闭握手会发送流 FIN。服务端异常关闭会以 `H3_REQUEST_CANCELLED` 重置该流。
 [HTTP/3 连接](../http3/README.zh.md#connection-与-request_stream)

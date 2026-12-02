@@ -7,6 +7,13 @@
 - Route HTTP/3 by authority and QUIC SNI, returning 421 when they select different virtual hosts.
 - Drain HTTP/3 connections with GOAWAY, schedule responses by RFC 9218 priority, and bound per-connection buffering and peer resets.
 
+- Deliver HTTP/3 response FINs during GOAWAY drain and finish one-shot uploads unless the peer requests a stop.
+- Preserve early HTTP/3 responses after `STOP_SENDING(H3_NO_ERROR)` and expose retryable HTTP/2 and HTTP/3 refusals as `http::request_refused`.
+- Cancel HTTP/2 and HTTP/3 handlers on request reset and retain their body budget until they exit.
+- Send `H3_REQUEST_CANCELLED` for an abrupt HTTP/3 WebSocket shutdown and reject trailers on established CONNECT streams.
+- Enforce HTTP/3 priority stream limits, reserve a turn for waiting low-urgency responses, and normalize push ID errors.
+- Apply decoded QPACK limits before copying fields, reject acknowledgments for unwritten inserts, and confine local blocked-byte exhaustion to the affected stream. The nghttp3 fallback uses static QPACK in both directions.
+
 ## 1.0.0-alpha.6 — 2026-12-02
 
 Sixth pre-release: HTTP semantics, native HTTP/2, the proxy module and the edge gateway (P7). HTTP/2 runs on PACE's

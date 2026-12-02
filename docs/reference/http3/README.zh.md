@@ -1,4 +1,4 @@
-<!-- source-hash: 4d0f3a276cef -->
+<!-- source-hash: 4a21e079ba73 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -225,11 +225,12 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 |:--|:--|
 | 无效的 `limits`、连接未协商 ALPN `h3`、空 authority、批量为空或过大、无效请求或发出的头部、`CONNECT`、非 `https` URL | `std::invalid_argument` |
 | 头部或消息体超出上限 | 受影响的客户端请求抛出 `std::length_error` |
-| 对端协议错误、格式错误的消息、流被拒绝、重置或不完整、GOAWAY 拒绝了某个请求、对端打开过多的流 | `http::protocol_error` |
+| 对端通过 `H3_REQUEST_REJECTED` 或 GOAWAY 拒绝了尚未处理的请求 | `http::request_refused`，派生自 `http::protocol_error` |
+| 对端协议错误、格式错误的消息、流被重置或不完整、对端打开过多的流 | `http::protocol_error` |
 | 取消，或 context 已停止 | `std::system_error`，`std::errc::operation_canceled` |
 | QUIC 失败 | 同 [QUIC](../quic/README.zh.md#错误) 所列 |
 
-handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`serve()` 隔离各个已接受的连接；
+处理器在发送响应头前失败时，该流得到 `500 Internal Server Error` 响应。`serve()` 隔离各个已接受的连接；
 `serve_connection()` 和 `async_exchange()` 会传播错误。
 
 ## 线程与并发
@@ -267,16 +268,25 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应。`ser
 | `max_peer_resets_per_second` | 100 | 对端诱发的重置与拒绝 |
 | URL 客户端信任 | 系统信任库，ALPN `h3` | |
 
-原生引擎收发 QPACK 动态表指令。nghttp3 解码器通告的动态表容量为零。原生引擎限制待发送的控制数据，
-忽略未知帧和未知单向流类型。它根据 Priority 字段和 PRIORITY_UPDATE（RFC 9218）调度响应，并定期给
-等待高优先级流让出的流分配发送机会。
+原生引擎收发 QPACK 动态表指令。达到本地阻塞字节预算时，引擎仅用 `H3_EXCESSIVE_LOAD` 重置受影响的流。
+超过通告的阻塞流数上限属于连接错误。nghttp3 的编码器会计入尚未交给 QUIC 的排队插入，因此该后端在两个方向
+都使用静态 QPACK。nghttp3 将单个字段解码到自己的缓冲区后，PACE 在逐字段回调中检查字段大小上限。
 
-服务端达到请求数上限时发送 GOAWAY，并处理完已接受的流。客户端收到 GOAWAY 后停止打开新流。
-`connection::close_gracefully()` 等待本地请求完成，再发送客户端 GOAWAY。共用路由器按
-authority 和 QUIC SNI 选择虚拟主机，两者指向不同主机时返回 421。
+两种引擎都按 Priority 字段和 PRIORITY_UPDATE（RFC 9218）调度响应，每发送 64 KiB 就给等待中的低优先级流一次机会。已结束流的优先级更新会被忽略。
 
-[流式路由](../http/router.zh.md)的请求读取和响应写出都受流量控制约束。处理器在发送响应头前失败时会在该流上返回 500，
-发送响应头后失败时会以 `H3_INTERNAL_ERROR` 重置该流。
+服务端达到请求数上限时发送 GOAWAY，处理完已接受的流并确保响应 FIN 送达。客户端收到 GOAWAY 后停止打开新流，
+并取消服务端拒绝的流。`connection::close_gracefully()` 等待本地请求完成，再发送客户端 GOAWAY。
+`http::client` 可在另一条连接上重试一次被对端重置拒绝的缓冲请求。GOAWAY 拒绝已提交的流时会报告
+`http::request_refused`，显式连接和一次性调用也会报告这项错误。对于批量请求，该结果只描述其中一个流，
+能否重试应逐个请求判断。共用路由器按 authority 和 QUIC SNI 选择虚拟主机，两者指向不同主机时返回 421。
+
+[流式路由](../http/router.zh.md)的请求读取和响应写出都受流量控制约束。客户端收到对端的
+`STOP_SENDING(H3_NO_ERROR)` 时停止上传，并继续读取响应直到 FIN。其他情况下，一次性客户端即使先收到
+响应，也会等待上传完成。QUIC 后端支持时，流式服务端处理器提前拒绝请求会通知客户端停止上传。
+
+请求流重置会取消其处理器，已缓冲的正文仍计入预算，直到处理器退出。处理器在发送响应头前失败时会在该流上返回
+500，发送响应头后失败时会以 `H3_INTERNAL_ERROR` 重置该流。取消使用 `H3_REQUEST_CANCELLED`。
+CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议错误。
 使用 [`http::client`](../http/clients.zh.md) 可在多次调用之间复用连接并进行多路复用。
 
 服务端接受 MAX_PUSH_ID。暂不支持服务器推送、HTTP Datagram 和 WebTransport。

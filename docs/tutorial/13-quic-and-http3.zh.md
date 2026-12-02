@@ -1,4 +1,4 @@
-<!-- source-hash: 4a4682f5d9ed -->
+<!-- source-hash: a5f180c0dbb2 -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
@@ -176,4 +176,5 @@ int main()
 
 需要同时上传和读取响应，或在请求之间保留连接时，用已验证的 QUIC 连接构造 `http3::connection`。
 用任务组并发运行多个 `request()`，或传入 `http3::request_stream` 来设置上传与接收回调。
+服务端提前拒绝上传并要求客户端停止发送时，PACE 会取消上传回调，响应仍可读取直到 FIN。
 完成所有请求后等待 `close_gracefully()`。参见 [流式连接参考](../reference/http3/README.zh.md#connection-与-request_stream)。

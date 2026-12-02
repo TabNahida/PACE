@@ -521,6 +521,10 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
 Reading the sending-only side of a unidirectional stream, writing its receive-only side, and writing after
 `finish_write()` are errors.
 
+Native QUIC and ngtcp2 can send an application error on both stream directions. The OpenSSL QUIC API supplies
+the requested code in RESET_STREAM on the send side. Releasing its stream handle sends STOP_SENDING with code 0
+if the receive side is still open. OpenSSL can receive and distinguish both peer events and their codes.
+
 ### `listener`
 
 ```cpp

@@ -14,6 +14,8 @@ struct pool_request
     channel<response> reply;
     std::exception_ptr failure;
     std::shared_ptr<stream_exchange> flow;
+    std::optional<cancellation_source> upload;
+    bool upload_stopped = false;
     bool submitted = false, done = false, abandoned = false, reschedule = false, http1_fallback = false;
 
     pool_request(io_context& io, request message, std::string name)
@@ -41,6 +43,12 @@ struct pool_request
             fail(std::current_exception());
         }
         return true;
+    }
+
+    void refuse(std::exception_ptr error)
+    {
+        reschedule = !abandoned && !flow;
+        fail(std::move(error));
     }
 
     void complete(response message)

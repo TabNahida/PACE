@@ -32,12 +32,14 @@ struct stream_exchange
         io_context& io,
         streaming_handler route,
         std::function<void()> notify,
-        std::optional<std::size_t> maximum
+        std::optional<std::size_t> maximum,
+        pace::deadline expires = {}
     )
         : handle(std::move(route))
         , wake(std::move(notify))
         , readable(io, 1)
         , writable(io, 1)
+        , cancellation(expires)
         , limit(maximum)
     {
     }

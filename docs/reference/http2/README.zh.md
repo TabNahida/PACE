@@ -1,4 +1,4 @@
-<!-- source-hash: b8413b96e8f4 -->
+<!-- source-hash: d23448624457 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -135,7 +135,7 @@ struct request_stream
 `max_body_bytes`。HTTP/1 的一次性 URL 调用协商为 HTTP/2 时会沿用配置的 `max_body_bytes`。
 
 服务端连接接收缓冲请求正文的实际总预算取 `max_body_bytes` 和 `max_buffered_body_bytes` 中的较大值。
-请求正文占用预算，直到流完成或被重置。缓冲合法请求时若总预算耗尽，服务端会在调用
+处理器运行期间，即使流被重置，缓冲的正文仍计入预算。缓冲合法请求时若总预算耗尽，服务端会在调用
 处理器前以 `REFUSED_STREAM` 重置该流。客户端可以在其他流上重试该请求。正文超出单流上限或尾字段无效时，
 服务端以 `PROTOCOL_ERROR` 重置该流。参见 [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113#section-8.7)。
 
@@ -248,6 +248,7 @@ context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
 | 无效的 `limits`、空 authority、批量为空或过大、无效请求或发出的头部、`CONNECT` | `std::invalid_argument` |
 | 发出的头部超出上限 | `std::length_error` |
 | TLS 传输未协商 ALPN `h2`、对端协议错误、流被重置或不完整、GOAWAY 拒绝了某个请求 | `std::runtime_error` |
+| 对端使用 `REFUSED_STREAM` 拒绝了尚未处理的请求 | `http::request_refused`，派生自 `http::protocol_error` |
 | 收到的头部或消息体超出上限 | `std::length_error`；连接失败 |
 | 服务端：请求在输入结束时被截断，或之后响应输出被阻塞 | `http::protocol_error` |
 | 从其他 context 调用 | `std::logic_error` |
@@ -276,7 +277,7 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 - 连接结束时，排队中的请求被丢弃，正在运行的 handler 被取消，并在调用返回前等待它们结束。handler 内的 PACE 等待
   会自动观察到这一取消；自定义 awaiter 必须参与[取消](../runtime/structured-concurrency.zh.md)。handler 捕获的
   一切都必须保持有效直到那时。
-- 被重置的流会丢弃其待发送的响应，但它的 handler 在结束前仍占用槽位。
+- 流重置会丢弃待发送的响应并取消该流的处理器。处理器退出前，仍占用槽位，已缓冲的正文也仍计入预算。
 
 ## 流量控制
 

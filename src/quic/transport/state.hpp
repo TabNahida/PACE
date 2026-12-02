@@ -135,8 +135,9 @@ struct stream_buffer
     std::deque<buffer> ready;
     std::size_t position{};
     receive_window window{stream_window, stream_window};
-    std::optional<std::uint64_t> final_size, blocked_at;
-    bool finish{}, fin_acked{}, reset{}, send_reset{}, receive_reset{}, early{}, released{}, announced{};
+    std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;
+    bool finish{}, fin_acked{}, reset{}, send_reset{}, receive_reset{}, read_stopped{}, early{}, released{},
+        announced{};
 };
 
 struct transmission
@@ -551,6 +552,7 @@ struct connection_state
     bool fit_application_frame(packet_space&, const item&, std::size_t mtu);
     std::pair<item, std::size_t> bundle(const packet_space&, std::size_t room) const;
     void settle(const item&);
+    void abandon_output(const stream_buffer&);
 
     wire::parameters local, remote;
     buffer original, source, destination, first_peer, retry_id, token;

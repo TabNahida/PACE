@@ -246,6 +246,17 @@ std::string connection::selected_protocol() const
     return state_ && state_->tls && state_->connected ? std::string(state_->tls->alpn()) : std::string{};
 }
 
+std::uint64_t connection::peer_bidi_limit() const
+{
+    return state_->local.max_bidi;
+}
+
+bool connection::close_gracefully(std::uint64_t application_error)
+{
+    close(application_error);
+    return true;
+}
+
 void connection::close(std::uint64_t application_error) noexcept
 {
     if (state_)
