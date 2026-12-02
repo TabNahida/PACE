@@ -5,6 +5,10 @@
 #include <stdexcept>
 #include <system_error>
 
+#ifdef PACE_HAS_SOCKS5_GSSAPI
+#include "proxy/gss_token.hpp"
+#endif
+
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
 #include <cstdlib>
 #include <exception>
@@ -129,9 +133,15 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
     const auto wildcard = binding.bound.host == "0.0.0.0" || binding.bound.host == "::";
     const udp::endpoint relay{wildcard ? proxy.host : binding.bound.host, binding.bound.port};
     auto request = binding.transport.protect_packet(encode_udp(target, "request").front());
+    const auto request_sequence = gss_token_sequence(std::string_view(request).substr(4));
     co_await socket.send(std::move(request), relay);
     auto forwarded = co_await with_deadline(deadline::after(3s), echo.receive());
     expect(forwarded.data == "request");
+    auto next = binding.transport.protect_packet(encode_udp(target, "next").front());
+    const auto next_sequence = gss_token_sequence(std::string_view(next).substr(4));
+    expect(request_sequence && next_sequence && *next_sequence == *request_sequence + 1);
+    co_await socket.send(std::move(next), relay);
+    expect((co_await with_deadline(deadline::after(3s), echo.receive())).data == "next");
 
     auto reply_packet = [&](const char* payload) -> task<std::string>
     {
@@ -161,6 +171,8 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
     auto altered = co_await reply_packet("tampered");
     altered.back() ^= 1;
     reject(altered);
+    const auto valid = co_await reply_packet("valid");
+    expect(decode_udp(binding.transport.unprotect_packet(valid)).data == "valid");
 }
 #endif
 

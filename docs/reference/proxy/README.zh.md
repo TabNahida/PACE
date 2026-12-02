@@ -1,4 +1,4 @@
-<!-- source-hash: 47c291c0da81 -->
+<!-- source-hash: d5801365e736 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -52,7 +52,8 @@ Linux、BSD 使用系统 GSS 库，macOS 使用 GSS.framework，Windows 使用 K
 可选择仅认证（明文数据扩展）、完整性、机密性或选择性保护。客户端要求对端采用指定级别。
 选择性模式通过 `encrypt` 决定每条出站记录是否加密，默认加密。保护范围包括命令、应答、中继字节流和 UDP 包。
 TCP 按顺序验证记录。UDP ASSOCIATE 在重放窗口内接受通过认证的跳号和乱序数据报。
-POSIX 客户端向系统 GSS 库请求重放保护。Windows 客户端为 UDP 关联关闭 SSPI 的顺序检查，改用 PACE 的重放窗口。
+POSIX 客户端向系统 GSS 库请求重放保护。Windows 客户端为 UDP 关联使用 SSPI Kerberos 的
+`ISC_REQ_CONFIDENTIALITY_ONLY` 上下文选项，由 SSPI 验证每个数据报，再由 PACE 在重放窗口中检查序号。
 Windows 上受保护的 UDP 需要 RFC 4121 封装令牌，例如使用 AES 加密类型的 Kerberos 票据。
 手动调用 `authentication::negotiate` 时，传入第四个参数 `command::udp_associate` 可选择此模式。
 如果对端为 UDP 请求严格顺序检测，而系统库在验证前就拒绝乱序令牌，乱序数据报仍可能被丢弃。

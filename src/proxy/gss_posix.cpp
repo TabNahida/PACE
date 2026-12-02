@@ -35,13 +35,13 @@ struct buffer
 };
 } // namespace
 
-gss_context::gss_context(side role, const std::string& service, bool datagram)
+gss_context::gss_context(side role, std::string_view service, bool datagram)
     : role_(role)
     , datagram_(datagram)
 {
     if (role == side::client)
     {
-        std::string name = service;
+        std::string name(service);
         gss_buffer_desc input{name.size(), name.data()};
         OM_uint32 minor{};
         check(gss_import_name(&minor, &input, GSS_C_NT_HOSTBASED_SERVICE, &principal_));

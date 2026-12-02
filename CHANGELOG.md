@@ -29,8 +29,8 @@
   pending writes.
 - Apply SOCKS5 stage deadlines from the first operation through the reply and enforce handshake frame limits
   on writes. Allow authenticated UDP gaps and reordering under Kerberos while rejecting replays.
-- Accept reordered Kerberos-protected SOCKS5 UDP packets on Windows using authenticated RFC 4121 sequences
-  and a replay window.
+- Accept reordered Kerberos-protected SOCKS5 UDP packets on Windows by using the SSPI confidentiality-only
+  context option and checking authenticated RFC 4121 sequences in a replay window.
 - Share one deadline and cancellation token across proxied WebSocket tunnel setup and Upgrade.
 - Match numeric `NO_PROXY` rules by address value and validate complete HTTP CONNECT response heads.
 - Read HTTP CONNECT responses with bounded stack use and preserve tunnel bytes received with the response head.

@@ -15,7 +15,7 @@ namespace pace::proxy
 class gss_context
 {
 public:
-    gss_context(side role, const std::string& service, bool datagram);
+    gss_context(side role, std::string_view service, bool datagram);
     ~gss_context();
     gss_context(const gss_context&) = delete;
     gss_context& operator=(const gss_context&) = delete;
@@ -40,6 +40,7 @@ private:
     CredHandle credentials_{};
     CtxtHandle context_{};
     std::string principal_;
+    std::uint64_t send_sequence_ = 0;
     bool initialized_ = false;
 #else
     gss_ctx_id_t context_ = GSS_C_NO_CONTEXT;

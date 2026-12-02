@@ -2,6 +2,7 @@
 #include "proxy/gss_token.hpp"
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
 #include <array>
+#include <limits>
 
 namespace pace::proxy
 {
@@ -26,7 +27,7 @@ std::string copy_buffer(const SecBuffer& data)
 }
 } // namespace
 
-gss_context::gss_context(side role, const std::string& service, bool datagram)
+gss_context::gss_context(side role, std::string_view service, bool datagram)
     : role_(role)
     , datagram_(datagram)
     , principal_(service)
@@ -71,11 +72,12 @@ std::pair<bool, std::string> gss_context::step(std::string token)
     SECURITY_STATUS status{};
     if (role_ == side::client)
     {
-        // Kerberos SSPI enforces in-order delivery even with only REPLAY_DETECT.
-        // For UDP, check the authenticated wrap sequence in PACE instead.
-        const unsigned long request = ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY | ISC_REQ_CONFIDENTIALITY
-                                      | ISC_REQ_ALLOCATE_MEMORY
-                                      | (datagram_ ? 0UL : ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT);
+        // Standard Kerberos confidentiality implicitly enables replay and sequence checks.
+        // Confidentiality-only still protects messages and leaves ordering to PACE.
+        const unsigned long request =
+            ISC_REQ_MUTUAL_AUTH | ISC_REQ_INTEGRITY | ISC_REQ_ALLOCATE_MEMORY
+            | (datagram_ ? ISC_REQ_CONFIDENTIALITY_ONLY
+                         : ISC_REQ_CONFIDENTIALITY | ISC_REQ_REPLAY_DETECT | ISC_REQ_SEQUENCE_DETECT);
         status = InitializeSecurityContextA(
             &credentials_,
             old,
@@ -119,8 +121,11 @@ std::pair<bool, std::string> gss_context::step(std::string token)
         {
             throw std::system_error(make_error_code(reply::denied));
         }
-        sequence_ = (flags & (role_ == side::client ? ISC_RET_SEQUENCE_DETECT : ASC_RET_SEQUENCE_DETECT)) != 0;
-        replay_ = (flags & (role_ == side::client ? ISC_RET_REPLAY_DETECT : ASC_RET_REPLAY_DETECT)) != 0;
+        static_assert(
+            ISC_RET_SEQUENCE_DETECT == ASC_RET_SEQUENCE_DETECT && ISC_RET_REPLAY_DETECT == ASC_RET_REPLAY_DETECT
+        );
+        sequence_ = (flags & ISC_RET_SEQUENCE_DETECT) != 0;
+        replay_ = (flags & ISC_RET_REPLAY_DETECT) != 0;
         if (role_ == side::server)
         {
             SecPkgContext_NamesA names{};
@@ -142,16 +147,32 @@ std::size_t gss_context::capacity(std::size_t wire, bool)
 
 std::string gss_context::wrap(std::string plain, bool encrypt)
 {
+    if (send_sequence_ > std::numeric_limits<unsigned long>::max())
+    {
+        throw std::system_error(make_error_code(reply::denied), "Kerberos UDP send sequence exhausted");
+    }
     SecPkgContext_Sizes sizes{};
     check(QueryContextAttributesA(&context_, SECPKG_ATTR_SIZES, &sizes));
-    std::string header(sizes.cbSecurityTrailer, 0), padding(sizes.cbBlockSize, 0);
+    std::string header(sizes.cbSecurityTrailer, 0);
+    std::string padding(sizes.cbBlockSize, 0);
     std::array buffers{
         buffer(header, SECBUFFER_TOKEN),
         buffer(plain, SECBUFFER_DATA),
         buffer(padding, SECBUFFER_PADDING)
     };
     SecBufferDesc message{SECBUFFER_VERSION, 3, buffers.data()};
-    check(EncryptMessage(&context_, encrypt ? 0 : SECQOP_WRAP_NO_ENCRYPT, &message, 0));
+    // In confidentiality-only mode SSPI takes the sequence from the caller.
+    // Count every wrap on this context, including the protected TCP setup records.
+    check(EncryptMessage(
+        &context_,
+        encrypt ? 0 : SECQOP_WRAP_NO_ENCRYPT,
+        &message,
+        static_cast<unsigned long>(send_sequence_)
+    ));
+    if (datagram_ && role_ == side::client)
+    {
+        ++send_sequence_;
+    }
     return copy_buffer(buffers[0]) + copy_buffer(buffers[1]) + copy_buffer(buffers[2]);
 }
 

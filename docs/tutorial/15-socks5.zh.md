@@ -1,4 +1,4 @@
-<!-- source-hash: c5d881b1636d -->
+<!-- source-hash: 9be27f9fddb6 -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -84,4 +84,4 @@ auto association = co_await pace::proxy::udp_association::attach(std::move(contr
 代理在转发首个已授权的数据报后记录该源端口。
 
 在 Windows 上使用 Kerberos 保护 UDP 关联时，请使用 AES 加密类型的 Kerberos 服务票据。
-PACE 根据 RFC 4121 封装令牌中经过认证的序号拒绝重放，同时允许数据报乱序到达。
+SSPI 验证每个 RFC 4121 封装令牌，PACE 跟踪令牌中的序号，以拒绝重放并允许数据报乱序到达。
