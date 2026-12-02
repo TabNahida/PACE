@@ -11,6 +11,7 @@ package("pace")
     add_urls("https://github.com/TabNahida/PACE/archive/refs/tags/v$(version).tar.gz",
              "https://github.com/TabNahida/PACE.git")
     add_versions("1.0.0-alpha.5", "c64b6e8d036fb0a50a8af2c5a440dc99aeb684efd71ffa76549877902b24ea9a")
+    add_versions("1.0.0-alpha.6", "8b7df6f6d5ff07db02fbcaf34b6c043f96b1a1777461b073e5454d5c17d5f1a0")
 
     -- CI installs the checked-out commit instead of a published version.
     if os.getenv("PACE_PACKAGE_SOURCEDIR") then
