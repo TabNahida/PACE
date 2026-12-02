@@ -303,9 +303,9 @@ std::pair<pace::tcp::listener, pace::udp::socket> bind_nameservers(pace::io_cont
     }
 }
 
-pace::dns::options configuration(const pace::udp::socket& socket)
+pace::dns::options configuration(const pace::udp::socket& socket, std::chrono::milliseconds timeout = 150ms)
 {
-    return {.timeout = 150ms, .tries = 1, .servers = "127.0.0.1:" + std::to_string(socket.local_endpoint().port)};
+    return {.timeout = timeout, .tries = 1, .servers = "127.0.0.1:" + std::to_string(socket.local_endpoint().port)};
 }
 
 std::optional<pace::dns::result> printer_hosts(std::string_view name, pace::dns::family requested)
@@ -370,29 +370,27 @@ pace::task<void> checks(pace::io_context& io, pace::dns::options options, unsign
     require(contains(co_await resolver.resolve("127.0.0.1"), pace::dns::family::ipv4, "127.0.0.1"), "numeric IPv4");
     require(contains(co_await resolver.resolve("::1"), pace::dns::family::ipv6, "::1"), "numeric IPv6");
     require(queries == before, "numeric lookups generated DNS traffic");
-    for (const auto* name :
-         {"missing.pace.test", "refused.pace.test", "servfail.pace.test", "malformed.pace.test", "silent.pace.test"})
+    constexpr std::pair<const char*, int> errors[] = {
+        {"missing.pace.test", 4},
+        {"refused.pace.test", 6},
+        {"servfail.pace.test", 3},
+        {"malformed.pace.test", 10},
+    };
+    for (const auto& [name, expected] : errors)
     {
-        bool failed = false;
         try
         {
             (void)co_await resolver.resolve(name, pace::dns::family::ipv4);
         }
         catch (const std::system_error& e)
         {
-            const std::string_view queried(name);
-            const int expected = queried == "servfail.pace.test"  ? 3
-                                 : queried == "missing.pace.test" ? 4
-                                 : queried == "refused.pace.test" ? 6
-                                                                  : 10;
-            failed = queried == "silent.pace.test" ? e.code() == std::errc::timed_out
-                                                   : e.code() == std::error_code(expected, pace::dns::error_category());
-            if (std::string_view(name) == "silent.pace.test")
-            {
-                require(e.code() == std::errc::timed_out, "silent DNS lookup did not reach deadline");
-            }
+            require(
+                e.code() == std::error_code(expected, pace::dns::error_category()),
+                std::string(name) + " returned an unexpected error: " + e.what()
+            );
+            continue;
         }
-        require(failed, "malformed/error/timeout DNS answer was accepted");
+        throw pace::test::failure(std::string(name) + " unexpectedly resolved");
     }
     auto negative = [&]() -> pace::task<void>
     {
@@ -650,7 +648,32 @@ TEST_CASE("DNS resolves A, AAAA and CNAME answers, falls back to TCP and rejects
     unsigned queries = 0, tcp_queries = 0;
     io.spawn(tcp_nameserver(tcp_server, tcp_queries));
     io.spawn(nameserver(server, queries));
-    io.spawn(checks(io, configuration(server), queries, tcp_queries));
+    io.spawn(checks(io, configuration(server, 2s), queries, tcp_queries));
+    io.run();
+}
+
+TEST_CASE("DNS lookup to a silent server reports deadline expiry")
+{
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    pace::dns::resolver resolver(io, configuration(server, 150ms));
+    unsigned queries = 0;
+    auto client = [&]() -> pace::task<void>
+    {
+        try
+        {
+            (void)co_await resolver.resolve("silent.pace.test", pace::dns::family::ipv4);
+        }
+        catch (const std::system_error& e)
+        {
+            require(e.code() == std::errc::timed_out, e.what());
+            io.stop();
+            co_return;
+        }
+        throw pace::test::failure("silent DNS lookup unexpectedly resolved");
+    };
+    io.spawn(nameserver(server, queries));
+    io.spawn(client());
     io.run();
 }
 
