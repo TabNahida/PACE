@@ -404,6 +404,11 @@ system_config configuration_for(const options& settings)
 {
     initialize_sockets();
     system_config config;
+    if (settings.servers.empty() && settings.upstream)
+    {
+        config.attempts = settings.tries;
+        return config; // The encrypted upstream supplies its addresses asynchronously.
+    }
     if (settings.servers.empty())
     {
 #ifdef _WIN32
@@ -430,7 +435,7 @@ system_config configuration_for(const options& settings)
                 server_address(list.substr(0, comma), settings.upstream ? settings.upstream->default_port : 53);
             if (settings.upstream && (server.port == 53 || settings.upstream->fallback_port == server.port))
             {
-                throw std::invalid_argument("DNS over TLS needs a separate port from plaintext DNS");
+                throw std::invalid_argument("encrypted DNS needs a separate port from plaintext DNS");
             }
             config.servers.push_back(std::move(server));
             if (comma == std::string_view::npos)

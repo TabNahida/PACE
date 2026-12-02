@@ -1,4 +1,4 @@
-<!-- source-hash: f1691b3ef4b7 -->
+<!-- source-hash: dc55db8bbbec -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -158,6 +158,7 @@ public:
     void set_verify_pin(pin_type type, sha256_digest digest);
     void set_verify_callback(verification_callback verifier);
     void insecure_skip_verify();
+    bool verifies_peer() const noexcept;
     void use_certificate_chain(const std::string& certificate_chain_file, const std::string& private_key_file);
     void set_alpn_protocols(const std::vector<std::string>& protocols);
     void add_server_name(std::string name, const context& configuration);
@@ -207,6 +208,7 @@ PACE 不会导入 Windows 证书库或 macOS 钥匙串。请把要信任的平�
 - `set_verify_callback(verifier)` 把对端未经验证的 DER 证书（叶证书在前）交给 `verifier`，由它决定是否信任该证书链，
   并可实现自己的 CA 和 pin 检查。返回 `false` 或抛出异常会使握手失败。证书只在调用期间借用。回调在流的反应器上同步
   执行；context 被多个反应器共享时会并发执行。空函数抛出 `std::invalid_argument`。
+- `verifies_peer()` 返回上下文是否验证对端身份。
 - `insecure_skip_verify()` 关闭证书和名字验证，仅用于测试和互通：连接是加密的，但对端未经认证。
 
 向 `connect` 或 `handshake` 传入非空对端名时，pin 和回调模式仍会检查证书的 DNS 或 IP 身份；传入空的对端名则只依赖

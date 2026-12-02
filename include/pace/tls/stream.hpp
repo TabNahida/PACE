@@ -231,6 +231,8 @@ public:
     void set_verify_callback(verification_callback verifier);
     /// Disables certificate and name verification for testing and interoperability.
     void insecure_skip_verify();
+    /// Whether the TLS configuration checks the peer identity.
+    bool verifies_peer() const noexcept;
     /// Loads a PEM chain (leaf first) and its unencrypted PEM key, checking that they match before installing
     /// them. Throws std::system_error(protocol_error) on failure, keeping any earlier pair.
     void use_certificate_chain(const std::string& certificate_chain_file, const std::string& private_key_file);
@@ -261,6 +263,7 @@ private:
     std::shared_ptr<implementation> impl_;
     friend class stream;
     friend class client_hello_action;
+    friend class tls_driver;
 };
 
 /// The decision returned by a client_hello_callback.

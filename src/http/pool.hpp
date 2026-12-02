@@ -16,6 +16,7 @@ struct pool_request
     std::shared_ptr<stream_exchange> flow;
     std::optional<cancellation_source> upload;
     bool upload_stopped = false;
+    bool response_started = false;
     bool submitted = false, done = false, abandoned = false, reschedule = false, http1_fallback = false;
 
     pool_request(io_context& io, request message, std::string name)

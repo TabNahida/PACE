@@ -1,4 +1,4 @@
-<!-- source-hash: bb4eb097a1a2 -->
+<!-- source-hash: ed9c05853c54 -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -115,5 +115,10 @@ auto result = co_await resolver.resolve("service.example.", pace::dns::family::i
 使用私有 CA 时，将设置了 `trust` 字段的 `pace::tls::config` 作为第二个参数传入。
 后续查询可使用同一个解析器复用 TLS 连接。示例采用严格模式。显式启用机会模式的用法见
 [DNS over TLS 参考](../reference/dns/README.zh.md#dns-over-tls)。
+
+使用 DNS over HTTPS 时，启用 `http2 = true, tls = true`，将上游替换为
+`pace::dns::dns_over_https("https://resolver.example/dns-query{?dns}")`。如果运营方提供了数字引导地址，
+可继续将它填在 `servers` 中。若留空，首次查询会在后台解析 HTTPS 主机名，并受调用方的截止时间约束。
+启用 `http3 = true` 后可尝试两种加密传输。[DNS over HTTPS 参考](../reference/dns/README.zh.md#dns-over-https)
 
 下一章：[11. WebSocket](11-websocket.zh.md)

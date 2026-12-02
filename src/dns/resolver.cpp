@@ -357,15 +357,31 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
 
     const system_config& configuration(std::optional<system_config>& system) const
     {
+        if (system)
+        {
+            return *system;
+        }
         if (explicit_config)
         {
             return *explicit_config;
         }
-        if (!system)
+        return system.emplace(configuration_for(settings));
+    }
+
+    bool needs_bootstrap() const
+    {
+        return settings.servers.empty() && settings.upstream && settings.upstream->bootstrap;
+    }
+
+    task<void> bootstrap_configuration(std::optional<system_config>& system)
+    {
+        auto config = configuration(system);
+        config.servers = co_await settings.upstream->bootstrap();
+        for (const auto& server : config.servers)
         {
-            system.emplace(configuration_for(settings));
+            config.server_key += endpoint_key(server) + ",";
         }
-        return system.value();
+        system.emplace(std::move(config));
     }
 
     address_search prepare(const std::string& hostname, family requested, std::optional<system_config>& system) const
@@ -415,19 +431,17 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         co_return std::move(*op->value);
     }
 
-    task<wire::message> exchange(
-        const tcp::endpoint& server,
-        const wire::question& q,
-        std::chrono::milliseconds attempt_timeout
-    )
+    task<wire::message> exchange(const tcp::endpoint& server, const wire::question& q)
     {
         std::optional<tcp::endpoint> fallback;
         if (encrypted)
         {
-            const auto tls_deadline =
-                settings.upstream->fallback_port ? deadline::after(attempt_timeout / 2) : deadline{};
+            const auto token = co_await this_task::cancellation();
+            const auto remaining = token.expires().time() - deadline::clock::now();
+            const auto connect_deadline =
+                settings.upstream->fallback_port ? deadline::after(remaining / 2) : deadline{};
             if (auto reply =
-                    co_await encrypted(server, q, settings.randomize_case, settings.tcp_idle_timeout, tls_deadline))
+                    co_await encrypted(server, q, settings.randomize_case, settings.tcp_idle_timeout, connect_deadline))
             {
                 co_return std::move(*reply);
             }
@@ -476,7 +490,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 {
                     auto msg = co_await with_deadline(
                         deadline::after(config.attempt_timeout),
-                        exchange(config.servers[(start + i) % config.servers.size()], question, config.attempt_timeout)
+                        exchange(config.servers[(start + i) % config.servers.size()], question)
                     );
                     if (msg.rcode == 0 || msg.rcode == 3)
                     {
@@ -710,6 +724,10 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
     task<answer> search(std::string name, record_type type)
     {
         std::optional<system_config> system;
+        if (needs_bootstrap())
+        {
+            co_await bootstrap_configuration(system);
+        }
         const auto& config = configuration(system);
         std::error_code error(no_data, error_category());
         for (const auto& candidate : candidates(std::move(name), config))
@@ -741,6 +759,10 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
         if (search.local)
         {
             co_return std::move(*search.local);
+        }
+        if (needs_bootstrap())
+        {
+            co_await bootstrap_configuration(system);
         }
         const auto& config = configuration(system);
         std::error_code last(no_data, error_category());
@@ -847,7 +869,7 @@ resolver::resolver(io_context& io, options configuration)
     const auto& o = impl_->settings;
     if (o.timeout.count() <= 0 || o.timeout > std::chrono::hours(24) || o.tries == 0 || o.tries > 10
         || o.tcp_idle_timeout.count() <= 0 || o.tcp_idle_timeout > std::chrono::hours(24) || o.max_ttl.count() < 0
-        || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty()))
+        || o.servers.find('\0') != std::string::npos || (o.upstream && o.servers.empty() && !o.upstream->bootstrap))
     {
         throw std::invalid_argument("invalid DNS resolver options");
     }
@@ -856,7 +878,7 @@ resolver::resolver(io_context& io, options configuration)
     {
         impl_->encrypted = o.upstream->create();
     }
-    if (!o.servers.empty())
+    if (!o.servers.empty() || o.upstream)
     {
         impl_->explicit_config.emplace(configuration_for(o));
     }

@@ -79,7 +79,7 @@ pace::task<void> check_bad_name(pace::dns::resolver& resolver)
         }
         throw;
     }
-    throw std::runtime_error("DoT accepted the wrong certificate name");
+    throw std::runtime_error("encrypted DNS accepted the wrong certificate name");
 }
 } // namespace
 
@@ -90,7 +90,11 @@ int main(int argc, char** argv)
         return 2;
     }
     const std::string_view mode = argv[2];
-    const bool tls = mode == "dot" || mode == "dot-bad-name";
+    const bool dot = mode == "dot" || mode == "dot-bad-name";
+    const bool doh = mode == "doh-get" || mode == "doh-post" || mode == "doh3" || mode == "doh-bad-name"
+                     || mode == "doh-opportunistic";
+    const bool doq = mode == "doq" || mode == "doq-bad-name" || mode == "doq-opportunistic";
+    const bool tls = dot || doh || doq;
     if (argc != (tls ? 4 : 3) || (!tls && mode != "udp" && mode != "tcp"))
     {
         return 2;
@@ -110,8 +114,38 @@ int main(int argc, char** argv)
             {
                 trust->add_root(root);
             }
-            settings.upstream =
-                pace::dns::dns_over_tls(mode == "dot" ? "localhost" : "wrong.pace.test", {.trust = std::move(trust)});
+            const bool opportunistic = mode.ends_with("-opportunistic");
+            const std::string name = opportunistic || mode.ends_with("-bad-name") ? "wrong.pace.test" : "localhost";
+            const auto profile = opportunistic ? pace::dns::dot_profile::opportunistic : pace::dns::dot_profile::strict;
+            pace::tls::config config;
+            config.trust = std::move(trust);
+            if (dot)
+            {
+                settings.upstream = pace::dns::dns_over_tls(name, config, profile);
+            }
+            if (doh)
+            {
+#ifdef PACE_HAS_DOH
+                auto uri = "https://" + name + "/dns-query{?dns}";
+                settings.upstream = pace::dns::dns_over_https(
+                    std::move(uri),
+                    config,
+                    {.method = mode == "doh-get" ? pace::dns::doh_method::get : pace::dns::doh_method::post,
+                     .profile = profile,
+                     .prefer_http3 = mode == "doh3"}
+                );
+#else
+                return 2;
+#endif
+            }
+            if (doq)
+            {
+#ifdef PACE_HAS_DOQ
+                settings.upstream = pace::dns::dns_over_quic(name, config, {.profile = profile});
+#else
+                return 2;
+#endif
+            }
 #else
             return 2;
 #endif
@@ -120,7 +154,7 @@ int main(int argc, char** argv)
             [&](pace::io_context& io) -> pace::task<void>
             {
                 pace::dns::resolver resolver(io, settings);
-                if (mode == "dot-bad-name")
+                if (mode.ends_with("-bad-name"))
                 {
                     co_await check_bad_name(resolver);
                 }

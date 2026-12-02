@@ -158,6 +158,7 @@ public:
     void set_verify_pin(pin_type type, sha256_digest digest);
     void set_verify_callback(verification_callback verifier);
     void insecure_skip_verify();
+    bool verifies_peer() const noexcept;
     void use_certificate_chain(const std::string& certificate_chain_file, const std::string& private_key_file);
     void set_alpn_protocols(const std::vector<std::string>& protocols);
     void add_server_name(std::string name, const context& configuration);
@@ -214,6 +215,7 @@ context throws `std::invalid_argument`); use `trust_source::application` when th
   fails the handshake. The certificates are borrowed for the call. The callback runs synchronously on the stream's
   reactor, and concurrently when the context is shared across reactors. An empty function throws
   `std::invalid_argument`.
+- `verifies_peer()` reports whether the context checks the peer identity.
 - `insecure_skip_verify()` disables certificate and name verification, for tests and interoperability only: the
   connection is encrypted but the peer is not authenticated.
 

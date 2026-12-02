@@ -1,4 +1,4 @@
-<!-- source-hash: 5a030780ba0b -->
+<!-- source-hash: 7514fa7ed6d6 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -60,10 +60,10 @@ ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数
 | `use_system_attempts` | 使用系统服务器且 `tries == 2` 时，默认继承系统尝试次数。设为 false 可显式尝试两次 |
 | `randomize_case` | 随机化问题中 ASCII 字母的大小写，并要求应答原样回显；默认关闭 |
 | `max_ttl` | 正负缓存的生存时间上限，默认 1 小时；设为零可绕过缓存 |
-| `tcp_idle_timeout` | TCP 与 DoT 连接的空闲期限上限，默认 10 秒，范围为 (0, 24 小时] |
+| `tcp_idle_timeout` | 持久 DNS 连接的空闲期限上限，默认 10 秒，范围为 (0, 24 小时] |
 | `tcp_only` | 明文 DNS 直接使用 TCP；默认使用 UDP，并在截断时回退到 TCP |
 | `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
-| `upstream` | 可选的加密传输，须同时指定数字服务器端点 |
+| `upstream` | 可选的加密传输。DoT 和 DoQ 须指定数字地址 |
 
 Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `ndots`、`timeout`、`attempts`、
 `rotate` 和 `no-rotate` 选项。其他选项会被忽略。macOS 在可用时用 SystemConfiguration 的全局服务器及搜索配置
@@ -93,6 +93,50 @@ DoT 查询携带零长度的 EDNS0 Keepalive 请求，并在添加两字节的 T
 服务端通告的空闲期限可缩短本地上限；期限为零时，在收到应答后关闭连接。没有 Keepalive 应答时使用
 `tcp_idle_timeout`。对端已关闭空闲连接时，解析器会重新连接。
 见 [RFC 7828](https://www.rfc-editor.org/rfc/rfc7828) 和 [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467)。
+
+## DNS over HTTPS
+
+启用 `dns` 和自研 TLS。通过 `http2 = true, tls = true` 启用 HTTP/2，通过 `http3 = true` 启用 HTTP/3。
+将 `options.upstream` 设为 `dns::dns_over_https("https://resolver.example/dns-query{?dns}", tls_config)`。
+证书验证使用 HTTPS 主机名。可在 `options.servers` 中指定数字地址。若留空，查询通过后台系统解析获取
+HTTPS 主机的引导地址。调用方可在截止时间到达时停止等待。同一传输配置共享成功解析的地址一分钟，
+引导失败后会在后续查询中重试。
+
+POST 携带 `application/dns-message` 正文，展开模板时省略 `dns` 值。将 `doh_options::method` 设为
+`doh_method::get` 可改用无等号填充的 base64url。请求目标支持 `{?dns}`、`{&dns}` 和 `{dns}`。
+两种方法均请求并要求 `application/dns-message` 应答，并使用 EDNS 将 DNS 报文填充至 128 字节的整数倍。
+
+解析器可在已有连接上多路复用查询。若同时编译两种协议，`doh_options::prefer_http3`（默认 true）让
+HTTP/3 建连与 HTTP/2 TLS 握手在同一次尝试的预算内竞速。HTTP/3 握手后须在 250 毫秒内打开控制流与 QPACK 流，
+并受查询截止时间约束。建连时取消查询，连接池不会保留尚未就绪的连接。
+如果对端明确拒绝尚未处理的请求，解析器可在本次尝试的时限内通过新连接重发一次同一查询。
+
+HTTP/2 的 TLS 适配器支持信任库、证书固定、验证回调、带私钥的客户端证书、TLS 版本选择、混合密钥交换和密钥日志。
+配置客户端身份或 TLS 1.2 时使用 HTTP/2。若编译了 HTTP/2，构造 DoH 传输时会拒绝 ECH、固定密钥交换组或
+TLS 1.3 加密套件、记录大小限制、OCSP 请求及自定义会话恢复设置。仅编译 HTTP/3 时支持 ECH，
+并要求使用 TLS 1.3 进行服务端认证。
+
+正负缓存的寿命受 HTTP `max-age`（若有）限制，并扣除 `Age`。`no-store` 和 `no-cache` 禁止复用。
+[RFC 8484](https://www.rfc-editor.org/rfc/rfc8484)、[RFC 8467](https://www.rfc-editor.org/rfc/rfc8467)
+
+## DNS over QUIC
+
+启用 `dns`、自研 TLS 和 `quic = true`（HTTP/3 也会启用 QUIC）。
+将 `options.upstream` 设为 `dns::dns_over_quic("resolver.example", tls_config)`，在 `options.servers` 里填入数字地址。
+省略端口时使用 853。解析器使用 ALPN `doq`，每项查询开启一条双向流，发送 ID 为零的 DNS 报文，
+带 EDNS 填充及两字节长度前缀，随后发送 FIN。并发查询可复用同一连接，空闲达到 `tcp_idle_timeout` 后关闭。
+应答格式错误时以 `DOQ_PROTOCOL_ERROR` 关闭连接。收齐应答后最多等待 FIN 100 毫秒。
+若超时，解析器返回已收到的应答，并以 `DOQ_PROTOCOL_ERROR` 关闭连接。对端在打开流时关闭连接，
+解析器可继续重试或改用其他服务器。调用方取消查询时，以 `DOQ_REQUEST_CANCELLED` 重置已打开的查询流。
+
+若要允许 0-RTT，设置 `doq_options::allow_early_data = true`，并将 TLS 的 `max_early_data` 设为非零值。
+解析器可保存通过认证的会话票据，重连时用于可安全重放的普通查询。元查询禁用 0-RTT。
+参见 [RFC 9250](https://www.rfc-editor.org/rfc/rfc9250)。
+
+两种传输都默认采用 `dot_profile::strict`。将传输选项的 `profile` 设为 `dot_profile::opportunistic`
+可主动启用机会模式。证书认证失败后，解析器可重试不验证证书的加密连接。若无法建立加密连接，
+可向同一数字地址的独立 `plaintext_port`（默认 53）发送明文 DNS。连接建立阶段使用单次尝试的一半预算。
+已开始的加密查询与 0-RTT 尝试继续按加密传输的错误规则处理。需要加密和认证时请选择严格模式。
 
 ### `error_category`
 

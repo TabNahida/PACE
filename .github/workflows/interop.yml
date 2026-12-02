@@ -267,7 +267,7 @@ jobs:
             build/h3-native/linux/x86_64/release/pace_quic_interop_endpoint 14443 127.0.0.1 localhost /index.txt
           cmp build/nginx-www/index.txt build/nginx-downloads/index.txt
   dns:
-    name: DNS peers over UDP, TCP and TLS
+    name: DNS peers over UDP, TCP, TLS, HTTPS and QUIC
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -288,16 +288,16 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/coredns.tgz" "https://github.com/coredns/coredns/releases/download/v${core}/coredns_${core}_linux_amd64.tgz"
           echo "$checksum  $RUNNER_TEMP/coredns.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/coredns.tgz" -C "$RUNNER_TEMP" coredns
-      - name: Verify UDP, TCP and authenticated DNS over TLS
+      - name: Verify plaintext and authenticated encrypted DNS
         run: |
-          xmake f -c -m debug --dns=y --native_tls=y --tests=y --examples=n -o build/dns-interop -y
-          xmake build -y pace_dns_client
+          xmake f -P . -c -m debug --dns=y --tls=y --native_tls=y --http2=y --http3=y --quic_backend=native --tests=y --examples=n -o build/dns-interop -y
+          xmake build -P . -y pace_dns_client
           # Ubuntu's Unbound AppArmor profile permits fixtures under /var/lib/unbound.
           dns_tmp=$(sudo mktemp -d /var/lib/unbound/pace-interop.XXXXXX)
           trap 'sudo rmdir "$dns_tmp"' EXIT
           sudo chown "$(id -u)" "$dns_tmp"
           TMPDIR="$dns_tmp" python3 tests/interop/dns_peers.py \
-            build/dns-interop/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns"
+            build/dns-interop/linux/x86_64/debug/pace_dns_client --coredns "$RUNNER_TEMP/coredns" --encrypted
   native-tls:
     name: Native TLS / ${{ matrix.crypto }}
     runs-on: ubuntu-24.04

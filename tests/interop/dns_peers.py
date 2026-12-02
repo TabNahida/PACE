@@ -1,4 +1,4 @@
-"""Test PACE UDP, TCP and DoT against private Unbound, Knot Resolver and CoreDNS peers."""
+"""Test PACE DNS transports against private Unbound, Knot Resolver and CoreDNS peers."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -93,7 +93,7 @@ def check(client, name, plain, tls):
         print(f"PASS {name} {mode} (A, {bulk}, NXDOMAIN, SERVFAIL, CNAME, HTTPS)", flush=True)
 
 
-def coredns_config(root, plain, tls, chain, key):
+def coredns_config(root, plain, tls, chain, key, encrypted=()):
     (root / "zone").write_text(
         "$ORIGIN pace.test.\n"
         "$TTL 60\n"
@@ -119,8 +119,22 @@ def coredns_config(root, plain, tls, chain, key):
     config.write_text(
         f"dns://pace.test:{plain} {{\n{body}}}\n"
         f'tls://pace.test:{tls} {{\n    tls "{chain}" "{key}"\n{body}}}\n'
+        + "".join(
+            f'{scheme}://pace.test:{port} {{\n    tls "{chain}" "{key}"\n{body}}}\n'
+            for scheme, port in zip(("https", "https3", "quic"), encrypted)
+        )
     )
     return config
+
+
+def check_encrypted(client, ports):
+    doh, doh3, doq = ports
+    for mode, port in (
+        ("doh-get", doh), ("doh-post", doh), ("doh-bad-name", doh), ("doh-opportunistic", doh),
+        ("doh3", doh3), ("doq", doq), ("doq-bad-name", doq), ("doq-opportunistic", doq),
+    ):
+        subprocess.run([client, f"{HOST}:{port}", mode, str(CERTS / "ca.pem")], check=True, timeout=15)
+        print(f"PASS CoreDNS {mode}", flush=True)
 
 
 def unbound_config(root, plain, tls, authority, chain, key):
@@ -165,6 +179,8 @@ def main():
     parser.add_argument("client", type=Path)
     for binary in ["unbound", "kresd", "coredns"]:
         parser.add_argument(f"--{binary}", default=shutil.which(binary) or binary)
+    parser.add_argument("--encrypted", action="store_true", help="exercise CoreDNS DoH (H2/H3) and DoQ")
+    parser.add_argument("--coredns-only", action="store_true", help="skip Unbound and Knot Resolver")
     args = parser.parse_args()
     client = args.client.resolve()
 
@@ -174,10 +190,17 @@ def main():
         chain = root / "localhost-chain.pem"
         for fixture in (key, chain):
             shutil.copyfile(CERTS / fixture.name, fixture)
-        authority, core_tls, unbound, unbound_tls, knot, knot_tls = free_ports(6)
-        corefile = coredns_config(root, authority, core_tls, chain, key)
-        with peer([args.coredns, "-conf", str(corefile)], root, authority, core_tls):
+        # Allocate all ports in one pass to keep TCP and UDP fixtures distinct.
+        ports = free_ports(9 if args.encrypted else 6)
+        authority, core_tls, unbound, unbound_tls, knot, knot_tls = ports[:6]
+        encrypted = ports[6:]
+        corefile = coredns_config(root, authority, core_tls, chain, key, encrypted)
+        with peer([args.coredns, "-conf", str(corefile)], root, authority, core_tls, *encrypted[:1]):
             check(client, "CoreDNS", authority, core_tls)
+            if encrypted:
+                check_encrypted(client, encrypted)
+            if args.coredns_only:
+                return
             config = unbound_config(root, unbound, unbound_tls, authority, chain, key)
             with peer([args.unbound, "-d", "-c", str(config)], root, unbound, unbound_tls):
                 check(client, "Unbound", unbound, unbound_tls)

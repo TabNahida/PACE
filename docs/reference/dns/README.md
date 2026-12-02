@@ -80,10 +80,10 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 | `use_system_attempts` | With system servers and `tries == 2`, inherit system attempts when true (default). Set false to explicitly use two attempts |
 | `randomize_case` | Randomizes ASCII letter case in questions and requires a case-exact echo. Default false |
 | `max_ttl` | Positive and negative cache lifetime cap, default 1 h. Zero bypasses the cache |
-| `tcp_idle_timeout` | Idle lifetime cap for TCP and DoT connections, default 10 s, in (0, 24 h] |
+| `tcp_idle_timeout` | Idle lifetime cap for persistent DNS connections, default 10 s, in (0, 24 h] |
 | `tcp_only` | Use TCP directly for plaintext DNS. The default is UDP with TCP fallback |
 | `shared_cache` | Optional explicit `dns::cache` constructed with an `io_context` or `runtime` |
-| `upstream` | Optional encrypted transport, with explicit numeric bootstrap servers |
+| `upstream` | Optional encrypted transport. DoT and DoQ require numeric bootstrap addresses |
 
 On Unix the resolver reads `nameserver`, `search`/`domain` and the `ndots`, `timeout`, `attempts`, `rotate`
 and `no-rotate` options from `/etc/resolv.conf`. Other options are ignored. macOS overlays global server and
@@ -132,6 +132,61 @@ multiple of 128 bytes before adding the two-byte TCP length prefix. A server's a
 the local idle cap, and a zero timeout closes the connection after the reply. An absent Keepalive response uses
 `tcp_idle_timeout`. The resolver reconnects if the peer closed an idle connection. See
 [RFC 7828](https://www.rfc-editor.org/rfc/rfc7828) and [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467).
+
+## DNS over HTTPS
+
+Enable `dns` and native TLS, with `http2 = true, tls = true` for HTTP/2 and `http3 = true` for HTTP/3.
+Set `options.upstream` to `dns::dns_over_https("https://resolver.example/dns-query{?dns}", tls_config)`.
+The HTTPS host identifies the peer for certificate verification. `options.servers` can supply numeric addresses.
+If it is empty, DNS queries use a background system lookup to bootstrap the HTTPS host. Callers can stop
+waiting at their deadline. The transport shares successful addresses for one minute and retries failed
+bootstraps on a later query.
+
+POST sends an `application/dns-message` body and expands the template with no `dns` value. Set
+`doh_options::method = doh_method::get` to send unpadded base64url instead. The template supports
+`{?dns}`, `{&dns}` and `{dns}` in the request target. Both methods request and require an
+`application/dns-message` response and pad the DNS message to a multiple of 128 bytes using EDNS.
+
+The resolver multiplexes queries on an existing connection. With both protocols built,
+`doh_options::prefer_http3` (default true) races HTTP/3 setup against HTTP/2 TLS. Each protocol can
+complete within the same attempt budget. HTTP/3 must open its control and QPACK streams within 250 ms
+of its handshake, subject to the query deadline. Cancellation during setup leaves no connection in the pool.
+If the peer explicitly refuses an unprocessed request, the resolver can resend the same query once on a new
+connection within the attempt budget.
+
+The HTTP/2 TLS adapter honors trust, pins, verification callbacks, client certificates with a private key,
+TLS version selection, hybrid key exchange and key logging. A client identity or TLS 1.2 selects HTTP/2.
+If HTTP/2 is built, constructing a DoH transport rejects ECH, fixed key exchange groups or TLS 1.3 ciphers,
+record size limits, OCSP requests, and custom resumption settings. An HTTP/3-only build accepts ECH and
+requires TLS 1.3 with server authentication.
+
+Positive and negative cache lifetimes are capped by HTTP `max-age`, when present, and reduced by `Age`.
+`no-store` and `no-cache` prevent reuse.
+[RFC 8484](https://www.rfc-editor.org/rfc/rfc8484), [RFC 8467](https://www.rfc-editor.org/rfc/rfc8467)
+
+## DNS over QUIC
+
+Enable `dns`, native TLS and `quic = true` (also enabled by HTTP/3).
+Set `options.upstream = dns::dns_over_quic("resolver.example", tls_config)` and put numeric bootstrap addresses in
+`options.servers`. An omitted port selects 853. The resolver uses ALPN `doq` and opens a bidirectional stream for
+each query. It sends a zero message ID, EDNS padding and a two-byte length prefix, then finishes its write side.
+It reuses the connection for concurrent queries and closes it after `tcp_idle_timeout` of inactivity.
+For malformed responses it closes with `DOQ_PROTOCOL_ERROR`. After a complete response it waits up to
+100 ms for FIN. If the grace period expires, it returns the answer and closes the connection with
+`DOQ_PROTOCOL_ERROR`. A peer close while opening a stream can be retried on another attempt or server.
+On caller cancellation, it resets an open query stream with `DOQ_REQUEST_CANCELLED`.
+
+To permit 0-RTT, set `doq_options::allow_early_data = true` and give the TLS configuration a nonzero
+`max_early_data`. The resolver can remember an authenticated ticket and use it for a replay-safe standard query
+on reconnection. Metaqueries never use 0-RTT. See
+[RFC 9250](https://www.rfc-editor.org/rfc/rfc9250).
+
+Both transports default to `dot_profile::strict`. To opt into opportunistic privacy, set `profile` to
+`dot_profile::opportunistic` in the transport's options. The resolver can retry a certificate authentication
+failure without verification. If encrypted setup fails, it can try plaintext DNS at the same numeric address
+on the separate `plaintext_port` (default 53). The encrypted setup uses half the attempt budget. Established
+exchanges and 0-RTT attempts keep using the encrypted transport's error path. Choose the strict profile when
+queries must stay encrypted and authenticated.
 
 ### `error_category`
 

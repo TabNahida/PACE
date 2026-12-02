@@ -1,5 +1,8 @@
 #pragma once
 #include <pace/tls/stream.hpp>
+#ifdef PACE_HAS_NATIVE_TLS
+#include <pace/tls/handshake.hpp>
+#endif
 
 #include <initializer_list>
 #include <optional>
@@ -13,6 +16,11 @@ namespace pace::tls
 class tls_driver
 {
 public:
+#ifdef PACE_HAS_NATIVE_TLS
+    static std::optional<config> quic_settings(const context& source);
+    static void configure_client(context& target, const config& settings);
+    static void require_client_certificate_for_testing(context& target);
+#endif
     static const tcp::stream* tcp_transport(const tls::stream& stream) noexcept;
     static void set_client_alpn(tls::stream& stream, std::initializer_list<std::string_view> protocols);
 

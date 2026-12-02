@@ -22,6 +22,8 @@ struct provider_access
 {
     /// Adds the shared platform roots to an OpenSSL store, such as a libssl context's.
     static void add_system_roots(X509_STORE* target);
+    static std::shared_ptr<const trust_store> retain_trust_store(X509_STORE* source);
+    static EVP_PKEY* private_key(const credentials& identity);
 
     static void verify_server(
         const trust_store& trust,

@@ -1,4 +1,4 @@
-<!-- source-hash: a66fc7c2e938 -->
+<!-- source-hash: 5b2c68dea530 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -49,6 +49,14 @@ target("app")
 在 Linux、macOS 和 Windows 上用它安装每一个提交。xmake 官方仓库目前仍提供 0.6 系列；1.0 的包定义会在 API 冻结后迁入官方仓库。
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
+
+加密 DNS 需要 `dns = true` 和自研 TLS，后者可由 `native_tls = true` 或自研 QUIC 启用。
+DoH 还需要 `http2 = true, tls = true` 或 `http3 = true`（`PACE_HAS_DOH`），DoQ 还需要 QUIC（`PACE_HAS_DOQ`）。
+同时编译 HTTP/3 和 TCP TLS 时，统一客户端支持 HTTP/3 发现。启用 `dns = true` 可通过 HTTPS 记录发现
+HTTP/3 和 TCP 路径。原生 QUIC TLS 可以继承受支持的 TCP TLS 策略，并应用 DNS 提供的 ECH。
+所有可用绑定都提供 ECH 时，连接需使用兼容的传输。若同时编译 HTTP/3 和 HTTP/2，DoH 可让 HTTP/3
+与基于 TLS 的 HTTP/2 竞速。DoH 使用客户端证书时需要 HTTP/2。参见 [DNS](dns/README.zh.md) 和
+[客户端](http/clients.zh.md)参考。
 
 ## 概述
 
@@ -149,7 +157,7 @@ Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定�
 | `pace_http` | header-only | HTTP 消息与路由器 | `pace_runtime` | — |
 | `pace_tls` | static | TLS 流 | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS 解析器 | `pace_net` | — |
-| `pace_dns_encrypted` | static | DNS over TLS 客户端 | `pace_dns`、`pace_tls_native` | — |
+| `pace_dns_encrypted` | static | DoT、DoH 和 DoQ 客户端 | `pace_dns`、`pace_tls_native`，以及已启用的 HTTP/2 + TLS、HTTP/3 或 QUIC 传输 | — |
 | `pace_quic` | static | QUIC（一个后端） | `pace_net` | 自研后端依赖 `pace_tls_native` 与 `pace_crypto`；其他后端依赖 OpenSSL，ngtcp2 后端另加 ngtcp2 |
 | `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | `http2_backend = "nghttp2"` |

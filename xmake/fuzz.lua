@@ -21,6 +21,10 @@ if mode == "libfuzzer" or mode == "replay" then
         fuzzers.dns_hosts = "pace_dns"
         fuzzers.dns_message = "pace_dns"
         fuzzers.dns_resolv_conf = "pace_dns"
+        fuzzers.dns_encrypted = "pace_dns"
+    end
+    if has_config("http_client") and has_config("http3") then
+        fuzzers.http_alt_svc = "pace_http_client"
     end
     if has_config("http1") then
         fuzzers.http1_server = "pace_http1"

@@ -166,3 +166,15 @@ pace::task<void> read_pages(pace::io_context& io, std::string origin)
     auto second = co_await client.get(origin + "/second");
 }
 ```
+
+## Follow an HTTP/3 advertisement
+
+Build the package with `tls = true` and `http3 = true` alongside HTTP/1 or HTTP/2. Keep the
+same `http::client` for both HTTPS requests. If the first response carries
+`Alt-Svc: h3=":443"; ma=600`, the second request can open QUIC on UDP port 443. With DNS enabled,
+an HTTPS record that offers `h3` can select QUIC on the first request as well.
+
+QUIC gets a head start of 250 ms by default. If UDP packets are dropped, the client starts TCP/TLS
+and uses the first completed handshake. Inspect `response.version` to see which protocol served the request.
+Use `pool_options::http3_race_delay` to change the head start or `auto_upgrade_http3 = false` to disable discovery.
+[Client reference](../reference/http/clients.md#http3-discovery-and-fallback)

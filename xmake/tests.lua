@@ -126,7 +126,7 @@ if has_config("tests") then
         target("pace_dns_client")
             set_kind("binary")
             add_files(path.join(pace_root, "tests/interop/dns_client.cpp"))
-            add_deps(has_config("native_tls") and "pace_dns_encrypted" or "pace_dns")
+            add_deps(native_tls and "pace_dns_encrypted" or "pace_dns")
         target_end()
     end
     if native_tls then

@@ -1,4 +1,4 @@
-<!-- source-hash: 4a21e079ba73 -->
+<!-- source-hash: 77dfdb93f79c -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -119,7 +119,8 @@ struct limits
 ### `connection` 与 `request_stream`
 
 用已建立的 QUIC 连接、请求的 authority 和可选限额构造 `http3::connection`。独立的
-`request(request)` 调用可在连接所属的 context 上并发运行。传入 `request_stream` 后，
+`request(request)` 调用可在连接所属的 context 上并发运行。QUIC 确认释放流槽位后，驱动会立即检查排队的请求。
+传入 `request_stream` 后，
 `upload` 和 `receive` 回调可同时运行。上传回调返回空字符串表示输入结束。接收回调获得响应头和
 `body_reader`，调用结果包含响应元数据和尾字段。上传长度已知时设置 `content_length`。
 
@@ -218,6 +219,16 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 验证回调、ECH、票据和密钥日志，其 ALPN 会被替换为 `h3`。服务端把 ALPN 为 `{"h3"}` 的 `tls::config` 传给
 `quic::listen`，照常服务该监听器即可。主机名 URL 交错尝试 IPv6 和 IPv4 的 QUIC 握手，待连接时按 250 ms 间隔发起下一次尝试。这些调用与其他 URL 客户端共用 URL、请求和截止时间规则，见 [URL 客户端](../http/clients.zh.md)。阻塞形式在
 私有 context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
+
+### 在统一客户端中使用 HTTP/3
+
+使用 [`http::client`](../http/clients.zh.md#http3-发现与回退) 可通过 Alt-Svc 或 HTTPS 记录发现 HTTP/3。
+连接池选择最先就绪的连接，因此 QUIC 需要获得足够的流额度，才能开启控制流和 QPACK 流。
+原生 QUIC TLS 后端支持相同配置时继承 TCP 的信任策略，否则连接池使用 TCP，除非调用方设置了
+`http3_tls` 或 `quic_config`。所有可用 DNS 绑定都提供 ECH 时，需要支持 ECH 的路径。
+连接池以原始 HTTPS 主机验证替代服务，在 QUIC 失败或收到 HTTP 421 后可通过 TCP 重试符合条件的请求。
+[DNS over HTTPS](../dns/README.zh.md#dns-over-https) 也可复用 HTTP/3 连接，并限制等待初始流额度的时间。
+
 
 ## 错误
 

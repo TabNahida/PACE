@@ -6,9 +6,26 @@
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/on.hpp>
 #include <pace/runtime/operation.hpp>
+#include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
 #ifdef PACE_HAS_DNS_ENCRYPTED
 #include <pace/tls/native_stream.hpp>
+#endif
+#ifdef PACE_HAS_DOH
+#include <pace/http/router.hpp>
+#include <pace/http2.hpp>
+#include <pace/http3.hpp>
+#include "dns_encrypted/bootstrap.hpp"
+#ifdef PACE_HAS_HTTP3
+#include "http3/backend.hpp"
+#endif
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+#include "tls/protocol_driver.hpp"
+#endif
+#endif
+#ifdef PACE_HAS_DOQ
+#include <pace/quic.hpp>
+#include <pace/tls/ticket.hpp>
 #endif
 #include "dns/configuration.hpp"
 #include "dns/happy_eyeballs.hpp"
@@ -16,6 +33,9 @@
 #include "dns/transport.hpp"
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
+#if defined(PACE_QUIC_NATIVE) && (defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ))
+#include "quic/driver.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -35,6 +55,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -3004,5 +3025,772 @@ TEST_CASE("DoT rejects invalid authentication and overlapping plaintext ports")
     config.servers = "127.0.0.1:5533";
     config.upstream = dns_over_tls("localhost", {}, dot_profile::opportunistic, 5533);
     CHECK_THROWS_AS(resolver(io, config), std::invalid_argument);
+}
+#endif
+
+#if defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ)
+namespace
+{
+std::string encrypted_answer(std::string_view query, std::string& name)
+{
+    unsigned type = 0;
+    auto response = make_reply(query, name, type);
+    const auto opt = 12 + dns_name(name).size() + 4;
+    require(get16(query, 0) == 0, "encrypted DNS query used a nonzero message ID");
+    require(query.size() % 128 == 0 && query.size() >= opt + 15, "missing encrypted DNS padding");
+    require(
+        get16(query, opt + 11) == 12 && opt + 15 + get16(query, opt + 13) == query.size(),
+        "encrypted DNS sent an unexpected EDNS option"
+    );
+    return response;
+}
+
+pace::task<void> check_encrypted_answer(pace::dns::resolver& resolver, std::string name)
+{
+    auto answer = co_await resolver.query(std::move(name), pace::dns::record_type::a);
+    require(
+        answer.records.size() == 1 && *answer.records.front().as_address() == "192.0.2.42",
+        "encrypted DNS lost the answer"
+    );
+}
+} // namespace
+#endif
+
+#ifdef PACE_HAS_DOH
+TEST_CASE("DoH bootstrap yields to deadlines, retries failures and caches success")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto calls = std::make_shared<std::atomic<unsigned>>(0);
+            auto bootstrap = std::make_shared<pace::dns::bootstrap_addresses>(
+                [calls]() -> std::vector<pace::tcp::endpoint>
+                {
+                    if (++*calls == 1)
+                    {
+                        std::this_thread::sleep_for(120ms);
+                        throw std::system_error(std::make_error_code(std::errc::host_unreachable));
+                    }
+                    return {{"127.0.0.1", 443}};
+                }
+            );
+            bool timed_out = false;
+            try
+            {
+                (void)co_await pace::with_deadline(pace::deadline::after(30ms), bootstrap->get());
+            }
+            catch (const std::system_error& error)
+            {
+                timed_out = error.code() == std::errc::timed_out;
+            }
+            require(timed_out, "bootstrap stalled the reactor");
+            bool failed = false;
+            try
+            {
+                (void)co_await bootstrap->get();
+            }
+            catch (const std::system_error& error)
+            {
+                failed = error.code() == std::errc::host_unreachable;
+            }
+            require(failed, "bootstrap did not report the failed lookup");
+            const auto first = co_await bootstrap->get();
+            const auto cached = co_await bootstrap->get();
+            require(
+                first.size() == 1 && cached.size() == 1 && *calls == 2,
+                "bootstrap cached a failure or missed a success"
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+namespace
+{
+std::string decode_doh_get(std::string_view target)
+{
+    constexpr std::string_view prefix = "/dns-query?dns=";
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    require(target.starts_with(prefix), "unexpected DoH GET target");
+    target.remove_prefix(prefix.size());
+    std::string data;
+    unsigned bits = 0, pending = 0;
+    for (const char ch : target)
+    {
+        const auto index = alphabet.find(ch);
+        require(index != std::string_view::npos, "DoH GET did not use unpadded base64url");
+        pending = (pending << 6) | static_cast<unsigned>(index);
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            data.push_back(static_cast<char>(pending >> bits));
+        }
+    }
+    return data;
+}
+} // namespace
+
+TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
+{
+    using pace::dns::doh_method;
+    for (const auto method : {doh_method::get, doh_method::post})
+    {
+        pace::run(
+            [method]() -> pace::task<void>
+            {
+                pace::tls::context security(pace::tls::role::server);
+                const auto certs = pace::test::certificates();
+                security.use_certificate_chain(
+                    (certs / "localhost.pem").string(),
+                    (certs / "localhost-key.pem").string()
+                );
+                security.set_alpn_protocols({"h2"});
+                auto listener = pace::tcp::listen({"127.0.0.1", 0});
+                const auto uri =
+                    "https://localhost:" + std::to_string(listener.local_endpoint().port) + "/dns-query{?dns}";
+                pace::dns::options settings;
+                settings.upstream =
+                    pace::dns::dns_over_https(uri, dot_trust(), {.method = method, .prefer_http3 = false});
+                // Exercise system bootstrap on POST and explicitly configured bootstrap on GET.
+                if (method == doh_method::get)
+                {
+                    settings.servers = "127.0.0.1";
+                }
+                auto& io = pace::this_context();
+                pace::dns::resolver resolver(io, settings);
+                unsigned cached = 0, uncached = 0, negative = 0;
+                auto handler = pace::http::make_handler(
+                    [&](const pace::http::request& request)
+                    {
+                        require(request.header("accept") == "application/dns-message", "missing DoH Accept");
+                        if (method == doh_method::post)
+                        {
+                            require(
+                                request.method == "POST" && request.target == "/dns-query"
+                                    && request.header("content-type") == "application/dns-message",
+                                "invalid DoH POST"
+                            );
+                        }
+                        else
+                        {
+                            require(request.method == "GET" && request.body.empty(), "invalid DoH GET");
+                        }
+                        const auto query = method == doh_method::post ? request.body : decode_doh_get(request.target);
+                        std::string name;
+                        auto body = encrypted_answer(query, name);
+                        pace::http::response response{
+                            .body = std::move(body),
+                            .content_type = "application/dns-message"
+                        };
+                        response.headers.push_back({"age", "2"});
+                        if (name == "cached.pace.test")
+                        {
+                            ++cached;
+                            response.headers.push_back({"cache-control", "max-age=6"});
+                        }
+                        else if (name == "missing.pace.test")
+                        {
+                            ++negative;
+                        }
+                        else
+                        {
+                            ++uncached;
+                            response.headers.push_back({"cache-control", "max-age=200, no-store"});
+                        }
+                        return response;
+                    }
+                );
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(
+                            [&]() -> pace::task<void>
+                            {
+                                auto stream = co_await listener.accept();
+                                pace::tls::stream secure(std::move(stream), security);
+                                co_await secure.handshake();
+                                co_await pace::http2::serve_connection(std::move(secure), handler);
+                            }
+                        );
+                        using pace::dns::record_type;
+                        const auto first = co_await resolver.query("cached.pace.test.", record_type::a);
+                        const auto second = co_await resolver.query("cached.pace.test.", record_type::a);
+                        require(
+                            first.records.front().ttl == 4 && second.records.front().ttl <= 4 && cached == 1,
+                            "DoH ignored max-age or Age"
+                        );
+                        for (int i = 0; i < 2; ++i)
+                        {
+                            co_await check_encrypted_answer(resolver, "uncached.pace.test.");
+                            try
+                            {
+                                (void)co_await resolver.query("missing.pace.test.", record_type::a);
+                                throw std::runtime_error("DoH lost NXDOMAIN");
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                require(
+                                    error.code() == std::error_code(4, pace::dns::error_category()),
+                                    "unexpected DoH NXDOMAIN failure"
+                                );
+                            }
+                        }
+                        require(uncached == 2 && negative == 2, "DoH cached no-store or stale negative answers");
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(3s)}
+                );
+            }
+        );
+    }
+}
+
+TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the configured client identity")
+{
+    for (unsigned mode : {0u, 1u, 2u})
+    {
+        pace::run(
+            [mode]() -> pace::task<void>
+            {
+                const bool opportunistic = mode == 1;
+                const bool mutual_tls = mode == 2;
+                const auto certs = pace::test::certificates();
+                pace::tls::context security(pace::tls::role::server);
+                security.use_certificate_chain(
+                    (certs / "localhost.pem").string(),
+                    (certs / "localhost-key.pem").string()
+                );
+                security.set_alpn_protocols({"h2"});
+                auto trust = dot_trust();
+                bool tls12 = false;
+                if (mutual_tls)
+                {
+                    security.load_verify_file((certs / "ca.pem").string());
+                    pace::tls::tls_driver::require_client_certificate_for_testing(security);
+                    trust.identity = dot_identity().identity;
+                    trust.version = pace::tls::protocol_version::tls12;
+                    trust.key_log = [&](std::string_view line) { tls12 |= line.starts_with("CLIENT_RANDOM "); };
+                }
+                auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+                const auto port = tcp.local_endpoint().port;
+                auto sink = pace::udp::bind({"127.0.0.1", port});
+                auto plaintext = pace::udp::bind({"127.0.0.1", 0});
+                pace::dns::options settings;
+                settings.servers = "127.0.0.1";
+                settings.tries = 1;
+                settings.timeout = 400ms;
+                settings.upstream = pace::dns::dns_over_https(
+                    "https://localhost:" + std::to_string(port) + "/dns-query",
+                    std::move(trust),
+                    {.profile = opportunistic ? pace::dns::dot_profile::opportunistic : pace::dns::dot_profile::strict,
+                     .plaintext_port = plaintext.local_endpoint().port,
+                     .prefer_http3 = true}
+                );
+                pace::dns::resolver resolver(pace::this_context(), settings);
+                unsigned encrypted = 0, plain = 0;
+                const auto handler = pace::http::make_handler(
+                    [&](const pace::http::request& request)
+                    {
+                        ++encrypted;
+                        std::string name;
+                        return pace::http::response{
+                            .body = encrypted_answer(request.body, name),
+                            .content_type = "application/dns-message"
+                        };
+                    }
+                );
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(nameserver(plaintext, plain));
+                        (void)group.spawn(
+                            [&]() -> pace::task<void>
+                            {
+                                auto socket = co_await tcp.accept();
+                                pace::tls::stream secure(std::move(socket), security);
+                                co_await secure.handshake();
+                                co_await pace::http2::serve_connection(std::move(secure), handler);
+                            }
+                        );
+                        co_await check_encrypted_answer(resolver, "address.pace.test.");
+                        require(encrypted == 1 && plain == 0, "DoH fell back despite available HTTP/2");
+                        require(!mutual_tls || tls12, "DoH ignored the TLS version limit");
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(2s)}
+                );
+            }
+        );
+    }
+}
+#endif
+
+#if defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP3) && defined(PACE_QUIC_NATIVE)
+TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto identity = dot_identity();
+            identity.alpn = {"h3"};
+            pace::quic::context limited(pace::quic::role::server, identity);
+            pace::quic::quic_driver::limit_initial_streams(limited, 64, 0);
+            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, limited);
+            const auto port = listener.local_endpoint().port;
+            pace::dns::options settings;
+            settings.servers = "127.0.0.1";
+            settings.tries = 1;
+            settings.upstream = pace::dns::dns_over_https(
+                "https://localhost:" + std::to_string(port) + "/dns-query",
+                dot_trust(),
+                {.prefer_http3 = true}
+            );
+            pace::dns::resolver resolver(io, settings);
+            std::optional<pace::quic::connection> accepted;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto first =
+                        group.spawn([&]() -> pace::task<void> { accepted.emplace(co_await listener.accept()); });
+                    bool timed_out = false;
+                    try
+                    {
+                        co_await pace::with_deadline(
+                            pace::deadline::after(100ms),
+                            check_encrypted_answer(resolver, "first.pace.test.")
+                        );
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        timed_out = error.code() == std::errc::timed_out;
+                    }
+                    co_await first;
+                    require(timed_out && accepted, "did not cancel during HTTP/3 setup");
+                    pace::quic::quic_driver::limit_initial_streams(limited, 64, 64);
+                    const auto handler = pace::http::make_handler(
+                        [](const pace::http::request& request)
+                        {
+                            std::string name;
+                            return pace::http::response{
+                                .body = encrypted_answer(request.body, name),
+                                .content_type = "application/dns-message"
+                            };
+                        }
+                    );
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await listener.accept();
+                            co_await pace::http3::serve_connection(std::move(connection), handler);
+                        }
+                    );
+                    co_await check_encrypted_answer(resolver, "second.pace.test.");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(2s)}
+            );
+        }
+    );
+}
+#endif
+
+#if defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP3)
+TEST_CASE("DoH over HTTP/3 retries a refused POST with its original query")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto identity = dot_identity();
+            identity.alpn = {"h3"};
+            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+            const auto port = listener.local_endpoint().port;
+            pace::dns::options settings;
+            settings.servers = "127.0.0.1";
+            settings.tries = 1;
+            settings.upstream = pace::dns::dns_over_https(
+                "https://localhost:" + std::to_string(port) + "/dns-query",
+                dot_trust(),
+                {.prefer_http3 = true}
+            );
+            pace::dns::resolver resolver(io, settings);
+            const auto handler = pace::http::make_handler(
+                [](const pace::http::request& request)
+                {
+                    std::string name;
+                    require(request.method == "POST", "DoH changed the request method on retry");
+                    return pace::http::response{
+                        .body = encrypted_answer(request.body, name),
+                        .content_type = "application/dns-message"
+                    };
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto first = co_await listener.accept();
+                            std::vector<pace::quic::stream> controls;
+                            for (;;)
+                            {
+                                auto stream = co_await first.accept_stream();
+                                if (!stream.is_unidirectional())
+                                {
+                                    stream.reset(pace::http3::wire::request_rejected);
+                                    break;
+                                }
+                                controls.push_back(std::move(stream));
+                            }
+                            auto next = co_await listener.accept();
+                            co_await pace::http3::serve_connection(std::move(next), handler);
+                        }
+                    );
+                    co_await check_encrypted_answer(resolver, "retry.pace.test.");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_HAS_DOQ
+namespace
+{
+pace::task<void> serve_doq(pace::quic::stream& stream, bool bad_id, unsigned& early, bool finish = true)
+{
+    const auto prefix = co_await pace::read_exact(stream, 2);
+    const auto query = co_await pace::read_exact(stream, get16(prefix, 0));
+    std::array<std::byte, 1> extra{};
+    require(co_await stream.read_some(extra) == 0, "DoQ did not finish its query stream");
+    std::string name;
+    auto response = encrypted_answer(query, name);
+    if (stream.received_early_data())
+    {
+        ++early;
+    }
+    if (bad_id)
+    {
+        response[1] = 1;
+    }
+    std::string frame;
+    put16(frame, static_cast<unsigned>(response.size()));
+    frame += response;
+    co_await stream.write_all(pace::as_bytes(frame));
+    if (finish)
+    {
+        stream.finish_write();
+    }
+    if (!bad_id)
+    {
+        co_await stream.drain();
+    }
+}
+} // namespace
+
+TEST_CASE("DoQ multiplexes queries, renews idle connections and distinguishes malformed replies from resets")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto identity = dot_identity();
+            identity.alpn = {"doq"};
+            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+            pace::dns::options settings;
+            settings.tries = 1;
+            settings.tcp_idle_timeout = 60ms;
+            settings.servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+            settings.upstream = pace::dns::dns_over_quic("localhost", dot_trust());
+            pace::dns::resolver resolver(io, settings);
+            unsigned early = 0;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await listener.accept();
+                            // Both queries must arrive on the first connection before either is answered.
+                            auto first = co_await connection.accept_stream();
+                            auto second = co_await connection.accept_stream();
+                            auto sending = group.spawn(serve_doq(second, false, early));
+                            co_await serve_doq(first, false, early);
+                            co_await sending;
+                            auto next = co_await listener.accept();
+                            auto invalid = co_await next.accept_stream();
+                            co_await serve_doq(invalid, true, early);
+                            auto reset_peer = co_await listener.accept();
+                            auto reset_stream = co_await reset_peer.accept_stream();
+                            std::array<std::byte, 1024> scratch{};
+                            while (co_await reset_stream.read_some(scratch))
+                            {
+                                // Wait for the query FIN so the reset affects only the response.
+                            }
+                            reset_stream.reset(1);
+                            // Retain the connection while the client consumes the invalid response.
+                            co_await pace::sleep_for(1s);
+                        }
+                    );
+                    auto first = group.spawn(check_encrypted_answer(resolver, "first.pace.test."));
+                    co_await check_encrypted_answer(resolver, "second.pace.test.");
+                    co_await first;
+                    co_await pace::sleep_for(100ms);
+                    const auto rejected = [&](std::string name, std::error_code expected) -> pace::task<void>
+                    {
+                        try
+                        {
+                            (void)co_await resolver.query(std::move(name), pace::dns::record_type::a);
+                            throw std::runtime_error("DoQ accepted an invalid reply");
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            require(
+                                error.code() == expected,
+                                "DoQ returned the wrong error: " + error.code().message()
+                            );
+                        }
+                    };
+                    co_await rejected("wrong-id.pace.test.", {10, pace::dns::error_category()});
+                    co_await rejected("reset.pace.test.", std::make_error_code(std::errc::connection_reset));
+                    require(early == 0, "DoQ sent unconfigured early data");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(4s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("DoQ accepts a complete reply without FIN and replaces the connection")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto identity = dot_identity();
+            identity.alpn = {"doq"};
+            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+            pace::dns::options settings;
+            settings.tries = 1;
+            settings.timeout = 500ms;
+            settings.servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+            settings.upstream = pace::dns::dns_over_quic("localhost", dot_trust());
+            pace::dns::resolver resolver(io, settings);
+            unsigned early = 0;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto first = co_await listener.accept();
+                            auto delayed = co_await first.accept_stream();
+                            co_await serve_doq(delayed, false, early, false);
+                            auto next = co_await listener.accept();
+                            auto ready = co_await next.accept_stream();
+                            co_await serve_doq(ready, false, early);
+                        }
+                    );
+                    co_await check_encrypted_answer(resolver, "without-fin.pace.test.");
+                    co_await check_encrypted_answer(resolver, "new-peer.pace.test.");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(2s)}
+            );
+        }
+    );
+}
+
+#ifdef PACE_QUIC_NATIVE
+TEST_CASE("DoQ retries another server after the first peer closes while stream credit is unavailable")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto identity = dot_identity();
+            identity.alpn = {"doq"};
+            pace::quic::context limited(pace::quic::role::server, identity);
+            pace::quic::quic_driver::limit_initial_streams(limited, 0, 64);
+            auto first = pace::quic::listen(io, {"127.0.0.1", 0}, limited);
+            auto second = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+            pace::dns::options settings;
+            settings.tries = 1;
+            settings.servers = "127.0.0.1:" + std::to_string(first.local_endpoint().port)
+                               + ",127.0.0.1:" + std::to_string(second.local_endpoint().port);
+            settings.upstream = pace::dns::dns_over_quic("localhost", dot_trust());
+            pace::dns::resolver resolver(io, settings);
+            bool closed = false;
+            unsigned early = 0;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await first.accept();
+                            co_await pace::sleep_for(50ms);
+                            closed = true;
+                            connection.close();
+                        }
+                    );
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await second.accept();
+                            auto query = co_await connection.accept_stream();
+                            co_await serve_doq(query, false, early);
+                        }
+                    );
+                    co_await check_encrypted_answer(resolver, "second-server.pace.test.");
+                    require(closed, "did not exercise the peer close");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(2s)}
+            );
+        }
+    );
+}
+#endif
+
+#ifdef PACE_QUIC_NATIVE
+TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
+{
+    for (bool allow : {false, true})
+    {
+        pace::run(
+            [allow]() -> pace::task<void>
+            {
+                auto& io = pace::this_context();
+                auto identity = dot_identity();
+                auto trust = dot_trust();
+                identity.alpn = {"doq"};
+                identity.tickets = std::make_shared<pace::tls::ticket_keys>();
+                identity.max_early_data = trust.max_early_data = 2048;
+                auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+                pace::dns::options settings;
+                settings.tries = 1;
+                settings.tcp_idle_timeout = 120ms;
+                settings.servers = "127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+                unsigned tickets = 0, early = 0;
+                trust.on_ticket = [&](auto) { ++tickets; };
+                settings.upstream = pace::dns::dns_over_quic("localhost", trust, {.allow_early_data = allow});
+                pace::dns::resolver resolver(io, settings);
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(
+                            [&]() -> pace::task<void>
+                            {
+                                for (int i = 0; i < (allow ? 3 : 2); ++i)
+                                {
+                                    auto connection = co_await listener.accept();
+                                    auto stream = co_await connection.accept_stream();
+                                    co_await serve_doq(stream, false, early);
+                                }
+                            }
+                        );
+                        co_await check_encrypted_answer(resolver, "initial.pace.test.");
+                        co_await pace::sleep_for(160ms);
+                        require(tickets != 0, "DoQ TLS ticket not received");
+                        co_await check_encrypted_answer(resolver, "resumed.pace.test.");
+                        require(early == static_cast<unsigned>(allow), "DoQ ignored its early data policy");
+                        if (allow)
+                        {
+                            co_await pace::sleep_for(160ms);
+                            require(tickets >= 2, "DoQ did not receive a ticket for the metaquery test");
+                            constexpr auto any = static_cast<pace::dns::record_type>(255);
+                            auto reply = co_await resolver.query("meta.pace.test.", any);
+                            require(
+                                reply.records.size() == 1 && reply.records.front().type == any && early == 1,
+                                "DoQ used 0-RTT for a metaquery"
+                            );
+                        }
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(4s)}
+                );
+            }
+        );
+    }
+}
+#endif
+#endif
+
+#if defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ)
+TEST_CASE("Opportunistic encrypted DNS reserves time for plaintext fallback")
+{
+    for (bool over_quic : {false, true})
+    {
+#ifndef PACE_HAS_DOQ
+        if (over_quic)
+        {
+            continue;
+        }
+#endif
+#if !defined(PACE_HAS_DOH) || !defined(PACE_HAS_HTTP2) || !defined(PACE_HAS_TLS)
+        if (!over_quic)
+        {
+            continue;
+        }
+#endif
+        pace::run(
+            [over_quic]() -> pace::task<void>
+            {
+                auto udp = pace::udp::bind({"127.0.0.1", 0});
+                auto dropped = pace::udp::bind({"127.0.0.1", 0});
+                // Keep the encrypted port open and silent, also on TCP for DoH.
+                auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+                const auto fallback = udp.local_endpoint().port;
+                pace::dns::options settings;
+                settings.tries = 1;
+                settings.timeout = 800ms;
+#ifdef PACE_HAS_DOQ
+                if (over_quic)
+                {
+                    settings.servers = "127.0.0.1:" + std::to_string(dropped.local_endpoint().port);
+                    settings.upstream = pace::dns::dns_over_quic(
+                        "localhost",
+                        dot_trust(),
+                        {.profile = pace::dns::dot_profile::opportunistic, .plaintext_port = fallback}
+                    );
+                }
+#endif
+#if defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+                if (!over_quic)
+                {
+                    const auto uri = "https://localhost:" + std::to_string(tcp.local_endpoint().port) + "/dns-query";
+                    settings.servers = "127.0.0.1";
+                    settings.upstream = pace::dns::dns_over_https(
+                        uri,
+                        dot_trust(),
+                        {.profile = pace::dns::dot_profile::opportunistic,
+                         .plaintext_port = fallback,
+                         .prefer_http3 = false}
+                    );
+                }
+#endif
+                pace::dns::resolver resolver(pace::this_context(), settings);
+                unsigned queries = 0;
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(nameserver(udp, queries));
+                        co_await check_encrypted_answer(resolver, "address.pace.test.");
+                        require(queries == 1, "opportunistic DNS did not fall back to plaintext once");
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(2s)}
+                );
+            }
+        );
+    }
 }
 #endif

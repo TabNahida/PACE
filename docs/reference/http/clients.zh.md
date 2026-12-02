@@ -1,4 +1,4 @@
-<!-- source-hash: 7eefcee9b333 -->
+<!-- source-hash: 52c96a5b1275 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -89,6 +89,49 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 
 对端通过 HTTP/2 的 `REFUSED_STREAM` 或 HTTP/3 的 `H3_REQUEST_REJECTED` 明确拒绝尚未处理的缓冲请求时，
 连接池也可重试一次。GOAWAY 拒绝已提交的请求时，调用会抛出 `http::request_refused`。
+
+### HTTP/3 发现与回退
+
+同时启用 `http3 = true` 和 `tls = true` 时，连接池可将使用任一 TCP 协议的直连 HTTPS 请求升级到 HTTP/3。
+通过认证的应答可用 `Alt-Svc` 通告 HTTP/3 替代服务，例如 `h3=":8443"; ma=600; persist=1`。
+下次请求可使用该 UDP 端口。替代服务也可指定其他主机。证书验证、TLS 服务器名称及 HTTP authority
+均使用原始源。经 Alt-Svc 替代服务发送的请求带有 `Alt-Used`，值为替代服务的 authority。
+
+缓存最多容纳 256 个源，每个源最多 8 项替代服务。同一 runtime 的客户端共享缓存，独立上下文内的客户端也共享缓存。
+`ma` 默认为 24 小时，并扣除应答的 `Age`。单独的 `clear` 列表项会清除该源的通告，例如在合并字段
+`h3=":8443", clear` 中。应用检测到网络变化时，在所属上下文调用 `client.notify_network_change()`，
+即可清除未设 `persist=1` 的通告，并重置退避和端点屏蔽状态。
+
+启用 DNS 时，连接池在新建直连前查询 HTTPS 记录，跟随一次 AliasMode，并按优先级考虑兼容的 ServiceMode 记录。
+各记录可为 HTTP/3、HTTP/2 或 HTTP/1.1 提供目标、端口、IPv4 和 IPv6 地址提示及 ALPN。
+除非设置了 `no-default-alpn`，服务记录的默认 ALPN 为 HTTP/1.1。AliasMode 目标若有 A 或 AAAA 地址，
+但没有 HTTPS 记录，连接池会使用这些地址、原始源的端口和默认的协议协商方式。
+`dns_config` 提供解析器选项。TLS 和 HTTP 仍使用 URL 中的源身份。
+
+原生 QUIC TLS 引擎继承 `tls_config` 的验证策略，包括信任库、证书固定或验证回调，并保留密钥日志和密钥交换配置。
+QUIC 要求 TLS 1.3。后端无法沿用该策略时，连接池继续使用 TCP，例如需要出示客户端证书时。
+可用 `http3_tls` 或 `quic_config` 单独指定 QUIC 策略，优先使用 `http3_tls`。
+
+如果所有可用 HTTPS 记录都提供 ECH，连接池要求 ECH 协商成功，只使用可应用 DNS ECHConfigList 的原生 TLS 路径。
+连接池的 TCP 适配器无法应用该配置，因此不会参与这类竞速或回退。`quic_config` 是不透明的配置对象。
+QUIC 需要应用 DNS 提供的 ECH 时，请让它继承信任配置，或设置 `http3_tls`。
+[RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
+
+已知路径时先启动 QUIC。QUIC 完成 TLS 握手并打开 HTTP/3 控制流和 QPACK 流后才能胜出，打开流的预算为
+`http3_race_delay` 和 50 毫秒中的较大值。等待 `http3_race_delay`（默认 250 毫秒）后启动 TCP，
+QUIC 提前失败时可立即转用 TCP。QUIC 失败会触发该源的退避，初始时间为 `http3_retry_delay`（默认 30 秒），
+连续失败时可翻倍，最高为初始间隔的 256 倍。退避结束后，已有的 TCP 连接继续处理请求，同时在后台尝试一次 DNS
+发现的 HTTP/3 路径。HTTP/3 连接就绪后重置退避，并可处理后续请求。
+
+升级后的 HTTP/3 连接失败时，连接池可通过 TCP 重试一次尚未发送的请求，也可重试已提交但未收到任何响应字节的幂等请求。
+Alt-Svc 或 DNS 发现的 HTTP/3 端点返回 421 时，连接池停用该连接，在 `http3_retry_delay` 期间跳过该端点，
+并通过原始源的默认路径重试一次幂等请求。两种重试均要求 TCP 能满足原始源的 ECH 要求。
+[RFC 9110 §15.5.20](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.20)
+
+设置 `auto_upgrade_http3 = false` 可关闭 HTTP/3 发现，仍可通过 ALPN 升级到 HTTP/2。
+`auto_upgrade = false` 关闭这两种升级。显式选择 HTTP/3 的请求直接使用 QUIC。
+HTTP/3 自动发现适用于直连 HTTPS。[RFC 7838](https://www.rfc-editor.org/rfc/rfc7838) ·
+[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)
 
 ## 通过代理复用连接
 

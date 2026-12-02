@@ -445,20 +445,44 @@ question encode(std::string_view name, record_type type, bool randomize_case, bo
     return q;
 }
 
-std::string dot_packet(const question& q)
+namespace
+{
+std::string padded_packet(const question& q, bool keepalive)
 {
     auto packet = q.packet;
-    // Replace the empty OPT RDLENGTH, then append Keepalive and Padding in that order.
+    // Replace the empty OPT RDLENGTH, then append the transport's EDNS options.
     packet.resize(packet.size() - 2);
     constexpr std::size_t block_size = 128;
-    const auto padding = (block_size - (packet.size() + 10) % block_size) % block_size;
-    append16(packet, static_cast<std::uint16_t>(8 + padding));
-    append16(packet, 11);
-    append16(packet, 0);
+    constexpr std::uint16_t option_size = 4;
+    const std::uint16_t options = keepalive ? 2 * option_size : option_size;
+    const auto padding = (block_size - (packet.size() + 2 + options) % block_size) % block_size;
+    append16(packet, static_cast<std::uint16_t>(options + padding));
+    if (keepalive)
+    {
+        append16(packet, 11);
+        append16(packet, 0);
+    }
     append16(packet, 12);
     append16(packet, static_cast<std::uint16_t>(padding));
     packet.append(padding, '\0');
     return packet;
+}
+} // namespace
+
+std::string dot_packet(const question& q)
+{
+    return padded_packet(q, true);
+}
+
+question encrypted_question(const question& q)
+{
+    question query{0, q.name, q.type, padded_packet(q, false), q.original_labels};
+    query.packet[0] = query.packet[1] = 0;
+    // These transports accept full-size messages. Some peers still use the advertised
+    // UDP payload size to cap replies on encrypted transports.
+    const auto udp_size = q.packet.size() - 8;
+    query.packet[udp_size] = query.packet[udp_size + 1] = static_cast<char>(0xff);
+    return query;
 }
 
 namespace
@@ -697,6 +721,10 @@ bool decode_into(message& m, std::string_view packet, const question* expected, 
                 {
                     const auto code = data.u16();
                     const auto length = data.u16();
+                    if (code == 11)
+                    {
+                        m.extension->has_keepalive = true;
+                    }
                     if (code == 11 && length == 2 && m.extension->version == 0)
                     {
                         m.extension->keepalive = data.u16();

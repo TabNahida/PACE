@@ -775,6 +775,26 @@
           "requires": null
         },
         {
+          "name": "pace::dns::dns_over_https",
+          "requires": "PACE_HAS_DOH"
+        },
+        {
+          "name": "pace::dns::dns_over_quic",
+          "requires": "PACE_HAS_DOQ"
+        },
+        {
+          "name": "pace::dns::doh_method",
+          "requires": "PACE_HAS_DOH"
+        },
+        {
+          "name": "pace::dns::doh_options",
+          "requires": "PACE_HAS_DOH"
+        },
+        {
+          "name": "pace::dns::doq_options",
+          "requires": "PACE_HAS_DOQ"
+        },
+        {
           "name": "pace::dns::dns_over_tls",
           "requires": "PACE_HAS_DNS_ENCRYPTED"
         },

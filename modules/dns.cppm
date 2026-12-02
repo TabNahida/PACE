@@ -21,6 +21,35 @@ using ::pace::dns::cache;
 } // namespace pace::dns
 #endif
 
+#if defined(PACE_HAS_DNS) && defined(PACE_HAS_DOH)
+export namespace pace::dns
+{
+using ::pace::dns::dns_over_https;
+} // namespace pace::dns
+#endif
+
+#if defined(PACE_HAS_DNS) && defined(PACE_HAS_DOQ)
+export namespace pace::dns
+{
+using ::pace::dns::dns_over_quic;
+} // namespace pace::dns
+#endif
+
+#if defined(PACE_HAS_DNS) && defined(PACE_HAS_DOH)
+export namespace pace::dns
+{
+using ::pace::dns::doh_method;
+using ::pace::dns::doh_options;
+} // namespace pace::dns
+#endif
+
+#if defined(PACE_HAS_DNS) && defined(PACE_HAS_DOQ)
+export namespace pace::dns
+{
+using ::pace::dns::doq_options;
+} // namespace pace::dns
+#endif
+
 #if defined(PACE_HAS_DNS) && defined(PACE_HAS_DNS_ENCRYPTED)
 export namespace pace::dns
 {

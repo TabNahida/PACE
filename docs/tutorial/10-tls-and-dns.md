@@ -147,4 +147,10 @@ Keep the same resolver for subsequent queries so they can reuse the TLS connecti
 The example uses strict privacy. The DNS reference also describes the explicit opportunistic profile.
 [DNS over TLS reference](../reference/dns/README.md#dns-over-tls)
 
+For DNS over HTTPS, enable `http2 = true, tls = true` and replace the upstream with
+`pace::dns::dns_over_https("https://resolver.example/dns-query{?dns}")`. Keep the numeric bootstrap address
+if your operator supplied one. With no addresses in `servers`, the first query resolves the HTTPS hostname in
+the background within the caller's deadline. Add `http3 = true` to try both encrypted transports.
+[DNS over HTTPS reference](../reference/dns/README.md#dns-over-https)
+
 Next: [11. WebSocket](11-websocket.md)

@@ -14,6 +14,19 @@
 - Enforce HTTP/3 priority stream limits, reserve a turn for waiting low-urgency responses, and normalize push ID errors.
 - Apply decoded QPACK limits before copying fields, reject acknowledgments for unwritten inserts, and confine local blocked-byte exhaustion to the affected stream. The nghttp3 fallback uses static QPACK in both directions.
 
+- Discover HTTP/3 alternatives through Alt-Svc and DNS HTTPS records in the unified HTTPS client.
+- Race QUIC and TCP/TLS handshakes, reuse the winning protocol and back off after QUIC failures.
+- Add DNS over HTTPS GET and POST over HTTP/2 and HTTP/3, with bootstrap addresses, connection reuse and HTTP freshness limits.
+- Add DNS over QUIC with a stream per query, connection reuse and opt-in replay-safe early data.
+- Add peer verification status accessors to TLS and QUIC client contexts.
+- Preserve applicable TCP TLS trust on automatic HTTP/3 upgrades and require ECH when all usable HTTPS records advertise it.
+- Honor DNS HTTPS bindings for TCP, probe HTTP/3 after backoff, and handle combined Alt-Svc clear and misdirected HTTP/3 routes.
+- Bound HTTP/3 setup and retry eligible requests on TCP when QUIC fails.
+- Race DoH transports, honor client certificates and TLS version selection over HTTP/2, and retry failed background bootstrap lookups.
+- Retry DoQ peer closes during stream opening and retire connections that omit FIN after a complete response.
+- Preserve buffered uploads on eligible HTTP/3 retries and retry an explicitly refused DoH query once.
+- Resume queued HTTP/3 requests when acknowledgments free a stream slot.
+
 ## 1.0.0-alpha.6 — 2026-12-02
 
 Sixth pre-release: HTTP semantics, native HTTP/2, the proxy module and the edge gateway (P7). HTTP/2 runs on PACE's

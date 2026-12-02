@@ -76,6 +76,7 @@ context::context(role mode)
 
 context::context(role mode, const tls::config& settings)
     : state_(std::make_shared<configuration>(settings, mode))
+    , verifies_peer_(!settings.insecure_skip_verify)
 {
     if (mode != role::server && mode != role::client)
     {
@@ -676,6 +677,12 @@ struct quic_driver
 
 namespace pace::quic
 {
+void quic_driver::limit_initial_streams(native::context& context, std::uint64_t bidi, std::uint64_t uni)
+{
+    context.state_->initial_bidi_streams = bidi;
+    context.state_->initial_uni_streams = uni;
+}
+
 void quic_driver::wake(native::connection& c)
 {
     native::quic_driver::wake(c);

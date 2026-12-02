@@ -1,4 +1,4 @@
-<!-- source-hash: 3c7272034787 -->
+<!-- source-hash: 67178fd5d3c5 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -143,3 +143,13 @@ pace::task<void> read_pages(pace::io_context& io, std::string origin)
     auto second = co_await client.get(origin + "/second");
 }
 ```
+
+## 使用 HTTP/3 通告
+
+在 HTTP/1 或 HTTP/2 之外，为包启用 `tls = true` 和 `http3 = true`。用同一个 `http::client`
+发送两次 HTTPS 请求。若首次应答包含 `Alt-Svc: h3=":443"; ma=600`，第二次请求即可尝试在 UDP 443 端口建立 QUIC。
+启用 DNS 后，若 HTTPS 记录通告 `h3`，首次请求也可以使用 QUIC。
+
+QUIC 默认先行 250 毫秒。若 UDP 报文被丢弃，客户端会启动 TCP/TLS，并使用先完成握手的连接。
+查看 `response.version` 即可得知请求使用的协议。用 `pool_options::http3_race_delay` 调整先行时间，
+或设 `auto_upgrade_http3 = false` 关闭发现。[客户端参考](../reference/http/clients.zh.md#http3-发现与回退)

@@ -1,4 +1,4 @@
-<!-- source-hash: 653ff0ca1282 -->
+<!-- source-hash: 736c0eda1a76 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -376,6 +376,8 @@ public:
   `connection::selected_protocol()` 读取结果。
 
 在第一个 `connection` 或 `listener` 使用之前完成 context 的全部配置，并且在它们存活期间不要再修改。
+
+`context::verifies_peer()` 返回该配置是否验证对端身份。
 
 ### `connection`
 

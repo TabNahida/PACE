@@ -1,8 +1,16 @@
 #include <pace/http/router.hpp>
 #include <pace/pace.hpp>
 #include "support/pace_test.hpp"
+#ifdef PACE_HAS_HTTP3
+#include "http3/backend.hpp"
+#include "quic/driver.hpp"
+#endif
+#if defined(PACE_HAS_DNS) && defined(PACE_HAS_HTTP3)
+#include "dns/wire.hpp"
+#endif
 
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 #include <thread>
 using namespace std::chrono_literals;
@@ -1076,4 +1084,840 @@ TEST_CASE("HTTPS pool redistributes a burst when ALPN selects HTTP/1.1")
         }
     );
 }
+#endif
+
+#if defined(PACE_HAS_HTTP_CLIENT) && defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP3) && defined(PACE_HAS_TLS)
+namespace
+{
+pace::http::pool_options upgrade_options(const char* ca = "ca.pem")
+{
+    const auto trust = (pace::test::certificates() / ca).string();
+    pace::http::pool_options options;
+    options.tls_config.emplace();
+    options.tls_config->load_verify_file(trust);
+    options.quic_config.emplace();
+    options.quic_config->load_verify_file(trust);
+    options.quic_config->set_alpn_protocols({"h3"});
+    return options;
+}
+
+void upgrade_server(pace::tls::context& server, const char* protocol = "http/1.1")
+{
+    const auto certs = pace::test::certificates();
+    server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+    server.set_alpn_protocols({protocol});
+}
+
+pace::quic::context upgrade_quic_server(
+    const char* certificate = "localhost.pem",
+    const char* key = "localhost-key.pem"
+)
+{
+    const auto certs = pace::test::certificates();
+    pace::quic::context server(pace::quic::role::server);
+    server.use_certificate_chain((certs / certificate).string(), (certs / key).string());
+    server.set_alpn_protocols({"h3"});
+    return server;
+}
+
+pace::task<void> check_protocol(pace::http::client& client, std::string url, std::string_view version)
+{
+    const auto response = co_await client.get(std::move(url));
+    require(response.version == version, "unexpected HTTP protocol: " + response.version);
+}
+} // namespace
+
+TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects clear and persist")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            pace::tls::context server(pace::tls::role::server);
+            upgrade_server(server);
+            auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+            auto h3_config = upgrade_quic_server();
+            auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, h3_config);
+            const auto url = "https://127.0.0.1:" + std::to_string(tcp.local_endpoint().port);
+            const auto authority = "127.0.0.1:" + std::to_string(quic.local_endpoint().port);
+            const auto advertisement = "h2=\":1\", h3=\":" + std::to_string(quic.local_endpoint().port) + "\"";
+            unsigned h3_requests = 0;
+            const auto tcp_handler = pace::http::make_handler(
+                [&](const pace::http::request& request)
+                {
+                    auto reply = pace::http::text("tcp");
+                    if (request.target == "/advertise")
+                    {
+                        reply.headers.push_back({"alt-svc", advertisement + "; ma=20; persist=1"});
+                    }
+                    if (request.target == "/transient")
+                    {
+                        reply.headers.push_back({"alt-svc", advertisement + "; ma=20"});
+                    }
+                    if (request.target == "/aged")
+                    {
+                        reply.headers.push_back({"alt-svc", advertisement + "; ma=1"});
+                        reply.headers.push_back({"age", "1"});
+                    }
+                    return reply;
+                }
+            );
+            const auto h3_handler = pace::http::make_handler(
+                [&](const pace::http::request& request)
+                {
+                    ++h3_requests;
+                    require(request.header("alt-used") == authority, "Alt-Used did not name the alternative");
+                    auto reply = pace::http::text("quic");
+                    if (request.target == "/clear")
+                    {
+                        reply.headers.push_back({"alt-svc", advertisement + ", clear"});
+                    }
+                    else if (request.target == "/misdirected")
+                    {
+                        reply.status = 421;
+                        reply.headers.push_back({"alt-svc", advertisement});
+                    }
+                    return reply;
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http::serve(tcp, server, tcp_handler));
+                    unsigned handshakes = 0;
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (;;)
+                            {
+                                auto connection = co_await quic.accept();
+                                ++handshakes;
+                                (void)group.spawn(pace::http3::serve_connection(std::move(connection), h3_handler));
+                            }
+                        }
+                    );
+                    pace::http::client origin(io, upgrade_options());
+                    co_await check_protocol(origin, url + "/advertise", "HTTP/1.1");
+                    auto disabled = upgrade_options();
+                    disabled.auto_upgrade_http3 = false;
+                    pace::http::client http1(io, std::move(disabled));
+                    co_await check_protocol(http1, url + "/", "HTTP/1.1");
+                    auto global = upgrade_options();
+                    global.auto_upgrade = false;
+                    pace::http::client no_upgrades(io, std::move(global));
+                    co_await check_protocol(no_upgrades, url + "/", "HTTP/1.1");
+                    pace::http::client upgraded(io, upgrade_options());
+                    upgraded.notify_network_change();
+                    co_await check_protocol(upgraded, url + "/", "HTTP/3");
+                    const auto misdirected = co_await upgraded.get(url + "/misdirected");
+                    require(misdirected.body == "tcp" && handshakes == 1, "421 did not retry on the origin");
+                    co_await check_protocol(upgraded, url + "/advertise", "HTTP/1.1");
+                    upgraded.notify_network_change();
+                    co_await check_protocol(upgraded, url + "/clear", "HTTP/3");
+                    co_await check_protocol(upgraded, url + "/aged", "HTTP/1.1");
+                    co_await check_protocol(upgraded, url + "/transient", "HTTP/1.1");
+                    upgraded.notify_network_change();
+                    co_await check_protocol(upgraded, url + "/", "HTTP/1.1");
+                    require(h3_requests == 3, "requests ignored Alt-Svc age, clear or persist");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(4s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/3 upgrade falls back after UDP drops and retries only after origin backoff")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto options = upgrade_options();
+            constexpr auto head_start = 80ms;
+            options.http3_race_delay = head_start;
+            options.http3_retry_delay = 350ms;
+            pace::http::client client(io, std::move(options));
+            pace::tls::context server(pace::tls::role::server);
+#ifdef PACE_HAS_HTTP2
+            upgrade_server(server, "h2");
+            constexpr std::string_view tcp_version = "HTTP/2";
+#else
+            upgrade_server(server);
+            constexpr std::string_view tcp_version = "HTTP/1.1";
+#endif
+            auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+            auto sink = pace::udp::bind({"127.0.0.1", 0});
+            const auto url = "https://127.0.0.1:" + std::to_string(tcp.local_endpoint().port);
+            const auto alt = "h3=\":" + std::to_string(sink.local_endpoint().port) + "\"";
+            unsigned packets = 0;
+            unsigned accepts = 0;
+            std::chrono::steady_clock::time_point second_accept;
+            auto handler = pace::http::make_handler(
+                [&](const pace::http::request&)
+                {
+                    auto reply = pace::http::text("tcp");
+                    reply.headers.push_back({"alt-svc", alt});
+                    return reply;
+                }
+            );
+            auto serve_tcp = [&](pace::tcp::stream socket) -> pace::task<void>
+            {
+                pace::tls::stream stream(std::move(socket), server);
+                co_await stream.handshake();
+#ifdef PACE_HAS_HTTP2
+                co_await pace::http2::serve_connection(std::move(stream), handler);
+#else
+                co_await pace::http::serve_connection(std::move(stream), handler);
+#endif
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            std::array<std::byte, 2048> discard{};
+                            for (;;)
+                            {
+                                (void)co_await sink.receive_from(discard);
+                                ++packets;
+                            }
+                        }
+                    );
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            while (accepts < 2)
+                            {
+                                auto socket = co_await tcp.accept();
+                                if (++accepts == 2)
+                                {
+                                    second_accept = std::chrono::steady_clock::now();
+                                }
+                                (void)group.spawn(serve_tcp(std::move(socket)));
+                            }
+                        }
+                    );
+                    {
+                        pace::http::client publisher(io, upgrade_options());
+                        co_await check_protocol(publisher, url + "/", tcp_version);
+                    }
+                    const auto start = std::chrono::steady_clock::now();
+                    co_await check_protocol(client, url + "/", tcp_version);
+                    require(second_accept - start >= head_start, "TCP connected before the QUIC head start elapsed");
+                    const auto raced = packets;
+                    require(raced != 0, "QUIC was never tried");
+                    require(std::chrono::steady_clock::now() - start < 400ms, "QUIC delayed TCP fallback");
+                    co_await check_protocol(client, url + "/", tcp_version);
+                    require(packets == raced, "QUIC was tried during backoff");
+                    co_await pace::sleep_for(400ms);
+                    co_await check_protocol(client, url + "/", tcp_version);
+                    require(
+                        packets > raced && accepts == 2,
+                        "backoff did not expire or fallback opened a duplicate TCP connection"
+                    );
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(4s)}
+            );
+        }
+    );
+}
+
+#ifdef PACE_HAS_NATIVE_TLS
+TEST_CASE("HTTP/3 upgrade inherits the TCP application's root store")
+{
+    for (bool matching_root : {true, false})
+    {
+        pace::run(
+            [matching_root]() -> pace::task<void>
+            {
+                auto& io = pace::this_context();
+                pace::tls::context security(pace::tls::role::server);
+                upgrade_server(security);
+                auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+                auto h3_config =
+                    matching_root ? upgrade_quic_server() : upgrade_quic_server("ocsp-localhost-chain.pem");
+                auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, h3_config);
+                const auto url = "https://127.0.0.1:" + std::to_string(tcp.local_endpoint().port);
+                const auto alt = "h3=\":" + std::to_string(quic.local_endpoint().port) + "\"";
+                const auto h1 = pace::http::make_handler(
+                    [&]
+                    {
+                        auto reply = pace::http::text("origin");
+                        reply.headers.push_back({"alt-svc", alt});
+                        return reply;
+                    }
+                );
+                const auto h3 = pace::http::make_handler([] { return pace::http::text("alternative"); });
+                pace::http::pool_options options;
+                options.tls_config.emplace(pace::tls::role::client, pace::tls::trust_source::application);
+                options.tls_config->load_verify_file((pace::test::certificates() / "ca.pem").string());
+                pace::http::client client(io, std::move(options));
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(pace::http::serve(tcp, security, h1));
+                        (void)group.spawn(
+                            [&]() -> pace::task<void>
+                            {
+                                try
+                                {
+                                    auto connection = co_await quic.accept();
+                                    require(matching_root, "HTTP/3 accepted a certificate from another root");
+                                    co_await pace::http3::serve_connection(std::move(connection), h3);
+                                }
+                                catch (const std::system_error&)
+                                {
+                                    if (matching_root)
+                                    {
+                                        throw;
+                                    }
+                                }
+                            }
+                        );
+                        co_await check_protocol(client, url, "HTTP/1.1");
+                        co_await check_protocol(client, url, matching_root ? "HTTP/3" : "HTTP/1.1");
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(3s)}
+                );
+            }
+        );
+    }
+}
+#endif
+
+TEST_CASE("HTTP/3 upgrade distinguishes refused requests and stream errors from connection failures")
+{
+    enum class outcome
+    {
+        no_stream_credit,
+        closed_get,
+        closed_post,
+        closed_put,
+        partial_reply,
+        stream_error,
+        refused
+    };
+    for (const auto failure :
+         {outcome::no_stream_credit,
+          outcome::closed_get,
+          outcome::closed_post,
+          outcome::closed_put,
+          outcome::partial_reply,
+          outcome::stream_error,
+          outcome::refused})
+    {
+#ifndef PACE_QUIC_NATIVE
+        if (failure == outcome::no_stream_credit)
+        {
+            continue;
+        }
+#endif
+        pace::run(
+            [failure]() -> pace::task<void>
+            {
+                auto& io = pace::this_context();
+                auto options = upgrade_options();
+                options.http3_race_delay = failure == outcome::refused ? 250ms : 80ms;
+                pace::http::client client(io, std::move(options));
+                pace::tls::context server(pace::tls::role::server);
+                upgrade_server(server);
+                auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+                auto h3_security = upgrade_quic_server();
+#ifdef PACE_QUIC_NATIVE
+                if (failure == outcome::no_stream_credit)
+                {
+                    pace::quic::quic_driver::limit_initial_streams(h3_security, 64, 0);
+                }
+#endif
+                auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, h3_security);
+                const auto url = "https://127.0.0.1:" + std::to_string(tcp.local_endpoint().port);
+                const auto advertisement = "h3=\":" + std::to_string(quic.local_endpoint().port) + "\"";
+                unsigned tcp_requests = 0;
+                bool submitted = false;
+                const auto handler = pace::http::make_handler(
+                    [&](const pace::http::request& request)
+                    {
+                        ++tcp_requests;
+                        auto reply = pace::http::text(request.body);
+                        reply.headers.push_back({"alt-svc", advertisement});
+                        return reply;
+                    }
+                );
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(pace::http::serve(tcp, server, handler));
+                        (void)group.spawn(
+                            [&]() -> pace::task<void>
+                            {
+                                auto connection = co_await quic.accept();
+                                if (failure == outcome::no_stream_credit)
+                                {
+                                    co_await pace::sleep_for(2s);
+                                    co_return;
+                                }
+                                std::vector<pace::quic::stream> controls;
+                                for (;;)
+                                {
+                                    auto stream = co_await connection.accept_stream();
+                                    if (stream.is_unidirectional())
+                                    {
+                                        controls.push_back(std::move(stream));
+                                        continue;
+                                    }
+                                    std::array<std::byte, 1> first{};
+                                    submitted = co_await stream.read_some(first) == 1;
+                                    if (failure == outcome::stream_error || failure == outcome::refused)
+                                    {
+                                        const auto code = failure == outcome::refused
+                                                              ? pace::http3::wire::request_rejected
+                                                              : pace::http3::wire::request_cancelled;
+                                        if (failure == outcome::refused
+                                            || !pace::quic::quic_driver::stop_read(stream, code))
+                                        {
+                                            stream.reset(code);
+                                        }
+                                        auto next = co_await quic.accept();
+                                        co_await pace::http3::serve_connection(
+                                            std::move(next),
+                                            pace::http::make_handler([](const pace::http::request& request)
+                                                                     { return pace::http::text(request.body); })
+                                        );
+                                    }
+                                    else
+                                    {
+                                        if (failure == outcome::partial_reply)
+                                        {
+                                            // Send the HEADERS frame type without a length or header block.
+                                            const std::array header{std::byte{1}};
+                                            co_await stream.write_all(header);
+                                            co_await stream.drain();
+                                            co_await pace::sleep_for(20ms);
+                                        }
+                                        connection.close(0x102);
+                                    }
+                                    co_return;
+                                }
+                            }
+                        );
+                        co_await check_protocol(client, url, "HTTP/1.1");
+                        if (failure == outcome::closed_post || failure == outcome::partial_reply)
+                        {
+                            bool failed = false;
+                            try
+                            {
+                                if (failure == outcome::closed_post)
+                                {
+                                    (void)co_await client.post(url, "once");
+                                }
+                                else
+                                {
+                                    (void)co_await client.get(url);
+                                }
+                            }
+                            catch (const std::exception&)
+                            {
+                                failed = true;
+                            }
+                            require(failed && submitted && tcp_requests == 1, "request was unexpectedly replayed");
+                        }
+                        else if (failure == outcome::closed_put)
+                        {
+                            const auto reply = co_await client.fetch(url, {.method = "PUT", .body = "replay me"});
+                            require(
+                                reply.version == "HTTP/1.1" && reply.body == "replay me",
+                                "PUT lost its replay body"
+                            );
+                            require(submitted && tcp_requests == 2, "PUT was not submitted on both transports");
+                        }
+                        else if (failure == outcome::stream_error)
+                        {
+                            bool failed = false;
+                            try
+                            {
+                                (void)co_await client.fetch(
+                                    url,
+                                    {.method = "PUT", .body = std::string(std::size_t{512} * 1024, 'x')}
+                                );
+                            }
+                            catch (const pace::http::protocol_error&)
+                            {
+                                failed = true;
+                            }
+                            require(failed && submitted && tcp_requests == 1, "stream error triggered TCP replay");
+                        }
+                        else if (failure == outcome::refused)
+                        {
+                            const auto reply = co_await client.post(url, "retry refused request");
+                            require(reply.body == "retry refused request", "refused POST lost its replay body");
+                            require(reply.version == "HTTP/3", "refusal retried with " + reply.version);
+                            require(submitted && tcp_requests == 1, "refusal triggered TCP fallback");
+                        }
+                        else
+                        {
+                            co_await check_protocol(client, url, "HTTP/1.1");
+                            require(
+                                submitted == (failure == outcome::closed_get) && tcp_requests == 2,
+                                "HTTP/3 did not fall back"
+                            );
+                        }
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(3s)}
+                );
+            }
+        );
+    }
+}
+
+#ifdef PACE_HAS_DNS
+namespace
+{
+void dns_service_record(std::string& reply, std::string value)
+{
+    reply.append("\xc0\x0c", 2);
+    pace::dns::wire::append16(reply, 65);
+    pace::dns::wire::append16(reply, 1);
+    reply.append("\0\0\0\x3c", 4);
+    pace::dns::wire::append16(reply, static_cast<std::uint16_t>(value.size()));
+    reply += value;
+}
+
+pace::task<void> https_fixture(
+    pace::udp::socket& socket,
+    std::string owner,
+    std::uint16_t port,
+    unsigned& looked_up,
+    std::string ech,
+    std::string alpn = "h3",
+    bool alias_only = false,
+    bool origin_address = false
+)
+{
+    using namespace pace::dns;
+    std::array<std::byte, 1024> bytes{};
+    for (;;)
+    {
+        const auto request = co_await socket.receive_from(bytes);
+        const std::string_view packet(reinterpret_cast<const char*>(bytes.data()), request.size);
+        auto question = std::string(packet);
+        question[2] = static_cast<char>(0x81);
+        const auto query = wire::decode(question);
+        auto reply = wire::encode(query.name, query.type, false, false).packet;
+        reply[0] = packet[0];
+        reply[1] = packet[1];
+        reply[2] = static_cast<char>(0x81);
+        if (query.type == record_type::https && query.name == owner)
+        {
+            ++looked_up;
+            reply[7] = 1;
+            std::string alias(
+                "\0\0\x3svc\x7"
+                "example\0",
+                15
+            );
+            dns_service_record(reply, std::move(alias));
+        }
+        if (query.type == record_type::https && query.name == "svc.example" && !alias_only)
+        {
+            ++looked_up;
+            reply[7] = 2;
+            // Incompatible higher-priority record, with an unknown mandatory key.
+            std::string unknown("\0\1\0\0\0\0\2\0\x64\0\1\0\3\2h3", 16);
+            unknown.append("\0\x64\0\0", 4);
+            dns_service_record(reply, std::move(unknown));
+            std::string service("\0\2\0", 3);
+            wire::append16(service, 1);
+            wire::append16(service, static_cast<std::uint16_t>(alpn.size() + 1));
+            service += static_cast<char>(alpn.size());
+            service += alpn;
+            service.append("\0\2\0\0\0\3\0\2", 8);
+            wire::append16(service, port);
+            service.append("\0\4\0\4\x7f\0\0\1", 8);
+            if (!ech.empty())
+            {
+                wire::append16(service, 5);
+                wire::append16(service, static_cast<std::uint16_t>(ech.size()));
+                service += ech;
+            }
+            dns_service_record(reply, std::move(service));
+        }
+        if (query.type == record_type::a
+            && ((alias_only && query.name == "svc.example") || (origin_address && query.name == "a.example")))
+        {
+            reply[7] = 1;
+            reply.append("\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4\x7f\0\0\1", 16);
+        }
+        co_await socket.send_to(pace::as_bytes(reply), request.sender);
+    }
+}
+} // namespace
+
+TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first request")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto dns = pace::udp::bind({"127.0.0.1", 0});
+            auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+            std::string ech;
+            auto options = upgrade_options("sni-ca.pem");
+#ifdef PACE_HAS_NATIVE_TLS
+            const auto load = [](const char* name)
+            {
+                std::ifstream file(pace::test::certificates() / name, std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(file), {});
+            };
+            const auto key = load("a.example-key.pem");
+            pace::tls::config native;
+            native.identity = std::make_shared<pace::crypto::credentials>(
+                pace::crypto::certificates_from_pem(load("a.example.pem")),
+                pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
+            );
+            native.alpn = {"h3"};
+            native.decryption_keys = {
+                std::make_shared<pace::tls::ech_key>(17, "public.example", 64, std::array<std::uint8_t, 32>{})
+            };
+            const auto configs = pace::tls::ech_config_list(native.decryption_keys);
+            ech.assign(configs.begin(), configs.end());
+            const pace::quic::context security(pace::quic::role::server, native);
+            auto trust = std::make_shared<pace::crypto::trust_store>(false);
+            trust->add_root(pace::crypto::certificates_from_pem(load("sni-ca.pem")).front());
+            options.http3_tls.emplace().trust = std::move(trust);
+#else
+            auto security = upgrade_quic_server("a.example.pem", "a.example-key.pem");
+#endif
+            auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, security);
+            const auto port = std::to_string(tcp.local_endpoint().port);
+            const auto url = "https://a.example:" + port + "/";
+            options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            pace::http::client client(io, std::move(options));
+            unsigned queries = 0;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto handler = pace::http::make_handler(
+                        [&](const pace::http::request& request)
+                        {
+                            require(request.header("host") == "a.example:" + port, "HTTPS record rewrote the origin");
+                            return pace::http::text("ok");
+                        }
+                    );
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await quic.accept();
+#ifdef PACE_HAS_NATIVE_TLS
+                            require(connection.ech_accepted(), "HTTPS record ECH config was not used");
+#endif
+                            co_await pace::http3::serve_connection(std::move(connection), handler);
+                        }
+                    );
+                    (void)group.spawn(
+                        https_fixture(dns, "_" + port + "._https.a.example", quic.local_endpoint().port, queries, ech)
+                    );
+                    co_await check_protocol(client, url, "HTTP/3");
+                    require(queries == 2, "HTTPS AliasMode was not followed once");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTPS ServiceMode and an AliasMode address-only target route TCP with origin identity")
+{
+    for (bool alias_only : {false, true})
+    {
+        pace::run(
+            [alias_only]() -> pace::task<void>
+            {
+                auto& io = pace::this_context();
+                auto dns = pace::udp::bind({"127.0.0.1", 0});
+                auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+                auto unused = pace::tcp::listen({"127.0.0.1", 0});
+                const auto port = std::to_string((alias_only ? tcp : unused).local_endpoint().port);
+                const auto url = "https://a.example:" + port;
+                pace::tls::context security(pace::tls::role::server);
+                const auto certs = pace::test::certificates();
+                security.use_certificate_chain(
+                    (certs / "a.example.pem").string(),
+                    (certs / "a.example-key.pem").string()
+                );
+                security.set_alpn_protocols({"http/1.1"});
+                auto options = upgrade_options("sni-ca.pem");
+                options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+                pace::http::client client(io, std::move(options));
+                unsigned queries = 0;
+                const auto handler = pace::http::make_handler(
+                    [&](const pace::http::request& request)
+                    {
+                        require(request.header("host") == "a.example:" + port, "HTTPS RR changed the HTTP authority");
+                        return pace::http::text("bound");
+                    }
+                );
+                co_await pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(pace::http::serve(tcp, security, handler));
+                        (void)group.spawn(https_fixture(
+                            dns,
+                            "_" + port + "._https.a.example",
+                            tcp.local_endpoint().port,
+                            queries,
+                            "",
+                            "http/1.1",
+                            alias_only
+                        ));
+                        const auto response = co_await client.get(url);
+                        require(response.body == "bound", "did not connect to the HTTPS binding's TCP target");
+                        group.cancel();
+                    },
+                    {.deadline = pace::deadline::after(3s)}
+                );
+            }
+        );
+    }
+}
+
+TEST_CASE("An ECH-only HTTPS RRset prevents the origin TCP handshake")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto dns = pace::udp::bind({"127.0.0.1", 0});
+            auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+            auto sink = pace::udp::bind({"127.0.0.1", 0});
+            const auto port = std::to_string(tcp.local_endpoint().port);
+            auto options = upgrade_options("sni-ca.pem");
+            options.http3_race_delay = 20ms;
+            options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            pace::http::client client(io, std::move(options));
+            unsigned queries = 0;
+            bool dialed_tcp = false;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    // The list framing is valid. The opaque QUIC context cannot apply the ECHConfigList.
+                    const std::string ech("\0\5\xfe\x0d\0\1x", 7);
+                    (void)group.spawn(https_fixture(
+                        dns,
+                        "_" + port + "._https.a.example",
+                        sink.local_endpoint().port,
+                        queries,
+                        ech,
+                        "h3",
+                        false,
+                        true
+                    ));
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto socket = co_await tcp.accept();
+                            dialed_tcp = true;
+                        }
+                    );
+                    bool rejected = false;
+                    try
+                    {
+                        (void)co_await client.get("https://a.example:" + port);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        rejected = error.code() == std::errc::protocol_error;
+                    }
+                    require(rejected && queries == 2 && !dialed_tcp, "ECH binding allowed an origin TCP handshake");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(1s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresses it on 421")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto dns = pace::udp::bind({"127.0.0.1", 0});
+            auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+            auto sink = pace::udp::bind({"127.0.0.1", 0});
+            const auto udp_port = sink.local_endpoint().port;
+            const auto port = std::to_string(tcp.local_endpoint().port);
+            const auto url = "https://a.example:" + port;
+            const auto certs = pace::test::certificates();
+            pace::tls::context security(pace::tls::role::server);
+            security.use_certificate_chain((certs / "a.example.pem").string(), (certs / "a.example-key.pem").string());
+            security.set_alpn_protocols({"http/1.1"});
+            auto options = upgrade_options("sni-ca.pem");
+            options.http3_race_delay = 40ms;
+            options.http3_retry_delay = 150ms;
+            options.dns_config.servers = "127.0.0.1:" + std::to_string(dns.local_endpoint().port);
+            pace::http::client client(io, std::move(options));
+            unsigned queries = 0;
+            unsigned misdirected = 0;
+            auto h3_security = upgrade_quic_server("a.example.pem", "a.example-key.pem");
+            std::optional<pace::quic::listener> quic;
+            const auto h1 = pace::http::make_handler([] { return pace::http::text("origin"); });
+            const auto h3 = pace::http::make_handler(
+                [&](const pace::http::request& request)
+                {
+                    require(request.header("alt-used").empty(), "DNS route sent Alt-Used");
+                    auto reply = pace::http::text("alternative");
+                    if (request.target == "/misdirected")
+                    {
+                        ++misdirected;
+                        reply.status = 421;
+                    }
+                    return reply;
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http::serve(tcp, security, h1));
+                    (void)group.spawn(
+                        https_fixture(dns, "_" + port + "._https.a.example", udp_port, queries, "", "h3", false, true)
+                    );
+                    co_await check_protocol(client, url, "HTTP/1.1");
+                    sink.close();
+                    quic.emplace(io, pace::udp::endpoint{"127.0.0.1", udp_port}, h3_security);
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await quic->accept();
+                            co_await pace::http3::serve_connection(std::move(connection), h3);
+                        }
+                    );
+                    co_await pace::sleep_for(200ms);
+                    co_await check_protocol(client, url, "HTTP/1.1");
+                    for (;;)
+                    {
+                        const auto response = co_await client.get(url);
+                        if (response.version == "HTTP/3")
+                        {
+                            break;
+                        }
+                        co_await pace::sleep_for(5ms);
+                    }
+                    co_await check_protocol(client, url + "/misdirected", "HTTP/1.1");
+                    co_await check_protocol(client, url + "/misdirected", "HTTP/1.1");
+                    require(misdirected == 1, "DNS route was reused after 421");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
+}
+#endif
 #endif

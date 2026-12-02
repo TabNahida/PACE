@@ -27,5 +27,46 @@ std::shared_ptr<const transport> dns_over_tls(
     dot_profile profile,
     std::uint16_t plaintext_port = 53
 );
+#ifdef PACE_HAS_DOH
+enum class doh_method
+{
+    get,
+    post
+};
+
+struct doh_options
+{
+    doh_method method = doh_method::post;
+    dot_profile profile = dot_profile::strict;
+    std::uint16_t plaintext_port = 53;
+    /// Race HTTP/3 against HTTP/2 when both are available. Reuse either protocol.
+    bool prefer_http3 = true;
+};
+
+/// DNS over HTTPS, authenticated against the template's HTTPS host.
+/// Without numeric options::servers, the system resolves this host once per transport configuration.
+std::shared_ptr<const transport> dns_over_https(
+    std::string uri_template,
+    tls::config configuration = {},
+    doh_options options = {}
+);
+#endif
+
+#ifdef PACE_HAS_DOQ
+struct doq_options
+{
+    dot_profile profile = dot_profile::strict;
+    std::uint16_t plaintext_port = 53;
+    /// Permit standard replay-safe DNS queries in 0-RTT with a suitable native TLS ticket.
+    bool allow_early_data = false;
+};
+
+/// DNS over QUIC. Supply numeric bootstrap servers in options::servers. An omitted port selects 853.
+std::shared_ptr<const transport> dns_over_quic(
+    std::string server_name,
+    tls::config configuration = {},
+    doq_options options = {}
+);
+#endif
 } // namespace pace::dns
 #endif

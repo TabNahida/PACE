@@ -119,6 +119,11 @@ struct address_race
         changed.try_send(1);
     }
 
+    io_context::timer_handle notify_at(clock_type::time_point when)
+    {
+        return io.call_at(when, [this] { changed.try_send(1); });
+    }
+
     task<Stream> run(task_group& group, const std::optional<result>& local)
     {
         if (local)
@@ -161,7 +166,7 @@ struct address_race
                     (void)group.spawn(attempt(std::move(addr)));
                     continue;
                 }
-                timer = io.call_at(when, [this] { changed.try_send(1); });
+                timer = notify_at(when);
             }
             else if (resolved[0] && resolved[1] && !connecting)
             {

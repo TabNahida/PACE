@@ -51,6 +51,14 @@ Windows. xmake's own repository still serves the 0.6 releases; the 1.0 recipe mo
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.
 
+Encrypted DNS requires `dns = true` and native TLS, enabled by `native_tls = true` or native QUIC.
+DoH adds `http2 = true, tls = true` or `http3 = true` (`PACE_HAS_DOH`). DoQ adds QUIC (`PACE_HAS_DOQ`).
+The unified client uses HTTP/3 discovery when both HTTP/3 and TCP TLS are built. Add `dns = true` to
+discover HTTP/3 and TCP routes through HTTPS records. Native QUIC TLS can inherit supported TCP TLS
+policies and apply DNS ECH. An ECH-only binding requires a compatible transport. With both HTTP versions
+built, DoH can race HTTP/3 against TLS over HTTP/2. HTTP/2 is required for DoH client certificates.
+See the [DNS](dns/README.md) and [client](http/clients.md) references.
+
 ## Overview
 
 PACE builds with [xmake](https://xmake.io) 2.9.8 or newer (CI uses 3.0.9 and 3.1.1). Options are set with
@@ -153,7 +161,7 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_http` | header-only | HTTP messages and router | `pace_runtime` | — |
 | `pace_tls` | static | TLS streams | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS resolver | `pace_net` | — |
-| `pace_dns_encrypted` | static | DNS over TLS client | `pace_dns`, `pace_tls_native` | — |
+| `pace_dns_encrypted` | static | DoT, DoH and DoQ clients | `pace_dns`, `pace_tls_native`, and the enabled HTTP/2 + TLS, HTTP/3 or QUIC transport | — |
 | `pace_quic` | static | QUIC (one backend) | `pace_net` | Native uses `pace_tls_native` and `pace_crypto`. The other backends use OpenSSL and optionally ngtcp2 |
 | `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | `http2_backend = "nghttp2"` |

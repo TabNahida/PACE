@@ -3,7 +3,7 @@
 
 namespace pace::quic
 {
-// Internal: lets a multiplexed protocol (HTTP/3) wake a connection's driver task.
+// Internal transport operations for multiplexed application protocols.
 struct quic_driver
 {
     template <class Handle>
@@ -104,6 +104,7 @@ struct quic_driver
     }
 
     static void wake(native::connection&);
+    static void limit_initial_streams(native::context&, std::uint64_t bidi, std::uint64_t uni);
 #else
     static auto accept(listener& l)
     {

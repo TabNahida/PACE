@@ -45,6 +45,7 @@ public:
     buffer sign(signature scheme, bytes message) const;
 
 private:
+    friend struct detail::provider_access;
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };

@@ -4,6 +4,7 @@
 #include <pace/quic/engine_impl.hpp>
 #endif
 #include <pace/runtime/ascii.hpp>
+#include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http/dispatch.hpp"
 #include "http/multiplex_fields.hpp"
@@ -129,6 +130,12 @@ struct stream_state
     bool incoming_complete = false, final_status = false, supplied = false;
     bool tunnel = false;
     bool replied = false, no_body = false, reset_pending = false, slot = false;
+
+    std::string_view output_body() const noexcept
+    {
+        // Keep the pooled request intact for a caller retry.
+        return job ? std::string_view(job->outgoing.body) : std::string_view(outgoing);
+    }
 };
 
 struct transport_state
@@ -502,7 +509,7 @@ struct session
             state.buffered = 0; // The batch result is still resident until the call completes.
             ++self.completed;
         }
-        else if (state.outgoing.empty() && state.trailers.empty())
+        else if (state.output_body().empty() && state.trailers.empty())
         {
             // There is no upload to finish. The driver still owns the stream
             // and waits for send completion before closing the connection.
@@ -596,7 +603,6 @@ struct session
             {
                 if (refused_request && !goaway && !state.flow)
                 {
-                    state.job->outgoing.body = std::move(state.outgoing);
                     state.job->refuse(failure);
                 }
                 else
@@ -705,19 +711,32 @@ struct session
             return {{}, nullptr, true};
         }
         state.supplied = true;
-        return {state.outgoing, state.trailers.empty() ? nullptr : &state.trailers, true};
+        return {state.output_body(), state.trailers.empty() ? nullptr : &state.trailers, true};
+    }
+
+    void bind_control(control_streams& controls)
+    {
+        std::array<int64_t, 3> ids{};
+        for (std::size_t i = 0; i < ids.size(); ++i)
+        {
+            ids[i] = static_cast<int64_t>(controls[i].id());
+            transports.try_emplace(ids[i], std::move(controls[i]));
+        }
+        engine.bind(ids);
     }
 
     task<void> initialize(transport_connection& connection)
     {
-        std::array<int64_t, 3> ids{};
-        for (auto& id : ids)
-        {
-            auto stream = co_await connection.open_stream(quic::stream_type::unidirectional);
-            id = static_cast<int64_t>(stream.id());
-            transports.try_emplace(id, std::move(stream));
-        }
-        engine.bind(ids);
+        auto controls = co_await open_streams(connection);
+        bind_control(controls);
+    }
+
+    static task<control_streams> open_streams(transport_connection& connection)
+    {
+        auto control = co_await connection.open_stream(quic::stream_type::unidirectional);
+        auto encoder = co_await connection.open_stream(quic::stream_type::unidirectional);
+        auto decoder = co_await connection.open_stream(quic::stream_type::unidirectional);
+        co_return control_streams{std::move(control), std::move(encoder), std::move(decoder)};
     }
 
     void validate_batch(const std::string& authority, const std::vector<http::request>& requests)
@@ -824,9 +843,12 @@ struct session
         state.job = job;
         state.flow = job ? job->flow : nullptr;
         state.request.method = request.method;
-        state.outgoing = std::move(request.body);
+        if (!job)
+        {
+            state.outgoing = std::move(request.body);
+        }
         add_headers(state.trailers, request.trailers, bounds, true);
-        engine.submit(id, headers, state.flow || !state.outgoing.empty() || !state.trailers.empty());
+        engine.submit(id, headers, state.flow || !state.output_body().empty() || !state.trailers.empty());
         if (const auto* field = headers.find("priority"); field != headers.end())
         {
             engine.submit_priority(id, field->value);
@@ -993,7 +1015,8 @@ struct session
             for (unsigned batch = 0; batch < 16; ++batch)
             {
                 std::span<char> input(bytes);
-                if (const auto found = streams.find(id); found != streams.end() && found->second.flow)
+                const auto found = streams.find(id);
+                if (found != streams.end() && found->second.flow)
                 {
                     input = input.first(input.size() - std::min(input.size(), found->second.flow->input.size()));
                     if (input.empty())
@@ -1005,6 +1028,10 @@ struct session
                 if (!size)
                 {
                     break;
+                }
+                if (*size && found != streams.end() && found->second.job)
+                {
+                    found->second.job->response_started = true;
                 }
                 const std::string_view received(bytes.data(), *size);
                 const auto consumed = engine.read(id, received, !*size);
@@ -1111,8 +1138,9 @@ struct session
         return retained;
     }
 
-    void acknowledge()
+    bool acknowledge()
     {
+        bool retired = false;
         for (auto it = transports.begin(); it != transports.end();)
         {
             auto& [id, transport] = *it;
@@ -1122,6 +1150,7 @@ struct session
                 {
                     engine.close(id, wire::no_error);
                     it = transports.erase(it);
+                    retired = true;
                     continue;
                 }
                 ++it;
@@ -1161,12 +1190,14 @@ struct session
                 }
                 engine.close(id, wire::no_error);
                 it = transports.erase(it);
+                retired = true;
             }
             else
             {
                 ++it;
             }
         }
+        return retired;
     }
 };
 
@@ -1243,7 +1274,7 @@ task<std::vector<http::response>> run_client(
                 progress = state.submit(transport, authority, requests, next) || progress;
             }
             progress = state.flush() || progress;
-            state.acknowledge();
+            progress = state.acknowledge() || progress;
             if (state.completed == state.responses.size() && (state.streams.empty() || rejected()))
             {
                 if (state.refused)
@@ -1430,7 +1461,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 dispatch->start(id, std::move(request), found->second.flow, std::exchange(found->second.buffered, 0));
             }
             progress = state.flush() || progress;
-            state.acknowledge();
+            progress = state.acknowledge() || progress;
             if (state.draining && state.drained())
             {
                 co_await close_drained(transport);
@@ -1499,7 +1530,12 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
 } // namespace
 
 template <class Transport>
-static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transport, limits bounds)
+static task<void> drive_pool_impl(
+    http::pool_connection& pool,
+    Transport& transport,
+    limits bounds,
+    control_streams* control = nullptr
+)
 {
     struct close_connection
     {
@@ -1522,7 +1558,14 @@ static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transp
 
     require_h3(transport);
     session state(false, bounds);
-    co_await state.initialize(transport);
+    if (control)
+    {
+        state.bind_control(*control);
+    }
+    else
+    {
+        co_await state.initialize(transport);
+    }
 
     const http::reset_pool_wake reset(pool);
 
@@ -1609,7 +1652,8 @@ static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transp
                 goaway_sent = true;
             }
             progress = state.flush() || progress;
-            state.acknowledge();
+            // Retiring a stream can free a slot for a queued request without more QUIC events.
+            progress = state.acknowledge() || progress;
             if (goaway_sent && state.drained())
             {
                 co_await close_drained(transport);
@@ -1635,6 +1679,26 @@ static task<void> drive_pool_impl(http::pool_connection& pool, Transport& transp
         close.code = error.code;
         throw;
     }
+}
+
+task<ready_transport> open_control_streams(transport_connection transport, deadline expires)
+{
+    try
+    {
+        require_h3(transport);
+        auto streams = co_await with_deadline(expires, session::open_streams(transport));
+        co_return ready_transport{std::move(transport), std::move(streams)};
+    }
+    catch (...)
+    {
+        transport.close(wire::no_error);
+        throw;
+    }
+}
+
+task<void> drive_pool(http::pool_connection& pool, ready_transport transport, limits bounds)
+{
+    co_await drive_pool_impl(pool, transport.connection, bounds, &transport.control);
 }
 
 task<void> drive_pool(http::pool_connection& pool, transport_connection transport, limits bounds)

@@ -827,6 +827,19 @@ void detail::provider_access::verify_server(
     }
 }
 
+std::shared_ptr<const trust_store> detail::provider_access::retain_trust_store(X509_STORE* source)
+{
+    auto trust = std::make_shared<trust_store>(false);
+    check(X509_STORE_up_ref(source) == 1);
+    trust->impl_->store.reset(source);
+    return trust;
+}
+
+EVP_PKEY* detail::provider_access::private_key(const credentials& identity)
+{
+    return identity.impl_->external ? nullptr : identity.impl_->key.get();
+}
+
 void detail::provider_access::add_system_roots(X509_STORE* target)
 {
     for (const auto& root : trust_store::system_default()->impl_->system)

@@ -54,7 +54,8 @@ void connection_state::start(std::string name)
     local.max_datagram_frame_size = owner->config->datagram_limit;
     local.max_data = connection_window;
     local.bidi_local = local.bidi_remote = local.uni = stream_window;
-    local.max_uni = local.max_bidi = 64;
+    local.max_bidi = owner->config->initial_bidi_streams;
+    local.max_uni = owner->config->initial_uni_streams;
     local.idle = static_cast<std::uint64_t>(owner->config->idle_timeout.count());
     local.grease = true;
     local.disable_migration = owner->config->disable_migration;

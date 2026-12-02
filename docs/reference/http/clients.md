@@ -104,6 +104,56 @@ A submitted request refused during GOAWAY surfaces as `http::request_refused`.
 For a single exchange, pass a protocol first, for example `http::get(http::protocol::http2, url)`. The same
 selector works with `post`, `fetch` and their `async_` forms. Blocking calls use the 30-second default deadline.
 
+### HTTP/3 discovery and fallback
+
+With `http3 = true` and `tls = true`, the pool can upgrade direct HTTPS requests using either TCP protocol.
+An authenticated response can advertise an HTTP/3 alternative in `Alt-Svc`, for example
+`h3=":8443"; ma=600; persist=1`. The next request can use that UDP port. The alternative can name another host.
+Certificate verification, TLS server name and HTTP authority still use the origin. Requests routed through
+an Alt-Svc alternative carry `Alt-Used` with the alternative authority.
+
+The cache holds at most 256 origins and eight alternatives per origin. Clients on a runtime or on the same
+standalone context share it. `ma` defaults to 24 hours and is reduced by the response's `Age`. A bare `clear`
+item removes the origin's advertisements, including in a combined field such as `h3=":8443", clear`.
+Call `client.notify_network_change()` on the owning context when the application detects a network change.
+This clears advertisements without `persist=1` and resets backoff and route suppression.
+
+With DNS enabled, the pool queries HTTPS records before dialing a new direct connection. It follows one
+AliasMode hop and considers compatible ServiceMode records in priority order. Each record can supply the
+target, port, IPv4 and IPv6 hints and ALPN for HTTP/3, HTTP/2 or HTTP/1.1. HTTP/1.1 is the default ALPN
+for service records unless `no-default-alpn` is present. If an AliasMode target has A or AAAA addresses and
+no HTTPS record, the pool uses those addresses with the origin's port and default protocol negotiation.
+`dns_config` supplies the resolver options. The URL origin still supplies the TLS and HTTP identity.
+
+The native QUIC TLS engine inherits verification from `tls_config`, including its trust store, pin or
+verification callback, and preserves key logging and key exchange policy. QUIC requires TLS 1.3. If the
+backend cannot carry that policy, for example when TCP presents a client certificate, the pool stays on
+TCP. Set `http3_tls` or `quic_config` to supply a separate QUIC policy. `http3_tls` takes precedence.
+
+When every usable HTTPS record supplies ECH, the pool requires ECH to succeed and uses only native TLS
+routes that can apply the DNS ECHConfigList. The pooled TCP adapter cannot apply it, so it is excluded
+from that race and from fallback. A QUIC context supplied through `quic_config` is opaque. Use inherited
+trust or `http3_tls` when QUIC must apply DNS ECH.
+[RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
+
+QUIC starts first when a route is known. It must establish TLS and open the HTTP/3 control and QPACK streams
+before winning. The stream setup budget is the greater of `http3_race_delay` and 50 ms. TCP starts after
+`http3_race_delay` (default 250 ms), or sooner if QUIC fails. QUIC failures start an origin-wide backoff of
+`http3_retry_delay` (default 30 s). Repeated failures can double it up to 256 times the initial interval.
+When backoff expires, a warm TCP pool keeps serving requests while one DNS HTTP/3 probe runs in the
+background. A ready HTTP/3 connection resets backoff and can serve subsequent requests.
+
+When an upgraded HTTP/3 connection fails, the pool can retry unsent requests once over TCP. It can also
+retry submitted idempotent requests if the stream received no response bytes. If an Alt-Svc or DNS HTTP/3
+endpoint returns 421, the pool retires the connection, suppresses the endpoint for `http3_retry_delay`
+and retries an idempotent request once on the origin's default route. Both retries require TCP to satisfy
+the origin's ECH requirement. [RFC 9110 §15.5.20](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.20)
+
+Set `auto_upgrade_http3 = false` to disable HTTP/3 discovery and keep the HTTP/2 ALPN behavior.
+`auto_upgrade = false` disables both upgrades. Explicit HTTP/3 requests connect directly by QUIC. Automatic HTTP/3
+discovery applies to direct HTTPS connections. [RFC 7838](https://www.rfc-editor.org/rfc/rfc7838) ·
+[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)
+
 ## Pooling through a proxy
 
 With `proxy = true`, set `http::pool_options::proxy` to a `proxy::chain`. The pool keeps its own copy. Set

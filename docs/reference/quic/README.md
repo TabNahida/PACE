@@ -433,6 +433,8 @@ The shared QUIC/TLS 1.3 configuration of one side. Copies are cheap and share on
 Configure a context completely before the first `connection` or `listener` uses it, and do not change it while
 any of them is alive.
 
+`context::verifies_peer()` reports whether the configuration checks the peer identity.
+
 ### `connection`
 
 ```cpp

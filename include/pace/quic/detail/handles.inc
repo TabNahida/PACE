@@ -34,6 +34,12 @@ public:
 #ifdef PACE_HAS_NATIVE_TLS
     context(role mode, const tls::config& settings);
 #endif
+    /// Whether the TLS configuration checks the peer identity.
+    bool verifies_peer() const noexcept
+    {
+        return verifies_peer_;
+    }
+
     /// Adds the PEM certificates in `path` to the trusted roots. Throws std::system_error(protocol_error).
     void load_verify_file(const std::string& path);
     /// Loads a PEM certificate chain and its unencrypted PEM private key (server side).
@@ -45,8 +51,10 @@ public:
 
 private:
     std::shared_ptr<configuration> state_;
+    bool verifies_peer_ = true;
     friend class connection;
     friend class listener;
+    friend struct ::pace::quic::quic_driver;
 };
 
 /// One QUIC stream of a connection. Move-only; the handle keeps its connection's state alive.

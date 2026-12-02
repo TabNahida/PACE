@@ -3,8 +3,20 @@
 #include "http/pool.hpp"
 #include "http/url.hpp"
 
+#include <array>
+
 namespace pace::http3
 {
+using control_streams = std::array<quic::stream, 3>;
+
+struct ready_transport
+{
+    transport_connection connection;
+    control_streams control;
+};
+
+task<ready_transport> open_control_streams(transport_connection transport, deadline expires);
+task<void> drive_pool(http::pool_connection& pool, ready_transport transport, limits bounds);
 task<void> drive_pool(http::pool_connection& pool, transport_connection transport, limits bounds);
 #ifdef PACE_HAS_PROXY
 task<void> drive_pool_proxied(

@@ -1415,6 +1415,7 @@ context::context(role mode)
 #ifdef PACE_HAS_NATIVE_TLS
 context::context(role mode, const tls::config& settings)
     : state_(std::make_shared<configuration>(mode, true))
+    , verifies_peer_(!settings.insecure_skip_verify)
 {
     state_->native = settings;
     set_alpn_protocols(settings.alpn.empty() ? std::vector<std::string>{"pace-quic"} : settings.alpn);

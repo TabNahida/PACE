@@ -7,6 +7,7 @@
 #include "net/socket_ops.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "tls/protocol_driver.hpp"
+#include "tls/wire.hpp"
 
 #ifdef PACE_HAS_TLS
 #include <algorithm>
@@ -35,7 +36,8 @@ namespace
 [[noreturn]] void tls_error(const char* operation, SSL* ssl = nullptr)
 {
     std::string message(operation);
-    if (ssl && SSL_get_verify_result(ssl) != X509_V_OK)
+    const bool bad_certificate = ssl && SSL_get_verify_result(ssl) != X509_V_OK;
+    if (bad_certificate)
     {
         message += ": ";
         message += X509_verify_cert_error_string(SSL_get_verify_result(ssl));
@@ -46,6 +48,10 @@ namespace
         ERR_error_string_n(code, text, sizeof(text));
         message += ": ";
         message += text;
+    }
+    if (bad_certificate)
+    {
+        wire::reject(message.c_str(), wire::alert_description::bad_certificate);
     }
     throw std::system_error(std::make_error_code(std::errc::protocol_error), message);
 }
@@ -506,6 +512,7 @@ struct context::implementation
     role mode;
     std::mutex mutex;
     bool frozen = false;
+    bool hybrid = true;
     std::vector<unsigned char> alpn;
     std::map<std::string, std::shared_ptr<implementation>, std::less<>> names;
     sni_policy missing = sni_policy::use_default;
@@ -856,6 +863,11 @@ void context::set_verify_callback(verification_callback verifier)
     impl_->set_verification(verification::callback);
 }
 
+bool context::verifies_peer() const noexcept
+{
+    return impl_ && impl_->verify != verification::insecure;
+}
+
 void context::insecure_skip_verify()
 {
     if (!impl_)
@@ -909,6 +921,106 @@ void context::use_certificate_chain(const std::string& certificate_chain_file, c
     }
 }
 
+#ifdef PACE_HAS_NATIVE_TLS
+std::optional<config> tls_driver::quic_settings(const context& source)
+{
+    if (!source.impl_)
+    {
+        return {};
+    }
+    auto& tcp = *source.impl_;
+    const std::scoped_lock lock(tcp.mutex);
+    const auto maximum = SSL_CTX_get_max_proto_version(tcp.handle.get());
+    const auto minimum = SSL_CTX_get_min_proto_version(tcp.handle.get());
+    // The native QUIC handshake currently cannot present a client certificate.
+    if (tcp.mode != role::client || SSL_CTX_get0_certificate(tcp.handle.get()) || (maximum && maximum < TLS1_3_VERSION)
+        || minimum > TLS1_3_VERSION)
+    {
+        return {};
+    }
+    tcp.frozen = true;
+    config result;
+    result.hybrid = tcp.hybrid;
+    result.key_log = tcp.key_log;
+    std::array<std::uint8_t, 32> pin{};
+    std::ranges::transform(tcp.pin, pin.begin(), [](std::byte value) { return std::to_integer<std::uint8_t>(value); });
+    switch (tcp.verify)
+    {
+        case verification::ca:
+            result.trust =
+                crypto::detail::provider_access::retain_trust_store(SSL_CTX_get_cert_store(tcp.handle.get()));
+            break;
+        case verification::certificate_pin:
+            result.certificate_pin = pin;
+            break;
+        case verification::spki_pin:
+            result.spki_pin = pin;
+            break;
+        case verification::callback:
+            result.verify_peer = [verify = tcp.verifier](const crypto::certificate_chain& certificates)
+            {
+                std::vector<std::string> chain;
+                chain.reserve(certificates.size());
+                for (const auto& certificate : certificates)
+                {
+                    chain.emplace_back(certificate.begin(), certificate.end());
+                }
+                return verify(chain);
+            };
+            break;
+        case verification::insecure:
+            result.insecure_skip_verify = true;
+            break;
+    }
+    return result;
+}
+
+void tls_driver::require_client_certificate_for_testing(context& target)
+{
+    auto* handle = target.impl_->handle.get();
+    SSL_CTX_set_verify(handle, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+    if (SSL_CTX_set_purpose(handle, X509_PURPOSE_ANY) != 1)
+    {
+        tls_error("set test certificate purpose");
+    }
+}
+
+void tls_driver::configure_client(context& target, const config& settings)
+{
+    auto* handle = target.impl_->handle.get();
+    if (settings.version != protocol_version::automatic)
+    {
+        const int version = settings.version == protocol_version::tls12 ? TLS1_2_VERSION : TLS1_3_VERSION;
+        if (SSL_CTX_set_min_proto_version(handle, version) != 1 || SSL_CTX_set_max_proto_version(handle, version) != 1)
+        {
+            tls_error("configure TLS version");
+        }
+    }
+    if (const auto& identity = settings.identity)
+    {
+        auto* key = crypto::detail::provider_access::private_key(*identity);
+        if (!key)
+        {
+            throw std::invalid_argument("this TLS adapter requires a client private key");
+        }
+        auto leaf = crypto::detail::parse_leaf(identity->chain());
+        if (SSL_CTX_use_certificate(handle, leaf.get()) != 1 || SSL_CTX_use_PrivateKey(handle, key) != 1
+            || SSL_CTX_check_private_key(handle) != 1)
+        {
+            tls_error("install TLS client identity");
+        }
+        for (auto entry = std::next(identity->chain().begin()); entry != identity->chain().end(); ++entry)
+        {
+            auto certificate = crypto::detail::parse_leaf({*entry});
+            if (SSL_CTX_add1_chain_cert(handle, certificate.get()) != 1)
+            {
+                tls_error("install TLS client chain");
+            }
+        }
+    }
+}
+#endif
+
 void context::set_hybrid_key_exchange(bool enabled)
 {
     if (!impl_)
@@ -918,6 +1030,7 @@ void context::set_hybrid_key_exchange(bool enabled)
     std::scoped_lock lock(impl_->mutex);
     impl_->check_mutable();
     impl_->configure_groups(enabled);
+    impl_->hybrid = enabled;
 }
 
 void context::set_key_log_callback(std::function<void(std::string_view)> callback)

@@ -76,6 +76,7 @@ context::context(role mode)
 
 context::context(role mode, const tls::config& settings)
     : state_(std::make_shared<configuration>(std::in_place_type<quic_ng::context>, mode, settings))
+    , verifies_peer_(!settings.insecure_skip_verify)
 {
 }
 

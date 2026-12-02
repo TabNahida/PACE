@@ -9,6 +9,9 @@
 #include <pace/proxy/chain.hpp>
 #endif
 #include <pace/net/tcp.hpp>
+#ifdef PACE_HAS_DNS
+#include <pace/dns/resolver.hpp>
+#endif
 #ifdef PACE_HAS_HTTP1
 #include <pace/http1/protocol.hpp>
 #endif
@@ -55,7 +58,7 @@ struct pool_options
     std::chrono::milliseconds idle_timeout{30000};
     /// Maximum idle connections across all origins in this client. Zero disables idle retention.
     std::size_t max_idle_connections = 16;
-    /// Allow TLS negotiation to upgrade the selected HTTP/1 protocol.
+    /// Allow automatic protocol upgrades.
     bool auto_upgrade = true;
     /// Allow ALPN to select HTTP/2 when both HTTP/1 and HTTP/2 are enabled.
     bool auto_upgrade_http2 = true;
@@ -65,10 +68,27 @@ struct pool_options
     /// Consult HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY for each origin.
     bool use_environment_proxy = false;
 #endif
+#ifdef PACE_HAS_HTTP3
+    /// Allow HTTPS to use HTTP/3 discovered through Alt-Svc or DNS.
+    bool auto_upgrade_http3 = true;
+    /// Delay before starting TCP while HTTP/3 connects and opens its control streams.
+    std::chrono::milliseconds http3_race_delay{250};
+    /// Initial period for bypassing an unreachable HTTP/3 service.
+    std::chrono::milliseconds http3_retry_delay{30000};
+#ifdef PACE_HAS_NATIVE_TLS
+    /// Native configuration for QUIC, including trust and optional ECH. Overrides quic_config.
+    std::optional<tls::config> http3_tls{};
+#endif
+#endif
+#ifdef PACE_HAS_DNS
+    /// Resolver settings for direct origin and service discovery.
+    dns::options dns_config{};
+#endif
 };
 
 /// Context-local pool. A call borrows the client and context through completion.
-/// The URL supplies scheme, authority and target. Requests are sent at most once.
+/// The URL supplies scheme, authority and target. Connection failures and HTTP/3 421 responses
+/// can retry idempotent requests.
 class client
 {
 public:
@@ -76,6 +96,12 @@ public:
     ~client();
     client(const client&) = delete;
     client& operator=(const client&) = delete;
+
+#ifdef PACE_HAS_HTTP3
+    /// Discard non-persistent Alt-Svc routes and reset HTTP/3 backoff for the runtime.
+    /// Call on the owning context when the application detects a network change.
+    void notify_network_change();
+#endif
 
     task<response> fetch(std::string url, request outgoing);
     task<response> get(std::string url);

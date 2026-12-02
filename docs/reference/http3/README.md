@@ -121,7 +121,8 @@ carry no message body. The server joins Cookie fields with `; ` before dispatch.
 ### `connection` and `request_stream`
 
 Construct `http3::connection` with an established QUIC connection, the request authority and optional limits.
-Independent `request(request)` calls can run concurrently on the connection's context. Supplying a
+Independent `request(request)` calls can run concurrently on the connection's context. The driver checks for queued
+requests as soon as QUIC acknowledgments free a stream slot. Supplying a
 `request_stream` starts its `upload` and `receive` callbacks concurrently. The upload callback returns
 an empty string at end of input. The receive callback gets the response head and a `body_reader`.
 The result contains the response metadata and trailers. If the upload length is known, set `content_length`.
@@ -232,6 +233,18 @@ verification callback, ECH, tickets and key log; its ALPN is replaced with `h3`.
 calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
 called inside a PACE context.
+
+### HTTP/3 with the unified client
+
+Use [`http::client`](../http/clients.md#http3-discovery-and-fallback) to discover HTTP/3 through Alt-Svc or
+HTTPS records. The pool races ready connections, so QUIC needs enough stream credit to open the control
+and QPACK streams. The native QUIC TLS backend inherits the TCP trust policy when it can apply the same
+settings. The pool uses TCP when it cannot carry the policy unless the caller supplies `http3_tls` or
+`quic_config`. DNS-only ECH bindings require an ECH-capable route. The pool authenticates alternatives
+using the original HTTPS host and can retry eligible requests on TCP after a QUIC failure or HTTP 421.
+[DNS over HTTPS](../dns/README.md#dns-over-https) also supports reusable HTTP/3 connections and limits
+the time spent waiting for initial stream credit.
+
 
 ## Errors
 

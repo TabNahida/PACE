@@ -97,16 +97,14 @@ if native_tls then
     table.insert(modules, "pace_tls_native")
 end
 if has_config("tls") then
-    module("tls", {files = "src/tls/tls.cpp", deps = {"net", "crypto"}, feature = "TLS"})
+    module("tls", {files = "src/tls/tls.cpp", deps = {"net", "crypto"},
+                   private_defines = when(native_tls, "PACE_HAS_NATIVE_TLS"), feature = "TLS"})
 end
 local proxy = has_config("proxy") or has_config("socks5_gssapi")
 if has_config("dns") or proxy then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, feature = "DNS",
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
                    syslinks = when(is_plat("windows", "mingw"), "iphlpapi", "advapi32")})
-end
-if has_config("dns") and has_config("native_tls") then
-    module("dns_encrypted", {files = "src/dns_encrypted/*.cpp", deps = {"dns", "tls_native"}, feature = "DNS_ENCRYPTED"})
 end
 if has_config("quic") or has_config("http3") then
     local ngtcp2 = get_config("quic_backend") == "ngtcp2"
@@ -167,6 +165,19 @@ if has_config("http_client") and (has_config("http1") or has_config("http2") or 
     module("http_client", {files = "src/http_client/*.cpp",
         deps = join({"http", "net"}, when(has_config("http1"), "http1"), when(has_config("http2"), "http2"),
                     when(has_config("http3"), "http3"), dns, tls, outbound), feature = "HTTP_CLIENT"})
+end
+if has_config("dns") and native_tls then
+    local doh_h2 = has_config("http2") and has_config("tls")
+    local doh_h3 = has_config("http3")
+    local doq = has_config("quic") or doh_h3
+    module("dns_encrypted", {
+        files = join({"src/dns_encrypted/dot.cpp"},
+                     when(doh_h2 or doh_h3, "src/dns_encrypted/doh.cpp"), when(doq, "src/dns_encrypted/doq.cpp")),
+        deps = join({"dns", "tls_native"}, when(doh_h2, "http2"), when(doh_h3, "http3"), when(doq, "quic")),
+        defines = join(when(doh_h2 or doh_h3, "PACE_HAS_DOH"), when(doq, "PACE_HAS_DOQ")),
+        private_defines = when(doh_h2, "PACE_DOH_HTTP2"),
+        feature = "DNS_ENCRYPTED",
+    })
 end
 if has_config("websocket") then
     module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, outbound, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")), feature = "WEBSOCKET"})

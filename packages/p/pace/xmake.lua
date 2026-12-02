@@ -97,14 +97,14 @@ package("pace")
             http1 = package:config("http1"),
             websocket = package:config("websocket"),
             quic = quic,
-            dns_encrypted = package:config("dns") and package:config("native_tls"),
+            dns_encrypted = package:config("dns") and native_tls,
             proxy = proxy,
             dns = package:config("dns") or proxy,
             tls = package:config("tls"),
             tls_native = native_tls,
             crypto = crypto,
         }
-        for _, name in ipairs({"module", "http_client", "websocket", "http1", "http3", "proxy", "http2", "quic", "dns_encrypted", "dns", "tls",
+        for _, name in ipairs({"module", "http_client", "websocket", "http1", "dns_encrypted", "http3", "proxy", "http2", "quic", "dns", "tls",
                                "tls_native", "crypto"}) do
             if enabled[name] then
                 package:add("links", "pace_" .. name)
@@ -113,6 +113,14 @@ package("pace")
                 elseif name ~= "module" then
                     package:add("defines", "PACE_HAS_" .. name:upper())
                 end
+            end
+        end
+        if enabled.dns_encrypted then
+            if enabled.http3 or (enabled.http2 and enabled.tls) then
+                package:add("defines", "PACE_HAS_DOH")
+            end
+            if quic then
+                package:add("defines", "PACE_HAS_DOQ")
             end
         end
         package:add("links", "pace_http", "pace_net", "pace_runtime")
