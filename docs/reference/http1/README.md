@@ -76,6 +76,7 @@ struct limits
     std::size_t max_chunk_line_bytes = 1024;
     std::size_t max_chunks = 65536;
     std::size_t max_informational_responses = 8;
+    std::optional<std::size_t> max_streamed_body_bytes{};
 };
 ```
 
@@ -86,7 +87,8 @@ memory, the number of connections or how long a connection lives (see the server
 | Member | Bounds | Role |
 |:--|:--|:--|
 | `max_header_bytes` | Start line and header fields, including the final empty line | Both |
-| `max_body_bytes` | The de-framed body, whether framed by Content-Length, chunks or the end of the connection | Both |
+| `max_body_bytes` | The de-framed buffered body, including Content-Length, chunked and EOF framing | Both |
+| `max_streamed_body_bytes` | Optional total bytes per direction on a streaming route, unset by default | Server |
 | `max_requests_per_connection` | Requests served on one connection; the last permitted response closes it | Server |
 | `max_header_fields` | Number of header fields | Both |
 | `max_trailer_bytes` | Trailer field lines and the final empty line | Both |

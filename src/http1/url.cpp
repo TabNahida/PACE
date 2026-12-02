@@ -37,9 +37,11 @@ task<response> send_url(
         throw std::system_error(std::make_error_code(std::errc::not_supported), "https URLs require PACE TLS support");
     }
 #endif
-    if (options.close_timeout.count() < 0)
+    if (options.close_timeout.count() < 0
+        || (options.close_policy != client_close_policy::no_wait
+            && options.close_policy != client_close_policy::graceful))
     {
-        throw std::invalid_argument("negative close timeout");
+        throw std::invalid_argument("invalid HTTP close options");
     }
     http_url::prepare_url_request(destination, outgoing);
 #ifdef PACE_HAS_TLS
@@ -88,9 +90,16 @@ task<response> send_url(
             h2.max_header_bytes = std::max<std::size_t>(1, bounds.max_header_bytes);
             h2.max_header_fields = std::max<std::size_t>(1, bounds.max_header_fields);
             h2.max_body_bytes = bounds.max_body_bytes;
+            h2.max_streamed_body_bytes = bounds.max_streamed_body_bytes;
+            h2.max_trailer_bytes = bounds.max_trailer_bytes;
+            h2.max_trailer_fields = bounds.max_trailer_fields;
+            h2.max_informational_responses = bounds.max_informational_responses;
             http2::connection connection(std::move(transport), destination.authority, h2);
             auto response = co_await connection.request(std::move(outgoing));
-            co_await connection.close_gracefully();
+            const auto timeout = options.close_policy == client_close_policy::graceful
+                                     ? options.close_timeout
+                                     : std::chrono::milliseconds::zero();
+            co_await connection.close_gracefully(timeout);
             co_return response;
         }
 #endif

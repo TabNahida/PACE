@@ -373,6 +373,12 @@ void hpack::require_table_update()
     require_update_ = signaled_capacity_ > limit_;
 }
 
+void hpack::decoder_limit(std::size_t limit)
+{
+    limit_ = limit;
+    require_table_update();
+}
+
 void hpack::encoder_limit(std::size_t limit)
 {
     if (capacity_ != limit)
@@ -422,7 +428,7 @@ void hpack::insert(const http::header_field& field, bool encoding)
     size_ += bytes;
 }
 
-std::optional<http::header_field> hpack::lookup(std::size_t index) const
+std::optional<hpack::field_key> hpack::lookup(std::size_t index) const
 {
     if (index == 0)
     {
@@ -431,12 +437,12 @@ std::optional<http::header_field> hpack::lookup(std::size_t index) const
     if (index < static_table.size())
     {
         const auto [name, value] = static_table[index];
-        return http::header_field{std::string(name), std::string(value)};
+        return field_key{name, value};
     }
     index -= static_table.size();
     if (index < entries_.size())
     {
-        return entries_[index];
+        return field_key{entries_[index].name, entries_[index].value};
     }
     return {};
 }
@@ -485,6 +491,7 @@ hpack_result hpack::decode(
             return {{}, hpack_error::invalid_encoding};
         }
         http::header_field field;
+        field.never_index = !indexed && !insert_field && (first & 16) != 0;
         if (*index != 0 || indexed)
         {
             auto entry = lookup(*index);
@@ -492,7 +499,15 @@ hpack_result hpack::decode(
             {
                 return {{}, hpack_error::invalid_encoding};
             }
-            field = std::move(*entry);
+            if (entry->name.size() > available || (indexed && entry->value.size() > available - entry->name.size()))
+            {
+                return {{}, hpack_error::header_limit};
+            }
+            field.name.assign(entry->name);
+            if (indexed)
+            {
+                field.value.assign(entry->value);
+            }
         }
         else if (const auto error = read_string(input, field.name, available); error != hpack_error::none)
         {
@@ -504,7 +519,6 @@ hpack_result hpack::decode(
         }
         if (!indexed)
         {
-            field.value.clear();
             if (const auto error = read_string(input, field.value, available - field.name.size());
                 error != hpack_error::none)
             {
@@ -542,7 +556,7 @@ std::string hpack::encode(const http::header_map& fields)
     }
     for (const auto& field : fields)
     {
-        const bool secret = sensitive(field.name);
+        const bool secret = field.never_index || sensitive(field.name);
         const auto name_index = static_name_index(field.name);
         std::size_t exact_index = 0;
         if (!secret && name_index != 0)

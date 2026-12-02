@@ -117,6 +117,16 @@ task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
 template <class Transport>
 task<void> drive_http1(pool_connection& pool, Transport transport, const pool_options& options)
 {
+    if (std::exchange(pool.negotiating, false))
+    {
+        pool.prune();
+        for (auto it = std::next(pool.jobs.begin(), pool.jobs.empty() ? 0 : 1); it != pool.jobs.end(); ++it)
+        {
+            (*it)->http1_fallback = true;
+            (*it)->reschedule = true;
+            (*it)->fail({});
+        }
+    }
     pool.serial_http1 = true;
     pool.capacity = 1;
     pool.request_limit = options.h1.max_requests_per_connection;
@@ -222,6 +232,7 @@ task<void> connect_and_drive(pool_connection& pool, const destination& url, cons
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2)
         if (upgrade && transport.selected_protocol() == "h2")
         {
+            pool.negotiating = false;
             pool.capacity = options.h2.max_concurrent_streams;
             pool.request_limit = options.h2.max_requests_per_connection;
             co_await http2::drive_pool(pool, std::move(transport), options.h2);
@@ -361,7 +372,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         }
     }
 
-    std::shared_ptr<pool_connection> acquire(const destination& url)
+    std::shared_ptr<pool_connection> acquire(const destination& url, bool http1_fallback)
     {
         auto host = ascii::to_lower(url.host);
         if (host.find(':') != std::string::npos)
@@ -375,7 +386,8 @@ struct client::impl : std::enable_shared_from_this<client::impl>
         {
             auto& pool = *it->second;
             pool.prune();
-            if (!pool.retired && pool.issued < pool.request_limit && pool.jobs.size() < pool.capacity)
+            if (!pool.retired && pool.issued < pool.request_limit && pool.jobs.size() < pool.capacity
+                && (!http1_fallback || !pool.negotiating || pool.jobs.empty()))
             {
                 return it->second;
             }
@@ -386,7 +398,8 @@ struct client::impl : std::enable_shared_from_this<client::impl>
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2)
         if (upgrade && url.secure)
         {
-            pool->capacity = options->h2.max_concurrent_streams;
+            pool->negotiating = true;
+            pool->capacity = http1_fallback ? 1 : options->h2.max_concurrent_streams;
             pool->request_limit = std::min(requests, options->h2.max_requests_per_connection);
         }
 #endif
@@ -436,10 +449,11 @@ task<response> client::fetch(std::string url, request outgoing)
     http_url::prepare_url_request(target, outgoing);
     outgoing.keep_alive = keep_alive;
     bool reassigned = false;
+    bool http1_fallback = false;
     for (;;)
     {
         auto job = std::make_shared<pool_request>(state_->io, std::move(outgoing), target.authority);
-        auto pool = state_->acquire(target);
+        auto pool = state_->acquire(target, http1_fallback);
         pool->jobs.push_back(job);
         pool->idle_timer.cancel();
         pool->idle_since.reset();
@@ -474,10 +488,11 @@ task<response> client::fetch(std::string url, request outgoing)
         }
         if (job->reschedule)
         {
-            if (std::exchange(reassigned, true))
+            if (!job->http1_fallback && std::exchange(reassigned, true))
             {
                 throw protocol_error("HTTP connection retired before request submission");
             }
+            http1_fallback = http1_fallback || job->http1_fallback;
             outgoing = std::move(job->outgoing);
             continue;
         }

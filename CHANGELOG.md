@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- HTTP/1, HTTP/2 and HTTP/3 support an optional per-direction total for streamed bodies. HTTP/2 WebSocket
+  tunnels can exceed the buffered-body limit, and an incomplete WebSocket close handshake cancels the tunnel.
+- HTTP/2 advertises larger configurable receive windows, returns streaming credit on consumption or discard,
+  and bounds buffered input across a connection. Oversized bodies and invalid trailers reset only their stream.
+- HTTP/2 sends bodyless streaming response heads while uploads continue, completes zero-credit uploads and
+  trailers, and prevents queued requests from opening after GOAWAY. Closing a retired connection cancels its driver.
+- HTTP/2 bounds queued control output and counts peer-induced resets. The native engine validates request URI
+  components, applies HPACK table limits at SETTINGS acknowledgment, and gives waiting DATA streams a turn.
+- HTTP/2 and HTTP/3 join Cookie fields and preserve the never-indexed flag when receiving and forwarding fields.
+- HTTPS pools redistribute queued requests after an HTTP/1 ALPN selection. One-shot HTTPS upgrades apply trailer
+  limits and the requested close policy.
+
 - HTTP/2 uses PACE's frame engine and HPACK by default, with bounded field sections, control-frame limits,
   SETTINGS timeouts and RFC 9218 response priorities. Select `http2_backend = "nghttp2"` to use nghttp2.
 - `http2::connection::request()` multiplexes buffered and duplex streaming requests on one connection.

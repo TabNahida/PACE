@@ -17,6 +17,8 @@ struct header_field
 {
     std::string name;
     std::string value;
+    /// Preserve the HPACK/QPACK never-indexed instruction when forwarding this field.
+    bool never_index = false;
 };
 
 /// Frequently used, pre-folded field names for lookup.

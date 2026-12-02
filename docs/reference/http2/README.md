@@ -73,7 +73,10 @@ the transport's `io_context`.
 Call `co_await connection.request(request)` for an owned response. Concurrent callers get independent
 streams on the same connection. Requests wait for an available stream slot, and cancelling one request
 resets its stream. The connection does not replay requests. `close_gracefully()` declines new work, waits
-for outstanding streams and sends GOAWAY. `close()` cancels outstanding calls and closes the connection.
+for outstanding streams and sends GOAWAY. Pass a timeout to control how long it waits for the transport
+peer after sending the local close. The default is 100 ms. Zero sends only the local close.
+`close()` cancels outstanding calls and closes the connection, including after a peer GOAWAY. GOAWAY
+fails requests whose HEADERS have yet to be sent and allows accepted streams to finish.
 
 For a streaming exchange, pass `request_stream` as the second argument:
 
@@ -99,7 +102,15 @@ callback returns.
 |:--|--:|:--|
 | `max_header_bytes` | 16 KiB | Name and value lengths plus 32 bytes per field, across initial fields, informational fields and trailers on a stream |
 | `max_header_fields` | 100 | Fields per stream |
-| `max_body_bytes` | 1 MiB | Body bytes on one stream in one direction, including streaming bodies. Zero allows empty bodies. |
+| `max_body_bytes` | 1 MiB | Buffered body bytes on one stream in one direction. Zero allows empty bodies. |
+| `max_streamed_body_bytes` | Unset | Optional total per direction for streamed bodies and CONNECT tunnels |
+| `initial_stream_receive_window` | 1 MiB | Initial DATA receive credit per stream, sent in SETTINGS |
+| `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
+| `max_buffered_body_bytes` | 8 MiB | Aggregate receive budget for buffered bodies on a connection |
+| `max_trailer_bytes`, `max_trailer_fields` | Unbounded individually | Additional inbound trailer bounds within the overall header budget |
+| `max_informational_responses` | Unbounded individually | Informational responses received before the final response on a stream |
+| `max_queued_control_frames` | 1,024 | Outstanding native control frames and nghttp2 ACKs |
+| `max_queued_output_bytes` | 256 KiB | Bytes queued by the native engine before transport batching |
 | `max_concurrent_streams` | 100 | Simultaneously open streams |
 | `max_requests_per_connection` | 1,000 | Requests accepted over a connection's lifetime |
 | `max_concurrent_handlers` | 100 | Handler tasks per server connection, also limited by `max_concurrent_streams` |
@@ -107,7 +118,7 @@ callback returns.
 | `max_header_block_frames` | 16 | HEADERS and CONTINUATION frames in one incoming field section |
 | `max_decoded_header_bytes` | 16 KiB | Decoded names and values in one field section |
 | `max_dynamic_table_bytes` | 4 KiB | HPACK dynamic table capacity. Zero disables it. |
-| `max_resets_per_window` | 100 | Received RST_STREAM frames |
+| `max_resets_per_window` | 100 | Received RST_STREAM frames and resets sent in response to peer errors |
 | `max_settings_per_window` | 32 | Received SETTINGS frames, including acknowledgments |
 | `max_pings_per_window` | 32 | Received PING frames, including acknowledgments |
 | `max_empty_frames_per_window` | 100 | Empty nonfinal DATA frames and unknown empty frames |
@@ -118,7 +129,17 @@ Stream and handler concurrency must be 1–10,000. Header, request, and field-se
 intervals must be positive. A zero frame-rate limit forbids that kind of received frame. The connection
 sends GOAWAY with `ENHANCE_YOUR_CALM` for abuse and `SETTINGS_TIMEOUT` for a missing SETTINGS
 acknowledgment. Dynamic table and decoded-header limits bound HPACK memory use. Both backends
-encode Authorization, Proxy-Authorization, Cookie and Set-Cookie as never-indexed literals.
+encode Authorization, Proxy-Authorization, Cookie, Set-Cookie and fields marked `header_field::never_index`
+as never-indexed literals. Both preserve the flag on receive.
+
+A receive window must fit in 31 bits. The connection window starts at 65,535 bytes or higher. Streaming
+DATA earns receive credit when the application consumes it or when the stream discards it. Buffered
+receives reserve bytes against the aggregate budget until the exchange completes or resets. An oversized
+body or invalid trailer resets its stream. The other streams can continue. Repeated requests beyond the
+lifetime request cap or a full control queue can end the connection.
+
+A streaming handler can publish a bodyless response, such as 204, before consuming the request. Its input
+reader remains usable until the upload ends.
 
 ### Message fields on HTTP/2
 
@@ -131,7 +152,8 @@ encode Authorization, Proxy-Authorization, Cookie and Set-Cookie as never-indexe
 - `Content-Length` and `Host` fields in `headers` are replaced by generated framing and the authority. A request's
   `Content-Type` header is kept; a response's comes from `response.content_type`.
 - Connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`) and a
-  `TE` other than `trailers` are rejected.
+  `TE` other than `trailers` are rejected. `TE: trailers` is permitted only in request headers.
+- The server joins received Cookie fields with `; ` before dispatch.
 - `request.keep_alive`, `request.chunked`, `response.close`, `response.chunked` and an outgoing `version` are
   ignored: HTTP/2 has its own framing and stream lifecycle. In particular `response.close` does not close the
   connection.
@@ -278,7 +300,8 @@ Use [`http::client`](../http/clients.md#per-origin-connections) to pool sessions
 
 The native scheduler applies RFC 9218 urgency `u=0` through `u=7` and incremental delivery `i` from
 the `Priority` field and incoming `PRIORITY_UPDATE` frames. The default urgency is 3. Equal-priority
-nonincremental bodies are sent in stream order, while incremental bodies share available credit.
+nonincremental bodies are sent in stream order, while incremental bodies share available credit. After
+every 64 KiB of DATA, the longest-waiting writable stream gets a frame.
 Legacy PRIORITY frames do not change scheduling.
 
 Servers advertise `SETTINGS_ENABLE_CONNECT_PROTOCOL`. To start a tunnel, use a streaming request with method
@@ -289,6 +312,12 @@ for an RFC 8441 example.
 
 HTTP/2 uses prior knowledge on cleartext TCP. HTTP/1.1 `Upgrade: h2c`, classic CONNECT, and server push are
 outside this API.
+
+## Local benchmark
+
+Build with `--protocol_benchmarks=y` and run `pace_protocol_multiplex --protocol h2 --rtt-ms 20` to add
+20 ms of loopback round-trip latency. Add `--h2-window 65535` to compare with 65,535-byte stream and
+connection windows.
 
 ## See also
 

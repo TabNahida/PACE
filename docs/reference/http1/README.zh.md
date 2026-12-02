@@ -1,4 +1,4 @@
-<!-- source-hash: 73728138bdab -->
+<!-- source-hash: 9822dd4dfd3c -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -70,6 +70,7 @@ struct limits
     std::size_t max_chunk_line_bytes = 1024;
     std::size_t max_chunks = 65536;
     std::size_t max_informational_responses = 8;
+    std::optional<std::size_t> max_streamed_body_bytes{};
 };
 ```
 
@@ -78,7 +79,8 @@ struct limits
 | 成员 | 限制对象 | 适用方 |
 |:--|:--|:--|
 | `max_header_bytes` | 起始行和头部字段，包括最后的空行 | 双方 |
-| `max_body_bytes` | 去除分帧后的正文，无论由 Content-Length、分块还是连接结束来界定 | 双方 |
+| `max_body_bytes` | 缓冲正文去除分帧后的字节数，涵盖 Content-Length、分块和连接结束 | 双方 |
+| `max_streamed_body_bytes` | 流式路由中每个方向的可选总字节上限，默认未设置 | 服务端 |
 | `max_requests_per_connection` | 一条连接上服务的请求数；最后一个允许的响应会关闭连接 | 服务器 |
 | `max_header_fields` | 头部字段个数 | 双方 |
 | `max_trailer_bytes` | trailer 字段行和最后的空行 | 双方 |

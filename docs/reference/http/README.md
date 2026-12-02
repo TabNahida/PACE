@@ -56,12 +56,14 @@ struct header_field
 {
     std::string name;
     std::string value;
+    bool never_index = false;
 };
 ```
 
 One header or trailer field. Both strings own their contents. Names keep the spelling they had on the wire or
-that the application gave them; HTTP/2 and HTTP/3 deliver lowercase names. Duplicate fields are kept as separate
-entries, in order; PACE never combines them.
+that the application gave them. HTTP/2 and HTTP/3 deliver lowercase names and combine request Cookie fields.
+Other duplicates remain in insertion order. HPACK and QPACK preserve `never_index` when receiving fields
+and honor it when sending. Copy the entire field to retain the flag when forwarding.
 
 ### `header_map`
 

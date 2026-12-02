@@ -1,4 +1,4 @@
-<!-- source-hash: f17c1d2a44e4 -->
+<!-- source-hash: 408884c2e62b -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -71,7 +71,9 @@ authority 包含主机和可选端口。所有操作都在传输层所属的 `io
 
 用 `co_await connection.request(request)` 取回完整响应。多个协程可以在同一连接上发起独立的流。
 请求等待可用的流名额，取消请求时只重置该流。连接不会重发请求。`close_gracefully()` 停止接受新请求，
-等待现有流结束后发送 GOAWAY。`close()` 取消未完成的请求并关闭连接。
+等待现有流结束后发送 GOAWAY。可传入超时时长，控制发出本地关闭后等待传输层对端的时间，默认 100 ms，
+零表示仅发出本地关闭。`close()` 会取消未完成的请求并关闭连接，收到对端 GOAWAY 后仍可调用。
+GOAWAY 使尚未发送 HEADERS 的请求失败，已接受的流可以完成。
 
 需要流式交换时，将 `request_stream` 作为第二个参数传入。
 
@@ -95,7 +97,15 @@ struct request_stream
 |:--|--:|:--|
 | `max_header_bytes` | 16 KiB | 单流的初始头部、信息性头部和尾部字段，按名称和值的长度之和加每字段 32 字节计算 |
 | `max_header_fields` | 100 | 单流字段数 |
-| `max_body_bytes` | 1 MiB | 单流单方向的正文总字节数，包括流式正文。0 只允许空正文。 |
+| `max_body_bytes` | 1 MiB | 单流单方向的缓冲正文。0 只允许空正文。 |
+| `max_streamed_body_bytes` | 未设置 | 流式正文和 CONNECT 隧道在每个方向的可选总上限 |
+| `initial_stream_receive_window` | 1 MiB | 每条流的初始 DATA 接收额度，通过 SETTINGS 通告 |
+| `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
+| `max_buffered_body_bytes` | 8 MiB | 单条连接接收缓冲正文的总预算 |
+| `max_trailer_bytes`、`max_trailer_fields` | 无单独限制 | 在总体字段预算内对接收尾字段的额外限制 |
+| `max_informational_responses` | 无单独限制 | 一条流在最终响应之前收到的信息性响应数 |
+| `max_queued_control_frames` | 1,024 | 原生后端待发的控制帧和 nghttp2 待发的 ACK |
+| `max_queued_output_bytes` | 256 KiB | 原生引擎在传输层批量写出之前的排队字节数 |
 | `max_concurrent_streams` | 100 | 同时打开的流数 |
 | `max_requests_per_connection` | 1,000 | 连接生命周期内接受的请求数 |
 | `max_concurrent_handlers` | 100 | 每条服务端连接的 handler 任务数，同时受 `max_concurrent_streams` 限制 |
@@ -103,7 +113,7 @@ struct request_stream
 | `max_header_block_frames` | 16 | 一段入站字段块中的 HEADERS 和 CONTINUATION 帧数 |
 | `max_decoded_header_bytes` | 16 KiB | 一段字段块解码后的名称和值的总字节数 |
 | `max_dynamic_table_bytes` | 4 KiB | HPACK 动态表容量。0 禁用动态表。 |
-| `max_resets_per_window` | 100 | 接收的 RST_STREAM 帧数 |
+| `max_resets_per_window` | 100 | 收到的 RST_STREAM，以及因对端错误而发送的重置帧 |
 | `max_settings_per_window` | 32 | 接收的 SETTINGS 帧数，包括确认帧 |
 | `max_pings_per_window` | 32 | 接收的 PING 帧数，包括确认帧 |
 | `max_empty_frames_per_window` | 100 | 空的非终止 DATA 帧和未知类型的空帧 |
@@ -113,7 +123,14 @@ struct request_stream
 流和 handler 的并发上限必须在 1–10,000 之间。头部、请求、字段块上限以及时间间隔必须大于零。
 帧频率上限为零时不允许接收该类帧。连接检测到滥用时发送带 `ENHANCE_YOUR_CALM` 的 GOAWAY，
 未收到 SETTINGS 确认时发送 `SETTINGS_TIMEOUT`。动态表和解码大小的上限共同限制 HPACK 内存占用。
-两个后端都以禁止索引的字面量形式编码 Authorization、Proxy-Authorization、Cookie 和 Set-Cookie。
+两个后端都以禁止索引的字面量形式编码 Authorization、Proxy-Authorization、Cookie、Set-Cookie 和
+设置了 `header_field::never_index` 的字段，并在接收时保留该标记。
+
+接收窗口必须能用 31 位表示。连接窗口最小为 65,535 字节。应用读取或流丢弃 DATA 后才返还流式正文的
+接收额度。缓冲正文占用连接总预算，直到交换完成或流被重置。正文超限或尾字段无效时只重置该流，
+其他流可以继续。反复超过连接请求总量上限，或控制帧队列已满，都可能导致连接关闭。
+
+流式处理器可在读完请求前发送 204 等无正文的响应，并继续读取输入直至上传结束。
 
 ### HTTP/2 上的消息字段
 
@@ -129,6 +146,7 @@ struct request_stream
 - `request.keep_alive`、`request.chunked`、`response.close`、`response.chunked` 以及发出消息的 `version` 都被忽略：
   HTTP/2 有自己的分帧和流生命周期。特别是 `response.close` 不会关闭连接。
 - 支持发送和接收 trailers。HEAD 请求以及 204、205、304 响应不带消息体。
+- `TE: trailers` 仅允许出现在请求头中。服务端在分派前用 `; ` 拼接收到的 Cookie 字段。
 
 ## 函数
 
@@ -258,7 +276,8 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 
 原生调度器从 `Priority` 字段和收到的 `PRIORITY_UPDATE` 帧读取 RFC 9218 的紧急程度
 `u=0` 至 `u=7` 和增量标志 `i`，默认紧急程度为 3。同优先级的非增量正文按流顺序发送，
-增量正文共享可用的流控额度。旧式 PRIORITY 帧不影响调度。
+增量正文共享可用的流控额度。每发送 64 KiB DATA，调度器会让等待最久且可写的流发送一帧。
+旧式 PRIORITY 帧不影响调度。
 
 服务端通告 `SETTINGS_ENABLE_CONNECT_PROTOCOL`。建立隧道时，使用流式 `CONNECT` 请求，
 填写目标路径和 `request.connect_protocol`。客户端收到对端的设置后才发送该请求。服务端应为目标路径注册
@@ -266,6 +285,11 @@ handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连�
 [WebSocket 传输](../websocket/README.zh.md#http2)中的 RFC 8441 用法。
 
 明文 TCP 使用基于先验知识的 HTTP/2。此 API 的范围不包括 HTTP/1.1 `Upgrade: h2c`、传统 CONNECT 和服务端推送。
+
+## 本地性能测试
+
+使用 `--protocol_benchmarks=y` 构建后，可通过 `pace_protocol_multiplex --protocol h2 --rtt-ms 20`
+给回环连接增加 20 ms 往返延迟。加上 `--h2-window 65535` 可对照使用 65,535 字节流窗口和连接窗口的结果。
 
 ## 参见
 

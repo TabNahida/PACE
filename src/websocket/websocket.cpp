@@ -372,6 +372,18 @@ head parse_head(std::string_view bytes)
 } // namespace
 
 #ifdef PACE_HAS_HTTP2
+namespace
+{
+class h2_tunnel_cancelled : public std::system_error
+{
+public:
+    h2_tunnel_cancelled()
+        : std::system_error(std::make_error_code(std::errc::operation_canceled))
+    {
+    }
+};
+} // namespace
+
 class h2_transport
 {
 public:
@@ -379,6 +391,7 @@ public:
         http::body_reader& reader,
         std::function<task<void>(std::string_view)> write,
         std::function<void()> finish,
+        bool& aborted,
         std::string subprotocol,
         cancellation_token parent
     )
@@ -386,6 +399,7 @@ public:
         , reader_(reader)
         , write_(std::move(write))
         , finish_(std::move(finish))
+        , aborted_(aborted)
         , protocol_(std::move(subprotocol))
         , stop_(parent.expires())
     {
@@ -411,6 +425,7 @@ public:
     {
         if (!std::exchange(closed_, true))
         {
+            aborted_ = !orderly_;
             stop_.request_cancellation();
             if (finish_)
             {
@@ -421,6 +436,7 @@ public:
 
     task<void> close_gracefully()
     {
+        orderly_ = true;
         close();
         co_return;
     }
@@ -451,11 +467,12 @@ private:
     http::body_reader& reader_;
     std::function<task<void>(std::string_view)> write_;
     std::function<void()> finish_;
+    bool& aborted_;
     std::string protocol_;
     cancellation_source stop_;
     std::string pending_;
     std::size_t offset_ = 0;
-    bool closed_ = false;
+    bool closed_ = false, orderly_ = false;
 };
 #endif
 
@@ -1570,16 +1587,34 @@ task<void> accept_http2_stream(
     }
     co_await writer.start(std::move(response));
     auto cancellation = co_await this_task::cancellation();
+    bool aborted = false;
     h2_transport transport(
         reader,
         [&writer](std::string_view bytes) { return writer.write(bytes); },
         {},
+        aborted,
         std::move(selected),
         std::move(cancellation)
     );
     http2_stream socket(std::move(transport), role::server, bounds);
-    co_await handle(socket);
+    std::exception_ptr failure;
+    try
+    {
+        co_await handle(socket);
+    }
+    catch (...)
+    {
+        failure = std::current_exception();
+    }
     socket.close();
+    if (aborted)
+    {
+        throw h2_tunnel_cancelled{};
+    }
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
 }
 } // namespace
 
@@ -1639,18 +1674,31 @@ task<void> connect_http2(
         }
         const auto send = [&](std::string_view bytes) -> task<void> { co_await outgoing.send(std::string(bytes)); };
         auto cancellation = co_await this_task::cancellation();
+        bool aborted = false;
         h2_transport transport(
             reader,
             send,
             [&] { outgoing.close(); },
+            aborted,
             selected.empty() ? std::string{} : selected.front(),
             std::move(cancellation)
         );
         http2_stream socket(std::move(transport), role::client, bounds);
         co_await handle(socket);
         socket.close();
+        if (aborted)
+        {
+            throw h2_tunnel_cancelled{};
+        }
     };
-    (void)co_await connection.request(std::move(request), std::move(body));
+    try
+    {
+        (void)co_await connection.request(std::move(request), std::move(body));
+    }
+    catch (const h2_tunnel_cancelled&)
+    {
+        co_return;
+    }
 }
 
 http::streaming_handler accept_http2(

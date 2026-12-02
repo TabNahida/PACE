@@ -17,13 +17,19 @@ struct stream_exchange
     std::string input, output;
     std::optional<response> head;
     std::optional<channel<response>> response_head;
-    std::size_t received = 0, credit = 0, offset = 0, remaining = 0;
+    std::size_t received = 0, credit = 0, offset = 0;
+    std::optional<std::size_t> remaining;
     std::optional<std::size_t> declared;
-    std::size_t limit;
+    std::optional<std::size_t> limit;
     bool eof = false, started = false, finished = false, suppress = false, resume = false, deferred = false,
          closed = false;
 
-    stream_exchange(io_context& io, streaming_handler route, std::function<void()> notify, std::size_t maximum)
+    stream_exchange(
+        io_context& io,
+        streaming_handler route,
+        std::function<void()> notify,
+        std::optional<std::size_t> maximum
+    )
         : handle(std::move(route))
         , wake(std::move(notify))
         , readable(io, 1)
@@ -32,13 +38,21 @@ struct stream_exchange
     {
     }
 
+    bool accepts(std::size_t size) const noexcept
+    {
+        return !limit || size <= *limit - received;
+    }
+
     void append(const uint8_t* data, std::size_t size)
     {
-        if (size > limit - received)
+        if (!accepts(size))
         {
             throw std::length_error("HTTP streamed request body limit");
         }
-        received += size;
+        if (limit)
+        {
+            received += size;
+        }
         if (finished && !response_head)
         {
             credit += size;
@@ -93,11 +107,14 @@ struct stream_exchange
     task<void> write(std::string_view bytes)
     {
         check_open();
-        if (!started || bytes.size() > remaining || !output.empty())
+        if (!started || (remaining && bytes.size() > *remaining) || !output.empty())
         {
             throw std::logic_error("invalid streamed response write");
         }
-        remaining -= bytes.size();
+        if (remaining)
+        {
+            *remaining -= bytes.size();
+        }
         while (!suppress && !bytes.empty())
         {
             const auto n = std::min<std::size_t>(16384, bytes.size());
@@ -119,13 +136,13 @@ struct stream_exchange
             [&](response metadata, std::optional<std::size_t> size) -> task<void>
             {
                 check_open();
-                if (started || !metadata.body.empty() || !metadata.trailers.empty() || size > limit)
+                if (started || !metadata.body.empty() || !metadata.trailers.empty() || (limit && size > limit))
                 {
                     throw std::invalid_argument("invalid streamed response head or length");
                 }
                 suppress = head_request || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
                 declared = size;
-                remaining = size.value_or(limit);
+                remaining = size ? size : limit;
                 head.emplace(std::move(metadata));
                 started = true;
                 wake();
@@ -134,7 +151,7 @@ struct stream_exchange
             [this](std::string_view bytes) { return write(bytes); }
         };
         co_await handle(std::move(incoming), reader, writer);
-        if (!started || (!suppress && declared && remaining))
+        if (!started || (!suppress && declared && remaining.value_or(0)))
         {
             throw std::logic_error("incomplete streamed response");
         }

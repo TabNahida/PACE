@@ -14,7 +14,7 @@ struct pool_request
     channel<response> reply;
     std::exception_ptr failure;
     std::shared_ptr<stream_exchange> flow;
-    bool submitted = false, done = false, abandoned = false, reschedule = false;
+    bool submitted = false, done = false, abandoned = false, reschedule = false, http1_fallback = false;
 
     pool_request(io_context& io, request message, std::string name)
         : outgoing(std::move(message))
@@ -74,7 +74,8 @@ struct pool_connection
     io_context::timer_handle idle_timer;
     std::size_t issued = 0;
     std::size_t capacity = 1, request_limit = 1;
-    bool serial_http1 = false;
+    std::chrono::milliseconds close_timeout{100};
+    bool serial_http1 = false, negotiating = false;
     bool drain_requested = false;
     bool retired = false;
     bool closing = false;

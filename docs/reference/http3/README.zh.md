@@ -1,4 +1,4 @@
-<!-- source-hash: ef96d356a017 -->
+<!-- source-hash: 2ad2882b5b68 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -87,6 +87,7 @@ struct limits
     std::size_t max_concurrent_streams = 32;
     std::size_t max_requests_per_connection = 1000;
     std::size_t max_concurrent_handlers = 32;
+    std::optional<std::size_t> max_streamed_body_bytes{};
 };
 ```
 
@@ -96,6 +97,7 @@ struct limits
   共用这一额度。
 - `max_header_fields`：每个流的头部字段数。
 - `max_body_bytes`：每个流每个方向缓冲的消息体。0 只允许空消息体。
+- `max_streamed_body_bytes`：流式路由上每个方向的可选总字节上限。默认未设置。QUIC 流控限制传输中尚未消费的数据量。
 - `max_concurrent_streams`：同时打开的请求流数，也是客户端批量请求的最大数量；对端允许的数量可能更少，此时客户端
   随额度到达再打开更多的流。
 - `max_requests_per_connection`：一条连接整个生命周期内的请求数。
@@ -110,6 +112,8 @@ struct limits
 共用消息类型到 HTTP/3 的映射与 [HTTP/2](../http2/README.zh.md#类型) 相同：收到的消息 version 为 `"HTTP/3"`，
 `authority` 和 `target` 提供 `:authority` 和 `:path`，生成的帧信息取代 `Content-Length` 和 `Host`，HTTP/1 专用
 字段被忽略，支持 trailers，HEAD 以及 204、205、304 不带消息体。不支持 `CONNECT`：客户端拒绝它，服务端回应 405。
+
+服务端在分派请求前用 `; ` 拼接 Cookie 字段。QPACK 接收时保留 `header_field::never_index`，发送时遵循该标记。
 
 ## 函数
 

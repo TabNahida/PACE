@@ -37,7 +37,7 @@ struct limits
 {
     /// Start line and header fields, including the final empty line.
     std::size_t max_header_bytes = std::size_t{16} * 1024;
-    /// De-framed body bytes; a larger Content-Length is rejected before reading.
+    /// De-framed bytes in a buffered body; a larger Content-Length is rejected before reading.
     std::size_t max_body_bytes = std::size_t{1024} * 1024;
     /// Server only: requests served on one connection; the last permitted response closes it.
     std::size_t max_requests_per_connection = 1000;
@@ -53,6 +53,8 @@ struct limits
     std::size_t max_chunks = 65536;
     /// Client only: 1xx responses skipped before the final response.
     std::size_t max_informational_responses = 8;
+    /// Optional total bytes per streamed body and direction. Empty leaves the total unlimited.
+    std::optional<std::size_t> max_streamed_body_bytes{};
 };
 
 /// How a client closes a connection after the final response on it.

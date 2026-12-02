@@ -66,11 +66,18 @@ the pool. Each URL supplies its own authority, including its spelling, even on a
 With HTTP/1, HTTP/2 and TLS enabled, an HTTPS connection using the `http1` selection offers `h2` and
 `http/1.1` through ALPN by default. When the peer selects `h2`, the pool multiplexes calls to that origin
 over the negotiated connection and applies `h2` limits. An HTTP/1.1 selection or absent ALPN keeps HTTP/1.
+Queued calls that have yet to be submitted are redistributed to other connections when HTTP/1 is selected.
 Set `auto_upgrade = false` to disable all upgrades or `auto_upgrade_http2 = false` to disable this upgrade.
 Cleartext URLs use the selected protocol directly.
 
 One-shot HTTPS URL helpers use the same ALPN rule by default. Pass
 `http::client_options{.auto_upgrade_http2 = false}` to an HTTP/1 URL helper to select HTTP/1 only.
+When ALPN selects HTTP/2, the helper carries over the buffered body, informational response and trailer limits
+and the transport close policy, including its timeout. HTTP/2 counts decoded fields with 32 bytes of overhead
+per field and includes pseudo-fields in its combined header and trailer budget. HTTP/1 counts bytes on the
+wire and limits headers and trailers separately. HTTP/2 requires a positive header budget and counts generated
+request fields against that budget. Chunk-line and chunk-count limits apply only to HTTP/1 chunked framing.
+The request-count limit applies to HTTP/1 server connections.
 
 The pool groups URLs by scheme, normalized host and effective port. HTTP/1 runs one request at a time on
 a connection. Concurrent HTTP/2 and HTTP/3 calls may open streams on the same connection, including while an

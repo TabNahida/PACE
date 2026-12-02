@@ -32,6 +32,7 @@ public:
     hpack(const hpack&) = delete;
     hpack& operator=(const hpack&) = delete;
     void require_table_update();
+    void decoder_limit(std::size_t limit);
     void encoder_limit(std::size_t limit);
     hpack_result decode(
         std::string_view input,
@@ -42,15 +43,15 @@ public:
     std::string encode(const http::header_map& fields);
 
 private:
-    std::optional<http::header_field> lookup(std::size_t index) const;
-    void resize(std::size_t capacity);
-
     struct field_key
     {
         std::string_view name;
         std::string_view value;
         bool operator==(const field_key&) const = default;
     };
+
+    std::optional<field_key> lookup(std::size_t index) const;
+    void resize(std::size_t capacity);
 
     struct field_hash
     {

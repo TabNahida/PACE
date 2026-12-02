@@ -86,6 +86,7 @@ struct limits
     std::size_t max_concurrent_streams = 32;
     std::size_t max_requests_per_connection = 1000;
     std::size_t max_concurrent_handlers = 32;
+    std::optional<std::size_t> max_streamed_body_bytes{};
 };
 ```
 
@@ -96,6 +97,8 @@ Per-connection bounds, applied to incoming and outgoing messages by clients and 
   headers and trailers share this allowance.
 - `max_header_fields`: header fields per stream.
 - `max_body_bytes`: buffered body per stream, in each direction. 0 allows only empty bodies.
+- `max_streamed_body_bytes`: optional total streamed bytes per direction on a streaming route. Unset by default.
+  QUIC flow control bounds the amount in flight.
 - `max_concurrent_streams`: request streams open at once. It is also the largest client batch; the peer may allow
   fewer, in which case the client opens more streams as credit arrives.
 - `max_requests_per_connection`: requests over the life of a connection.
@@ -110,7 +113,8 @@ Per-connection bounds, applied to incoming and outgoing messages by clients and 
 The shared message types map to HTTP/3 as they do to [HTTP/2](../http2/README.md#types): received messages have
 version `"HTTP/3"`, `authority` and `target` supply `:authority` and `:path`, generated framing replaces
 `Content-Length` and `Host`, HTTP/1-only fields are ignored, trailers are supported, and HEAD, 204, 205 and 304
-carry no body. `CONNECT` is not supported: the client rejects it and the server answers 405.
+carry no body. The server joins Cookie fields with `; ` before dispatch. QPACK preserves
+`header_field::never_index` on receive and honors it when sending. `CONNECT` is not supported: the client rejects it and the server answers 405.
 
 ## Functions
 

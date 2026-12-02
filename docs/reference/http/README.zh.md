@@ -1,4 +1,4 @@
-<!-- source-hash: 64f523034958 -->
+<!-- source-hash: 8fc1876fbfcd -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -54,10 +54,13 @@ struct header_field
 {
     std::string name;
     std::string value;
+    bool never_index = false;
 };
 ```
 
-一个头部字段或 trailer 字段，两个字符串都拥有各自的内容。字段名保持线路上或应用给出的原样拼写；HTTP/2 和 HTTP/3 收到的字段名为小写。重复字段按顺序保留为独立条目，PACE 从不合并它们。
+一个头部字段或尾字段，两个字符串都拥有各自的内容。字段名保持线上或应用给出的原样拼写。
+HTTP/2 和 HTTP/3 收到的字段名为小写，并拼接请求中的 Cookie 字段。其他重复字段按插入顺序保留。
+HPACK 和 QPACK 在接收时保留 `never_index`，发送时遵循该标记。转发时复制整个字段即可保留标记。
 
 ### `header_map`
 

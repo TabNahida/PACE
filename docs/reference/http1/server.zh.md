@@ -1,4 +1,4 @@
-<!-- source-hash: c1063358b410 -->
+<!-- source-hash: c9d9b6254886 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -77,6 +77,9 @@ struct server_options
 | `request_timeout` | 接收一个请求的预算；零表示禁用 |
 | `write_timeout` | 写出一个响应的预算；零表示禁用 |
 | `response_buffer_bytes` | 交给 `body_source::read` 的最大缓冲区；不得为零 |
+
+流式路由通过 `bounds.max_streamed_body_bytes` 为每个方向设置可选总上限。准入结果可以进一步限制
+接收的流式正文。分块数量和分块大小行的限制照常生效。
 
 **请求截止时间。** 在读取请求头之前开始计时，包括在 keep-alive 连接上等待下一条请求的时间。预算涵盖准入、接收正文和尾字段。流式路由通过 `body_reader` 读取时沿用同一个绝对截止时间，两次读取之间取消计时器。如果处理器超过截止时间才继续读，下一次读取会失败。
 

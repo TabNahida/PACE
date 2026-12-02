@@ -96,7 +96,7 @@ inline response json(std::string body, unsigned status = 200)
 }
 
 /// Thrown by a client when the peer's response is malformed, truncated or over its limits.
-/// The connection is closed when it is thrown; transport errors are std::system_error instead.
+/// A stream failure may leave its multiplexed connection usable. Transport errors are std::system_error.
 class protocol_error : public std::runtime_error
 {
 public:

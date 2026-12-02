@@ -30,7 +30,9 @@ inline constexpr auto hcat_request = NGHTTP2_HCAT_REQUEST;
 inline constexpr auto headers = NGHTTP2_HEADERS;
 inline constexpr auto internal_error = NGHTTP2_INTERNAL_ERROR;
 inline constexpr auto no_error = NGHTTP2_NO_ERROR;
+inline constexpr auto protocol_error = NGHTTP2_PROTOCOL_ERROR;
 inline constexpr auto nv_flag_no_index = NGHTTP2_NV_FLAG_NO_INDEX;
+inline constexpr auto settings_initial_window_size = NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE;
 inline constexpr auto settings_header_table_size = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
 inline constexpr auto settings_enable_connect_protocol = NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL;
 inline constexpr auto settings_no_rfc7540_priorities = NGHTTP2_SETTINGS_NO_RFC7540_PRIORITIES;
@@ -67,8 +69,9 @@ inline bool can_submit(session* state)
     return nghttp2_session_check_request_allowed(state) != 0;
 }
 
-inline void mark_data_finished(session*, std::int32_t)
+inline int set_connection_receive_window(session* state, std::uint32_t size)
 {
+    return nghttp2_session_set_local_window_size(state, flag_none, 0, static_cast<std::int32_t>(size));
 }
 
 inline bool extended_connect(session* state)
@@ -94,7 +97,7 @@ inline std::vector<header_field> make_wire_fields(const http::header_map& header
              h.name.size(),
              h.value.size(),
              static_cast<std::uint8_t>(
-                 h.name == "authorization" || h.name == "proxy-authorization" || h.name == "cookie"
+                 h.never_index || h.name == "authorization" || h.name == "proxy-authorization" || h.name == "cookie"
                          || h.name == "set-cookie"
                      ? nv_flag_no_index
                      : nv_flag_none
@@ -133,7 +136,8 @@ inline session* create(
     nghttp2_on_data_chunk_recv_callback data,
     nghttp2_on_frame_recv_callback frame_received,
     nghttp2_on_stream_close_callback closed,
-    nghttp2_on_begin_frame_callback begin_frame
+    nghttp2_on_begin_frame_callback begin_frame,
+    nghttp2_before_frame_send_callback before_send
 )
 {
     nghttp2_session_callbacks* callbacks = nullptr;
@@ -143,6 +147,7 @@ inline session* create(
         throw std::runtime_error(nghttp2_strerror(result));
     }
     nghttp2_session_callbacks_set_on_begin_frame_callback(callbacks, begin_frame);
+    nghttp2_session_callbacks_set_before_frame_send_callback(callbacks, before_send);
     nghttp2_session_callbacks_set_on_begin_headers_callback(callbacks, begin);
     nghttp2_session_callbacks_set_on_header_callback(callbacks, header);
     nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks, data);
@@ -158,6 +163,7 @@ inline session* create(
     nghttp2_option_set_no_auto_window_update(options, 1);
     nghttp2_option_set_builtin_recv_extension_type(options, NGHTTP2_PRIORITY_UPDATE);
     nghttp2_option_set_max_deflate_dynamic_table_size(options, bounds.max_dynamic_table_bytes);
+    nghttp2_option_set_max_outbound_ack(options, bounds.max_queued_control_frames);
     nghttp2_option_set_max_continuations(options, bounds.max_header_block_frames - 1);
     session* state = nullptr;
     result = server ? nghttp2_session_server_new2(&state, callbacks, context, options)

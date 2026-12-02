@@ -795,6 +795,7 @@ TEST_CASE("WebSocket echo roundtrip over TLS")
 
 #ifdef PACE_HAS_HTTP2
 #include <pace/http/router.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
 #include <pace/websocket/http2.hpp>
@@ -813,9 +814,13 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                     [](ws::http2_stream& stream) -> pace::task<void>
                     {
                         require(stream.selected_protocol() == "chat", "server selected subprotocol");
-                        const auto message = co_await stream.receive();
-                        require(message && message->data == "hello", "WebSocket stream payload");
-                        co_await stream.send_text("world");
+                        const std::string payload(128 * 1024, 'w');
+                        for (unsigned i = 0; i < 33; ++i)
+                        {
+                            const auto message = co_await stream.receive();
+                            require(message && message->data == payload, "WebSocket stream payload");
+                            co_await stream.send_text(payload);
+                        }
                         const auto end = co_await stream.receive();
                         require(!end, "server WebSocket close");
                     },
@@ -842,9 +847,13 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                             [](ws::http2_stream& stream) -> pace::task<void>
                             {
                                 require(stream.selected_protocol() == "chat", "client selected subprotocol");
-                                co_await stream.send_text("hello");
-                                const auto reply = co_await stream.receive();
-                                require(reply && reply->data == "world", "WebSocket reply");
+                                const std::string payload(128 * 1024, 'w');
+                                for (unsigned i = 0; i < 33; ++i)
+                                {
+                                    co_await stream.send_text(payload);
+                                    const auto reply = co_await stream.receive();
+                                    require(reply && reply->data == payload, "WebSocket reply");
+                                }
                                 require(co_await stream.close_gracefully(1000, {}, 1s), "client WebSocket close");
                             },
                             {"other", "chat"}
@@ -859,6 +868,71 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                     co_await server;
                 },
                 {.deadline = pace::deadline::after(5s)}
+            );
+        }
+    );
+}
+
+TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its connection usable")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::channel<bool> reset(pace::this_context(), 1);
+            pace::http::router routes;
+            routes.add(
+                "CONNECT",
+                "/timeout",
+                [&](pace::http::request,
+                    pace::http::body_reader& reader,
+                    pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    co_await writer.start({});
+                    try
+                    {
+                        for (;;)
+                        {
+                            if ((co_await reader.read()).empty())
+                            {
+                                reset.try_send(false);
+                                co_return;
+                            }
+                        }
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        reset.try_send(error.code() == std::errc::operation_canceled);
+                        throw;
+                    }
+                }
+            );
+            routes.get("/", [] { return pace::http::text("ok"); });
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http2::serve_connection(co_await listener.accept(), routes); }
+                    );
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        "localhost"
+                    );
+                    co_await ws::connect_http2(
+                        connection,
+                        "/timeout",
+                        [](ws::http2_stream& socket) -> pace::task<void>
+                        { require(!(co_await socket.close_gracefully(1000, {}, 20ms)), "expected Close timeout"); }
+                    );
+                    require((co_await reset.receive()).value_or(false), "tunnel ended without a reset");
+                    const auto response =
+                        co_await connection.request(pace::http::request{.method = "GET", .target = "/"});
+                    require(response.body == "ok", "WebSocket timeout closed the HTTP/2 session");
+                    co_await connection.close_gracefully();
+                    co_await server;
+                },
+                {.deadline = pace::deadline::after(3s)}
             );
         }
     );

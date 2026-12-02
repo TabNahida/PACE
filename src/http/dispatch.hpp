@@ -9,6 +9,27 @@
 
 namespace pace::http
 {
+inline void join_cookie_fields(header_map& headers)
+{
+    auto* first =
+        std::find_if(headers.begin(), headers.end(), [](const auto& field) { return field.name == "cookie"; });
+    if (first == headers.end())
+    {
+        return;
+    }
+    const auto* end = headers.end();
+    for (auto* field = first + 1; field != end; ++field)
+    {
+        if (field->name == "cookie")
+        {
+            first->value.append("; ").append(field->value);
+            first->never_index = first->never_index || field->never_index;
+            field->name.clear();
+        }
+    }
+    headers.erase_if([](const auto& field) { return field.name.empty(); });
+}
+
 // One reactor owns this queue. Handler tasks never access a protocol session or
 // transport; connection exit cancels handlers and drains them before returning.
 struct http_dispatch : std::enable_shared_from_this<http_dispatch>
@@ -18,6 +39,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         std::int64_t id;
         http::response response;
         std::exception_ptr error;
+        bool cancelled = false;
     };
 
     io_context& io;
@@ -169,7 +191,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
 
     bool stream_activity = false;
 
-    std::shared_ptr<stream_exchange> select(const http::request& request, std::size_t limit)
+    std::shared_ptr<stream_exchange> select(const http::request& request, std::optional<std::size_t> limit)
     {
         const auto* route = select_stream(handle, request);
         if (!route || (request.method == "CONNECT" && request.connect_protocol.empty()))
@@ -238,6 +260,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             if (error.code() == std::errc::operation_canceled)
             {
                 finished.error = std::current_exception();
+                finished.cancelled = true;
             }
             else
             {
@@ -251,7 +274,10 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         if (stream && !stream->finished)
         {
             finished.response = {.status = 500};
-            finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
+            if (!finished.error)
+            {
+                finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
+            }
         }
         self->child_finished();
         if (!self->open)

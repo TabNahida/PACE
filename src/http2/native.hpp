@@ -123,6 +123,8 @@ std::ptrdiff_t mem_recv(session* state, const std::uint8_t* input, std::size_t s
 void take_output(session* state, std::string& output);
 void check_timeout(session* state, std::chrono::steady_clock::time_point now);
 int terminate_session(session* state, std::uint32_t error);
+bool output_blocked(const session* state);
+int set_connection_receive_window(session* state, std::uint32_t size);
 int consume_connection(session* state, std::size_t size);
 int consume_stream(session* state, std::int32_t id, std::size_t size);
 int resume_data(session* state, std::int32_t id);

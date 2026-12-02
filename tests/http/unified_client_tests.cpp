@@ -54,7 +54,7 @@ pace::http::router routes()
                 {
                     break;
                 }
-                require(chunk.size() <= 65535, "request body was buffered before dispatch");
+                require(chunk.size() <= 1024 * 1024, "request body was buffered before dispatch");
                 co_await output.write(chunk);
             }
         }
@@ -243,7 +243,7 @@ TEST_CASE("unified HTTP URL methods over cleartext HTTP/2")
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
-    io.spawn(pace::http2::serve(listener, routes()));
+    io.spawn(pace::http2::serve(listener, routes(), {.max_streamed_body_bytes = 1024 * 1024}));
     server_thread server(io);
     exercise(
         url,
@@ -292,7 +292,20 @@ TEST_CASE("unified HTTP URL methods over verified HTTP/3 without insecure fallba
     pace::io_context io;
     pace::quic::listener listener(io, {"127.0.0.1", 0}, security);
     auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
-    io.spawn(pace::http3::serve(listener, routes()));
+    auto handlers = routes();
+    handlers.get(
+        "/cookies",
+        [](pace::http::request request)
+        {
+            require(request.header("cookie") == "a=1; b=2", "HTTP/3 cookie crumbs");
+            const auto* secret = request.headers.find("x-private");
+            require(secret != request.headers.end() && secret->never_index, "HTTP/3 request flag");
+            auto response = pace::http::text("ok");
+            response.headers.push_back(*secret);
+            return response;
+        }
+    );
+    io.spawn(pace::http3::serve(listener, handlers, {.max_streamed_body_bytes = 2 * 1024 * 1024}));
     server_thread server(io);
     exercise(
         url,
@@ -311,12 +324,19 @@ TEST_CASE("unified HTTP URL methods over verified HTTP/3 without insecure fallba
     );
     CHECK_THROWS_AS((void)pace::http3::get(url), std::exception);
     CHECK_THROWS_AS((void)pace::http3::get("http://127.0.0.1/"), std::invalid_argument);
-    pace::http::request
-        oversized{.method = "POST", .target = {}, .version = {}, .body = std::string(1024 * 1024 + 1, 'x')};
-    CHECK_THROWS_AS(
-        (void)pace::http3::fetch(trust, url + "count", std::move(oversized), {}, {.max_body_bytes = 2 * 1024 * 1024}),
-        std::exception
-    );
+    const pace::http3::limits larger{.max_body_bytes = 3 * 1024 * 1024};
+    pace::http::request streamed{.method = "POST", .body = std::string(1024 * 1024 + 1, 'x')};
+    const auto streamed_reply = pace::http3::fetch(trust, url + "stream", streamed, {}, larger);
+    require(streamed_reply.body == streamed.body, "HTTP/3 stream exceeded the buffered-body limit");
+    streamed.body.resize(2 * 1024 * 1024 + 1);
+    CHECK_THROWS_AS((void)pace::http3::fetch(trust, url + "count", std::move(streamed), {}, larger), std::exception);
+    pace::http::request cookies{
+        .method = "GET",
+        .headers = {{"cookie", "a=1"}, {"x-private", "secret", true}, {"cookie", "b=2"}}
+    };
+    const auto reply = pace::http3::fetch(trust, url + "cookies", std::move(cookies));
+    const auto* forwarded = reply.headers.find("x-private");
+    require(reply.status == 200 && forwarded != reply.headers.end() && forwarded->never_index, "HTTP/3 response flag");
     server.finish();
 }
 #endif
@@ -991,5 +1011,69 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
             }
         );
     }
+}
+
+TEST_CASE("HTTPS pool redistributes a burst when ALPN selects HTTP/1.1")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            constexpr std::size_t burst = 4;
+            auto& io = pace::this_context();
+            const auto certs = pace::test::certificates();
+            pace::tls::context server(pace::tls::role::server);
+            server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+            server.set_alpn_protocols({"http/1.1"});
+            pace::http::pool_options options;
+            options.tls_config.emplace();
+            options.tls_config->load_verify_file((certs / "ca.pem").string());
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
+            unsigned accepted = 0;
+            const auto handle = [](pace::http::request) -> pace::task<pace::http::response>
+            {
+                co_await pace::sleep_for(150ms);
+                co_return pace::http::text("ok");
+            };
+            const auto serve = [&](pace::tcp::stream socket) -> pace::task<void>
+            {
+                pace::tls::stream secure(std::move(socket), server);
+                co_await secure.handshake();
+                co_await pace::http::serve_connection(std::move(secure), pace::http::make_handler(handle));
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            while (accepted < burst)
+                            {
+                                auto transport = co_await listener.accept();
+                                ++accepted;
+                                (void)group.spawn(serve(std::move(transport)));
+                            }
+                        }
+                    );
+                    pace::http::client client(io, std::move(options));
+                    const auto start = std::chrono::steady_clock::now();
+                    std::vector<pace::join_handle<pace::http::response>> requests;
+                    for (std::size_t i = 0; i < burst; ++i)
+                    {
+                        requests.push_back(group.spawn(client.get(url)));
+                    }
+                    for (auto& request : requests)
+                    {
+                        const auto response = co_await request;
+                        require(response.version == "HTTP/1.1" && response.body == "ok", "fallback response");
+                    }
+                    require(accepted == burst, "queued HTTP/1.1 requests reused the negotiating connection serially");
+                    require(std::chrono::steady_clock::now() - start < 550ms, "HTTPS burst ran serially");
+                    group.cancel();
+                },
+                {.deadline = pace::deadline::after(3s)}
+            );
+        }
+    );
 }
 #endif

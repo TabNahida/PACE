@@ -42,6 +42,21 @@ struct limits
     std::size_t max_empty_frames_per_window = 100;
     std::chrono::milliseconds abuse_window{1000};
     std::chrono::milliseconds settings_ack_timeout{10000};
+    /// Optional total bytes per streamed body and direction. Empty leaves the total unlimited.
+    std::optional<std::size_t> max_streamed_body_bytes{};
+    /// Receive flow-control windows. The connection window must be at least 65535.
+    std::uint32_t initial_stream_receive_window = 1024U * 1024;
+    std::uint32_t connection_receive_window = 8U * 1024 * 1024;
+    /// Aggregate bytes held by buffered exchanges on one connection.
+    std::size_t max_buffered_body_bytes = std::size_t{8} * 1024 * 1024;
+    /// Outstanding native control replies and serialized native output bytes.
+    std::size_t max_queued_control_frames = 1024;
+    std::size_t max_queued_output_bytes = std::size_t{256} * 1024;
+    /// Additional inbound trailer bounds, measured with the same accounting as fields.
+    std::size_t max_trailer_bytes = SIZE_MAX;
+    std::size_t max_trailer_fields = SIZE_MAX;
+    /// Maximum number of informational responses per stream.
+    std::size_t max_informational_responses = SIZE_MAX;
 #ifdef PACE_HAS_PROXY
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;
@@ -76,6 +91,8 @@ public:
 
     /// Decline new requests and finish outstanding streams before sending GOAWAY and closing.
     task<void> close_gracefully();
+    /// Override the wait for the transport peer after sending GOAWAY. Zero sends the local close only.
+    task<void> close_gracefully(std::chrono::milliseconds timeout);
     /// Cancel outstanding streams and close the transport.
     void close() noexcept;
 

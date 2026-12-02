@@ -36,6 +36,8 @@ struct limits
     /// Cooperative handler tasks per server connection; 1 serializes handlers.
     /// The effective cap is min(this value, max_concurrent_streams).
     std::size_t max_concurrent_handlers = 32;
+    /// Optional total bytes per streamed body and direction. Empty leaves the total unlimited.
+    std::optional<std::size_t> max_streamed_body_bytes{};
 #ifdef PACE_HAS_PROXY
     /// Borrowed through each URL or endpoint client operation.
     const proxy::chain* proxy = nullptr;

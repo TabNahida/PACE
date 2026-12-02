@@ -1343,11 +1343,14 @@ struct request_body_cursor
             }
             ++chunks;
             remaining = chunk_size(co_await read_line(stream, pending, bounds.max_chunk_line_bytes));
-            if (remaining > bounds.max_body_bytes - total)
+            if (bounds.max_streamed_body_bytes)
             {
-                throw parse_failure{413};
+                if (remaining > *bounds.max_streamed_body_bytes - total)
+                {
+                    throw parse_failure{413};
+                }
+                total += remaining;
             }
-            total += remaining;
             if (!remaining)
             {
                 co_await read_trailers(stream, pending, frame, bounds, trailers);
@@ -1387,23 +1390,31 @@ task<bool> serve_stream(
     parsed_request& incoming,
     const streaming_handler& handle,
     limits bounds,
+    std::optional<std::size_t> admitted_body_limit,
     bool keep_alive,
     bool& committed,
     phase_deadline& read_deadline,
     std::chrono::milliseconds write_timeout
 )
 {
+    auto input_bounds = bounds;
+    if (admitted_body_limit)
+    {
+        input_bounds.max_streamed_body_bytes =
+            std::min(*admitted_body_limit, bounds.max_streamed_body_bytes.value_or(SIZE_MAX));
+    }
     const auto length = incoming.frame.length.value_or(0);
-    if (length > bounds.max_body_bytes)
+    if (input_bounds.max_streamed_body_bytes && length > *input_bounds.max_streamed_body_bytes)
     {
         throw parse_failure{413};
     }
     read_deadline.pause();
-    request_body_cursor<Transport> cursor{stream, pending, incoming.frame, bounds, read_deadline, length};
+    request_body_cursor<Transport> cursor{stream, pending, incoming.frame, input_bounds, read_deadline, length};
     body_reader reader{[&] { return cursor.read(); }, cursor.trailers};
     const bool head = incoming.message.method == "HEAD";
     const bool http10 = incoming.message.version == "HTTP/1.0";
     std::optional<std::size_t> remaining;
+    bool fixed_length = false;
     std::optional<cancellation_source> write_stop;
     if (write_timeout.count())
     {
@@ -1421,12 +1432,17 @@ task<bool> serve_stream(
             {
                 throw std::logic_error("streamed response already started");
             }
+            if (bounds.max_streamed_body_bytes && bytes > bounds.max_streamed_body_bytes)
+            {
+                throw std::invalid_argument("streamed response body limit");
+            }
             write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
             const bool rejects_input = metadata.status >= 400 && !cursor.finished();
             keep_alive = keep_alive && !metadata.close && !rejects_input && (bytes || !http10);
             chunked = !bytes && !http10;
             auto encoded = encode_response(metadata, keep_alive, head, http10, bytes, !bytes);
-            remaining = bytes;
+            fixed_length = bytes.has_value();
+            remaining = bytes ? bytes : bounds.max_streamed_body_bytes;
             suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
             write_deadline.check();
             committed = true;
@@ -1476,7 +1492,7 @@ task<bool> serve_stream(
     {
         std::rethrow_exception(cursor.failure);
     }
-    if (!committed || (!suppress && remaining.value_or(0)))
+    if (!committed || (!suppress && fixed_length && remaining.value_or(0)))
     {
         throw std::logic_error("incomplete streamed response");
     }
@@ -1545,6 +1561,7 @@ task<void> process_connection(
                 outgoing = response{.status = 425, .body = "Too Early\n"};
                 rejected = true;
             }
+            std::optional<std::size_t> admitted_body_limit;
             if (!rejected && options.admit)
             {
                 admission selected;
@@ -1583,6 +1600,7 @@ task<void> process_connection(
                 else if (selected.max_body_bytes)
                 {
                     selected_bounds.max_body_bytes = *selected.max_body_bytes;
+                    admitted_body_limit = selected.max_body_bytes;
                 }
             }
             if (!rejected && !error_status)
@@ -1600,6 +1618,7 @@ task<void> process_connection(
                                     *incoming,
                                     *route,
                                     selected_bounds,
+                                    admitted_body_limit,
                                     message.keep_alive && count + 1 < bounds.max_requests_per_connection,
                                     committed,
                                     deadline,

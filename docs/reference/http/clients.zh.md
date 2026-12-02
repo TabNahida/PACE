@@ -1,4 +1,4 @@
-<!-- source-hash: a2760ab315e9 -->
+<!-- source-hash: a1a1245fae51 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -60,11 +60,16 @@ int main()
 
 当同时启用 HTTP/1、HTTP/2 和 TLS 时，选择 `http1` 的 HTTPS 连接默认通过 ALPN 提供
 `h2` 和 `http/1.1`。选中 `h2` 后，同一源的连接池在该连接上启用多路复用，并使用 `h2` 的上限。
-协商结果为 HTTP/1.1 或未选中 ALPN 时继续使用 HTTP/1。设置 `auto_upgrade = false` 可关闭所有
+协商结果为 HTTP/1.1 或未选中 ALPN 时继续使用 HTTP/1。
+选中 HTTP/1 时，尚未提交的排队请求会重新分配到其他连接。设置 `auto_upgrade = false` 可关闭所有
 自动升级，设置 `auto_upgrade_http2 = false` 可单独关闭 HTTP/2 升级。明文 URL 仍按所选协议连接。
 
 默认的一次性 HTTPS URL 调用也使用同样的 ALPN 规则。为 HTTP/1 URL 调用传入
 `http::client_options{.auto_upgrade_http2 = false}` 可固定使用 HTTP/1。
+ALPN 选中 HTTP/2 时，便捷函数沿用缓冲正文、信息性响应和尾字段的限制，也沿用关闭策略和超时时长。
+HTTP/2 计算解码后的字段大小，每个字段计入 32 字节开销，并将伪字段纳入头字段和尾字段的合计预算。
+HTTP/1 按线上字节数计算，分别限制头字段和尾字段。HTTP/2 要求头字段预算为正数，生成的请求字段
+也占用该预算。分块行长度和分块数量仅适用于 HTTP/1 分块编码，请求总量限制适用于 HTTP/1 服务端连接。
 
 连接池按 scheme、规范化的主机和有效端口分组。每条 HTTP/1 连接同时处理一个请求。HTTP/2 和 HTTP/3
 可在同一连接上开多条流，即使先前的响应尚未返回。达到流数或累计请求数上限时，新调用可另开连接。

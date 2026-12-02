@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #if !defined(_WIN32)
@@ -225,8 +226,16 @@ bool forbidden(std::string_view name)
 
 using fields = http::header_map;
 
-void add_headers(fields& target, const fields& source, limits bounds, bool trailers = false)
+enum class field_kind
 {
+    request,
+    response,
+    trailer
+};
+
+void add_headers(fields& target, const fields& source, const limits& bounds, field_kind kind)
+{
+    const bool trailers = kind == field_kind::trailer;
     std::size_t total = 0;
     for (const auto& item : target)
     {
@@ -250,7 +259,7 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
     {
         auto name = ascii::to_lower(item.name);
         if (!valid_name(name) || !valid_value(item.value) || forbidden(name)
-            || (name == "te" && item.value != "trailers")
+            || (name == "te" && (kind != field_kind::request || !ascii::iequals(item.value, "trailers")))
             || (trailers && (name == "content-length" || name == "host" || name == "te")))
         {
             throw std::invalid_argument("invalid HTTP/2 header");
@@ -271,11 +280,11 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
             throw std::length_error("HTTP/2 outbound header limit");
         }
         total += name.size() + item.value.size();
-        target.push_back({std::move(name), item.value});
+        target.push_back({std::move(name), item.value, item.never_index});
     }
 }
 
-void check_combined_headers(const fields& headers, const fields& trailers, limits bounds)
+void check_combined_headers(const fields& headers, const fields& trailers, const limits& bounds)
 {
     std::size_t count = 0;
     std::size_t bytes = 0;
@@ -307,6 +316,11 @@ struct stream_state
     std::string outgoing;
     fields trailers;
     std::size_t offset = 0, header_bytes = 0, header_fields = 0, decoded_bytes = 0, result_index = 0;
+    std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
+    bool wire_closed = false;
+#ifdef PACE_HTTP2_NGHTTP2
+    bool head_sent = false, end_queued = false, provider = false;
+#endif
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
 
@@ -320,13 +334,16 @@ struct session
     std::deque<int32_t> ready;
     std::vector<http::response> responses;
     std::exception_ptr failure, refused;
-    std::size_t accepted = 0, completed = 0;
+    std::size_t accepted = 0, completed = 0, buffered = 0;
     bool goaway = false, peer_settings = false, settings_acknowledged = false;
     std::uint32_t peer_error = wire::no_error, local_error = wire::no_error;
 #ifdef PACE_HTTP2_NGHTTP2
     std::chrono::steady_clock::time_point rate_window{};
     std::array<std::size_t, 4> received_frames{};
     std::size_t field_block_bytes = 0, field_block_frames = 0;
+    std::set<std::int32_t> idle_priorities;
+    std::int32_t last_peer_stream = 0;
+    bool quota_refused = false, output_overflow = false;
 #endif
 
     explicit session(bool is_server, limits value)
@@ -338,7 +355,9 @@ struct session
             || !bounds.max_concurrent_handlers || bounds.max_concurrent_handlers > 10000
             || !bounds.max_header_block_bytes || !bounds.max_header_block_frames || !bounds.max_decoded_header_bytes
             || bounds.max_dynamic_table_bytes > UINT32_MAX || bounds.abuse_window.count() <= 0
-            || bounds.settings_ack_timeout.count() <= 0)
+            || bounds.settings_ack_timeout.count() <= 0 || bounds.initial_stream_receive_window > INT32_MAX
+            || bounds.connection_receive_window < 65535 || bounds.connection_receive_window > INT32_MAX
+            || !bounds.max_queued_control_frames || bounds.max_queued_output_bytes < 128)
         {
             throw std::invalid_argument("invalid HTTP/2 limits");
         }
@@ -353,7 +372,8 @@ struct session
             closed
 #ifdef PACE_HTTP2_NGHTTP2
             ,
-            begin_frame
+            begin_frame,
+            before_send
 #endif
         );
         try
@@ -364,9 +384,11 @@ struct session
                  static_cast<uint32_t>(std::min<std::size_t>(bounds.max_header_bytes, UINT32_MAX))},
                 {server ? wire::settings_enable_connect_protocol : wire::settings_enable_push, server ? 1U : 0U},
                 {wire::settings_header_table_size, static_cast<std::uint32_t>(bounds.max_dynamic_table_bytes)},
-                {wire::settings_no_rfc7540_priorities, 1}
+                {wire::settings_no_rfc7540_priorities, 1},
+                {wire::settings_initial_window_size, bounds.initial_stream_receive_window}
             };
             check(wire::submit_settings(native, wire::flag_none, settings, std::size(settings)));
+            check(wire::set_connection_receive_window(native, bounds.connection_receive_window));
         }
         catch (...)
         {
@@ -447,6 +469,11 @@ struct session
                 allowed = self.allow_frame(2, self.bounds.max_pings_per_window);
                 break;
             case wire::headers:
+                if (self.server && self.quota_refused && !self.streams.contains(head->stream_id))
+                {
+                    allowed = false;
+                    break;
+                }
                 self.field_block_bytes = 0;
                 self.field_block_frames = 0;
                 [[fallthrough]];
@@ -473,6 +500,27 @@ struct session
         (void)callback(pointer, [](session& state) { state.abort(wire::enhance_your_calm); });
         return wire::err_callback_failure;
     }
+
+    static int before_send(wire::session*, const wire::frame* frame, void* pointer)
+    {
+        auto& self = *static_cast<session*>(pointer);
+        if (frame->hd.type == wire::headers)
+        {
+            if (auto found = self.streams.find(frame->hd.stream_id); found != self.streams.end())
+            {
+                found->second.head_sent = true;
+            }
+        }
+        if (frame->hd.type == wire::rst_stream && frame->rst_stream.error_code != wire::cancel
+            && frame->rst_stream.error_code != wire::internal_error
+            && !self.allow_frame(0, self.bounds.max_resets_per_window))
+        {
+            (void)callback(pointer, [](session& state) { state.abort(wire::enhance_your_calm); });
+            return NGHTTP2_ERR_CANCEL;
+        }
+        return 0;
+    }
+
 #endif
 
     static int begin_headers(wire::session*, const wire::frame* frame, void* pointer)
@@ -483,12 +531,26 @@ struct session
             {
                 if (self.server && frame->headers.cat == wire::hcat_request)
                 {
-                    if (++self.accepted > self.bounds.max_requests_per_connection
-                        || self.streams.size() >= self.bounds.max_concurrent_streams)
-                    {
-                        throw std::length_error("HTTP/2 connection stream limit");
-                    }
                     auto& state = self.streams[frame->hd.stream_id];
+                    std::size_t open = self.streams.size();
+#ifdef PACE_HTTP2_NGHTTP2
+                    self.last_peer_stream = frame->hd.stream_id;
+                    self.idle_priorities.erase(
+                        self.idle_priorities.begin(),
+                        self.idle_priorities.upper_bound(self.last_peer_stream)
+                    );
+                    open += self.idle_priorities.size();
+#endif
+                    if (self.accepted >= self.bounds.max_requests_per_connection
+                        || open > self.bounds.max_concurrent_streams)
+                    {
+#ifdef PACE_HTTP2_NGHTTP2
+                        self.quota_refused = self.accepted >= self.bounds.max_requests_per_connection;
+#endif
+                        self.reset(frame->hd.stream_id, state, wire::refused_stream);
+                        return;
+                    }
+                    ++self.accepted;
                     state.request.version = "HTTP/2";
                     state.request.method.clear();
                     state.request.target.clear();
@@ -512,15 +574,22 @@ struct session
         );
     }
 
-    void store_header(stream_state& state, http::header_field field)
+    void store_header(int32_t id, stream_state& state, http::header_field field)
     {
-        auto& [key, text] = field;
+        auto& key = field.name;
+        auto& text = field.value;
         if (state.trailer_block)
         {
-            if (key.starts_with(':') || key == "content-length" || key == "host" || key == "te")
+            const auto size = key.size() + text.size() + 32;
+            if (key.starts_with(':') || key == "content-length" || key == "host" || key == "te"
+                || state.trailer_fields == bounds.max_trailer_fields
+                || size > bounds.max_trailer_bytes - state.trailer_bytes)
             {
-                throw std::runtime_error("invalid HTTP/2 trailer");
+                reset(id, state, wire::protocol_error);
+                return;
             }
+            ++state.trailer_fields;
+            state.trailer_bytes += size;
             (state.flow ? state.flow->trailers
              : server   ? state.request.trailers
                         : state.response.trailers)
@@ -540,7 +609,7 @@ struct session
         }
         else if (key == ":authority" && server)
         {
-            state.request.headers.push_back({"host", std::move(text)});
+            state.request.headers.push_back({"host", std::move(text), field.never_index});
         }
         else if (key == ":status" && !server)
         {
@@ -553,6 +622,10 @@ struct session
             }
             state.response.status = status;
             state.final_status = status >= 200;
+            if (!state.final_status && state.informational++ == bounds.max_informational_responses)
+            {
+                reset(id, state, wire::protocol_error);
+            }
         }
         else if (!key.starts_with(':'))
         {
@@ -572,7 +645,7 @@ struct session
         std::size_t name_length,
         const std::uint8_t* value,
         std::size_t value_length,
-        std::uint8_t,
+        std::uint8_t flags,
         void* pointer
     )
     {
@@ -580,12 +653,18 @@ struct session
             pointer,
             [&](session& self)
             {
-                auto& state = self.streams.at(frame->hd.stream_id);
+                const auto id = frame->hd.stream_id;
+                auto& state = self.streams.at(id);
+                if (state.resetting)
+                {
+                    return;
+                }
                 auto available = self.bounds.max_header_bytes - state.header_bytes;
                 if (available < 32 || name_length > available - 32 || value_length > available - 32 - name_length
                     || ++state.header_fields > self.bounds.max_header_fields)
                 {
-                    throw std::length_error("HTTP/2 incoming header limit");
+                    self.reset(id, state, wire::protocol_error);
+                    return;
                 }
                 state.header_bytes += 32 + name_length + value_length;
                 available = self.bounds.max_decoded_header_bytes - state.decoded_bytes;
@@ -597,11 +676,17 @@ struct session
                 state.decoded_bytes += name_length + value_length;
                 const std::string_view key(reinterpret_cast<const char*>(name), name_length);
                 const std::string_view text(reinterpret_cast<const char*>(value), value_length);
-                if (!valid_value(text) || forbidden(key) || (!key.starts_with(':') && !valid_name(key)))
+                if (!valid_value(text) || forbidden(key) || (!key.starts_with(':') && !valid_name(key))
+                    || (key == "te" && !self.server))
                 {
-                    throw std::runtime_error("invalid HTTP/2 header");
+                    self.reset(id, state, wire::protocol_error);
+                    return;
                 }
-                self.store_header(state, {std::string(key), std::string(text)});
+                self.store_header(
+                    id,
+                    state,
+                    {std::string(key), std::string(text), (flags & wire::nv_flag_no_index) != 0}
+                );
             }
         );
     }
@@ -612,17 +697,27 @@ struct session
             pointer,
             [&](session& self)
             {
-                auto& state = self.streams.at(frame->hd.stream_id);
+                const auto id = frame->hd.stream_id;
+                auto& state = self.streams.at(id);
+                if (state.resetting)
+                {
+                    return;
+                }
                 if (list_size > self.bounds.max_header_bytes - state.header_bytes
                     || decoded.size() > self.bounds.max_header_fields - state.header_fields)
                 {
-                    throw std::length_error("HTTP/2 incoming header limit");
+                    self.reset(id, state, wire::protocol_error);
+                    return;
                 }
                 state.header_bytes += list_size;
                 state.header_fields += decoded.size();
                 for (auto& field : decoded)
                 {
-                    self.store_header(state, std::move(field));
+                    self.store_header(id, state, std::move(field));
+                    if (state.resetting)
+                    {
+                        break;
+                    }
                 }
             }
         );
@@ -636,26 +731,29 @@ struct session
             [&](session& self)
             {
                 auto& state = self.streams.at(id);
-                if (!self.server && state.response.status == 205 && size != 0)
+                auto& body = self.server ? state.request.body : state.response.body;
+                if (state.resetting || (!self.server && state.response.status == 205 && size != 0)
+                    || (state.flow ? !state.flow->accepts(size)
+                                   : size > self.bounds.max_body_bytes - body.size()
+                                         || size > self.bounds.max_buffered_body_bytes - self.buffered))
                 {
-                    throw std::runtime_error("HTTP/2 205 response must not contain a body");
-                }
-                check(wire::consume_connection(self.native, size));
-                if (!state.flow)
-                {
-                    check(wire::consume_stream(self.native, id, size));
+                    check(wire::consume_connection(self.native, size));
+                    if (!state.resetting)
+                    {
+                        self.reset(id, state, wire::protocol_error);
+                    }
+                    return;
                 }
                 if (state.flow)
                 {
                     state.flow->append(bytes, size);
                     return;
                 }
-                auto& body = self.server ? state.request.body : state.response.body;
-                if (size > self.bounds.max_body_bytes - body.size())
-                {
-                    throw std::length_error("HTTP/2 body limit");
-                }
                 body.append(reinterpret_cast<const char*>(bytes), size);
+                self.buffered += size;
+                state.buffered += size;
+                check(wire::consume_connection(self.native, size));
+                check(wire::consume_stream(self.native, id, size));
             }
         );
     }
@@ -690,11 +788,44 @@ struct session
                 {
                     self.goaway = true;
                     self.peer_error = frame->goaway.error_code;
+#ifdef PACE_HTTP2_NGHTTP2
+                    if (!self.server)
+                    {
+                        self.refuse_unopened();
+                    }
+#endif
+                }
+#ifdef PACE_HTTP2_NGHTTP2
+                if (frame->hd.type == NGHTTP2_PRIORITY_UPDATE)
+                {
+                    const auto id = static_cast<const nghttp2_ext_priority_update*>(frame->ext.payload)->stream_id;
+                    if (id > self.last_peer_stream && id % 2 != 0 && !self.idle_priorities.contains(id))
+                    {
+                        if (self.idle_priorities.size() + self.streams.size() >= self.bounds.max_concurrent_streams)
+                        {
+                            self.abort(wire::protocol_error);
+                        }
+                        else
+                        {
+                            self.idle_priorities.insert(id);
+                        }
+                    }
+                    return;
+                }
+#endif
+                if (frame->hd.type != wire::headers && frame->hd.type != wire::data)
+                {
+                    return;
+                }
+                auto& state = self.streams.at(frame->hd.stream_id);
+                if (state.resetting)
+                {
+                    return;
                 }
                 if (self.server && frame->hd.type == wire::headers && frame->headers.cat == wire::hcat_request)
                 {
-                    auto& state = self.streams.at(frame->hd.stream_id);
-                    state.flow = self.dispatch->select(state.request, self.bounds.max_body_bytes);
+                    http::join_cookie_fields(state.request.headers);
+                    state.flow = self.dispatch->select(state.request, self.bounds.max_streamed_body_bytes);
                     if (state.flow || !state.request.connect_protocol.empty())
                     {
                         self.ready.push_back(frame->hd.stream_id);
@@ -702,16 +833,13 @@ struct session
                 }
                 if (!self.server && frame->hd.type == wire::headers)
                 {
-                    auto& state = self.streams.at(frame->hd.stream_id);
                     if (state.flow && state.final_status && !state.trailer_block)
                     {
                         state.flow->response_head->try_send(state.response);
                     }
                 }
-                if ((frame->hd.type == wire::headers || frame->hd.type == wire::data)
-                    && (frame->hd.flags & wire::flag_end_stream))
+                if ((frame->hd.flags & wire::flag_end_stream) != 0)
                 {
-                    auto& state = self.streams.at(frame->hd.stream_id);
                     state.incoming_complete = true;
                     if (state.flow)
                     {
@@ -737,9 +865,9 @@ struct session
                 {
                     return;
                 }
+                auto& state = found->second;
                 if (!self.server)
                 {
-                    auto& state = found->second;
                     if (error != wire::no_error || !state.incoming_complete || !state.final_status)
                     {
                         auto failure = std::make_exception_ptr(
@@ -750,7 +878,10 @@ struct session
                         );
                         if (state.job)
                         {
-                            state.job->fail(std::move(failure));
+                            if (!state.job->done)
+                            {
+                                state.job->fail(std::move(failure));
+                            }
                         }
                         else if (error == wire::refused_stream && self.goaway)
                         {
@@ -771,9 +902,21 @@ struct session
                     }
                     ++self.completed;
                 }
-                if (found->second.flow)
+                self.buffered -= std::exchange(state.buffered, 0);
+                if (state.flow)
                 {
-                    found->second.flow->close();
+                    if (!self.server || error != wire::no_error)
+                    {
+                        state.flow->close();
+                    }
+                    if (error == wire::no_error && !state.resetting
+                        && (self.server ? !state.flow->finished : !state.flow->input.empty()))
+                    {
+                        // Wire completion and delivery to the coroutine are distinct events.
+                        state.wire_closed = true;
+                        return;
+                    }
+                    self.discard_input(state);
                 }
                 std::erase(self.ready, id);
                 self.streams.erase(found);
@@ -781,14 +924,85 @@ struct session
         );
     }
 
+    void discard_input(stream_state& stream)
+    {
+        auto& flow = *stream.flow;
+        check(wire::consume_connection(native, std::exchange(flow.credit, 0) + flow.input.size()));
+        flow.input.clear();
+    }
+
+    void return_credit(int32_t id, stream_state& stream)
+    {
+        if (const auto credit = std::exchange(stream.flow->credit, 0))
+        {
+            check(wire::consume_connection(native, credit));
+            if (!stream.wire_closed)
+            {
+                check(wire::consume_stream(native, id, credit));
+            }
+        }
+    }
+
     void reset(int32_t id, stream_state& stream, uint32_t code)
     {
         check(wire::submit_rst_stream(native, wire::flag_none, id, code));
         stream.resetting = true;
+        buffered -= std::exchange(stream.buffered, 0);
+        std::string{}.swap(server ? stream.request.body : stream.response.body);
         if (stream.flow)
         {
             stream.flow->close();
+            discard_input(stream);
         }
+    }
+
+#ifdef PACE_HTTP2_NGHTTP2
+    void refuse_unopened()
+    {
+        for (auto& [id, stream] : streams)
+        {
+            if (stream.head_sent || stream.resetting)
+            {
+                continue;
+            }
+            reset(id, stream, wire::refused_stream);
+            if (stream.job)
+            {
+                stream.job->fail(
+                    std::make_exception_ptr(http::protocol_error("HTTP/2 request refused before HEADERS"))
+                );
+            }
+        }
+    }
+#endif
+
+    void finish_data(int32_t id, stream_state& stream)
+    {
+#ifdef PACE_HTTP2_NGHTTP2
+        if (!stream.provider || !stream.head_sent || stream.end_queued || stream.resetting || stream.wire_closed)
+        {
+            return;
+        }
+        if (wire::get_remote_window_size(native) <= 0 || wire::get_stream_remote_window_size(native, id) <= 0)
+        {
+            // nghttp2 does not call a DATA provider at zero credit. A trailing
+            // field section (empty if needed) can close the stream independently.
+            stream.end_queued = true;
+            check(wire::submit_trailer(native, id, std::move(stream.trailers)));
+        }
+#else
+        (void)stream;
+        wire::mark_data_finished(native, id);
+#endif
+    }
+
+    bool blocked_output() const
+    {
+#ifdef PACE_HTTP2_NGHTTP2
+        return output_overflow;
+#else
+        return wire::output_blocked(native);
+#endif
     }
 
     static std::ptrdiff_t provide(
@@ -805,6 +1019,13 @@ struct session
         try
         {
             auto& state = *static_cast<stream_state*>(source->ptr);
+#ifdef PACE_HTTP2_NGHTTP2
+            if (state.end_queued)
+            {
+                *flags |= wire::data_flag_eof | wire::data_flag_no_end_stream;
+                return 0;
+            }
+#endif
             if (state.flow && state.flow->started)
             {
                 auto& flow = *state.flow;
@@ -816,6 +1037,9 @@ struct session
                         return wire::err_deferred;
                     }
                     *flags |= wire::data_flag_eof;
+#ifdef PACE_HTTP2_NGHTTP2
+                    state.end_queued = true;
+#endif
                     if (!state.trailers.empty())
                     {
                         *flags |= wire::data_flag_no_end_stream;
@@ -843,6 +1067,9 @@ struct session
             if (state.offset == state.outgoing.size())
             {
                 *flags |= wire::data_flag_eof;
+#ifdef PACE_HTTP2_NGHTTP2
+                state.end_queued = true;
+#endif
                 if (!state.trailers.empty())
                 {
                     *flags |= wire::data_flag_no_end_stream;
@@ -918,12 +1145,12 @@ struct session
         {
             if (ascii::to_lower(h.name) == "content-type")
             {
-                headers.push_back({"content-type", h.value});
+                headers.push_back({"content-type", h.value, h.never_index});
             }
         }
-        add_headers(headers, request.headers, bounds);
+        add_headers(headers, request.headers, bounds, field_kind::request);
         fields trailers;
-        add_headers(trailers, request.trailers, bounds, true);
+        add_headers(trailers, request.trailers, bounds, field_kind::trailer);
         check_combined_headers(headers, trailers, bounds);
         // Reserve the predicted client stream id so the provider's state has
         // a stable address before the first mem_send call.
@@ -942,15 +1169,15 @@ struct session
         wire::data_provider provider{};
         provider.source.ptr = &state;
         provider.read_callback = provide;
-        const auto id = wire::submit_request(
-            native,
-            std::move(headers),
-            !streaming && state.outgoing.empty() && state.trailers.empty() ? nullptr : &provider
-        );
+        const bool has_provider = streaming || !state.outgoing.empty() || !state.trailers.empty();
+#ifdef PACE_HTTP2_NGHTTP2
+        state.provider = has_provider;
+#endif
+        const auto id = wire::submit_request(native, std::move(headers), has_provider ? &provider : nullptr);
         check(id);
         if (streaming ? state.flow->finished && state.flow->output.empty() : state.outgoing.empty())
         {
-            wire::mark_data_finished(native, id);
+            finish_data(id, state);
         }
         if (id != predicted)
         {
@@ -979,29 +1206,29 @@ struct session
         }
         if (!result.content_type.empty())
         {
-            headers.push_back({"content-type", result.content_type});
+            const auto* original = result.headers.find(http::header_names::content_type);
+            headers.push_back(
+                {"content-type", result.content_type, original != result.headers.end() && original->never_index}
+            );
         }
-        add_headers(headers, result.headers, bounds);
+        add_headers(headers, result.headers, bounds, field_kind::response);
         if (!no_body)
         {
             state.outgoing = std::move(result.body);
-            add_headers(state.trailers, result.trailers, bounds, true);
+            add_headers(state.trailers, result.trailers, bounds, field_kind::trailer);
         }
         check_combined_headers(headers, state.trailers, bounds);
         wire::data_provider provider{};
         provider.source.ptr = &state;
         provider.read_callback = provide;
-        check(
-            wire::submit_response(
-                native,
-                id,
-                headers,
-                (no_body || (!streaming && state.outgoing.empty() && state.trailers.empty())) ? nullptr : &provider
-            )
-        );
+        const bool has_provider = !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty());
+#ifdef PACE_HTTP2_NGHTTP2
+        state.provider = has_provider;
+#endif
+        check(wire::submit_response(native, id, headers, has_provider ? &provider : nullptr));
         if (!streaming && state.outgoing.empty())
         {
-            wire::mark_data_finished(native, id);
+            finish_data(id, state);
         }
         state.replied = true;
     }
@@ -1029,7 +1256,27 @@ struct session
             }
             if (!size)
             {
-                break;
+                bool submitted = false;
+                // SETTINGS or another writer can use up the credit after the application
+                // publishes EOF. Recheck after nghttp2 has no more writable DATA.
+                if (protocol_failure() == wire::no_error)
+                {
+                    for (auto& [id, stream] : streams)
+                    {
+                        if (!stream.end_queued && stream.provider
+                            && (stream.flow ? stream.flow->finished && stream.flow->output.empty()
+                                            : stream.outgoing.empty()))
+                        {
+                            finish_data(id, stream);
+                            submitted |= stream.end_queued;
+                        }
+                    }
+                }
+                if (!submitted)
+                {
+                    break;
+                }
+                continue;
             }
             bytes.append(reinterpret_cast<const char*>(data), static_cast<std::size_t>(size));
         }
@@ -1043,6 +1290,16 @@ struct session
         {
             return;
         }
+#ifdef PACE_HTTP2_NGHTTP2
+        const auto queued = nghttp2_session_get_outbound_queue_size(native);
+        if (queued > bounds.max_queued_control_frames
+            && queued - bounds.max_queued_control_frames > bounds.max_concurrent_streams)
+        {
+            output_overflow = true;
+            abort(wire::enhance_your_calm);
+            return;
+        }
+#endif
         rethrow();
         if (count < 0)
         {
@@ -1130,6 +1387,10 @@ struct pump
             progress = progress || count != 0;
         }
         progress = driver.progress() || progress;
+        if (state.blocked_output() && (offset != output.size() || !driver.drained()))
+        {
+            throw http::protocol_error("HTTP/2 output queue limit");
+        }
         return progress;
     }
 
@@ -1203,7 +1464,11 @@ task<void> close_after_error(tls::stream& transport)
 #endif
 
 template <class Transport>
-task<void> finish_transport(Transport& transport, session& state)
+task<void> finish_transport(
+    Transport& transport,
+    session& state,
+    std::chrono::milliseconds timeout = std::chrono::milliseconds{100}
+)
 {
     if (const auto error = state.protocol_failure(); error != wire::no_error)
     {
@@ -1220,7 +1485,7 @@ task<void> finish_transport(Transport& transport, session& state)
     }
     try
     {
-        co_await transport.close_gracefully();
+        co_await transport.close_gracefully(timeout);
     }
     catch (const std::system_error& error)
     {
@@ -1331,8 +1596,22 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
                 check(wire::terminate_session(state.native, wire::no_error));
                 terminating = true;
             }
-            for (auto& [id, stream] : state.streams)
+            for (auto it = state.streams.begin(); it != state.streams.end();)
             {
+                auto& [id, stream] = *it++;
+                if (stream.wire_closed)
+                {
+                    if (stream.job->abandoned || stream.flow->input.empty())
+                    {
+                        state.discard_input(stream);
+                        state.streams.erase(id);
+                    }
+                    else
+                    {
+                        state.return_credit(id, stream);
+                    }
+                    continue;
+                }
                 if (!stream.resetting && stream.job->abandoned)
                 {
                     state.reset(id, stream, wire::cancel);
@@ -1342,15 +1621,12 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
                     continue;
                 }
                 auto& flow = *stream.flow;
-                if (flow.credit)
-                {
-                    check(wire::consume_stream(state.native, id, std::exchange(flow.credit, 0)));
-                }
+                state.return_credit(id, stream);
                 if (std::exchange(flow.resume, false))
                 {
                     if (flow.finished && flow.output.empty())
                     {
-                        wire::mark_data_finished(state.native, id);
+                        state.finish_data(id, stream);
                     }
                     if (std::exchange(flow.deferred, false))
                     {
@@ -1406,7 +1682,7 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
         }
         pool.wake = {};
     }
-    co_await finish_transport(transport, state);
+    co_await finish_transport(transport, state, pool.close_timeout);
 }
 
 template <class Stream>
@@ -1454,13 +1730,19 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                         continue;
                     }
                     auto& stream = found->second;
+                    if (stream.wire_closed)
+                    {
+                        state.discard_input(stream);
+                        state.streams.erase(found);
+                        continue;
+                    }
                     if (result.error && !stream.flow)
                     {
                         std::rethrow_exception(result.error);
                     }
                     if (result.error && stream.replied)
                     {
-                        state.reset(id, stream, wire::internal_error);
+                        state.reset(id, stream, result.cancelled ? wire::cancel : wire::internal_error);
                     }
                     else if (!stream.flow || result.error)
                     {
@@ -1481,11 +1763,12 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                             continue;
                         }
                         auto& flow = *stream.flow;
-                        if (flow.credit)
+                        state.return_credit(id, stream);
+                        if (stream.wire_closed)
                         {
-                            check(wire::consume_stream(state.native, id, std::exchange(flow.credit, 0)));
+                            continue;
                         }
-                        if (flow.head && (!flow.suppress || flow.finished))
+                        if (flow.head)
                         {
                             state.respond(id, std::move(*flow.head), true);
                             flow.head.reset();
@@ -1494,7 +1777,7 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                         {
                             if (flow.finished && flow.output.empty())
                             {
-                                wire::mark_data_finished(state.native, id);
+                                state.finish_data(id, stream);
                             }
                             if (std::exchange(flow.deferred, false))
                             {
@@ -1510,7 +1793,7 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                     const auto id = state.ready.front();
                     state.ready.pop_front();
                     auto found = state.streams.find(id);
-                    if (found == state.streams.end())
+                    if (found == state.streams.end() || found->second.resetting)
                     {
                         continue;
                     }
@@ -1542,9 +1825,7 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                         break;
                     }
                 }
-                else if (
-                    ((state.goaway && state.streams.empty()) || !wire::want_read(state.native)) && pending.drained()
-                )
+                else if ((state.goaway || !wire::want_read(state.native)) && state.streams.empty() && pending.drained())
                 {
                     break;
                 }
@@ -1552,7 +1833,7 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
                 {
                     co_await transport.context().yield();
                 }
-                else if (!pending.eof)
+                else if (!pending.eof && wire::want_read(state.native))
                 {
                     co_await wait_driver(transport.context(), driver, &wake, false, &pending.timeout);
                 }
@@ -1633,7 +1914,7 @@ struct connection::impl : http::pool_connection
     {
         capacity = bounds.max_concurrent_streams;
         request_limit = bounds.max_requests_per_connection;
-        body_limit = bounds.max_body_bytes;
+        body_limit = bounds.max_streamed_body_bytes;
     }
 
     template <class Transport>
@@ -1673,6 +1954,7 @@ struct connection::impl : http::pool_connection
             }
         }
         self->jobs.clear();
+        self->driver_finished = true;
         self->finished.close();
     }
 
@@ -1687,7 +1969,10 @@ struct connection::impl : http::pool_connection
         {
             std::rethrow_exception(job->failure);
         }
-        throw http::protocol_error("HTTP/2 connection closed before response");
+        throw http::protocol_error(
+            job->reschedule ? "HTTP/2 connection retired before request submission"
+                            : "HTTP/2 connection closed before response"
+        );
     }
 
     static task<void> upload(http::stream_exchange& flow, request_stream& body)
@@ -1701,7 +1986,7 @@ struct connection::impl : http::pool_connection
                     co_await flow.write(chunk);
                 }
             }
-            if (flow.declared && flow.remaining)
+            if (flow.declared && flow.remaining.value_or(0))
             {
                 throw std::length_error("HTTP/2 upload shorter than its declared length");
             }
@@ -1736,7 +2021,7 @@ struct connection::impl : http::pool_connection
         const auto job = std::make_shared<http::pool_request>(self->io, std::move(message), self->authority);
         if (body.receive)
         {
-            if (!job->outgoing.body.empty() || body.content_length > self->body_limit)
+            if (!job->outgoing.body.empty() || (self->body_limit && body.content_length > self->body_limit))
             {
                 throw std::invalid_argument("invalid HTTP/2 streaming upload");
             }
@@ -1754,7 +2039,7 @@ struct connection::impl : http::pool_connection
             );
             job->flow->started = true;
             job->flow->declared = body.content_length;
-            job->flow->remaining = body.content_length.value_or(self->body_limit);
+            job->flow->remaining = body.content_length ? body.content_length : self->body_limit;
             job->flow->response_head.emplace(self->io, 1);
         }
         self->jobs.push_back(job);
@@ -1789,21 +2074,23 @@ struct connection::impl : http::pool_connection
         }
         catch (...)
         {
-            if (!job->done)
-            {
-                job->abandoned = true;
-                self->notify();
-            }
+            job->abandoned = true;
+            self->notify();
             throw;
         }
     }
 
-    static task<void> drain(std::shared_ptr<impl> self)
+    static task<void> drain(std::shared_ptr<impl> self, std::chrono::milliseconds timeout)
     {
         if (!self || io_context::current() != &self->io)
         {
             throw std::logic_error("HTTP/2 connection used outside its context");
         }
+        if (timeout.count() < 0)
+        {
+            throw std::invalid_argument("negative HTTP/2 close timeout");
+        }
+        self->close_timeout = timeout;
         self->drain_requested = true;
         self->notify();
         (void)co_await self->finished.receive();
@@ -1813,7 +2100,8 @@ struct connection::impl : http::pool_connection
         }
     }
 
-    std::size_t body_limit = 0;
+    std::optional<std::size_t> body_limit;
+    bool driver_finished = false;
 };
 
 connection::connection(tcp::stream transport, std::string authority, limits bounds)
@@ -1861,14 +2149,20 @@ task<http::response> connection::request(http::request outgoing, request_stream 
 
 task<void> connection::close_gracefully()
 {
-    return impl::drain(state_);
+    return close_gracefully(std::chrono::milliseconds{100});
+}
+
+task<void> connection::close_gracefully(std::chrono::milliseconds timeout)
+{
+    return impl::drain(state_, timeout);
 }
 
 void connection::close() noexcept
 {
-    if (state_ && !state_->retired)
+    if (state_ && !state_->driver_finished)
     {
         state_->close();
+        state_->cancel();
     }
 }
 

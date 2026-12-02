@@ -63,6 +63,7 @@ using fields = http::header_map;
 std::vector<nghttp3_nv> wire_headers(fields& headers)
 {
     std::vector<nghttp3_nv> result;
+    result.reserve(headers.size());
     for (auto& h : headers)
     {
         result.push_back(
@@ -70,7 +71,7 @@ std::vector<nghttp3_nv> wire_headers(fields& headers)
              reinterpret_cast<uint8_t*>(h.value.data()),
              h.name.size(),
              h.value.size(),
-             NGHTTP3_NV_FLAG_NONE}
+             static_cast<std::uint8_t>(h.never_index ? NGHTTP3_NV_FLAG_NEVER_INDEX : NGHTTP3_NV_FLAG_NONE)}
         );
     }
     return result;
@@ -122,7 +123,7 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
             throw std::length_error("HTTP/3 outbound header limit");
         }
         total += name.size() + item.value.size();
-        target.push_back({std::move(name), item.value});
+        target.push_back({std::move(name), item.value, item.never_index});
     }
 }
 
@@ -223,7 +224,8 @@ struct session
                     if (self.server && self.dispatch)
                     {
                         auto& stream = self.streams.at(id);
-                        stream.flow = self.dispatch->select(stream.request, self.bounds.max_body_bytes);
+                        http::join_cookie_fields(stream.request.headers);
+                        stream.flow = self.dispatch->select(stream.request, self.bounds.max_streamed_body_bytes);
                         if (stream.flow)
                         {
                             self.ready.push_back(id);
@@ -357,7 +359,7 @@ struct session
         int32_t,
         nghttp3_rcbuf* name,
         nghttp3_rcbuf* value,
-        uint8_t,
+        uint8_t flags,
         void* pointer,
         void*
     )
@@ -387,6 +389,7 @@ struct session
                 {
                     throw http::protocol_error("invalid HTTP/3 header");
                 }
+                const bool never_index = (flags & NGHTTP3_NV_FLAG_NEVER_INDEX) != 0;
                 if (state.trailer_block)
                 {
                     if (!valid_name(key) || key == "content-length" || key == "host" || key == "te")
@@ -396,7 +399,7 @@ struct session
                     (state.flow    ? state.flow->trailers
                      : self.server ? state.request.trailers
                                    : state.response.trailers)
-                        .push_back({std::move(key), std::move(text)});
+                        .push_back({std::move(key), std::move(text), never_index});
                 }
                 else if (key == ":method" && self.server)
                 {
@@ -408,7 +411,7 @@ struct session
                 }
                 else if (key == ":authority" && self.server)
                 {
-                    state.request.headers.push_back({"host", text});
+                    state.request.headers.push_back({"host", text, never_index});
                 }
                 else if (key == ":status" && !self.server)
                 {
@@ -433,7 +436,7 @@ struct session
                         state.response.content_type = text;
                     }
                     (self.server ? state.request.headers : state.response.headers)
-                        .push_back({std::move(key), std::move(text)});
+                        .push_back({std::move(key), std::move(text), never_index});
                 }
             }
         );
@@ -692,7 +695,7 @@ struct session
         {
             if (ascii::to_lower(h.name) == "content-type")
             {
-                headers.push_back({"content-type", h.value});
+                headers.push_back({"content-type", h.value, h.never_index});
             }
         }
         add_headers(headers, request.headers, bounds);
@@ -769,7 +772,10 @@ struct session
         }
         if (!result.content_type.empty())
         {
-            headers.push_back({"content-type", result.content_type});
+            const auto* original = result.headers.find(http::header_names::content_type);
+            headers.push_back(
+                {"content-type", result.content_type, original != result.headers.end() && original->never_index}
+            );
         }
         add_headers(headers, result.headers, bounds);
         if (!no_body)

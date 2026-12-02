@@ -382,3 +382,150 @@ TEST_CASE("HTTP/2 can finish empty DATA at a zero stream flow-control window")
     const auto bytes = h2.send();
     CHECK(bytes.ends_with(frame(wire::data, wire::flag_end_stream, 1)));
 }
+
+TEST_CASE("HTTP/2 bounds pending native control output and serialized bytes")
+{
+    SUBCASE("control reply count")
+    {
+        limits bounds;
+        bounds.max_queued_control_frames = 2;
+        server h2(bounds);
+        const auto ping = frame(wire::ping, 0, 0, "12345678");
+        h2.receive(ping + ping + ping);
+        h2.check_goaway(wire::enhance_your_calm);
+    }
+    SUBCASE("serialized bytes")
+    {
+        limits bounds;
+        bounds.max_queued_output_bytes = 128;
+        server h2(bounds);
+        const auto ping = frame(wire::ping, 0, 0, "12345678");
+        h2.receive(ping + ping + ping + ping + ping + ping + ping + ping);
+        h2.check_goaway(wire::enhance_your_calm);
+    }
+}
+
+TEST_CASE("HTTP/2 native HPACK keeps its initial table until SETTINGS ACK")
+{
+    limits bounds;
+    bounds.max_dynamic_table_bytes = 0;
+    server h2(bounds);
+    const auto insert = hex("4001780179");
+    h2.receive(frame(wire::headers, 5, 1, std::string(get_block) + insert));
+    h2.receive(frame(wire::headers, 5, 3, std::string(get_block) + hex("be")));
+    REQUIRE(wire::connection_error(h2.state.get()) == wire::no_error);
+    h2.receive(frame(wire::settings, 1, 0));
+    SUBCASE("peer sends a size update")
+    {
+        h2.receive(frame(wire::headers, 5, 5, hex("20") + std::string(get_block)));
+        CHECK(wire::connection_error(h2.state.get()) == wire::no_error);
+    }
+    SUBCASE("peer keeps using the old table")
+    {
+        h2.receive(frame(wire::headers, 5, 5, get_block));
+        h2.check_goaway(wire::compression_error);
+    }
+}
+
+TEST_CASE("HPACK emits a literal for a marked field even when its value is already indexed")
+{
+    hpack encoder;
+    hpack decoder;
+    const pace::http::header_map fields{{"x-private", "secret"}};
+    const auto indexed = encoder.encode(fields);
+    REQUIRE(decoder.decode(indexed, 256, 256, 10).error == hpack_error::none);
+    REQUIRE(encoder.encode(fields) == hex("be"));
+    const auto literal = encoder.encode({{"x-private", "secret", true}});
+    REQUIRE((static_cast<unsigned char>(literal.front()) & 0xf0U) == 0x10U);
+    const auto decoded = decoder.decode(literal, 256, 256, 10);
+    REQUIRE(decoded.fields.size() == 1);
+    CHECK(decoded.fields.front().never_index);
+    CHECK(decoded.fields.front().value == "secret");
+    CHECK(decoder.decode(hex("be"), 256, 10, 10).error == hpack_error::header_limit);
+}
+
+TEST_CASE("HTTP/2 native rejects invalid pseudo-header values before dispatch")
+{
+    server h2;
+    std::int32_t id = 1;
+    const pace::http::header_map
+        valid{{":method", "GET"}, {":scheme", "http"}, {":authority", "localhost"}, {":path", "/"}};
+    hpack client;
+    for (const auto& malformed :
+         {pace::http::header_field{":method", "bad method"},
+          pace::http::header_field{":scheme", "9http"},
+          pace::http::header_field{":authority", "person@localhost"},
+          pace::http::header_field{":authority", "[invalid]"},
+          pace::http::header_field{":path", "/malformed%2g"},
+          pace::http::header_field{":path", "/path#fragment"},
+          pace::http::header_field{":protocol", "two tokens"}})
+    {
+        auto fields = valid;
+        if (malformed.name == ":protocol")
+        {
+            fields.front().value = "CONNECT";
+            fields.push_back(malformed);
+        }
+        else
+        {
+            for (auto& field : fields)
+            {
+                if (field.name == malformed.name)
+                {
+                    field.value = malformed.value;
+                }
+            }
+        }
+        h2.receive(frame(wire::headers, 5, id, client.encode(fields)));
+        CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
+        id += 2;
+    }
+    h2.receive(frame(wire::headers, 5, id, get_block));
+    CHECK(wire::connection_error(h2.state.get()) == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 native services an incremental stream during a large nonincremental reply")
+{
+    server h2;
+    hpack client;
+    const pace::http::header_map request{
+        {":method", "GET"},
+        {":scheme", "http"},
+        {":authority", "localhost"},
+        {":path", "/"},
+        {"priority", "u=3, i"}
+    };
+    h2.receive(
+        frame(wire::settings, 0, 0, hex("000400040000")) + frame(wire::window_update, 0, 0, hex("00040000"))
+        + frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, client.encode(request))
+    );
+    auto provide = [](wire::session*,
+                      std::int32_t,
+                      std::uint8_t*,
+                      std::size_t size,
+                      std::uint32_t* flags,
+                      wire::data_source* source,
+                      void*) -> std::ptrdiff_t
+    {
+        auto& remaining = *static_cast<std::size_t*>(source->ptr);
+        const auto count = std::min(size, remaining);
+        remaining -= count;
+        if (remaining == 0)
+        {
+            *flags |= wire::data_flag_eof;
+        }
+        return static_cast<std::ptrdiff_t>(count);
+    };
+    std::size_t large = 192 * 1024, small = 1;
+    const wire::data_provider first{{&large}, provide}, second{{&small}, provide};
+    const pace::http::header_map response{{":status", "200"}};
+    wire::submit_response(h2.state.get(), 1, response, &first);
+    wire::submit_response(h2.state.get(), 3, response, &second);
+    while (small && large)
+    {
+        const auto bytes = h2.send();
+        REQUIRE(!bytes.empty());
+    }
+    CHECK(large > 0);
+    CHECK(small == 0);
+}

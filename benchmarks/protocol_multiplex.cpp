@@ -1,5 +1,6 @@
 #include <pace/http2/protocol.hpp>
 #include <pace/http3/protocol.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 
 #include <algorithm>
@@ -23,6 +24,7 @@ struct options
 {
     std::string protocol = "h2";
     unsigned handlers = 8, streams = 16, delay_ms = 10, batches = 5, body_bytes = 1024;
+    unsigned rtt_ms = 0, h2_window = 0;
     std::filesystem::path certs = std::filesystem::path(__FILE__).parent_path().parent_path() / "tests/certs";
 };
 
@@ -71,6 +73,14 @@ options parse(int argc, char** argv)
         {
             result.body_bytes = number(value, 1024 * 1024);
         }
+        else if (key == "--rtt-ms")
+        {
+            result.rtt_ms = number(value, 1000);
+        }
+        else if (key == "--h2-window")
+        {
+            result.h2_window = number(value, INT32_MAX);
+        }
         else if (key == "--certs")
         {
             result.certs = value;
@@ -81,7 +91,9 @@ options parse(int argc, char** argv)
         }
     }
     if (!result.handlers || !result.streams || !result.batches
-        || (result.protocol != "h2" && result.protocol != "h2tls" && result.protocol != "h3"))
+        || (result.protocol != "h2" && result.protocol != "h2tls" && result.protocol != "h3")
+        || ((result.rtt_ms || result.h2_window) && result.protocol != "h2")
+        || (result.h2_window && result.h2_window < 65535))
     {
         throw std::invalid_argument("invalid configuration");
     }
@@ -150,6 +162,11 @@ pace::http2::limits h2_limits(const options& config)
     bounds.max_concurrent_streams = config.streams;
     bounds.max_requests_per_connection = static_cast<std::size_t>(config.streams) * config.batches;
     bounds.max_concurrent_handlers = config.handlers;
+    if (config.h2_window)
+    {
+        bounds.initial_stream_receive_window = config.h2_window;
+        bounds.connection_receive_window = config.h2_window;
+    }
     return bounds;
 }
 
@@ -183,6 +200,75 @@ pace::task<void> tcp_accept(pace::tcp::listener& listener, run_state& state)
             stream.set_no_delay();
             state.io.spawn(h2_serve(std::move(stream), state));
         }
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() != std::errc::operation_canceled)
+        {
+            throw;
+        }
+    }
+}
+
+struct relay_chunk
+{
+    std::string bytes;
+    clock_type::time_point ready;
+};
+
+pace::task<void> queue_relay(
+    pace::tcp::stream& source,
+    pace::channel<relay_chunk>& queue,
+    std::chrono::microseconds delay
+)
+{
+    for (;;)
+    {
+        std::string bytes(64 * 1024, '\0');
+        const auto size = co_await source.read_some(pace::as_writable_bytes(bytes));
+        if (size == 0)
+        {
+            queue.close();
+            co_return;
+        }
+        bytes.resize(size);
+        co_await queue.send({std::move(bytes), clock_type::now() + delay});
+    }
+}
+
+pace::task<void> write_relay(pace::tcp::stream& destination, pace::channel<relay_chunk>& queue)
+{
+    while (auto chunk = co_await queue.receive())
+    {
+        const auto remaining = chunk->ready - clock_type::now();
+        if (remaining > clock_type::duration::zero())
+        {
+            co_await destination.context().sleep_for(remaining);
+        }
+        co_await destination.write_all(pace::as_bytes(chunk->bytes));
+    }
+    co_await destination.shutdown_write();
+}
+
+pace::task<void> delay_relay(pace::tcp::listener& listener, pace::tcp::endpoint origin, unsigned rtt_ms)
+{
+    try
+    {
+        auto client = co_await listener.accept();
+        auto server = co_await pace::tcp::connect(origin);
+        client.set_no_delay();
+        server.set_no_delay();
+        const auto delay = std::chrono::microseconds{1000} * rtt_ms / 2;
+        pace::channel<relay_chunk> requests(listener.context(), 128), responses(listener.context(), 128);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(queue_relay(client, requests, delay));
+                (void)group.spawn(queue_relay(server, responses, delay));
+                (void)group.spawn(write_relay(server, requests));
+                co_await write_relay(client, responses);
+            }
+        );
     }
     catch (const std::system_error& error)
     {
@@ -305,7 +391,15 @@ void run(const options& config)
     {
         pace::tcp::listener listener(state.io, {"127.0.0.1", 0});
         state.io.spawn(tcp_accept(listener, state));
-        state.io.spawn(tcp_client(listener.local_endpoint(), state));
+        auto target = listener.local_endpoint();
+        std::optional<pace::tcp::listener> relay;
+        if (config.rtt_ms)
+        {
+            relay.emplace(state.io, pace::tcp::endpoint{"127.0.0.1", 0});
+            state.io.spawn(delay_relay(*relay, target, config.rtt_ms));
+            target = relay->local_endpoint();
+        }
+        state.io.spawn(tcp_client(std::move(target), state));
         state.io.run();
     }
 #ifdef PACE_HAS_TLS

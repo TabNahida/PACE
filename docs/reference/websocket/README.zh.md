@@ -1,4 +1,4 @@
-<!-- source-hash: 24994d6922ff -->
+<!-- source-hash: 1b243251f861 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -324,5 +324,7 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
 ```
 
 客户端和服务端回调都接收一个已建立的 `websocket::http2_stream&`。回调期间可以收发消息，
-也可以完成 WebSocket 关闭握手。其他 HTTP/2 请求可同时使用同一连接。连接的
-`http2::limits::max_body_bytes` 限制隧道每个方向的总字节数。
+也可以完成 WebSocket 关闭握手。其他 HTTP/2 请求可同时使用同一连接。HTTP/2 流控限制传输中尚未消费的数据量。
+可通过 `http2::limits::max_streamed_body_bytes` 限制隧道每个方向的总字节数，默认不设总上限。
+完成 WebSocket 关闭握手后通过 END_STREAM 结束 HTTP/2 流。关闭超时或直接中断时，
+使用 `RST_STREAM(CANCEL)` 重置并释放隧道，无需等待对端继续发送数据。

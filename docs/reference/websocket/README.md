@@ -344,4 +344,7 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
 
 Both callbacks receive an established `websocket::http2_stream&` and can send, receive and close
 messages while the callback is running. Other HTTP/2 requests can use the same connection concurrently.
-The connection's `http2::limits::max_body_bytes` bounds total tunnel bytes in each direction.
+HTTP/2 flow control bounds data in flight. Set `http2::limits::max_streamed_body_bytes` to limit total
+tunnel bytes in each direction. The total is unlimited by default. A completed WebSocket Close handshake
+ends the HTTP/2 stream with END_STREAM. A close timeout or abrupt closure resets the tunnel with
+`RST_STREAM(CANCEL)` and releases the tunnel without waiting for more data from the peer.

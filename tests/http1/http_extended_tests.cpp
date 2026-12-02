@@ -250,6 +250,7 @@ pace::task<void> rejected_requests(pace::io_context& io)
     pace::http::router routes;
     if constexpr (streaming)
     {
+        bounds.max_streamed_body_bytes = 8;
         routes.post(
             "/",
             [](pace::http::request, pace::http::body_reader& input, pace::http::body_writer& output) -> pace::task<void>
@@ -2369,11 +2370,12 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(listener, routes, limits));
+                    (void)group.spawn(pace::http::serve(listener, routes, pace::http::limits{.max_body_bytes = 8}));
                     auto stream = co_await pace::tcp::connect(listener.local_endpoint());
                     pace::http::connection_client client(std::move(stream), limits);
                     auto outgoing = message("POST", "/echo");
                     outgoing.body.assign(size, 'x');
+                    outgoing.chunked = true;
                     const auto echo = co_await client.send(outgoing);
                     require(
                         echo.body == outgoing.body && client.is_open(),
