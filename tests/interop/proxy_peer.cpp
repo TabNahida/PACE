@@ -1,13 +1,69 @@
 #include <pace/proxy.hpp>
 
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <system_error>
+
+#if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
+#include <cstdlib>
+#include <exception>
+
+#include <windows.h>
+#endif
 
 namespace
 {
 using namespace pace;
 using namespace pace::proxy;
 using namespace std::chrono_literals;
+
+#if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
+class fixture_logon
+{
+public:
+    fixture_logon()
+    {
+        const auto* password = std::getenv("PACE_TEST_KERBEROS_PASSWORD");
+        if (!password)
+        {
+            return;
+        }
+        HANDLE token{};
+        if (!LogonUserA(
+                "client",
+                "PACE.TEST",
+                password,
+                LOGON32_LOGON_NEW_CREDENTIALS,
+                LOGON32_PROVIDER_WINNT50,
+                &token
+            ))
+        {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "create fixture logon");
+        }
+        const std::unique_ptr<void, decltype(&CloseHandle)> owner(token, CloseHandle);
+        if (!ImpersonateLoggedOnUser(token))
+        {
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "use fixture logon");
+        }
+        active_ = true;
+    }
+
+    ~fixture_logon()
+    {
+        if (active_ && !RevertToSelf())
+        {
+            std::terminate();
+        }
+    }
+
+    fixture_logon(const fixture_logon&) = delete;
+    fixture_logon& operator=(const fixture_logon&) = delete;
+
+private:
+    bool active_{};
+};
+#endif
 
 void expect(bool ok)
 {
@@ -147,12 +203,7 @@ task<void> peer(std::span<char*> args)
     if (args.size() == 7)
     {
         auto level = static_cast<protection>(std::stoi(args[6]));
-#ifdef _WIN32
-        const std::string service = "socks/localhost@PACE.TEST";
-#else
-        const std::string service = "socks@localhost";
-#endif
-        const authentication auth{gss_method{service, level, {}}};
+        const authentication auth{gss_method{"socks@localhost", level, {}}};
         co_await with_deadline(deadline::after(20s), exercise(proxy, auth, origin, all, fragments));
         if (commands == "reorder")
         {
@@ -173,6 +224,10 @@ int main(int argc, char** argv)
         {
             return 2;
         }
+#if defined(PACE_HAS_SOCKS5_GSSAPI) && defined(_WIN32)
+        // SSPI uses the calling thread's credentials. pace::run keeps the peer on this thread.
+        const fixture_logon logon;
+#endif
         pace::run([&] { return peer(std::span(argv, static_cast<std::size_t>(argc))); });
         return 0;
     }

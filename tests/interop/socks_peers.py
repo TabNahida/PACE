@@ -13,6 +13,9 @@ import time
 import socks
 
 
+CLIENT_PASSWORD = "fixture-client"
+
+
 class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -65,7 +68,7 @@ def external_clients(peer, go, origin):
         print("curl (both DNS modes), Go x/net/proxy and PySocks passed", flush=True)
 
 
-def check_server(args, port, peer, origin, commands, *level, host="127.0.0.1"):
+def check_server(args, port, peer, origin, commands, *level, host="127.0.0.1", env=None):
     with process(args) as proc:
         for attempt in range(100):
             if proc.poll() is not None:
@@ -77,7 +80,8 @@ def check_server(args, port, peer, origin, commands, *level, host="127.0.0.1"):
                 time.sleep(.05)
         else:
             raise RuntimeError(f"{args[0]} did not listen on {host}:{port}")
-        subprocess.run([peer, "client", host, str(port), str(origin), commands, *level], check=True, timeout=30)
+        subprocess.run([peer, "client", host, str(port), str(origin), commands, *level],
+                       env=env, check=True, timeout=30)
 
 
 def linux_peers(peer, origin, root, doctest=None):
@@ -89,7 +93,7 @@ def linux_peers(peer, origin, root, doctest=None):
     dante(peer, origin, root, doctest=doctest)
 
 
-def dante(peer, origin, root, sspi=None, doctest=None, host="127.0.0.1", client="127.0.0.1"):
+def dante(peer, origin, root, sspi=False, doctest=None, host="127.0.0.1", client="127.0.0.1"):
     import pwd
 
     port = free_port(host)
@@ -114,9 +118,12 @@ socks pass {{ from: {client}/32 to: {client}/32 command: udpassociate bindreply 
                       + f"client pass {{ from: {client}/32 to: {host}/32 }}\n" + rules)
     check_server(server, port, peer, origin, "all", host=host)
 
-    with kdc(root, free_port(host), host) as keytab:
+    with kdc(root, 88 if sspi else free_port(host), host) as keytab:
+        env = None
         if sspi:
-            sspi_login(sspi, root)
+            # Pass the synthetic client password only to the authenticated Windows peer.
+            env = dict(os.environ, PACE_TEST_KERBEROS_PASSWORD=CLIENT_PASSWORD)
+            env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "PACE_TEST_KERBEROS_PASSWORD/w"]))
         for level, enctype in enumerate(["clear", "integrity", "confidentiality"]):
             config.write_text(base + "socksmethod: gssapi\n" + probe_rule + f"""client pass {{
     from: {client}/32 to: {host}/32
@@ -126,26 +133,11 @@ socks pass {{ from: {client}/32 to: {client}/32 command: udpassociate bindreply 
 }}
 """ + rules)
             commands = "reorder" if sspi and level else "all"
-            check_server(server, port, peer, origin, commands, str(level), host=host)
+            print(f"Testing Dante {enctype}", flush=True)
+            check_server(server, port, peer, origin, commands, str(level), host=host, env=env)
             print(f"Dante {enctype}: CONNECT, BIND and UDP passed", flush=True)
         if not sspi:
             gss_server(peer, origin, doctest)
-
-
-def sspi_login(kinit, root):
-    # Request just the fixture service ticket in the current Windows logon session.
-    # The shared directory gives the Windows MIT client access to its profile and keytab.
-    with tempfile.TemporaryDirectory(dir="build") as shared:
-        shared = Path(shared).resolve()
-        conf = shared / "krb5.ini"
-        conf.write_bytes((root / "krb5.conf").read_bytes())
-        keytab = shared / "client.keytab"
-        subprocess.run(["kadmin.local", "ktadd", "-k", keytab, "-norandkey", "client"], check=True)
-        win_keytab = subprocess.check_output(["wslpath", "-w", keytab], text=True).strip()
-        env = dict(os.environ, KRB5_CONFIG=str(conf))
-        env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV"), "KRB5_CONFIG/pw"]))
-        subprocess.run([kinit, "-c", "MSLSA:", "-k", "-t", win_keytab, "-l", "5m",
-                        "-S", "socks/localhost@PACE.TEST", "client@PACE.TEST"], env=env, check=True)
 
 
 def gss_server(peer, origin, doctest=None):
@@ -185,17 +177,19 @@ def kdc(root, port, host="127.0.0.1"):
 [kdcdefaults]
  kdc_ports = {port}
  kdc_tcp_ports = {port}
+[logging]
+ kdc = STDERR
 """)
     conf.chmod(0o644)
     os.environ.update(KRB5_CONFIG=str(conf), KRB5_KDC_PROFILE=str(conf),
                       KRB5_KTNAME=f"FILE:{keytab}", KRB5CCNAME=f"FILE:{private}/ccache")
     subprocess.run(["kdb5_util", "create", "-s", "-P", "fixture-master"], check=True)
-    for query in ["addprinc -pw fixture-client client", "addprinc -randkey socks/localhost",
+    for query in [f"addprinc -pw {CLIENT_PASSWORD} client", "addprinc -randkey socks/localhost",
                   f"ktadd -k {keytab} socks/localhost"]:
         subprocess.run(["kadmin.local", "-q", query], check=True)
     with process(["krb5kdc", "-n"]):
         for attempt in range(30):
-            result = subprocess.run(["kinit", "client@PACE.TEST"], input=b"fixture-client\n")
+            result = subprocess.run(["kinit", "client@PACE.TEST"], input=f"{CLIENT_PASSWORD}\n".encode())
             if result.returncode == 0:
                 break
             time.sleep(.1)
@@ -207,7 +201,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("peer", type=Path)
     parser.add_argument("go", type=Path, nargs="?")
-    parser.add_argument("--sspi", type=Path, metavar="WINDOWS_KINIT")
+    parser.add_argument("--sspi", action="store_true")
     parser.add_argument("--listen-host", default="127.0.0.1")
     parser.add_argument("--client-host", default="127.0.0.1")
     parser.add_argument("--linux", action="store_true")

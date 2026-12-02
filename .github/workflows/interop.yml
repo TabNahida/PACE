@@ -75,22 +75,6 @@ jobs:
           apt-get install -y krb5-kdc krb5-admin-server krb5-user libkrb5-dev build-essential curl ca-certificates iproute2 python3-socks
           sh tests/interop/build_dante.sh
           service krb5-kdc stop || true
-      - name: Stage MIT kinit for the Windows fixture logon
-        run: |
-          $msi = Join-Path $env:RUNNER_TEMP 'kfw-4.4.msi'
-          Invoke-WebRequest https://web.mit.edu/kerberos/dist/kfw/4.4/kfw-4.4.msi -OutFile $msi
-          if ((Get-FileHash $msi).Hash -ne '97c97d3454e318d34c505e9832e70a9b43181dbcf0417585a191714541a37e41') {
-            throw 'Kerberos for Windows installer checksum mismatch'
-          }
-          # Extract the CLI and its adjacent DLLs without registering the KfW desktop client.
-          $target = Join-Path (Join-Path $env:GITHUB_WORKSPACE 'build') 'kfw'
-          $log = Join-Path $env:RUNNER_TEMP 'kfw-extract.log'
-          $arguments = "/a `"$msi`" TARGETDIR=`"$target`" /qn /norestart /L*v `"$log`""
-          $extract = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
-          if ($extract.ExitCode -ne 0) {
-            if (Test-Path $log) { Get-Content $log }
-            throw "Kerberos for Windows extraction failed (exit $($extract.ExitCode))"
-          }
       - name: Verify all three protection levels against Dante
         run: |
           $route = (wsl.exe -d Ubuntu-24.04 --exec ip -j -4 route show default | ConvertFrom-Json)
@@ -98,21 +82,30 @@ jobs:
           $linuxIp = $addresses.addr_info[0].local
           $windowsIp = $route.gateway
           $peer = Get-Item build/socks/windows/x64/debug/pace_proxy_peer.exe
-          $kinit = @(Get-ChildItem build/kfw -Recurse -File -Filter kinit.exe)
-          if (!$linuxIp -or !$windowsIp -or $kinit.Count -ne 1) {
-            throw 'Could not locate the WSL network or the Kerberos client'
+          if (!$linuxIp -or !$windowsIp) {
+            throw 'Could not locate the WSL network'
           }
           # Dante originates UDP traffic to the fixture echo socket in the native client.
           $rule = New-NetFirewallRule -DisplayName 'PACE Dante test UDP' -Direction Inbound -Action Allow `
             -Program $peer.FullName -Protocol UDP -LocalAddress $windowsIp -RemoteAddress $linuxIp -ErrorAction Stop
+          $registeredKdc = $false
+          $mappedHost = $false
           try {
+            # SSPI gets its own tickets from the WSL KDC using the peer's network-only logon.
+            ksetup.exe /addkdc PACE.TEST $linuxIp
+            if ($LASTEXITCODE -ne 0) { throw 'Could not register the fixture KDC' }
+            $registeredKdc = $true
+            ksetup.exe /addhosttorealmmap localhost PACE.TEST
+            if ($LASTEXITCODE -ne 0) { throw 'Could not map the fixture service host to PACE.TEST' }
+            $mappedHost = $true
             $peerWsl = wsl.exe -d Ubuntu-24.04 --exec wslpath -u $peer.FullName
-            $kinitWsl = wsl.exe -d Ubuntu-24.04 --exec wslpath -u $kinit[0].FullName
             wsl.exe -d Ubuntu-24.04 -u root --cd $env:GITHUB_WORKSPACE --exec `
               python3 tests/interop/socks_peers.py $peerWsl `
-              --sspi $kinitWsl --listen-host $linuxIp --client-host $windowsIp
+              --sspi --listen-host $linuxIp --client-host $windowsIp
             if ($LASTEXITCODE -ne 0) { throw "Dante fixture failed (exit $LASTEXITCODE)" }
           } finally {
+            if ($mappedHost) { ksetup.exe /delhosttorealmmap localhost PACE.TEST }
+            if ($registeredKdc) { ksetup.exe /removerealm PACE.TEST }
             $rule | Remove-NetFirewallRule
           }
   peers:
