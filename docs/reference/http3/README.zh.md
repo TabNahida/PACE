@@ -1,4 +1,4 @@
-<!-- source-hash: d09082e138fe -->
+<!-- source-hash: 8e7859e317ca -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -7,7 +7,7 @@
 
 `pace::http3` 是 HTTP/3（RFC 9114）客户端和服务端，运行在协商了 ALPN `h3` 的已认证 [QUIC](../quic/README.zh.md)
 连接之上，用 nghttp3 处理分帧和 QPACK。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的
-`http::request` 和 `http::response`；消息体完整缓冲。
+`http::request` 和 `http::response`。客户端返回完整正文。服务器也支持[流式路由](../http/router.zh.md)。
 
 | 头文件 | 包 config |
 |:--|:--|

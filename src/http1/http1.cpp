@@ -183,9 +183,8 @@ header_field parse_field(std::string_view line)
     return {std::string(name), std::string(value)};
 }
 
-std::vector<header_field> parse_fields(std::string_view text, std::size_t maximum)
+void parse_fields(header_map& fields, std::string_view text, std::size_t maximum)
 {
-    std::vector<header_field> fields;
     // Count delimiters once instead of repeatedly growing and moving owned fields.
     fields.reserve(std::min(maximum, static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'))));
     while (!text.empty())
@@ -202,10 +201,9 @@ std::vector<header_field> parse_fields(std::string_view text, std::size_t maximu
         fields.push_back(parse_field(text.substr(0, end)));
         text.remove_prefix(end + 2);
     }
-    return fields;
 }
 
-framing parse_framing(const std::vector<header_field>& fields, std::string_view version, bool request_message)
+framing parse_framing(const header_map& fields, std::string_view version, bool request_message)
 {
     framing result;
     result.keep_alive = version == "HTTP/1.1";
@@ -570,13 +568,49 @@ bool consume_buffered_body(std::string& pending, const framing& frame, limits bo
 }
 
 template <class Transport>
+task<void> read_trailers(
+    Transport& stream,
+    std::string& pending,
+    const framing& frame,
+    limits bounds,
+    header_map& trailers
+)
+{
+    std::size_t trailer_bytes = 0;
+    for (;;)
+    {
+        auto line = co_await read_line(stream, pending, bounds.max_trailer_bytes - trailer_bytes);
+        trailer_bytes += line.size() + 2;
+        if (line.empty())
+        {
+            break;
+        }
+        if (trailers.size() >= bounds.max_trailer_fields)
+        {
+            throw parse_failure{431};
+        }
+        auto field = parse_field(line);
+        if (forbidden_trailer(field.name)
+            || std::any_of(
+                frame.connection_fields.begin(),
+                frame.connection_fields.end(),
+                [&](const auto& name) { return iequals(name, field.name); }
+            ))
+        {
+            throw parse_failure{400};
+        }
+        trailers.push_back(std::move(field));
+    }
+}
+
+template <class Transport>
 task<void> read_body(
     Transport& stream,
     std::string& pending,
     const framing& frame,
     limits bounds,
     std::string& body,
-    std::vector<header_field>& trailers
+    header_map& trailers
 )
 {
     if (!frame.chunked)
@@ -623,31 +657,7 @@ task<void> read_body(
         }
         pending.erase(0, 2);
     }
-    std::size_t trailer_bytes = 0;
-    for (;;)
-    {
-        auto line = co_await read_line(stream, pending, bounds.max_trailer_bytes - trailer_bytes);
-        trailer_bytes += line.size() + 2;
-        if (line.empty())
-        {
-            break;
-        }
-        if (trailers.size() >= bounds.max_trailer_fields)
-        {
-            throw parse_failure{431};
-        }
-        auto field = parse_field(line);
-        if (forbidden_trailer(field.name)
-            || std::any_of(
-                frame.connection_fields.begin(),
-                frame.connection_fields.end(),
-                [&](const auto& name) { return iequals(name, field.name); }
-            ))
-        {
-            throw parse_failure{400};
-        }
-        trailers.push_back(std::move(field));
-    }
+    co_await read_trailers(stream, pending, frame, bounds, trailers);
 }
 
 struct parsed_request
@@ -699,7 +709,7 @@ task<std::optional<parsed_request>> read_request_head(
     {
         throw parse_failure{501};
     }
-    result.headers = parse_fields(std::string_view(*head).substr(line_end + 2), bounds.max_header_fields);
+    parse_fields(result.headers, std::string_view(*head).substr(line_end + 2), bounds.max_header_fields);
     auto frame = parse_framing(result.headers, result.version, true);
     result.keep_alive = frame.keep_alive;
     result.chunked = frame.chunked;
@@ -720,7 +730,7 @@ bool managed_field(std::string_view name)
            || iequals(name, "trailer");
 }
 
-std::string trailer_declaration(const std::vector<header_field>& trailers)
+std::string trailer_declaration(const header_map& trailers)
 {
     std::string result;
     for (const auto& field : trailers)
@@ -739,9 +749,8 @@ std::string trailer_declaration(const std::vector<header_field>& trailers)
     return result.empty() ? "" : "Trailer: " + result + "\r\n";
 }
 
-std::string encode_chunks(std::string_view body, const std::vector<header_field>& trailers)
+void append_chunk(std::string& result, std::string_view body)
 {
-    std::string result;
     if (!body.empty())
     {
         std::array<char, 2 * sizeof(std::size_t)> hex{};
@@ -755,6 +764,12 @@ std::string encode_chunks(std::string_view body, const std::vector<header_field>
         result += body;
         result += "\r\n";
     }
+}
+
+std::string encode_chunks(std::string_view body, const header_map& trailers)
+{
+    std::string result;
+    append_chunk(result, body);
     result += "0\r\n";
     for (const auto& field : trailers)
     {
@@ -769,7 +784,8 @@ std::string encode_response(
     bool keep_alive,
     bool head_request,
     bool http10 = false,
-    std::optional<std::uint64_t> streamed_length = {}
+    std::optional<std::uint64_t> streamed_length = {},
+    bool open_length = false
 )
 {
     if (result.status < 200 || result.status > 599)
@@ -780,7 +796,7 @@ std::string encode_response(
     {
         throw std::invalid_argument("invalid HTTP content type");
     }
-    if (streamed_length && (!result.body.empty() || result.chunked || !result.trailers.empty()))
+    if ((streamed_length || open_length) && (!result.body.empty() || result.chunked || !result.trailers.empty()))
     {
         throw std::invalid_argument("streamed responses require an empty body and Content-Length framing");
     }
@@ -790,7 +806,7 @@ std::string encode_response(
     {
         throw std::invalid_argument("trailers require an HTTP/1.1 chunked body");
     }
-    const bool chunked = result.chunked && !no_body && !http10;
+    const bool chunked = (result.chunked || open_length) && !no_body && !http10;
     const auto declared = trailer_declaration(result.trailers);
     std::string output;
     std::size_t capacity = 192 + result.content_type.size();
@@ -798,7 +814,7 @@ std::string encode_response(
     {
         capacity += field.name.size() + field.value.size() + 4;
     }
-    if (!streamed_length && !head_request && !no_body)
+    if (!open_length && !streamed_length && !head_request && !no_body)
     {
         capacity += result.body.size();
     }
@@ -812,7 +828,7 @@ std::string encode_response(
     {
         output += "Transfer-Encoding: chunked\r\n" + (head_request ? std::string{} : declared);
     }
-    else if (!omit_length)
+    else if (!omit_length && (!open_length || result.status == 205))
     {
         output +=
             "Content-Length: "
@@ -840,7 +856,7 @@ std::string encode_response(
         output.append(field.name).append(": ").append(field.value).append("\r\n");
     }
     output += "\r\n";
-    if (!streamed_length && !head_request && !no_body)
+    if (!open_length && !streamed_length && !head_request && !no_body)
     {
         if (chunked)
         {
@@ -939,16 +955,19 @@ task<response> read_response(Transport& stream, std::string& pending, limits bou
         {
             throw parse_failure{400};
         }
-        response result;
+        response result{.body = {}, .content_type = {}};
         result.version = first.substr(0, 8);
         const auto [finish, error] = std::from_chars(first.data() + 9, first.data() + 12, result.status);
         if (error != std::errc{} || finish != first.data() + 12 || result.status < 100 || result.status > 599)
         {
             throw parse_failure{400};
         }
-        result.headers = parse_fields(std::string_view(*head).substr(end + 2), bounds.max_header_fields);
+        parse_fields(result.headers, std::string_view(*head).substr(end + 2), bounds.max_header_fields);
         const auto frame = parse_framing(result.headers, result.version, false);
-        result.content_type = result.header("content-type");
+        if (const auto* type = result.headers.find(header_names::content_type); type != result.headers.end())
+        {
+            result.content_type = type->value;
+        }
         result.chunked = frame.chunked;
         result.close = !frame.keep_alive;
         if (result.status < 200)
@@ -1191,6 +1210,181 @@ struct native_http_server : tls::native_stream<tcp::stream>
 };
 #endif
 
+// Pull at most one transport read per call, including when a peer pauses mid-chunk.
+template <class Transport>
+struct request_body_cursor
+{
+    Transport& stream;
+    std::string& pending;
+    const framing& frame;
+    limits bounds;
+    std::size_t remaining = 0, total = 0, chunks = 0;
+    bool eof = false;
+    header_map trailers{};
+    std::exception_ptr failure{};
+
+    task<std::string> read()
+    {
+        if (failure)
+        {
+            std::rethrow_exception(failure);
+        }
+        try
+        {
+            co_return co_await next_chunk();
+        }
+        catch (...)
+        {
+            failure = std::current_exception();
+            throw;
+        }
+    }
+
+    task<std::string> next_chunk()
+    {
+        if (eof)
+        {
+            co_return std::string{};
+        }
+        if (!remaining && frame.chunked)
+        {
+            if (chunks)
+            {
+                co_await ensure_bytes(stream, pending, 2);
+                if (!pending.starts_with("\r\n"))
+                {
+                    throw parse_failure{400};
+                }
+                pending.erase(0, 2);
+            }
+            if (chunks >= bounds.max_chunks)
+            {
+                throw parse_failure{413};
+            }
+            ++chunks;
+            remaining = chunk_size(co_await read_line(stream, pending, bounds.max_chunk_line_bytes));
+            if (remaining > bounds.max_body_bytes - total)
+            {
+                throw parse_failure{413};
+            }
+            total += remaining;
+            if (!remaining)
+            {
+                co_await read_trailers(stream, pending, frame, bounds, trailers);
+            }
+        }
+        if (!remaining)
+        {
+            eof = true;
+            co_return std::string{};
+        }
+        const auto wanted = std::min<std::size_t>(remaining, 16384);
+        std::string bytes;
+        if (pending.empty())
+        {
+            bytes.resize(wanted);
+            const auto count = co_await stream.read_some(pace::as_writable_bytes(bytes));
+            if (!count)
+            {
+                throw parse_failure{400};
+            }
+            bytes.resize(count);
+        }
+        else
+        {
+            bytes = pending.substr(0, wanted);
+            pending.erase(0, bytes.size());
+        }
+        remaining -= bytes.size();
+        co_return bytes;
+    }
+};
+
+template <class Transport>
+task<bool> serve_stream(
+    Transport& stream,
+    std::string& pending,
+    parsed_request& incoming,
+    const streaming_handler& handle,
+    limits bounds,
+    bool keep_alive,
+    bool& committed
+)
+{
+    const auto length = incoming.frame.length.value_or(0);
+    if (length > bounds.max_body_bytes)
+    {
+        throw parse_failure{413};
+    }
+    request_body_cursor<Transport> cursor{stream, pending, incoming.frame, bounds, length};
+    body_reader reader{[&] { return cursor.read(); }, cursor.trailers};
+    const bool head = incoming.message.method == "HEAD";
+    const bool http10 = incoming.message.version == "HTTP/1.0";
+    std::optional<std::size_t> remaining;
+    bool suppress = false;
+    bool chunked = false;
+    body_writer writer{
+        [&](response metadata, std::optional<std::size_t> bytes) -> task<void>
+        {
+            if (committed)
+            {
+                throw std::logic_error("streamed response already started");
+            }
+            keep_alive = keep_alive && !metadata.close && (bytes || !http10);
+            chunked = !bytes && !http10;
+            auto encoded = encode_response(metadata, keep_alive, head, http10, bytes, !bytes);
+            remaining = bytes;
+            suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
+            committed = true;
+            co_await stream.write_all(pace::as_bytes(encoded));
+        },
+        [&](std::string_view bytes) -> task<void>
+        {
+            if (!committed || (remaining && bytes.size() > *remaining))
+            {
+                throw std::logic_error("invalid streamed response length");
+            }
+            if (remaining)
+            {
+                *remaining -= bytes.size();
+            }
+            if (suppress)
+            {
+                co_return;
+            }
+            if (chunked)
+            {
+                while (!bytes.empty())
+                {
+                    const auto n = std::min<std::size_t>(bytes.size(), 16384);
+                    std::string framed;
+                    append_chunk(framed, bytes.substr(0, n));
+                    co_await stream.write_all(pace::as_bytes(framed));
+                    bytes.remove_prefix(n);
+                }
+            }
+            else
+            {
+                co_await stream.write_all(pace::as_bytes(bytes));
+            }
+        }
+    };
+    co_await handle(std::move(incoming.message), reader, writer);
+    if (cursor.failure)
+    {
+        std::rethrow_exception(cursor.failure);
+    }
+    if (!committed || (!suppress && remaining.value_or(0)))
+    {
+        throw std::logic_error("incomplete streamed response");
+    }
+    if (chunked && !suppress)
+    {
+        co_await stream.write_all(pace::as_bytes("0\r\n\r\n"));
+    }
+    co_return keep_alive && (cursor.eof || (!incoming.frame.chunked && !cursor.remaining));
+}
+
 template <class Transport, class Handler>
 task<void> process_connection(Transport& stream, const Handler& handle, const server_options& options)
 {
@@ -1279,6 +1473,49 @@ task<void> process_connection(Transport& stream, const Handler& handle, const se
             }
             if (!rejected && !error_status)
             {
+                if constexpr (std::is_same_v<Handler, handler>)
+                {
+                    if (const auto* route = select_stream(handle, message))
+                    {
+                        bool committed = false;
+                        try
+                        {
+                            if (!co_await serve_stream(
+                                    stream,
+                                    pending,
+                                    *incoming,
+                                    *route,
+                                    selected_bounds,
+                                    message.keep_alive && count + 1 < bounds.max_requests_per_connection,
+                                    committed
+                                ))
+                            {
+                                co_return;
+                            }
+                            continue;
+                        }
+                        catch (const parse_failure& error)
+                        {
+                            if (committed)
+                            {
+                                co_return;
+                            }
+                            throw;
+                        }
+                        catch (const std::system_error&)
+                        {
+                            throw;
+                        }
+                        catch (...)
+                        {
+                            if (committed)
+                            {
+                                co_return;
+                            }
+                            throw parse_failure{500};
+                        }
+                    }
+                }
                 if (!consume_buffered_body(pending, incoming->frame, selected_bounds, message.body))
                 {
                     co_await read_body(
@@ -1341,12 +1578,7 @@ task<void> process_connection(Transport& stream, const Handler& handle, const se
 
 void default_host(request& outgoing, std::string host, std::uint16_t port, std::uint16_t default_port)
 {
-    const bool exists = std::any_of(
-        outgoing.headers.begin(),
-        outgoing.headers.end(),
-        [](const auto& field) { return iequals(field.name, "host"); }
-    );
-    if (!exists)
+    if (outgoing.headers.find(header_names::host) == outgoing.headers.end())
     {
         // The endpoint/name is an unbracketed numeric literal; HTTP authority
         // syntax needs brackets to distinguish its colons from the port.
@@ -1498,7 +1730,10 @@ task<response> basic_client<Transport>::send(request outgoing)
 template class basic_client<tcp::stream>;
 
 #ifdef PACE_HAS_NATIVE_TLS
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options)
+namespace
+{
+template <class Handler>
+task<void> serve_native(tls::native_stream<tcp::stream> stream, Handler handle, server_options options)
 {
     validate_options(options);
     native_http_server server(std::move(stream));
@@ -1509,6 +1744,18 @@ task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handl
         throw protocol_error("expected HTTP/1.1 ALPN");
     }
     co_await process_connection(server, handle, options);
+}
+
+} // namespace
+
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds)
+{
+    return serve_native(std::move(stream), std::move(handle), server_options{.bounds = bounds});
+}
+
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options)
+{
+    return serve_native(std::move(stream), std::move(handle), std::move(options));
 }
 
 task<response> async_fetch(
@@ -1684,7 +1931,7 @@ task<response> async_fetch(
     outgoing.keep_alive = false;
     tcp::stream stream(context);
     co_await stream.connect(std::move(endpoint));
-    client connection(std::move(stream), bounds, options);
+    connection_client connection(std::move(stream), bounds, options);
     co_return co_await connection.send(std::move(outgoing));
 }
 

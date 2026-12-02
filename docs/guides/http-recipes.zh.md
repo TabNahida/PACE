@@ -1,4 +1,4 @@
-<!-- source-hash: ad99b12b70bf -->
+<!-- source-hash: cd12effae058 -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -22,7 +22,7 @@ pace::http::client_options closing{
     .close_timeout = std::chrono::milliseconds(25),
 };
 auto response = co_await pace::http::async_get(io, endpoint, "/health", {}, closing);
-// 持久客户端：http::client client(std::move(socket), {}, closing);
+// 持久客户端：http::connection_client client(std::move(socket), {}, closing);
 ```
 
 `graceful` 等待对端关闭或预算耗尽，并传播清理错误。预算为 0 时只尝试本端通知；负数会以
@@ -88,7 +88,7 @@ HTTP/2 接口。仓库中 `tests/certs` 的密钥是公开的测试材料，不�
 ```cpp
 pace::tcp::stream socket(io);
 co_await socket.connect(endpoint);
-pace::http::client client(std::move(socket));
+pace::http::connection_client client(std::move(socket));
 pace::http::request request;
 request.method = "GET";
 request.target = "/health";
@@ -162,3 +162,24 @@ PACE 用一个有界缓冲区（`server_options::response_buffer_bytes`，默认
 
 参考：[HTTP/1 模块](../reference/http1/README.zh.md) · [共享 HTTP 客户端](../reference/http/clients.zh.md)。
 下一步：[worker 与线程](../tutorial/08-workers-and-threads.zh.md)。
+
+## 边接收边回送上传内容
+
+HTTP/1、HTTP/2 和 HTTP/3 可以共用这条路由。每次写出后再继续读取，处理器只需保留当前这一段响应数据。
+
+```cpp
+routes.post("/echo", [](pace::http::request, pace::http::body_reader& in,
+                        pace::http::body_writer& out) -> pace::task<void>
+{
+    co_await out.start({.content_type = "application/octet-stream"});
+    for (;;)
+    {
+        auto bytes = co_await in.read();
+        if (bytes.empty())
+        {
+            break;
+        }
+        co_await out.write(bytes);
+    }
+});
+```

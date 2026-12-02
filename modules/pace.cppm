@@ -20,3 +20,4 @@ export import pace.http2;
 export import pace.http3;
 export import pace.websocket;
 export import pace.crypto;
+export import pace.http_client;

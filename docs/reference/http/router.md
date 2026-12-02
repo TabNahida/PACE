@@ -154,6 +154,23 @@ value holds its own copy, so the original may be destroyed or changed afterwards
 | Default response for an empty router | 404 `Not Found\n` |
 | Default methods of `get` / `post` | `GET` / `POST` |
 
+## Reading and writing a body incrementally
+
+Register a callable with signature `task<void>(request, body_reader&, body_writer&)` through the same
+`add`, `get`, `post` and `mount` methods. Pass the router or `make_handler(callable)` to the server. The
+handler starts after the request head arrives. Its request owns the metadata and has an empty body.
+
+Await `reader.read()` for an owned chunk. An empty string marks the end and makes `reader.trailers` available.
+Call `co_await writer.start(response_head)` once, optionally passing the exact body length as a second argument.
+Supply an empty body and trailer map in the head. Await each `writer.write(bytes)` while its bytes are valid.
+The handler may alternate reads and writes. Returning completes the response. Each endpoint supports one
+outstanding operation and lives only for this invocation.
+
+Without a declared length, HTTP/1.1 uses chunked framing and HTTP/1.0 closes the connection. HTTP/2 and HTTP/3
+use DATA frames and enforce the configured per-stream body limit across all chunks. The transports apply
+backpressure to both directions. HTTP/1 closes a connection when the handler returns with unread request bytes.
+An error after sending the head terminates the exchange.
+
 ## See also
 
 - [HTTP messages](README.md) and [URL clients](clients.md)

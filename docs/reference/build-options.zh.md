@@ -1,4 +1,4 @@
-<!-- source-hash: 14e2d7bd17f9 -->
+<!-- source-hash: 8e9c8ae9bbca -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -22,6 +22,7 @@ target("app")
 
 | Config | 默认值 | 作用 |
 |:--|:--|:--|
+| `http_client` | `true` | 启用任一 HTTP 协议时提供统一的 URL API 和按源复用的客户端 |
 | `http1` | `true` | HTTP/1.0 与 HTTP/1.1、`http::app` 和网关服务 |
 | `websocket` | `true` | WebSocket |
 | `tls` | `false` | TLS 流；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
@@ -75,6 +76,7 @@ xmake test -v
 
 | 选项 | 默认值 | 作用 |
 |:--|:--|:--|
+| `--http_client=y/n` | `y` | 构建统一 HTTP 客户端 |
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
 | `--tls=y/n` | `n` | 基于 OpenSSL 的 TLS 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |

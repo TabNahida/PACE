@@ -1,4 +1,4 @@
-<!-- source-hash: f4ce6057f09b -->
+<!-- source-hash: 3c7272034787 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -128,3 +128,18 @@ pace::run(
 配套程序 `xmake run tutorial_http_client` 在本地监听器上提供一个协程处理函数，并用 `async_get` 检查它的分块响应。[第 4 章](04-tasks-and-timers.zh.md)讲解任务和 `pace::run`。[HTTP/1](../reference/http1/README.zh.md) 和 [URL 客户端](../reference/http/clients.zh.md)列出了所有重载和默认值。
 
 下一章：[3. 构建 HTTP 服务器](03-http-server.zh.md)
+
+## 复用连接
+
+在发出一组相关请求的协程中保留客户端。启用 HTTP/1 后，先后向同一源发出的两次请求可复用一条 TCP 连接。
+
+```cpp
+#include <pace/http_client.hpp>
+
+pace::task<void> read_pages(pace::io_context& io, std::string origin)
+{
+    pace::http::client client(io);
+    auto first = co_await client.get(origin + "/first");
+    auto second = co_await client.get(origin + "/second");
+}
+```

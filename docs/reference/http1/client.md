@@ -4,7 +4,7 @@
 
 ## Overview
 
-Three ways to send HTTP/1 requests: a persistent `client` (or `secure_client` over TLS) that sends requests one
+Three ways to send HTTP/1 requests: a persistent `connection_client` (or `secure_client` over TLS) that sends requests one
 after another on a connection you opened; one-shot calls to a numeric endpoint; and URL calls, in a coroutine
 (`async_get`, `async_post`, `async_fetch`) or as a direct blocking call (`get`, `post`, `fetch`).
 
@@ -26,7 +26,7 @@ follows redirects, retries, uses a proxy, stores cookies or decompresses. The UR
 pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
 {
     // A persistent connection: requests are sent one after another.
-    pace::http::client client(co_await pace::tcp::connect(server, {.context = &io}));
+    pace::http::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
     for (const char* target : {"/a", "/b"})
     {
         auto reply = co_await client.send({.method = "GET", .target = target, .headers = {{"Host", "localhost"}}});
@@ -49,7 +49,7 @@ int main()
 
 ## Types
 
-### `basic_client`, `client`, `secure_client`
+### `basic_client`, `connection_client`, `secure_client`
 
 ```cpp
 template <class Transport>
@@ -67,7 +67,7 @@ public:
     void close() noexcept;
 };
 
-using client = basic_client<tcp::stream>;
+using connection_client = basic_client<tcp::stream>;
 using secure_client = basic_client<tls::stream>;  // with PACE_HAS_TLS
 ```
 
@@ -119,7 +119,7 @@ authenticated `close_notify`; a TLS connection that ends without one is a trunca
 only to closing, never to requests or response reads, and never to exchanges that keep the connection open.
 
 ```cpp
-pace::http::client client(
+pace::http::connection_client client(
     std::move(connected_socket),
     {},
     {.close_policy = pace::http::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}

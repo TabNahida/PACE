@@ -1,10 +1,11 @@
 #pragma once
 
-#include <pace/http/types.hpp>
+#include <pace/http/body.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -16,7 +17,7 @@ struct handler_access
 {
     /// Calls `function` with the request when it accepts one, else with no arguments.
     template <class Function>
-    static auto call(Function& function, request incoming)
+    static auto call(Function& function, request&& incoming)
     {
         if constexpr (std::is_invocable_v<Function&, request>)
         {
@@ -74,6 +75,86 @@ inline task<response> immediate_response(response outgoing)
     co_return outgoing;
 }
 
+/// Adapter used by servers to select a streaming handler after decoding the request head.
+struct streaming_route
+{
+    streaming_handler stream;
+
+    /// Adapt an already buffered request, including direct calls to a router.
+    task<response> operator()(request incoming) const;
+};
+
+inline task<response> invoke_buffered_stream(streaming_handler handle, request incoming)
+{
+    auto data = std::exchange(incoming.body, {});
+    auto trailers = std::exchange(incoming.trailers, {});
+    response result;
+    std::optional<std::size_t> remaining;
+    bool started = false;
+    const bool head_request = incoming.method == "HEAD";
+    bool suppress = false;
+    body_reader reader{[&]() -> task<std::string> { co_return std::exchange(data, {}); }, trailers};
+    body_writer writer{
+        [&](response head, std::optional<std::size_t> length) -> task<void>
+        {
+            if (started || !head.body.empty() || !head.trailers.empty())
+            {
+                throw std::logic_error("invalid streamed response head");
+            }
+            started = true;
+            suppress = head_request || head.status == 204 || head.status == 205 || head.status == 304;
+            remaining = length;
+            result = std::move(head);
+            co_return;
+        },
+        [&](std::string_view bytes) -> task<void>
+        {
+            if (!started || (remaining && bytes.size() > *remaining))
+            {
+                throw std::logic_error("invalid streamed response length");
+            }
+            if (!suppress)
+            {
+                result.body.append(bytes);
+            }
+            if (remaining)
+            {
+                *remaining -= bytes.size();
+            }
+            co_return;
+        }
+    };
+    co_await handle(std::move(incoming), reader, writer);
+    if (!started || (!suppress && remaining.value_or(0)))
+    {
+        throw std::logic_error("incomplete streamed response");
+    }
+    co_return result;
+}
+
+inline task<response> streaming_route::operator()(request incoming) const
+{
+    return invoke_buffered_stream(stream, std::move(incoming));
+}
+
+template <class Function>
+requires std::is_invocable_r_v<task<void>, Function&, request, body_reader&, body_writer&>
+handler make_handler(Function&& function)
+{
+    auto owned = std::make_shared<std::decay_t<Function>>(std::forward<Function>(function));
+    return streaming_route{[owned = std::move(owned)](request incoming, body_reader& reader, body_writer& writer)
+                           { return (*owned)(std::move(incoming), reader, writer); }};
+}
+
+class router;
+
+template <class Function>
+requires(std::is_same_v<std::decay_t<Function>, router> || std::is_same_v<std::decay_t<Function>, handler>)
+handler make_handler(Function&& function)
+{
+    return handler(std::forward<Function>(function));
+}
+
 /// Adapts a callable taking `request` (or nothing) and returning `response` or `task<response>` to `handler`.
 /// The callable, move-only captures included, stays alive through every started invocation, even if the
 /// adapter is destroyed meanwhile. It runs when the task is first resumed; its exceptions are stored in the task.
@@ -92,13 +173,13 @@ handler make_handler(Function&& function)
             && std::is_trivially_destructible_v<owned_type>)
     )
     {
-        return [owned = owned_type(std::forward<Function>(function))](request incoming)
+        return [owned = owned_type(std::forward<Function>(function))](request&& incoming)
         { return invoke_copied_handler(owned, std::move(incoming)); };
     }
     else
     {
         auto owned = std::make_shared<owned_type>(std::forward<Function>(function));
-        return [owned = std::move(owned)](request incoming)
+        return [owned = std::move(owned)](request&& incoming)
         { return invoke_shared_handler(owned, std::move(incoming)); };
     }
 }
@@ -121,6 +202,8 @@ class router
     std::shared_ptr<std::vector<route>> routes_ = std::make_shared<std::vector<route>>();
     std::shared_ptr<std::vector<route>> mounts_;
 
+    bool streaming_ = false;
+
     // Group paths in sorted order, retaining registration order within a path
     // for Allow. Registration is cold; requests perform one binary search.
     static auto first_path(const std::vector<route>& routes, std::string_view path)
@@ -129,7 +212,11 @@ class router
             routes.begin(),
             routes.end(),
             path,
-            [](const route& entry, std::string_view key) { return entry.path < key; }
+            [](const route& entry, std::string_view key)
+            {
+                // Paths of different lengths can be ordered without reading their characters.
+                return entry.path.size() == key.size() ? entry.path < key : entry.path.size() < key.size();
+            }
         );
     }
 
@@ -184,9 +271,11 @@ public:
         {
             routes_ = std::make_shared<std::vector<route>>(*routes_);
         }
+        auto adapted = make_handler(std::forward<Function>(function));
+        streaming_ = streaming_ || adapted.template target<streaming_route>() || adapted.template target<router>();
         routes_->insert(
             routes_->begin() + static_cast<std::ptrdiff_t>(position),
-            {std::move(method), std::move(path), make_handler(std::forward<Function>(function))}
+            {std::move(method), std::move(path), std::move(adapted)}
         );
         return *this;
     }
@@ -245,21 +334,21 @@ public:
         {
             mounts_ = std::make_shared<std::vector<route>>(*mounts_);
         }
-        mounts_->push_back({{}, std::move(prefix), make_handler(std::forward<Function>(function)), true});
+        auto adapted = make_handler(std::forward<Function>(function));
+        streaming_ = streaming_ || adapted.template target<streaming_route>() || adapted.template target<router>();
+        mounts_->push_back({{}, std::move(prefix), std::move(adapted), true});
         return *this;
     }
 
-    /// Dispatches one request. HEAD falls back to GET. No match is 404; a known path with another method is 405
-    /// with an Allow field. Exceptions of the selected handler propagate from the task.
-    task<response> operator()(request incoming) const
+private:
+    const handler* select(const request& incoming, std::span<const route>* other_methods = nullptr) const
     {
         if (!routes_)
         {
-            return immediate_response({.status = 404, .body = "Not Found\n"});
+            return nullptr;
         }
         const auto path = std::string_view(incoming.target).substr(0, incoming.target.find('?'));
         const handler* get_fallback = nullptr;
-        bool has_head = false;
         const auto first = first_path(*routes_, path);
         auto last = first;
         for (; last != routes_->end() && last->path == path; ++last)
@@ -267,20 +356,20 @@ public:
             const auto& entry = *last;
             if (entry.method == incoming.method)
             {
-                return entry.handle(std::move(incoming));
+                return &entry.handle;
             }
             if (entry.method == "GET")
             {
                 get_fallback = &entry.handle;
             }
-            if (entry.method == "HEAD")
-            {
-                has_head = true;
-            }
         }
         if (incoming.method == "HEAD" && get_fallback)
         {
-            return (*get_fallback)(std::move(incoming));
+            return get_fallback;
+        }
+        if (other_methods)
+        {
+            *other_methods = std::span<const route>(first, last);
         }
         if (first == last && mounts_)
         {
@@ -296,17 +385,49 @@ public:
             }
             if (match)
             {
-                return match->handle(std::move(incoming));
+                return &match->handle;
             }
         }
-        if (first == last)
+        return nullptr;
+    }
+
+public:
+    /// Select the streaming route, if any, before reading a request body.
+    [[nodiscard]] const streaming_handler* stream_for(const request& incoming) const
+    {
+        if (streaming_)
+        {
+            if (const auto* selected = select(incoming))
+            {
+                if (const auto* nested = selected->target<router>())
+                {
+                    return nested->stream_for(incoming);
+                }
+                if (const auto* adapter = selected->target<streaming_route>())
+                {
+                    return &adapter->stream;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+    task<response> operator()(request incoming) const
+    {
+        std::span<const route> methods;
+        if (const auto* selected = select(incoming, &methods))
+        {
+            return (*selected)(std::move(incoming));
+        }
+        if (methods.empty())
         {
             return immediate_response({.status = 404, .body = "Not Found\n"});
         }
+        const bool has_head =
+            std::any_of(methods.begin(), methods.end(), [](const route& entry) { return entry.method == "HEAD"; });
         std::string allow;
-        for (auto it = first; it != last; ++it)
+        for (const auto& entry : methods)
         {
-            const auto& entry = *it;
             if (!allow.empty())
             {
                 allow += ", ";
@@ -322,4 +443,18 @@ public:
         );
     }
 };
+
+/// Resolve a directly adapted handler or one registered on a router.
+inline const streaming_handler* select_stream(const handler& handle, const request& incoming)
+{
+    if (const auto* routes = handle.target<router>())
+    {
+        return routes->stream_for(incoming);
+    }
+    if (const auto* adapter = handle.target<streaming_route>())
+    {
+        return &adapter->stream;
+    }
+    return nullptr;
+}
 } // namespace pace::http

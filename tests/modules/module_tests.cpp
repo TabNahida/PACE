@@ -50,10 +50,15 @@ int main()
             {
                 throw std::runtime_error("response ABI");
             }
+#ifdef PACE_HAS_HTTP_CLIENT
+            pace::http::client pool(io);
+            auto url_task = pace::http::async_get(pace::http::protocol::http2, "http://127.0.0.1/");
+            (void)url_task;
+#endif
 #ifdef PACE_HAS_HTTP1
             pace::http::app app;
             app.get("/", [] { return pace::http::text("module"); });
-            pace::http::client http(std::move(client));
+            pace::http::connection_client http(std::move(client));
 #endif
 #ifdef PACE_HAS_WEBSOCKET
             static_assert(pace::byte_stream<pace::websocket::message_stream<pace::tcp::stream>>);

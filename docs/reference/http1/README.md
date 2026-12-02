@@ -20,7 +20,7 @@ overloads exist when the build also has `tls = true` (`PACE_HAS_TLS`); host name
 |:--|:--|
 | This page | How HTTP/1 writes and reads messages, `limits`, framing rules and errors shared by server and client |
 | [Server](server.md) | `serve`, `serve_connection`, `server_options`, admission, streaming responses, deadlines |
-| [Client](client.md) | `client`, `secure_client`, `client_options`, one-shot calls, URL calls, HTTPS overloads |
+| [Client](client.md) | `connection_client`, `secure_client`, `client_options`, one-shot calls, URL calls, HTTPS overloads |
 | [Application](app.md) | `http::app`: routes, mounts, proxies and running a server in a few lines |
 
 HTTP/1 here means exchanges of complete messages. It does not implement `Expect: 100-continue`, `Upgrade`,

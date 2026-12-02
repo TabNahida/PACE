@@ -2,7 +2,7 @@
 
 #include <pace/gateway/services.hpp>
 #include <pace/http/router.hpp>
-#include <pace/http/types.hpp>
+#include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>
@@ -180,6 +180,8 @@ task<void> serve(tcp::listener& listener, server_handler handle, server_options 
 #ifdef PACE_HAS_NATIVE_TLS
 /// Handshake and serve one native TLS stream. Unsafe requests received in early data get 425.
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options = {});
+/// Serves buffered and streaming routes after a native TLS handshake.
+task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds = {});
 /// HTTPS exchange with native TLS. Eligible requests may use an explicitly enabled ticket.
 /// A 425 reply to an early request retries once after a fresh handshake.
 task<response> async_fetch(
@@ -240,7 +242,7 @@ private:
 };
 
 /// A persistent HTTP/1 client over TCP.
-using client = basic_client<tcp::stream>;
+using connection_client = basic_client<tcp::stream>;
 extern template class basic_client<tcp::stream>;
 
 /// Connects to a numeric endpoint, sends `outgoing` with keep_alive forced off, returns the response and closes.
@@ -307,19 +309,13 @@ inline response fetch(
     client_options options = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io) { return async_fetch(io, std::move(url), std::move(outgoing), bounds, options); },
-        std::move(wait)
-    );
+    return http::url_calls::blocking(std::move(url), std::move(outgoing), std::move(wait), bounds, options);
 }
 
 /// Blocking URL GET; see fetch.
 inline response get(std::string url, blocking_options wait = {}, limits bounds = {}, client_options options = {})
 {
-    return blocking_call(
-        [&](io_context& io) { return async_get(io, std::move(url), bounds, options); },
-        std::move(wait)
-    );
+    return http::url_calls::blocking(std::move(url), http::url_calls::get_request(), std::move(wait), bounds, options);
 }
 
 /// Blocking URL POST of `body` with a Content-Type of `content_type`; see fetch.
@@ -332,10 +328,12 @@ inline response post(
     client_options options = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io)
-        { return async_post(io, std::move(url), std::move(body), std::move(content_type), bounds, options); },
-        std::move(wait)
+    return http::url_calls::blocking(
+        std::move(url),
+        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        std::move(wait),
+        bounds,
+        options
     );
 }
 
@@ -468,10 +466,13 @@ inline response fetch(
     client_options options = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io)
-        { return async_fetch(io, configuration, std::move(url), std::move(outgoing), bounds, options); },
-        std::move(wait)
+    return http::url_calls::trusted(
+        configuration,
+        std::move(url),
+        std::move(outgoing),
+        std::move(wait),
+        bounds,
+        options
     );
 }
 
@@ -484,9 +485,13 @@ inline response get(
     client_options options = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io) { return async_get(io, configuration, std::move(url), bounds, options); },
-        std::move(wait)
+    return http::url_calls::trusted(
+        configuration,
+        std::move(url),
+        http::url_calls::get_request(),
+        std::move(wait),
+        bounds,
+        options
     );
 }
 

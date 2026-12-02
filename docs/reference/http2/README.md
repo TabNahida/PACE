@@ -6,7 +6,7 @@
 
 `pace::http2` is an HTTP/2 client and server over cleartext TCP (prior knowledge) or verified TLS with ALPN `h2`,
 built on nghttp2. Requests and responses are the protocol-independent `http::request` and `http::response` of
-[`<pace/http.hpp>`](../http/README.md); bodies are buffered.
+[`<pace/http.hpp>`](../http/README.md). Clients return owned bodies. Servers also support [streaming routes](../http/router.md).
 
 | Header | Package config |
 |:--|:--|

@@ -166,17 +166,9 @@ inline void prepare_url_request(const destination& url, http::request& request)
 {
     request.target = url.target;
     request.keep_alive = false;
-    for (auto& header : request.headers)
+    for (const auto& header : request.headers)
     {
-        auto name = header.name;
-        for (char& c : name)
-        {
-            if (c >= 'A' && c <= 'Z')
-            {
-                c = static_cast<char>(c + ('a' - 'A'));
-            }
-        }
-        if (name == "host" || name.starts_with(':'))
+        if (ascii::iequals(header.name, "host") || header.name.starts_with(':'))
         {
             throw std::invalid_argument("URL client manages authority and target");
         }

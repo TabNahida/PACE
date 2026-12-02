@@ -1,17 +1,17 @@
-<!-- source-hash: ba405d3c317b -->
+<!-- source-hash: 1c0b7945dc2a -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-`serve` 在监听器上接受连接，并为每个请求运行处理器；`serve_connection` 服务一条已经打开的连接。处理器有两种形式：缓冲式的 `handler`，以及配合 `server_options` 使用的 `server_handler`，后者增加了读取正文之前的准入、按请求的正文上限、接收与写出截止时间，以及由 `body_source` 流式产生的响应。
+`serve` 接受新连接，`serve_connection` 处理已有连接。共享路由器可以同时注册缓冲式和流式处理器，也可以传给接受原生 TLS 流的 `serve_connection` 重载，由它完成握手。`server_handler` 搭配 `server_options` 还提供正文读取前的准入、按请求设置的正文上限、读取和写出截止时间，以及由 `body_source` 产生的响应。
 
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/http1.hpp>` | `http1`（默认开启）；`tls::stream` 与 `tls::context` 重载需要 `tls = true` |
 
-请求是缓冲的：在限制范围内收齐整个请求（包括正文和 trailer）之后才运行处理器。消息规则和分帧错误见 [HTTP/1 页面](README.zh.md)。
+缓冲式处理器会在收齐整个请求后运行。[流式路由](../http/router.zh.md)则可以在收到请求头时开始处理。消息规则和分帧错误见 [HTTP/1 页面](README.zh.md)。
 
 ## 概要
 

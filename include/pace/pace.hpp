@@ -26,6 +26,9 @@
 #ifdef PACE_HAS_HTTP3
 #include <pace/http3.hpp>
 #endif
+#ifdef PACE_HAS_HTTP_CLIENT
+#include <pace/http_client.hpp>
+#endif
 #ifdef PACE_HAS_WEBSOCKET
 #include <pace/websocket.hpp>
 #endif

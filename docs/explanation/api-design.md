@@ -82,3 +82,5 @@ options, or stopping acceptance independently. A shorter entry does not provide 
 connection draining; [graceful shutdown](../tutorial/09-graceful-shutdown.md) shows how to build both from the
 explicit API. The tutorials teach both forms step by step, including their lifetime limits:
 [learning path](../tutorial/README.md).
+
+For streaming work, the router selects the handler after decoding the head. A `body_reader` exposes transport flow control to the application and a `body_writer` can start the response while input is arriving. Repeated client calls on one context can share connections by origin. [Router](../reference/http/router.md) · [Client](../reference/http/clients.md)

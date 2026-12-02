@@ -1,6 +1,6 @@
 #include <pace/http3/protocol.hpp>
 #ifdef PACE_HAS_HTTP3
-#include "http/url.hpp"
+#include "http3/pool.hpp"
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
 #endif
@@ -12,8 +12,6 @@
 #include <vector>
 
 namespace pace::http3
-{
-namespace
 {
 task<quic::connection> connect_url(io_context& io, const quic::context& trust, const http::http_url::destination& url)
 {
@@ -31,6 +29,8 @@ task<quic::connection> connect_url(io_context& io, const quic::context& trust, c
     co_return co_await connect(url.host);
 }
 
+namespace
+{
 task<http::response> send_url(
     io_context& io,
     std::string url,

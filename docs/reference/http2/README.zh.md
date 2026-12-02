@@ -1,4 +1,4 @@
-<!-- source-hash: f33a96ac1d2a -->
+<!-- source-hash: 2ff215b07c31 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -7,7 +7,7 @@
 
 `pace::http2` 是基于 nghttp2 的 HTTP/2 客户端和服务端，运行在明文 TCP（prior knowledge）或协商了 ALPN `h2` 的
 已验证 TLS 之上。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的 `http::request` 和
-`http::response`；消息体完整缓冲。
+`http::response`。客户端返回完整正文。服务器也支持[流式路由](../http/router.zh.md)。
 
 | 头文件 | 包 config |
 |:--|:--|

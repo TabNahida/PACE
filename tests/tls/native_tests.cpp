@@ -996,6 +996,24 @@ pace::task<void> http_early_server(pace::tcp::listener& listener, config sc, std
     for (int i = 0; i < 6; ++i)
     {
         auto connection = native_tcp::server(co_await listener.accept(), sc);
+        if (i == 0)
+        {
+            pace::http::router routes;
+            routes.get(
+                "/",
+                [&](pace::http::request req,
+                    pace::http::body_reader& reader,
+                    pace::http::body_writer& writer) -> pace::task<void>
+                {
+                    pace::test::require((co_await reader.read()).empty(), "empty GET body");
+                    observed.push_back(req.method + (req.early_data ? " early" : " ordinary"));
+                    co_await writer.start({}, 8);
+                    co_await writer.write("response");
+                }
+            );
+            co_await pace::http::serve_connection(std::move(connection), routes);
+            continue;
+        }
         co_await pace::http::serve_connection(
             std::move(connection),
             [&](pace::http::request req) -> pace::task<pace::http::server_response>

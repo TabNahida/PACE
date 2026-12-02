@@ -1,11 +1,11 @@
-<!-- source-hash: 743b412e67bd -->
+<!-- source-hash: 12197033004b -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
 
 ## 概述
 
-接收绝对 `http://` 或 `https://` URL、返回完整响应的一次性 HTTP 调用。HTTP/1、HTTP/2 和 HTTP/3 各自提供同样的六个名字，参数顺序和所有权规则相同；协议由命名空间决定。
+一次性调用接收绝对 URL 并返回完整响应。在 `<pace/http_client.hpp>` 中可以向 `http::get` 等函数传入 `http::protocol` 选择协议。各协议命名空间也保留了对应的入口。
 
 | 头文件 | 包 config |
 |:--|:--|
@@ -13,7 +13,7 @@
 | `<pace/http2.hpp>`（命名空间 `pace::http2`） | `http2 = true` |
 | `<pace/http3.hpp>`（命名空间 `pace::http3`） | `http3 = true` |
 
-HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QUIC 自带的 TLS），URL 中使用主机名需要 `dns = true`。使用数字 IPv4 或 IPv6 地址的 URL 两者都不需要。
+HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QUIC 自带的 TLS），URL 中使用主机名需要 `dns = true`。数字 IPv4 或 IPv6 地址可以省去 DNS 查找。
 
 | 操作 | 直接调用，阻塞当前线程 | 协程调用，在运行中的 context 上 |
 |:--|:--|:--|
@@ -21,7 +21,7 @@ HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QU
 | POST | `post(url, body, content_type)` | `co_await async_post(url, body, content_type)` |
 | 任意请求 | `fetch(url, request)` | `co_await async_fetch(url, request)` |
 
-每次调用都打开自己的连接，发送一个请求，读取一个响应，然后关闭连接。不跟随重定向，不重试，不走代理，不保存 Cookie，不解压，调用之间也不复用连接。要在一条连接上发多个请求，请使用 HTTP/1 的 [`client`](../http1/client.zh.md)，或在 [HTTP/2](../http2/README.zh.md)、[HTTP/3](../http3/README.zh.md) 连接上使用 `async_exchange`。
+每次调用都打开自己的连接，发送一个请求，读取一个响应，然后关闭连接。不跟随重定向，不重试，不走代理，不保存 Cookie，不解压，调用之间也不复用连接。要在一条连接上发多个请求，请使用 HTTP/1 的 [`connection_client`](../http1/client.zh.md)，或在 [HTTP/2](../http2/README.zh.md)、[HTTP/3](../http3/README.zh.md) 连接上使用 `async_exchange`。
 
 ## 概要
 
@@ -46,6 +46,24 @@ int main()
     pace::run([] { return report("http://127.0.0.1:8080/health"); });
 }
 ```
+
+## 按源复用连接
+
+包含 `<pace/http_client.hpp>` 或导入 `pace.http_client`。启用任一 HTTP 协议即可使用客户端。
+为一个 context 构造 `http::client pool(io, options)`，在该 context 上调用 `get(url)`、
+`post(url, body, type)` 或 `fetch(url, request)` 并等待返回的 task。结果拥有自己的头字段、尾字段和正文。
+等待所有调用结束后再在所属线程上销毁连接池。销毁时会关闭空闲连接并取消尚未完成的操作。
+
+`http::pool_options::version` 可选 `http::protocol::http1`、`http2` 或 `http3`，默认按此顺序选第一个已启用的协议。
+在 `h1`、`h2` 或 `h3` 中设置协议限制，用 `close` 设置 HTTP/1 关闭策略。可用 `tls_config` 或 `quic_config`
+指定信任配置和 ALPN，在构造连接池前完成配置。URL 决定证书校验名称和请求的 authority。
+
+连接池按 scheme、不区分大小写的主机名和有效端口分组。每条 HTTP/1 连接同时处理一个请求。HTTP/2 和 HTTP/3
+可在同一连接上开多条流，即使先前的响应尚未返回。达到流数或累计请求数上限时，新调用可另开连接。
+交换失败会传给调用方。客户端不重试，也不跟随重定向。
+
+单次请求可显式传入协议，例如 `http::get(http::protocol::http2, url)`。`post`、`fetch` 及其 `async_` 形式也支持这一参数。
+阻塞调用的默认总截止时间为 30 秒。
 
 ## 函数
 

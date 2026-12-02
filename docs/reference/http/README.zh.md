@@ -1,4 +1,4 @@
-<!-- source-hash: f8776a9789fd -->
+<!-- source-hash: 6d172275a105 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -59,6 +59,12 @@ struct header_field
 
 一个头部字段或 trailer 字段，两个字符串都拥有各自的内容。字段名保持线路上或应用给出的原样拼写；HTTP/2 和 HTTP/3 收到的字段名为小写。重复字段按顺序保留为独立条目，PACE 从不合并它们。
 
+### `header_map`
+
+头字段和尾字段都按插入顺序存储，第一个字段直接放在对象内。用 `push_back({name, value})` 追加字段。
+`find(name)` 忽略 ASCII 大小写，返回首个匹配字段的指针，找不到时返回 `end()`。可用
+`header_names::set_cookie` 等常用字段名查找。遍历容器可取得全部重复字段。
+
 ### `request`
 
 ```cpp
@@ -67,10 +73,10 @@ struct request
     std::string method;
     std::string target;
     std::string version;
-    std::vector<header_field> headers{};
+    header_map headers{};
     std::string body;
     bool keep_alive = true;
-    std::vector<header_field> trailers{};
+    header_map trailers{};
     bool chunked = false;
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
@@ -98,10 +104,10 @@ struct response
     unsigned status = 200;
     std::string body;
     std::string content_type = "text/plain; charset=utf-8";
-    std::vector<header_field> headers{};
+    header_map headers{};
     bool close = false;
     std::string version = "HTTP/1.1";
-    std::vector<header_field> trailers{};
+    header_map trailers{};
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
 
@@ -144,6 +150,8 @@ using handler = std::function<task<response>(request)>;
 ```
 
 HTTP/1、HTTP/2 和 HTTP/3 服务器端的处理器。它按值接收完整请求，返回一个产生完整响应的 task。可以直接写成接收 `request` 的协程，也可以由 [`make_handler` 或 `router`](router.zh.md) 适配返回 `response` 或 `task<response>` 的 lambda。HTTP/1 服务器还接受可以流式发送响应的 `server_handler`，见 [HTTP/1 服务器](../http1/server.zh.md)。
+
+共享路由器也接受流式处理器，依次传入请求头、`body_reader` 和 `body_writer`。[流式路由](router.zh.md)
 
 ### `pace::http1`
 

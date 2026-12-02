@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pace/runtime/ascii.hpp>
+#include <pace/http/header_map.hpp>
 #include <pace/runtime/task.hpp>
 
 #include <cstddef>
@@ -17,15 +17,6 @@
 namespace pace::http
 {
 
-/// One header or trailer field. Duplicates are kept as separate entries; names keep their spelling.
-struct header_field
-{
-    /// Field name; HTTP/2 and HTTP/3 deliver it in lowercase.
-    std::string name;
-    /// Field value.
-    std::string value;
-};
-
 /// A complete, owned HTTP request, shared by HTTP/1, HTTP/2 and HTTP/3.
 struct request
 {
@@ -36,13 +27,13 @@ struct request
     /// "HTTP/1.0", "HTTP/1.1", "HTTP/2" or "HTTP/3"; an HTTP/1 client treats empty as "HTTP/1.1".
     std::string version;
     /// Header fields other than the protocol-managed ones.
-    std::vector<header_field> headers{};
+    header_map headers{};
     /// The complete de-framed body; may be binary.
     std::string body;
     /// HTTP/1 only: keep the connection open after this exchange.
     bool keep_alive = true;
     /// Trailer fields, never merged into headers.
-    std::vector<header_field> trailers{};
+    header_map trailers{};
     /// HTTP/1 only: the body uses chunked transfer coding.
     bool chunked = false;
     /// Some bytes of this incoming request arrived as TLS early data.
@@ -51,14 +42,7 @@ struct request
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this request.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept
     {
-        for (const auto& field : headers)
-        {
-            if (ascii::iequals(field.name, name))
-            {
-                return field.value;
-            }
-        }
-        return {};
+        return headers.get(name);
     }
 };
 
@@ -72,13 +56,13 @@ struct response
     /// Sent as Content-Type (empty sends none); on a received response, the peer's Content-Type or empty.
     std::string content_type = "text/plain; charset=utf-8";
     /// Other header fields. Framing fields and Content-Type are managed by the protocol and must not be added.
-    std::vector<header_field> headers{};
+    header_map headers{};
     /// HTTP/1 only: close the connection after this response; on a received one, the connection is not reusable.
     bool close = false;
     /// The peer's version on a received response; ignored on a server response.
     std::string version = "HTTP/1.1";
     /// Trailer fields; HTTP/1 sends them only with chunked framing.
-    std::vector<header_field> trailers{};
+    header_map trailers{};
     /// HTTP/1 only: send the body with chunked transfer coding.
     bool chunked = false;
     /// HTTP/1 only: Content-Length announced in a reply to HEAD whose body is empty; ignored when a body is carried.
@@ -87,14 +71,7 @@ struct response
     /// The first header whose name matches ignoring ASCII case, or an empty view. Borrows from this response.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept
     {
-        for (const auto& field : headers)
-        {
-            if (ascii::iequals(field.name, name))
-            {
-                return field.value;
-            }
-        }
-        return {};
+        return headers.get(name);
     }
 };
 

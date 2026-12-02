@@ -21,6 +21,7 @@ target("app")
 
 | Config | Default | Effect |
 |:--|:--|:--|
+| `http_client` | `true` | Unified URL calls and per-origin pooling when any HTTP protocol is enabled |
 | `http1` | `true` | HTTP/1.0 and HTTP/1.1, `http::app` and the gateway services |
 | `websocket` | `true` | WebSocket |
 | `tls` | `false` | TLS streams; also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
@@ -77,6 +78,7 @@ third-party library; each optional module adds only its own packages.
 
 | Option | Default | Effect |
 |:--|:--|:--|
+| `--http_client=y/n` | `y` | Build the unified HTTP client |
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
 | `--tls=y/n` | `n` | TLS and HTTPS with OpenSSL (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |

@@ -6,7 +6,7 @@
 
 `pace::http3` is an HTTP/3 (RFC 9114) client and server over authenticated [QUIC](../quic/README.md) connections
 with ALPN `h3`, using nghttp3 for framing and QPACK. Requests and responses are the protocol-independent
-`http::request` and `http::response` of [`<pace/http.hpp>`](../http/README.md); bodies are buffered.
+`http::request` and `http::response` of [`<pace/http.hpp>`](../http/README.md). Clients return owned bodies. Servers also support [streaming routes](../http/router.md).
 
 | Header | Package config |
 |:--|:--|

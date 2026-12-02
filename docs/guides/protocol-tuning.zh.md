@@ -1,4 +1,4 @@
-<!-- source-hash: 0ec851098a22 -->
+<!-- source-hash: 94e647dc0230 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -50,7 +50,7 @@ HTTP/2 配置 ALPN `h2`，HTTP/1 在协商时用 `http/1.1`，裸 TLS 则使用�
 
 ## HTTP/1
 
-一次性的 URL GET 是不错的起点。需要按顺序复用 keep-alive 连接时，使用 `http::client` 或 `secure_client`；
+一次性的 URL GET 是不错的起点。需要按顺序复用 keep-alive 连接时，使用 `http::connection_client` 或 `secure_client`；
 同一时间只能有一个 send。返回 `server_response` 的 handler 可以在请求头验证之后准入或拒绝请求、
 为每条路由选择 body 上限、设置接收和写入期限，并通过有界的 producer 流式发送响应。
 这些都不是全局的连接数或内存上限，也不能抢占同步执行的应用代码。默认的最终响应关闭策略在分帧完整后

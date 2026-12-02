@@ -1,0 +1,130 @@
+#pragma once
+
+#ifdef PACE_HAS_HTTP_CLIENT
+#include <pace/http/url_calls.hpp>
+#ifdef PACE_HAS_TLS
+#include <pace/tls/stream.hpp>
+#endif
+#include <pace/net/tcp.hpp>
+#ifdef PACE_HAS_HTTP1
+#include <pace/http1/protocol.hpp>
+#endif
+#ifdef PACE_HAS_HTTP2
+#include <pace/http2/protocol.hpp>
+#endif
+#ifdef PACE_HAS_HTTP3
+#include <pace/http3/protocol.hpp>
+#endif
+
+namespace pace::http
+{
+enum class protocol
+{
+    http1,
+    http2,
+    http3
+};
+
+struct pool_options
+{
+#ifdef PACE_HAS_HTTP1
+    protocol version = protocol::http1;
+#elif defined(PACE_HAS_HTTP2)
+    protocol version = protocol::http2;
+#else
+    protocol version = protocol::http3;
+#endif
+#ifdef PACE_HAS_HTTP1
+    http::limits h1{};
+    http::client_options close{};
+#endif
+#ifdef PACE_HAS_HTTP2
+    http2::limits h2{};
+#endif
+#ifdef PACE_HAS_HTTP3
+    http3::limits h3{};
+    std::optional<quic::context> quic_config{};
+#endif
+#ifdef PACE_HAS_TLS
+    std::optional<tls::context> tls_config{};
+#endif
+};
+
+/// Context-local pool. A call borrows the client and context through completion.
+/// The URL supplies scheme, authority and target. Requests are sent at most once.
+class client
+{
+public:
+    explicit client(io_context& io, pool_options options = {});
+    ~client();
+    client(const client&) = delete;
+    client& operator=(const client&) = delete;
+
+    task<response> fetch(std::string url, request outgoing);
+    task<response> get(std::string url);
+    task<response> post(std::string url, std::string body, std::string content_type = "application/octet-stream");
+
+private:
+    struct impl;
+    std::unique_ptr<impl> state_;
+};
+
+inline namespace url_client
+{
+task<response> async_fetch(protocol version, std::string url, request outgoing);
+task<response> async_get(protocol version, std::string url);
+task<response> async_post(
+    protocol version,
+    std::string url,
+    std::string body,
+    std::string type = "application/octet-stream"
+);
+response fetch(protocol version, std::string url, request outgoing, blocking_options wait = {});
+response get(protocol version, std::string url, blocking_options wait = {});
+response post(
+    protocol version,
+    std::string url,
+    std::string body,
+    std::string type = "application/octet-stream",
+    blocking_options wait = {}
+);
+#ifndef PACE_HAS_HTTP1
+// The HTTP/1 module supplies these short forms when it is enabled.
+inline task<response> async_fetch(std::string url, request outgoing)
+{
+    return async_fetch(pool_options{}.version, std::move(url), std::move(outgoing));
+}
+
+inline task<response> async_get(std::string url)
+{
+    return async_get(pool_options{}.version, std::move(url));
+}
+
+inline task<response> async_post(std::string url, std::string body, std::string type = "application/octet-stream")
+{
+    return async_post(pool_options{}.version, std::move(url), std::move(body), std::move(type));
+}
+
+inline response fetch(std::string url, request outgoing, blocking_options wait = {})
+{
+    return fetch(pool_options{}.version, std::move(url), std::move(outgoing), std::move(wait));
+}
+
+inline response get(std::string url, blocking_options wait = {})
+{
+    return get(pool_options{}.version, std::move(url), std::move(wait));
+}
+
+inline response post(
+    std::string url,
+    std::string body,
+    std::string type = "application/octet-stream",
+    blocking_options wait = {}
+)
+{
+    return post(pool_options{}.version, std::move(url), std::move(body), std::move(type), std::move(wait));
+}
+#endif
+} // namespace url_client
+} // namespace pace::http
+#endif

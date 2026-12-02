@@ -150,3 +150,19 @@ chunked response with `async_get`. [Chapter 4](04-tasks-and-timers.md) explains 
 default.
 
 Next: [3. Build an HTTP server](03-http-server.md)
+
+## Reusing a connection
+
+Keep a client for the lifetime of the coroutine that issues related requests. With HTTP/1 enabled, two
+sequential requests to the same origin can reuse its TCP connection.
+
+```cpp
+#include <pace/http_client.hpp>
+
+pace::task<void> read_pages(pace::io_context& io, std::string origin)
+{
+    pace::http::client client(io);
+    auto first = co_await client.get(origin + "/first");
+    auto second = co_await client.get(origin + "/second");
+}
+```

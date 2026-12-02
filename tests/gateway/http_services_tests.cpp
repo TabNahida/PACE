@@ -525,7 +525,7 @@ pace::task<void> proxy_test(
         {
             (void)group.spawn(h::serve(gateway, proxy));
             auto socket = co_await pace::tcp::connect(gateway.local_endpoint());
-            h::client client(std::move(socket));
+            h::connection_client client(std::move(socket));
             auto head = co_await client.send(request("/api/wire", "HEAD"));
             require(head.body.empty() && head.header("Content-Length") == "8", "proxied HEAD wire length");
             auto get = co_await client.send(request("/api/wire"));

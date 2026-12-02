@@ -22,7 +22,7 @@ pace::http::client_options closing{
     .close_timeout = std::chrono::milliseconds(25),
 };
 auto response = co_await pace::http::async_get(io, endpoint, "/health", {}, closing);
-// For a persistent client: http::client client(std::move(socket), {}, closing);
+// For a persistent client: http::connection_client client(std::move(socket), {}, closing);
 ```
 
 `graceful` waits for the peer or this budget and propagates cleanup errors. Zero
@@ -98,7 +98,7 @@ For several exchanges, construct a persistent client from a connected transport:
 ```cpp
 pace::tcp::stream socket(io);
 co_await socket.connect(endpoint);
-pace::http::client client(std::move(socket));
+pace::http::connection_client client(std::move(socket));
 pace::http::request request;
 request.method = "GET";
 request.target = "/health";
@@ -189,3 +189,24 @@ promptly: a deadline cannot preempt a blocked application callback.
 
 Reference: [HTTP/1 module](../reference/http1/README.md) · [shared HTTP clients](../reference/http/clients.md).
 Next: [workers and threads](../tutorial/08-workers-and-threads.md).
+
+## Echo an upload as it arrives
+
+Register the same route for HTTP/1, HTTP/2 or HTTP/3. Waiting for each write bounds the response data held by this handler.
+
+```cpp
+routes.post("/echo", [](pace::http::request, pace::http::body_reader& in,
+                        pace::http::body_writer& out) -> pace::task<void>
+{
+    co_await out.start({.content_type = "application/octet-stream"});
+    for (;;)
+    {
+        auto bytes = co_await in.read();
+        if (bytes.empty())
+        {
+            break;
+        }
+        co_await out.write(bytes);
+    }
+});
+```

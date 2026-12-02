@@ -1,6 +1,6 @@
 #pragma once
-#include <pace/http/types.hpp>
 #include <pace/runtime/operation.hpp>
+#include "http/stream_exchange.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -167,12 +167,33 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         }
     }
 
-    void start(std::int64_t id, http::request request)
+    bool stream_activity = false;
+
+    std::shared_ptr<stream_exchange> select(const http::request& request, std::size_t limit)
+    {
+        const auto* route = select_stream(handle, request);
+        if (!route || request.method == "CONNECT")
+        {
+            return {};
+        }
+        return std::make_shared<stream_exchange>(
+            io,
+            *route,
+            [this]
+            {
+                stream_activity = true;
+                notify();
+            },
+            limit
+        );
+    }
+
+    void start(std::int64_t id, http::request request, std::shared_ptr<stream_exchange> stream)
     {
         ++active;
         try
         {
-            io.spawn(invoke(shared_from_this(), id, std::move(request)));
+            io.spawn(invoke(shared_from_this(), id, std::move(request), std::move(stream)));
         }
         catch (...)
         {
@@ -181,7 +202,12 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         }
     }
 
-    static task<void> invoke(std::shared_ptr<http_dispatch> self, std::int64_t id, http::request request)
+    static task<void> invoke(
+        std::shared_ptr<http_dispatch> self,
+        std::int64_t id,
+        http::request request,
+        std::shared_ptr<stream_exchange> stream
+    )
     {
         // A connection may close while this task is still queued to start.
         if (!self->open)
@@ -195,6 +221,10 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             if (request.method == "CONNECT")
             {
                 finished.response = {.status = 405, .body = "CONNECT is not supported\n"};
+            }
+            else if (stream)
+            {
+                co_await task_access::bind(stream->invoke(std::move(request)), self->source.token());
             }
             else
             {
@@ -215,6 +245,10 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         catch (...)
         {
             finished.response = {.status = 500, .body = "Internal Server Error\n"};
+        }
+        if (stream && !stream->finished && stream->started)
+        {
+            finished.error = std::make_exception_ptr(protocol_error("streamed response interrupted"));
         }
         self->child_finished();
         if (!self->open)

@@ -1,4 +1,4 @@
-<!-- source-hash: 27d102b1e260 -->
+<!-- source-hash: 73728138bdab -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -17,7 +17,7 @@
 |:--|:--|
 | 本页 | HTTP/1 如何写出和读取消息、`limits`，以及服务器和客户端共用的分帧规则与错误 |
 | [服务器](server.zh.md) | `serve`、`serve_connection`、`server_options`、准入、流式响应、截止时间 |
-| [客户端](client.zh.md) | `client`、`secure_client`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
+| [客户端](client.zh.md) | `connection_client`、`secure_client`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
 | [应用](app.zh.md) | `http::app`：用几行代码完成路由、挂载、代理并运行服务器 |
 
 这里的 HTTP/1 指完整消息的交换。它不实现 `Expect: 100-continue`、`Upgrade`、`CONNECT` 隧道、服务器发送的信息性（1xx）响应、流式请求正文和内容编码（压缩）。[WebSocket](../websocket/README.zh.md)、[HTTP/2](../http2/README.zh.md) 和 [HTTP/3](../http3/README.zh.md) 各有自己的模块；本模块既不协商也不升级到这些协议。

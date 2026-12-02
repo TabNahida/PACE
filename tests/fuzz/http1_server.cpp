@@ -15,6 +15,14 @@ pace::task<pace::http::response> respond(pace::http::request request)
     response.body = request.method + " " + request.target + " " + std::to_string(request.body.size());
     co_return response;
 }
+
+pace::task<void> stream_body(pace::http::request, pace::http::body_reader& input, pace::http::body_writer& output)
+{
+    while (!(co_await input.read()).empty())
+    {
+    }
+    co_await output.start({}, 0);
+}
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
@@ -22,9 +30,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     pace::http::limits bounds;
     bounds.max_body_bytes = 64 * 1024;
     bounds.max_requests_per_connection = 32;
+    pace::http::router routes;
+    routes.post("/stream", stream_body);
+    routes.mount("/", respond);
     pace::fuzz::feed_server(
         pace::fuzz::as_text(data, size),
-        [&](pace::tcp::stream stream) { return pace::http::serve_connection(std::move(stream), respond, bounds); }
+        [&](pace::tcp::stream stream) { return pace::http::serve_connection(std::move(stream), routes, bounds); }
     );
     return 0;
 }

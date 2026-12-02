@@ -1,11 +1,11 @@
-<!-- source-hash: a3de34cc8f60 -->
+<!-- source-hash: 9878145aa826 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-发送 HTTP/1 请求有三种方式：持久连接的 `client`（TLS 上为 `secure_client`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
+发送 HTTP/1 请求有三种方式：持久连接的 `connection_client`（TLS 上为 `secure_client`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
 
 | 头文件 | 包 config |
 |:--|:--|
@@ -23,7 +23,7 @@
 pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
 {
     // A persistent connection: requests are sent one after another.
-    pace::http::client client(co_await pace::tcp::connect(server, {.context = &io}));
+    pace::http::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
     for (const char* target : {"/a", "/b"})
     {
         auto reply = co_await client.send({.method = "GET", .target = target, .headers = {{"Host", "localhost"}}});
@@ -46,7 +46,7 @@ int main()
 
 ## 类型
 
-### `basic_client`, `client`, `secure_client`
+### `basic_client`, `connection_client`, `secure_client`
 
 ```cpp
 template <class Transport>
@@ -64,7 +64,7 @@ public:
     void close() noexcept;
 };
 
-using client = basic_client<tcp::stream>;
+using connection_client = basic_client<tcp::stream>;
 using secure_client = basic_client<tls::stream>;  // with PACE_HAS_TLS
 ```
 
@@ -106,7 +106,7 @@ struct client_options
 两种策略都不会缩短以连接结束来界定的响应：它仍需要 TCP EOF，在 TLS 上则需要经过认证的 `close_notify`；没有它就结束的 TLS 连接属于截断错误。策略只作用于关闭阶段，从不作用于请求或响应读取，也不作用于保持连接的交换。
 
 ```cpp
-pace::http::client client(
+pace::http::connection_client client(
     std::move(connected_socket),
     {},
     {.close_policy = pace::http::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}

@@ -140,6 +140,11 @@ if has_config("http3") then
     module("http3", {files = "src/http3/*.cpp", deps = join({"net", "http", "quic"}, dns), packages = {"nghttp3"},
                      feature = "HTTP3"})
 end
+if has_config("http_client") and (has_config("http1") or has_config("http2") or has_config("http3")) then
+    module("http_client", {files = "src/http_client/*.cpp",
+        deps = join({"http", "net"}, when(has_config("http1"), "http1"), when(has_config("http2"), "http2"),
+                    when(has_config("http3"), "http3"), dns, tls), feature = "HTTP_CLIENT"})
+end
 if has_config("websocket") then
     module("websocket", {files = "src/websocket/*.cpp", deps = join({"net"}, tls), feature = "WEBSOCKET"})
 end

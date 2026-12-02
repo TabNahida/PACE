@@ -1,4 +1,4 @@
-<!-- source-hash: 6d17729606b9 -->
+<!-- source-hash: 0680c4df5408 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -125,6 +125,21 @@ handler make_handler(Function&& function);
 | 挂载查找 | 线性扫描挂载，仅在没有精确路径时进行 |
 | 空路由器的默认响应 | 404 `Not Found\n` |
 | `get` / `post` 的方法 | `GET` / `POST` |
+
+## 边读请求边写响应
+
+把签名为 `task<void>(request, body_reader&, body_writer&)` 的函数注册到同样的 `add`、`get`、`post` 或
+`mount` 方法，再把路由器或 `make_handler(callable)` 交给服务器。收到请求头后即可运行处理器，其 `request`
+拥有元数据，正文为空。
+
+等待 `reader.read()` 得到一段由调用方持有的数据。空字符串表示读完，此时可读取 `reader.trailers`。
+调用一次 `co_await writer.start(response_head)`，可用第二个参数给出准确的正文长度。响应头中的正文和尾字段留空。
+每次都要等待 `writer.write(bytes)` 完成，并在此之前保持数据有效。处理器可以交替读写，返回即结束响应。
+每个读端或写端同时只允许一个操作，且仅在本次调用中有效。
+
+未给出长度时，HTTP/1.1 使用分块编码，HTTP/1.0 通过关闭连接结束正文。HTTP/2 和 HTTP/3 使用 DATA 帧，所有数据块
+合计仍受每流正文上限约束。传输层对两个方向都施加背压。处理器返回时若请求正文尚未读完，HTTP/1 会关闭连接。
+发送响应头之后出错会终止交换。
 
 ## 参见
 

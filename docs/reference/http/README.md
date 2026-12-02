@@ -63,6 +63,13 @@ One header or trailer field. Both strings own their contents. Names keep the spe
 that the application gave them; HTTP/2 and HTTP/3 deliver lowercase names. Duplicate fields are kept as separate
 entries, in order; PACE never combines them.
 
+### `header_map`
+
+Headers and trailers preserve insertion order and store the first field inline. Append fields with
+`push_back({name, value})`. Use `find(name)` for a case-insensitive pointer to the first field, or `end()` on
+a miss. Common names such as `header_names::set_cookie` are available as constants. Iterate the map to read
+every occurrence of a repeated field.
+
 ### `request`
 
 ```cpp
@@ -71,10 +78,10 @@ struct request
     std::string method;
     std::string target;
     std::string version;
-    std::vector<header_field> headers{};
+    header_map headers{};
     std::string body;
     bool keep_alive = true;
-    std::vector<header_field> trailers{};
+    header_map trailers{};
     bool chunked = false;
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
@@ -104,10 +111,10 @@ struct response
     unsigned status = 200;
     std::string body;
     std::string content_type = "text/plain; charset=utf-8";
-    std::vector<header_field> headers{};
+    header_map headers{};
     bool close = false;
     std::string version = "HTTP/1.1";
-    std::vector<header_field> trailers{};
+    header_map trailers{};
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
 
@@ -156,6 +163,8 @@ The server-side handler of HTTP/1, HTTP/2 and HTTP/3. It receives the complete r
 task that produces the complete response. Write one directly as a coroutine taking `request`, or let
 [`make_handler` or `router`](router.md) adapt a lambda that returns `response` or `task<response>`. The HTTP/1
 server also accepts a `server_handler` that can stream its response; see [HTTP/1 server](../http1/server.md).
+
+The shared router also accepts a streaming handler that receives a request head, a `body_reader` and a `body_writer`. [Streaming routes](router.md)
 
 ### `pace::http1`
 

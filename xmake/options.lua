@@ -6,6 +6,7 @@ option("sanitizers", {default = false, description = "Enable AddressSanitizer an
 option("uring", {default = false, showmenu = true, description = "Build the optional Linux io_uring readiness backend (liburing)"})
 option("profiling", {default = false, description = "Enable intrusive per-thread stage timings (diagnostics only)"})
 option("fuzz", {default = "none", values = {"none", "libfuzzer", "replay"}, showmenu = true, description = "Build fuzz targets with libFuzzer (Clang) or a corpus replay driver"})
+option("http_client", {default = true, showmenu = true, description = "Build the unified client when an HTTP protocol is enabled"})
 option("http1", {default = true, showmenu = true, description = "Enable the HTTP/1.0 and HTTP/1.1 application module"})
 option("websocket", {default = true, showmenu = true, description = "Enable the WebSocket application module"})
 option("crypto", {default = "openssl", values = {"openssl", "aws-lc"}, showmenu = true, description = "Compile-time cryptographic provider"})

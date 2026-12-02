@@ -46,7 +46,7 @@ def namespace_of(entry):
 def declaration(entry):
     if "alias" in entry:
         return f"namespace {entry['alias'].rsplit('::', 1)[1]} = {entry['target']};"
-    return f"using ::{entry['name']};"
+    return f"using ::{entry.get('from', entry['name'])};"
 
 
 def body_for(modules, name):

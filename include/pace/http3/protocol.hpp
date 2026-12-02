@@ -1,5 +1,5 @@
 #pragma once
-#include <pace/http/types.hpp>
+#include <pace/http/url_calls.hpp>
 #include <pace/quic/connection.hpp>
 
 #ifdef PACE_HAS_HTTP3
@@ -111,9 +111,7 @@ task<http::response> async_fetch(io_context&, std::string url, http::request, li
 /// GET `url`; see async_fetch().
 inline task<http::response> async_get(io_context& io, std::string url, limits bounds = {})
 {
-    http::request request;
-    request.method = "GET";
-    return async_fetch(io, std::move(url), std::move(request), bounds);
+    return async_fetch(io, std::move(url), http::url_calls::get_request(), bounds);
 }
 
 /// POST `body` with `content_type` to `url`; see async_fetch().
@@ -125,23 +123,24 @@ inline task<http::response> async_post(
     limits bounds = {}
 )
 {
-    http::request request;
-    request.method = "POST";
-    request.body = std::move(body);
-    request.headers.push_back({"Content-Type", std::move(content_type)});
-    return async_fetch(io, std::move(url), std::move(request), bounds);
+    return async_fetch(
+        io,
+        std::move(url),
+        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        bounds
+    );
 }
 
 /// async_fetch() on the current context.
 inline task<http::response> async_fetch(std::string url, http::request request, limits bounds = {})
 {
-    co_return co_await async_fetch(this_context(), std::move(url), std::move(request), bounds);
+    return http::url_calls::current(std::move(url), std::move(request), bounds);
 }
 
 /// async_get() on the current context.
 inline task<http::response> async_get(std::string url, limits bounds = {})
 {
-    co_return co_await async_get(this_context(), std::move(url), bounds);
+    return http::url_calls::current(std::move(url), http::url_calls::get_request(), bounds);
 }
 
 /// async_post() on the current context.
@@ -152,22 +151,23 @@ inline task<http::response> async_post(
     limits bounds = {}
 )
 {
-    co_return co_await async_post(this_context(), std::move(url), std::move(body), std::move(content_type), bounds);
+    return http::url_calls::current(
+        std::move(url),
+        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        bounds
+    );
 }
 
 /// Blocking async_fetch() on a private io_context. Throws std::logic_error if called inside a PACE context.
 inline http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {})
 {
-    return blocking_call(
-        [&](io_context& io) { return async_fetch(io, std::move(url), std::move(request), bounds); },
-        std::move(wait)
-    );
+    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
 }
 
 /// Blocking async_get(); see fetch().
 inline http::response get(std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return blocking_call([&](io_context& io) { return async_get(io, std::move(url), bounds); }, std::move(wait));
+    return http::url_calls::blocking(std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 
 /// Blocking async_post(); see fetch().
@@ -179,10 +179,11 @@ inline http::response post(
     limits bounds = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io)
-        { return async_post(io, std::move(url), std::move(body), std::move(content_type), bounds); },
-        std::move(wait)
+    return http::url_calls::blocking(
+        std::move(url),
+        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        std::move(wait),
+        bounds
     );
 }
 
@@ -193,9 +194,7 @@ task<http::response> async_fetch(io_context&, const quic::context&, std::string 
 /// GET with the caller's QUIC configuration; see async_fetch(io_context&, const quic::context&, ...).
 inline task<http::response> async_get(io_context& io, const quic::context& trust, std::string url, limits bounds = {})
 {
-    http::request request;
-    request.method = "GET";
-    return async_fetch(io, trust, std::move(url), std::move(request), bounds);
+    return async_fetch(io, trust, std::move(url), http::url_calls::get_request(), bounds);
 }
 
 /// Blocking fetch with the caller's QUIC configuration.
@@ -207,16 +206,13 @@ inline http::response fetch(
     limits bounds = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io) { return async_fetch(io, trust, std::move(url), std::move(request), bounds); },
-        std::move(wait)
-    );
+    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
 }
 
 /// Blocking GET with the caller's QUIC configuration.
 inline http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return blocking_call([&](io_context& io) { return async_get(io, trust, std::move(url), bounds); }, std::move(wait));
+    return http::url_calls::trusted(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 
 #ifdef PACE_HAS_NATIVE_TLS
@@ -233,9 +229,7 @@ task<http::response> async_fetch(
 /// GET with a native TLS configuration; see async_fetch(io_context&, const tls::config&, ...).
 inline task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {})
 {
-    http::request request;
-    request.method = "GET";
-    return async_fetch(io, settings, std::move(url), std::move(request), bounds);
+    return async_fetch(io, settings, std::move(url), http::url_calls::get_request(), bounds);
 }
 
 /// Blocking fetch with a native TLS configuration.
@@ -247,19 +241,13 @@ inline http::response fetch(
     limits bounds = {}
 )
 {
-    return blocking_call(
-        [&](io_context& io) { return async_fetch(io, settings, std::move(url), std::move(request), bounds); },
-        std::move(wait)
-    );
+    return http::url_calls::trusted(settings, std::move(url), std::move(request), std::move(wait), bounds);
 }
 
 /// Blocking GET with a native TLS configuration.
 inline http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return blocking_call(
-        [&](io_context& io) { return async_get(io, settings, std::move(url), bounds); },
-        std::move(wait)
-    );
+    return http::url_calls::trusted(settings, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
 #endif
 } // namespace pace::http3

@@ -21,6 +21,8 @@ export namespace pace::http
 {
 using ::pace::http::handler;
 using ::pace::http::header_field;
+using ::pace::http::header_map;
+using ::pace::http::header_names;
 using ::pace::http::html;
 using ::pace::http::json;
 using ::pace::http::make_handler;
@@ -29,4 +31,7 @@ using ::pace::http::request;
 using ::pace::http::response;
 using ::pace::http::router;
 using ::pace::http::text;
+using ::pace::http::body_reader;
+using ::pace::http::body_writer;
+using ::pace::http::streaming_handler;
 } // namespace pace::http

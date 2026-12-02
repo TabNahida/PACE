@@ -353,6 +353,14 @@
           "requires": null
         },
         {
+          "name": "pace::http::header_map",
+          "requires": null
+        },
+        {
+          "name": "pace::http::header_names",
+          "requires": null
+        },
+        {
           "name": "pace::http::html",
           "requires": null
         },
@@ -382,6 +390,18 @@
         },
         {
           "name": "pace::http::text",
+          "requires": null
+        },
+        {
+          "name": "pace::http::body_reader",
+          "requires": null
+        },
+        {
+          "name": "pace::http::body_writer",
+          "requires": null
+        },
+        {
+          "name": "pace::http::streaming_handler",
           "requires": null
         }
       ]
@@ -423,15 +443,15 @@
           "requires": null
         },
         {
-          "name": "pace::http::client",
-          "requires": null
-        },
-        {
           "name": "pace::http::client_close_policy",
           "requires": null
         },
         {
           "name": "pace::http::client_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::connection_client",
           "requires": null
         },
         {
@@ -1214,6 +1234,58 @@
         {
           "name": "pace::crypto::x25519_shared",
           "requires": null
+        }
+      ]
+    },
+    "http_client": {
+      "header": "http_client.hpp",
+      "deps": [
+        "http",
+        "net"
+      ],
+      "feature": "PACE_HAS_HTTP_CLIENT",
+      "exports": [
+        {
+          "name": "pace::http::client",
+          "requires": null
+        },
+        {
+          "name": "pace::http::pool_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::protocol",
+          "requires": null
+        },
+        {
+          "name": "pace::http::get",
+          "requires": null,
+          "from": "pace::http::url_client::get"
+        },
+        {
+          "name": "pace::http::post",
+          "requires": null,
+          "from": "pace::http::url_client::post"
+        },
+        {
+          "name": "pace::http::fetch",
+          "requires": null,
+          "from": "pace::http::url_client::fetch"
+        },
+        {
+          "name": "pace::http::async_get",
+          "requires": null,
+          "from": "pace::http::url_client::async_get"
+        },
+        {
+          "name": "pace::http::async_post",
+          "requires": null,
+          "from": "pace::http::url_client::async_post"
+        },
+        {
+          "name": "pace::http::async_fetch",
+          "requires": null,
+          "from": "pace::http::url_client::async_fetch"
         }
       ]
     }

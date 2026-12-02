@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The shared HTTP router accepts streaming handlers that read request chunks while writing a response over HTTP/1, HTTP/2 or HTTP/3.
+- `http::client` pools connections by origin, with HTTP/1 keep-alive and independent HTTP/2 and HTTP/3 streams. URL helpers accept an explicit protocol. The connected TCP client is now `http::connection_client`.
+
+- HTTP messages use an ordered, case-insensitive `header_map` for headers and trailers across all three protocols.
+
 - Applications install PACE as an xmake package: this repository is also a package repository, and each module is
   a config of the `pace` package (`add_requires("pace", {configs = {tls = true}})`, then `add_packages("pace")`).
   The documentation no longer asks applications to include a checkout or name `pace_*` targets.

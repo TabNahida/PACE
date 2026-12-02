@@ -4,9 +4,9 @@
 
 ## Overview
 
-One-shot HTTP calls that take an absolute `http://` or `https://` URL and return the complete response. HTTP/1,
-HTTP/2 and HTTP/3 each provide the same six names with the same argument order and the same ownership rules;
-the protocol is chosen by the namespace.
+One-shot calls take an absolute URL and return an owned response. Include `<pace/http_client.hpp>` and pass an
+`http::protocol` to `http::get`, `http::async_get` or their POST and fetch counterparts. The protocol namespaces
+also expose these operations.
 
 | Header | Package config |
 |:--|:--|
@@ -15,7 +15,7 @@ the protocol is chosen by the namespace.
 | `<pace/http3.hpp>` (namespace `pace::http3`) | `http3 = true` |
 
 `https://` needs `tls = true` for HTTP/1 and HTTP/2 (HTTP/3 always uses QUIC's TLS), and URLs with a host name need
-`dns = true`. URLs with a numeric IPv4 or IPv6 address need neither.
+`dns = true`. Numeric IPv4 and IPv6 addresses skip DNS.
 
 | Operation | Direct call, blocks this thread | Coroutine call, on a running context |
 |:--|:--|:--|
@@ -25,7 +25,7 @@ the protocol is chosen by the namespace.
 
 Each call opens its own connection, sends one request, reads one response and closes the connection. There is
 no redirect following, retry, proxy, cookie store, decompression or connection reuse between calls. For several
-requests on one connection, use the HTTP/1 [`client`](../http1/client.md), or `async_exchange` on an
+requests on one connection, use the HTTP/1 [`connection_client`](../http1/client.md), or `async_exchange` on an
 [HTTP/2](../http2/README.md) or [HTTP/3](../http3/README.md) connection.
 
 ## Synopsis
@@ -51,6 +51,26 @@ int main()
     pace::run([] { return report("http://127.0.0.1:8080/health"); });
 }
 ```
+
+## Per-origin connections
+
+Include `<pace/http_client.hpp>` or import `pace.http_client`. Enabling any HTTP protocol includes the client.
+Construct `http::client pool(io, options)` on or for one context. Its `get(url)`, `post(url, body, type)` and
+`fetch(url, request)` methods return tasks. Each result owns its headers, trailers and body. Keep the pool alive
+until outstanding calls finish and destroy it on the owning thread. Destruction closes idle sessions and cancels outstanding work.
+
+`http::pool_options::version` selects `http::protocol::http1`, `http2` or `http3`. It defaults to the first
+enabled protocol in that order. Set `h1`, `h2` or `h3` for that protocol's limits, `close` for HTTP/1 close
+behavior, and `tls_config` or `quic_config` for trust and ALPN. Configure these contexts before constructing
+the pool. The URL determines the certificate name and authority.
+
+The pool groups URLs by scheme, case-insensitive host and effective port. HTTP/1 runs one request at a time on
+a connection. Concurrent HTTP/2 and HTTP/3 calls may open streams on the same connection, including while an
+earlier response is pending. At the configured stream or request cap, another connection can serve new calls.
+A failed exchange propagates to its caller. The client never retries or follows redirects.
+
+For a single exchange, pass a protocol first, for example `http::get(http::protocol::http2, url)`. The same
+selector works with `post`, `fetch` and their `async_` forms. Blocking calls use the 30-second default deadline.
 
 ## Functions
 

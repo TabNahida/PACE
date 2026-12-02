@@ -1,4 +1,5 @@
 #include <pace/http1/protocol.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -99,7 +100,7 @@ pace::task<void> normal_client(pace::io_context& io)
     require(simple.status == 200 && simple.body == "/simple" && simple.close, "one-shot get failed");
     pace::tcp::stream socket(io);
     co_await socket.connect(address);
-    pace::http::client client(std::move(socket));
+    pace::http::connection_client client(std::move(socket));
     for (const auto* target : {"/", "/empty", "/reset", "/cached", "/chunks"})
     {
         auto incoming = co_await client.send(message("HEAD", target));
@@ -234,6 +235,7 @@ pace::task<void> fixed_body_pipeline(pace::io_context& io)
     );
 }
 
+template <bool streaming>
 pace::task<void> rejected_requests(pace::io_context& io)
 {
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
@@ -244,7 +246,29 @@ pace::task<void> rejected_requests(pace::io_context& io)
     bounds.max_chunk_line_bytes = 32;
     bounds.max_header_fields = 6;
     bounds.max_chunks = 3;
-    io.spawn(server(listener, bounds));
+    pace::http::router routes;
+    if constexpr (streaming)
+    {
+        routes.post(
+            "/",
+            [](pace::http::request, pace::http::body_reader& input, pace::http::body_writer& output) -> pace::task<void>
+            {
+                while (!(co_await input.read()).empty())
+                {
+                }
+                co_await output.start({}, 0);
+            }
+        );
+    }
+    else
+    {
+        routes.post("/", route);
+    }
+    auto serve = [](std::shared_ptr<pace::tcp::listener> owner,
+                    pace::http::router handler,
+                    pace::http::limits limits) -> pace::task<void>
+    { co_await pace::http::serve(*owner, std::move(handler), limits); };
+    io.spawn(serve(listener, std::move(routes), bounds));
 
     struct test_case
     {
@@ -400,7 +424,7 @@ pace::task<void> response_framing(pace::io_context& io)
     require(rejected, "unbounded informational responses accepted");
 }
 
-pace::task<void> duplicate_send(pace::http::client& client, bool& rejected)
+pace::task<void> duplicate_send(pace::http::connection_client& client, bool& rejected)
 {
     try
     {
@@ -418,7 +442,7 @@ pace::task<void> client_state(pace::io_context& io)
     io.spawn(server(listener));
     pace::tcp::stream stream(io);
     co_await stream.connect(listener->local_endpoint());
-    pace::http::client client(std::move(stream));
+    pace::http::connection_client client(std::move(stream));
     auto invalid = message();
     invalid.headers.push_back({"Content-Length", "0"});
     bool rejected = false;
@@ -462,7 +486,7 @@ pace::task<void> client_cancellation(pace::io_context& io)
     io.spawn(stalled_server(listener));
     pace::tcp::stream stream(io);
     co_await stream.connect(listener->local_endpoint());
-    pace::http::client client(std::move(stream));
+    pace::http::connection_client client(std::move(stream));
     io.spawn(stop_later(io));
     bool canceled = false;
     try
@@ -1919,6 +1943,72 @@ TEST_CASE("chunk extensions, fragmentation and pipeline preservation")
     run_test(chunk_pipeline);
 }
 
+TEST_CASE("HTTP/1 streaming sends a body chunk before the request finishes and preserves the next request")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.post(
+                "/echo",
+                [](pace::http::request, pace::http::body_reader& in, pace::http::body_writer& out) -> pace::task<void>
+                {
+                    co_await out.start({});
+                    for (;;)
+                    {
+                        const auto bytes = co_await in.read();
+                        if (bytes.empty())
+                        {
+                            break;
+                        }
+                        co_await out.write(bytes);
+                    }
+                    co_await out.write(in.trailers.get("X-End"));
+                }
+            );
+            routes.get("/", [] { return pace::http::text("second"); });
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        { co_await pace::http::serve_connection(co_await listener.accept(), routes); }
+                    );
+                    auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                    co_await socket.write_all(
+                        pace::as_bytes(
+                            "POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping"
+                        )
+                    );
+                    std::string wire;
+                    std::array<char, 2048> bytes{};
+                    while (wire.find("4\r\nping\r\n") == wire.npos)
+                    {
+                        auto count = co_await socket.read_some(pace::as_writable_bytes(bytes));
+                        require(count != 0, "closed before first response chunk");
+                        wire.append(bytes.data(), count);
+                    }
+                    co_await socket.write_all(
+                        pace::as_bytes(
+                            "\r\n0\r\nX-End: end\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                        )
+                    );
+                    while (auto count = co_await socket.read_some(pace::as_writable_bytes(bytes)))
+                    {
+                        wire.append(bytes.data(), count);
+                    }
+                    require(
+                        wire.find("3\r\nend\r\n0\r\n\r\nHTTP/1.1 200") != wire.npos && wire.ends_with("second"),
+                        "trailers and pipeline"
+                    );
+                },
+                {.deadline = pace::deadline::after(2s)}
+            );
+        }
+    );
+}
+
 TEST_CASE("fixed-length buffered/fragmented bodies preserve pipeline and limits")
 {
     run_test(fixed_body_pipeline);
@@ -1926,7 +2016,8 @@ TEST_CASE("fixed-length buffered/fragmented bodies preserve pipeline and limits"
 
 TEST_CASE("request smuggling and resource-limit rejection")
 {
-    run_test(rejected_requests);
+    run_test(rejected_requests<false>);
+    run_test(rejected_requests<true>);
 }
 
 TEST_CASE("client informational, EOF framing and malformed responses")

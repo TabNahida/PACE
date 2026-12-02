@@ -13,6 +13,11 @@ int main()
             ++steps;
         }
     );
+#ifdef PACE_HAS_HTTP_CLIENT
+    pace::io_context client_io;
+    pace::http::client pool(client_io);
+    ++steps;
+#endif
 #ifdef PACE_HAS_HTTP1
     pace::http::app app;
     app.get("/", [] { return pace::http::text("ok"); });

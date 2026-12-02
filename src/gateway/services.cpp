@@ -984,7 +984,7 @@ cache_statistics static_files::cache_stats() const
 
 namespace
 {
-void strip_headers(std::vector<header_field>& headers, bool outgoing_request)
+void strip_headers(header_map& headers, bool outgoing_request)
 {
     std::vector<std::string> named;
     for (const auto& f : headers)
@@ -995,8 +995,7 @@ void strip_headers(std::vector<header_field>& headers, bool outgoing_request)
             named.insert(named.end(), more.begin(), more.end());
         }
     }
-    std::erase_if(
-        headers,
+    headers.erase_if(
         [&](const header_field& f)
         {
             const std::string_view name = f.name;
@@ -1149,7 +1148,7 @@ struct reverse_proxy::implementation
 
     struct connection
     {
-        std::unique_ptr<client> plain;
+        std::unique_ptr<connection_client> plain;
 #ifdef PACE_HAS_TLS
         std::unique_ptr<secure_client> secure;
 #endif
@@ -1273,10 +1272,10 @@ struct reverse_proxy::implementation
             }
             else
             {
-                transport->plain = std::make_unique<client>(std::move(stream), bounds);
+                transport->plain = std::make_unique<connection_client>(std::move(stream), bounds);
             }
 #else
-            transport->plain = std::make_unique<client>(std::move(stream), bounds);
+            transport->plain = std::make_unique<connection_client>(std::move(stream), bounds);
 #endif
         }
         auto result = co_await transport->send(std::move(req));
@@ -1322,7 +1321,7 @@ struct reverse_proxy::implementation
                 // Date/Age were normalized on insertion. Resident time uses a
                 // monotonic clock; do not parse the same Date on every hit.
                 age += std::chrono::seconds(initial);
-                std::erase_if(result.headers, [](const header_field& f) { return iequals(f.name, "Age"); });
+                result.headers.erase_if([](const header_field& f) { return iequals(f.name, "Age"); });
                 result.headers.push_back({"Age", std::to_string(age.count())});
                 co_return result;
             }
@@ -1403,7 +1402,7 @@ struct reverse_proxy::implementation
         strip_headers(req.headers, true);
         if (early)
         {
-            std::erase_if(req.headers, [](const header_field& f) { return iequals(f.name, "Early-Data"); });
+            req.headers.erase_if([](const header_field& f) { return iequals(f.name, "Early-Data"); });
             req.headers.push_back({"Early-Data", "1"});
         }
         req.headers.push_back({"Host", self->upstreams[chosen].authority});
@@ -1458,7 +1457,7 @@ struct reverse_proxy::implementation
         if (eligible && ttl.count() > 0)
         {
             const auto age = origin_age(result);
-            std::erase_if(result.headers, [](const header_field& f) { return iequals(f.name, "Age"); });
+            result.headers.erase_if([](const header_field& f) { return iequals(f.name, "Age"); });
             result.headers.push_back({"Age", std::to_string(age.count())});
             self->cache.put(key, result, ttl);
         }

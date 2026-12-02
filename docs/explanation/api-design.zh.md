@@ -1,4 +1,4 @@
-<!-- source-hash: fdfdad972288 -->
+<!-- source-hash: 5bb3c9a92ecf -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -73,3 +73,5 @@ worker 线程；`run_workers` 是显式启用“每个 worker 一个 listener”
 保留 `serve(listener, …)` 重载。更短的入口不提供信号处理，也不提供连接的优雅排空；
 [优雅关闭](../tutorial/09-graceful-shutdown.zh.md)演示了如何用显式 API 实现这两者。教程循序渐进地讲解两种
 形式及其生命周期限制：[学习路线](../tutorial/README.zh.md)。
+
+处理流式请求时，路由器会在解出请求头后选择处理器。应用通过 `body_reader` 按需读取，在请求正文仍在到达时即可用 `body_writer` 开始响应。同一 context 上的客户端调用可按源复用连接。[路由器](../reference/http/router.zh.md) · [客户端](../reference/http/clients.zh.md)

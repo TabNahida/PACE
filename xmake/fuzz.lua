@@ -10,7 +10,7 @@ local native_tls = has_config("native_tls") or native_quic
 local pace_root = path.directory(os.scriptdir())
 local mode = get_config("fuzz")
 if mode == "libfuzzer" or mode == "replay" then
-    local fuzzers = {}
+    local fuzzers = {header_map = "pace_http"}
     if has_config("dns") then
         fuzzers.dns_hosts = "pace_dns"
         fuzzers.dns_message = "pace_dns"

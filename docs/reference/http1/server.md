@@ -4,17 +4,16 @@
 
 ## Overview
 
-`serve` accepts connections on a listener and runs a handler for every request; `serve_connection` serves one
-connection that is already open. Two handler forms exist: the buffered `handler`, and the `server_handler` with
-`server_options`, which adds admission before the body is read, a body limit per request, receive and write
-deadlines and responses streamed from a `body_source`.
+`serve` accepts connections and `serve_connection` handles an existing connection. Both accept a shared router
+with buffered and streaming routes. The native TLS overload of `serve_connection` performs the handshake before
+routing. The `server_handler` overload with `server_options` supports admission before reading the body,
+per-request body limits, read and write deadlines, and responses produced by a `body_source`.
 
 | Header | Package config |
 |:--|:--|
 | `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for the `tls::stream` and `tls::context` overloads |
 
-Requests are buffered: the handler runs once the whole request, body and trailers included, has been received
-within the limits. The message rules and the framing errors are on the [HTTP/1 page](README.md).
+Buffered handlers run after the whole request arrives. A [streaming route](../http/router.md) runs as soon as the head is available. The message rules and the framing errors are on the [HTTP/1 page](README.md).
 
 ## Synopsis
 

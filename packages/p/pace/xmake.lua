@@ -18,6 +18,7 @@ package("pace")
     end
 
     add_configs("shared", {description = "Build shared libraries.", default = false, type = "boolean", readonly = true})
+    add_configs("http_client", {description = "Unified client for the enabled HTTP protocols.", default = true, type = "boolean"})
     add_configs("http1", {description = "HTTP/1.0 and HTTP/1.1, including the gateway services.", default = true, type = "boolean"})
     add_configs("websocket", {description = "WebSocket.", default = true, type = "boolean"})
     add_configs("tls", {description = "TLS streams over the selected crypto provider.", default = false, type = "boolean"})
@@ -84,6 +85,7 @@ package("pace")
         -- Dependents before their dependencies, as xmake/targets.lua links them.
         local enabled = {
             module = package:config("modules"),
+            http_client = package:config("http_client") and (package:config("http1") or package:config("http2") or package:config("http3")),
             http3 = package:config("http3"),
             http2 = package:config("http2"),
             http1 = package:config("http1"),
@@ -95,7 +97,7 @@ package("pace")
             tls_native = native_tls,
             crypto = crypto,
         }
-        for _, name in ipairs({"module", "http3", "http2", "http1", "websocket", "quic", "dns_encrypted", "dns", "tls",
+        for _, name in ipairs({"module", "http_client", "http3", "http2", "http1", "websocket", "quic", "dns_encrypted", "dns", "tls",
                                "tls_native", "crypto"}) do
             if enabled[name] then
                 package:add("links", "pace_" .. name)
@@ -147,7 +149,7 @@ package("pace")
             components = false,
             scaling = false,
         }
-        for _, name in ipairs({"http1", "websocket", "tls", "native_tls", "dns", "quic", "quic_backend", "http2", "http3",
+        for _, name in ipairs({"http_client", "http1", "websocket", "tls", "native_tls", "dns", "quic", "quic_backend", "http2", "http3",
                                "crypto", "certificate_compression", "uring", "modules", "profiling"}) do
             configs[name] = package:config(name)
         end
