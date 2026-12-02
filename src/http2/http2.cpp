@@ -1343,6 +1343,45 @@ task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits
 }
 #endif
 
+#ifdef PACE_HAS_PROXY
+task<std::vector<http::response>> async_exchange(
+    proxy::stream transport,
+    std::string authority,
+    std::vector<http::request> requests,
+    limits bounds,
+    bool secure
+)
+{
+    if (secure && transport.selected_protocol() != "h2")
+    {
+        throw std::runtime_error("HTTP/2 requires negotiated ALPN h2");
+    }
+    session state(false, bounds);
+    state.submit(std::move(authority), std::move(requests), secure ? "https" : "http");
+    std::array<char, 16384> input{};
+    for (;;)
+    {
+        for (auto output = state.output(); !output.empty(); output = state.output())
+        {
+            co_await pace::write(transport, std::move(output));
+        }
+        if (state.completed == state.responses.size())
+        {
+            break;
+        }
+        auto count = co_await transport.read_some(as_writable_bytes(std::span(input)));
+        if (!count)
+        {
+            throw std::runtime_error("HTTP/2 truncated response");
+        }
+        state.receive(std::span(input).first(count));
+    }
+    check(nghttp2_session_terminate_session(state.native, NGHTTP2_NO_ERROR));
+    co_await pace::write(transport, state.output());
+    co_await transport.close_gracefully();
+    co_return std::move(state.responses);
+}
+#endif
 task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds)
 {
     return serve_impl(std::move(transport), std::move(handle), bounds);

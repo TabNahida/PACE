@@ -1,4 +1,7 @@
 #pragma once
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 
 #include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
@@ -25,6 +28,10 @@ struct limits
     /// Cooperative handler tasks per server connection; 1 serializes handlers.
     /// The effective cap is min(this value, max_concurrent_streams).
     std::size_t max_concurrent_handlers = 100;
+#ifdef PACE_HAS_PROXY
+    /// Borrowed through each URL or endpoint client operation.
+    const proxy::chain* proxy = nullptr;
+#endif
 };
 
 /// Sends `requests` as one batch of streams over HTTP/2 prior knowledge on cleartext TCP and returns the
@@ -37,6 +44,15 @@ task<std::vector<http::response>> async_exchange(
     std::vector<http::request> requests,
     limits bounds = {}
 );
+#ifdef PACE_HAS_PROXY
+task<std::vector<http::response>> async_exchange(
+    proxy::stream transport,
+    std::string authority,
+    std::vector<http::request> requests,
+    limits bounds,
+    bool secure
+);
+#endif
 /// Serves one cleartext prior-knowledge connection until the peer finishes or it fails. Owns `transport`.
 /// A handler exception becomes a 500 response; connection errors and cancellation propagate.
 task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds = {});

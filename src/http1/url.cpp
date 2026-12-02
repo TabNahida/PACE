@@ -53,9 +53,33 @@ task<response> send_url(
             defaults->set_alpn_protocols({"http/1.1"});
             configuration = &*defaults;
         }
+#ifdef PACE_HAS_PROXY
+        if (options.proxy)
+        {
+            auto transport = co_await tls::connect(
+                {destination.host, destination.port},
+                destination.host,
+                {.proxy = *options.proxy, .client = {.context = &io, .tls = configuration}}
+            );
+            secure_client connection(std::move(transport), bounds, options);
+            co_return co_await connection.send(std::move(outgoing));
+        }
+#endif
         tls::stream transport(co_await connect_url(io, destination), *configuration);
         co_await transport.handshake(destination.host);
         secure_client connection(std::move(transport), bounds, options);
+        co_return co_await connection.send(std::move(outgoing));
+    }
+#endif
+#ifdef PACE_HAS_PROXY
+    if (options.proxy)
+    {
+        auto transport = co_await tcp::connect(
+            destination.host,
+            destination.port,
+            {.proxy = *options.proxy, .client = {.context = &io}}
+        );
+        basic_client<proxy::stream> connection(std::move(transport), bounds, options);
         co_return co_await connection.send(std::move(outgoing));
     }
 #endif

@@ -1,4 +1,8 @@
 #include <pace/http3/protocol.hpp>
+#include "http3/proxy_client.hpp"
+#if defined(PACE_HAS_PROXY) && defined(PACE_QUIC_NATIVE)
+#include <pace/quic/engine_impl.hpp>
+#endif
 #include <pace/runtime/ascii.hpp>
 #include "http/dispatch.hpp"
 #include "http/serve_group.hpp"
@@ -1332,6 +1336,104 @@ handed_off_connection::handed_off_connection(transport_connection connection, st
 {
 }
 
+#ifdef PACE_HAS_PROXY
+task<http::response> fetch_proxied(
+    io_context& io,
+    const quic::context& trust,
+    proxy::address target,
+    std::string authority,
+    http::request request,
+    limits bounds
+)
+{
+    auto association = co_await bounds.proxy->associate();
+    std::vector<http::request> requests;
+    requests.push_back(std::move(request));
+    // The UDP relay carries only this QUIC connection. Preserve the origin name for TLS and remote DNS.
+#ifdef PACE_QUIC_NATIVE
+    struct policies : quic::default_policies
+    {
+        using packet_io = quic::io::injected;
+    };
+
+    quic::io::injected port{
+        association.local_endpoint(),
+        [&](std::span<const std::byte> data, const udp::endpoint&, const udp::packet_info&)
+        { return association.send_to(data, target); }
+    };
+    quic::basic_connection<policies> transport(io, trust, std::move(port));
+    udp::endpoint logical_peer{"127.0.0.1", target.port};
+    co_return co_await with_task_group(
+        [&](task_group& group) -> task<http::response>
+        {
+            (void)group.spawn(
+                [&]() -> task<void>
+                {
+                    for (;;)
+                    {
+                        auto packet = co_await association.receive_from();
+                        if (packet.target.port == target.port)
+                        {
+                            transport.inject(as_bytes(packet.data), logical_peer);
+                        }
+                    }
+                }
+            );
+            co_await transport.connect(logical_peer, target.host);
+            session state(false, bounds);
+            auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), false);
+            transport.close(NGHTTP3_H3_NO_ERROR);
+            group.cancel();
+            co_return std::move(replies.front());
+        }
+    );
+#else
+    // These backends own their UDP sockets. A context-local loopback socket connects one to the association.
+    udp::socket bridge(io, {"127.0.0.1", 0});
+    std::optional<udp::endpoint> client;
+    co_return co_await with_task_group(
+        [&](task_group& group) -> task<http::response>
+        {
+            (void)group.spawn(
+                [&]() -> task<void>
+                {
+                    for (;;)
+                    {
+                        auto packet = co_await bridge.receive();
+                        if (!client)
+                        {
+                            client = packet.sender;
+                        }
+                        if (packet.sender.address == client->address && packet.sender.port == client->port)
+                        {
+                            co_await association.send_to(as_bytes(packet.data), target);
+                        }
+                    }
+                }
+            );
+            (void)group.spawn(
+                [&]() -> task<void>
+                {
+                    for (;;)
+                    {
+                        auto packet = co_await association.receive_from();
+                        if (client && packet.target.port == target.port)
+                        {
+                            co_await bridge.send(std::move(packet.data), *client);
+                        }
+                    }
+                }
+            );
+            auto transport = co_await quic::connect(io, trust, bridge.local_endpoint(), target.host);
+            auto replies =
+                co_await async_exchange(std::move(transport), std::move(authority), std::move(requests), bounds);
+            group.cancel();
+            co_return std::move(replies.front());
+        }
+    );
+#endif
+}
+#endif
 task<std::vector<http::response>> async_exchange(
     transport_connection transport,
     std::string authority,

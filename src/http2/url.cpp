@@ -35,6 +35,20 @@ task<http::response> send_url(
             defaults->set_alpn_protocols({"h2"});
             trust = &*defaults;
         }
+#ifdef PACE_HAS_PROXY
+        if (bounds.proxy)
+        {
+            auto stream = co_await tcp::connect(
+                destination.host,
+                destination.port,
+                {.proxy = *bounds.proxy, .client = {.context = &io}}
+            );
+            co_await stream.start_tls(destination.host, trust);
+            auto replies =
+                co_await async_exchange(std::move(stream), destination.authority, std::move(requests), bounds, true);
+            co_return std::move(replies.front());
+        }
+#endif
         tls::stream transport(co_await pace::http::http_url::connect_url(io, destination), *trust);
         co_await transport.handshake(destination.host);
         auto replies =
@@ -45,6 +59,19 @@ task<http::response> send_url(
     if (destination.secure)
     {
         throw std::system_error(std::make_error_code(std::errc::not_supported), "HTTPS requires TLS support");
+    }
+#endif
+#ifdef PACE_HAS_PROXY
+    if (bounds.proxy)
+    {
+        auto stream = co_await tcp::connect(
+            destination.host,
+            destination.port,
+            {.proxy = *bounds.proxy, .client = {.context = &io}}
+        );
+        auto replies =
+            co_await async_exchange(std::move(stream), destination.authority, std::move(requests), bounds, false);
+        co_return std::move(replies.front());
     }
 #endif
     auto replies = co_await async_exchange(

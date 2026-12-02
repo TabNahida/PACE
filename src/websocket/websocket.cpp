@@ -1407,6 +1407,10 @@ template class message_stream<tcp::stream>;
 template class message_stream<tls::stream>;
 #endif
 template class basic_stream<tcp::stream>;
+#ifdef PACE_HAS_PROXY
+template class basic_stream<proxy::stream>;
+template class message_stream<proxy::stream>;
+#endif
 #ifdef PACE_HAS_TLS
 template class basic_stream<tls::stream>;
 #endif

@@ -1,4 +1,7 @@
 #pragma once
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 
 #include <pace/gateway/services.hpp>
 #include <pace/http/router.hpp>
@@ -69,6 +72,10 @@ struct client_options
     client_close_policy close_policy = client_close_policy::no_wait;
     /// Nonnegative wait of the graceful policy; zero sends the close notification once without waiting.
     std::chrono::milliseconds close_timeout{100};
+#ifdef PACE_HAS_PROXY
+    /// Borrowed through each URL or endpoint client operation.
+    const proxy::chain* proxy = nullptr;
+#endif
 };
 
 /// The validated head of a request, passed to server_options::admit before the body is read.
@@ -180,6 +187,8 @@ task<void> serve(tcp::listener& listener, handler handle, server_options options
 
 /// serve_connection with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
+/// Replays a prefix consumed by a shared-port listener before reading the socket.
+task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options, std::string pre_read);
 /// serve with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 

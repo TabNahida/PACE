@@ -1496,10 +1496,14 @@ task<bool> serve_stream(
 }
 
 template <class Transport, class Handler>
-task<void> process_connection(Transport& stream, const Handler& handle, const server_options& options)
+task<void> process_connection(
+    Transport& stream,
+    const Handler& handle,
+    const server_options& options,
+    std::string pending = {}
+)
 {
     const auto bounds = options.bounds;
-    std::string pending;
     if constexpr (requires { stream.take_early_data(); })
     {
         auto early = stream.take_early_data();
@@ -1708,6 +1712,11 @@ void default_host(request& outgoing, std::string host, std::uint16_t port, std::
     }
 }
 
+#ifdef PACE_HAS_PROXY
+void check_http_protocol(const proxy::stream&)
+{
+}
+#endif
 void check_http_protocol(const tcp::stream&)
 {
 }
@@ -1920,6 +1929,9 @@ task<response> basic_client<Transport>::send(request outgoing)
     }
 }
 template class basic_client<tcp::stream>;
+#ifdef PACE_HAS_PROXY
+template class basic_client<proxy::stream>;
+#endif
 
 #ifdef PACE_HAS_NATIVE_TLS
 namespace
@@ -2036,13 +2048,13 @@ task<response> async_fetch(
 namespace
 {
 template <class Handler>
-task<void> serve_tcp_connection(tcp::stream stream, Handler handle, server_options options)
+task<void> serve_tcp_connection(tcp::stream stream, Handler handle, server_options options, std::string pre_read = {})
 {
     validate_options(options);
     try
     {
         stream.set_no_delay();
-        co_await process_connection(stream, handle, options);
+        co_await process_connection(stream, handle, options, std::move(pre_read));
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection transport error
     {
@@ -2092,6 +2104,11 @@ task<void> serve_connection(tcp::stream stream, server_handler handle, server_op
     return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
 }
 
+task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options, std::string pre_read)
+{
+    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options), std::move(pre_read));
+}
+
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds)
 {
     tcp::listener listener(context, std::move(endpoint));
@@ -2124,6 +2141,15 @@ task<response> async_fetch(
     validate_client_options(options);
     default_host(outgoing, endpoint.address, endpoint.port, 80);
     outgoing.keep_alive = false;
+#ifdef PACE_HAS_PROXY
+    if (options.proxy)
+    {
+        auto transport =
+            co_await tcp::connect(std::move(endpoint), {.proxy = *options.proxy, .client = {.context = &context}});
+        basic_client<proxy::stream> connection(std::move(transport), bounds, options);
+        co_return co_await connection.send(std::move(outgoing));
+    }
+#endif
     tcp::stream stream(context);
     co_await stream.connect(std::move(endpoint));
     connection_client connection(std::move(stream), bounds, options);
@@ -2254,6 +2280,18 @@ task<response> async_fetch(
     validate_client_options(options);
     default_host(outgoing, peer_name, endpoint.port, 443);
     outgoing.keep_alive = false;
+#ifdef PACE_HAS_PROXY
+    if (options.proxy)
+    {
+        auto transport = co_await tls::connect(
+            std::move(endpoint),
+            std::move(peer_name),
+            {.proxy = *options.proxy, .client = {.context = &context, .tls = &configuration}}
+        );
+        secure_client connection(std::move(transport), bounds, options);
+        co_return co_await connection.send(std::move(outgoing));
+    }
+#endif
     tls::stream stream(context, configuration);
     co_await stream.connect(std::move(endpoint), std::move(peer_name));
     secure_client connection(std::move(stream), bounds, options);

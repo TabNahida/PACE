@@ -1,6 +1,7 @@
 #include <pace/http3/protocol.hpp>
 #ifdef PACE_HAS_HTTP3
 #include "http3/pool.hpp"
+#include "http3/proxy_client.hpp"
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
 #endif
@@ -52,6 +53,19 @@ task<http::response> send_url(
         defaults->set_alpn_protocols({"h3"});
         trust = &*defaults;
     }
+#ifdef PACE_HAS_PROXY
+    if (bounds.proxy && !bounds.proxy->empty())
+    {
+        co_return co_await fetch_proxied(
+            io,
+            *trust,
+            {destination.host, destination.port},
+            destination.authority,
+            std::move(request),
+            bounds
+        );
+    }
+#endif
     auto transport = co_await connect_url(io, *trust, destination);
     std::vector<http::request> requests;
     requests.push_back(std::move(request));

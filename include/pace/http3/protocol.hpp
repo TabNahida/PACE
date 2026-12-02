@@ -1,4 +1,8 @@
 #pragma once
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
+
 #include <pace/http/url_calls.hpp>
 #include <pace/quic/connection.hpp>
 
@@ -32,6 +36,10 @@ struct limits
     /// Cooperative handler tasks per server connection; 1 serializes handlers.
     /// The effective cap is min(this value, max_concurrent_streams).
     std::size_t max_concurrent_handlers = 32;
+#ifdef PACE_HAS_PROXY
+    /// Borrowed through each URL or endpoint client operation.
+    const proxy::chain* proxy = nullptr;
+#endif
 };
 
 /// Owns the negotiated QUIC connection and keeps HTTP/3's critical streams open during
