@@ -1303,7 +1303,8 @@ struct reverse_proxy::implementation
         std::optional<tls::context> tls_http1, tls_http2;
 #endif
 #ifdef PACE_HAS_HTTP3
-        std::optional<quic::context> tls_http3;
+        std::optional<tls::config> tls_http3;
+        quic::transport_options quic_transport;
 #endif
         explicit worker_state(std::size_t n)
             : upstreams(n)
@@ -1590,15 +1591,16 @@ struct reverse_proxy::implementation
         {
             if (!worker.tls_http3)
             {
-                quic::context settings;
-                settings.set_alpn_protocols({"h3"});
+                tls::config settings;
+                settings.alpn = {"h3"};
                 if (!options.upstream_ca_file.empty())
                 {
-                    settings.load_verify_file(options.upstream_ca_file);
+                    settings.trust =
+                        crypto::trust_store::system_default()->with_roots_from_pem_file(options.upstream_ca_file);
                 }
                 worker.tls_http3.emplace(std::move(settings));
             }
-            auto stream = co_await http3::connect_url(io, *worker.tls_http3, dest);
+            auto stream = co_await http3::connect_url(io, *worker.tls_http3, dest, worker.quic_transport);
             http3::limits bounds;
             bounds.max_body_bytes = options.max_response_bytes;
             bounds.max_request_body_bytes = SIZE_MAX; // Already bounded by the downstream request parser.

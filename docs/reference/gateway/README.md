@@ -137,7 +137,7 @@ uses the host, optional port and path syntax of [client URLs](../http/clients.md
 | `https://` | HTTP/1.1 over TLS | `tls = true` |
 | `h2://` | HTTP/2 over TLS with ALPN `h2` | `http2 = true, tls = true` |
 | `h2c://` | HTTP/2 prior knowledge over TCP | `http2 = true` |
-| `h3://` | HTTP/3 over QUIC | `http3 = true, quic_backend = "native"` |
+| `h3://` | HTTP/3 over QUIC | `http3 = true` |
 
 The TCP cleartext schemes default to port 80, and the encrypted schemes default to 443. The gateway offers
 only `h2` on an `h2://` connection, so an upstream that supports both HTTP versions negotiates HTTP/2.

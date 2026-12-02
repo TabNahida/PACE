@@ -2,7 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "support/pace_test.hpp"
-#ifdef PACE_QUIC_NATIVE
+#ifdef PACE_HAS_HTTP3
 #include "quic/driver.hpp"
 #endif
 #if defined(PACE_HAS_PROXY) && defined(PACE_HAS_HTTP3) && defined(PACE_HAS_TLS)
@@ -64,21 +64,24 @@ tls::context edge_tls()
 #ifdef PACE_HAS_HTTP3
 struct h3_tls
 {
-    quic::context server{quic::role::server}, client;
+    tls::config server, client;
 
     h3_tls()
     {
         const auto certs = test::certificates();
-        server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-        server.set_alpn_protocols({"h3"});
-        client.load_verify_file(ca_file());
-        client.set_alpn_protocols({"h3"});
+        server.identity = pace::crypto::credentials::from_pem_files(
+            (certs / "localhost.pem").string(),
+            (certs / "localhost-key.pem").string()
+        );
+        server.alpn = {"h3"};
+        client.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(ca_file());
+        client.alpn = {"h3"};
     }
 };
 
 task<http3::connection> h3_client(io_context& io, const h3_tls& settings, std::uint16_t port, std::string host)
 {
-    auto transport = co_await quic::connect(io, settings.client, {"127.0.0.1", port}, "127.0.0.1");
+    auto transport = co_await quic::quic_driver::dial(io, settings.client, {"127.0.0.1", port}, "127.0.0.1");
     co_return http3::connection(std::move(transport), std::move(host));
 }
 #endif
@@ -1406,15 +1409,15 @@ TEST_CASE("Gateway tries the next origin while a tunnel occupies the first origi
 }
 #endif
 
-#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_HTTP3) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_HTTP3)
 TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
 {
     pace::run(
         [](io_context& io) -> task<void>
         {
             h3_tls settings;
-            quic::quic_driver::limit_initial_streams(settings.server, 1, 3);
             quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
+            quic::quic_driver::limit_initial_streams(origin, 1, 3);
             tcp::listener edge(io, {"127.0.0.1", 0});
             const auto gateway = h::reverse_proxy(
                                      "/",

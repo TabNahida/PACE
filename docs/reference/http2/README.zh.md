@@ -1,4 +1,4 @@
-<!-- source-hash: 41d29e663e25 -->
+<!-- source-hash: 1f64111e4910 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)

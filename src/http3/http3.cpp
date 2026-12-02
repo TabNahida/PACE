@@ -1899,10 +1899,8 @@ static task<void> drive_pool_impl(
             if (pool.on_settings && state.engine.settings_received())
             {
                 auto limit = bounds.max_concurrent_streams;
-#ifdef PACE_QUIC_NATIVE
                 const auto available = pace::quic::quic_driver::outgoing_bidi_credit(transport);
                 limit = state.streams.size() + static_cast<std::size_t>(std::min<std::uint64_t>(available, limit));
-#endif
                 pool.observe_settings(limit, state.engine.extended_connect());
             }
             if (const auto limit = state.goaway)

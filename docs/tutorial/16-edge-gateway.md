@@ -131,8 +131,8 @@ api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
 ```
 
 Enable `http2 = true` and `tls = true` in the PACE package. Use `h2c://` for prior-knowledge HTTP/2 over
-TCP. To use an `h3://` upstream, enable `http3 = true` and `quic_backend = "native"`. For local certificates
-signed by a private CA, pass its PEM file in `http::proxy_options::upstream_ca_file`.
+TCP. To use an `h3://` upstream, enable `http3 = true`. For local certificates signed by a private CA,
+pass its PEM file in `http::proxy_options::upstream_ca_file`.
 
 Set `proxy_options::timeout` for the upstream setup through the final response head. For an established RPC,
 set `stream_idle_timeout` to the longest expected gap between messages in either direction. Set

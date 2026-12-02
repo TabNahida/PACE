@@ -3,8 +3,8 @@
 #include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>
 #include "support/pace_test.hpp"
-#include "tls/authentication.hpp"
 #include "support/tls_duplex.hpp"
+#include "tls/authentication.hpp"
 
 #include <algorithm>
 #include <fstream>

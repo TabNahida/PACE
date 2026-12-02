@@ -1,4 +1,4 @@
-<!-- source-hash: e0230596f320 -->
+<!-- source-hash: 2784e2d04cf0 -->
 # 搭建边缘网关
 
 [English](16-edge-gateway.md) · [教程](README.zh.md)
@@ -130,7 +130,7 @@ api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
 ```
 
 在 PACE 包中启用 `http2 = true` 和 `tls = true`。使用 TCP 上的先验知识 HTTP/2 时，改用 `h2c://`。
-要连接 `h3://` 上游，启用 `http3 = true` 和 `quic_backend = "native"`。若本地证书由私有 CA 签发，
+要连接 `h3://` 上游，启用 `http3 = true`。若本地证书由私有 CA 签发，
 通过 `http::proxy_options::upstream_ca_file` 指定 PEM 文件。
 
 用 `proxy_options::timeout` 限制从上游建连到收到最终响应头的阶段。RPC 建立后，用

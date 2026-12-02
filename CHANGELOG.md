@@ -16,17 +16,20 @@
 - Reject removed backend options before installing packages.
 - Report malformed PEM and mismatched file credentials as `std::system_error` with `protocol_error`.
 - Allow concurrent TLS reads and writes over full-duplex transports in both TLS implementations.
+- Use HTTP/2 over TLS or cleartext and HTTP/3 upstreams in the reverse proxy, with stream-aware pooling,
+  GOAWAY retries, duplex bodies and trailers.
 - Apply independent inactivity and lifetime limits to gateway streams after the response head.
 - Finish complete HTTP/2 and HTTP/3 responses after an upstream stops the upload.
-- Count live tunnels in upstream load, try other eligible origins on saturation, and preserve healthy sessions across stream resets and QUIC credit waits.
-- Forward extended CONNECT rejection bodies and trailers, preserve HEAD and 304 representation lengths, and apply response limits independently of uploads.
+- Count live tunnels in upstream load, try other eligible origins on saturation, and preserve healthy
+  sessions across stream resets and QUIC credit waits.
 - Forward bounded informational responses across HTTP/1.1, HTTP/2 and HTTP/3.
-- Bound incomplete first HTTP request heads and silent ECH backends on shared listeners, and skip rejected early records on ECH retry.
-
-- Use HTTP/2 over TLS or cleartext and HTTP/3 upstreams in the reverse proxy, with stream-aware pooling, GOAWAY retries, duplex bodies and trailers.
+- Preserve HEAD and 304 representation lengths and apply response limits independently of uploads.
 - Forward extended CONNECT to HTTP/2 and HTTP/3 upstreams and bridge WebSocket handshakes to HTTP/1.1.
+- Forward extended CONNECT rejection bodies and trailers.
 - Serve SOCKS5, HTTP/1.1, HTTP/2 prior knowledge and HTTPS on one PROXY-aware TCP listener.
 - Route split-mode ECH by inner or outer SNI and forward client addresses to TLS backends with PROXY protocol.
+- Bound incomplete first HTTP request heads and silent ECH backends on shared listeners, and skip rejected
+  early records on ECH retry.
 
 ## 1.0.0-beta.1 — 2026-12-02
 

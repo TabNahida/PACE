@@ -1,4 +1,4 @@
-<!-- source-hash: 1b2b0f4d740c -->
+<!-- source-hash: fad95f64c619 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -526,8 +526,9 @@ task<void> shutdown_write();
 
 `shutdown_write` 半关闭 TLS 会话：它发送 `close_notify`，在告警交给传输层后完成，不等待对端的 `close_notify`。此后
 对端的 `read_some` 返回 `0`，而本端的 `read_some` 继续返回对端的数据，直到对端自己的 `close_notify` 到达（随后返回
-`0`）。之后再写会以 `std::system_error` 失败，并像任何失败的操作一样关闭传输层。它要求握手已完成且写方向空闲。TLS 失败时抛出错误码为 `protocol_error` 的 `std::system_error` 并关闭传输层。传输层保持打开：读到结尾后，
-`close()` 该流（或让它析构）。
+`0`）。之后再写会抛出 `std::system_error` 并关闭传输层。`shutdown_write` 要求握手已完成且写方向空闲。
+TLS 失败时抛出错误码为 `protocol_error` 的 `std::system_error` 并关闭传输层。半关闭成功后传输层保持打开，
+读到结尾后调用 `close()` 或让流析构。
 
 ```cpp
 co_await connection.write_all(pace::as_bytes(request));

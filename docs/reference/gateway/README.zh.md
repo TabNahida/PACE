@@ -1,4 +1,4 @@
-<!-- source-hash: eaafbb178395 -->
+<!-- source-hash: 499da51cf859 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -115,7 +115,7 @@ public:
 | `https://` | TLS 上的 HTTP/1.1 | `tls = true` |
 | `h2://` | TLS 上的 HTTP/2，ALPN 为 `h2` | `http2 = true, tls = true` |
 | `h2c://` | 使用先验知识的明文 HTTP/2 | `http2 = true` |
-| `h3://` | QUIC 上的 HTTP/3 | `http3 = true, quic_backend = "native"` |
+| `h3://` | QUIC 上的 HTTP/3 | `http3 = true` |
 
 明文方案的默认端口为 80，加密方案为 443。连接 `h2://` 上游时，网关仅通告 `h2`，支持两种版本的上游会协商
 HTTP/2。加密上游使用系统信任根。可用 `upstream_ca_file` 添加 PEM 格式的信任根。
