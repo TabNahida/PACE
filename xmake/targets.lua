@@ -141,7 +141,8 @@ if has_config("http1") then
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},
         headers = {"gateway"},
-        deps = join({"net", "http"}, outbound, tls, dns, when(native_tls, "tls_native"), when(has_config("http2") and has_config("tls"), "http2")),
+        deps = join({"net", "http"}, outbound, tls, dns, when(native_tls, "tls_native"),
+                    when(has_config("http2"), "http2"), when(has_config("http3"), "http3")),
         feature = "HTTP1",
     })
 end

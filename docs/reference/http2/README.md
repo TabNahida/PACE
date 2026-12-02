@@ -86,6 +86,7 @@ struct request_stream
     std::function<task<std::string>()> upload;
     std::function<task<void>(const http::response&, http::body_reader&)> receive;
     std::optional<std::size_t> content_length;
+    std::function<http::header_map()> trailers{};
 };
 ```
 
@@ -95,6 +96,9 @@ of the upload. The receive callback gets the final response head and reads body 
 `http::body_reader`. It can run while the upload is still pending. The result owns the final response
 metadata and trailers and its body is empty. The library drains any unread response chunks after the
 callback returns.
+
+Set `request_stream::trailers` to a callback that returns the outgoing trailer fields after upload EOF.
+The callback uses the same field and size limits as buffered trailers.
 
 ### Limits
 

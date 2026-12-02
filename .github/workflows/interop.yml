@@ -43,13 +43,15 @@ jobs:
           make -C build/3proxy-src -f Makefile.Linux -j4
           install build/3proxy-src/bin/3proxy /usr/local/bin/
           (cd tests/interop/socks_go && go build -buildvcs=false -o ../../../build/socks-go .)
-          xmake f -P . -m debug --proxy=y --socks5_gssapi=y --http1=n --websocket=n --examples=n -o build/socks -y
+          xmake f -P . -m debug --proxy=y --socks5_gssapi=y --http1=y --websocket=n --examples=n -o build/socks -y
           xmake -P . pace_proxy_peer
           xmake -P . pace_proxy_tests
+          xmake -P . pace_http_services_tests
       - name: Verify CONNECT, BIND, UDP and message protection
         run: >-
           python3 tests/interop/socks_peers.py build/socks/linux/x86_64/debug/pace_proxy_peer build/socks-go
           --linux --doctest build/socks/linux/x86_64/debug/pace_proxy_tests
+          --doctest build/socks/linux/x86_64/debug/pace_http_services_tests
   socks-sspi:
     name: Windows SSPI to Linux Dante
     runs-on: windows-2025

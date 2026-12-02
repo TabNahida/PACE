@@ -15,6 +15,10 @@
 - Keep the original engine configuration when installing published alpha and beta.1 packages.
 - Reject removed backend options before installing packages.
 - Report malformed PEM and mismatched file credentials as `std::system_error` with `protocol_error`.
+- Use HTTP/2 over TLS or cleartext and HTTP/3 upstreams in the reverse proxy, with stream-aware pooling, GOAWAY retries, duplex bodies and trailers.
+- Forward extended CONNECT to HTTP/2 and HTTP/3 upstreams and bridge WebSocket handshakes to HTTP/1.1.
+- Serve SOCKS5, HTTP/1.1, HTTP/2 prior knowledge and HTTPS on one PROXY-aware TCP listener.
+- Route split-mode ECH by inner or outer SNI and forward client addresses to TLS backends with PROXY protocol.
 
 ## 1.0.0-beta.1 — 2026-12-02
 

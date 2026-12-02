@@ -26,6 +26,12 @@ struct proxy_policy
     {
         return static_cast<bool>(stream.pending_proxy_policy_);
     }
+
+    static deadline accept_deadline(const tcp::stream& stream, std::chrono::milliseconds timeout) noexcept
+    {
+        const auto expires = deadline::after(timeout);
+        return pending(stream) ? earlier(expires, deadline(stream.proxy_deadline_)) : expires;
+    }
 };
 
 task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::stream& stream, const proxy_policy& policy);

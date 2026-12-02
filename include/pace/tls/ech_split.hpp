@@ -31,6 +31,16 @@ struct ech_route
 /// Implementation support for serve_ech_frontend. Not part of the API.
 struct ech_split_access
 {
+    template <byte_stream Client, class Route>
+    static task<relay_result> serve(
+        Client client,
+        ech_keys keys,
+        Route route,
+        relay_options options,
+        crypto::buffer pre_read,
+        deadline handshake_deadline
+    );
+
     // RFC 8446 section 4.1.3: the ServerHello.random of a HelloRetryRequest.
     static constexpr std::array<std::uint8_t, 32> retry_random{0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
                                                                0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
@@ -77,17 +87,18 @@ task<crypto::buffer> forward_tls_record(From& from, To& to)
     co_return record;
 }
 
-/// Split-mode ECH client-facing server (RFC 9849 section 3.1, "split mode"). Decrypts the ClientHello on
-/// `client` with `keys`, awaits `route(ech_route)` for a connected backend byte stream, sends it the
-/// ClientHelloInner (or the original ClientHello when decryption fails), answers a HelloRetryRequest by
-/// decrypting the second ClientHello with the same HPKE context, and then relays both directions unchanged.
-/// The frontend never terminates TLS. A backend that receives ClientHelloInner must set
-/// tls::config::ech_backend, and only for connections from this frontend. Both streams belong to the
-/// running context.
 template <byte_stream Client, class Route>
-task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route, relay_options options = {})
+task<relay_result> ech_split_access::serve(
+    Client client,
+    ech_keys keys,
+    Route route,
+    relay_options options,
+    crypto::buffer pre_read,
+    deadline handshake_deadline
+)
 {
-    auto hello = co_await inspect_client_hello(client);
+    auto inspection = inspect_client_hello(client, std::move(pre_read));
+    auto hello = co_await with_deadline(handshake_deadline, std::move(inspection));
     ech_frontend frontend(std::move(keys));
     auto inner =
         frontend.open(crypto::bytes(reinterpret_cast<const std::uint8_t*>(hello.message.data()), hello.message.size()));
@@ -97,26 +108,34 @@ task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route,
         ),
         .ech_accepted = inner.has_value()
     };
-    auto backend = co_await route(std::as_const(target));
+    auto backend = co_await with_deadline(handshake_deadline, route(std::as_const(target)));
     if (!inner)
     {
-        co_await backend.write_all(std::as_bytes(std::span(hello.records)));
+        co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(hello.records))));
         co_return co_await pace::relay(client, backend, options);
     }
     const auto first = ech_split_access::records(*inner);
-    co_await backend.write_all(std::as_bytes(std::span(first)));
+    co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(first))));
     // The backend's first handshake message is a ServerHello or a HelloRetryRequest.
     crypto::buffer reply;
     for (;;)
     {
-        auto record = co_await forward_tls_record(backend, client);
+        auto record = co_await with_deadline(handshake_deadline, forward_tls_record(backend, client));
         if (record[0] != 22)
         {
             throw std::invalid_argument("ECH backend did not answer with a handshake record");
         }
         reply.insert(reply.end(), record.begin() + 5, record.end());
-        if (reply.size() >= 4
-            && reply.size() >= 4 + ((std::size_t{reply[1]} << 16) | (std::size_t{reply[2]} << 8) | reply[3]))
+        if (reply.size() < 4)
+        {
+            continue;
+        }
+        const auto size = 4 + ((std::size_t{reply[1]} << 16) | (std::size_t{reply[2]} << 8) | reply[3]);
+        if (reply[0] != 2 || size > 131072 || reply.size() > size)
+        {
+            throw std::invalid_argument("invalid ServerHello from the ECH backend");
+        }
+        if (reply.size() == size)
         {
             break;
         }
@@ -127,22 +146,29 @@ task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route,
     if (retry)
     {
         // A compatibility ChangeCipherSpec may precede the second ClientHello.
-        crypto::buffer pending;
-        for (;;)
+        crypto::buffer pending(5);
+        co_await with_deadline(
+            handshake_deadline,
+            pace::read_exact(client, std::as_writable_bytes(std::span(pending)))
+        );
+        if (pending[0] == 20)
         {
-            crypto::buffer header(5);
-            co_await pace::read_exact(client, std::as_writable_bytes(std::span(header)));
-            if (header[0] != 20)
+            if (pending[1] != 3 || pending[2] != 3 || pending[3] != 0 || pending[4] != 1)
             {
-                pending = std::move(header);
-                break;
+                throw std::invalid_argument("invalid ChangeCipherSpec in an ECH retry");
             }
-            crypto::buffer body((std::size_t{header[3]} << 8) | header[4]);
-            co_await pace::read_exact(client, std::as_writable_bytes(std::span(body)));
-            header.insert(header.end(), body.begin(), body.end());
-            co_await backend.write_all(std::as_bytes(std::span(header)));
+            pending.resize(6);
+            const auto change = std::as_writable_bytes(std::span(pending)).last(1);
+            co_await with_deadline(handshake_deadline, pace::read_exact(client, change));
+            if (pending.back() != 1)
+            {
+                throw std::invalid_argument("invalid ChangeCipherSpec in an ECH retry");
+            }
+            co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(pending))));
+            pending.clear();
         }
-        auto second = co_await inspect_client_hello(client, std::move(pending));
+        auto inspection = inspect_client_hello(client, std::move(pending));
+        auto second = co_await with_deadline(handshake_deadline, std::move(inspection));
         auto second_inner = frontend.open(
             crypto::bytes(reinterpret_cast<const std::uint8_t*>(second.message.data()), second.message.size())
         );
@@ -151,9 +177,21 @@ task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route,
             throw std::invalid_argument("second ClientHello does not continue the accepted ECH handshake");
         }
         const auto records = ech_split_access::records(*second_inner);
-        co_await backend.write_all(std::as_bytes(std::span(records)));
+        co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(records))));
     }
     co_return co_await pace::relay(client, backend, options);
+}
+
+/// Split-mode ECH client-facing server (RFC 9849 section 3.1, "split mode"). Decrypts the ClientHello on
+/// `client` with `keys`, awaits `route(ech_route)` for a connected backend byte stream, sends it the
+/// ClientHelloInner (or the original ClientHello when decryption fails), answers a HelloRetryRequest by
+/// decrypting the second ClientHello with the same HPKE context, and then relays both directions unchanged.
+/// The frontend never terminates TLS. A backend that receives ClientHelloInner must set
+/// tls::config::ech_backend for connections from this frontend only. Both streams belong to the running context.
+template <byte_stream Client, class Route>
+task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route, relay_options options = {})
+{
+    return ech_split_access::serve(std::move(client), std::move(keys), std::move(route), std::move(options), {}, {});
 }
 } // namespace pace::tls
 #endif

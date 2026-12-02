@@ -6,6 +6,7 @@
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
 #include "http2/pool.hpp"
+#include "http2/serve.hpp"
 #include "net/proxy_protocol.hpp"
 #include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_HTTP2
@@ -447,7 +448,7 @@ struct stream_state
     fields trailers;
     std::size_t offset = 0, header_bytes = 0, header_fields = 0, decoded_bytes = 0, result_index = 0;
     std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0, informational = 0;
-    std::size_t response_header_bytes = 0, response_header_fields = 0;
+    std::size_t sent_header_bytes = 0, sent_header_fields = 0;
     std::uint16_t authority_default_port = 0;
     std::string_view::size_type authority_index = std::string_view::npos;
     bool wire_closed = false;
@@ -977,6 +978,28 @@ struct session
         wire::mark_data_finished(native, id);
     }
 
+    void finish_stream_data(int32_t id, stream_state& stream)
+    {
+        auto& fields = stream.flow->outgoing_trailers;
+        if (!fields.empty())
+        {
+            try
+            {
+                auto remaining = bounds;
+                remaining.max_header_bytes -= stream.sent_header_bytes;
+                remaining.max_header_fields -= stream.sent_header_fields;
+                add_headers(stream.trailers, fields, remaining, field_kind::trailer);
+                fields.clear();
+            }
+            catch (const std::logic_error&)
+            {
+                reset(id, stream, wire::protocol_error);
+                return;
+            }
+        }
+        finish_data(id, stream);
+    }
+
     bool blocked_output() const
     {
         return wire::output_blocked(native);
@@ -1151,13 +1174,22 @@ struct session
         state.request.connect_protocol = request.connect_protocol;
         state.outgoing = std::move(request.body);
         state.trailers = std::move(fields.trailers);
+        state.sent_header_fields = fields.headers.size();
+        for (const auto& field : fields.headers)
+        {
+            state.sent_header_bytes += field.name.size() + field.value.size() + 32;
+        }
         wire::data_provider provider{};
         provider.source.ptr = &state;
         provider.read_callback = provide;
         const bool has_provider = streaming || !state.outgoing.empty() || !state.trailers.empty();
         const auto id = wire::submit_request(native, std::move(fields.headers), has_provider ? &provider : nullptr);
         check(id);
-        if (streaming ? state.flow->write_finished && state.flow->output.empty() : state.outgoing.empty())
+        if (streaming && state.flow->write_finished && state.flow->output.empty())
+        {
+            finish_stream_data(id, state);
+        }
+        else if (!streaming && state.outgoing.empty())
         {
             finish_data(id, state);
         }
@@ -1206,9 +1238,9 @@ struct session
         {
             for (const auto& field : headers)
             {
-                state.response_header_bytes += field.name.size() + field.value.size() + 32;
+                state.sent_header_bytes += field.name.size() + field.value.size() + 32;
             }
-            state.response_header_fields = headers.size();
+            state.sent_header_fields = headers.size();
         }
         wire::data_provider provider{};
         provider.source.ptr = &state;
@@ -1571,9 +1603,9 @@ task<void> pooled_impl(
                 {
                     if (flow.write_finished && flow.output.empty())
                     {
-                        state.finish_data(id, stream);
+                        state.finish_stream_data(id, stream);
                     }
-                    if (std::exchange(flow.deferred, false))
+                    if (!stream.resetting && std::exchange(flow.deferred, false))
                     {
                         check(wire::resume_data(state.native, id));
                     }
@@ -1616,6 +1648,18 @@ task<void> pooled_impl(
                 }
             }
             const bool progress = pending.step();
+            if (pool.on_settings && state.peer_settings)
+            {
+                const auto limit = []<class Engine>(const Engine* engine, std::size_t configured)
+                {
+                    if constexpr (requires { peer_concurrency_limit(engine); })
+                    {
+                        return std::min<std::size_t>(configured, peer_concurrency_limit(engine));
+                    }
+                    return configured;
+                }(state.native, bounds.max_concurrent_streams);
+                pool.observe_settings(limit, wire::extended_connect(state.native));
+            }
             if (state.goaway)
             {
                 state.stop_datagram_tunnels();
@@ -1777,8 +1821,8 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
                             try
                             {
                                 auto remaining = bounds;
-                                remaining.max_header_bytes -= stream.response_header_bytes;
-                                remaining.max_header_fields -= stream.response_header_fields;
+                                remaining.max_header_bytes -= stream.sent_header_bytes;
+                                remaining.max_header_fields -= stream.sent_header_fields;
                                 add_headers(stream.trailers, flow.outgoing_trailers, remaining, field_kind::trailer);
                                 flow.outgoing_trailers.clear();
                             }
@@ -1905,7 +1949,7 @@ task<void> serve_tunneled_tls(session& state, http::http_dispatch& dispatch, tls
 #endif
 
 template <class Stream>
-task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
+task<void> serve_impl(Stream transport, http::handler handle, limits bounds, std::string pre_read = {})
 {
     session state(true, bounds);
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
@@ -1926,6 +1970,10 @@ task<void> serve_impl(Stream transport, http::handler handle, limits bounds)
             }
         }
         dispatch->connection = http::describe_connection(transport);
+        if (!pre_read.empty())
+        {
+            state.receive(pre_read);
+        }
         auto drive = [&]() -> task<void>
         {
 #ifdef PACE_HAS_TLS
@@ -1976,16 +2024,19 @@ struct connection::impl : http::pool_connection
 {
     std::string authority;
     channel<bool> finished;
+    channel<bool> settings;
     std::exception_ptr failure;
 
     impl(io_context& io, std::string name, limits bounds)
         : pool_connection(io)
         , authority(std::move(name))
         , finished(io, 1)
+        , settings(io, 1)
     {
         capacity = bounds.max_concurrent_streams;
         request_limit = bounds.max_requests_per_connection;
         body_limit = bounds.max_streamed_body_bytes;
+        on_settings = [this] { settings.close(); };
     }
 
     template <class Transport>
@@ -2027,6 +2078,7 @@ struct connection::impl : http::pool_connection
         self->jobs.clear();
         self->driver_finished = true;
         self->finished.close();
+        self->settings.close();
     }
 
     static task<http::response> reply(const std::shared_ptr<http::pool_request>& job)
@@ -2040,10 +2092,11 @@ struct connection::impl : http::pool_connection
         {
             std::rethrow_exception(job->failure);
         }
-        throw http::protocol_error(
-            job->reschedule ? "HTTP/2 connection retired before request submission"
-                            : "HTTP/2 connection closed before response"
-        );
+        if (job->reschedule)
+        {
+            throw http::request_refused("HTTP/2 connection retired before request submission");
+        }
+        throw http::protocol_error("HTTP/2 connection closed before response");
     }
 
     static task<void> upload(http::stream_exchange& flow, request_stream& body)
@@ -2060,6 +2113,10 @@ struct connection::impl : http::pool_connection
             if (flow.declared && flow.remaining.value_or(0))
             {
                 throw std::length_error("HTTP/2 upload shorter than its declared length");
+            }
+            if (body.trailers)
+            {
+                flow.outgoing_trailers = body.trailers();
             }
             flow.finished = flow.write_finished = true;
             flow.resume = true;
@@ -2167,7 +2224,12 @@ struct connection::impl : http::pool_connection
         }
     };
 
-    static task<http::tunnel> connect_tunnel(std::shared_ptr<impl> self, http::request outgoing, bool datagrams = false)
+    static task<std::optional<http::tunnel>> connect_tunnel(
+        std::shared_ptr<impl> self,
+        http::request outgoing,
+        bool datagrams = false,
+        http::response* forwarded = nullptr
+    )
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
@@ -2182,7 +2244,7 @@ struct connection::impl : http::pool_connection
         ++self->issued;
         self->notify();
         client_tunnel stream(self, job);
-        const auto head = co_await response_head.receive();
+        auto head = co_await response_head.receive();
         if (!head)
         {
             (void)co_await reply(job);
@@ -2190,6 +2252,11 @@ struct connection::impl : http::pool_connection
         }
         if (head->status >= 300)
         {
+            if (forwarded)
+            {
+                *forwarded = std::move(*head);
+                co_return std::nullopt;
+            }
             throw std::system_error(
                 std::make_error_code(std::errc::permission_denied),
                 "HTTP/2 CONNECT returned " + std::to_string(head->status)
@@ -2199,21 +2266,41 @@ struct connection::impl : http::pool_connection
         {
             http::datagram_access::validate(*head, job->outgoing.connect_protocol != "connect-udp");
         }
+        if (forwarded)
+        {
+            *forwarded = std::move(*head);
+        }
         co_return http::tunnel::own(std::move(stream));
+    }
+
+    static task<http::tunnel> open_bytes(std::shared_ptr<impl> self, http::request request)
+    {
+        auto stream = co_await connect_tunnel(std::move(self), std::move(request));
+        co_return http::require_open_tunnel(std::move(stream));
+    }
+
+    static task<std::pair<http::response, std::optional<http::tunnel>>> open_forwarded(
+        std::shared_ptr<impl> self,
+        http::request request
+    )
+    {
+        http::response head;
+        auto stream = co_await connect_tunnel(std::move(self), std::move(request), false, &head);
+        co_return std::pair{std::move(head), std::move(stream)};
     }
 
     static task<http::datagram_tunnel> open_packets(std::shared_ptr<impl> self, http::request request)
     {
         http::datagram_access::prepare(request);
         auto stream = co_await connect_tunnel(std::move(self), std::move(request), true);
-        co_return http::datagram_tunnel(std::move(stream));
+        co_return http::datagram_tunnel(http::require_open_tunnel(std::move(stream)));
     }
 
     static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
-        if (!body.receive && (body.upload || body.content_length || message.method == "CONNECT"))
+        if (!body.receive && (body.upload || body.content_length || body.trailers || message.method == "CONNECT"))
         {
             throw std::invalid_argument("HTTP/2 streaming requires a response handler");
         }
@@ -2256,6 +2343,14 @@ struct connection::impl : http::pool_connection
         {
             job->abandoned = true;
             self->notify();
+            if (job->failure)
+            {
+                std::rethrow_exception(job->failure);
+            }
+            if (job->reschedule)
+            {
+                throw http::request_refused("HTTP/2 connection retired before request submission");
+            }
             throw;
         }
     }
@@ -2334,7 +2429,7 @@ task<http::response> connection::request(http::request outgoing, request_stream 
 
 task<http::tunnel> connection::open_tunnel(http::request outgoing)
 {
-    return impl::connect_tunnel(state_, std::move(outgoing));
+    return impl::open_bytes(state_, std::move(outgoing));
 }
 
 task<http::datagram_tunnel> connection::open_datagrams(http::request outgoing)
@@ -2364,6 +2459,39 @@ void connection::close() noexcept
 bool connection::is_open() const noexcept
 {
     return state_ && !state_->retired && !state_->closing && !state_->drain_requested;
+}
+
+task<void> connection_access::settings(connection& client)
+{
+    const auto& state = *client.state_;
+    (void)co_await client.state_->settings.receive();
+    if (!state.settings_ready)
+    {
+        if (state.failure)
+        {
+            std::rethrow_exception(state.failure);
+        }
+        throw http::protocol_error("HTTP/2 connection closed before SETTINGS");
+    }
+}
+
+std::size_t connection_access::capacity(const connection& client) noexcept
+{
+    const auto& state = *client.state_;
+    return client.is_open() && state.issued < state.request_limit ? state.peer_capacity : 0;
+}
+
+bool connection_access::extended_connect(const connection& client) noexcept
+{
+    return client.state_->extended_connect;
+}
+
+task<std::pair<http::response, std::optional<http::tunnel>>> connection_access::open_tunnel(
+    connection& client,
+    http::request request
+)
+{
+    return connection::impl::open_forwarded(client.state_, std::move(request));
 }
 
 task<std::vector<http::response>> async_exchange(
@@ -2399,6 +2527,11 @@ task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits
 task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds)
 {
     return serve_impl(std::move(transport), std::move(handle), bounds);
+}
+
+task<void> serve_prefixed_http2(tcp::stream stream, http::handler handle, limits bounds, std::string pre_read)
+{
+    return serve_impl(std::move(stream), std::move(handle), bounds, std::move(pre_read));
 }
 
 task<void> serve(tcp::listener& listener, http::handler handle, limits bounds)

@@ -116,6 +116,7 @@ std::uint32_t get_next_stream_id(const session* state);
 std::int32_t get_remote_window_size(const session* state);
 std::int32_t get_stream_remote_window_size(const session* state, std::int32_t id);
 bool can_submit(const session* state);
+std::uint32_t peer_concurrency_limit(const session* state);
 bool extended_connect(const session* state);
 std::uint32_t connection_error(const session* state);
 bool want_read(const session* state);

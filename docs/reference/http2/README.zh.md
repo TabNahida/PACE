@@ -84,6 +84,7 @@ struct request_stream
     std::function<task<std::string>()> upload;
     std::function<task<void>(const http::response&, http::body_reader&)> receive;
     std::optional<std::size_t> content_length;
+    std::function<http::header_map()> trailers{};
 };
 ```
 
@@ -91,6 +92,9 @@ struct request_stream
 并用空字符串表示结束。可通过 `content_length` 设置上传长度。接收回调拿到最终响应头，通过
 `http::body_reader` 读取正文分块。回调可在上传完成前运行。返回结果持有最终响应头和尾部字段，
 正文为空。接收回调返回后，库会读完剩余的响应正文。
+
+可设置 `request_stream::trailers` 回调，在上传结束后返回要发送的尾字段。
+字段规则及大小限制与缓冲模式相同。
 
 ### 上限
 

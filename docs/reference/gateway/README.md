@@ -4,21 +4,18 @@
 
 ## Overview
 
-Handlers that turn a PACE HTTP/1 server into a small embedded gateway: `static_files` serves a directory,
-`reverse_proxy` forwards to fixed upstream servers with load balancing, and `response_cache` is the bounded,
-sharded cache both use.
+`serve_gateway` dispatches HTTP and SOCKS5 on a TCP listener. `static_files` serves files, `reverse_proxy`
+forwards to fixed upstream servers with load balancing, and `response_cache` stores bounded response snapshots.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/gateway.hpp>` (content in `<pace/gateway/services.hpp>`) | `http1` (on by default) |
+| `<pace/gateway.hpp>` | `http1` (on by default) |
 
-The gateway has no target of its own yet: it is compiled into `pace_http1` and enabled together with HTTP/1,
-because `http::app` uses it and the proxy uses the HTTP/1 client. `<pace/http1.hpp>` also declares it. The named
-module is `pace.gateway`; the names are in namespace `pace::http`. An HTTPS upstream needs `tls = true`, an upstream
-with a host name `dns = true`.
+Enable the gateway with the `http1` package config. The named module is `pace.gateway` and the names are in
+`pace::http`. Enable `dns = true` for upstream hostnames.
 
 Both services are ordinary `http::handler` values. Mount them with [`app::mount` and `app::proxy`](../http1/app.md)
-or with [`router::mount`](../http/router.md). Ordinary exchanges buffer the bodies. Upgraded exchanges relay bytes in both directions.
+or with [`router::mount`](../http/router.md). Tunnels relay bytes in both directions.
 
 ## Synopsis
 
@@ -131,49 +128,59 @@ public:
 };
 ```
 
-Forwards requests under `prefix` to one of `upstreams` over HTTP/1.1 and returns the upstream's response. Copies
-share one service, including its cache.
+Forwards requests under `prefix` to one of `upstreams`. Copies share the service and cache. Each base URL
+uses the host, optional port and path syntax of [client URLs](../http/clients.md#url-rules).
 
-**Upstreams** are absolute `http://` or `https://` base URLs without query or fragment, parsed like
-[client URLs](../http/clients.md#url-rules). HTTPS upstreams are verified against the system roots with ALPN
-`http/1.1`. Upstreams speak HTTP/1.1.
+| Scheme | Upstream protocol | Package config |
+|:--|:--|:--|
+| `http://` | HTTP/1.1 over TCP | `http1` |
+| `https://` | HTTP/1.1 over TLS | `tls = true` |
+| `h2://` | HTTP/2 over TLS with ALPN `h2` | `http2 = true, tls = true` |
+| `h2c://` | HTTP/2 prior knowledge over TCP | `http2 = true` |
+| `h3://` | HTTP/3 over QUIC | `http3 = true, quic_backend = "native"` |
 
-**Forwarding.** With `strip_prefix`, the prefix is removed from the target (`/api/a?x=1` mounted at `/api` becomes
-`/a?x=1`), then the upstream's base path is prepended. Method, body and query are kept. `Host` becomes the
-upstream's authority. Hop-by-hop fields, fields named by `Connection`, framing and trailer fields, and incoming
-`Forwarded` and `X-Forwarded-*` fields are removed. The upstream response is buffered up to
-`max_response_bytes`, its trailers are dropped and HTTP/1 framing is regenerated. A `HEAD` response keeps the
-upstream's `Content-Length` through `response::representation_length`.
+The TCP cleartext schemes default to port 80, and the encrypted schemes default to 443. The gateway offers
+only `h2` on an `h2://` connection, so an upstream that supports both HTTP versions negotiates HTTP/2.
+Encrypted upstreams use system trust. Set `upstream_ca_file` to add a PEM trust bundle.
 
-**Upgrade passthrough.** Register the proxy with `router::mount` or use `reverse_proxy::as_handler()` when
-passing the proxy directly to a server. HTTP/1 Upgrade tokens are forwarded to the upstream. A 101 starts a
-bidirectional relay. Any other reply goes back as a regular HTTP response. The proxy translates WebSocket
-extended CONNECT on HTTP/2 to an HTTP/1.1 WebSocket handshake, checks the upstream
-`Sec-WebSocket-Accept`, and returns 200 to the HTTP/2 client. An upstream 2xx that declines this upgrade
-returns 502 for that request. The upstream stays eligible and retains its idle connections.
+**Forwarding.** With `strip_prefix`, the proxy removes the mount prefix and prepends the upstream's base path.
+The method and query are preserved. The upstream address replaces `Host` or `:authority`. The proxy
+removes hop-by-hop fields, fields named by `Connection`, `Forwarded` and `X-Forwarded-*`. To HTTP/2 and HTTP/3
+it forwards `TE: trailers` when requested. A mounted HTTP/2 or HTTP/3 upstream streams request and response
+bodies concurrently. The proxy awaits downstream writes before reading more upstream data. Trailer fields
+pass through, including on chunked HTTP/1.1 responses. The gateway uses `max_response_bytes` to bound the
+total response body. HTTP/1.1 upstream exchanges, cache-enabled GETs, and direct `operator()` calls buffer bodies.
+A HEAD response preserves the upstream representation length when supplied.
 
-The upgrade handshake uses a request slot and the request deadline. An established tunnel releases that
-slot and uses the tunnel inactivity and lifetime limits. The optional tunnel cap includes handshakes to
-reserve capacity for their tunnels. A full tunnel cap still allows ordinary HTTP requests. Application
-routes can accept other CONNECT tunnels.
+**Tunnels.** Use `router::mount` or pass `reverse_proxy::as_handler()` to a server. An extended CONNECT from
+HTTP/2 or HTTP/3 uses extended CONNECT on a multiplexed upstream that advertises support. The proxy returns
+the upstream status and the negotiated WebSocket subprotocol and extensions. Without peer support, or for
+an HTTP/1 Upgrade client, it opens a separate HTTP/1.1 connection to the same upstream address and port.
+Provide HTTP/1.1 there when you need this fallback. For WebSocket fallback the proxy generates and validates
+the HTTP/1 challenge and maps a successful 101 to 200 for extended CONNECT clients. Custom protocol tokens
+pass through the Upgrade exchange.
 
-**PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TLS or HTTP.
-Trusted incoming metadata supplies the original address and V2 TLVs. The upstream header describes one
-client, so a proxy with this setting opens a new upstream connection per exchange.
+A handshake uses a request slot and the request deadline. An established tunnel keeps its upstream
+stream, releases that request slot, and uses the tunnel inactivity and lifetime limits. The optional tunnel
+cap includes pending handshakes. Application routes can accept classic CONNECT via `body_writer::accept_tunnel()`.
+
+**PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TCP HTTP or TLS.
+The header carries the client address and any trusted V2 TLVs. Each exchange opens a new TCP connection
+when this option is set. Configure HTTP/3 upstreams without this option.
 [Edge gateway tutorial](../../tutorial/16-edge-gateway.md)
 
-**Balancing.** Each worker context keeps its own connection pools and counters for each upstream; nothing is shared
-between threads except the cache.
+**Balancing.** Each worker keeps its own connections and counters for each upstream.
 
-- `round_robin` takes the next upstream that is neither cooling down nor at `max_connections`.
-- `least_connections` takes the eligible upstream with the fewest active exchanges, rotating among ties.
-- A transport failure, timeout or malformed response puts the upstream in a cooldown of `fail_timeout` and drops
-  its idle connections. HTTP error statuses do not count as failures.
-- Idle keep-alive connections (at most `max_idle_connections` per upstream) are reused; one idle longer than
-  `idle_timeout` is discarded when it is next picked.
-
-Nothing is queued and nothing is retried: when no upstream is eligible the reply is 503 at once, and a request
-that fails is not replayed, not even a `GET` that met a stale keep-alive connection.
+- `round_robin` rotates among upstreams with available request slots that are outside cooldown.
+- `least_connections` selects the lowest active exchange count, including active HTTP/2 and HTTP/3 request streams.
+- One connection carries requests up to the peer's stream limit. The pool opens another as needed, shares
+  dials already in progress, and removes connections that receive GOAWAY or fail.
+- A request explicitly refused as unprocessed is retried once on a different connection when its body can be
+  replayed. For a streamed request this requires that the proxy has yet to consume its first nonempty chunk.
+- An unavailable upstream returns 503 when there is no eligible alternative. Transport failures before the
+  response starts use the upstream cooldown. An interruption after the head aborts the downstream response.
+- Up to `max_idle_connections` idle connections are kept per upstream. The pool discards expired idle connections
+  before reusing them.
 
 **Proxy cache.** When `options.cache.max_bytes` is non-zero, the proxy caches a response only if all of these hold:
 
@@ -210,6 +217,7 @@ struct proxy_options
     std::optional<std::size_t> max_tunnels{};
     std::chrono::milliseconds tunnel_idle_timeout{};
     std::chrono::milliseconds tunnel_timeout{};
+    std::string upstream_ca_file{};
 };
 ```
 
@@ -228,6 +236,7 @@ struct proxy_options
 | `max_tunnels` | Optional cap on open tunnels and upgrade handshakes per upstream per worker context. Zero disables upgrades |
 | `tunnel_idle_timeout` | Maximum inactivity on an established tunnel. Zero disables the limit |
 | `tunnel_timeout` | Maximum lifetime of an established tunnel. Zero disables the limit |
+| `upstream_ca_file` | Additional upstream PEM trust roots |
 
 ### `response_cache`
 
@@ -368,6 +377,36 @@ The static ETag hash is adapted from [xxHash 0.8.3](https://github.com/Cyan4973/
 - [HTTP/1 application](../http1/app.md), [routing](../http/router.md), [HTTP/1 server](../http1/server.md)
 - [Gateway performance](../../performance/http-gateway.md)
 - Tutorial: [gateway](../../tutorial/14-gateway.md), [workers and threads](../../tutorial/08-workers-and-threads.md)
+
+## Shared TCP listener
+
+Pass a bound `tcp::listener`, an HTTP handler or router, and `gateway_options` to `http::serve_gateway()`.
+Configure `gateway_options::tls` with a borrowed server context offering `h2` and `http/1.1` to serve TLS.
+Cleartext HTTP/2 uses the prior-knowledge preface. The gateway passes all classified bytes to the protocol
+engine. Classification, including any required PROXY header, uses the absolute `accept_timeout`. A shorter
+PROXY deadline takes precedence. The TLS context and listener must outlive the serve task.
+
+With `proxy = true`, pass `proxy::server_options` as a fourth argument and optionally pass an authentication
+policy such as `proxy::authentication<proxy::gss_method>`. A first byte of `0x05` selects SOCKS5 and `0x16`
+selects TLS. Remaining traffic is parsed as cleartext HTTP. The SOCKS5 connection limit applies to the
+whole shared listener. Non-loopback listeners require authentication, an access policy, or explicit opt-in.
+[SOCKS5 reference](../proxy/README.md)
+
+## Split-mode ECH
+
+With `native_tls = true`, configure `gateway_options::ech` with ECH keys and `ech_backend` entries. The
+frontend matches the decrypted inner SNI, or the outer SNI if decryption fails, at effective port 443.
+The separate backend table shares HTTP virtual-host matching rules, including case normalization, wildcard
+suffixes, exact-match precedence and optional port matching. An empty pattern supplies a default backend.
+Connections with no matching backend are closed.
+
+Each entry supplies a numeric TCP endpoint and optionally a PROXY header version. Use the endpoint of a
+local or remote TLS listener. For a PACE HTTP/1.1 backend, configure `gateway_options::native_tls` with a
+borrowed `tls::config`. A backend receiving ClientHelloInner uses `ech_backend = true` and accepts
+connections only from the trusted frontend. Route the public name to a TLS backend that serves its
+certificate and publishes retry configs. The frontend handles HelloRetryRequest and relays encrypted
+application data. The backend negotiates ALPN with the client.
+[TLS reference](../tls/README.md)
 
 ## HTTP/3 ingress
 

@@ -568,6 +568,18 @@
           "requires": null
         },
         {
+          "name": "pace::http::ech_backend",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::http::ech_frontend_options",
+          "requires": "PACE_HAS_NATIVE_TLS"
+        },
+        {
+          "name": "pace::http::gateway_options",
+          "requires": null
+        },
+        {
           "name": "pace::http::load_balance",
           "requires": null
         },
@@ -581,6 +593,10 @@
         },
         {
           "name": "pace::http::reverse_proxy",
+          "requires": null
+        },
+        {
+          "name": "pace::http::serve_gateway",
           "requires": null
         },
         {

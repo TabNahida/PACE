@@ -1,19 +1,19 @@
-<!-- source-hash: be9111eaae2b -->
+<!-- source-hash: 8a7d457ca378 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
 
 ## 概述
 
-把 PACE 的 HTTP/1 服务器变成小型嵌入式网关的处理器：`static_files` 提供目录中的文件，`reverse_proxy` 带负载均衡地转发到固定的上游服务器，`response_cache` 是二者共用的有界分片缓存。
+`serve_gateway` 在 TCP 监听器上分派 HTTP 和 SOCKS5。`static_files` 提供文件，`reverse_proxy` 带负载均衡地转发到固定上游，`response_cache` 在容量限制内保存响应快照。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/gateway.hpp>`（内容在 `<pace/gateway/services.hpp>`） | `http1`（默认开启） |
+| `<pace/gateway.hpp>` | `http1`（默认开启） |
 
-网关目前没有自己的目标：它编译在 `pace_http1` 中，随 HTTP/1 一起启用，因为 `http::app` 使用它，而代理又使用 HTTP/1 客户端。`<pace/http1.hpp>` 也声明了它。具名模块为 `pace.gateway`；名字位于命名空间 `pace::http`。HTTPS 上游需要 `tls = true`，以主机名表示的上游需要 `dns = true`。
+通过包的 `http1` 配置启用网关；具名模块为 `pace.gateway`，名字位于 `pace::http`。以上游主机名建连需要 `dns = true`。
 
-两个服务都是普通的 `http::handler` 值。可以用 [`app::mount` 和 `app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)。普通转发会缓冲正文，协议升级成功后则双向传输原始字节。
+两个服务都是普通的 `http::handler` 值。可以用 [`app::mount` 和 `app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)。隧道建立后双向中继字节。
 
 ## 概要
 
@@ -106,33 +106,49 @@ public:
 };
 ```
 
-把 `prefix` 之下的请求通过 HTTP/1.1 转发给 `upstreams` 之一，并返回上游的响应。副本共享同一个服务及其缓存。
+将 `prefix` 下的请求转发到 `upstreams` 中的一个上游。副本共享服务和缓存。基础 URL 的主机、端口和
+路径遵循[客户端 URL](../http/clients.zh.md#url-规则)的语法。
 
-**上游**是不带查询串和片段的绝对 `http://` 或 `https://` 基础 URL，解析方式与[客户端 URL](../http/clients.zh.md#url-规则) 相同。HTTPS 上游依据系统根证书验证，使用 ALPN `http/1.1`。上游使用 HTTP/1.1。
+| 方案 | 上游协议 | 包配置 |
+|:--|:--|:--|
+| `http://` | TCP 上的 HTTP/1.1 | `http1` |
+| `https://` | TLS 上的 HTTP/1.1 | `tls = true` |
+| `h2://` | TLS 上的 HTTP/2，ALPN 为 `h2` | `http2 = true, tls = true` |
+| `h2c://` | 使用先验知识的明文 HTTP/2 | `http2 = true` |
+| `h3://` | QUIC 上的 HTTP/3 | `http3 = true, quic_backend = "native"` |
 
-**转发。** 开启 `strip_prefix` 时，先从目标中去掉前缀（挂载在 `/api` 的 `/api/a?x=1` 变为 `/a?x=1`），再在前面加上上游的基础路径。方法、正文和查询串保持不变。`Host` 改为上游的 authority。逐跳字段、`Connection` 点名的字段、分帧与 trailer 字段，以及传入的 `Forwarded` 和 `X-Forwarded-*` 字段会被删除。上游响应最多缓冲 `max_response_bytes`，其 trailer 被丢弃，HTTP/1 分帧重新生成。`HEAD` 响应通过 `response::representation_length` 保留上游的 `Content-Length`。
+明文方案的默认端口为 80，加密方案为 443。连接 `h2://` 上游时，网关仅通告 `h2`，支持两种版本的上游会协商
+HTTP/2。加密上游使用系统信任根。可用 `upstream_ca_file` 添加 PEM 格式的信任根。
 
-**升级透传。** 用 `router::mount` 注册代理，或在直接调用服务器时传入 `reverse_proxy::as_handler()`。
-HTTP/1 的 `Connection: Upgrade` 与协议 token 发给上游，上游返回 101 后双向转发。非 101 应答仍按普通
-HTTP 应答转发。HTTP/2 WebSocket 扩展 CONNECT 转成 HTTP/1.1 WebSocket Upgrade，代理校验上游
-`Sec-WebSocket-Accept`，成功后向下游发送 200。如果上游以 2xx 应答拒绝升级，当前请求收到 502，上游仍可用，
-连接池也保留原有空闲连接。
+**转发。** 启用 `strip_prefix` 时，代理删除挂载前缀，再加上上游的基础路径。保留方法和查询串，并把 `Host`
+或 `:authority` 改为上游地址。代理移除逐跳字段、`Connection` 点名的字段，以及 `Forwarded` 和
+`X-Forwarded-*`。客户端请求 `TE: trailers` 时，代理向 HTTP/2 和 HTTP/3 上游转发这一字段。挂载的
+HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当前数据写入下游后才继续读取上游。
+请求和响应末尾的 trailer 字段会转发，HTTP/1.1 响应可用分块编码发送。响应正文的总大小受
+`max_response_bytes` 限制。HTTP/1.1 上游、启用缓存时的 GET 和直接调用 `operator()` 的请求会缓冲正文。
+HEAD 响应保留上游给出的表示长度。
 
-升级握手占用一个请求名额，受请求截止时间约束。隧道建立后释放请求名额，改用隧道的空闲和总时长限制。
-可选的隧道上限也计入正在握手的连接，提前预留名额。隧道满额时仍可处理普通 HTTP 请求。其他 CONNECT 隧道可由应用自行注册处理器。
+**隧道。** 用 `router::mount` 挂载代理，或将 `reverse_proxy::as_handler()` 交给服务器。若多路复用上游通告了
+扩展 CONNECT 支持，网关会直接转发 HTTP/2 或 HTTP/3 的扩展 CONNECT，并保留应答状态和协商的 WebSocket
+子协议与扩展。若上游没有通告，或下游使用 HTTP/1 Upgrade，网关会向同一上游地址和端口建立独立的 HTTP/1.1
+连接。需要回退时，请在该地址提供 HTTP/1.1。对于 WebSocket，代理生成并校验 HTTP/1 的握手挑战，再把
+成功的 101 转成 200 发给扩展 CONNECT 客户端。自定义协议 token 随 Upgrade 转发。
 
-**PROXY 协议。** 设置 `upstream_proxy_protocol` 后，代理在上游的 TLS 或 HTTP 之前发送 V1 或 V2 头部。
-来自受信任监听器的地址和 V2 TLV 会转发。每个客户端的头部绑定在上游连接上，因此该模式为每次交换新建连接。
-[边缘网关教程](../../tutorial/16-edge-gateway.zh.md)
+握手占用一个请求名额，并受请求截止时间约束。隧道建立后保留上游流，释放请求名额，改用隧道的空闲和总时长
+限制。隧道上限计入尚未完成的握手。应用路由可调用 `body_writer::accept_tunnel()` 接受普通 CONNECT。
 
-**负载均衡。** 每个 worker context 为每个上游维护自己的连接池和计数器；线程之间除缓存外不共享任何东西。
+**PROXY 协议。** 用 `upstream_proxy_protocol` 在上游 TCP 连接的 TLS 或 HTTP 字节之前发送 V1 或 V2 头部。
+头部携带客户端地址以及来自可信连接的 V2 TLV；每次交换使用独立的 TCP 连接。使用 HTTP/3 上游时请保留此选项
+的默认值。[边缘网关教程](../../tutorial/16-edge-gateway.zh.md)
 
-- `round_robin` 选取下一个既不在冷却期、也未达到 `max_connections` 的上游。
-- `least_connections` 在符合条件的上游中选取活动交换最少的一个，平局时轮转。
-- 传输失败、超时或响应格式错误会让该上游进入 `fail_timeout` 的冷却期，并丢弃它的空闲连接。HTTP 错误状态码不算失败。
-- 空闲的 keep-alive 连接（每个上游最多 `max_idle_connections` 个）会被复用；空闲超过 `idle_timeout` 的连接在下次被选中时丢弃。
+**负载均衡。** 每个 worker 为每个上游维护自己的连接池和计数器。
 
-不排队也不重试：没有符合条件的上游时立即应答 503，失败的请求不会被重放，即使是遇到失效 keep-alive 连接的 `GET` 也不会。
+- `round_robin` 在有空闲请求名额且不在冷却期的上游之间轮转。
+- `least_connections` 选择活动交换最少的上游，HTTP/2 和 HTTP/3 的活动请求流计入其中。
+- 一个连接在对端流上限内复用。需要更多流时建立新连接，同时等待同一上游的建连结果。收到 GOAWAY 或失败的连接会退出连接池。
+- 请求被明确拒绝且对端未处理时，若正文可重放，代理换用另一条连接重试一次。流式请求须尚未读取任何非空正文块。
+- 没有合适的上游时返回 503。响应开始前的传输故障触发上游冷却；开始后的中断会终止下游响应。
+- 每个上游最多保留 `max_idle_connections` 条空闲连接，超过空闲时限的连接会在复用前丢弃。
 
 **代理缓存。** `options.cache.max_bytes` 非零时，代理只在以下条件全部满足时缓存响应：
 
@@ -165,6 +181,7 @@ struct proxy_options
     std::optional<std::size_t> max_tunnels{};
     std::chrono::milliseconds tunnel_idle_timeout{};
     std::chrono::milliseconds tunnel_timeout{};
+    std::string upstream_ca_file{};
 };
 ```
 
@@ -183,6 +200,7 @@ struct proxy_options
 | `max_tunnels` | 每个上游、每个 worker context 的隧道数量上限，含正在进行的升级握手。设为 0 可禁用升级 |
 | `tunnel_idle_timeout` | 已建立的隧道允许连续空闲的最长时间。0 表示不限 |
 | `tunnel_timeout` | 已建立的隧道允许持续的最长时间。0 表示不限 |
+| `upstream_ca_file` | 额外的上游 PEM 信任根 |
 
 ### `response_cache`
 
@@ -309,6 +327,30 @@ struct cache_statistics
 - [HTTP/1 应用](../http1/app.zh.md)、[路由](../http/router.zh.md)、[HTTP/1 服务器](../http1/server.zh.md)
 - [网关性能](../../performance/http-gateway.zh.md)
 - 教程：[网关](../../tutorial/14-gateway.zh.md)、[worker 与线程](../../tutorial/08-workers-and-threads.zh.md)
+
+## 共用 TCP 监听器
+
+把已绑定的 `tcp::listener`、HTTP 处理器或路由器及 `gateway_options` 交给 `http::serve_gateway()`。
+配置 `gateway_options::tls` 后可用 ALPN 提供 `h2` 和 `http/1.1`；明文 HTTP/2 使用先验知识前言。
+探测阶段读到的字节全部交给协议引擎。包括必需的 PROXY 头部在内，协议识别共用 `accept_timeout`
+绝对截止时间；若 PROXY 截止时间更早，则以它为准。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
+
+启用 `proxy = true` 时，可将 `proxy::server_options` 作为第四个参数，并按需传入认证策略，例如
+`proxy::authentication<proxy::gss_method>`。应用数据首字节为 `0x05` 时进入 SOCKS5，为 `0x16` 时进入
+TLS，其余按明文 HTTP 解析。SOCKS5 的连接上限适用于整个监听器。在非回环地址监听时，需要配置认证、访问
+策略或显式允许开放中继。[SOCKS5 参考](../proxy/README.zh.md)
+
+## 分离模式 ECH
+
+启用 `native_tls = true` 后，用 `gateway_options::ech` 设置 ECH 密钥以及 `ech_backend` 条目。
+前端按解密得到的内层 SNI 路由，解密失败时按外层 SNI 路由，有效端口为 443。独立的后端表沿用 HTTP
+虚拟主机的匹配规则，包括名称规范化、后缀通配、精确匹配优先及可选端口。空模式指定默认后端；找不到后端时关闭连接。
+
+每个条目指定数字 TCP 地址和可选的 PROXY 头部版本，地址可指向本进程或远端的 TLS 监听器。若后端为 PACE
+HTTP/1.1 监听器，用 `gateway_options::native_tls` 借用 `tls::config`。接收 ClientHelloInner 的后端设置
+`ech_backend = true`，且只接受可信前端的连接。请将公开名称指向提供相应证书和重试配置的 TLS 后端。前端
+处理 HelloRetryRequest 并中继加密后的应用数据，后端和客户端协商 ALPN。
+[TLS 参考](../tls/README.zh.md)
 
 ## HTTP/3 入口
 

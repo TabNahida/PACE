@@ -83,10 +83,13 @@ struct pool_connection
     cancellation_source stop;
     std::function<void()> wake;
     std::function<void(pool_connection&)> on_idle;
+    std::function<void()> on_settings;
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     io_context::timer_handle idle_timer;
     std::size_t issued = 0;
     std::size_t capacity = 1, request_limit = 1;
+    std::size_t peer_capacity = 0;
+    bool settings_ready = false, extended_connect = false;
     std::chrono::milliseconds close_timeout{100};
     bool serial_http1 = false, negotiating = false;
     bool drain_requested = false;
@@ -96,6 +99,16 @@ struct pool_connection
     explicit pool_connection(io_context& context)
         : io(context)
     {
+    }
+
+    void observe_settings(std::size_t limit, bool connect)
+    {
+        peer_capacity = std::min(capacity, limit);
+        extended_connect = connect;
+        if (!std::exchange(settings_ready, true) && on_settings)
+        {
+            on_settings();
+        }
     }
 
     void prune()

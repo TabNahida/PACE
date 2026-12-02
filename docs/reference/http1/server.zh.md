@@ -1,4 +1,4 @@
-<!-- source-hash: fa59f2b263fe -->
+<!-- source-hash: fd5d93c81b56 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -12,6 +12,9 @@
 | `<pace/http1.hpp>` | `http1`（默认开启）；`tls::stream` 与 `tls::context` 重载需要 `tls = true` |
 
 缓冲式处理器会在收齐整个请求后运行。[流式路由](../http/router.zh.md)则可以在收到请求头时开始处理。消息规则和分帧错误见 [HTTP/1 页面](README.zh.md)。
+
+流式路由可在最后一次写入后调用 `body_writer::finish(trailers)`，在 HTTP/1.1 分块响应末尾发送
+trailer 字段。开始响应时省略固定长度即可使用分块编码。
 
 ## 概要
 

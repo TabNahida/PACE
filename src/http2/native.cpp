@@ -1238,6 +1238,11 @@ bool can_submit(const session* state)
     return !state->failed && !state->local_goaway && !state->peer_goaway && state->next_stream <= stream_id_mask;
 }
 
+std::uint32_t peer_concurrency_limit(const session* state)
+{
+    return state->peer_concurrency;
+}
+
 bool extended_connect(const session* state)
 {
     return state->peer_connect;

@@ -101,6 +101,13 @@ TCP 中继会排队等待，每个连接的每个方向最多有一次待写入�
 | 重组载荷 / 时限 / 分片数 | 65,535 字节 / 5 秒 / 127 |
 | 每个关联、每种地址族的 UDP 目标上限 | 1,024 |
 
+### HTTP 和 SOCKS5 共用端口
+
+调用 `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)`，可在 SOCKS5 的同一
+端口提供 HTTP/1.1、先验知识 HTTP/2 和 HTTPS。网关先解析必需的 PROXY 头部，再读取应用首字节。SOCKS5 的命令、
+访问检查、认证策略和可信客户端信息沿用 `proxy::serve()` 的实现。SOCKS5 连接上限适用于整个监听器。将
+SOCKS5 选项和认证策略直接交给 `serve_gateway()`，由它负责协议移交。[网关参考](../gateway/README.zh.md)
+
 ## 线格式与错误
 
 协议函数通过字符串收发线上字节。`frame_size` 返回下一步所需的前缀长度，不消耗输入。

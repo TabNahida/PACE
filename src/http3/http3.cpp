@@ -121,12 +121,22 @@ struct stream_state
     std::string outgoing;
     fields trailers;
     std::size_t header_bytes = 0, header_fields = 0, result_index = 0;
+    std::size_t sent_header_bytes = 0, sent_header_fields = 0;
     std::optional<std::uint64_t> content_length;
     std::uint64_t received = 0;
     std::size_t buffered = 0;
     bool incoming_complete = false, final_status = false, supplied = false;
     bool tunnel = false, datagram_semantics = false;
     bool replied = false, no_body = false, reset_pending = false, slot = false;
+
+    void count_sent_headers(const fields& headers)
+    {
+        sent_header_fields = headers.size();
+        for (const auto& field : headers)
+        {
+            sent_header_bytes += field.name.size() + field.value.size() + 32;
+        }
+    }
 
     std::string_view output_body() const noexcept
     {
@@ -915,7 +925,10 @@ struct session
                 }
                 try
                 {
-                    add_headers(state.trailers, flow.outgoing_trailers, self.bounds, true);
+                    auto remaining = self.bounds;
+                    remaining.max_header_bytes -= state.sent_header_bytes;
+                    remaining.max_header_fields -= state.sent_header_fields;
+                    add_headers(state.trailers, flow.outgoing_trailers, remaining, true);
                 }
                 catch (const std::exception&)
                 {
@@ -1081,6 +1094,10 @@ struct session
             state.outgoing = std::move(request.body);
         }
         add_headers(state.trailers, request.trailers, bounds, true);
+        if (state.flow)
+        {
+            state.count_sent_headers(headers);
+        }
         engine.submit(id, headers, state.flow || !state.output_body().empty() || !state.trailers.empty());
         if (const auto* field = headers.find("priority"); field != headers.end())
         {
@@ -1134,6 +1151,10 @@ struct session
             add_headers(state.trailers, result.trailers, bounds, true);
         }
         check_combined_headers(headers, state.trailers, bounds);
+        if (streaming)
+        {
+            state.count_sent_headers(headers);
+        }
         engine.submit(id, headers, !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty()));
         state.replied = true;
     }
@@ -1826,6 +1847,15 @@ static task<void> drive_pool_impl(
                 break;
             }
             bool progress = state.receive(transport);
+            if (pool.on_settings && state.engine.settings_received())
+            {
+                auto limit = bounds.max_concurrent_streams;
+#ifdef PACE_QUIC_NATIVE
+                const auto available = pace::quic::quic_driver::outgoing_bidi_credit(transport);
+                limit = state.streams.size() + static_cast<std::size_t>(std::min<std::uint64_t>(available, limit));
+#endif
+                pool.observe_settings(limit, state.engine.extended_connect());
+            }
             if (const auto limit = state.goaway)
             {
                 pool.retire();
@@ -1959,16 +1989,19 @@ struct connection::impl : http::pool_connection
 {
     std::string authority;
     channel<bool> finished;
+    channel<bool> settings;
     std::exception_ptr failure;
 
     impl(io_context& context, std::string name, limits bounds)
         : http::pool_connection(context)
         , authority(std::move(name))
         , finished(context, 1)
+        , settings(context, 1)
         , body_limit(bounds.max_streamed_body_bytes)
     {
         capacity = bounds.max_concurrent_streams;
         request_limit = bounds.max_requests_per_connection;
+        on_settings = [this] { settings.close(); };
     }
 
     static std::shared_ptr<impl> start(transport_connection transport, std::string authority, limits bounds)
@@ -2007,6 +2040,7 @@ struct connection::impl : http::pool_connection
         self->jobs.clear();
         self->driver_finished = true;
         self->finished.close();
+        self->settings.close();
     }
 
     static task<http::response> reply(const std::shared_ptr<http::pool_request>& job)
@@ -2020,10 +2054,11 @@ struct connection::impl : http::pool_connection
         {
             std::rethrow_exception(job->failure);
         }
-        throw http::protocol_error(
-            job->reschedule ? "HTTP/3 connection retired before request submission"
-                            : "HTTP/3 connection closed before response"
-        );
+        if (job->reschedule)
+        {
+            throw http::request_refused("HTTP/3 connection retired before request submission");
+        }
+        throw http::protocol_error("HTTP/3 connection closed before response");
     }
 
     static task<void> upload(http::stream_exchange& flow, request_stream& body)
@@ -2038,6 +2073,10 @@ struct connection::impl : http::pool_connection
         if (flow.declared && flow.remaining.value_or(0))
         {
             throw std::length_error("HTTP/3 upload shorter than its declared length");
+        }
+        if (body.trailers)
+        {
+            flow.outgoing_trailers = body.trailers();
         }
         flow.finished = flow.write_finished = true;
         flow.resume = true;
@@ -2137,10 +2176,11 @@ struct connection::impl : http::pool_connection
         }
     };
 
-    static task<std::pair<http::tunnel, std::shared_ptr<http::datagram_inbox>>> connect_tunnel(
+    static task<std::pair<std::optional<http::tunnel>, std::shared_ptr<http::datagram_inbox>>> connect_tunnel(
         std::shared_ptr<impl> self,
         http::request outgoing,
-        bool datagrams = false
+        bool datagrams = false,
+        http::response* forwarded = nullptr
     )
     {
         check_request(self);
@@ -2159,7 +2199,7 @@ struct connection::impl : http::pool_connection
         ++self->issued;
         self->notify();
         client_tunnel stream(self, job);
-        const auto head = co_await response_head.receive();
+        auto head = co_await response_head.receive();
         if (!head)
         {
             (void)co_await reply(job);
@@ -2167,6 +2207,11 @@ struct connection::impl : http::pool_connection
         }
         if (head->status >= 300)
         {
+            if (forwarded)
+            {
+                *forwarded = std::move(*head);
+                co_return std::pair{std::optional<http::tunnel>{}, job->flow->datagrams};
+            }
             throw std::system_error(
                 std::make_error_code(std::errc::permission_denied),
                 "HTTP/3 CONNECT returned " + std::to_string(head->status)
@@ -2176,27 +2221,41 @@ struct connection::impl : http::pool_connection
         {
             http::datagram_access::validate(*head, job->outgoing.connect_protocol != "connect-udp");
         }
-        co_return std::pair{http::tunnel::own(std::move(stream)), job->flow->datagrams};
+        if (forwarded)
+        {
+            *forwarded = std::move(*head);
+        }
+        co_return std::pair{std::optional{http::tunnel::own(std::move(stream))}, job->flow->datagrams};
     }
 
     static task<http::tunnel> open_bytes(std::shared_ptr<impl> self, http::request request)
     {
         auto opened = co_await connect_tunnel(std::move(self), std::move(request));
-        co_return std::move(opened.first);
+        co_return http::require_open_tunnel(std::move(opened.first));
+    }
+
+    static task<std::pair<http::response, std::optional<http::tunnel>>> open_forwarded(
+        std::shared_ptr<impl> self,
+        http::request request
+    )
+    {
+        http::response head;
+        auto opened = co_await connect_tunnel(std::move(self), std::move(request), false, &head);
+        co_return std::pair{std::move(head), std::move(opened.first)};
     }
 
     static task<http::datagram_tunnel> open_packets(std::shared_ptr<impl> self, http::request request)
     {
         http::datagram_access::prepare(request);
         auto opened = co_await connect_tunnel(std::move(self), std::move(request), true);
-        co_return http::datagram_access::bind(std::move(opened.first), opened.second);
+        co_return http::datagram_access::bind(http::require_open_tunnel(std::move(opened.first)), opened.second);
     }
 
     static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
-        if (!body.receive && (body.upload || body.content_length || message.method == "CONNECT"))
+        if (!body.receive && (body.upload || body.content_length || body.trailers || message.method == "CONNECT"))
         {
             throw std::invalid_argument("HTTP/3 streaming requires a response handler");
         }
@@ -2259,6 +2318,14 @@ struct connection::impl : http::pool_connection
         {
             job->abandoned = true;
             self->notify();
+            if (job->failure)
+            {
+                std::rethrow_exception(job->failure);
+            }
+            if (job->reschedule)
+            {
+                throw http::request_refused("HTTP/3 connection retired before request submission");
+            }
             throw;
         }
     }
@@ -2341,6 +2408,39 @@ void connection::close() noexcept
 bool connection::is_open() const noexcept
 {
     return state_ && !state_->retired && !state_->closing && !state_->drain_requested;
+}
+
+task<void> connection_access::settings(connection& client)
+{
+    const auto& state = *client.state_;
+    (void)co_await client.state_->settings.receive();
+    if (!state.settings_ready)
+    {
+        if (state.failure)
+        {
+            std::rethrow_exception(state.failure);
+        }
+        throw http::protocol_error("HTTP/3 connection closed before SETTINGS");
+    }
+}
+
+std::size_t connection_access::capacity(const connection& client) noexcept
+{
+    const auto& state = *client.state_;
+    return client.is_open() && state.issued < state.request_limit ? state.peer_capacity : 0;
+}
+
+bool connection_access::extended_connect(const connection& client) noexcept
+{
+    return client.state_->extended_connect;
+}
+
+task<std::pair<http::response, std::optional<http::tunnel>>> connection_access::open_tunnel(
+    connection& client,
+    http::request request
+)
+{
+    return connection::impl::open_forwarded(client.state_, std::move(request));
 }
 
 handed_off_connection::handed_off_connection(transport_connection connection, std::vector<quic::stream> retained)

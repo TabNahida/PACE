@@ -72,6 +72,8 @@ struct request_stream
     std::function<task<std::string>()> upload;
     std::function<task<void>(const http::response&, http::body_reader&)> receive;
     std::optional<std::size_t> content_length;
+    /// Called once after upload EOF to obtain request trailers.
+    std::function<http::header_map()> trailers{};
 };
 
 /// A client session over an owned, connected transport. All operations belong to its I/O context.
@@ -108,6 +110,7 @@ public:
     [[nodiscard]] bool is_open() const noexcept;
 
 private:
+    friend struct connection_access;
     struct impl;
     std::shared_ptr<impl> state_;
 };

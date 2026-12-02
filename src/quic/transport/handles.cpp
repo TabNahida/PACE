@@ -223,6 +223,12 @@ std::uint64_t connection::peer_bidi_limit() const
     return state_->local.max_bidi;
 }
 
+std::uint64_t connection::outgoing_bidi_credit() const
+{
+    const auto opened = state_->opened[false];
+    return std::max(state_->remote.max_bidi, opened) - opened;
+}
+
 void connection::close(std::uint64_t application_error) noexcept
 {
     if (state_)

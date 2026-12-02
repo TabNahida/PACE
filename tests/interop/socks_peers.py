@@ -147,8 +147,8 @@ def gss_server(peer, origin, doctest=None):
             subprocess.run([peer, "client", "127.0.0.1", str(port), str(origin), "fragments", str(level)],
                            check=True, timeout=30)
             print(f"GSS protection {level}: CONNECT, BIND and UDP passed", flush=True)
-    if doctest:
-        subprocess.run([doctest.resolve(), "--test-case=Kerberos*"],
+    for suite in doctest or []:
+        subprocess.run([suite.resolve(), "--test-case=Kerberos*"],
                        env=dict(os.environ, PACE_TEST_KERBEROS="1"), check=True, timeout=30)
 
 
@@ -206,7 +206,7 @@ def main():
     parser.add_argument("--client-host", default="127.0.0.1")
     parser.add_argument("--linux", action="store_true")
     parser.add_argument("--gss", action="store_true")
-    parser.add_argument("--doctest", type=Path)
+    parser.add_argument("--doctest", type=Path, action="append")
     args = parser.parse_args()
     with http.server.ThreadingHTTPServer((args.listen_host, 0), Origin) as origin:
         threading.Thread(target=origin.serve_forever, daemon=True).start()

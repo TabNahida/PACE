@@ -17,10 +17,26 @@ export namespace pace::http
 {
 using ::pace::http::cache_options;
 using ::pace::http::cache_statistics;
+} // namespace pace::http
+#endif
+
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_NATIVE_TLS)
+export namespace pace::http
+{
+using ::pace::http::ech_backend;
+using ::pace::http::ech_frontend_options;
+} // namespace pace::http
+#endif
+
+#if defined(PACE_HAS_HTTP1)
+export namespace pace::http
+{
+using ::pace::http::gateway_options;
 using ::pace::http::load_balance;
 using ::pace::http::proxy_options;
 using ::pace::http::response_cache;
 using ::pace::http::reverse_proxy;
+using ::pace::http::serve_gateway;
 using ::pace::http::static_files;
 using ::pace::http::static_options;
 } // namespace pace::http

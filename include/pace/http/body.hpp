@@ -146,7 +146,8 @@ public:
         return takeover_(std::nullopt);
     }
 
-    /// Finish an HTTP/2 or HTTP/3 response with trailers after writing its last data.
+    /// Finish a streamed response with trailers after writing its last data.
+    /// HTTP/1 sends trailers on chunked, body-bearing responses.
     task<void> finish(header_map trailers = {}) const
     {
         if (!finish_)

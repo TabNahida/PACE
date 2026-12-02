@@ -139,17 +139,20 @@ struct proxy_options
     std::chrono::milliseconds tunnel_idle_timeout{};
     /// Total lifetime limit for established tunnels. Zero disables the limit.
     std::chrono::milliseconds tunnel_timeout{};
+    /// Additional PEM trust roots for HTTPS and HTTP/3 upstreams. Empty uses system roots.
+    std::string upstream_ca_file{};
 };
 
-/// Forwards requests under a prefix to fixed HTTP/1.1 upstreams: keeps method, body and query, replaces Host and
-/// removes hop-by-hop and forwarding fields. HTTP/1 upgrades and HTTP/2 WebSocket CONNECT can relay raw bytes.
+/// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority,
+/// and removes hop-by-hop and forwarding fields.
 /// Connection pools and balancing state belong to each worker context; the cache is shared. Copies share one
 /// service; usable as a handler.
 class reverse_proxy
 {
 public:
     /// Throws std::invalid_argument for an invalid prefix or options, no upstream, or an upstream URL that is
-    /// invalid, has a query or fragment, or needs TLS or DNS support the build lacks.
+    /// invalid, has a query or fragment, or needs a protocol the build lacks. Use http:// or https:// for
+    /// HTTP/1.1, h2:// for HTTP/2 over TLS, h2c:// for cleartext prior knowledge, and h3:// for HTTP/3.
     reverse_proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
     /// Forwards one request. No eligible upstream gives 503, a transport or response failure 502, a timeout 504.
     task<response> operator()(request incoming) const;
@@ -165,6 +168,6 @@ private:
     std::shared_ptr<implementation> impl_;
 };
 
-/// Registers a reverse proxy as a buffered handler with streaming takeover for upgrades.
+/// Registers a reverse proxy with streaming and tunnel support.
 handler make_handler(reverse_proxy service);
 } // namespace pace::http

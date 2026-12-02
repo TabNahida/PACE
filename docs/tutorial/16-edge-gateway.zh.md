@@ -1,4 +1,4 @@
-<!-- source-hash: cc728dd25161 -->
+<!-- source-hash: a8f1720a59b0 -->
 # 搭建边缘网关
 
 [English](16-edge-gateway.md) · [教程](README.zh.md)
@@ -118,3 +118,43 @@ ping，可把空闲上限设为 2 分钟，给偶尔丢失的 ping 留出余量�
 `proxy_protocol::version::v2`。网关在 TLS 或 HTTP 字节之前发送头部，并保留来自可信连接的 TLV。
 只接受文本头部的上游可使用 V1。
 [网关参考](../reference/gateway/README.zh.md) · [TCP 监听器参考](../reference/net/tcp.zh.md)
+
+## 向 HTTP/2 或 HTTP/3 上游流式转发
+
+用上游 URL 选择协议。下面的路由一边接收正文块，一边向另一端转发，并向 HTTP/2 客户端返回 gRPC 响应的
+trailer 字段。
+
+```cpp
+http::router api;
+api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
+```
+
+在 PACE 包中启用 `http2 = true` 和 `tls = true`。使用 TCP 上的先验知识 HTTP/2 时，改用 `h2c://`。
+要连接 `h3://` 上游，启用 `http3 = true` 和 `quic_backend = "native"`。若本地证书由私有 CA 签发，
+通过 `http::proxy_options::upstream_ca_file` 指定 PEM 文件。
+
+## 在一个端口提供 SOCKS5 和 HTTP
+
+启用 `proxy = true` 并包含 `<pace/gateway.hpp>`。保留前一示例中已绑定的监听器，在任务组内将服务调用换成
+下面的代码。
+
+```cpp
+proxy::server_options socks;
+socks.authorize = [](const proxy::access_request& request)
+{
+    return proxy::access_decision{
+        .allow = request.cmd == proxy::command::connect && request.target.host == "127.0.0.1"
+    };
+};
+(void)group.spawn(http::serve_gateway(gateway, edge, {}, socks));
+```
+
+通过 `http::gateway_options::tls` 传入 TLS 服务端 context，可用 ALPN 提供 HTTPS 和 HTTP/2。
+要接收 HTTP/3，把共用的路由器交给 UDP 监听器上的 `http3::serve()`。
+
+## 路由加密的 ClientHello
+
+通过 `gateway_options::ech` 设置 ECH 前端密钥和后端条目，为每个内层名称或通配模式指定 TLS 后端的 TCP 地址。
+处理内层 ClientHello 的后端设置 `tls::config::ech_backend = true` 且仅接受前端流量。为公开名称设置路由，
+指向提供相应证书和当前重试配置的后端。如果该监听器需要 PROXY 头部，可在对应后端条目设置版本。
+[网关参考](../reference/gateway/README.zh.md)

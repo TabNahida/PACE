@@ -123,6 +123,8 @@ struct limits
 `upload` 和 `receive` 回调可同时运行。上传回调返回空字符串表示输入结束。接收回调获得响应头和
 `body_reader`，调用结果包含响应元数据和尾字段。上传长度已知时设置 `content_length`。
 
+可设置 `request_stream::trailers` 回调，在上传结束后返回要发送的尾字段。
+
 ```cpp
 pace::http3::connection client(std::move(transport), "localhost");
 const auto reply = co_await client.request({.method = "GET", .target = "/health"});

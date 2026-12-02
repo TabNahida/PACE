@@ -1,6 +1,9 @@
+#include "proxy/server.hpp"
+
 #include <pace/proxy/server.hpp>
 #include <pace/runtime/channel.hpp>
 #include "dns/happy_eyeballs.hpp"
+#include "net/edge_protocol.hpp"
 #include "net/proxy_protocol.hpp"
 #include "proxy/endpoints.hpp"
 #include "proxy/fragment_queue.hpp"
@@ -404,21 +407,32 @@ task<void> serve_connection(
     tcp::stream socket,
     const server_options& options,
     const authenticator& auth,
-    rate_limiter& limiter
+    rate_limiter& limiter,
+    const shared_port* port,
+    deadline accepted
 )
 {
+    std::string prefix;
+    if (port)
+    {
+        prefix = co_await with_deadline(accepted, socket.read_exact(1));
+        if (net::classify_edge_protocol(prefix) != net::edge_protocol::socks5)
+        {
+            co_await port->handoff(std::move(socket), std::move(prefix), accepted);
+            co_return;
+        }
+    }
     if (net::proxy_policy::pending(socket))
     {
         co_await socket.prepare_proxy_header();
     }
     const auto expires = deadline::after(options.handshake_timeout);
     auto limits = options.limits;
-    std::string prefix;
-    if (options.handoff)
+    if (!port && options.handoff)
     {
         const auto negotiation = deadline::after(limits.negotiation);
         prefix = co_await with_deadline(earlier(expires, negotiation), socket.read_exact(1));
-        if (prefix.front() != 5)
+        if (net::classify_edge_protocol(prefix) != net::edge_protocol::socks5)
         {
             co_await options.handoff(std::move(socket), std::move(prefix));
             co_return;
@@ -578,11 +592,21 @@ task<void> rate_limiter::wait(const access_request& req, std::size_t bytes)
 
 } // namespace
 
-task<void> serve_listener(
+namespace
+{
+template <class Session>
+void spawn_proxy_session(task_group& group, Session& session, tcp::stream&& socket, deadline accepted)
+{
+    (void)group.spawn(session(std::move(socket), accepted));
+}
+} // namespace
+
+task<void> serve_shared_listener(
     tcp::listener& listener,
     server_options options,
     authenticator auth,
-    bool requires_authentication
+    bool requires_authentication,
+    std::optional<shared_port> port
 )
 {
     if (!options.max_connections || options.udp_idle_timeout.count() <= 0)
@@ -599,7 +623,7 @@ task<void> serve_listener(
     }
     rate_limiter limiter{options};
     std::size_t active = 0;
-    auto session = [&](tcp::stream socket) -> task<void>
+    auto session = [&](tcp::stream socket, deadline accepted) -> task<void>
     {
         struct release
         {
@@ -617,9 +641,9 @@ task<void> serve_listener(
         } guard{active};
         try
         {
-            co_await serve_connection(std::move(socket), options, auth, limiter);
+            co_await serve_connection(std::move(socket), options, auth, limiter, port ? &*port : nullptr, accepted);
         }
-        catch (const std::system_error&)
+        catch (...) // NOLINT(bugprone-empty-catch): isolate SOCKS authentication and handoff failures
         {
             co_return;
         }
@@ -633,10 +657,21 @@ task<void> serve_listener(
                 if (active < options.max_connections)
                 {
                     ++active;
-                    (void)group.spawn(session(std::move(socket)));
+                    const auto accepted = port ? net::proxy_policy::accept_deadline(socket, port->timeout) : deadline{};
+                    spawn_proxy_session(group, session, std::move(socket), accepted);
                 }
             }
         }
     );
+}
+
+task<void> serve_listener(
+    tcp::listener& listener,
+    server_options options,
+    authenticator auth,
+    bool requires_authentication
+)
+{
+    return serve_shared_listener(listener, std::move(options), std::move(auth), requires_authentication, {});
 }
 } // namespace pace::proxy

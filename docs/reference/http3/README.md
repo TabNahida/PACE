@@ -126,6 +126,8 @@ requests as soon as QUIC acknowledgments free a stream slot. Supplying a
 an empty string at end of input. The receive callback gets the response head and a `body_reader`.
 The result contains the response metadata and trailers. If the upload length is known, set `content_length`.
 
+Set `request_stream::trailers` to a callback that returns the outgoing trailer fields after upload EOF.
+
 ```cpp
 pace::http3::connection client(std::move(transport), "localhost");
 const auto reply = co_await client.request({.method = "GET", .target = "/health"});

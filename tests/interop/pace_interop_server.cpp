@@ -16,6 +16,7 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/runtime.hpp>
 #ifdef PACE_HAS_HTTP1
+#include <pace/gateway.hpp>
 #include <pace/http1/protocol.hpp>
 #endif
 #ifdef PACE_HAS_HTTP2
@@ -239,7 +240,11 @@ int main(int argc, char** argv)
 #endif
 #endif
 #ifdef PACE_HAS_HTTP2
+#ifdef PACE_HAS_HTTP1
+        io.spawn(pace::http::serve_gateway(listen("h2c"), respond));
+#else
         io.spawn(pace::http2::serve(listen("h2c"), respond));
+#endif
 #endif
 #ifdef PACE_HAS_TLS
         std::vector<std::unique_ptr<pace::tls::context>> contexts;
@@ -258,7 +263,11 @@ int main(int argc, char** argv)
         io.spawn(pace::http::serve(listen("https1"), server_context({"http/1.1"}), respond));
 #endif
 #ifdef PACE_HAS_HTTP2
+#ifdef PACE_HAS_HTTP1
+        io.spawn(pace::http::serve_gateway(listen("h2"), respond, {.tls = &server_context({"h2"}).get()}));
+#else
         io.spawn(pace::http2::serve(listen("h2"), server_context({"h2"}), respond));
+#endif
 #endif
 #endif
 #ifdef PACE_HAS_WEBSOCKET

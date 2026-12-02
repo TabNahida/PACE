@@ -57,6 +57,11 @@ struct quic_driver
         return c.peer_bidi_limit();
     }
 
+    static std::uint64_t outgoing_bidi_credit(const native::connection& c)
+    {
+        return c.outgoing_bidi_credit();
+    }
+
     static auto try_read(stream& s, std::span<std::byte> bytes, bool defer_credit = false)
     {
         return s.try_read(bytes, defer_credit);

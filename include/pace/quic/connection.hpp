@@ -291,6 +291,7 @@ private:
     std::size_t max_receive_datagram_size() const noexcept;
     std::optional<std::vector<std::byte>> try_receive_datagram();
     std::uint64_t peer_bidi_limit() const;
+    std::uint64_t outgoing_bidi_credit() const;
     /// Opens a stream without suspending; nullopt while the peer's stream limit is reached.
     std::optional<stream> try_open_stream(stream_type type = stream_type::bidirectional);
     /// Takes the next peer-opened stream without suspending; nullopt if none is waiting.

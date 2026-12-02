@@ -1,19 +1,9 @@
 #include <pace/http/router.hpp>
+#include "http/host_pattern.hpp"
 #include "http/url.hpp"
-
-#include <tuple>
 
 namespace pace::http
 {
-namespace
-{
-struct parsed_authority
-{
-    std::string name;
-    std::optional<std::uint16_t> port;
-    bool numeric;
-};
-
 parsed_authority parse_authority(std::string_view value)
 {
     if (value.find_first_of("/?#") != std::string_view::npos)
@@ -33,7 +23,17 @@ parsed_authority parse_authority(std::string_view value)
     }
     return {ascii::to_lower(std::move(url.host)), has_port ? std::optional{url.port} : std::nullopt, url.numeric};
 }
-} // namespace
+
+host_pattern host_pattern::parse(std::string_view pattern)
+{
+    const bool wildcard = pattern.starts_with("*.");
+    auto parsed = parse_authority(pattern.substr(wildcard ? 2 : 0));
+    if (wildcard && parsed.numeric)
+    {
+        throw std::invalid_argument("a wildcard virtual host requires a DNS suffix");
+    }
+    return {std::move(parsed.name), parsed.port, wildcard};
+}
 
 router& router::host(std::string_view pattern, router routes)
 {
@@ -41,13 +41,7 @@ router& router::host(std::string_view pattern, router routes)
     {
         throw std::invalid_argument("a virtual host needs a path router");
     }
-    const bool wildcard = pattern.starts_with("*.");
-    const auto name = pattern.substr(wildcard ? 2 : 0);
-    auto parsed = parse_authority(name);
-    if (wildcard && parsed.numeric)
-    {
-        throw std::invalid_argument("a wildcard virtual host requires a DNS suffix");
-    }
+    auto parsed = host_pattern::parse(pattern);
     if (!hosts_)
     {
         hosts_ = std::make_shared<std::vector<virtual_host>>();
@@ -58,7 +52,7 @@ router& router::host(std::string_view pattern, router routes)
                 hosts_->begin(),
                 hosts_->end(),
                 [&](const virtual_host& entry)
-                { return entry.name == parsed.name && entry.port == parsed.port && entry.wildcard == wildcard; }
+                { return entry.name == parsed.name && entry.port == parsed.port && entry.wildcard == parsed.wildcard; }
             ))
         {
             throw std::invalid_argument("duplicate virtual host");
@@ -68,34 +62,15 @@ router& router::host(std::string_view pattern, router routes)
             hosts_ = std::make_shared<std::vector<virtual_host>>(*hosts_);
         }
     }
-    hosts_->push_back({std::move(parsed.name), parsed.port, wildcard, std::make_shared<router>(std::move(routes))});
+    hosts_->push_back(
+        {std::move(parsed.name), parsed.port, parsed.wildcard, std::make_shared<router>(std::move(routes))}
+    );
     return *this;
 }
 
 const router::virtual_host* router::find_host(std::string_view name, std::uint16_t port) const noexcept
 {
-    const virtual_host* best = nullptr;
-    for (const auto& entry : *hosts_)
-    {
-        if (entry.port && *entry.port != port)
-        {
-            continue;
-        }
-        const bool match = entry.wildcard ? name.size() > entry.name.size() + 1 && name.ends_with(entry.name)
-                                                && name[name.size() - entry.name.size() - 1] == '.'
-                                          : name == entry.name;
-        if (!match)
-        {
-            continue;
-        }
-        const auto priority = [](const virtual_host& host)
-        { return std::tuple{!host.wildcard, host.name.size(), host.port.has_value()}; };
-        if (!best || priority(entry) > priority(*best))
-        {
-            best = &entry;
-        }
-    }
-    return best;
+    return best_host(*hosts_, name, port, std::identity{});
 }
 
 unsigned router::select_host(const request& incoming, const router*& selected) const

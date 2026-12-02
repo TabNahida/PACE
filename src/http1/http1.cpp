@@ -1,6 +1,7 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
+#include "gateway/listener.hpp"
 #include "http/request_transport.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
@@ -1513,6 +1514,8 @@ task<bool> serve_stream(
     phase_deadline write_deadline;
     bool suppress = false;
     bool chunked = false;
+    bool finished = false;
+    header_map trailers;
     body_writer writer{
         [&](response metadata, std::optional<std::size_t> bytes) -> task<void>
         {
@@ -1539,7 +1542,7 @@ task<bool> serve_stream(
         },
         [&](std::string_view bytes) -> task<void>
         {
-            if (!committed || raw || (remaining && bytes.size() > *remaining))
+            if (!committed || raw || finished || (remaining && bytes.size() > *remaining))
             {
                 throw std::logic_error("invalid streamed response length");
             }
@@ -1587,6 +1590,19 @@ task<bool> serve_stream(
             raw.emplace(stream, pending);
             committed = true;
             co_return tunnel(*raw);
+        },
+        [&](header_map fields) -> task<void>
+        {
+            if (!committed || raw || std::exchange(finished, true))
+            {
+                throw std::logic_error("invalid streamed response completion");
+            }
+            if (chunked && !suppress)
+            {
+                (void)trailer_declaration(fields);
+                trailers = std::move(fields);
+            }
+            co_return;
         }
     };
     auto work = handle(std::move(incoming.message), reader, writer);
@@ -1610,7 +1626,8 @@ task<bool> serve_stream(
     write_deadline.check();
     if (chunked && !suppress)
     {
-        co_await stream.write_all(pace::as_bytes("0\r\n\r\n"));
+        auto end = encode_chunks({}, trailers);
+        co_await stream.write_all(pace::as_bytes(end));
         write_deadline.check();
     }
     write_deadline.pause();
@@ -2128,11 +2145,16 @@ template class basic_client<proxy::stream>;
 namespace
 {
 template <class Handler>
-task<void> serve_native(tls::native_stream<tcp::stream> stream, Handler handle, server_options options)
+task<void> serve_native(
+    tls::native_stream<tcp::stream> stream,
+    Handler handle,
+    server_options options,
+    deadline expires
+)
 {
     validate_options(options);
     native_http_server server(std::move(stream));
-    co_await server.handshake();
+    co_await with_deadline(expires, server.handshake());
     auto protocol = server.negotiated_alpn();
     if (!protocol.empty() && protocol != "http/1.1")
     {
@@ -2145,17 +2167,27 @@ task<void> serve_native(tls::native_stream<tcp::stream> stream, Handler handle, 
 
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds)
 {
-    return serve_native(std::move(stream), std::move(handle), server_options{.bounds = bounds});
+    return serve_native(std::move(stream), std::move(handle), server_options{.bounds = bounds}, {});
 }
 
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, server_options options)
 {
-    return serve_native(std::move(stream), std::move(handle), std::move(options));
+    return serve_native(std::move(stream), std::move(handle), std::move(options), {});
 }
 
 task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options)
 {
-    return serve_native(std::move(stream), std::move(handle), std::move(options));
+    return serve_native(std::move(stream), std::move(handle), std::move(options), {});
+}
+
+task<void> serve_native_http1(
+    tls::native_stream<tcp::stream> stream,
+    handler handle,
+    server_options options,
+    deadline expires
+)
+{
+    return serve_native(std::move(stream), std::move(handle), std::move(options), expires);
 }
 
 task<response> async_fetch(
@@ -2288,6 +2320,11 @@ task<void> serve_connection(tcp::stream stream, handler handle, limits bounds)
 task<void> serve_connection(tcp::stream stream, handler handle, server_options options)
 {
     return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
+}
+
+task<void> serve_prefixed_http1(tcp::stream stream, handler handle, server_options options, std::string pre_read)
+{
+    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options), std::move(pre_read));
 }
 
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options)

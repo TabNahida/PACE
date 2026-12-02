@@ -15,6 +15,9 @@ Use `server_handler` to provide a response produced by a `body_source`.
 
 Buffered handlers run after the whole request arrives. A [streaming route](../http/router.md) runs as soon as the head is available. The message rules and the framing errors are on the [HTTP/1 page](README.md).
 
+A streaming route can call `body_writer::finish(trailers)` after the last write to emit trailer fields
+on a chunked HTTP/1.1 response. Start the response without a fixed length to use chunked framing.
+
 ## Synopsis
 
 ```cpp

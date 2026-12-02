@@ -118,6 +118,15 @@ accept timeout after the first reply. Frame limits apply to reads and writes.
 | Reassembly payload / lifetime / fragment count | 65,535 bytes / 5 seconds / 127 |
 | Distinct UDP destinations per address family and association | 1,024 |
 
+### Shared HTTP and SOCKS5 port
+
+Use `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)` to serve SOCKS5 alongside
+HTTP/1.1, HTTP/2 prior knowledge and HTTPS. It parses any required PROXY header before reading the first
+application byte. SOCKS5 commands, access checks, authentication policies and trusted client metadata use
+the same server as `proxy::serve()`. The SOCKS5 connection limit covers the whole shared listener. Pass the
+SOCKS5 options and authentication policy directly to `serve_gateway()`; it owns the protocol handoff.
+[Gateway reference](../gateway/README.md#shared-tcp-listener)
+
 ## Wire format and errors
 
 The protocol functions take and return wire bytes in strings. `frame_size` gives the next required prefix length

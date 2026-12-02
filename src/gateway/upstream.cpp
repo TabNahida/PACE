@@ -1,0 +1,241 @@
+#include "gateway/upstream.hpp"
+
+#include <pace/runtime/ascii.hpp>
+
+namespace pace::http
+{
+upstream_destination parse_upstream(std::string_view url, const proxy_options& options)
+{
+    if (url.find_first_of("?#") != std::string::npos)
+    {
+        throw std::invalid_argument("upstream base must not contain query/fragment");
+    }
+    auto protocol = upstream_protocol::http1;
+    auto scheme = ascii::to_lower(std::string(url.substr(0, url.find("://"))));
+    std::string normalized;
+    if (scheme == "h2" || scheme == "h2c" || scheme == "h3")
+    {
+        if (!url.substr(scheme.size()).starts_with("://"))
+        {
+            throw std::invalid_argument("upstream requires an absolute URL");
+        }
+        protocol = scheme == "h3" ? upstream_protocol::http3 : upstream_protocol::http2;
+        normalized = (scheme == "h2c" ? "http" : "https") + std::string(url.substr(scheme.size()));
+        url = normalized;
+    }
+#ifndef PACE_HAS_HTTP2
+    if (protocol == upstream_protocol::http2)
+    {
+        throw std::invalid_argument("HTTP/2 upstream requires the HTTP/2 module");
+    }
+#endif
+#ifndef PACE_HAS_HTTP3
+    if (protocol == upstream_protocol::http3)
+    {
+        throw std::invalid_argument("HTTP/3 upstream requires the HTTP/3 module");
+    }
+#endif
+    if (protocol == upstream_protocol::http3 && options.upstream_proxy_protocol)
+    {
+        throw std::invalid_argument("HTTP/3 upstreams cannot carry a TCP PROXY header");
+    }
+    auto target = http_url::parse_url(url);
+#ifndef PACE_HAS_TLS
+    if (target.secure && protocol != upstream_protocol::http3)
+    {
+        throw std::invalid_argument("HTTPS upstream requires the TLS module");
+    }
+#endif
+#ifndef PACE_HAS_DNS
+    if (!target.numeric)
+    {
+        throw std::invalid_argument("hostname upstream requires the DNS module");
+    }
+#endif
+    return {std::move(target), protocol};
+}
+
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+namespace
+{
+template <class Client>
+struct client_api;
+#ifdef PACE_HAS_HTTP2
+template <>
+struct client_api<http2::connection> : http2::connection_access
+{
+    using stream = http2::request_stream;
+};
+#endif
+#ifdef PACE_HAS_HTTP3
+template <>
+struct client_api<http3::connection> : http3::connection_access
+{
+    using stream = http3::request_stream;
+};
+#endif
+} // namespace
+
+upstream_session::upstream_session(multiplex_transport value)
+    : transport(std::move(value))
+{
+}
+
+bool upstream_session::reusable() const
+{
+    return !retired && std::visit([](const auto& client) { return client.is_open(); }, transport);
+}
+
+std::size_t upstream_session::capacity() const
+{
+    return std::visit(
+        []<class Client>(const Client& client) { return client_api<Client>::capacity(client); },
+        transport
+    );
+}
+
+bool upstream_session::extended_connect() const
+{
+    return std::visit(
+        []<class Client>(const Client& client) { return client_api<Client>::extended_connect(client); },
+        transport
+    );
+}
+
+task<void> upstream_session::wait_for_settings()
+{
+    return std::visit([]<class Client>(Client& client) { return client_api<Client>::settings(client); }, transport);
+}
+
+task<response> upstream_session::send(const request& req)
+{
+    return std::visit([&](auto& client) { return client.request(req); }, transport);
+}
+
+task<response> upstream_session::send(
+    const request& req,
+    std::function<task<std::string>()> upload,
+    std::function<task<void>(const response&, body_reader&)> receive,
+    std::function<header_map()> trailers,
+    std::optional<std::size_t> content_length
+)
+{
+    return std::visit(
+        [&]<class Client>(Client& client)
+        {
+            using stream = client_api<Client>::stream;
+            return client.request(
+                req,
+                stream{std::move(upload), std::move(receive), content_length, std::move(trailers)}
+            );
+        },
+        transport
+    );
+}
+
+task<std::pair<response, std::optional<tunnel>>> upstream_session::open_tunnel(const request& req)
+{
+    return std::visit(
+        [&]<class Client>(Client& client) { return client_api<Client>::open_tunnel(client, req); },
+        transport
+    );
+}
+
+void upstream_pool::prune(const proxy_options& options)
+{
+    const auto now = deadline::clock::now();
+    std::size_t idle = 0;
+    std::erase_if(
+        sessions,
+        [&](const auto& session)
+        {
+            return !session->reusable()
+                   || (session->active == 0
+                       && (session->capacity() == 0 || now - session->last_used >= options.idle_timeout
+                           || idle++ >= options.max_idle_connections));
+        }
+    );
+}
+
+task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
+    const proxy_options& options,
+    std::function<task<std::shared_ptr<upstream_session>>()> dial
+)
+{
+    for (;;)
+    {
+        prune(options);
+        for (const auto& session : sessions)
+        {
+            if (session->active < session->capacity())
+            {
+                co_return session;
+            }
+        }
+        if (connecting)
+        {
+            channel<bool> ready(this_context(), 1);
+            const auto position = waiting.insert(waiting.end(), &ready);
+
+            struct remove_waiter
+            {
+                std::list<channel<bool>*>& list;
+                std::list<channel<bool>*>::iterator position;
+
+                remove_waiter(std::list<channel<bool>*>& list, std::list<channel<bool>*>::iterator position)
+                    : list(list)
+                    , position(position)
+                {
+                }
+
+                remove_waiter(const remove_waiter&) = delete;
+                remove_waiter& operator=(const remove_waiter&) = delete;
+
+                ~remove_waiter()
+                {
+                    list.erase(position);
+                }
+            } guard{waiting, position};
+
+            (void)co_await ready.receive();
+            continue;
+        }
+        if (sessions.size() >= options.max_connections)
+        {
+            co_return nullptr;
+        }
+        connecting = true;
+
+        struct finish_dial
+        {
+            upstream_pool& pool;
+
+            explicit finish_dial(upstream_pool& pool)
+                : pool(pool)
+            {
+            }
+
+            finish_dial(const finish_dial&) = delete;
+            finish_dial& operator=(const finish_dial&) = delete;
+
+            ~finish_dial()
+            {
+                pool.connecting = false;
+                for (auto* waiter : pool.waiting)
+                {
+                    waiter->close();
+                }
+            }
+        } guard{*this};
+
+        auto session = co_await dial();
+        if (session->capacity() == 0)
+        {
+            co_return nullptr;
+        }
+        sessions.push_back(session);
+        co_return session;
+    }
+}
+#endif
+} // namespace pace::http

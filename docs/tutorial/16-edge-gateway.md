@@ -119,3 +119,44 @@ Set `http::proxy_options::upstream_proxy_protocol` to `proxy_protocol::version::
 expects a PROXY header. The gateway sends the header before TLS or HTTP and carries TLVs from the trusted
 incoming connection. Use V1 for a peer that only accepts textual headers.
 [Gateway reference](../reference/gateway/README.md) · [TCP listener reference](../reference/net/tcp.md#proxy-protocol)
+
+## Stream requests to HTTP/2 or HTTP/3
+
+Select the upstream protocol with its URL. This route forwards request and response chunks as they arrive.
+It carries gRPC response trailers back to an HTTP/2 client.
+
+```cpp
+http::router api;
+api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
+```
+
+Enable `http2 = true` and `tls = true` in the PACE package. Use `h2c://` for prior-knowledge HTTP/2 over
+TCP. To use an `h3://` upstream, enable `http3 = true` and `quic_backend = "native"`. For local certificates
+signed by a private CA, pass its PEM file in `http::proxy_options::upstream_ca_file`.
+
+## Serve SOCKS5 and HTTP on one port
+
+Enable `proxy = true` and include `<pace/gateway.hpp>`. Keep the bound listener from the earlier example and
+replace its serving task with this call inside the task group.
+
+```cpp
+proxy::server_options socks;
+socks.authorize = [](const proxy::access_request& request)
+{
+    return proxy::access_decision{
+        .allow = request.cmd == proxy::command::connect && request.target.host == "127.0.0.1"
+    };
+};
+(void)group.spawn(http::serve_gateway(gateway, edge, {}, socks));
+```
+
+Pass a configured TLS server context in `http::gateway_options::tls` to offer HTTPS and HTTP/2 with ALPN.
+For HTTP/3 ingress, give the same router to `http3::serve()` on a UDP listener.
+
+## Route encrypted ClientHello traffic
+
+Set `gateway_options::ech` to the frontend's ECH keys and backend entries. Give each inner name or wildcard
+the TCP endpoint of its TLS backend. A backend handling inner ClientHello messages uses
+`tls::config::ech_backend = true` and accepts traffic only from the frontend. Add a route for the public name
+to a backend with its certificate and current retry configs. When that listener expects an incoming PROXY
+header, set the version on its backend entry. [Gateway reference](../reference/gateway/README.md#split-mode-ech)

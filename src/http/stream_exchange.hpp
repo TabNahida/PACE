@@ -6,6 +6,15 @@
 
 namespace pace::http
 {
+inline tunnel require_open_tunnel(std::optional<tunnel>&& stream)
+{
+    if (!stream)
+    {
+        throw protocol_error("CONNECT completed without a tunnel");
+    }
+    return std::move(stream).value();
+}
+
 // One owner coroutine drives the protocol. The handler signals it after consuming input or publishing output.
 // Backends release an output chunk once the transport no longer needs to borrow its storage.
 struct stream_exchange
