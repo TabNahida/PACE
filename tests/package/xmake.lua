@@ -1,6 +1,6 @@
 -- An application that installs PACE through packages/p/pace, as the install guide describes.
 -- PACE_PACKAGE_SOURCEDIR builds the checked-out commit; PACE_PACKAGE_CONFIGS selects modules, for
--- example "tls=true,dns=true,quic_backend=native".
+-- example "tls=true,dns=true,quic=true".
 set_project("pace_package_consumer")
 set_languages("cxx20")
 add_rules("mode.release")

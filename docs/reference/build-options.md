@@ -29,12 +29,9 @@ target("app")
 | `dns` | `false` | Native asynchronous DNS; the URL clients then resolve host names |
 | `proxy` | `false` | SOCKS5 server and outbound proxy chains, enables DNS |
 | `socks5_gssapi` | `false` | Enables the proxy with system Kerberos GSS-API or SSPI |
-| `quic` | `false` | QUIC |
-| `quic_backend` | `"ngtcp2"` | `"ngtcp2"`, `"openssl"` or `"native"`; Windows needs `"native"` |
+| `quic` | `false` | QUIC, enables PACE TLS |
 | `http2` | `false` | HTTP/2 |
-| `http2_backend` | `"native"` | HTTP/2 engine, `"native"` or `"nghttp2"` |
 | `http3` | `false` | HTTP/3, enables QUIC |
-| `http3_backend` | `"native"` | HTTP/3 engine, `"native"` or `"nghttp3"` |
 | `crypto` | `"openssl"` | `"openssl"` or `"aws-lc"` |
 | `certificate_compression` | `"none"` | `"zlib"` or `"brotli"` for native TLS 1.3 |
 | `uring` | `false` | Linux io_uring readiness backend |
@@ -51,7 +48,7 @@ Windows. xmake's own repository still serves the 0.6 releases; the 1.0 recipe mo
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.
 
-Encrypted DNS requires `dns = true` and native TLS, enabled by `native_tls = true` or native QUIC.
+Encrypted DNS requires `dns = true` and native TLS, enabled by `native_tls = true` or QUIC.
 DoH adds `http2 = true, tls = true` or `http3 = true` (`PACE_HAS_DOH`). DoQ adds QUIC (`PACE_HAS_DOQ`).
 The unified client uses HTTP/3 discovery when both HTTP/3 and TCP TLS are built. Add `dns = true` to
 discover HTTP/3 and TCP routes through HTTPS records. Native QUIC TLS can inherit supported TCP TLS
@@ -75,7 +72,7 @@ The build is described in these files:
 
 | File | Contents |
 |:--|:--|
-| [`xmake.lua`](../../xmake.lua) | Project, language standard, the Windows QUIC check, sanitizer and fuzz flags, the includes below |
+| [`xmake.lua`](../../xmake.lua) | Project, language standard, sanitizer and fuzz flags, the includes below |
 | [`xmake/options.lua`](../../xmake/options.lua) | The library options |
 | [`xmake/packages.lua`](../../xmake/packages.lua) | Pinned third-party packages |
 | [`xmake/targets.lua`](../../xmake/targets.lua) | One library target per module, and the aggregate `pace` |
@@ -96,12 +93,9 @@ third-party library; each optional module adds only its own packages.
 | `--tls=y/n` | `n` | TLS and HTTPS with OpenSSL (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `--native_tls=y/n` | `n` | Native TLS 1.2/1.3 (`pace_tls_native`). With `--dns=y`, also enables DNS over TLS |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
-| `--quic=y/n` | `n` | QUIC (`pace_quic`) |
-| `--quic_backend=ngtcp2/openssl/native` | `ngtcp2` | Select ngtcp2, OpenSSL QUIC, or the PACE transport with PACE TLS 1.3 |
+| `--quic=y/n` | `n` | QUIC (`pace_quic`), enables PACE TLS |
 | `--http2=y/n` | `n` | HTTP/2 (`pace_http2`); HTTPS needs `--tls=y` as well |
-| `--http2_backend=native/nghttp2` | `native` | HTTP/2 engine |
 | `--http3=y/n` | `n` | HTTP/3 (`pace_http3`), enables QUIC |
-| `--http3_backend=native/nghttp3` | `native` | HTTP/3 engine |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ language standard |
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
 | `--sanitizers=y/n` | `n` | AddressSanitizer and UndefinedBehaviorSanitizer |
@@ -110,15 +104,10 @@ third-party library; each optional module adds only its own packages.
 | `--fuzz=none/libfuzzer/replay` | `none` | Fuzz targets |
 | `--header_check=y/n` | `n` | Compile every public header on its own |
 
-Each enabled module defines `PACE_HAS_<MODULE>` (`PACE_HAS_HTTP1`, `PACE_HAS_WEBSOCKET`, `PACE_HAS_TLS`,
-`PACE_HAS_DNS`, `PACE_HAS_QUIC`, `PACE_HAS_HTTP2`, `PACE_HAS_HTTP3`) for every target that depends on it; the
-ngtcp2 backend also defines `PACE_QUIC_NGTCP2`, and the native backend defines `PACE_QUIC_NATIVE`. Do not define these macros yourself: they must come from the
-build of the library. Combining `--dns=y` and `--native_tls=y` enables `PACE_HAS_DNS_ENCRYPTED` for
-consumers of `pace_dns_encrypted` or `pace`. This combination supports both OpenSSL and AWS-LC crypto providers.
-[DNS over TLS reference](dns/README.md#dns-over-tls)
-
-On Windows or MinGW, select `--quic_backend=native` with `--quic=y` or `--http3=y`. The native engine enables
-PACE TLS 1.3 and uses the selected `--crypto=openssl/aws-lc` provider. See [platform support](platform-support.md).
+Each enabled module defines `PACE_HAS_<MODULE>` for dependent targets, including `PACE_HAS_QUIC`,
+`PACE_HAS_HTTP2` and `PACE_HAS_HTTP3`. Enabling `--quic=y` or `--http3=y` builds PACE TLS 1.3 with the
+selected OpenSSL or AWS-LC provider. Enabling DNS and PACE TLS defines `PACE_HAS_DNS_ENCRYPTED`.
+See [platform support](platform-support.md) and the [DNS over TLS reference](dns/README.md#dns-over-tls).
 
 To build only the runtime and networking, turn off the modules that are on by default:
 
@@ -138,16 +127,12 @@ xmake fetches these pinned versions the first time an option needs them, which c
 
 | Package | Version | Needed by |
 |:--|:--|:--|
-| OpenSSL | 3.5.7 | `--tls`, `--quic`, `--http3` |
-| ngtcp2 | 1.26.0 | `--quic` / `--http3` with `--quic_backend=ngtcp2` |
-| nghttp2 | 1.70.0 | `--http2=y --http2_backend=nghttp2` |
-| nghttp3 | 1.18.0 | `--http3` with `--http3_backend=nghttp3` |
+| OpenSSL, AWS-LC | 3.5.7, 5.12.0 | Provider for `tls` and PACE TLS, selected by `crypto` |
 | liburing | 2.12 | `--uring` on Linux |
 | doctest | 2.5.3 | `--tests` (test executables only) |
 | Asio, libuv | 1.34.2, 1.52.1 | `--benchmarks` (comparison benchmarks only) |
 
-Windows ARM64 and FreeBSD use repository-local package definitions for OpenSSL and ngtcp2 respectively
-(`packages/p/pace-openssl3-arm64/xmake.lua`, `packages/p/pace-ngtcp2-bsd/xmake.lua`); see
+Windows ARM64 uses a repository-local OpenSSL package definition. See
 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.md).
 
 ## Targets
@@ -162,10 +147,10 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_tls` | static | TLS streams | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS resolver | `pace_net` | — |
 | `pace_dns_encrypted` | static | DoT, DoH and DoQ clients | `pace_dns`, `pace_tls_native`, and the enabled HTTP/2 + TLS, HTTP/3 or QUIC transport | — |
-| `pace_quic` | static | QUIC (one backend) | `pace_net` | Native uses `pace_tls_native` and `pace_crypto`. The other backends use OpenSSL and optionally ngtcp2 |
+| `pace_quic` | static | QUIC | `pace_net`, `pace_tls_native` | — |
 | `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
-| `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | `http2_backend = "nghttp2"` |
-| `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | `http3_backend = "nghttp3"` |
+| `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
+| `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | — |
 | `pace_websocket` | static | WebSocket | `pace_net`, and `pace_tls`, `pace_http2` when enabled | — |
 | `pace` | header-only | Every enabled module, and `<pace/pace.hpp>` | all of the above that are enabled | — |
 | `pace_module` | static | C++ named modules (with `--modules=y`) | `pace` | — |

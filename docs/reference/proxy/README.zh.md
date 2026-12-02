@@ -1,4 +1,4 @@
-<!-- source-hash: 389febfb6dd7 -->
+<!-- source-hash: 948defabbcd6 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -117,6 +117,8 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 
 `chain::associate(target)` 可在末跳 HTTPS 代理上建立 CONNECT-UDP 隧道，也可使用单独的
 `masque://` 跳点（HTTP/3，默认端口 443）。可通过前置 TCP 跳点连接末跳 HTTPS 代理。
+`chain::quic_trust` 可借用 ALPN 为 `h3` 的 `tls::config` 配置 MASQUE 的信任策略。
+`chain::quic_transport` 设置外层 MASQUE 连接的传输选项。
 对于 SOCKS 链路，`associate(target)` 和 `associate()` 都建立 UDP ASSOCIATE 链路。CONNECT-UDP
 关联同样支持 `send_to`、`receive_from` 和 `close`，调用 `send_to` 时须指定原目标。
 `max_payload_size()` 返回隧道上限，发送超限时抛出 `std::length_error`。

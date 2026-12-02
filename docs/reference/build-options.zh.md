@@ -1,4 +1,4 @@
-<!-- source-hash: 5b2c68dea530 -->
+<!-- source-hash: 43ae19068989 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -30,12 +30,9 @@ target("app")
 | `dns` | `false` | 自研异步 DNS；URL 客户端随之支持主机名解析 |
 | `proxy` | `false` | SOCKS5 服务端与出站代理链，自动启用 DNS |
 | `socks5_gssapi` | `false` | 启用代理及系统 Kerberos GSS-API / SSPI |
-| `quic` | `false` | QUIC |
-| `quic_backend` | `"ngtcp2"` | `"ngtcp2"`、`"openssl"` 或 `"native"`；Windows 上必须用 `"native"` |
+| `quic` | `false` | QUIC，启用 PACE TLS |
 | `http2` | `false` | HTTP/2 |
-| `http2_backend` | `"native"` | HTTP/2 引擎，可选 `"native"` 或 `"nghttp2"` |
 | `http3` | `false` | HTTP/3；会启用 QUIC |
-| `http3_backend` | `"native"` | HTTP/3 引擎，可选 `"native"` 或 `"nghttp3"` |
 | `crypto` | `"openssl"` | `"openssl"` 或 `"aws-lc"` |
 | `certificate_compression` | `"none"` | 自研 TLS 1.3 证书压缩：`"zlib"` 或 `"brotli"` |
 | `uring` | `false` | Linux io_uring 就绪通知后端 |
@@ -50,7 +47,7 @@ target("app")
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
 
-加密 DNS 需要 `dns = true` 和自研 TLS，后者可由 `native_tls = true` 或自研 QUIC 启用。
+加密 DNS 需要 `dns = true` 和自研 TLS，后者可由 `native_tls = true` 或 QUIC 启用。
 DoH 还需要 `http2 = true, tls = true` 或 `http3 = true`（`PACE_HAS_DOH`），DoQ 还需要 QUIC（`PACE_HAS_DOQ`）。
 同时编译 HTTP/3 和 TCP TLS 时，统一客户端支持 HTTP/3 发现。启用 `dns = true` 可通过 HTTPS 记录发现
 HTTP/3 和 TCP 路径。原生 QUIC TLS 可以继承受支持的 TCP TLS 策略，并应用 DNS 提供的 ECH。
@@ -73,7 +70,7 @@ xmake test -v
 
 | 文件 | 内容 |
 |:--|:--|
-| [`xmake.lua`](../../xmake.lua) | 项目、语言标准、Windows QUIC 检查、sanitizer 与 fuzz 编译标志，以及对下列文件的引入 |
+| [`xmake.lua`](../../xmake.lua) | 项目、语言标准、sanitizer 与 fuzz 编译标志，以及对下列文件的引入 |
 | [`xmake/options.lua`](../../xmake/options.lua) | 库的选项 |
 | [`xmake/packages.lua`](../../xmake/packages.lua) | 固定版本的第三方包 |
 | [`xmake/targets.lua`](../../xmake/targets.lua) | 每个模块一个库目标，以及聚合目标 `pace` |
@@ -94,12 +91,9 @@ xmake test -v
 | `--tls=y/n` | `n` | 基于 OpenSSL 的 TLS 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `--native_tls=y/n` | `n` | 原生 TLS 1.2/1.3（`pace_tls_native`）；与 `--dns=y` 同时启用时提供 DNS over TLS |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
-| `--quic=y/n` | `n` | QUIC（`pace_quic`） |
-| `--quic_backend=ngtcp2/openssl/native` | `ngtcp2` | 选择 ngtcp2、OpenSSL QUIC，或基于 PACE TLS 1.3 的自研传输层 |
+| `--quic=y/n` | `n` | QUIC（`pace_quic`），启用 PACE TLS |
 | `--http2=y/n` | `n` | HTTP/2（`pace_http2`）；HTTPS 还需要 `--tls=y` |
-| `--http2_backend=native/nghttp2` | `native` | HTTP/2 引擎 |
 | `--http3=y/n` | `n` | HTTP/3（`pace_http3`）；会启用 QUIC |
-| `--http3_backend=native/nghttp3` | `native` | HTTP/3 引擎 |
 | `--cxxstandard=cxx20/cxx23/cxxlatest` | `cxx20` | C++ 语言标准 |
 | `--modules=y/n` | `n` | 构建 C++ 命名模块（`pace_module`） |
 | `--sanitizers=y/n` | `n` | AddressSanitizer 与 UndefinedBehaviorSanitizer |
@@ -108,14 +102,10 @@ xmake test -v
 | `--fuzz=none/libfuzzer/replay` | `none` | fuzz 目标 |
 | `--header_check=y/n` | `n` | 单独编译每个公共头文件 |
 
-每个启用的模块会为所有依赖它的目标定义 `PACE_HAS_<MODULE>`（`PACE_HAS_HTTP1`、`PACE_HAS_WEBSOCKET`、
-`PACE_HAS_TLS`、`PACE_HAS_DNS`、`PACE_HAS_QUIC`、`PACE_HAS_HTTP2`、`PACE_HAS_HTTP3`）；ngtcp2 后端还定义
-`PACE_QUIC_NGTCP2`，自研后端定义 `PACE_QUIC_NATIVE`。不要自己定义这些宏：它们必须来自库的构建。同时启用 `--dns=y` 和 `--native_tls=y` 时，依赖
-`pace_dns_encrypted` 或 `pace` 的目标可使用 `PACE_HAS_DNS_ENCRYPTED`。此组合支持 OpenSSL 与 AWS-LC 密码学后端。
-参见 [DNS over TLS 参考](dns/README.zh.md#dns-over-tls)。
-
-Windows 或 MinGW 上请同时指定 `--quic_backend=native` 和 `--quic=y` 或 `--http3=y`。自研引擎启用 PACE TLS 1.3，
-使用 `--crypto=openssl/aws-lc` 指定的密码学提供方。见[平台支持](platform-support.zh.md)。
+每个启用的模块会为依赖它的目标定义 `PACE_HAS_<MODULE>`，如 `PACE_HAS_QUIC`、`PACE_HAS_HTTP2` 和
+`PACE_HAS_HTTP3`。`--quic=y` 或 `--http3=y` 会启用 PACE TLS 1.3，使用 `--crypto` 指定的 OpenSSL 或
+AWS-LC。启用 DNS 和 PACE TLS 时会提供 `PACE_HAS_DNS_ENCRYPTED`。
+参见[平台支持](platform-support.zh.md)和 [DNS over TLS 参考](dns/README.zh.md#dns-over-tls)。
 
 只构建运行时和网络时，关闭默认开启的模块：
 
@@ -135,16 +125,12 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 
 | 包 | 版本 | 使用者 |
 |:--|:--|:--|
-| OpenSSL | 3.5.7 | `--tls`、`--quic`、`--http3` |
-| ngtcp2 | 1.26.0 | `--quic_backend=ngtcp2` 时的 `--quic` / `--http3` |
-| nghttp2 | 1.70.0 | `--http2=y --http2_backend=nghttp2` |
-| nghttp3 | 1.18.0 | `--http3` 且 `--http3_backend=nghttp3` |
+| OpenSSL、AWS-LC | 3.5.7、5.12.0 | `tls` 和 PACE TLS 的密码学提供方，由 `crypto` 选择 |
 | liburing | 2.12 | Linux 上的 `--uring` |
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
 
-Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定义（`packages/p/pace-openssl3-arm64/xmake.lua`、
-`packages/p/pace-ngtcp2-bsd/xmake.lua`）；见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
+Windows ARM64 使用仓库内的 OpenSSL 包定义。参见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
 
 ## 目标
 
@@ -158,10 +144,10 @@ Windows ARM64 和 FreeBSD 分别为 OpenSSL 和 ngtcp2 使用仓库内的包定�
 | `pace_tls` | static | TLS 流 | `pace_net` | OpenSSL |
 | `pace_dns` | static | DNS 解析器 | `pace_net` | — |
 | `pace_dns_encrypted` | static | DoT、DoH 和 DoQ 客户端 | `pace_dns`、`pace_tls_native`，以及已启用的 HTTP/2 + TLS、HTTP/3 或 QUIC 传输 | — |
-| `pace_quic` | static | QUIC（一个后端） | `pace_net` | 自研后端依赖 `pace_tls_native` 与 `pace_crypto`；其他后端依赖 OpenSSL，ngtcp2 后端另加 ngtcp2 |
+| `pace_quic` | static | QUIC | `pace_net`、`pace_tls_native` | — |
 | `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
-| `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | `http2_backend = "nghttp2"` |
-| `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | `http3_backend = "nghttp3"` |
+| `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
+| `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | — |
 | `pace_websocket` | static | WebSocket | `pace_net`，启用时加 `pace_tls`、`pace_http2` | — |
 | `pace` | 仅头文件 | 所有启用的模块，以及 `<pace/pace.hpp>` | 上述已启用的全部目标 | — |
 | `pace_module` | static | C++ 命名模块（`--modules=y` 时） | `pace` | — |

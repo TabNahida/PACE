@@ -55,7 +55,7 @@ struct mtu_discovery
         complete
     };
     phase state = phase::idle;
-    std::size_t current = base_mtu, target = base_mtu, upper{}, ceiling{};
+    std::size_t current = base_mtu, target = base_mtu, upper{}, ceiling{}, first_probe{};
     static constexpr unsigned max_probes = 3;
     std::optional<std::uint64_t> packet_number;
     std::size_t smallest_loss{};
@@ -63,30 +63,37 @@ struct mtu_discovery
     stamp due = never;
 };
 
-struct configuration
+enum class role
 {
-    tls::config settings;
-    role mode{};
-    std::vector<std::uint32_t> versions{wire::v1, wire::v2};
-    std::uint32_t initial_version = wire::v1;
-    std::size_t datagram_limit = 65527;
-    std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
-    std::optional<std::uint32_t> initial_max_path_id;
-    bool retry = false, disable_migration = false;
-    trace::qlog log_destination;
-    std::chrono::milliseconds idle_timeout{30000};
+    client,
+    server
+};
+
+struct token_cache
+{
     using cache_key = std::tuple<std::string, std::uint16_t, std::uint32_t, std::string, std::uint32_t>;
     std::mutex mutex;
     std::map<cache_key, buffer> cached_tokens;
 
-    configuration(tls::config cfg, role value)
-        : settings(std::move(cfg))
-        , mode(value)
-    {
-    }
-
     buffer take_token(const cache_key&);
     void save_token(cache_key, bytes);
+};
+
+struct configuration
+{
+    tls::config settings;
+    role mode;
+    std::vector<std::uint32_t> versions;
+    std::uint32_t initial_version;
+    std::size_t datagram_limit;
+    std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
+    std::optional<std::uint32_t> initial_max_path_id;
+    bool retry, disable_migration;
+    trace::qlog log_destination;
+    std::chrono::milliseconds idle_timeout;
+    std::shared_ptr<token_cache> tokens;
+
+    configuration(tls::config cfg, role value, const transport_options& options = {});
 };
 
 struct guard
@@ -563,7 +570,7 @@ struct connection_state
     std::uint32_t version{}, chosen{}, negotiated_retry{};
     std::string peer_name;
 
-    configuration::cache_key token_key() const
+    token_cache::cache_key token_key() const
     {
         return {peer.address, peer.port, peer.scope_id, peer_name, version};
     }

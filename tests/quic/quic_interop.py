@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run real QUIC exchanges between binaries built with different backends."""
+"""Run real QUIC exchanges between endpoint processes."""
 import argparse
 from pathlib import Path
 import selectors
@@ -117,10 +117,11 @@ def exchange(server_binary: Path, client_binary: Path, scenario: str, impair: bo
         output, error = server.communicate(timeout=30)
         if server.returncode:
             raise RuntimeError(f"QUIC server failed: {output}\n{error}")
-    finally:
+    except Exception as error:
         if server.poll() is None:
             server.kill()
-        server.communicate()
+        output, diagnostic = server.communicate()
+        raise RuntimeError(f"QUIC {scenario} exchange failed: {error}\n{output}{diagnostic}") from error
 
 
 def main() -> None:

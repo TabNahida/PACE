@@ -1,5 +1,5 @@
 #pragma once
-#ifdef PACE_QUIC_NATIVE
+#ifdef PACE_HAS_QUIC
 #include <pace/crypto/provider.hpp>
 #include <pace/net/udp.hpp>
 #include <pace/quic/congestion.hpp>

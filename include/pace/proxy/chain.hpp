@@ -38,8 +38,10 @@ public:
     /// Optional CONNECT-UDP URI template path and query. Empty uses the well-known path.
     std::string connect_udp_path{};
 #ifdef PACE_HAS_HTTP3
-    /// Trust configuration for masque:// hops. Null uses verified system trust.
-    const quic::context* quic_trust = nullptr;
+    /// TLS configuration for masque:// hops. Use ALPN {"h3"}. Null uses verified system trust.
+    const tls::config* quic_trust = nullptr;
+    /// Transport settings for the outer MASQUE connection.
+    quic::transport_options quic_transport;
 #endif
     /// Borrow until every operation using the chain completes. Null uses verified system trust.
     const tls::context* trust = nullptr;

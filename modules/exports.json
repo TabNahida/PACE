@@ -869,63 +869,51 @@
       "exports": [
         {
           "name": "pace::quic::basic_connection",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::basic_endpoint",
-          "requires": "PACE_QUIC_NATIVE"
-        },
-        {
-          "name": "pace::quic::ecn_state",
-          "requires": "PACE_QUIC_NATIVE"
-        },
-        {
-          "name": "pace::quic::path_statistics",
-          "requires": "PACE_QUIC_NATIVE"
-        },
-        {
-          "name": "pace::quic::transport_statistics",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::bbr_v1",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::clock",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::controller",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::cubic",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::new_reno",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::sample",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cc::select",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cid::lb_config",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cid::quic_lb",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::cid::random",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::connect",
@@ -936,20 +924,20 @@
           "requires": null
         },
         {
-          "name": "pace::quic::context",
+          "name": "pace::quic::default_policies",
           "requires": null
         },
         {
-          "name": "pace::quic::default_policies",
-          "requires": "PACE_QUIC_NATIVE"
+          "name": "pace::quic::ecn_state",
+          "requires": null
         },
         {
           "name": "pace::quic::io::injected",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::io::udp_socket",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::listen",
@@ -961,23 +949,23 @@
         },
         {
           "name": "pace::quic::path::standard",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
-          "name": "pace::quic::role",
+          "name": "pace::quic::path_statistics",
           "requires": null
         },
         {
           "name": "pace::quic::sched::min_rtt",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::sched::path_candidate",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::sched::primary_backup",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::stream",
@@ -989,19 +977,27 @@
         },
         {
           "name": "pace::quic::testing::simulator",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::trace::none",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::trace::qlog",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
         },
         {
           "name": "pace::quic::transform::identity",
-          "requires": "PACE_QUIC_NATIVE"
+          "requires": null
+        },
+        {
+          "name": "pace::quic::transport_options",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::transport_statistics",
+          "requires": null
         }
       ]
     },

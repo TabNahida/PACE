@@ -72,7 +72,9 @@ int main()
             (void)pace::dns::error_category();
 #endif
 #ifdef PACE_HAS_QUIC
-            pace::quic::context quic(pace::quic::role::client);
+            pace::quic::transport_options transport;
+            transport.set_idle_timeout(std::chrono::seconds(20));
+            pace::quic::connection quic(io, pace::tls::config{}, transport);
 #endif
 #ifdef PACE_HAS_HTTP2
             pace::http2::limits h2;

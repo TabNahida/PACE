@@ -29,11 +29,8 @@ package("pace")
     add_configs("proxy", {description = "SOCKS5 and outbound proxy chains.", default = false, type = "boolean"})
     add_configs("socks5_gssapi", {description = "SOCKS5 GSS-API.", default = false, type = "boolean"})
     add_configs("quic", {description = "QUIC (http3 enables it too).", default = false, type = "boolean"})
-    add_configs("quic_backend", {description = "QUIC transport; native also runs on Windows.", default = "ngtcp2", values = {"ngtcp2", "openssl", "native"}})
     add_configs("http2", {description = "HTTP/2.", default = false, type = "boolean"})
-    add_configs("http2_backend", {description = "HTTP/2 engine.", default = "native", values = {"native", "nghttp2"}})
     add_configs("http3", {description = "HTTP/3.", default = false, type = "boolean"})
-    add_configs("http3_backend", {description = "HTTP/3 engine.", default = "native", values = {"native", "nghttp3"}})
     add_configs("crypto", {description = "Cryptographic provider.", default = "openssl", values = {"openssl", "aws-lc"}})
     add_configs("certificate_compression", {description = "Native TLS 1.3 certificate compression codec.", default = "none", values = {"none", "zlib", "brotli"}})
     add_configs("uring", {description = "Linux io_uring readiness backend.", default = false, type = "boolean"})
@@ -42,18 +39,8 @@ package("pace")
 
     on_load(function (package)
         local quic = package:config("quic") or package:config("http3")
-        local native_quic = quic and package:config("quic_backend") == "native"
-        local native_tls = package:config("native_tls") or native_quic
-        local crypto = package:config("tls") or native_tls or quic
-        if quic and not native_quic then
-            if package:is_plat("windows", "mingw") then
-                raise("package(pace): ngtcp2 and OpenSSL QUIC need a POSIX platform; set quic_backend = \"native\"")
-            end
-            if package:config("crypto") == "aws-lc" then
-                raise("package(pace): ngtcp2 and OpenSSL QUIC need OpenSSL; set quic_backend = \"native\" for AWS-LC")
-            end
-        end
-
+        local native_tls = package:config("native_tls") or quic
+        local crypto = package:config("tls") or native_tls
         if crypto then
             if package:config("crypto") == "aws-lc" then
                 package:add("deps", "aws-lc v5.12.0", {system = false})
@@ -62,19 +49,6 @@ package("pace")
             else
                 package:add("deps", "openssl3 3.5.7")
             end
-        end
-        if quic and not native_quic and (package:config("quic_backend") == "ngtcp2" or native_tls) then
-            if package:is_plat("bsd") then
-                package:add("deps", "pace-ngtcp2-bsd 1.26.0", {configs = {openssl = "openssl3"}})
-            else
-                package:add("deps", "ngtcp2 1.26.0", {configs = {openssl = "openssl3"}})
-            end
-        end
-        if package:config("http2") and package:config("http2_backend") == "nghttp2" then
-            package:add("deps", "nghttp2 1.70.0")
-        end
-        if package:config("http3") and package:config("http3_backend") == "nghttp3" then
-            package:add("deps", "nghttp3 v1.18.0")
         end
         if package:config("uring") then
             assert(package:is_plat("linux"), "package(pace): uring requires Linux")
@@ -125,11 +99,6 @@ package("pace")
             end
         end
         package:add("links", "pace_http", "pace_net", "pace_runtime")
-        if quic and package:config("quic_backend") == "ngtcp2" then
-            package:add("defines", "PACE_QUIC_NGTCP2")
-        elseif native_quic then
-            package:add("defines", "PACE_QUIC_NATIVE")
-        end
         if package:config("socks5_gssapi") then
             package:add("defines", "PACE_HAS_SOCKS5_GSSAPI")
             if package:is_plat("macosx") then package:add("frameworks", "GSS")
@@ -172,7 +141,7 @@ package("pace")
             components = false,
             scaling = false,
         }
-        for _, name in ipairs({"http_client", "http1", "websocket", "tls", "native_tls", "dns", "quic", "quic_backend", "http2", "http2_backend", "http3", "http3_backend",
+        for _, name in ipairs({"http_client", "http1", "websocket", "tls", "native_tls", "dns", "quic", "http2", "http3",
                                "proxy", "socks5_gssapi", "crypto", "certificate_compression", "uring", "modules", "profiling"}) do
             configs[name] = package:config(name)
         end
@@ -188,7 +157,8 @@ package("pace")
                 app.get("/", [] { return pace::http::text("ok"); });
             #endif
             #ifdef PACE_HAS_QUIC
-                pace::quic::context context;
+                pace::io_context io;
+                pace::quic::connection quic(io, pace::tls::config{});
             #endif
             }
         ]]}, {configs = {languages = "c++20"}, includes = "pace/pace.hpp"}))

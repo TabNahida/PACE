@@ -31,7 +31,12 @@ class connection_error : public http::protocol_error
 {
 public:
     std::uint64_t code;
-    connection_error(std::uint64_t value, const char* message);
+
+    connection_error(std::uint64_t value, const char* message)
+        : http::protocol_error(message)
+        , code(value)
+    {
+    }
 };
 
 struct stream_error
@@ -92,7 +97,6 @@ public:
     std::size_t read(stream_id, std::string_view, bool fin);
     output write();
     void advance(stream_id, std::size_t);
-    void acknowledge(stream_id, std::uint64_t);
     void resume(stream_id);
     void block(stream_id, bool);
     bool control_pending() const;

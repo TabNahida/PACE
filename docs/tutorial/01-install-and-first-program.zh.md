@@ -1,4 +1,4 @@
-<!-- source-hash: 7a887301cc24 -->
+<!-- source-hash: dc082a5cf0be -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
@@ -111,7 +111,7 @@ curl --data-binary hello http://127.0.0.1:8080/echo
 add_requires("pace", {configs = {tls = true, dns = true}})
 ```
 
-修改 config 后要重新配置再构建；xmake 会安装与之匹配的一份包。包含 `<pace/pace.hpp>` 可使用所有已启用的模块，也可以只包含某个模块的伞头，例如 `<pace/http1.hpp>`。启用某个模块的 config，在适用时也会把它接入 HTTP/1：`dns = true` 后 URL 客户端可以使用主机名，`tls = true` 后可以使用 `https://`。启用 `http2 = true` 后，HTTPS 客户端可以协商 HTTP/2。第一次构建需要 OpenSSL、nghttp3 等第三方库的配置时，xmake 会下载相应依赖。Windows 上的 QUIC 和 HTTP/3 需要 `quic_backend = "native"`。`{http1 = false, websocket = false}` 得到只含运行时、TCP/UDP 和共享 HTTP 类型的包，不依赖任何可选库。
+修改 config 后要重新配置再构建；xmake 会安装与之匹配的一份包。包含 `<pace/pace.hpp>` 可使用所有已启用的模块，也可以只包含某个模块的伞头，例如 `<pace/http1.hpp>`。启用某个模块的 config，在适用时也会把它接入 HTTP/1：`dns = true` 后 URL 客户端可以使用主机名，`tls = true` 后可以使用 `https://`。启用 `http2 = true` 后，HTTPS 客户端可以协商 HTTP/2。第一次构建需要 OpenSSL 等第三方库的配置时，xmake 会下载相应依赖。QUIC 和 HTTP/3 会自动启用 PACE TLS。`{http1 = false, websocket = false}` 得到只含运行时、TCP/UDP 和共享 HTTP 类型的包，不依赖任何可选库。
 
 [构建选项](../reference/build-options.zh.md#包-config)列出了所有 config。
 

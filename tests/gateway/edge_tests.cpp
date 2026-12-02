@@ -1054,14 +1054,18 @@ TEST_CASE("pooled HTTP/3 reuses a SOCKS UDP association")
         [](io_context& io) -> task<void>
         {
             const auto certs = test::certificates();
-            quic::context server(quic::role::server);
-            server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            server.set_alpn_protocols({"h3"});
+            tls::config server;
+            server.identity = pace::crypto::credentials::from_pem_files(
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            server.alpn = {"h3"};
             auto origin = quic::listen(io, {"127.0.0.1", 0}, server);
             tcp::listener socks(io, {"127.0.0.1", 0});
-            quic::context trust(quic::role::client);
-            trust.set_alpn_protocols({"h3"});
-            trust.load_verify_file((certs / "ca.pem").string());
+            tls::config trust;
+            trust.alpn = {"h3"};
+            trust.trust =
+                pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
             int associations = 0;
             proxy::server_options options;
             options.authorize = [&](const proxy::access_request& request)
@@ -1080,7 +1084,7 @@ TEST_CASE("pooled HTTP/3 reuses a SOCKS UDP association")
                     const proxy::chain route({socks_url(socks)});
                     h::client client(
                         io,
-                        {.version = h::protocol::http3, .quic_config = std::move(trust), .proxy = route}
+                        {.version = h::protocol::http3, .http3_tls = std::move(trust), .proxy = route}
                     );
                     const auto address = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port);
                     for (int i = 0; i < 2; ++i)

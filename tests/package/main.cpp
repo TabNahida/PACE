@@ -49,7 +49,8 @@ int main()
     ++steps;
 #endif
 #ifdef PACE_HAS_QUIC
-    pace::quic::context quic_context;
+    pace::io_context quic_io;
+    pace::quic::connection quic(quic_io, pace::tls::config{});
     ++steps;
 #endif
 #ifdef PACE_HAS_HTTP2

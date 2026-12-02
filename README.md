@@ -94,11 +94,11 @@ way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 | [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | runtime | always | PACE: TCP, UDP |
 | [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | net | `tls = true` | OpenSSL 3 |
 | [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | net | `dns = true` | PACE |
-| [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | net | `quic = true` | PACE native, ngtcp2 or OpenSSL QUIC |
+| [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | net, PACE TLS | `quic = true` | PACE |
 | [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | runtime | with any HTTP | PACE: messages, routing |
 | [HTTP/1.1](docs/reference/http1/README.md) | `<pace/http1.hpp>` | net, http | `http1`, default on | PACE |
-| [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | net, http | `http2 = true` | PACE native or nghttp2 |
-| [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | PACE or nghttp3 |
+| [HTTP/2](docs/reference/http2/README.md) | `<pace/http2.hpp>` | net, http | `http2 = true` | PACE |
+| [HTTP/3](docs/reference/http3/README.md) | `<pace/http3.hpp>` | quic, http | `http3 = true` | PACE |
 | [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
 | [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: static files, reverse proxy, cache, balancing |
 

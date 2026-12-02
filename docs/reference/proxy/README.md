@@ -136,6 +136,8 @@ the operation. TCP permits one reader and one writer. A TLS tunnel serializes op
 
 `chain::associate(target)` uses CONNECT-UDP for a final HTTPS hop, or for a standalone
 `masque://` hop (HTTP/3, default port 443). Earlier TCP hops can reach the final HTTPS proxy.
+Set `chain::quic_trust` to a borrowed `tls::config` with ALPN `h3` to configure MASQUE trust.
+`chain::quic_transport` holds the transport options for the outer MASQUE connection.
 For SOCKS chains, `associate(target)` and `associate()` both open a UDP ASSOCIATE chain. A CONNECT-UDP
 association preserves `send_to`, `receive_from`, and `close`, and `send_to` requires the original target.
 `max_payload_size()` reports the tunnel's limit and oversize sends throw `std::length_error`.

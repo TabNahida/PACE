@@ -14,10 +14,15 @@
 
 namespace pace::http3
 {
-task<quic::connection> connect_url(io_context& io, const quic::context& trust, const http::http_url::destination& url)
+task<quic::connection> connect_url(
+    io_context& io,
+    const tls::config& trust,
+    const http::http_url::destination& url,
+    const quic::transport_options& options
+)
 {
     auto connect = [&](std::string address)
-    { return quic::connect(io, trust, {std::move(address), url.port}, url.host); };
+    { return quic::connect(io, trust, {std::move(address), url.port}, url.host, std::chrono::seconds(10), options); };
 #ifdef PACE_HAS_DNS
     if (!url.numeric)
     {
@@ -37,7 +42,7 @@ task<http::response> send_url(
     std::string url,
     http::request request,
     limits bounds,
-    const quic::context* trust = nullptr
+    const tls::config* trust = nullptr
 )
 {
     const auto destination = pace::http::http_url::parse_url(url);
@@ -46,11 +51,11 @@ task<http::response> send_url(
         throw std::invalid_argument("HTTP/3 requires an https URL");
     }
     pace::http::http_url::prepare_url_request(destination, request);
-    std::optional<quic::context> defaults;
+    std::optional<tls::config> defaults;
     if (!trust)
     {
         defaults.emplace();
-        defaults->set_alpn_protocols({"h3"});
+        defaults->alpn = {"h3"};
         trust = &*defaults;
     }
 #ifdef PACE_HAS_PROXY
@@ -86,18 +91,6 @@ task<http::response> async_fetch(io_context& io, std::string url, http::request 
 
 task<http::response> async_fetch(
     io_context& io,
-    const quic::context& trust,
-    std::string url,
-    http::request request,
-    limits bounds
-)
-{
-    return send_url(io, std::move(url), std::move(request), bounds, &trust);
-}
-
-#ifdef PACE_HAS_NATIVE_TLS
-task<http::response> async_fetch(
-    io_context& io,
     const tls::config& settings,
     std::string url,
     http::request request,
@@ -106,29 +99,14 @@ task<http::response> async_fetch(
 {
     auto h3 = settings;
     h3.alpn = {"h3"};
-    // The QUIC configuration lives in this frame until the exchange completes.
-    const quic::context context(quic::role::client, h3);
-    co_return co_await send_url(io, std::move(url), std::move(request), bounds, &context);
+    co_return co_await send_url(io, std::move(url), std::move(request), bounds, &h3);
 }
-#endif
 
 http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
 {
     return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
 }
 
-http::response fetch(
-    const quic::context& trust,
-    std::string url,
-    http::request request,
-    blocking_options wait,
-    limits bounds
-)
-{
-    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
-}
-
-#ifdef PACE_HAS_NATIVE_TLS
 http::response fetch(
     const tls::config& settings,
     std::string url,
@@ -139,6 +117,5 @@ http::response fetch(
 {
     return http::url_calls::trusted(settings, std::move(url), std::move(request), std::move(wait), bounds);
 }
-#endif
 } // namespace pace::http3
 #endif

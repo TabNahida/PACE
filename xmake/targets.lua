@@ -1,5 +1,5 @@
-local native_quic = (has_config("quic") or has_config("http3")) and get_config("quic_backend") == "native"
-local native_tls = has_config("native_tls") or native_quic
+local quic = has_config("quic") or has_config("http3")
+local native_tls = has_config("native_tls") or quic
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
 
@@ -42,7 +42,6 @@ local function module(name, spec)
             add_files(path.join(pace_root, pattern))
         end
         module_headers(name)
-        if name == "quic" then add_headerfiles(path.join(pace_root, "include/(pace/quic/detail/*.inc)")) end
         add_includedirs(path.join(pace_root, "include"), {public = true})
         for _, extra in ipairs(spec.headers or {}) do module_headers(extra) end
         for _, dependency in ipairs(spec.deps or {}) do add_deps("pace_" .. dependency, {public = true}) end
@@ -106,15 +105,10 @@ if has_config("dns") or proxy then
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
                    syslinks = when(is_plat("windows", "mingw"), "iphlpapi", "advapi32")})
 end
-if has_config("quic") or has_config("http3") then
-    local ngtcp2 = get_config("quic_backend") == "ngtcp2"
-    local dual = native_tls and not ngtcp2 and not native_quic
+if quic then
     module("quic", {
-        files = native_quic and {"src/quic/native_engine.cpp", "src/quic/transport/*.cpp", "src/quic/native/*.cpp"} or join({ngtcp2 and "src/quic/quic_ngtcp2.cpp" or "src/quic/quic_openssl.cpp"}, when(native_tls, "src/quic/native_handshake.cpp"), when(dual,"src/quic/quic_ngtcp2.cpp","src/quic/dispatch.cpp")),
-        deps = join({"net"}, when(native_tls, "tls_native")),
-        packages = native_quic and {} or (ngtcp2 or dual) and {"openssl3", "ngtcp2"} or {"openssl3"},
-        defines = join(when(ngtcp2, "PACE_QUIC_NGTCP2"), when(native_quic, "PACE_QUIC_NATIVE")),
-        private_defines = when(dual, "PACE_QUIC_DUAL_DRIVER"),
+        files = {"src/quic/native_engine.cpp", "src/quic/transport/*.cpp", "src/quic/native/*.cpp"},
+        deps = {"net", "tls_native"},
         feature = "QUIC",
     })
 end
@@ -122,12 +116,10 @@ local outbound = when(proxy, "proxy")
 local tls = when(has_config("tls"), "tls")
 local dns = when(has_config("dns"), "dns")
 if has_config("http2") then
-    local nghttp2 = get_config("http2_backend") == "nghttp2"
     module("http2", {
-        files = join({"src/http2/http2.cpp"}, when(not proxy, "src/http2/url.cpp"),
-                     when(not nghttp2, "src/http2/native.cpp", "src/http2/hpack.cpp")),
-        deps = join({"net", "http"}, tls, dns), packages = when(nghttp2, "nghttp2"),
-        defines = when(nghttp2, "PACE_HTTP2_NGHTTP2"),
+        files = join({"src/http2/http2.cpp", "src/http2/native.cpp", "src/http2/hpack.cpp"},
+                     when(not proxy, "src/http2/url.cpp")),
+        deps = join({"net", "http"}, tls, dns),
         feature = "HTTP2",
     })
 end
@@ -154,12 +146,11 @@ if has_config("http1") then
     })
 end
 if has_config("http3") then
-    local nghttp3 = get_config("http3_backend") == "nghttp3"
     module("http3", {
-        files = join({"src/http3/http3.cpp", "src/http3/backend.cpp"}, when(not proxy, "src/http3/url.cpp"),
-                     nghttp3 and {"src/http3/nghttp3.cpp"} or {"src/http3/native.cpp", "src/http3/qpack.cpp"}),
-        deps = join({"net", "http", "quic"}, dns), packages = when(nghttp3, "nghttp3"),
-        defines = when(nghttp3, "PACE_HTTP3_NGHTTP3"), feature = "HTTP3",
+        files = join({"src/http3/http3.cpp", "src/http3/native.cpp", "src/http3/qpack.cpp"},
+                     when(not proxy, "src/http3/url.cpp")),
+        deps = join({"net", "http", "quic"}, dns),
+        feature = "HTTP3",
     })
 end
 if has_config("http_client") and (has_config("http1") or has_config("http2") or has_config("http3")) then
@@ -187,6 +178,18 @@ end
 -- Every enabled module: add_deps("pace").
 target("pace")
     set_kind("headeronly")
+    on_config(function ()
+        import("core.base.option")
+        import("core.project.config")
+        for _, protocol in ipairs({"quic", "http2", "http3"}) do
+            local name = protocol .. "_backend"
+            local value = config.get(name)
+            if option.options()[name] ~= nil or (value or "") ~= "" then
+                raise("--" .. name .. " was removed; enable the built-in implementation with --" ..
+                      protocol .. "=y and omit --" .. name)
+            end
+        end
+    end)
     for _, name in ipairs(modules) do add_deps(name, {public = true}) end
     -- The aggregate header includes every enabled module, so it belongs to the target that links them all.
     add_headerfiles(path.join(pace_root, "include/(pace/pace.hpp)"))

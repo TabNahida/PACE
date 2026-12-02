@@ -1,35 +1,27 @@
-<!-- source-hash: ef1e7e319c6e -->
+<!-- source-hash: 542c71713ab0 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
 
 ## 概述
 
-`pace::quic` 提供 QUIC 连接及其相互独立、可多路复用的流，由 TLS 1.3 保护，客户端强制验证对端。
+`pace::quic` 提供 QUIC 连接及其相互独立、可多路复用的流，由 TLS 1.3 保护，客户端默认验证对端。
 
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/quic.hpp>` | `quic = true`（`http3 = true` 也会启用） |
 
-用 `quic_backend` config 选择后端。三个后端都实现 `pace/quic/connection.hpp` 中的流 API，定义 `PACE_HAS_QUIC`，并支持 HTTP/3。
-
-| `quic_backend` | 报文处理、丢包恢复、拥塞控制与流量控制 | TLS 与密码学 | 额外的宏 |
-|:--|:--|:--|:--|
-| `ngtcp2`（默认） | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
-| `openssl` | OpenSSL 3.5.7 原生 QUIC | OpenSSL 3.5.7 | 无 |
-| `native` | PACE QUIC v1 和 v2 | PACE TLS 1.3 与选定的密码提供方 | `PACE_QUIC_NATIVE` |
-
-上表对应仅按角色创建的 `quic::context`。开启 `native_tls = true` 后，在 ngtcp2 和 OpenSSL 构建中，向监听器或连接传入 `tls::config` 都会选择 PACE TLS 1.3 握手和 ngtcp2 包传输，支持 ECH、PACE 会话票据和 0-RTT。两端须显式启用早期数据。客户端用 `connection::connect_early` 发送可安全重放的首个请求，服务端用 `stream::received_early_data()` 检查该流的实际传输方式。[原生 TLS 配置](../tls/README.zh.md)
-
-原生后端使用 PACE UDP 套接字。ngtcp2 和 OpenSSL 后端要求 POSIX。所有后端均接受数字 IPv4 或 IPv6 端点。
-对应的 C++ 命名模块是 `pace.quic`。[DNS 解析](../dns/README.zh.md)
+PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端点。启用 QUIC 会自动构建 PACE TLS 1.3，
+并使用选定的密码学提供方。构建定义 `PACE_HAS_QUIC`，C++ 命名模块是 `pace.quic`。[DNS 解析](../dns/README.zh.md)
 
 ## 原生传输
 
-启用 `quic = true` 并设置 `quic_backend = "native"` 会自动构建 PACE TLS 1.3。传入 `tls::config` 可启用 ECH、会话票据和早期数据。
-多次连接共享同一客户端 `quic::context` 可复用地址验证令牌。`context::set_versions({0x6b3343cf, 1})` 优先选择 v2，也允许 v1。
+用 [`tls::config`](../tls/README.zh.md) 配置证书、信任根、ALPN、ECH、票据和早期数据。
+两端须启用早期数据。客户端可用 `connection::connect_early` 发送可安全重放的首个请求，服务端可用
+`stream::received_early_data()` 判断是否收到了早期数据。多次连接共用 `quic::transport_options` 可复用地址验证令牌。
+`transport_options::set_versions({0x6b3343cf, 1})` 优先选择 v2，也允许 v1。
 使用 `set_versions({0x6b3343cf, 1}, 1)` 可用 v1 发送首个 Initial，同时向服务端声明优先协商 v2。
-服务端调用 `context::require_retry(true)` 后，仅在验证地址后分配连接状态。握手后可用 `negotiated_version()` 读取线上版本。
+服务端调用 `transport_options::require_retry(true)` 后，仅在验证地址后分配连接状态。握手后可用 `negotiated_version()` 读取线上版本。
 `update_keys()` 要求握手已确认，且对端已确认当前发送密钥保护的包。可等待传输事件，直到 `can_update_keys()` 返回 true 后更新密钥。`rotate_connection_id()` 使用对端提供的备用连接 ID。
 上述两个操作在前提不满足时抛出 `std::logic_error`。
 
@@ -57,12 +49,12 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 在确定性测试中，向 `testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
 `receive(now)` 按到达顺序取出已到期的包。
 
-客户端可在 context 后传入包变换对象，服务端可在 context 和 CID 生成器后传入。使用应用持有的 UDP
+客户端可在 TLS 配置后传入包变换对象，服务端可在 TLS 配置和 CID 生成器后传入。使用应用持有的 UDP
 套接字时，在端口适配器后传入。每个新绑定的套接字复制这份配置。多个端口需要共用可变状态时，
 由策略保存共享状态。`encode` 和 `decode` 均可改变 UDP 载荷长度，返回 false 会丢弃该包。
 
 原生连接分别协商两个方向的 RFC 9221 DATAGRAM。在连接或监听前，用
-`context::set_max_datagram_frame_size(n)` 设置可接收的帧大小（含帧头，默认 65,527 字节，0 表示关闭接收）。
+`transport_options::set_max_datagram_frame_size(n)` 设置可接收的帧大小（含帧头，默认 65,527 字节，0 表示关闭接收）。
 连接建立后，`max_datagram_size()` 返回可发送的最大载荷。`send_datagram(bytes)` 将一条消息入队，
 `co_await receive_datagram()` 返回一条拥有独立缓冲区的消息。发送遵循拥塞控制和速率限制，丢失后不重传。
 每个方向最多排队 128 条。发送队列满时报告 `no_buffer_space`，接收队列满时丢弃新消息。
@@ -96,7 +88,7 @@ auto bound = connection.local_endpoint();
 
 ### 多路径协商与验证
 
-在客户端和服务端的原生 context 上分别调用 `set_initial_max_path_id(2)`，即可在握手中允许路径 0、1、2。
+在客户端和服务端的传输选项上分别调用 `set_initial_max_path_id(2)`，即可在握手中允许路径 0、1、2。
 默认值是 `std::nullopt`。只有一端启用时，连接使用普通单路径 QUIC。设为 0 可以协商扩展并只启用路径 0；
 握手后任一端都可以调用 `connection.increase_max_path_id(n)` 提高本端公布的上限。PACE 的本地上限可设为 0 至 8，
 恢复会话时也会重新协商。
@@ -173,7 +165,7 @@ using listener_type = pace::quic::basic_endpoint<standby>;
 只有在该路径的包号空间内覆盖探测包号的 ACK 才能确认这个大小。`connection.statistics().path_mtu` 返回当前路径的
 UDP 载荷上限，单位为字节，不含 IP 和 UDP 头。`connection.max_datagram_size()` 以可用路径中最大的 MTU 为基础，扣除 QUIC
 封装开销，并受对端 DATAGRAM 帧上限约束。在连接或监听前调用
-`context::set_max_datagram_frame_size(n)` 可调整接收帧上限。
+`transport_options::set_max_datagram_frame_size(n)` 可调整接收帧上限。
 
 每条新路径从 1200 字节开始探测。IPv4 的搜索上限为 1472 字节，IPv6 为 1452 字节，对端声明的
 UDP 载荷上限更小时取较小值。同一尺寸连续三次探测失败后会缩小搜索范围。结果低于上限时，
@@ -220,7 +212,7 @@ struct routed : pace::quic::default_policies
 };
 
 pace::quic::basic_endpoint<routed> listen_routed(
-    pace::io_context& io, const pace::quic::context& tls, pace::udp::endpoint local,
+    pace::io_context& io, const pace::tls::config& tls, pace::udp::endpoint local,
     pace::quic::cid::quic_lb issuer)
 {
     return {io, local, tls, issuer};
@@ -246,10 +238,11 @@ struct traced : pace::quic::default_policies
 };
 
 pace::quic::basic_endpoint<traced> listen_traced(
-    pace::io_context& io, pace::udp::endpoint bind, pace::quic::context& server)
+    pace::io_context& io, pace::udp::endpoint bind, const pace::tls::config& server)
 {
-    server.set_qlog(pace::quic::trace::qlog::directory("traces"));
-    return {io, bind, server};
+    pace::quic::transport_options options;
+    options.set_qlog(pace::quic::trace::qlog::directory("traces"));
+    return {io, bind, server, options};
 }
 ```
 
@@ -304,7 +297,7 @@ pace::task<void> echo_once(pace::quic::listener& listener)
     co_await stream.drain();
 }
 
-pace::task<void> ask(pace::quic::listener& listener, const pace::quic::context& client_config)
+pace::task<void> ask(pace::quic::listener& listener, const pace::tls::config& client_config)
 {
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
@@ -322,13 +315,13 @@ pace::task<void> ask(pace::quic::listener& listener, const pace::quic::context& 
 
 int main()
 {
-    pace::quic::context server_config(pace::quic::role::server);
-    server_config.use_certificate_chain("localhost.pem", "localhost-key.pem");
-    server_config.set_alpn_protocols({"example"});
+    pace::tls::config server_config;
+    server_config.identity = pace::crypto::credentials::from_pem_files("localhost.pem", "localhost-key.pem");
+    server_config.alpn = {"example"};
 
-    pace::quic::context client_config; // role::client, system trust store
-    client_config.load_verify_file("ca.pem");
-    client_config.set_alpn_protocols({"example"});
+    pace::tls::config client_config;
+    client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("ca.pem");
+    client_config.alpn = {"example"};
 
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
@@ -342,42 +335,21 @@ int main()
 
 ## 类型
 
-### `role` 与 `stream_type`
+### `stream_type`
 
-```cpp
-enum class role { client, server };
-enum class stream_type { bidirectional, unidirectional };
-```
+`stream_type::bidirectional` 和 `stream_type::unidirectional` 指定 `connection::open_stream()` 打开的流的方向。
 
-`role` 决定一个 `context` 配置的是握手的哪一方。`stream_type` 决定 `connection::open_stream()` 打开的流的方向。
+### 配置
 
-### `context`
+`tls::config` 用于客户端和服务端。服务端可用 `crypto::credentials::from_pem_files(chain, key)` 加载 PEM 证书链
+与未加密私钥；私钥必须与叶证书匹配。客户端默认使用系统信任库，可用
+`crypto::trust_store::system_default()->with_roots_from_pem_file(path)` 添加信任根。
 
-```cpp
-class context
-{
-public:
-    explicit context(role mode = role::client);
-    void load_verify_file(const std::string& path);
-    void use_certificate_chain(const std::string& chain, const std::string& key);
-    void set_alpn_protocols(const std::vector<std::string>& protocols);
-};
-```
+`tls::config::alpn` 为空时使用 `{"pace-quic"}`。每个标识符占 1–255 字节，编码后的列表最多 65535 字节。
+服务端按自己的顺序选择第一个客户端也提供的协议；没有交集时握手失败。`connection::selected_protocol()` 返回协商结果。
 
-一方的 QUIC/TLS 1.3 共享配置。复制开销很小，副本共享同一份状态。
-
-- `context(mode)` 为 `mode` 创建配置，TLS 固定为 1.3。客户端加载系统信任库并始终验证服务端；本 API 没有
-  不验证证书的客户端模式，也不支持客户端证书（双向 TLS）。初始 ALPN 列表为 `{"pace-quic"}`。
-- `load_verify_file(path)` 把 `path` 中的 PEM 证书加入受信根证书，系统信任库仍然有效。
-- `use_certificate_chain(chain, key)` 为服务端加载 PEM 证书链及其私钥。私钥必须是未加密的 PEM 文件，加载时
-  从不提示输入口令。与证书不匹配的私钥会被拒绝。
-- `set_alpn_protocols(protocols)` 替换 ALPN 列表。每个标识符 1–255 字节，编码后的列表最多 65535 字节；空列表
-  会被拒绝。服务端按自己列表的顺序选出第一个客户端也提供的协议；没有交集时握手失败。用
-  `connection::selected_protocol()` 读取结果。
-
-在第一个 `connection` 或 `listener` 使用之前完成 context 的全部配置，并且在它们存活期间不要再修改。
-
-`context::verifies_peer()` 返回该配置是否验证对端身份。
+`quic::transport_options` 设置版本、空闲超时、Retry、迁移和多路径、DATAGRAM 接收上限和 qlog。连接和监听器构造时复制配置，
+传输选项的副本共享地址验证令牌缓存。
 
 ### `connection`
 
@@ -385,7 +357,7 @@ public:
 class connection
 {
 public:
-    connection(io_context& io, const quic::context& config);
+    connection(io_context& io, const tls::config& config, const transport_options& options = {});
     connection(connection&&) noexcept;
     connection& operator=(connection&&) noexcept;
     ~connection();
@@ -404,7 +376,7 @@ public:
 客户端连接，或由 `listener::accept()` 返回的连接。只能移动。
 
 - `connection(io, config)` 在 `io` 上创建一个尚未连接的客户端，绑定到临时 UDP 端口。`config` 必须是客户端
-  context。
+  TLS 配置。
 - `connect(peer, expected_name, timeout)` 与 `peer` 完成握手，并按 `expected_name` 验证服务端证书；该名称与
   网络地址无关。DNS 名称同时作为 SNI 发送，并须匹配证书的 DNS 主题备用名称；IPv4 或 IPv6 字面量须匹配 IP
   主题备用名称。空名称、含 NUL 的名称和端口 0 会被拒绝。`timeout` 限制握手时长；非正值只允许立即尝试一次。
@@ -461,9 +433,7 @@ public:
 
 读取单向流的只发送端、写入其只接收端以及在 `finish_write()` 之后写入都是错误。
 
-原生 QUIC 和 ngtcp2 可以在流的两个方向上发送应用错误码。OpenSSL QUIC API 在发送方向的 RESET_STREAM 中
-携带指定的错误码。如果接收方向仍打开，释放流句柄会发送错误码为 0 的 STOP_SENDING。OpenSSL 可以接收并区分
-对端发来的两种事件及其错误码。
+`reset(application_error)` 可在流的两个方向发送应用错误码。
 
 ### `listener`
 
@@ -471,7 +441,7 @@ public:
 class listener
 {
 public:
-    listener(io_context& io, udp::endpoint local, const quic::context& config);
+    listener(io_context& io, udp::endpoint local, const tls::config& config, const transport_options& options = {});
     ~listener();
 
     task<connection> accept(std::chrono::milliseconds handshake_timeout = std::chrono::seconds(10));
@@ -484,7 +454,7 @@ public:
 
 接受 QUIC 连接的已绑定 UDP 套接字。不可复制，也不可移动。
 
-- `listener(io, local, config)` 立即绑定 `local` 并开始接收。`config` 必须是带证书的服务端 context。IPv6 端点
+- `listener(io, local, config)` 立即绑定 `local` 并开始接收。`config` 必须提供服务端证书。IPv6 端点
   以仅 IPv6 方式绑定。
 - `accept(handshake_timeout)` 从接受队列取出下一个连接并完成其握手。超时从连接离开队列时开始计时，不限制等待
   新对端的时间。握手失败（证书、ALPN 或截止时间）会抛出异常，但只要 `is_open()` 为 true，监听器就继续接受连接。
@@ -495,23 +465,26 @@ public:
 ## 函数
 
 ```cpp
-listener listen(io_context& io, udp::endpoint local, const quic::context& configuration);
-listener listen(udp::endpoint local, const quic::context& configuration);
+listener listen(io_context& io, udp::endpoint local, const tls::config& configuration,
+                const transport_options& options = {});
+listener listen(udp::endpoint local, const tls::config& configuration,
+                const transport_options& options = {});
 ```
 
 绑定一个监听器，与 `listener` 构造函数完全相同。第二种形式使用当前 context，必须在运行中的 `io_context` 内调用。
 
 ```cpp
-task<connection> connect(io_context& io, quic::context configuration, udp::endpoint peer,
+task<connection> connect(io_context& io, tls::config configuration, udp::endpoint peer,
                          std::string expected_name,
-                         std::chrono::milliseconds timeout = std::chrono::seconds(10));
-task<connection> connect(quic::context configuration, udp::endpoint peer, std::string expected_name,
-                         std::chrono::milliseconds timeout = std::chrono::seconds(10));
+                         std::chrono::milliseconds timeout = std::chrono::seconds(10),
+                         transport_options options = {});
+task<connection> connect(tls::config configuration, udp::endpoint peer, std::string expected_name,
+                         std::chrono::milliseconds timeout = std::chrono::seconds(10),
+                         transport_options options = {});
 ```
 
-创建客户端 `connection` 并完成 `connection::connect()`。任务持有 `configuration` 的副本（一个共享句柄），调用方
-的对象无需比它活得更久。超时只限制握手，不限制之后的流操作。第二种形式使用当前 context。ALPN 和证书身份仍需
-显式给出，库不会替你选择。
+创建客户端 `connection` 并完成 `connection::connect()`。任务持有配置的副本。超时只限制握手。
+第二种形式使用当前 context。
 
 [`<pace/net/stream_io.hpp>`](../net/README.zh.md#函数) 中的流辅助函数（`pace::write`、`pace::read_exact`）同样接受
 `quic::stream`。
@@ -520,13 +493,12 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 
 | 情况 | 异常 |
 |:--|:--|
-| 无效参数：role、空的或过大的 ALPN、空的或含 NUL 的名称、端口 0、context 角色不符、流类型 | `std::invalid_argument` |
-| `openssl` 后端下带作用域的 IPv6 目标地址 | `std::invalid_argument` |
+| 无效参数：非法的 ALPN 标识符或过大的 ALPN 列表、空的或含 NUL 的名称、端口 0、流类型 | `std::invalid_argument` |
 | 同类操作重叠、从其他 context 调用、握手前操作、流方向错误、FIN 之后写入 | `std::logic_error` |
 | 握手截止时间到达 | `std::system_error`，`std::errc::timed_out` |
 | 连接、监听器或 context 已关闭或停止；取消 | `std::system_error`，`std::errc::operation_canceled` |
 | 对端关闭连接、空闲超时 | `std::system_error`，`std::errc::connection_aborted` |
-| TLS 或 QUIC 失败：证书不受信或不匹配、没有共同 ALPN、私钥或信任文件错误、协议违规 | `std::system_error`，`std::errc::protocol_error`；消息中带有后端的诊断信息 |
+| TLS 或 QUIC 失败：证书不受信或不匹配、没有共同 ALPN或协议违规 | `std::system_error`，`std::errc::protocol_error` |
 | UDP 套接字失败 | 带系统错误码的 `std::system_error` |
 
 共享 UDP 引擎内部的失败会关闭该引擎，并报告给其上的每个操作。服务端应在 `accept()` 和每个连接的处理周围捕获
@@ -539,7 +511,7 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 - 每个流同时最多有一个读和一个写。每个连接同时最多有一个 `connect()`、一个打开和一个接受操作。每个监听器同时
   最多一个 `accept()`。同类的第二个操作会抛出 `std::logic_error`。
 - 不同的流相互独立地并发推进。一个监听器的所有连接以及一个连接的所有流共享同一个 UDP 套接字。
-- 两个后端都由 PACE 的 UDP 就绪通知和可取消的 `io_context` 定时器驱动，没有轮询线程。库回调从不直接恢复
+- QUIC 由 PACE 的 UDP 就绪通知和可取消的 `io_context` 定时器驱动，没有轮询线程。库回调从不直接恢复
   应用代码：后续执行会排入 context 的队列。
 
 ## 生命周期与所有权
@@ -551,7 +523,6 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 - `connection::close()` 使该连接的所有流失效。`listener::close()` 和监听器的析构函数使其上接受的所有连接失效，
   因此在这些连接使用期间要保持监听器存活。
 - `write_all()` 和 `read_some()` 借用缓冲区，直到任务完成。
-- 由 `context` 创建的连接和监听器共享它，并使其保持存活。
 
 ## 限制与默认值
 
@@ -561,27 +532,12 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 | 初始 ALPN 列表 | `{"pace-quic"}` |
 | ALPN 标识符 / 编码后的列表 | 1–255 字节 / 最多 65535 字节 |
 | TLS 版本 | 仅 1.3 |
-| 客户端信任 | 系统信任库加上 `load_verify_file()` |
+| 客户端信任 | 默认使用系统信任库 |
 | IPv6 监听器 | 仅 IPv6 |
-| 带作用域的 IPv6 目标地址 | 保留（`native`、`ngtcp2`）；拒绝（`openssl`） |
+| 带作用域的 IPv6 目标地址 | 保留 |
 
-`ngtcp2` 后端使用以下传输设置。`openssl` 后端使用 OpenSSL 的默认值。
-
-| `ngtcp2` 设置 | 值 |
-|:--|:--|
-| UDP 载荷大小 | 1200 字节；关闭 PMTU 发现 |
-| 每流流量控制窗口 | 256 KiB |
-| 连接流量控制窗口 | 4 MiB |
-| 同时暴露的入站流 | 每个方向 64 个；句柄释放后归还额度 |
-| 内部单次写入 | 最多 16 KiB |
-| 待接受队列 | 128 个连接 |
-| 未完成的服务端握手 | 10 秒后过期，即使没有调用 `accept()` |
-| 空闲超时 | 30 秒 |
-| 每批接收或发送的报文数 | 64 |
-| 主动连接迁移 | 禁用 |
-
-自研后端的流与连接流控窗口分别从 256 KiB 和 4 MiB 开始，最大增长到各自初值的四倍。最多可排队 256 个待接受连接。
-请在连接或监听前在 context 上设置空闲超时。
+每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至初值的四倍。监听器最多可排队 256 个待接受连接。
+默认空闲超时为 30 秒，可通过 `transport_options::set_idle_timeout()` 调整。
 
 ## 参见
 
@@ -591,18 +547,12 @@ task<connection> connect(quic::context configuration, udp::endpoint peer, std::s
 - [平台支持](../platform-support.zh.md)与[构建选项](../build-options.zh.md)
 - 教程：[QUIC 与 HTTP/3](../../tutorial/13-quic-and-http3.zh.md)
 - [可运行示例](../../../examples/tutorial_quic.cpp)
-- [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)、[ngtcp2 programmer's guide](https://nghttp2.org/ngtcp2/programmers-guide.html)、
-  [OpenSSL QUIC](https://docs.openssl.org/3.5/man7/openssl-quic/)
+- [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)
 
 ## 经 CONNECT-UDP 传输 QUIC
 
-HTTP/3 URL 客户端可以经由以 CONNECT-UDP 结尾的 `proxy::chain` 向源站发送 QUIC 数据包。
-自研 QUIC 传输使用注入式数据包 I/O。其他后端使用同一上下文中的 UDP 桥接，只接收来自内层客户端
-已绑定回环端点的数据包。
+HTTP/3 URL 客户端可通过以 CONNECT-UDP 结尾的 `proxy::chain` 向源站发送 QUIC 数据包。
+QUIC 使用注入式数据包 I/O。外层 MASQUE 连接的传输选项可通过 `chain::quic_transport` 设置。
 
-内层握手前，PACE 检查发送路径和两个方向通告的 DATAGRAM 帧上限，并扣除帧开销。载荷上限不足时，
-PACE 返回 `message_size`。ngtcp2 会探测若干中间大小，包括 1252 字节的 UDP 载荷，以便在 MTU 为
-1280 字节的 IPv4 路径上传输 1200 字节的内层数据包。
-
-自研和 ngtcp2 传输支持 RFC 9221 DATAGRAM。OpenSSL 3.5 传输通过 HTTP Capsule 承载 CONNECT-UDP，
-授权回调无法取得已接受连接的对端地址。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。
+内层握手前，PACE 检查发送路径和两个方向通告的 DATAGRAM 帧上限，并扣除帧开销。载荷上限不足时返回
+`message_size`。参见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

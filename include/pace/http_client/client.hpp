@@ -49,7 +49,8 @@ struct pool_options
 #endif
 #ifdef PACE_HAS_HTTP3
     http3::limits h3{};
-    std::optional<quic::context> quic_config{};
+    /// TLS configuration for HTTP/3, including trust and optional ECH.
+    std::optional<tls::config> http3_tls{};
 #endif
 #ifdef PACE_HAS_TLS
     std::optional<tls::context> tls_config{};
@@ -75,10 +76,6 @@ struct pool_options
     std::chrono::milliseconds http3_race_delay{250};
     /// Initial period for bypassing an unreachable HTTP/3 service.
     std::chrono::milliseconds http3_retry_delay{30000};
-#ifdef PACE_HAS_NATIVE_TLS
-    /// Native configuration for QUIC, including trust and optional ECH. Overrides quic_config.
-    std::optional<tls::config> http3_tls{};
-#endif
 #endif
 #ifdef PACE_HAS_DNS
     /// Resolver settings for direct origin and service discovery.

@@ -79,15 +79,16 @@ int main(int argc, char** argv)
         const auto fixtures = argc == 2
                                   ? std::filesystem::path(argv[1])
                                   : std::filesystem::path(__FILE__).parent_path().parent_path() / "tests" / "certs";
-        pace::quic::context server_config(pace::quic::role::server), client_config;
+        pace::tls::config server_config, client_config;
         // Public test credentials are only for this local demonstration.
-        server_config.use_certificate_chain(
+        server_config.identity = pace::crypto::credentials::from_pem_files(
             (fixtures / "localhost.pem").string(),
             (fixtures / "localhost-key.pem").string()
         );
-        client_config.load_verify_file((fixtures / "ca.pem").string());
-        server_config.set_alpn_protocols({"pace-demo"});
-        client_config.set_alpn_protocols({"pace-demo"});
+        client_config.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((fixtures / "ca.pem").string());
+        server_config.alpn = {"pace-demo"};
+        client_config.alpn = {"pace-demo"};
         pace::io_context io;
         auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_config);
         pace::quic::connection outgoing(io, client_config);

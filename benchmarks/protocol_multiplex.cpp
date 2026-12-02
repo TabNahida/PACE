@@ -398,7 +398,7 @@ pace::task<void> tls_client(pace::tcp::endpoint endpoint, const pace::tls::conte
 #endif
 #endif
 #ifdef PACE_HAS_HTTP3
-pace::task<void> h3_client(pace::udp::endpoint endpoint, const pace::quic::context& config, run_state& state)
+pace::task<void> h3_client(pace::udp::endpoint endpoint, const pace::tls::config& config, run_state& state)
 {
     pace::http3::limits bounds;
     bounds.max_concurrent_streams = state.config.streams;
@@ -479,14 +479,15 @@ void run(const options& config)
 #ifdef PACE_HAS_HTTP3
     if (config.protocol == "h3")
     {
-        pace::quic::context server(pace::quic::role::server), client;
-        server.use_certificate_chain(
+        pace::tls::config server, client;
+        server.identity = pace::crypto::credentials::from_pem_files(
             (config.certs / "localhost.pem").string(),
             (config.certs / "localhost-key.pem").string()
         );
-        client.load_verify_file((config.certs / "ca.pem").string());
-        server.set_alpn_protocols({"h3"});
-        client.set_alpn_protocols({"h3"});
+        client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((config.certs / "ca.pem").string());
+        server.alpn = {"h3"};
+        client.alpn = {"h3"};
         pace::quic::listener listener(state.io, {"127.0.0.1", 0}, server);
         pace::http3::limits bounds;
         bounds.max_concurrent_streams = config.streams;

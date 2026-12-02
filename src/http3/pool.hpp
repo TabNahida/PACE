@@ -31,11 +31,16 @@ task<http::response> exchange_proxied(
 #ifdef PACE_HAS_PROXY
 task<void> drive_pool_proxied(
     http::pool_connection& pool,
-    const quic::context& trust,
+    const tls::config& trust,
     proxy::address target,
     const proxy::chain& route,
     limits bounds
 );
 #endif
-task<quic::connection> connect_url(io_context& io, const quic::context& trust, const http::http_url::destination& url);
+task<quic::connection> connect_url(
+    io_context& io,
+    const tls::config& trust,
+    const http::http_url::destination& url,
+    const quic::transport_options& options = {}
+);
 } // namespace pace::http3

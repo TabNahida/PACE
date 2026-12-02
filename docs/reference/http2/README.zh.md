@@ -1,4 +1,4 @@
-<!-- source-hash: 96ce2be7b918 -->
+<!-- source-hash: 41d29e663e25 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -12,8 +12,7 @@ PACE 支持基于先验知识的明文 TCP HTTP/2，也支持经过校验并协�
 |:--|:--|
 | `<pace/http2.hpp>` | `http2 = true`。HTTPS 另需 `tls = true`，主机名解析另需 `dns = true`。 |
 
-默认的 `http2_backend = "native"` 使用 PACE 的 HTTP/2 引擎和 HPACK 编解码器。也可以选择
-`http2_backend = "nghttp2"` 使用 nghttp2 1.70.0，连接 API 相同。C++ 命名模块用户可导入 `pace.http2`。
+PACE 实现 HTTP/2 和 HPACK。C++ 命名模块用户可导入 `pace.http2`。
 
 ## 概要
 
@@ -106,7 +105,7 @@ struct request_stream
 | `max_buffered_body_bytes` | 8 MiB | 单条服务端连接接收缓冲请求正文的总预算，实际值至少为 `max_body_bytes` |
 | `max_trailer_bytes`、`max_trailer_fields` | 无单独限制 | 在总体字段预算内对接收尾字段的额外限制 |
 | `max_informational_responses` | 无单独限制 | 一条流在最终响应之前收到的信息性响应数 |
-| `max_queued_control_frames` | 1,024 | 原生后端待发的控制帧和 nghttp2 待发的 ACK |
+| `max_queued_control_frames` | 1,024 | 待发的控制帧 |
 | `max_queued_output_bytes` | 256 KiB | 原生引擎在传输层批量写出之前的排队字节数 |
 | `max_concurrent_streams` | 100 | 同时打开的流数 |
 | `max_requests_per_connection` | 1,000 | 连接生命周期内接受的请求数 |

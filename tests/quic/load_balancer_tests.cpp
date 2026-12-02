@@ -145,18 +145,22 @@ struct routed : pace::quic::default_policies
 TEST_CASE("native listener issues routable six-byte CIDs on Retry and handshake across a live rotation")
 {
     namespace quic = pace::quic;
-    quic::context server(quic::role::server), client;
+    pace::tls::config server, client;
     auto certs = pace::test::certificates();
-    server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-    server.require_retry(true);
-    client.load_verify_file((certs / "ca.pem").string());
+    server.identity = pace::crypto::credentials::from_pem_files(
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
+    quic::transport_options transport;
+    transport.require_retry(true);
+    client.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
     lb_config first(1, 1, 4, buffer(16, 37)), next(2, 1, 4, buffer(16, 89));
     buffer sid{23};
     quic_lb issuer(first, sid);
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
-            quic::basic_endpoint<routed> listener(io, {"127.0.0.1", 0}, server, issuer);
+            quic::basic_endpoint<routed> listener(io, {"127.0.0.1", 0}, server, issuer, transport);
             quic::connection original(io, client);
             observing_socket::sent_cids.clear();
             co_await original.connect(listener.local_endpoint(), "localhost");

@@ -1,4 +1,4 @@
-<!-- source-hash: 6ade03a42ca3 -->
+<!-- source-hash: a90718e6f76c -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -55,7 +55,7 @@ int main()
 等待所有调用结束后再在所属线程上销毁连接池。销毁时会关闭空闲连接并取消尚未完成的操作。
 
 `http::pool_options::version` 可选 `http::protocol::http1`、`http2` 或 `http3`，默认按此顺序选第一个已启用的协议。
-在 `h1`、`h2` 或 `h3` 中设置协议限制，用 `close` 设置 HTTP/1 关闭策略。可用 `tls_config` 或 `quic_config`
+在 `h1`、`h2` 或 `h3` 中设置协议限制，用 `close` 设置 HTTP/1 关闭策略。可用 `tls_config` 或 `http3_tls`
 指定信任配置和 ALPN，在构造连接池前完成配置。即使复用连接，每个请求也使用自己 URL 中的 authority 原文。
 
 当同时启用 HTTP/1、HTTP/2 和 TLS 时，选择 `http1` 的 HTTPS 连接默认通过 ALPN 提供
@@ -111,11 +111,10 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 
 原生 QUIC TLS 引擎继承 `tls_config` 的验证策略，包括信任库、证书固定或验证回调，并保留密钥日志和密钥交换配置。
 QUIC 要求 TLS 1.3。后端无法沿用该策略时，连接池继续使用 TCP，例如需要出示客户端证书时。
-可用 `http3_tls` 或 `quic_config` 单独指定 QUIC 策略，优先使用 `http3_tls`。
+可用 `http3_tls` 单独指定 QUIC 策略。
 
 如果所有可用 HTTPS 记录都提供 ECH，连接池要求 ECH 协商成功，只使用可应用 DNS ECHConfigList 的原生 TLS 路径。
-连接池的 TCP 适配器无法应用该配置，因此不会参与这类竞速或回退。`quic_config` 是不透明的配置对象。
-QUIC 需要应用 DNS 提供的 ECH 时，请让它继承信任配置，或设置 `http3_tls`。
+连接池的 TCP 适配器无法应用该配置，因此不会参与这类竞速或回退。
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 已知路径时先启动 QUIC。QUIC 完成 TLS 握手并打开 HTTP/3 控制流和 QPACK 流后才能胜出，打开流的预算为
@@ -210,7 +209,7 @@ task<response> async_fetch(std::string url, request outgoing, limits bounds = {}
 ### 使用显式信任配置的调用
 
 ```cpp
-// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is quic::context.
+// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is tls::config.
 response get(const Trust& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 response fetch(const Trust& trust, std::string url, request outgoing, blocking_options wait = {}, limits bounds = {});
 task<response> async_get(io_context& context, const Trust& trust, std::string url, limits bounds = {});
@@ -250,7 +249,7 @@ URL 中按原样书写的 authority 成为 `Host` 字段（HTTP/2 和 HTTP/3 上
 |:--|:--|:--|:--|
 | `http://` | 基于 TCP 的 HTTP/1.1 | 基于 TCP、prior knowledge 方式的 HTTP/2 | 拒绝 |
 | `https://` | TLS，ALPN `http/1.1`（或无） | TLS，ALPN `h2` | QUIC，ALPN `h3` |
-| 信任类型 | `tls::context` | `tls::context` | `quic::context` |
+| 信任类型 | `tls::context` | `tls::context` | `tls::config` |
 | 主机名连接尝试 | TCP 上的 Happy Eyeballs | TCP 上的 Happy Eyeballs | QUIC 上的 Happy Eyeballs |
 | 额外参数 | `client_options`（关闭策略） | 无 | 无 |
 | 格式错误的响应 | `http::protocol_error` | 见 [HTTP/2](../http2/README.zh.md) | 见 [HTTP/3](../http3/README.zh.md) |

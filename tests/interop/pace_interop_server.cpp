@@ -265,9 +265,9 @@ int main(int argc, char** argv)
         io.spawn(websocket_echo(listen("websocket")));
 #endif
 #ifdef PACE_HAS_HTTP3
-        pace::quic::context quic_context(pace::quic::role::server);
-        quic_context.use_certificate_chain(certificate, key);
-        quic_context.set_alpn_protocols({"h3"});
+        pace::tls::config quic_context;
+        quic_context.identity = pace::crypto::credentials::from_pem_files(certificate, key);
+        quic_context.alpn = {"h3"};
         auto quic_listener = pace::quic::listen(io, {"127.0.0.1", 0}, quic_context);
         ports["h3"] = quic_listener.local_endpoint().port;
         io.spawn(pace::http3::serve(quic_listener, respond));

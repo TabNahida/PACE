@@ -61,7 +61,7 @@ until outstanding calls finish and destroy it on the owning thread. Destruction 
 
 `http::pool_options::version` selects `http::protocol::http1`, `http2` or `http3`. It defaults to the first
 enabled protocol in that order. Set `h1`, `h2` or `h3` for that protocol's limits, `close` for HTTP/1 close
-behavior, and `tls_config` or `quic_config` for trust and ALPN. Configure these contexts before constructing
+behavior, and `tls_config` or `http3_tls` for trust. Configure them before constructing
 the pool. Each URL supplies its own authority, including its spelling, even on a reused connection.
 
 With HTTP/1, HTTP/2 and TLS enabled, an HTTPS connection using the `http1` selection offers `h2` and
@@ -129,12 +129,11 @@ no HTTPS record, the pool uses those addresses with the origin's port and defaul
 The native QUIC TLS engine inherits verification from `tls_config`, including its trust store, pin or
 verification callback, and preserves key logging and key exchange policy. QUIC requires TLS 1.3. If the
 backend cannot carry that policy, for example when TCP presents a client certificate, the pool stays on
-TCP. Set `http3_tls` or `quic_config` to supply a separate QUIC policy. `http3_tls` takes precedence.
+TCP. Set `http3_tls` to supply a separate QUIC policy.
 
 When every usable HTTPS record supplies ECH, the pool requires ECH to succeed and uses only native TLS
 routes that can apply the DNS ECHConfigList. The pooled TCP adapter cannot apply it, so it is excluded
-from that race and from fallback. A QUIC context supplied through `quic_config` is opaque. Use inherited
-trust or `http3_tls` when QUIC must apply DNS ECH.
+from that race and from fallback.
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 QUIC starts first when a route is known. It must establish TLS and open the HTTP/3 control and QPACK streams
@@ -240,7 +239,7 @@ and the authority.
 ### Calls with an explicit trust configuration
 
 ```cpp
-// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is quic::context.
+// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is tls::config.
 response get(const Trust& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 response fetch(const Trust& trust, std::string url, request outgoing, blocking_options wait = {}, limits bounds = {});
 task<response> async_get(io_context& context, const Trust& trust, std::string url, limits bounds = {});
@@ -290,7 +289,7 @@ host part is also the name the server certificate must match and the SNI name. T
 |:--|:--|:--|:--|
 | `http://` | HTTP/1.1 over TCP | HTTP/2 over TCP with prior knowledge | Rejected |
 | `https://` | TLS, ALPN `http/1.1` (or none) | TLS, ALPN `h2` | QUIC, ALPN `h3` |
-| Trust type | `tls::context` | `tls::context` | `quic::context` |
+| Trust type | `tls::context` | `tls::context` | `tls::config` |
 | Hostname connection attempts | Happy Eyeballs over TCP | Happy Eyeballs over TCP | Happy Eyeballs over QUIC |
 | Extra parameter | `client_options` (close policy) | none | none |
 | Malformed response | `http::protocol_error` | See [HTTP/2](../http2/README.md) | See [HTTP/3](../http3/README.md) |

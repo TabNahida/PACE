@@ -1,4 +1,4 @@
-<!-- source-hash: f18094bc60de -->
+<!-- source-hash: 0c2f60af253d -->
 # HTTP 网关：PACE 与 nginx
 
 [English](http-gateway.md) · [性能](README.zh.md)
@@ -119,4 +119,4 @@ TCP 测试程序的内存数字相比较。这种闭环负载没有校正协调�
 [同一天更早的 nginx 矩阵](history/gateway-matrix-2026-11-03.zh.md) ·
 [HTTP/WebSocket/HTTP2/HTTP3 调查](protocols.zh.md)
 
-[所有权与路由器测量](history/ownership-review-2026-11.zh.md) · [QUIC 后端对比](../../benchmarks/results/quic-backends-2026-11-18/README.md)
+[所有权与路由器测量](history/ownership-review-2026-11.zh.md) · [历史 QUIC 后端对比](../../benchmarks/results/quic-backends-2026-11-18/README.md)

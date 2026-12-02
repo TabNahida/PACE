@@ -57,7 +57,7 @@ The [CI coverage guide](../contributing/ci.md) lists every job; in short:
   Linux aarch64, Linux i386, macOS x86_64 and arm64, FreeBSD x86_64. Each builds, runs every test and tutorial, and
   runs independent Python WebSocket peers.
 - **Native execution, every module with native QUIC**: Windows x64 (IOCP), x86 (WSAPoll) and arm64 (IOCP)
-  with MSVC. These jobs also check the configuration error for POSIX-only QUIC backends.
+  with MSVC.
 - **Native execution, core, HTTP/1 and WebSocket**: Windows x86_64 with MinGW.
 - **Emulated execution, core, HTTP/1 and WebSocket**: Linux armv7, riscv64, ppc64le and s390x under QEMU user mode.
   These run on the host kernel and say nothing about native hardware or performance.
@@ -66,7 +66,7 @@ The [CI coverage guide](../contributing/ci.md) lists every job; in short:
   unverified.
 - **Linux only**: AddressSanitizer, UndefinedBehaviorSanitizer and leak checks with every module; each module
   built and tested on its own with the [header check](build-options.md#header-self-containment-check); bidirectional QUIC
-  transfers with ngtcp2 as the peer for the native and OpenSSL backends.
+  transfers with external QUIC peers including ngtcp2.
 
 Supported here means "built and tested as listed"; it does not imply equal performance. Published performance
 numbers come from local Linux measurements; see [performance](../performance/README.md).
@@ -88,8 +88,6 @@ the platform does not have throws `std::system_error` with `std::errc::not_suppo
 
 ## POSIX-only features
 
-- **ngtcp2 and OpenSSL QUIC backends** require Linux, macOS or FreeBSD. On Windows select
-  `quic_backend = "native"` for QUIC and HTTP/3 over PACE UDP.
 - **io_uring** is Linux only; `uring = true` does nothing elsewhere.
 - **Sanitizers** (`--sanitizers=y`) are not applied with MSVC.
 

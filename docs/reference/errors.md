@@ -82,7 +82,7 @@ message:
 | `std::errc::message_size`, `no_buffer_space` | A datagram did not fit or the OS could not queue it |
 | any other value | Passed through from the operating system (`std::system_category()` or `std::generic_category()`) |
 
-DNS failures keep c-ares status codes in `pace::dns::error_category()`; DNS cancellation and expiry of the whole
+DNS failures keep their historical numeric codes in `pace::dns::error_category()`; DNS cancellation and expiry of the whole
 lookup use the generic `operation_canceled` and `timed_out` instead.
 
 ```cpp

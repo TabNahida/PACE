@@ -32,9 +32,12 @@ proxy::address target_address(std::string_view value)
 
 task<void> server(io_context& io, std::filesystem::path certs, proxy::address target)
 {
-    quic::context config(quic::role::server);
-    config.set_alpn_protocols({"h3"});
-    config.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+    tls::config config;
+    config.alpn = {"h3"};
+    config.identity = pace::crypto::credentials::from_pem_files(
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
     auto listener = quic::listen(io, {"127.0.0.1", 0}, config);
     proxy::connect_udp_options options;
     options.authorize = [target = std::move(target)](const proxy::access_request& req)
@@ -45,9 +48,9 @@ task<void> server(io_context& io, std::filesystem::path certs, proxy::address ta
 
 task<void> client(std::filesystem::path certs, std::string authority, proxy::address target)
 {
-    quic::context config;
-    config.set_alpn_protocols({"h3"});
-    config.load_verify_file((certs / "ca.pem").string());
+    tls::config config;
+    config.alpn = {"h3"};
+    config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
     proxy::chain route({"masque://" + authority});
     route.quic_trust = &config;
     auto tunnel = co_await route.associate(target);

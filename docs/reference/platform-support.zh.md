@@ -1,4 +1,4 @@
-<!-- source-hash: 7864117c3eb1 -->
+<!-- source-hash: 2e3418ba6bae -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
@@ -57,14 +57,13 @@ C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选
   Linux i386、macOS x86_64 与 arm64、FreeBSD x86_64。每个任务都构建并运行所有测试和教程，并与独立的 Python
   WebSocket 对端互通。
 - **原生执行，全部模块（自研 QUIC）**：使用 MSVC 的 Windows x64（IOCP）、x86（WSAPoll）和 arm64（IOCP）。
-  这些任务还检查选用仅支持 POSIX 的 QUIC 后端时的配置错误。
 - **原生执行，核心、HTTP/1 与 WebSocket**：使用 MinGW 的 Windows x86_64。
 - **模拟执行，核心、HTTP/1 与 WebSocket**：在 QEMU 用户模式下运行的 Linux armv7、riscv64、ppc64le 和 s390x。它们
   运行在宿主内核上，不能说明原生硬件上的表现或性能。
 - **仅编译，核心、HTTP/1 与 WebSocket**：Android（armeabi-v7a、arm64-v8a、x86_64；API 30）和 iOS arm64（真机与
   模拟器）。这些平台上的网络功能、应用集成和设备限制尚未验证。
 - **仅 Linux**：启用全部模块的 AddressSanitizer、UndefinedBehaviorSanitizer 与内存泄漏检查；启用
-  [头文件检查](build-options.zh.md#头文件自包含检查)单独构建并测试每个模块；自研及 OpenSSL QUIC 后端分别与 ngtcp2 双向交换数据。
+  [头文件检查](build-options.zh.md#头文件自包含检查)单独构建并测试每个模块；与 ngtcp2 等外部 QUIC 对端双向交换数据。
 
 这里的“支持”指“按上述方式构建和测试”，并不意味着性能相同。公开的性能数据来自本地 Linux 测量；见
 [性能](../performance/README.zh.md)。
@@ -85,8 +84,6 @@ C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选
 
 ## 仅限 POSIX 的功能
 
-- **ngtcp2 和 OpenSSL QUIC 后端**需要 Linux、macOS 或 FreeBSD。Windows 上选择 `quic_backend = "native"`，
-  即可通过 PACE UDP 使用 QUIC 和 HTTP/3。
 - **io_uring** 仅限 Linux；在其他平台上 `uring = true` 不起作用。
 - **Sanitizer**（`--sanitizers=y`）不用于 MSVC。
 

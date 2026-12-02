@@ -17,7 +17,7 @@ and on pull requests, and can be started by hand.
 |---|---|---|
 | Build and functional validation | `ci.yml` | Native builds and tests on Linux, macOS, Windows and FreeBSD; sanitizers; each module on its own |
 | Architecture portability | `portability.yml` | QEMU execution on four Linux architectures, Android and iOS compilation, MinGW |
-| QUIC backends and modern compilers | `quic-backends.yml` | Three QUIC backends with GCC 15, GCC 16 and Clang 21; named modules; backend interoperability |
+| Protocols and modern compilers | `protocols.yml` | All protocols on GCC 15, GCC 16 and Clang 21, named modules and QUIC transport tests |
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
 | Code style | `style.yml` | clang-format, generated module interfaces |
 | Static analysis | `tidy.yml` | clang-tidy on the lines a change touches |
@@ -124,14 +124,12 @@ simulator, or run network tests. Device lifecycle, entitlements, sandbox restric
 therefore remain unverified; these targets are not claimed as supported runtime platforms. WebAssembly and
 32-bit Apple targets are omitted because the socket backends do not support them.
 
-## QUIC backends and modern compilers
+## Protocols and modern compilers
 
-`quic-backends.yml` builds every protocol with each QUIC backend (`--quic_backend=native`, `ngtcp2`, and `openssl`) using
-GCC 15, GCC 16.2 and Clang 21, and runs all tests and tutorials. With GCC 16 and Clang 21 it also builds the
-named module with every protocol and runs `pace_module_tests`, which mixes header and module consumers across
-translation units; GCC 15 is skipped there because it hits an internal compiler error on imported inline
-coroutines. A final job exchanges payloads between a client and a server built with different backends, in
-both directions.
+`protocols.yml` builds all protocols with GCC 15, GCC 16.2 and Clang 21, and runs the tests and tutorials.
+GCC 16 and Clang 21 also build the named modules and run `pace_module_tests` across header and module
+translation units. GCC 15 has an internal compiler error on imported inline coroutines. The Clang 21 job
+also exercises loss and reordering, resumption, stateless reset, NAT rebinding, multipath failover, and qlog.
 
 ## Named modules
 
@@ -156,9 +154,9 @@ enabled tests, including the cross-translation-unit ABI test.
 ## Interoperability with external peers
 
 `interop.yml` builds `pace_interop_server` with every protocol and runs `tests/interop/run_interop.py` against
-it: curl over HTTP/1.1, HTTPS, h2c and h2, `openssl s_client`, and h2spec 2.6.0. h2spec is informational until
-its known failures are recorded in `tests/interop/h2spec-known-failures.txt`. `tests/interop/peers.json` pins
-the peers and lists the ones later phases add.
+it: curl over HTTP/1.1, HTTPS, h2c and h2, `openssl s_client`, and h2spec 2.6.0. h2spec runs in strict mode.
+`tests/interop/peers.json` pins external peers. The HTTP/3 curl peer builds its own nghttp3, and the HTTP/2 job runs
+h2load and nghttpx.
 
 ## Performance workflows
 

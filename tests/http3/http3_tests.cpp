@@ -4,8 +4,8 @@
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 #include <pace/websocket/http3.hpp>
-#include "http3/backend.hpp"
 #include "http3/frame.hpp"
+#include "http3/native.hpp"
 #include "quic/driver.hpp"
 #include "support/pace_test.hpp"
 
@@ -23,15 +23,19 @@ using pace::test::require;
 struct fixture
 {
     pace::io_context io;
-    pace::quic::context server{pace::quic::role::server}, client;
+    pace::tls::config server, client;
     std::unique_ptr<pace::quic::listener> listener;
 
     fixture(const std::filesystem::path& certs, std::string protocol = "h3", const char* address = "127.0.0.1")
     {
-        server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-        client.load_verify_file((certs / "ca.pem").string());
-        server.set_alpn_protocols({protocol});
-        client.set_alpn_protocols({protocol});
+        server.identity = pace::crypto::credentials::from_pem_files(
+            (certs / "localhost.pem").string(),
+            (certs / "localhost-key.pem").string()
+        );
+        client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+        server.alpn = {protocol};
+        client.alpn = {protocol};
         listener = std::make_unique<pace::quic::listener>(io, pace::udp::endpoint{address, 0}, server);
     }
 };
@@ -743,9 +747,10 @@ pace::task<void> rejection_client(fixture& test, bool cancellation, bool& comple
 
 pace::task<void> rejected_peer_then_valid(fixture& test, const std::filesystem::path& certs, bool& complete)
 {
-    pace::quic::context wrong_protocol;
-    wrong_protocol.load_verify_file((certs / "ca.pem").string());
-    wrong_protocol.set_alpn_protocols({"wrong"});
+    pace::tls::config wrong_protocol;
+    wrong_protocol.trust =
+        pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+    wrong_protocol.alpn = {"wrong"};
     bool rejected = false;
     try
     {
@@ -1107,7 +1112,7 @@ TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled conn
     auto exercise = [&]() -> pace::task<void>
     {
         const auto url = "https://127.0.0.1:" + std::to_string(test.listener->local_endpoint().port) + "/";
-        pace::http::client pool(test.io, {.version = pace::http::protocol::http3, .quic_config = test.client});
+        pace::http::client pool(test.io, {.version = pace::http::protocol::http3, .http3_tls = test.client});
         pace::channel<bool> first_pending(test.io, 1), release(test.io, 1);
         co_await pace::with_task_group(
             [&](pace::task_group& group) -> pace::task<void>
@@ -1609,22 +1614,6 @@ TEST_CASE("HTTP/3 exposes peer refusal as a replayable request error")
 TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
 {
     fixture test(certificates());
-#if defined(PACE_HAS_NATIVE_TLS) && !defined(PACE_QUIC_NATIVE) && !defined(PACE_QUIC_NGTCP2)
-    // Keep the OpenSSL client and use an ngtcp2 peer that can send a coded STOP_SENDING.
-    const auto load = [](const char* name)
-    {
-        std::ifstream input(certificates() / name, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(input), {});
-    };
-    const auto key = load("localhost-key.pem");
-    pace::tls::config tls;
-    tls.identity = std::make_shared<pace::crypto::credentials>(
-        pace::crypto::certificates_from_pem(load("localhost.pem")),
-        pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
-    );
-    tls.alpn = {"h3"};
-    test.listener = std::make_unique<pace::quic::listener>(test.io, pace::udp::endpoint{"127.0.0.1", 0}, tls);
-#endif
     pace::channel<bool> waiting(test.io, 1), response_head(test.io, 1);
     bool stopped = false, cancelled = false, received = false;
     auto server = [&]() -> pace::task<void>
@@ -1701,9 +1690,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
     test.io.spawn(exchange());
     test.io.run();
     CHECK(received);
-#if defined(PACE_HAS_NATIVE_TLS) || defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
     CHECK(stopped);
-#endif
     CHECK(cancelled == stopped);
 }
 
@@ -2020,7 +2007,6 @@ TEST_CASE("HTTP/3 resets a malformed request capsule with H3_MESSAGE_ERROR")
     CHECK(reset == http3::wire::message_error);
 }
 
-#if defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
 TEST_CASE("HTTP/3 rejects a datagram associated with a byte-only extended CONNECT")
 {
     using namespace pace;
@@ -2062,7 +2048,6 @@ TEST_CASE("HTTP/3 rejects a datagram associated with a byte-only extended CONNEC
     test.io.run();
     CHECK(reset == http3::wire::datagram_error);
 }
-#endif
 
 TEST_CASE("HTTP/3 ignores delayed priorities for retired requests and validates future IDs")
 {
@@ -2336,10 +2321,7 @@ TEST_CASE("HTTP/3 pooled client retries an explicitly refused buffered request")
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(server());
-                pace::http::client client(
-                    test.io,
-                    {.version = pace::http::protocol::http3, .quic_config = test.client}
-                );
+                pace::http::client client(test.io, {.version = pace::http::protocol::http3, .http3_tls = test.client});
                 // Keep the retry test independent of the optional DNS module.
                 const auto url = "https://127.0.0.1:" + std::to_string(test.listener->local_endpoint().port) + "/";
                 const auto response = co_await client.post(url, "replayed", "text/plain");
@@ -2391,12 +2373,11 @@ TEST_CASE("HTTP/3 rejects outgoing trailers on a successful CONNECT")
     test.io.run();
 }
 
-#ifdef PACE_HTTP3_NGHTTP3
-TEST_CASE("HTTP/3 nghttp3 keeps the encoder static when a peer offers a dynamic table")
+TEST_CASE("HTTP/3 keeps the encoder static when its dynamic table is disabled")
 {
     using namespace pace::http3::wire;
     wire_callbacks calls;
-    engine conn(true, {}, &calls, calls.get());
+    engine conn(true, {.max_qpack_table_bytes = 0}, &calls, calls.get());
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(64);
     (void)conn.read(2, bytes({0, 4, 5, 1, 0x50, 0, 7, 1}), false);
@@ -2435,4 +2416,3 @@ TEST_CASE("HTTP/3 nghttp3 keeps the encoder static when a peer offers a dynamic 
     CHECK(encoder == bytes({2}));
     CHECK(frame_error_for(conn, 10, bytes({3, 1})) == 0x202);
 }
-#endif

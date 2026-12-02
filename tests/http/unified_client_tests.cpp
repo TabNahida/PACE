@@ -2,7 +2,7 @@
 #include <pace/pace.hpp>
 #include "support/pace_test.hpp"
 #ifdef PACE_HAS_HTTP3
-#include "http3/backend.hpp"
+#include "http3/native.hpp"
 #include "quic/driver.hpp"
 #endif
 #if defined(PACE_HAS_DNS) && defined(PACE_HAS_HTTP3)
@@ -292,11 +292,14 @@ TEST_CASE("HTTP/2 over TLS accepts a verified URL and refuses an untrusted one")
 TEST_CASE("unified HTTP URL methods over verified HTTP/3 without insecure fallback")
 {
     const auto certs = pace::test::certificates();
-    pace::quic::context security(pace::quic::role::server), trust;
-    security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-    security.set_alpn_protocols({"h3"});
-    trust.load_verify_file((certs / "ca.pem").string());
-    trust.set_alpn_protocols({"h3"});
+    pace::tls::config security, trust;
+    security.identity = pace::crypto::credentials::from_pem_files(
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
+    security.alpn = {"h3"};
+    trust.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+    trust.alpn = {"h3"};
     pace::io_context io;
     pace::quic::listener listener(io, {"127.0.0.1", 0}, security);
     auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
@@ -536,16 +539,20 @@ TEST_CASE("HTTP origin pool multiplexes late HTTP/3 requests and reuses the sess
         []() -> pace::task<void>
         {
             const auto certs = pace::test::certificates();
-            pace::quic::context security(pace::quic::role::server), trust;
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            security.set_alpn_protocols({"h3"});
-            trust.load_verify_file((certs / "ca.pem").string());
-            trust.set_alpn_protocols({"h3"});
+            pace::tls::config security, trust;
+            security.identity = pace::crypto::credentials::from_pem_files(
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"h3"};
+            trust.trust =
+                pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+            trust.alpn = {"h3"};
             auto listener = pace::quic::listen({"127.0.0.1", 0}, security);
             co_await check_pool(
                 listener,
                 "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port),
-                {.version = pace::http::protocol::http3, .quic_config = trust},
+                {.version = pace::http::protocol::http3, .http3_tls = trust},
                 [](auto stream, auto routes) { return pace::http3::serve_connection(std::move(stream), routes); }
             );
         }
@@ -919,13 +926,17 @@ TEST_CASE("pooled HTTP/3 isolates streaming errors and cancellation and sends th
         []() -> pace::task<void>
         {
             const auto certs = pace::test::certificates();
-            pace::quic::context security(pace::quic::role::server), trust;
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            security.set_alpn_protocols({"h3"});
-            trust.load_verify_file((certs / "ca.pem").string());
-            trust.set_alpn_protocols({"h3"});
+            pace::tls::config security, trust;
+            security.identity = pace::crypto::credentials::from_pem_files(
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"h3"};
+            trust.trust =
+                pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+            trust.alpn = {"h3"};
             auto listener = pace::quic::listen({"127.0.0.1", 0}, security);
-            pace::http::pool_options options{.version = pace::http::protocol::http3, .quic_config = trust};
+            pace::http::pool_options options{.version = pace::http::protocol::http3, .http3_tls = trust};
             options.h3.max_concurrent_streams = 2;
             co_await test_stream_isolation(
                 listener,
@@ -1095,9 +1106,8 @@ pace::http::pool_options upgrade_options(const char* ca = "ca.pem")
     pace::http::pool_options options;
     options.tls_config.emplace();
     options.tls_config->load_verify_file(trust);
-    options.quic_config.emplace();
-    options.quic_config->load_verify_file(trust);
-    options.quic_config->set_alpn_protocols({"h3"});
+    options.http3_tls.emplace();
+    options.http3_tls->trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(trust);
     return options;
 }
 
@@ -1108,15 +1118,12 @@ void upgrade_server(pace::tls::context& server, const char* protocol = "http/1.1
     server.set_alpn_protocols({protocol});
 }
 
-pace::quic::context upgrade_quic_server(
-    const char* certificate = "localhost.pem",
-    const char* key = "localhost-key.pem"
-)
+pace::tls::config upgrade_quic_server(const char* certificate = "localhost.pem", const char* key = "localhost-key.pem")
 {
     const auto certs = pace::test::certificates();
-    pace::quic::context server(pace::quic::role::server);
-    server.use_certificate_chain((certs / certificate).string(), (certs / key).string());
-    server.set_alpn_protocols({"h3"});
+    pace::tls::config server;
+    server.identity = pace::crypto::credentials::from_pem_files((certs / certificate).string(), (certs / key).string());
+    server.alpn = {"h3"};
     return server;
 }
 
@@ -1410,12 +1417,6 @@ TEST_CASE("HTTP/3 upgrade distinguishes refused requests and stream errors from 
           outcome::stream_error,
           outcome::refused})
     {
-#ifndef PACE_QUIC_NATIVE
-        if (failure == outcome::no_stream_credit)
-        {
-            continue;
-        }
-#endif
         pace::run(
             [failure]() -> pace::task<void>
             {
@@ -1427,13 +1428,11 @@ TEST_CASE("HTTP/3 upgrade distinguishes refused requests and stream errors from 
                 upgrade_server(server);
                 auto tcp = pace::tcp::listen({"127.0.0.1", 0});
                 auto h3_security = upgrade_quic_server();
-#ifdef PACE_QUIC_NATIVE
+                auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, h3_security);
                 if (failure == outcome::no_stream_credit)
                 {
-                    pace::quic::quic_driver::limit_initial_streams(h3_security, 64, 0);
+                    pace::quic::quic_driver::limit_initial_streams(quic, 64, 0);
                 }
-#endif
-                auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, h3_security);
                 const auto url = "https://127.0.0.1:" + std::to_string(tcp.local_endpoint().port);
                 const auto advertisement = "h3=\":" + std::to_string(quic.local_endpoint().port) + "\"";
                 unsigned tcp_requests = 0;
@@ -1685,7 +1684,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             };
             const auto configs = pace::tls::ech_config_list(native.decryption_keys);
             ech.assign(configs.begin(), configs.end());
-            const pace::quic::context security(pace::quic::role::server, native);
+            const pace::tls::config security = native;
             auto trust = std::make_shared<pace::crypto::trust_store>(false);
             trust->add_root(pace::crypto::certificates_from_pem(load("sni-ca.pem")).front());
             options.http3_tls.emplace().trust = std::move(trust);

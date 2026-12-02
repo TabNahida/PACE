@@ -1,4 +1,4 @@
-<!-- source-hash: 4ddd78ef02b0 -->
+<!-- source-hash: 574246a72902 -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -75,7 +75,7 @@ if (!read) {
 | `std::errc::message_size`、`no_buffer_space` | 数据报放不下，或操作系统无法将其排队 |
 | 其他任何值 | 直接来自操作系统（`std::system_category()` 或 `std::generic_category()`） |
 
-DNS 失败在 `pace::dns::error_category()` 中保留 c-ares 的状态码；DNS 查询被取消或整个查询超时，则改用通用的
+DNS 失败在 `pace::dns::error_category()` 中保留历史数值错误码；DNS 查询被取消或整个查询超时，则改用通用的
 `operation_canceled` 和 `timed_out`。
 
 ```cpp

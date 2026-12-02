@@ -119,16 +119,30 @@ hosts:
             print(f"PACE <-> {peer} (h2c): GET and proxied POST passed", flush=True)
 
 
+def nghttp2_checks(pace_client, ports):
+    port = free_port()
+    upstream = ports["h2c"]
+    with process(["nghttpx", "--conf=/dev/null", f"--frontend=127.0.0.1,{port};no-tls",
+                  f"--backend=127.0.0.1,{upstream};;proto=h2"]) as proxy:
+        wait_port(port, proxy)
+        run([pace_client, f"http://127.0.0.1:{port}/", "hello from PACE"])
+        run(["h2load", "-n", "16", "-c", "2", "-m", "4", f"http://127.0.0.1:{port}/"])
+    print("PACE <-> nghttpx and h2load (h2c): passed", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path)
     parser.add_argument("go_peer", type=Path)
     parser.add_argument("--containers", action="store_true")
+    parser.add_argument("--nghttp2", action="store_true")
     args = parser.parse_args()
     client = str(args.binaries / "pace_http2_client")
     with process([str(args.binaries / "pace_interop_server"), str(CERTS)]) as pace:
         ports = json.loads(pace.stdout.readline())
         go_checks(args.go_peer, client, ports, args.containers)
+        if args.nghttp2:
+            nghttp2_checks(client, ports)
         if args.containers:
             container_checks(client, ports)
 

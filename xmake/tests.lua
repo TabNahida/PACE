@@ -1,5 +1,5 @@
-local native_quic = (has_config("quic") or has_config("http3")) and get_config("quic_backend") == "native"
-local native_tls = has_config("native_tls") or native_quic
+local quic = has_config("quic") or has_config("http3")
+local native_tls = has_config("native_tls") or quic
 option("tests", {default = true, showmenu = true, description = "Build correctness tests"})
 
 -- Paths stay anchored to PACE when included by another project.
@@ -63,16 +63,15 @@ if has_config("tests") then
             set_kind("binary")
             add_files(test_file(name))
             if name == "http_services" then add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp")) end
-            if name == "http2" and get_config("http2_backend") ~= "nghttp2" then
+            if name == "http2" then
                 add_files(path.join(pace_root, "tests/http2/native_tests.cpp"))
             end
-            if name == "http3" and get_config("http3_backend") ~= "nghttp3" then
+            if name == "http3" then
                 add_files(path.join(pace_root, "tests/http3/native_tests.cpp"))
             end
-            if name == "quic" and native_tls then add_files(path.join(pace_root, "tests/quic/resumption_peer.cpp")) end
-            if name == "quic" and native_quic then
+            if name == "quic" then
                 add_files(path.join(pace_root, "tests/quic/wire_tests.cpp"), path.join(pace_root, "tests/quic/engine_tests.cpp"),
-                          path.join(pace_root, "tests/quic/load_balancer_tests.cpp"))
+                          path.join(pace_root, "tests/quic/load_balancer_tests.cpp"), path.join(pace_root, "tests/quic/resumption_peer.cpp"))
             end
             if name == "proxy" then
                 add_files(path.join(pace_root, "tests/proxy/connect_udp_tests.cpp"))
@@ -175,7 +174,7 @@ if has_config("tests") and is_plat("windows") then
     target_end()
 end
 
-if has_config("tests") and native_quic and has_config("http3") and not is_plat("windows") then
+if has_config("tests") and has_config("http3") and not is_plat("windows") then
     target("pace_quic_interop_endpoint")
         set_kind("binary")
         add_files(path.join(pace_root, "tests/interop/quic/endpoint.cpp"))

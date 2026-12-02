@@ -1,4 +1,4 @@
-<!-- source-hash: 11808281e4c4 -->
+<!-- source-hash: 9e05764cc8df -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -16,7 +16,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 |---|---|---|
 | 构建与功能验证 | `ci.yml` | Linux、macOS、Windows 和 FreeBSD 上的原生构建与测试；sanitizer；逐个模块单独构建 |
 | 架构可移植性 | `portability.yml` | 四种 Linux 架构上的 QEMU 执行、Android 与 iOS 编译、MinGW |
-| QUIC 后端与新编译器 | `quic-backends.yml` | 三种 QUIC 后端配合 GCC 15、GCC 16 和 Clang 21；命名模块；后端之间的互通 |
+| 协议与新编译器 | `protocols.yml` | GCC 15、GCC 16 和 Clang 21 上的全部协议、命名模块和 QUIC 传输测试 |
 | C++ 命名模块 | `modules.yml` | 用 Clang 18 在三种配置下 `import pace` |
 | 代码风格 | `style.yml` | clang-format、生成的模块接口 |
 | 静态分析 | `tidy.yml` | 对改动涉及的行运行 clang-tidy |
@@ -114,12 +114,12 @@ ELF/Mach-O 架构。它们不链接或签名应用，不启动模拟器，也不
 和 socket 行为都未经验证；这些目标不被声明为受支持的运行平台。WebAssembly 和 32 位 Apple 目标被略去，
 因为 socket 后端不支持它们。
 
-## QUIC 后端与新编译器
+## 协议与新编译器
 
-`quic-backends.yml` 分别使用 GCC 15、GCC 16.2 和 Clang 21，以三种 QUIC 后端（`--quic_backend=native`、`ngtcp2`、`openssl`）
-构建全部协议，并运行全部测试和教程。使用 GCC 16 和 Clang 21 时，它还会构建包含全部协议的命名模块，并运行
-`pace_module_tests`，在不同翻译单元中混用头文件和模块的使用方；GCC 15 跳过这一步，因为它在导入内联协程时会出现
-编译器内部错误。最后一个任务让用不同后端构建的客户端和服务端双向交换数据。
+`protocols.yml` 使用 GCC 15、GCC 16.2 和 Clang 21 构建全部协议并运行全部测试和教程。
+GCC 16 和 Clang 21 还会构建命名模块并运行 `pace_module_tests`，在多个翻译单元中混用头文件和模块；
+GCC 15 导入内联协程时会出现编译器内部错误。Clang 21 的任务还检查 QUIC 丢包重排、恢复会话、无状态重置、
+NAT 端口变化、多路径切换和 qlog。
 
 ## 命名模块
 
@@ -140,9 +140,8 @@ ELF/Mach-O 架构。它们不链接或签名应用，不启动模拟器，也不
 ## 与外部对端的互通
 
 `interop.yml` 构建启用全部协议的 `pace_interop_server`，并对它运行 `tests/interop/run_interop.py`：基于 HTTP/1.1、
-HTTPS、h2c 和 h2 的 curl，`openssl s_client`，以及 h2spec 2.6.0。在已知失败项记录到
-`tests/interop/h2spec-known-failures.txt` 之前，h2spec 的结果仅供参考。`tests/interop/peers.json` 固定了各对端的
-版本，并列出后续阶段要加入的对端。
+HTTPS、h2c 和 h2 的 curl，`openssl s_client`，以及 h2spec 2.6.0。h2spec 以严格模式运行。
+`tests/interop/peers.json` 固定了互通对端的版本；curl 的 HTTP/3 对端单独构建 nghttp3，HTTP/2 任务运行 h2load 和 nghttpx。
 
 ## 性能工作流
 

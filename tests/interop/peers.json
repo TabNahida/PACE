@@ -17,7 +17,7 @@
     {"name": "quic-interop-runner", "version": "6eefc1cd8ee7bf00a31ea902ffbfd420a6b83c2a", "source": "https://github.com/quic-interop/quic-interop-runner", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "quic-network-simulator", "version": "sha256:9ad1d3a2eb9e02957c6750fd92dc27378622f8a04c2c982d876d169ebbdfa2e1", "source": "martenseemann/quic-network-simulator", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "quic-go", "version": "sha256:f0ef6767f5b2d5f03464f28c301f545dce8cb4f842cd43bb5d2d57f00c4848c7", "source": "martenseemann/quic-go-interop", "suite": ["quic/run_pair.py"], "phase": "P6"},
-    {"name": "ngtcp2", "version": "sha256:ec213f30dd6cfa3c13584647376d9b1a5044ad31a7e1fb436f4759b802882da0", "source": "ghcr.io/ngtcp2/ngtcp2-interop", "suite": ["quic/run_pair.py"], "phase": "P6"},
+    {"name": "ngtcp2", "notes": "External QUIC interop image, built independently of PACE.", "version": "sha256:ec213f30dd6cfa3c13584647376d9b1a5044ad31a7e1fb436f4759b802882da0", "source": "ghcr.io/ngtcp2/ngtcp2-interop", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "quiche", "version": "sha256:9f3b374c6555f6f39bec19c8844f0bab14dcb8b55c6ddd24a402238c51b60178", "source": "cloudflare/quiche-qns", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "msquic", "version": "sha256:fa750de55337ea466e30aa82b576b945f41189ce8ff3a30baddd33fa0aa8a5e3", "source": "ghcr.io/microsoft/msquic/qns", "suite": ["quic/run_pair.py"], "phase": "P6"},
     {"name": "picoquic", "version": "sha256:4d1da8e8557cbe526fda8ea7741ff9278aafb7f7c37d3f96a3e38441cfd9ccce", "source": "privateoctopus/picoquic", "suite": ["quic/run_pair.py"], "phase": "P6"},
@@ -28,6 +28,8 @@
     {"name": "Dante", "version": "1.4.4", "source": "https://www.inet.no/dante/", "suite": ["socks_peers.py"], "phase": "P7"},
     {"name": "3proxy", "version": "346880eb2e73836385e5f7648f738efcece580ac", "source": "https://github.com/3proxy/3proxy", "suite": ["socks_peers.py"], "phase": "P7"},
     {"name": "h3spec", "version": "0.1.15", "source": "https://github.com/kazu-yamamoto/h3spec", "suite": ["h3spec"], "phase": "P8"},
+    {"name": "nghttp2", "version": "distribution", "source": "ubuntu-24.04 nghttp2-client and nghttp2-proxy packages", "suite": ["http2_peers.py --nghttp2"], "phase": "P9"},
+    {"name": "nghttp3", "version": "1.18.0", "source": "https://github.com/ngtcp2/nghttp3", "suite": ["curl-h3"], "phase": "P8", "notes": "Built independently for the curl peer."},
     {"name": "curl HTTP/3", "version": "8.17.0", "source": "https://curl.se/download/", "suite": ["curl-h3"], "phase": "P8"},
     {"name": "nginx QUIC", "version": "1.28.0", "source": "nginx Docker image", "suite": ["pace_quic_interop_endpoint"], "phase": "P8"},
     {"name": "masque-go", "version": "v0.6.0", "source": "https://github.com/quic-go/masque-go", "suite": ["masque_peers.py"], "phase": "P8"}

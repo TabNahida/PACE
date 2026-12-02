@@ -11,9 +11,7 @@ Clients and servers share the [HTTP messages and router](../http/README.md).
 |:--|:--|
 | `<pace/http2.hpp>` | `http2 = true`. Add `tls = true` for HTTPS and `dns = true` for host names. |
 
-The default `http2_backend = "native"` uses PACE's HTTP/2 engine and HPACK codec. Select
-`http2_backend = "nghttp2"` to use nghttp2 1.70.0 with the same connection API. C++ module users
-can import `pace.http2`.
+PACE implements HTTP/2 and HPACK. C++ named module users can import `pace.http2`.
 
 ## Synopsis
 
@@ -111,7 +109,7 @@ callback returns.
 | `max_buffered_body_bytes` | 8 MiB | Aggregate budget for buffered request bodies on a server connection, raised to at least `max_body_bytes` |
 | `max_trailer_bytes`, `max_trailer_fields` | Unbounded individually | Additional inbound trailer bounds within the overall header budget |
 | `max_informational_responses` | Unbounded individually | Informational responses received before the final response on a stream |
-| `max_queued_control_frames` | 1,024 | Outstanding native control frames and nghttp2 ACKs |
+| `max_queued_control_frames` | 1,024 | Outstanding control frames |
 | `max_queued_output_bytes` | 256 KiB | Bytes queued by the native engine before transport batching |
 | `max_concurrent_streams` | 100 | Simultaneously open streams |
 | `max_requests_per_connection` | 1,000 | Requests accepted over a connection's lifetime |

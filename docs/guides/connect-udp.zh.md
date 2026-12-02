@@ -1,4 +1,4 @@
-<!-- source-hash: 794da945424e -->
+<!-- source-hash: 68ce0d44cffc -->
 # 用 CONNECT-UDP 代理 UDP
 
 [English](connect-udp.md) · [指南](README.zh.md)
@@ -33,7 +33,8 @@ HTTP/3 在双方都启用时使用 QUIC DATAGRAM，否则使用 Capsule。`uses_
 配置不同的路径和查询串，使用 RFC 6570 的两个简单变量。例如，`/relay/{target_host,target_port}` 可展开为
 `/relay/192.0.2.53,53`。PACE 会对 IPv6 地址中的冒号进行百分号编码，并接受带前导零的端口号。
 代理 URL 中的用户信息用于 Basic 代理认证。HTTPS 与 MASQUE 默认使用系统信任验证代理证书。
-可分别用 `route.trust` 和 `route.quic_trust` 指定应用的信任配置，并使其在使用代理链期间保持有效。
+可分别用 `route.trust` 和 `route.quic_trust` 指定应用的信任配置。MASQUE 使用 ALPN 为 `h3` 的
+`tls::config`。两种借用的配置都必须在代理链使用期间保持有效。用 `route.quic_transport` 调整外层 MASQUE 连接。
 
 如需经代理查询 DNS，把 `dns::options::servers` 设为明确的数字地址，并设置
 `dns::options::upstream = proxy::udp_dns_transport(route)`。访问 HTTP/3 源站时，在 HTTP/3 URL 选项中传入

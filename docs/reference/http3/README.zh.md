@@ -1,4 +1,4 @@
-<!-- source-hash: 09dfb1c75ed4 -->
+<!-- source-hash: 2de12b7b12c5 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -6,16 +6,15 @@
 ## 概述
 
 `pace::http3` 是 HTTP/3（RFC 9114）客户端和服务端，运行在协商了 ALPN `h3` 的已认证 [QUIC](../quic/README.zh.md)
-连接之上。默认由 PACE 实现分帧和 QPACK（RFC 9204）。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的
+连接之上。PACE 实现分帧和 QPACK（RFC 9204）。请求和响应使用 [`<pace/http.hpp>`](../http/README.zh.md) 中与协议无关的
 `http::request` 和 `http::response`。一次性客户端返回缓冲好的正文。已连接的客户端和服务端路由都能流式处理正文。
 
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/http3.hpp>` | `http3 = true`（同时启用 QUIC） |
 
-QUIC 模块支持的后端均可使用。设置 `http3_backend = "nghttp3"` 可选择 nghttp3 1.18.0。Windows 上选择
-`quic_backend = "native"`。构建定义 `PACE_HAS_HTTP3`。启用 `dns = true` 后 URL 客户端会解析主机名，否则 URL 中必须是数字地址。对应的 C++ 命名模块
-是 `pace.http3`。
+构建定义 `PACE_HAS_HTTP3`。启用 `dns = true` 后，URL 客户端会解析主机名，否则 URL 中必须使用数字地址。
+对应的 C++ 命名模块是 `pace.http3`。
 
 本模块有批量客户端（`async_exchange`、`async_get`），在你已建立的 QUIC 连接上发送请求；以及 URL 客户端（`fetch`、
 `get`、`post` 及其 `async_` 形式），每次调用打开一条连接。
@@ -35,12 +34,12 @@ pace::task<pace::http::response> hello(pace::http::request request)
 
 int main()
 {
-    pace::quic::context server_config(pace::quic::role::server);
-    server_config.use_certificate_chain("localhost.pem", "localhost-key.pem");
-    server_config.set_alpn_protocols({"h3"});
-    pace::quic::context client_config;
-    client_config.load_verify_file("ca.pem");
-    client_config.set_alpn_protocols({"h3"});
+    pace::tls::config server_config;
+    server_config.identity = pace::crypto::credentials::from_pem_files("localhost.pem", "localhost-key.pem");
+    server_config.alpn = {"h3"};
+    pace::tls::config client_config;
+    client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("ca.pem");
+    client_config.alpn = {"h3"};
 
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
@@ -197,15 +196,7 @@ http::response get(std::string url, blocking_options wait = {}, limits bounds = 
 http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
                     blocking_options wait = {}, limits bounds = {});
 
-// The caller's QUIC client configuration.
-task<http::response> async_fetch(io_context&, const quic::context&, std::string url, http::request,
-                                 limits bounds = {});
-task<http::response> async_get(io_context& io, const quic::context& trust, std::string url, limits bounds = {});
-http::response fetch(const quic::context& trust, std::string url, http::request request,
-                     blocking_options wait = {}, limits bounds = {});
-http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {});
-
-// A native TLS configuration (native_tls = true); ALPN is set to {"h3"} and the configuration is copied.
+// The client copies the TLS configuration and sets ALPN to {"h3"}.
 task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
                                  limits bounds = {});
 task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});
@@ -214,18 +205,18 @@ http::response fetch(const tls::config& settings, std::string url, http::request
 http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {});
 ```
 
-每次调用通过首条成功建立的 QUIC 连接发送一个请求并返回其响应。只接受 `https://` URL。不提供 `quic::context` 时使用系统
-信任库和 ALPN `h3`；调用方提供的 context 必须自行设置 ALPN `{"h3"}`，并比调用活得更久。传入 `tls::config` 时使用原生引擎的信任库、证书固定、
-验证回调、ECH、票据和密钥日志，其 ALPN 会被替换为 `h3`。服务端把 ALPN 为 `{"h3"}` 的 `tls::config` 传给
-`quic::listen`，照常服务该监听器即可。主机名 URL 交错尝试 IPv6 和 IPv4 的 QUIC 握手，待连接时按 250 ms 间隔发起下一次尝试。这些调用与其他 URL 客户端共用 URL、请求和截止时间规则，见 [URL 客户端](../http/clients.zh.md)。阻塞形式在
-私有 context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
+每次调用通过首条成功建立的 QUIC 连接发送一个请求并返回响应。只接受 `https://` URL。默认使用系统信任库，ALPN 为
+`h3`。调用者可通过 `tls::config` 设置验证策略、ECH、票据和密钥日志，调用仍使用 ALPN `h3`。
+服务端向 `quic::listen` 传入 ALPN 为 `{"h3"}` 的 TLS 配置。域名 URL 会以 250 毫秒的间隔竞速 IPv6 和 IPv4。
+[URL 客户端](../http/clients.zh.md)说明了 URL、请求和截止时间的通用规则。阻塞形式使用私有 context，在 PACE
+context 中调用时会抛出 `std::logic_error`。
 
 ### 在统一客户端中使用 HTTP/3
 
 使用 [`http::client`](../http/clients.zh.md#http3-发现与回退) 可通过 Alt-Svc 或 HTTPS 记录发现 HTTP/3。
 连接池选择最先就绪的连接，因此 QUIC 需要获得足够的流额度，才能开启控制流和 QPACK 流。
 原生 QUIC TLS 后端支持相同配置时继承 TCP 的信任策略，否则连接池使用 TCP，除非调用方设置了
-`http3_tls` 或 `quic_config`。所有可用 DNS 绑定都提供 ECH 时，需要支持 ECH 的路径。
+`http3_tls`。所有可用 DNS 绑定都提供 ECH 时，需要支持 ECH 的路径。
 连接池以原始 HTTPS 主机验证替代服务，在 QUIC 失败或收到 HTTP 421 后可通过 TCP 重试符合条件的请求。
 [DNS over HTTPS](../dns/README.zh.md#dns-over-https) 也可复用 HTTP/3 连接，并限制等待初始流额度的时间。
 
@@ -257,7 +248,7 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 
 - `async_exchange`、`async_get`、`serve_connection` 和 URL 客户端接管各自的连接，并在完成前关闭它。
 - `serve()` 借用 `listener`，它必须比调用活得更久。关闭监听器会在 `serve()` 返回前取消并等待所有已接受的连接。
-- 每条连接打开自己的控制流以及 QPACK 编码器流和解码器流。响应正文块保持存活，直到 QUIC 接收。nghttp3 后端将正文块保留到 QUIC 确认为止。
+- 每条连接打开自己的控制流以及 QPACK 编码器流和解码器流。响应正文块保持存活，直到 QUIC 接收。
 - 连接结束时，排队中的请求被丢弃，正在运行的 handler 被取消，并在调用返回前等待它们结束。handler 内的 PACE 等待
   会自动观察到这一取消；自定义 awaiter 必须参与[取消](../runtime/structured-concurrency.zh.md)。
 
@@ -280,8 +271,7 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 | URL 客户端信任 | 系统信任库，ALPN `h3` | |
 
 原生引擎收发 QPACK 动态表指令。达到本地阻塞字节预算时，引擎仅用 `H3_EXCESSIVE_LOAD` 重置受影响的流。
-超过通告的阻塞流数上限属于连接错误。nghttp3 的编码器会计入尚未交给 QUIC 的排队插入，因此该后端在两个方向
-都使用静态 QPACK。nghttp3 将单个字段解码到自己的缓冲区后，PACE 在逐字段回调中检查字段大小上限。
+超过通告的阻塞流数上限属于连接错误。
 
 两种引擎都按 Priority 字段和 PRIORITY_UPDATE（RFC 9218）调度响应，每发送 64 KiB 就给等待中的低优先级流一次机会。已结束流的优先级更新会被忽略。
 
@@ -309,8 +299,7 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 - [HTTP/2](../http2/README.zh.md)、[协议调优](../../guides/protocol-tuning.zh.md)
 - 教程：[QUIC 与 HTTP/3](../../tutorial/13-quic-and-http3.zh.md)
 - [可运行示例](../../../examples/tutorial_http3.cpp)
-- [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114)、[RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)、
-  [nghttp3 programmer's guide](https://nghttp2.org/nghttp3/programmers-guide.html)
+- [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114)、[RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)
 
 ## 代理连接
 

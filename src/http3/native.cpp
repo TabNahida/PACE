@@ -1,5 +1,6 @@
+#include "http3/native.hpp"
+
 #include "http/priority.hpp"
-#include "http3/backend.hpp"
 #include "http3/frame.hpp"
 #include "http3/qpack.hpp"
 
@@ -961,10 +962,6 @@ void engine::advance(stream_id id, std::size_t count)
             state_->cb.consumed_output(state_->user, id, used);
         }
     }
-}
-
-void engine::acknowledge(stream_id, std::uint64_t)
-{
 }
 
 void engine::resume(stream_id id)

@@ -9,7 +9,7 @@
 #include "net/proxy_protocol.hpp"
 #include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_HTTP2
-#include "http2/backend.hpp"
+#include "http2/native.hpp"
 
 #include <algorithm>
 #include <array>
@@ -451,9 +451,6 @@ struct stream_state
     std::uint16_t authority_default_port = 0;
     std::string_view::size_type authority_index = std::string_view::npos;
     bool wire_closed = false;
-#ifdef PACE_HTTP2_NGHTTP2
-    bool head_sent = false, end_queued = false, provider = false;
-#endif
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
 
@@ -475,14 +472,6 @@ struct session
     std::size_t accepted = 0, completed = 0, buffered = 0;
     bool goaway = false, peer_settings = false, settings_acknowledged = false;
     std::uint32_t peer_error = wire::no_error, local_error = wire::no_error;
-#ifdef PACE_HTTP2_NGHTTP2
-    std::chrono::steady_clock::time_point rate_window{};
-    std::array<std::size_t, 4> received_frames{};
-    std::size_t field_block_bytes = 0, field_block_frames = 0;
-    std::set<std::int32_t> idle_priorities;
-    std::int32_t last_peer_stream = 0, last_accepted_stream = 0;
-    bool quota_draining = false, quota_goaway_submitted = false, output_overflow = false;
-#endif
 
     explicit session(bool is_server, limits value)
         : bounds(value)
@@ -500,21 +489,7 @@ struct session
             throw std::invalid_argument("invalid HTTP/2 limits");
         }
         bounds.max_buffered_body_bytes = std::max(bounds.max_buffered_body_bytes, bounds.max_body_bytes);
-        native = wire::create(
-            server,
-            bounds,
-            this,
-            begin_headers,
-            header,
-            data,
-            frame,
-            closed
-#ifdef PACE_HTTP2_NGHTTP2
-            ,
-            begin_frame,
-            before_send
-#endif
-        );
+        native = wire::create(server, bounds, this, begin_headers, header, data, frame, closed);
         try
         {
             wire::setting settings[] = {
@@ -580,128 +555,8 @@ struct session
         }
     }
 
-#ifdef PACE_HTTP2_NGHTTP2
-    void track_peer_stream(std::int32_t id)
-    {
-        last_peer_stream = id;
-        idle_priorities.erase(idle_priorities.begin(), idle_priorities.upper_bound(id));
-    }
-
-    bool finish_quota_drain()
-    {
-        if (!quota_draining || quota_goaway_submitted || !streams.empty() || protocol_failure() != wire::no_error)
-        {
-            return false;
-        }
-        check(nghttp2_submit_goaway(native, wire::flag_none, last_accepted_stream, wire::no_error, nullptr, 0));
-        quota_goaway_submitted = true;
-        return true;
-    }
-
-    bool allow_frame(std::size_t index, std::size_t limit)
-    {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - rate_window >= bounds.abuse_window)
-        {
-            received_frames.fill(0);
-            rate_window = now;
-        }
-        return received_frames[index]++ < limit;
-    }
-
-    static int begin_frame(wire::session*, const wire::frame_header* head, void* pointer)
-    {
-        auto& self = *static_cast<session*>(pointer);
-        bool allowed = true;
-        switch (head->type)
-        {
-            case wire::rst_stream:
-                allowed = self.allow_frame(0, self.bounds.max_resets_per_window);
-                break;
-            case wire::settings:
-                allowed = self.allow_frame(1, self.bounds.max_settings_per_window);
-                break;
-            case wire::ping:
-                allowed = self.allow_frame(2, self.bounds.max_pings_per_window);
-                break;
-            case wire::headers:
-                self.field_block_bytes = 0;
-                self.field_block_frames = 0;
-                [[fallthrough]];
-            case wire::continuation:
-                allowed = ++self.field_block_frames <= self.bounds.max_header_block_frames
-                          && head->length <= self.bounds.max_header_block_bytes - self.field_block_bytes;
-                if (allowed)
-                {
-                    self.field_block_bytes += head->length;
-                }
-                break;
-            default:
-                if (head->length == 0
-                    && ((head->type == wire::data && !(head->flags & wire::flag_end_stream)) || head->type > 9))
-                {
-                    allowed = self.allow_frame(3, self.bounds.max_empty_frames_per_window);
-                }
-                break;
-        }
-        if (allowed)
-        {
-            return 0;
-        }
-        (void)callback(pointer, [](session& state) { state.abort(wire::enhance_your_calm); });
-        return wire::err_callback_failure;
-    }
-
-    static int before_send(wire::session*, const wire::frame* frame, void* pointer)
-    {
-        auto& self = *static_cast<session*>(pointer);
-        if (frame->hd.type == wire::headers)
-        {
-            if (auto found = self.streams.find(frame->hd.stream_id); found != self.streams.end())
-            {
-                found->second.head_sent = true;
-            }
-        }
-        if (frame->hd.type == wire::rst_stream && frame->rst_stream.error_code != wire::cancel
-            && frame->rst_stream.error_code != wire::internal_error
-            && frame->rst_stream.error_code != wire::connect_error
-            && !self.allow_frame(0, self.bounds.max_resets_per_window))
-        {
-            (void)callback(pointer, [](session& state) { state.abort(wire::enhance_your_calm); });
-            return NGHTTP2_ERR_CANCEL;
-        }
-        return 0;
-    }
-
-#endif
-
     static int begin_headers(wire::session*, const wire::frame* frame, void* pointer)
     {
-#ifdef PACE_HTTP2_NGHTTP2
-        const auto& state = *static_cast<session*>(pointer);
-        if (state.server && frame->headers.cat == wire::hcat_request
-            && state.accepted == state.bounds.max_requests_per_connection)
-        {
-            const auto result = callback(
-                pointer,
-                [&](session& self)
-                {
-                    const auto id = frame->hd.stream_id;
-                    self.track_peer_stream(id);
-                    check(wire::submit_rst_stream(self.native, wire::flag_none, id, wire::refused_stream));
-                    if (!self.quota_draining)
-                    {
-                        // A final GOAWAY makes nghttp2 ignore new HEADERS. Keep their callbacks active until
-                        // accepted streams finish so requests already in flight can receive REFUSED_STREAM.
-                        check(nghttp2_submit_shutdown_notice(self.native));
-                        self.quota_draining = true;
-                    }
-                }
-            );
-            // Keep HPACK synchronized without delivering fields or dispatching the request.
-            return result == 0 ? NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE : result;
-        }
-#endif
         return callback(
             pointer,
             [&](session& self)
@@ -710,10 +565,6 @@ struct session
                 {
                     auto& state = self.streams[frame->hd.stream_id];
                     std::size_t open = self.streams.size();
-#ifdef PACE_HTTP2_NGHTTP2
-                    self.track_peer_stream(frame->hd.stream_id);
-                    open += self.idle_priorities.size();
-#endif
                     if (self.accepted >= self.bounds.max_requests_per_connection
                         || open > self.bounds.max_concurrent_streams)
                     {
@@ -721,9 +572,6 @@ struct session
                         return;
                     }
                     ++self.accepted;
-#ifdef PACE_HTTP2_NGHTTP2
-                    self.last_accepted_stream = frame->hd.stream_id;
-#endif
                     state.request.version = "HTTP/2";
                     state.request.method.clear();
                     state.request.target.clear();
@@ -815,60 +663,6 @@ struct session
         }
     }
 
-#ifdef PACE_HTTP2_NGHTTP2
-    static int header(
-        wire::session*,
-        const wire::frame* frame,
-        const std::uint8_t* name,
-        std::size_t name_length,
-        const std::uint8_t* value,
-        std::size_t value_length,
-        std::uint8_t flags,
-        void* pointer
-    )
-    {
-        return callback(
-            pointer,
-            [&](session& self)
-            {
-                const auto id = frame->hd.stream_id;
-                auto& state = self.streams.at(id);
-                if (state.resetting)
-                {
-                    return;
-                }
-                auto available = self.bounds.max_header_bytes - state.header_bytes;
-                if (available < 32 || name_length > available - 32 || value_length > available - 32 - name_length
-                    || ++state.header_fields > self.bounds.max_header_fields)
-                {
-                    self.reset(id, state, wire::protocol_error);
-                    return;
-                }
-                state.header_bytes += 32 + name_length + value_length;
-                available = self.bounds.max_decoded_header_bytes - state.decoded_bytes;
-                if (name_length > available || value_length > available - name_length)
-                {
-                    self.abort(wire::enhance_your_calm);
-                    throw std::length_error("HTTP/2 decoded field section limit");
-                }
-                state.decoded_bytes += name_length + value_length;
-                const std::string_view key(reinterpret_cast<const char*>(name), name_length);
-                const std::string_view text(reinterpret_cast<const char*>(value), value_length);
-                if (!valid_value(text) || forbidden(key) || (!key.starts_with(':') && !valid_name(key))
-                    || (key == "te" && !self.server))
-                {
-                    self.reset(id, state, wire::protocol_error);
-                    return;
-                }
-                self.store_header(
-                    id,
-                    state,
-                    {std::string(key), std::string(text), (flags & wire::nv_flag_no_index) != 0}
-                );
-            }
-        );
-    }
-#else
     static int header(wire::session*, const wire::frame* frame, fields& decoded, std::size_t list_size, void* pointer)
     {
         return callback(
@@ -900,7 +694,6 @@ struct session
             }
         );
     }
-#endif
 
     static int data(wire::session*, uint8_t, int32_t id, const uint8_t* bytes, size_t size, void* pointer)
     {
@@ -963,44 +756,11 @@ struct session
                         self.peer_settings = true;
                     }
                 }
-#ifdef PACE_HTTP2_NGHTTP2
-                if (frame->hd.type == wire::data && frame->data.padlen != 0 && frame->data.padlen == frame->hd.length
-                    && !(frame->hd.flags & wire::flag_end_stream)
-                    && !self.allow_frame(3, self.bounds.max_empty_frames_per_window))
-                {
-                    self.abort(wire::enhance_your_calm);
-                    return;
-                }
-#endif
                 if (frame->hd.type == wire::goaway)
                 {
                     self.goaway = true;
                     self.peer_error = frame->goaway.error_code;
-#ifdef PACE_HTTP2_NGHTTP2
-                    if (!self.server)
-                    {
-                        self.refuse_unopened();
-                    }
-#endif
                 }
-#ifdef PACE_HTTP2_NGHTTP2
-                if (frame->hd.type == NGHTTP2_PRIORITY_UPDATE)
-                {
-                    const auto id = static_cast<const nghttp2_ext_priority_update*>(frame->ext.payload)->stream_id;
-                    if (id > self.last_peer_stream && id % 2 != 0 && !self.idle_priorities.contains(id))
-                    {
-                        if (self.idle_priorities.size() + self.streams.size() >= self.bounds.max_concurrent_streams)
-                        {
-                            self.abort(wire::protocol_error);
-                        }
-                        else
-                        {
-                            self.idle_priorities.insert(id);
-                        }
-                    }
-                    return;
-                }
-#endif
                 if (frame->hd.type == wire::rst_stream)
                 {
                     const auto found = self.streams.find(frame->hd.stream_id);
@@ -1211,53 +971,15 @@ struct session
         }
     }
 
-#ifdef PACE_HTTP2_NGHTTP2
-    void refuse_unopened()
-    {
-        for (auto& [id, stream] : streams)
-        {
-            if (stream.head_sent || stream.resetting)
-            {
-                continue;
-            }
-            reset(id, stream, wire::refused_stream);
-            if (stream.job)
-            {
-                stream.job->fail(
-                    std::make_exception_ptr(http::protocol_error("HTTP/2 request refused before HEADERS"))
-                );
-            }
-        }
-    }
-#endif
-
     void finish_data(int32_t id, stream_state& stream)
     {
-#ifdef PACE_HTTP2_NGHTTP2
-        if (!stream.provider || !stream.head_sent || stream.end_queued || stream.resetting || stream.wire_closed)
-        {
-            return;
-        }
-        if (wire::get_remote_window_size(native) <= 0 || wire::get_stream_remote_window_size(native, id) <= 0)
-        {
-            // nghttp2 does not call a DATA provider at zero credit. A trailing
-            // field section (empty if needed) can close the stream independently.
-            stream.end_queued = true;
-            check(wire::submit_trailer(native, id, std::move(stream.trailers)));
-        }
-#else
         (void)stream;
         wire::mark_data_finished(native, id);
-#endif
     }
 
     bool blocked_output() const
     {
-#ifdef PACE_HTTP2_NGHTTP2
-        return output_overflow;
-#else
         return wire::output_blocked(native);
-#endif
     }
 
     static std::ptrdiff_t provide(
@@ -1274,13 +996,6 @@ struct session
         try
         {
             auto& state = *static_cast<stream_state*>(source->ptr);
-#ifdef PACE_HTTP2_NGHTTP2
-            if (state.end_queued)
-            {
-                *flags |= wire::data_flag_eof | wire::data_flag_no_end_stream;
-                return 0;
-            }
-#endif
             if (state.flow && state.flow->started)
             {
                 auto& flow = *state.flow;
@@ -1292,9 +1007,6 @@ struct session
                         return wire::err_deferred;
                     }
                     *flags |= wire::data_flag_eof;
-#ifdef PACE_HTTP2_NGHTTP2
-                    state.end_queued = true;
-#endif
                     if (!state.trailers.empty())
                     {
                         *flags |= wire::data_flag_no_end_stream;
@@ -1322,9 +1034,6 @@ struct session
             if (state.offset == state.outgoing.size())
             {
                 *flags |= wire::data_flag_eof;
-#ifdef PACE_HTTP2_NGHTTP2
-                state.end_queued = true;
-#endif
                 if (!state.trailers.empty())
                 {
                     *flags |= wire::data_flag_no_end_stream;
@@ -1446,9 +1155,6 @@ struct session
         provider.source.ptr = &state;
         provider.read_callback = provide;
         const bool has_provider = streaming || !state.outgoing.empty() || !state.trailers.empty();
-#ifdef PACE_HTTP2_NGHTTP2
-        state.provider = has_provider;
-#endif
         const auto id = wire::submit_request(native, std::move(fields.headers), has_provider ? &provider : nullptr);
         check(id);
         if (streaming ? state.flow->write_finished && state.flow->output.empty() : state.outgoing.empty())
@@ -1508,9 +1214,6 @@ struct session
         provider.source.ptr = &state;
         provider.read_callback = provide;
         const bool has_provider = !no_body && (streaming || !state.outgoing.empty() || !state.trailers.empty());
-#ifdef PACE_HTTP2_NGHTTP2
-        state.provider = has_provider;
-#endif
         check(wire::submit_response(native, id, headers, has_provider ? &provider : nullptr));
         if (!streaming && state.outgoing.empty())
         {
@@ -1524,49 +1227,7 @@ struct session
     // be exceeded by the final frame; protocol/message limits bound that frame.
     void output(std::string& bytes)
     {
-#ifndef PACE_HTTP2_NGHTTP2
         wire::take_output(native, bytes);
-#else
-        bytes.clear();
-        while (bytes.size() < std::size_t{64} * 1024)
-        {
-            const uint8_t* data = nullptr;
-            const auto size = wire::mem_send(native, &data);
-            if (protocol_failure() == wire::no_error)
-            {
-                rethrow();
-            }
-            if (size < 0)
-            {
-                check(static_cast<int>(size));
-            }
-            if (!size)
-            {
-                bool submitted = false;
-                // SETTINGS or another writer can use up the credit after the application
-                // publishes EOF. Recheck after nghttp2 has no more writable DATA.
-                if (protocol_failure() == wire::no_error)
-                {
-                    for (auto& [id, stream] : streams)
-                    {
-                        if (!stream.end_queued && stream.provider
-                            && (stream.flow ? stream.flow->write_finished && stream.flow->output.empty()
-                                            : stream.outgoing.empty()))
-                        {
-                            finish_data(id, stream);
-                            submitted |= stream.end_queued;
-                        }
-                    }
-                }
-                if (!submitted)
-                {
-                    break;
-                }
-                continue;
-            }
-            bytes.append(reinterpret_cast<const char*>(data), static_cast<std::size_t>(size));
-        }
-#endif
     }
 
     void receive(std::span<const char> input)
@@ -1576,16 +1237,6 @@ struct session
         {
             return;
         }
-#ifdef PACE_HTTP2_NGHTTP2
-        const auto queued = nghttp2_session_get_outbound_queue_size(native);
-        if (queued > bounds.max_queued_control_frames
-            && queued - bounds.max_queued_control_frames > bounds.max_concurrent_streams)
-        {
-            output_overflow = true;
-            abort(wire::enhance_your_calm);
-            return;
-        }
-#endif
         rethrow();
         if (count < 0)
         {
@@ -2168,12 +1819,6 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
         {
             state.stop_datagram_tunnels();
         }
-#ifdef PACE_HTTP2_NGHTTP2
-        if (state.finish_quota_drain())
-        {
-            continue;
-        }
-#endif
         if (state.protocol_failure() != wire::no_error && pending.drained())
         {
             break;

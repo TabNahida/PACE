@@ -1,5 +1,5 @@
 #pragma once
-#ifdef PACE_QUIC_NATIVE
+#ifdef PACE_HAS_QUIC
 #include <filesystem>
 #include <functional>
 #include <memory>

@@ -1,32 +1,12 @@
 #include <pace/quic/connection.hpp>
-#include "crypto/cleanse.hpp"
 #include "net/socket_address.hpp"
 #include "quic/driver.hpp"
 #include "quic/transport/state.hpp"
-
-#include <fstream>
-#include <iterator>
 
 namespace pace::quic::native
 {
 namespace
 {
-buffer read_pem(const std::string& path)
-{
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-    {
-        throw std::system_error(std::make_error_code(std::errc::protocol_error), "QUIC credential file");
-    }
-    return {std::istreambuf_iterator<char>(file), {}};
-}
-
-crypto::certificate_chain chain_from(const std::string& path)
-{
-    auto pem = read_pem(path);
-    return crypto::certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
-}
-
 task<void> handshake(std::shared_ptr<connection_state> state, std::chrono::milliseconds timeout)
 {
     auto now = clock::now();
@@ -69,32 +49,25 @@ std::shared_ptr<stream_state> incoming(const std::shared_ptr<connection_state>& 
 }
 } // namespace
 
-context::context(role mode)
-    : context(mode, tls::config{})
+} // namespace pace::quic::native
+
+namespace pace::quic
+{
+transport_options::transport_options()
+    : tokens_(std::make_shared<native::token_cache>())
 {
 }
 
-context::context(role mode, const tls::config& settings)
-    : state_(std::make_shared<configuration>(settings, mode))
-    , verifies_peer_(!settings.insecure_skip_verify)
-{
-    if (mode != role::server && mode != role::client)
-    {
-        throw std::invalid_argument("invalid QUIC role");
-    }
-    set_alpn_protocols(settings.alpn.empty() ? std::vector<std::string>{"pace-quic"} : settings.alpn);
-}
-
-void context::set_max_datagram_frame_size(std::size_t bytes)
+void transport_options::set_max_datagram_frame_size(std::size_t bytes)
 {
     if (bytes > 65527)
     {
         throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
     }
-    state_->datagram_limit = bytes;
+    datagram_limit_ = bytes;
 }
 
-void context::set_version(std::uint32_t version)
+void transport_options::set_version(std::uint32_t version)
 {
     if (version != wire::v1 && version != wire::v2)
     {
@@ -103,13 +76,13 @@ void context::set_version(std::uint32_t version)
     set_versions({version, version == wire::v1 ? wire::v2 : wire::v1});
 }
 
-void context::set_versions(std::vector<std::uint32_t> versions)
+void transport_options::set_versions(std::vector<std::uint32_t> versions)
 {
     const auto initial = versions.empty() ? 0 : versions.front();
     set_versions(std::move(versions), initial);
 }
 
-void context::set_versions(std::vector<std::uint32_t> versions, std::uint32_t initial)
+void transport_options::set_versions(std::vector<std::uint32_t> versions, std::uint32_t initial)
 {
     if (versions.size() > 2 || std::ranges::find(versions, initial) == versions.end()
         || std::ranges::any_of(versions, [](auto v) { return v != wire::v1 && v != wire::v2; })
@@ -117,75 +90,66 @@ void context::set_versions(std::vector<std::uint32_t> versions, std::uint32_t in
     {
         throw std::invalid_argument("invalid QUIC version list");
     }
-    state_->versions = std::move(versions);
-    state_->initial_version = initial;
+    versions_ = std::move(versions);
+    initial_version_ = initial;
 }
 
-void context::set_idle_timeout(std::chrono::milliseconds timeout)
+void transport_options::set_idle_timeout(std::chrono::milliseconds timeout)
 {
     if (timeout.count() < 0 || timeout > std::chrono::hours(24 * 365))
     {
         throw std::invalid_argument("invalid native QUIC idle timeout");
     }
-    state_->idle_timeout = timeout;
+    idle_timeout_ = timeout;
 }
 
-void context::set_qlog(trace::qlog destination)
+void transport_options::set_qlog(trace::qlog destination)
 {
-    state_->log_destination = std::move(destination);
+    log_destination_ = std::move(destination);
 }
 
-void context::set_initial_max_path_id(std::optional<std::uint32_t> limit)
+void transport_options::set_initial_max_path_id(std::optional<std::uint32_t> limit)
 {
-    if (limit && *limit > max_additional_paths)
+    if (limit && *limit > native::max_additional_paths)
     {
         throw std::invalid_argument("native QUIC supports up to eight additional paths");
     }
-    state_->initial_max_path_id = limit;
+    initial_max_path_id_ = limit;
 }
 
-void context::disable_active_migration(bool disable)
+void transport_options::disable_active_migration(bool disable)
 {
-    state_->disable_migration = disable;
+    disable_migration_ = disable;
 }
 
-void context::require_retry(bool enable)
+void transport_options::require_retry(bool enable)
 {
-    state_->retry = enable;
+    retry_ = enable;
 }
 
-void context::load_verify_file(const std::string& path)
+} // namespace pace::quic
+
+namespace pace::quic::native
 {
-    try
+configuration::configuration(tls::config cfg, role value, const transport_options& options)
+    : settings(std::move(cfg))
+    , mode(value)
+    , versions(options.versions_)
+    , initial_version(options.initial_version_)
+    , datagram_limit(options.datagram_limit_)
+    , initial_max_path_id(options.initial_max_path_id_)
+    , retry(options.retry_)
+    , disable_migration(options.disable_migration_)
+    , log_destination(options.log_destination_)
+    , idle_timeout(options.idle_timeout_)
+    , tokens(options.tokens_)
+{
+    if (settings.alpn.empty())
     {
-        auto& cfg = state_->settings;
-        auto roots = cfg.trust ? cfg.trust : crypto::trust_store::system_default();
-        cfg.trust = roots->with_roots(chain_from(path));
+        settings.alpn = {"pace-quic"};
     }
-    catch (const std::exception& e)
-    {
-        throw std::system_error(std::make_error_code(std::errc::protocol_error), e.what());
-    }
-}
-
-void context::use_certificate_chain(const std::string& chain, const std::string& key)
-{
-    try
-    {
-        auto pem = read_pem(key);
-        crypto::cleanse wipe(pem);
-        state_->settings.identity = std::make_shared<crypto::credentials>(chain_from(chain), pem);
-    }
-    catch (const std::exception& e)
-    {
-        throw std::system_error(std::make_error_code(std::errc::protocol_error), e.what());
-    }
-}
-
-void context::set_alpn_protocols(const std::vector<std::string>& protocols)
-{
     std::size_t size = 0;
-    for (const auto& value : protocols)
+    for (const auto& value : settings.alpn)
     {
         if (value.empty() || value.size() > 255)
         {
@@ -197,7 +161,6 @@ void context::set_alpn_protocols(const std::vector<std::string>& protocols)
     {
         throw std::invalid_argument("invalid QUIC ALPN protocols");
     }
-    state_->settings.alpn = protocols;
 }
 
 void connection::receive_external(std::span<const std::byte> payload, udp::endpoint peer, const udp::packet_info& info)
@@ -205,14 +168,16 @@ void connection::receive_external(std::span<const std::byte> payload, udp::endpo
     state_->owner->inject(payload, std::move(peer), info);
 }
 
-connection::connection(io_context& io, const context_type& cfg, policy_factory factory)
+connection::connection(
+    io_context& io,
+    const tls::config& settings,
+    const transport_options& options,
+    policy_factory factory
+)
 {
-    if (cfg.state_->mode != role::client)
-    {
-        throw std::invalid_argument("expected QUIC client configuration");
-    }
+    auto config = std::make_shared<configuration>(settings, role::client, options);
     state_ = std::make_shared<connection_state>(
-        std::make_shared<engine>(io, udp::endpoint{"0.0.0.0", 0}, cfg.state_, std::move(factory))
+        std::make_shared<engine>(io, udp::endpoint{"0.0.0.0", 0}, std::move(config), std::move(factory))
     );
 }
 
@@ -250,12 +215,6 @@ std::string connection::selected_protocol() const
 std::uint64_t connection::peer_bidi_limit() const
 {
     return state_->local.max_bidi;
-}
-
-bool connection::close_gracefully(std::uint64_t application_error)
-{
-    close(application_error);
-    return true;
 }
 
 void connection::close(std::uint64_t application_error) noexcept
@@ -614,21 +573,24 @@ void listener::receive_external(std::span<const std::byte> payload, udp::endpoin
     state_->inject(payload, std::move(peer), info);
 }
 
-listener::listener(io_context& io, udp::endpoint local, const context_type& cfg, policy_factory factory)
+listener::listener(
+    io_context& io,
+    udp::endpoint local,
+    const tls::config& cfg,
+    const transport_options& options,
+    policy_factory factory
+)
 {
-    if (cfg.state_->mode != role::server)
-    {
-        throw std::invalid_argument("expected QUIC server configuration");
-    }
+    auto config = std::make_shared<configuration>(cfg, role::server, options);
     // Reject unusable TLS settings here: a connection started by an Initial has nobody to tell.
-    auto settings = cfg.state_->settings;
+    auto settings = config->settings;
     if (settings.quic_parameters)
     {
         throw std::invalid_argument("QUIC owns its TLS transport parameters");
     }
     settings.quic_parameters = crypto::buffer{0};
     (void)tls::handshake13::server(std::move(settings));
-    state_ = std::make_shared<engine>(io, std::move(local), cfg.state_, std::move(factory));
+    state_ = std::make_shared<engine>(io, std::move(local), std::move(config), std::move(factory));
     state_->start();
 }
 
@@ -684,29 +646,21 @@ task<connection> listener::accept_connection(std::chrono::milliseconds handshake
     }
     co_return result;
 }
-
-struct quic_driver
-{
-    static void wake(connection& c)
-    {
-        if (c.state_)
-        {
-            c.state_->schedule();
-        }
-    }
-};
 } // namespace pace::quic::native
 
 namespace pace::quic
 {
-void quic_driver::limit_initial_streams(native::context& context, std::uint64_t bidi, std::uint64_t uni)
-{
-    context.state_->initial_bidi_streams = bidi;
-    context.state_->initial_uni_streams = uni;
-}
-
 void quic_driver::wake(native::connection& c)
 {
-    native::quic_driver::wake(c);
+    if (c.state_)
+    {
+        c.state_->schedule();
+    }
+}
+
+void quic_driver::limit_initial_streams(native::listener& listener, std::uint64_t bidi, std::uint64_t uni)
+{
+    listener.state_->config->initial_bidi_streams = bidi;
+    listener.state_->config->initial_uni_streams = uni;
 }
 } // namespace pace::quic

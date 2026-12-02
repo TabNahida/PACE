@@ -104,10 +104,9 @@ threshold, potentially including one final frame. The TLS path reserves 128 KiB
 of bounded ciphertext buffers per connection so simultaneous writes can keep
 receiving under socket backpressure. HTTP/3 wakes its existing
 QUIC event driver. Neither HTTP adapter adds a periodic polling timer. The
-historical benchmark above used Linux timerfd; the current QUIC backends use
-PACE's cancellable callback timers on POSIX, without periodic polling. This
-integration change and the ngtcp2 backend have functional coverage, but have
-not been benchmarked against those historical results. Setting the handler
+historical benchmark above used Linux timerfd; the current QUIC transport uses
+PACE's cancellable callback timers on POSIX. The measurements above predate that integration and the
+removal of the legacy engines. Setting the handler
 limit to one retains sequential application dispatch.
 
 See the [HTTP/2](../reference/http2/README.md) and [HTTP/3](../reference/http3/README.md) references

@@ -102,9 +102,10 @@ int main(int argc, char** argv)
     }
     const bool latency = std::string_view(argv[1]) == "latency";
     io_context io;
-    quic::context tls_server(quic::role::server), tls_client;
-    tls_server.use_certificate_chain("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-    tls_client.load_verify_file("tests/certs/ca.pem");
+    tls::config tls_server, tls_client;
+    tls_server.identity =
+        pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+    tls_client.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
     quic::listener listener(io, {"127.0.0.1", 0}, tls_server);
     quic::connection connection(io, tls_client);
     io.spawn(server(listener, latency));

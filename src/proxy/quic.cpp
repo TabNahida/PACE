@@ -1,20 +1,16 @@
 #include <pace/proxy/chain.hpp>
 #ifdef PACE_HAS_HTTP3
+#include <pace/quic/engine_impl.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http3/pool.hpp"
 #include "http3/proxy_client.hpp"
 #include "proxy/connect_udp.hpp"
-#include "quic/driver.hpp"
-#ifdef PACE_QUIC_NATIVE
-#include <pace/quic/engine_impl.hpp>
-#endif
 
 namespace pace::http3
 {
 namespace
 {
-#ifdef PACE_QUIC_NATIVE
 struct proxy_packet_policies : quic::default_policies
 {
     using packet_io = quic::io::injected;
@@ -50,42 +46,6 @@ task<void> receive_quic_packets(
         }
     }
 }
-#else
-task<void> forward_quic_packets(
-    proxy::udp_association& association,
-    const proxy::address& target,
-    udp::socket& bridge,
-    const udp::endpoint& client
-)
-{
-    for (;;)
-    {
-        auto packet = co_await bridge.receive();
-        if (!packet.truncated && packet.sender.address == client.address && packet.sender.port == client.port
-            && packet.data.size() <= association.max_payload_size())
-        {
-            co_await association.send_to(as_bytes(packet.data), target);
-        }
-    }
-}
-
-task<void> receive_quic_packets(
-    proxy::udp_association& association,
-    const proxy::address& target,
-    udp::socket& bridge,
-    const udp::endpoint& client
-)
-{
-    for (;;)
-    {
-        auto packet = co_await association.receive_from();
-        if (packet.target.port == target.port)
-        {
-            co_await bridge.send(std::move(packet.data), client);
-        }
-    }
-}
-#endif
 
 template <class Transport, class Work>
 auto use_proxy_transport(
@@ -139,7 +99,7 @@ auto run_proxy_relay(
 template <class Result, class Work>
 static task<Result> with_proxy_transport(
     io_context& io,
-    const quic::context& trust,
+    const tls::config& trust,
     proxy::address target,
     const proxy::chain& route,
     Work work
@@ -165,7 +125,6 @@ static task<Result> with_proxy_transport(
     }
 
     // The UDP relay carries only this QUIC connection. Preserve the origin name for TLS and remote DNS.
-#ifdef PACE_QUIC_NATIVE
     auto output = std::make_shared<channel<std::string>>(io, 64);
     quic::io::injected port{
         association.local_endpoint(),
@@ -192,33 +151,11 @@ static task<Result> with_proxy_transport(
             );
         }
     );
-#else
-    // Pin the inner client's port before either socket starts receiving. It connects to IPv4 loopback.
-    udp::socket bridge(io, {"127.0.0.1", 0});
-    quic::connection transport(io, trust);
-    quic::quic_driver::limit_udp_payload(transport, association.max_payload_size());
-    const udp::endpoint client{"127.0.0.1", quic::quic_driver::bound_endpoint(transport).port};
-    const auto peer = bridge.local_endpoint();
-    co_return co_await with_task_group(
-        [&](task_group& group)
-        {
-            return run_proxy_relay(
-                group,
-                transport,
-                peer,
-                target.host,
-                work,
-                forward_quic_packets(association, target, bridge, client),
-                receive_quic_packets(association, target, bridge, client)
-            );
-        }
-    );
-#endif
 }
 
 task<http::response> fetch_proxied(
     io_context& io,
-    const quic::context& trust,
+    const tls::config& trust,
     proxy::address target,
     std::string authority,
     http::request request,
@@ -237,7 +174,7 @@ task<http::response> fetch_proxied(
 
 task<void> drive_pool_proxied(
     http::pool_connection& pool,
-    const quic::context& trust,
+    const tls::config& trust,
     proxy::address target,
     const proxy::chain& route,
     limits bounds

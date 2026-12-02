@@ -114,12 +114,12 @@ task<void> serve_hq(peer client)
     }
 }
 
-task<void> serve(quic::context cfg, udp::endpoint local, bool h3)
+task<void> serve(tls::config cfg, quic::transport_options transport, udp::endpoint local, bool h3)
 {
     auto& io = this_context();
     if (h3)
     {
-        quic::basic_endpoint<observed> server(io, local, cfg);
+        quic::basic_endpoint<observed> server(io, local, cfg, transport);
         co_await http3::serve(
             server,
             [](http::request request) -> task<http::response>
@@ -133,7 +133,7 @@ task<void> serve(quic::context cfg, udp::endpoint local, bool h3)
     }
     else
     {
-        quic::basic_endpoint<observed> server(io, local, cfg);
+        quic::basic_endpoint<observed> server(io, local, cfg, transport);
         const auto test = env("TESTCASE", "");
         if (test == "connectionmigration")
         {
@@ -188,20 +188,23 @@ task<void> fetch(
     bool resumed
 )
 {
-    quic::context cfg(quic::role::client, tls);
-    cfg.load_verify_file((fs::path(env("CERTS", "/certs")) / "ca.pem").string());
+    auto cfg = tls;
+    quic::transport_options transport;
+    cfg.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(
+        (fs::path(env("CERTS", "/certs")) / "ca.pem").string()
+    );
     if (test == "v2")
     {
-        cfg.set_versions({0x6b3343cf, 1}, 1);
+        transport.set_versions({0x6b3343cf, 1}, 1);
     }
     const auto handshake_timeout = test == "multiconnect" ? 90s : 30s;
     if (test == "multiconnect")
     {
-        cfg.set_idle_timeout(handshake_timeout);
+        transport.set_idle_timeout(handshake_timeout);
     }
     if (test == "http3")
     {
-        peer client(this_context(), cfg);
+        peer client(this_context(), cfg, transport);
         co_await client.connect(remote, host, handshake_timeout);
         std::vector<http::request> requests;
         for (auto& path : paths)
@@ -221,7 +224,7 @@ task<void> fetch(
         }
         co_return;
     }
-    peer client(this_context(), cfg);
+    peer client(this_context(), cfg, transport);
     std::vector<quic::stream> early;
     if (resumed && test == "zerortt")
     {
@@ -349,22 +352,24 @@ int main(int argc, char** argv)
         if (server)
         {
             tls.tickets = std::make_shared<tls::ticket_keys>();
-            quic::context cfg(quic::role::server, tls);
+            auto cfg = tls;
+            quic::transport_options transport;
             if (test == "multiconnect")
             {
-                cfg.set_idle_timeout(90s);
+                transport.set_idle_timeout(90s);
             }
             auto certs = fs::path(env("CERTS", "/certs"));
-            cfg.use_certificate_chain((certs / "cert.pem").string(), (certs / "priv.key").string());
-            cfg.require_retry(test == "retry");
+            cfg.identity =
+                pace::crypto::credentials::from_pem_files((certs / "cert.pem").string(), (certs / "priv.key").string());
+            transport.require_retry(test == "retry");
             if (test == "v2")
             {
-                cfg.set_version(0x6b3343cf);
+                transport.set_version(0x6b3343cf);
             }
             io_context io;
             for (auto address : {"0.0.0.0", "::"})
             {
-                io.spawn(serve(cfg, {address, static_cast<std::uint16_t>(port)}, test == "http3"));
+                io.spawn(serve(cfg, transport, {address, static_cast<std::uint16_t>(port)}, test == "http3"));
             }
             io.run();
         }

@@ -6,8 +6,7 @@ QUIC adds authenticated, reliable streams on top of UDP. HTTP/3 then adds HTTP f
 on those streams. Build one layer at a time: raw UDP datagrams are not QUIC, and arbitrary bytes on a QUIC stream are
 not HTTP/3 messages.
 
-Both modules are optional. `http3 = true` enables QUIC and defaults to native HTTP/3. Select the QUIC backend with the
-`quic_backend` config: `"ngtcp2"` (the default), `"openssl"` or `"native"`. On Windows select `"native"`.
+Both modules are optional. `http3 = true` turns on QUIC, which builds PACE TLS 1.3 automatically.
 
 ## Start with one HTTP/3 URL
 
@@ -25,7 +24,7 @@ int main()
 }
 ```
 
-HTTP/3 URLs are always `https://`. For a server with a test certificate, create a `quic::context`, load the test CA,
+HTTP/3 URLs are always `https://`. For a server with a test certificate, create a `tls::config`, load the test CA,
 set ALPN `h3` and call `pace::http3::get(trust, url)`. In a coroutine, use `co_await pace::http3::async_get(url)`.
 [URL clients](../reference/http/clients.md) covers trust and URL options. The rest of this chapter builds a local
 service and shows the QUIC streams underneath; a URL request needs none of that setup.
@@ -33,15 +32,15 @@ service and shows the QUIC streams underneath; a URL request needs none of that 
 ## Configure identities and the application protocol
 
 Enable `quic = true` (`http3 = true` already includes it) and include `<pace/quic.hpp>`. Create a server and a client
-`quic::context`, with the test certificate, key and CA from [chapter 10](10-tls-and-dns.md), and set ALPN
+`tls::config`, with the test certificate, key and CA from [chapter 10](10-tls-and-dns.md), and set ALPN
 `pace-demo` on both sides:
 
 ```cpp
-pace::quic::context server_config(pace::quic::role::server), client_config;
-server_config.use_certificate_chain("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-client_config.load_verify_file("tests/certs/ca.pem");
-server_config.set_alpn_protocols({"pace-demo"});
-client_config.set_alpn_protocols({"pace-demo"});
+pace::tls::config server_config, client_config;
+server_config.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
+server_config.alpn = {"pace-demo"};
+client_config.alpn = {"pace-demo"};
 auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_config);
 ```
 
@@ -142,9 +141,9 @@ from the `hello` directory, as in [chapter 10](10-tls-and-dns.md). First the ser
 
 pace::task<void> serve()
 {
-    pace::quic::context security(pace::quic::role::server);
-    security.use_certificate_chain("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-    security.set_alpn_protocols({"h3"});
+    pace::tls::config security;
+    security.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+    security.alpn = {"h3"};
     auto listener = pace::quic::listen({"127.0.0.1", 9094}, security);
     pace::http::router routes;
     routes.get("/health", [] { return pace::http::text("ok\n"); });
@@ -175,10 +174,9 @@ The listener binds on the running context and stays alive through the connection
 
 pace::task<pace::http::response> get_health()
 {
-    pace::quic::context trust;
-    trust.load_verify_file("tests/certs/ca.pem");
-    trust.set_alpn_protocols({"h3"});
-    auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
+    pace::tls::config trust;
+    trust.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
+        auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
     co_return co_await pace::http3::async_get(std::move(connection), "localhost:9094", "/health");
 }
 

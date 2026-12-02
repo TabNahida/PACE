@@ -23,14 +23,17 @@ void connection_state::start_mtu(std::uint32_t id, bool same_path, bool base_val
     const auto old = mtu.current;
     mtu = {};
     // An Ethernet-sized IP packet, allowing for the different IPv4/IPv6 headers.
-    const auto maximum = route.peer.family == address_family::ipv6 ? 1452U : 1472U;
-    mtu.ceiling = std::min<std::uint64_t>(maximum, remote.max_udp);
+    const auto overhead = route.peer.family == address_family::ipv6 ? 48U : 28U;
+    mtu.ceiling = std::min<std::uint64_t>(1500U - overhead, remote.max_udp);
+    // Probe the common IPv6 minimum link MTU first. On a tunnel this can find
+    // usable DATAGRAM headroom without waiting for several larger probes to expire.
+    mtu.first_probe = std::min(mtu.ceiling, std::size_t{1280U - overhead});
     mtu.upper = mtu.ceiling;
     mtu.state = route.socket.can_probe_mtu ? phase::base : phase::complete;
     if (base_validated && route.socket.can_probe_mtu)
     {
         mtu.state = mtu.ceiling > base_mtu ? phase::search : phase::complete;
-        mtu.target = mtu.ceiling;
+        mtu.target = mtu.first_probe;
     }
     mtu.due = mtu.state == phase::complete ? never : clock::now();
     log_mtu(id, same_path ? std::optional(old) : std::nullopt);
@@ -67,8 +70,15 @@ static void next_mtu(mtu_discovery& mtu, stamp now)
         mtu.due = mtu.current < mtu.ceiling ? now + std::chrono::minutes(10) : never;
         return;
     }
+    if (mtu.state == phase::base && mtu.first_probe > mtu.current)
+    {
+        mtu.target = mtu.first_probe;
+    }
+    else
+    {
+        mtu.target = mtu.upper == mtu.ceiling ? mtu.upper : mtu.current + (mtu.upper - mtu.current + 1) / 2;
+    }
     mtu.state = phase::search;
-    mtu.target = mtu.upper == mtu.ceiling ? mtu.upper : mtu.current + (mtu.upper - mtu.current + 1) / 2;
     mtu.due = now;
 }
 

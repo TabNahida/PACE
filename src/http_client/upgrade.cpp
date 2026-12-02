@@ -524,69 +524,37 @@ task<https_routes> discover_routes(
     co_return https_routes{};
 }
 
-quic::context quic_trust(const pool_options& options, std::string_view ech)
+tls::config quic_trust(const pool_options& options, std::string_view ech)
 {
-#ifdef PACE_HAS_NATIVE_TLS
+    tls::config settings;
     if (options.http3_tls)
     {
-        auto settings = *options.http3_tls;
-        settings.alpn = {"h3"};
-        if (!ech.empty())
-        {
-            settings.ech_configs.assign(ech.begin(), ech.end());
-        }
-        return {quic::role::client, settings};
+        settings = *options.http3_tls;
     }
-#endif
-    if (options.quic_config)
-    {
-        if (!ech.empty())
-        {
-            throw std::invalid_argument("opaque QUIC configuration cannot carry DNS ECH");
-        }
-        return *options.quic_config;
-    }
-#ifdef PACE_HAS_NATIVE_TLS
-    std::optional<tls::config> settings;
 #ifdef PACE_HAS_TLS
-    if (options.tls_config && options.version != protocol::http3)
+    else if (options.tls_config && options.version != protocol::http3)
     {
-        settings = tls::tls_driver::quic_settings(*options.tls_config);
-        if (!settings)
+        auto inherited = tls::tls_driver::client_settings(*options.tls_config);
+        if (!inherited)
         {
             throw std::invalid_argument("TCP TLS policy cannot be used for HTTP/3");
         }
+        settings = std::move(*inherited);
     }
 #endif
-    if (settings || !ech.empty())
-    {
-        auto native = settings.value_or(tls::config{});
-        native.alpn = {"h3"};
-        native.ech_configs.assign(ech.begin(), ech.end());
-        return {quic::role::client, native};
-    }
-#else
-#ifdef PACE_HAS_TLS
-    if (options.tls_config && options.version != protocol::http3)
-    {
-        throw std::invalid_argument("TCP TLS policy cannot be used for HTTP/3");
-    }
-#endif
+    settings.alpn = {"h3"};
     if (!ech.empty())
     {
-        throw std::invalid_argument("QUIC backend does not support ECH");
+        settings.ech_configs.assign(ech.begin(), ech.end());
     }
-#endif
-    quic::context trust;
-    trust.set_alpn_protocols({"h3"});
-    return trust;
+    return settings;
 }
 
 task<quic::connection> connect_service(
     io_context& io,
     const destination& origin,
     const service_route& service,
-    const quic::context& trust,
+    const tls::config& trust,
     const pool_options& options
 )
 {
@@ -705,7 +673,7 @@ task<connection_choice> race_transports(
                                 continue;
                             }
                             const auto trust = quic_trust(options, service.ech);
-                            if (!trust.verifies_peer())
+                            if (trust.insecure_skip_verify)
                             {
                                 continue;
                             }

@@ -44,7 +44,7 @@ void connection_state::start(std::string name)
         peer_name = name;
         chosen = version = negotiated_retry ? negotiated_retry : owner->config->initial_version;
         original = destination = owner->cid();
-        token = owner->config->take_token(token_key());
+        token = owner->config->tokens->take_token(token_key());
     }
     if (owner->policies.qlog_enabled && !log)
     {

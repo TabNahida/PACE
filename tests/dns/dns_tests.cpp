@@ -17,7 +17,7 @@
 #include <pace/http3.hpp>
 #include "dns_encrypted/bootstrap.hpp"
 #ifdef PACE_HAS_HTTP3
-#include "http3/backend.hpp"
+#include "http3/native.hpp"
 #endif
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include "tls/protocol_driver.hpp"
@@ -33,7 +33,7 @@
 #include "dns/transport.hpp"
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
-#if defined(PACE_QUIC_NATIVE) && (defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ))
+#if (defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ))
 #include "quic/driver.hpp"
 #endif
 
@@ -3332,7 +3332,7 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
 }
 #endif
 
-#if defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP3) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP3)
 TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
 {
     pace::run(
@@ -3341,9 +3341,8 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
             auto& io = pace::this_context();
             auto identity = dot_identity();
             identity.alpn = {"h3"};
-            pace::quic::context limited(pace::quic::role::server, identity);
-            pace::quic::quic_driver::limit_initial_streams(limited, 64, 0);
-            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, limited);
+            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+            pace::quic::quic_driver::limit_initial_streams(listener, 64, 0);
             const auto port = listener.local_endpoint().port;
             pace::dns::options settings;
             settings.servers = "127.0.0.1";
@@ -3374,7 +3373,7 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
                     }
                     co_await first;
                     require(timed_out && accepted, "did not cancel during HTTP/3 setup");
-                    pace::quic::quic_driver::limit_initial_streams(limited, 64, 64);
+                    pace::quic::quic_driver::limit_initial_streams(listener, 64, 64);
                     const auto handler = pace::http::make_handler(
                         [](const pace::http::request& request)
                         {
@@ -3613,7 +3612,6 @@ TEST_CASE("DoQ accepts a complete reply without FIN and replaces the connection"
     );
 }
 
-#ifdef PACE_QUIC_NATIVE
 TEST_CASE("DoQ retries another server after the first peer closes while stream credit is unavailable")
 {
     pace::run(
@@ -3622,9 +3620,8 @@ TEST_CASE("DoQ retries another server after the first peer closes while stream c
             auto& io = pace::this_context();
             auto identity = dot_identity();
             identity.alpn = {"doq"};
-            pace::quic::context limited(pace::quic::role::server, identity);
-            pace::quic::quic_driver::limit_initial_streams(limited, 0, 64);
-            auto first = pace::quic::listen(io, {"127.0.0.1", 0}, limited);
+            auto first = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
+            pace::quic::quic_driver::limit_initial_streams(first, 0, 64);
             auto second = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
             pace::dns::options settings;
             settings.tries = 1;
@@ -3663,9 +3660,7 @@ TEST_CASE("DoQ retries another server after the first peer closes while stream c
         }
     );
 }
-#endif
 
-#ifdef PACE_QUIC_NATIVE
 TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
 {
     for (bool allow : {false, true})
@@ -3726,7 +3721,6 @@ TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
         );
     }
 }
-#endif
 #endif
 
 #if defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ)

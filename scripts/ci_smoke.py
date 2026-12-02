@@ -84,20 +84,19 @@ def smoke(build_dir, profile_only):
     return passed
 
 
-def windows_rejections():
-    if sys.platform != "win32":
-        raise ValueError("Windows rejection checks must run on Windows")
+def removed_backend_options():
     passed = []
-    for feature in ("quic", "http3"):
-        command = ["xmake", "f", "-p", "windows", "-c", "-m", "release", "-o", "build/unsupported-" + feature,
-                   "--quic=" + ("y" if feature == "quic" else "n"),
-                   "--http3=" + ("y" if feature == "http3" else "n"), "-y"]
-        result = subprocess.run(command, text=True, capture_output=True, timeout=60)
+    env = {**os.environ, "XMAKE_CONFIGDIR": str(Path("build/removed-backend-config").resolve())}
+    for protocol in ("quic", "http2", "http3"):
+        option = f"--{protocol}_backend"
+        command = ["xmake", "f", "-P", ".", "-c", "-o", "build/removed-backends", "--tests=n",
+                   "--examples=n", f"{option}=native", "-y"]
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
         diagnostic = result.stdout + result.stderr
-        if result.returncode == 0 or "QUIC/HTTP3 currently require a POSIX platform" not in diagnostic:
-            raise RuntimeError(f"Windows {feature} did not fail with the documented unsupported-platform error "
-                               f"(exit {result.returncode}). xmake diagnostic:\n{diagnostic[-4000:].strip()}")
-        passed.append(f"unsupported_on_windows:{feature}")
+        if result.returncode == 0 or f"{option} was removed" not in diagnostic or f"--{protocol}=y" not in diagnostic:
+            raise RuntimeError(f"xmake did not reject {option} with its replacement (exit {result.returncode}). "
+                               f"Diagnostic:\n{diagnostic[-4000:].strip()}")
+        passed.append(f"removed_option:{protocol}")
     return passed
 
 
@@ -105,12 +104,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--profile-only", action="store_true")
-    parser.add_argument("--check-windows-quic-rejection", action="store_true")
+    parser.add_argument("--check-removed-backends", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.check_windows_quic_rejection:
+    if args.check_removed_backends:
         if args.build_dir or args.profile_only:
-            parser.error("Windows platform checks cannot be combined with executable smoke checks")
+            parser.error("Removed-backend checks cannot be combined with executable smoke checks")
     elif not args.build_dir:
         parser.error("--build-dir is required for executable smoke checks")
     report = {"schema_version": 1, "kind": "functional_smoke", "status": "running",
@@ -118,7 +117,7 @@ def main():
               "performance_data_retained": False, "checks_passed": []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     try:
-        report["checks_passed"] = windows_rejections() if args.check_windows_quic_rejection else smoke(args.build_dir, args.profile_only)
+        report["checks_passed"] = removed_backend_options() if args.check_removed_backends else smoke(args.build_dir, args.profile_only)
         report["status"] = "passed"
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         report["status"] = "failed"

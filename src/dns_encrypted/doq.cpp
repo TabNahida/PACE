@@ -175,13 +175,11 @@ struct doq_driver
                 }
             };
         }
-        const quic::context trust(quic::role::client, settings);
         auto& io = this_context();
-        auto connection = std::make_shared<quic::connection>(io, trust);
+        auto connection = std::make_shared<quic::connection>(io, settings);
         const udp::endpoint peer{endpoint.address, endpoint.port, endpoint.family, endpoint.scope_id};
         if (configure_early && safe && settings.max_early_data && settings.resume)
         {
-#ifdef PACE_QUIC_NATIVE
             std::vector<std::string> queries{frame};
             auto streams = co_await connection
                                ->connect_early_batch(peer, name, std::move(queries), std::chrono::seconds(10), true);
@@ -189,10 +187,6 @@ struct doq_driver
             {
                 opened.emplace(std::move(streams.front()));
             }
-#else
-            opened.emplace(co_await connection->connect_early(peer, name, frame));
-            opened->finish_write();
-#endif
         }
         else
         {

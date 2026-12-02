@@ -1,4 +1,4 @@
-<!-- source-hash: a98eae2e2caf -->
+<!-- source-hash: 0ed59eed35d9 -->
 # HTTP 与 WebSocket 性能调查
 
 [English](protocols.md) · [性能](README.zh.md) · [CI 架构覆盖](../contributing/ci.zh.md)
@@ -79,8 +79,7 @@ HTTP/2 和 HTTP/3 实验则是在同一个更新后的二进制中比较不同�
 HTTP/2 采用非阻塞的 TCP/TLS 推进，配合显式的就绪唤醒，并保留 TLS 重试缓冲区。它还会以 64 KiB 为阈值批量发送生成的帧，
 其中可能包含最后一个帧。TLS 路径为每个连接预留 128 KiB 的有界密文缓冲区，使同时进行的写操作在套接字背压下仍能继续接收。
 HTTP/3 唤醒其现有的 QUIC 事件驱动者。两个 HTTP 适配器都没有增加周期性的轮询定时器。上面的历史基准测试使用的是
-Linux timerfd；当前的 QUIC 后端在 POSIX 上使用 PACE 可取消的回调定时器，同样没有周期性轮询。这一集成改动和 ngtcp2 后端
-都有功能测试覆盖，但尚未与这些历史结果做基准对比。把处理函数上限设为 1 即可保留顺序的应用派发。
+Linux timerfd；当前的 QUIC 传输在 POSIX 上使用 PACE 可取消的回调定时器。上述数据测于这项集成改动和移除旧引擎之前。把处理函数上限设为 1 即可保留顺序的应用派发。
 
 关于上限、处理函数生命周期和取消契约，请参阅 [HTTP/2](../reference/http2/README.zh.md) 和 [HTTP/3](../reference/http3/README.zh.md) 参考文档。
 回归测试覆盖了处理函数重叠执行、流数量上限、乱序完成、大响应、TLS 背压以及对端断开后的完成。

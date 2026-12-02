@@ -1,4 +1,4 @@
-<!-- source-hash: dc55db8bbbec -->
+<!-- source-hash: edc563a31604 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -28,7 +28,7 @@ xmake run tutorial_tls
 
 默认原生客户端共享首次使用时加载的只读系统信任根快照。进程运行期间如需重新导入系统信任根，可显式构造新的 `crypto::trust_store`。
 
-启用 `native_tls = true` 即可使用原生流，它会一并带上密码库（`<pace/crypto.hpp>`）。原生引擎负责记录层和握手状态机，`crypto` config 取 `"openssl"`（默认）或 `"aws-lc"`，在编译时选择密码后端。`tls = true` 继续提供现有的 OpenSSL 流。现有 QUIC 传输后端依赖 OpenSSL。
+启用 `native_tls = true` 即可使用原生流，它会一并带上密码库（`<pace/crypto.hpp>`）。原生引擎负责记录层和握手状态机，`crypto` config 取 `"openssl"`（默认）或 `"aws-lc"`，在编译时选择密码后端。`tls = true` 继续提供现有的 OpenSSL 流。QUIC 和 HTTP/3 会自动启用 PACE TLS，可使用任一密码学提供方。
 
 ```sh
 xmake f -m release --tls=y --native_tls=y --crypto=openssl --tests=y -y
@@ -45,7 +45,7 @@ auto stream = co_await pace::tls::connect(io, cfg, endpoint, "example.org");
 co_await pace::write(stream, "GET / HTTP/1.1\r\nHost: example.org\r\nConnection: close\r\n\r\n");
 ```
 
-- **传输。** 对已连接的字节流调用 `native_stream<Transport>::client` 或 `server`，然后等待 `handshake()`。`inspect_client_hello` 在发出 TLS 响应前借用传输，返回可转发或本地回放的完整记录前缀。`session` 接受任意分片的 TCP 记录。`handshake13` 接受完整握手消息，向 QUIC 提供各加密级别的握手消息和分方向的流量密钥。QUIC 根据目标连接 ID 派生 Initial 包密钥。现有 OpenSSL 与 ngtcp2 传输的 `quic::listen`、`quic::connect` 和构造函数同样接受 `tls::config`，可设置证书、信任根、证书固定、验证回调、ALPN、密钥组和密钥日志。两种 QUIC 构建传入原生配置时，都使用无记录层 TLS 引擎和 ngtcp2 包传输，支持 ECH 与 PACE 票据。对可安全重放的请求调用 `connection::connect_early` 可打开双向流。若对端拒绝早期数据，请求会以 1-RTT 发出。接收端可通过 `received_early_data()` 判断流上是否收到早期数据。
+- **传输。** 对已连接的字节流调用 `native_stream<Transport>::client` 或 `server`，然后等待 `handshake()`。`inspect_client_hello` 在发出 TLS 响应前借用传输，返回可转发或本地回放的完整记录前缀。`session` 接受任意分片的 TCP 记录。`handshake13` 接受完整握手消息，向 QUIC 提供各加密级别的握手消息和分方向的流量密钥。QUIC 根据目标连接 ID 派生 Initial 包密钥。QUIC 使用 PACE 的 TLS 1.3 握手，接受 `tls::config`，可设置证书、信任根、证书固定、验证回调、ALPN、密钥组和密钥日志，并支持 ECH 与 PACE 票据。对可安全重放的请求调用 `connection::connect_early` 可打开双向流。若对端拒绝早期数据，请求会以 1-RTT 发出。接收端可通过 `received_early_data()` 判断流上是否收到早期数据。
 - **会话恢复和早期数据。** 服务端跨连接共享 `ticket_keys`。客户端用 `on_ticket` 保存票据，用 `resume` 恢复会话。两端均显式设置 `max_early_data` 后才能使用 0-RTT。服务端校验票据的有效期、年龄、作用域和单次使用状态，也可通过 `accept_early_data` 原子检查共享的防重放缓存。字节流适配器在握手完成后单独交付早期数据。HTTP/1 客户端只允许 GET、HEAD、OPTIONS 使用早期数据；直接发送的早期请求收到 425 后以 1-RTT 重试一次。HTTP/1 和 HTTP/3 服务端对早期数据中的其他方法回复 425 Too Early，其余请求设置 `request.early_data`。反向代理向上游传递 `Early-Data: 1`。
 - **ECH。** 客户端通过 `ech_configs` 提供二进制 ECHConfigList。服务端通过 `decryption_keys` 同时配置当前密钥和轮换期间的旧密钥。分离模式下，`serve_ech_frontend(client, keys, route)`（`<pace/tls/ech_split.hpp>`）在不终结 TLS 的前提下解密 ClientHello，按内层服务器名等待 `route(ech_route)` 给出后端，转发 ClientHelloInner（遇到 HelloRetryRequest 时再解密第二个 ClientHello），然后双向转发连接。只在接受前置服务连接的后端上设置 `ech_backend`。解密失败时，路由看到的是外层名称，后端收到原始 ClientHello。`ech_frontend::open` 是其下的单连接原语。TCP 连接辅助函数收到经过认证的新配置时，在新连接上重试一次。自行管理传输的调用方可直接处理 `ech_retry`。
 - **诊断。** `key_log` 回调接收包含连接密钥的 NSS 格式日志行。`tests/interop` 包含互通测试程序和对端版本。`pace_tls_bench` 是可选的回环握手和批量传输基准。
@@ -69,7 +69,7 @@ python3 tests/interop/native_library_peers.py "$bins" --bssl "$bssl" --nss-bin "
 | rustls-ffi | 两个方向各测六个套件。rustls 客户端还检查实际恢复，并分别对三个 TLS 1.3 套件使用 ECH。 |
 | NSS | 客户端和服务端各测六个套件，另测双向 ECH。 |
 | tlsfuzzer | 每个 TLS 1.3 套件都验证完整握手，以及要求 PSK-DHE 恢复的会话。 |
-| PACE QUIC | 两种传输配置、三个 TLS 1.3 套件、UDP 上的 ECH、票据交付、0-RTT 接受，以及再次使用同一票据时的 1-RTT 交付。 |
+| PACE QUIC | 三个 TLS 1.3 套件、UDP 上的 ECH、票据交付、0-RTT 接受，以及再次使用同一票据时的 1-RTT 交付。 |
 
 ## 概要
 

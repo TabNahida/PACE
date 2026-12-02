@@ -922,7 +922,7 @@ void context::use_certificate_chain(const std::string& certificate_chain_file, c
 }
 
 #ifdef PACE_HAS_NATIVE_TLS
-std::optional<config> tls_driver::quic_settings(const context& source)
+std::optional<config> tls_driver::client_settings(const context& source)
 {
     if (!source.impl_)
     {
@@ -932,7 +932,7 @@ std::optional<config> tls_driver::quic_settings(const context& source)
     const std::scoped_lock lock(tcp.mutex);
     const auto maximum = SSL_CTX_get_max_proto_version(tcp.handle.get());
     const auto minimum = SSL_CTX_get_min_proto_version(tcp.handle.get());
-    // The native QUIC handshake currently cannot present a client certificate.
+    // A client certificate configured in libssl cannot be inherited by a native handshake.
     if (tcp.mode != role::client || SSL_CTX_get0_certificate(tcp.handle.get()) || (maximum && maximum < TLS1_3_VERSION)
         || minimum > TLS1_3_VERSION)
     {

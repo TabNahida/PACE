@@ -107,7 +107,8 @@ period has already left the fetch running to refresh the cache.
 
 ## DNS over TLS
 
-Enable `dns = true` and `native_tls = true`; the package then includes the encrypted transports. Set
+Enable `dns = true` and PACE TLS to build the encrypted transports. Enable PACE TLS directly with
+`native_tls = true` or through `quic = true` or `http3 = true`. Set
 `options.servers` to the upstream's numeric address or comma-separated addresses. Specify the TLS authentication name without a trailing dot, for example
 `resolver.example`. The default DoT port is 853. Custom DoT ports must be distinct from the
 plaintext port and port 53. See [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858).

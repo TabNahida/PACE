@@ -1,4 +1,5 @@
 #include <pace/crypto/certificates.hpp>
+#include "crypto/cleanse.hpp"
 #include "crypto/provider_access.hpp"
 
 #include <algorithm>
@@ -453,6 +454,22 @@ void verify_ocsp(X509_STORE* store, STACK_OF(X509) * chain, bytes encoded)
     }
     throw std::runtime_error("OCSP staple does not identify the peer certificate");
 }
+
+buffer read_pem_file(const std::string& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), "TLS credential file: " + path);
+    }
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+certificate_chain read_certificates(const std::string& path)
+{
+    const auto pem = read_pem_file(path);
+    return certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
+}
 } // namespace
 
 certificate_chain certificates_from_pem(std::string_view pem)
@@ -544,6 +561,13 @@ credentials::credentials(certificate_chain chain, bytes private_key, std::string
 credentials::credentials(certificate_chain chain, signing_callback sign)
     : impl_(std::make_unique<implementation>(std::move(chain), std::move(sign)))
 {
+}
+
+std::shared_ptr<const credentials> credentials::from_pem_files(const std::string& chain, const std::string& key)
+{
+    auto pem = read_pem_file(key);
+    const cleanse wipe(pem);
+    return std::make_shared<credentials>(read_certificates(chain), pem);
 }
 
 credentials::~credentials() = default;
@@ -761,6 +785,11 @@ void trust_store::add_root(bytes certificate)
         impl_->added.pop_back();
         throw;
     }
+}
+
+std::shared_ptr<const trust_store> trust_store::with_roots_from_pem_file(const std::string& path) const
+{
+    return with_roots(read_certificates(path));
 }
 
 std::shared_ptr<const trust_store> trust_store::with_roots(const certificate_chain& additional) const

@@ -1,4 +1,4 @@
-<!-- source-hash: eacf624e9a4f -->
+<!-- source-hash: 5428bac6bbd8 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -45,10 +45,8 @@ HTTP/1 模块（`<pace/http1/protocol.hpp>`）包含 HTTP/1 的客户端和服�
 及其 `async_*` 形式，以及小巧的 `http::app`。网关服务（`<pace/gateway.hpp>`：静态文件、反向代理、响应缓存）
 目前编译在 `pace_http1` 中，因为 `http::app` 的 `mount()` 和 `proxy()` 会调用它们，而反向代理使用 HTTP/1 客户端。
 
-HTTP/1 和 WebSocket 默认开启，可以关闭；所有需要第三方库的模块默认关闭。TLS 使用 OpenSSL，
-HTTP/2 和 HTTP/3 默认使用 PACE 的引擎。QUIC 默认使用 ngtcp2 加 OpenSSL；
-`quic_backend = "openssl"` 改用 OpenSSL 原生 QUIC。两种 QUIC 后端都不依赖 TCP 上的 TLS 模块，HTTP/3 也既不依赖
-HTTP/1，也不依赖 HTTP/2。QUIC 和 HTTP/3 需要 POSIX；Windows 构建会拒绝这些选项。参见
+HTTP/1 和 WebSocket 默认开启，可以关闭。HTTP/2、HTTP/3 和 QUIC 由 PACE 实现。QUIC 使用 PACE TLS 1.3，
+HTTP/3 依赖 QUIC 和共享 HTTP 类型。TCP 上的 TLS 流使用所选密码学提供方的 libssl 接口。参见
 [平台矩阵](../reference/platform-support.zh.md)和[构建选项](../reference/build-options.zh.md)。
 核心网络层不依赖任何上层协议。缓冲区所有权通过 span、视图和持有数据的消息 body 明确表达；没有单独的缓冲区
 分配器模块。
@@ -231,8 +229,7 @@ HTTP/2 扩展 CONNECT 流上使用相同的帧编解码器。
 
 [DNS](../reference/dns/README.zh.md) 使用反应器套接字和定时器。它解析 A/AAAA 和 CNAME 记录，
 不需要阻塞的网络查询线程。
-[QUIC](../reference/quic/README.zh.md) 在 UDP 上提供双向流和单向流。默认传输是 ngtcp2 加 OpenSSL 提供的 TLS 1.3，
-也可以使用 OpenSSL 原生 QUIC。[HTTP/3](../reference/http3/README.zh.md) 在这些流之上处理 HTTP 分帧
+[QUIC](../reference/quic/README.zh.md) 在 UDP 上提供双向流和单向流。连接使用 PACE TLS 1.3 认证。[HTTP/3](../reference/http3/README.zh.md) 在这些流之上处理 HTTP 分帧
 和 QPACK，handler 的并发模型与 HTTP/2 相同。这些协议都是可选的，并已针对本地对端测试。
 
 CONNECT 隧道、流式接收 HTTP 请求 body 和异步文件操作都没有对外提供。HTTP/2 和 HTTP/3 仍缓冲 body；HTTP/1 通过

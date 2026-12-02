@@ -50,11 +50,9 @@ calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http::app`.
 (`<pace/gateway.hpp>`: static files, reverse proxy, response cache) are compiled into `pace_http1` for now,
 because `http::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1 client.
 
-HTTP/1 and WebSocket are on by default and can be disabled; all modules that need third-party libraries are
-off by default. TLS uses OpenSSL. HTTP/2 and HTTP/3 default to PACE's engines. QUIC uses ngtcp2 with OpenSSL by default; `quic_backend = "openssl"` selects OpenSSL's native QUIC
-instead. Both QUIC backends are independent of the TCP TLS module, and HTTP/3 depends on neither HTTP/1 nor
-HTTP/2. QUIC and HTTP/3 require POSIX; Windows builds reject these options. See the
-[platform matrix](../reference/platform-support.md) and the [build options](../reference/build-options.md).
+HTTP/1 and WebSocket are on by default. PACE implements HTTP/2, HTTP/3, and QUIC in optional modules.
+QUIC uses PACE TLS 1.3. HTTP/3 depends on QUIC and the shared HTTP types. TLS over TCP uses the selected
+provider's libssl API. See the [platform matrix](../reference/platform-support.md) and [build options](../reference/build-options.md).
 Core networking has no upward protocol dependencies. Buffer ownership stays explicit through spans, views and
 owning message bodies; there is no separate buffer allocator module.
 
@@ -194,7 +192,7 @@ uses the same frame codec over an upgraded HTTP/1 transport and an HTTP/2 extend
 [DNS](../reference/dns/README.md) uses reactor sockets and timers. It resolves
 A/AAAA and CNAME records without a blocking network lookup thread.
 [QUIC](../reference/quic/README.md) exposes bidirectional and unidirectional streams over UDP.
-Its default transport is ngtcp2 with OpenSSL for TLS 1.3. Native OpenSSL QUIC is also available. [HTTP/3](../reference/http3/README.md)
+PACE TLS 1.3 authenticates the connection. [HTTP/3](../reference/http3/README.md)
 implements HTTP framing and QPACK over those streams, with the same handler concurrency model as HTTP/2.
 These protocols are optional and are tested against local peers.
 

@@ -13,13 +13,8 @@ class chain;
 namespace pace::http3
 {
 // The native transport keeps the selected policies in its per-connection state.
-#ifdef PACE_QUIC_NATIVE
 using transport_connection = quic::native::connection;
 using transport_listener = quic::native::listener;
-#else
-using transport_connection = quic::connection;
-using transport_listener = quic::listener;
-#endif
 
 /// Per-connection bounds for clients and servers, applied to incoming and outgoing messages.
 /// Header byte and field limits and max_requests_per_connection must be nonzero; the two concurrency limits must
@@ -242,32 +237,6 @@ inline http::response post(
     );
 }
 
-/// async_fetch() with the caller's QUIC client configuration, which must set ALPN {"h3"} and must outlive the
-/// call.
-task<http::response> async_fetch(io_context&, const quic::context&, std::string url, http::request, limits bounds = {});
-
-/// GET with the caller's QUIC configuration; see async_fetch(io_context&, const quic::context&, ...).
-inline task<http::response> async_get(io_context& io, const quic::context& trust, std::string url, limits bounds = {})
-{
-    return async_fetch(io, trust, std::move(url), http::url_calls::get_request(), bounds);
-}
-
-/// Blocking fetch with the caller's QUIC configuration.
-http::response fetch(
-    const quic::context& trust,
-    std::string url,
-    http::request request,
-    blocking_options wait = {},
-    limits bounds = {}
-);
-
-/// Blocking GET with the caller's QUIC configuration.
-inline http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {})
-{
-    return http3::fetch(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
-}
-
-#ifdef PACE_HAS_NATIVE_TLS
 /// async_fetch() with a native TLS configuration: trust, pins, verification callback, ECH, tickets and key
 /// log all apply. ALPN is set to {"h3"}. The configuration is copied.
 task<http::response> async_fetch(
@@ -298,6 +267,5 @@ inline http::response get(const tls::config& settings, std::string url, blocking
 {
     return http3::fetch(settings, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }
-#endif
 } // namespace pace::http3
 #endif

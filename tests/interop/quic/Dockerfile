@@ -10,8 +10,8 @@ COPY include include
 COPY src src
 COPY modules modules
 COPY tests tests
-RUN xmake f -y -m release --quic=y --quic_backend=native --http3=y --tests=y && \
-    xmake build -j4 pace_quic_interop_endpoint && \
+RUN xmake f -P . -y -m release --quic=y --http3=y --tests=y && \
+    xmake build -P . -j4 pace_quic_interop_endpoint && \
     cp build/linux/*/release/pace_quic_interop_endpoint /tmp/endpoint
 
 FROM martenseemann/quic-network-simulator-endpoint@sha256:78d81987a522d543e0781f89c46954a6427588f891b52456f744391ac2b9909b

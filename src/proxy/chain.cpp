@@ -569,17 +569,21 @@ task<http::datagram_tunnel> chain::upgrade_udp(
 #ifdef PACE_HAS_HTTP3
 namespace
 {
-task<quic::connection> dial_masque(const address& peer, const quic::context* trust)
+task<quic::connection> dial_masque(
+    const address& peer,
+    const tls::config* trust,
+    const quic::transport_options& transport
+)
 {
-    std::optional<quic::context> defaults;
+    std::optional<tls::config> defaults;
     if (!trust)
     {
         defaults.emplace();
-        defaults->set_alpn_protocols({"h3"});
+        defaults->alpn = {"h3"};
         trust = &*defaults;
     }
     const auto url = http::http_url::parse_url("https://" + connect_authority(peer));
-    co_return co_await http3::connect_url(this_context(), *trust, url);
+    co_return co_await http3::connect_url(this_context(), *trust, url, transport);
 }
 } // namespace
 #endif
@@ -622,11 +626,8 @@ task<udp_association> chain::associate(address destination) const
             throw std::invalid_argument("masque:// requires a direct HTTP/3 proxy hop");
         }
         const auto expires = deadline::after(limits.request);
-        auto transport = co_await with_deadline(expires, dial_masque(hop.proxy, quic_trust));
-        udp::endpoint local{"127.0.0.1", 0};
-#ifdef PACE_QUIC_NATIVE
-        local = transport.local_endpoint();
-#endif
+        auto transport = co_await with_deadline(expires, dial_masque(hop.proxy, quic_trust, quic_transport));
+        auto local = transport.local_endpoint();
         auto connection = std::make_shared<http3::connection>(std::move(transport), authority);
         auto tunnel = co_await with_deadline(expires, connection->open_datagrams(std::move(request)));
         co_return udp_association(

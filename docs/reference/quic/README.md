@@ -5,33 +5,25 @@
 ## Overview
 
 `pace::quic` provides QUIC connections with independent, multiplexed streams, secured by TLS 1.3 with
-mandatory peer verification on the client.
+peer verification by default.
 
 | Header | Package config |
 |:--|:--|
 | `<pace/quic.hpp>` | `quic = true` (also enabled by `http3 = true`) |
 
-Choose the backend with the `quic_backend` config. All three implement the stream API in `pace/quic/connection.hpp`,
-define `PACE_HAS_QUIC` and support HTTP/3.
-
-| `quic_backend` | Packet processing, loss recovery, congestion and flow control | TLS and cryptography | Extra define |
-|:--|:--|:--|:--|
-| `ngtcp2` (default) | ngtcp2 1.26.0 | OpenSSL 3.5.7 | `PACE_QUIC_NGTCP2` |
-| `openssl` | OpenSSL 3.5.7 native QUIC | OpenSSL 3.5.7 | none |
-| `native` | PACE QUIC v1 and v2 | PACE TLS 1.3 with the selected crypto provider | `PACE_QUIC_NATIVE` |
-
-The table describes role-only `quic::context` instances. With `native_tls = true`, supplying a `tls::config` to a listener or connection selects PACE TLS 1.3 and ngtcp2 packet processing in the ngtcp2 and OpenSSL builds. This path supports ECH, PACE session tickets and 0-RTT. Both peers must enable early data. Use `connection::connect_early` for a replay-safe first request and `stream::received_early_data()` to inspect its delivery on the server. [Native TLS configuration](../tls/README.md#native-tls)
-
-The native backend uses PACE UDP sockets. The ngtcp2 and OpenSSL drivers require POSIX. All backends accept
-numeric IPv4 and IPv6 endpoints. The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
+PACE implements QUIC v1 and v2 over its UDP sockets and accepts numeric IPv4 and IPv6 endpoints.
+Enabling QUIC builds PACE TLS 1.3 automatically with the selected crypto provider. It defines `PACE_HAS_QUIC`.
+The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
 
 ## Native transport
 
-Enable `quic = true` with `quic_backend = "native"`. This builds PACE TLS 1.3 automatically. Supply a
-`tls::config` for ECH, tickets or early data. Share a client `quic::context` across connections to reuse
-address validation tokens. `context::set_versions({0x6b3343cf, 1})` prefers v2 and allows v1.
+Use [`tls::config`](../tls/README.md#native-tls) for credentials, trust, ALPN, ECH, tickets and early data.
+Both peers must enable early data. Use `connection::connect_early` to send a replay-safe first request and
+`stream::received_early_data()` to check its delivery on the server. Share a client `quic::transport_options`
+across connections to reuse address validation tokens. `transport_options::set_versions({0x6b3343cf, 1})`
+prefers v2 and allows v1.
 Use `set_versions({0x6b3343cf, 1}, 1)` to send a v1 Initial and advertise a preference for upgrading to v2.
-`context::require_retry(true)` requires address validation before the server allocates connection state.
+`transport_options::require_retry(true)` requires address validation before the server allocates connection state.
 After the handshake, `negotiated_version()` reports the wire version. `update_keys()` requires handshake
 confirmation and acknowledgment of the current sending keys. Wait for transport events until
 `can_update_keys()` returns true before starting an update. `rotate_connection_id()` uses a spare CID
@@ -64,14 +56,14 @@ as `cc::new_reno`. For deterministic transport tests, `testing::simulator::send`
 an owned packet and an optional transit delay. Pass `std::nullopt` to drop a packet and call `receive(now)`
 to collect due packets in delivery order.
 
-Configure a packet transform per endpoint by passing its value after the client context, or after the
-server context and CID issuer. For an injected socket pass the transform after the port adapter.
+Configure a packet transform per endpoint by passing its value after the client TLS configuration, or after the
+server TLS configuration and CID issuer. For an injected socket pass the transform after the port adapter.
 Each newly bound socket copies the configured value. Store shared state in the policy when several
 ports should share a counter or other mutable data. The `encode` and `decode` hooks may resize
 the UDP payload or return false to discard it.
 
 Native connections negotiate RFC 9221 DATAGRAM in each direction. Before connecting or listening,
-`context::set_max_datagram_frame_size(n)` sets the receive limit including framing (default 65,527 bytes,
+`transport_options::set_max_datagram_frame_size(n)` sets the receive limit including framing (default 65,527 bytes,
 zero disables reception). After connecting, `max_datagram_size()` returns the send payload budget.
 `send_datagram(bytes)` queues one message and `co_await receive_datagram()` returns one owned message.
 The sender applies congestion control and pacing. Loss is final. Each queue holds up to 128 messages.
@@ -110,7 +102,7 @@ Match the eight-byte `data` values of PATH_CHALLENGE and PATH_RESPONSE frames to
 
 ### Multipath negotiation and validation
 
-Call `set_initial_max_path_id(2)` on both native contexts before connecting or listening to
+Call `set_initial_max_path_id(2)` on both endpoints’ transport options before connecting or listening to
 allow paths 0, 1 and 2. The default is `std::nullopt`. One-sided offers use ordinary single-path
 QUIC. Zero negotiates the extension with only path 0. Either endpoint can subsequently call
 `connection.increase_max_path_id(n)` to raise its advertised limit. PACE accepts local limits
@@ -206,7 +198,7 @@ After handshake confirmation, the native transport probes each validated path wi
 padded to an exact UDP payload size. Only an ACK covering that packet number in the probed path’s number space confirms the size.
 `connection.statistics().path_mtu` reports the current UDP payload limit in bytes, excluding IP and
 UDP headers. `connection.max_datagram_size()` uses the largest eligible path MTU and accounts for QUIC framing and the peer's
-DATAGRAM limit. Set `context::set_max_datagram_frame_size(n)` on the receiver before connecting
+DATAGRAM limit. Set `transport_options::set_max_datagram_frame_size(n)` on the receiver before connecting
 or listening to change that receive frame limit.
 
 Each new path starts at 1200 bytes. PACE caps its search at 1472 bytes on IPv4 and 1452 on IPv6,
@@ -262,7 +254,7 @@ struct routed : pace::quic::default_policies
 };
 
 pace::quic::basic_endpoint<routed> listen_routed(
-    pace::io_context& io, const pace::quic::context& tls, pace::udp::endpoint local,
+    pace::io_context& io, const pace::tls::config& tls, pace::udp::endpoint local,
     pace::quic::cid::quic_lb issuer)
 {
     return {io, local, tls, issuer};
@@ -293,16 +285,17 @@ struct traced : pace::quic::default_policies
 };
 
 pace::quic::basic_endpoint<traced> listen_traced(
-    pace::io_context& io, pace::udp::endpoint bind, pace::quic::context& server)
+    pace::io_context& io, pace::udp::endpoint bind, const pace::tls::config& server)
 {
-    server.set_qlog(pace::quic::trace::qlog::directory("traces"));
-    return {io, bind, server};
+    pace::quic::transport_options options;
+    options.set_qlog(pace::quic::trace::qlog::directory("traces"));
+    return {io, bind, server, options};
 }
 ```
 
-Clients use `basic_connection<traced>` with the same context option. Omitting `set_qlog` on a
+Clients use `basic_connection<traced>` with the same transport option. Omitting `set_qlog` on a
 traced endpoint selects the directory named by `QLOGDIR`; an unset or empty value disables output.
-The default policy is `trace::none`. Configure the context before opening connections.
+The default policy is `trace::none`. Pass the transport options when constructing the endpoint.
 
 For a callback sink, pass `trace::qlog(factory)`. The factory receives a suggested filename once
 per connection and returns a callable accepting one complete record as a `std::string_view`.
@@ -355,7 +348,7 @@ pace::task<void> echo_once(pace::quic::listener& listener)
     co_await stream.drain();
 }
 
-pace::task<void> ask(pace::quic::listener& listener, const pace::quic::context& client_config)
+pace::task<void> ask(pace::quic::listener& listener, const pace::tls::config& client_config)
 {
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
@@ -373,13 +366,13 @@ pace::task<void> ask(pace::quic::listener& listener, const pace::quic::context& 
 
 int main()
 {
-    pace::quic::context server_config(pace::quic::role::server);
-    server_config.use_certificate_chain("localhost.pem", "localhost-key.pem");
-    server_config.set_alpn_protocols({"example"});
+    pace::tls::config server_config;
+    server_config.identity = pace::crypto::credentials::from_pem_files("localhost.pem", "localhost-key.pem");
+    server_config.alpn = {"example"};
 
-    pace::quic::context client_config; // role::client, system trust store
-    client_config.load_verify_file("ca.pem");
-    client_config.set_alpn_protocols({"example"});
+    pace::tls::config client_config;
+    client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("ca.pem");
+    client_config.alpn = {"example"};
 
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
@@ -393,47 +386,25 @@ int main()
 
 ## Types
 
-### `role` and `stream_type`
+### `stream_type`
 
-```cpp
-enum class role { client, server };
-enum class stream_type { bidirectional, unidirectional };
-```
+`stream_type::bidirectional` and `stream_type::unidirectional` select the direction of a stream opened with
+`connection::open_stream()`.
 
-`role` selects which side of the handshake a `context` configures. `stream_type` selects the direction of a
-stream opened with `connection::open_stream()`.
+### Configuration
 
-### `context`
+Use `tls::config` for clients and servers. A server can load a PEM certificate chain and unencrypted private key
+with `crypto::credentials::from_pem_files(chain, key)`. The private key must match the leaf certificate.
+Clients use system trust by default and can extend it with
+`crypto::trust_store::system_default()->with_roots_from_pem_file(path)`.
 
-```cpp
-class context
-{
-public:
-    explicit context(role mode = role::client);
-    void load_verify_file(const std::string& path);
-    void use_certificate_chain(const std::string& chain, const std::string& key);
-    void set_alpn_protocols(const std::vector<std::string>& protocols);
-};
-```
+An empty `tls::config::alpn` uses `{"pace-quic"}`. Each ALPN identifier must be 1–255 bytes and the encoded list at
+most 65,535 bytes. The server selects the first protocol in its own list the client also offers. The handshake
+fails if the lists have no overlap. Read the result with `connection::selected_protocol()`.
 
-The shared QUIC/TLS 1.3 configuration of one side. Copies are cheap and share one state.
-
-- `context(mode)` creates a configuration for `mode`. TLS is fixed to version 1.3. A client loads the system trust
-  store and always verifies the server; there is no insecure client mode and no client certificate (mutual TLS)
-  in this API. The initial ALPN list is `{"pace-quic"}`.
-- `load_verify_file(path)` adds the PEM certificates in `path` to the trusted roots, in addition to the system
-  store.
-- `use_certificate_chain(chain, key)` loads a PEM certificate chain and its private key for a server. The key must
-  be an unencrypted PEM file; loading never prompts for a passphrase. A key that does not match the certificate
-  is rejected.
-- `set_alpn_protocols(protocols)` replaces the ALPN list. Each identifier is 1–255 bytes and the encoded list at
-  most 65535 bytes; an empty list is rejected. The server selects the first protocol in its own list that the
-  client also offers; no overlap fails the handshake. Read the result with `connection::selected_protocol()`.
-
-Configure a context completely before the first `connection` or `listener` uses it, and do not change it while
-any of them is alive.
-
-`context::verifies_peer()` reports whether the configuration checks the peer identity.
+Use `quic::transport_options` for versions, idle timeout, Retry, migration, multipath, receive DATAGRAM limits
+and qlog. A connection or listener copies its configuration on construction. Copies of the transport options
+share the client address-validation token cache.
 
 ### `connection`
 
@@ -441,7 +412,7 @@ any of them is alive.
 class connection
 {
 public:
-    connection(io_context& io, const quic::context& config);
+    connection(io_context& io, const tls::config& config, const transport_options& options = {});
     connection(connection&&) noexcept;
     connection& operator=(connection&&) noexcept;
     ~connection();
@@ -460,7 +431,7 @@ public:
 A client connection, or a connection returned by `listener::accept()`. Move-only.
 
 - `connection(io, config)` creates an unconnected client on `io`, bound to an ephemeral UDP port. `config` must be
-  a client context.
+  the client TLS configuration.
 - `connect(peer, expected_name, timeout)` performs the handshake with `peer` and verifies the server certificate
   against `expected_name`, which is independent of the network address. A DNS name is also sent as SNI and must
   match a DNS subject alternative name; an IPv4 or IPv6 literal must match an IP subject alternative name. An
@@ -523,9 +494,7 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
 Reading the sending-only side of a unidirectional stream, writing its receive-only side, and writing after
 `finish_write()` are errors.
 
-Native QUIC and ngtcp2 can send an application error on both stream directions. The OpenSSL QUIC API supplies
-the requested code in RESET_STREAM on the send side. Releasing its stream handle sends STOP_SENDING with code 0
-if the receive side is still open. OpenSSL can receive and distinguish both peer events and their codes.
+`reset(application_error)` can send an application error in both stream directions.
 
 ### `listener`
 
@@ -533,7 +502,7 @@ if the receive side is still open. OpenSSL can receive and distinguish both peer
 class listener
 {
 public:
-    listener(io_context& io, udp::endpoint local, const quic::context& config);
+    listener(io_context& io, udp::endpoint local, const tls::config& config, const transport_options& options = {});
     ~listener();
 
     task<connection> accept(std::chrono::milliseconds handshake_timeout = std::chrono::seconds(10));
@@ -546,8 +515,7 @@ public:
 
 A bound UDP socket that accepts QUIC connections. Not copyable or movable.
 
-- `listener(io, local, config)` binds `local` immediately and starts receiving. `config` must be a server context
-  with a certificate. An IPv6 endpoint is bound IPv6-only.
+- `listener(io, local, config)` binds `local` immediately and starts receiving. `config` must supply the server certificate. An IPv6 endpoint is bound IPv6-only.
 - `accept(handshake_timeout)` takes the next connection from the accept queue and completes its handshake. The
   timeout starts when the connection leaves the queue; it does not bound the wait for a new peer. A failed
   handshake (certificate, ALPN or deadline) throws, but the listener keeps accepting while `is_open()` is true.
@@ -559,25 +527,27 @@ A bound UDP socket that accepts QUIC connections. Not copyable or movable.
 ## Functions
 
 ```cpp
-listener listen(io_context& io, udp::endpoint local, const quic::context& configuration);
-listener listen(udp::endpoint local, const quic::context& configuration);
+listener listen(io_context& io, udp::endpoint local, const tls::config& configuration,
+                const transport_options& options = {});
+listener listen(udp::endpoint local, const tls::config& configuration,
+                const transport_options& options = {});
 ```
 
 Bind a listener, exactly like the `listener` constructor. The second form uses the current context and must be
 called inside a running `io_context`.
 
 ```cpp
-task<connection> connect(io_context& io, quic::context configuration, udp::endpoint peer,
+task<connection> connect(io_context& io, tls::config configuration, udp::endpoint peer,
                          std::string expected_name,
-                         std::chrono::milliseconds timeout = std::chrono::seconds(10));
-task<connection> connect(quic::context configuration, udp::endpoint peer, std::string expected_name,
-                         std::chrono::milliseconds timeout = std::chrono::seconds(10));
+                         std::chrono::milliseconds timeout = std::chrono::seconds(10),
+                         transport_options options = {});
+task<connection> connect(tls::config configuration, udp::endpoint peer, std::string expected_name,
+                         std::chrono::milliseconds timeout = std::chrono::seconds(10),
+                         transport_options options = {});
 ```
 
-Create a client `connection` and complete `connection::connect()`. The task holds its own copy of
-`configuration` (a shared handle), so the caller's object need not outlive it. The timeout bounds the handshake
-only, not later stream operations. The second form uses the current context. ALPN and the certificate identity
-stay explicit: nothing is chosen for you.
+Create a client `connection` and complete `connection::connect()`. The task owns copies of its configuration.
+The timeout bounds the handshake. The second form uses the current context.
 
 The stream helpers of [`<pace/net/stream_io.hpp>`](../net/README.md#functions) (`pace::write`, `pace::read_exact`) also accept a
 `quic::stream`.
@@ -586,13 +556,12 @@ The stream helpers of [`<pace/net/stream_io.hpp>`](../net/README.md#functions) (
 
 | Condition | Exception |
 |:--|:--|
-| Invalid argument: role, empty or oversized ALPN, empty or NUL-containing name, port 0, wrong context role, stream type | `std::invalid_argument` |
-| Scoped IPv6 destination with the `openssl` backend | `std::invalid_argument` |
+| Invalid argument: malformed or oversized ALPN, empty or NUL-containing name, port 0, stream type | `std::invalid_argument` |
 | Overlapping operation of the same kind, call from another context, operation before the handshake, wrong stream direction, write after FIN | `std::logic_error` |
 | Handshake deadline | `std::system_error` with `std::errc::timed_out` |
 | Connection, listener or context closed or stopped; cancellation | `std::system_error` with `std::errc::operation_canceled` |
 | Peer closed the connection, idle timeout | `std::system_error` with `std::errc::connection_aborted` |
-| TLS or QUIC failure: untrusted or mismatched certificate, no common ALPN, key or trust file errors, protocol violation | `std::system_error` with `std::errc::protocol_error`; the message carries the backend's diagnostics |
+| TLS or QUIC failure: untrusted or mismatched certificate, no common ALPN or a protocol violation | `std::system_error` with `std::errc::protocol_error` |
 | UDP socket failure | `std::system_error` with the system error |
 
 A failure inside the shared UDP engine closes it and is reported to every operation on it. A server should catch
@@ -608,7 +577,7 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   `std::logic_error`.
 - Distinct streams progress independently and concurrently. All connections of a listener, and all streams of
   a connection, share one UDP socket.
-- Both backends are driven by PACE UDP readiness and cancellable `io_context` timers, with no polling thread.
+- QUIC is driven by PACE UDP readiness and cancellable `io_context` timers, with no polling thread.
   Library callbacks never resume application code directly: continuations are queued on the context.
 
 ## Lifetime and ownership
@@ -622,7 +591,6 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   destructor invalidate every connection accepted on it, so keep the listener alive while its connections are in
   use.
 - `write_all()` and `read_some()` borrow their buffers until the task completes.
-- A `context` is shared by the connections and listeners created from it; they keep it alive.
 
 ## Limits and defaults
 
@@ -632,28 +600,13 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 | Initial ALPN list | `{"pace-quic"}` |
 | ALPN identifier / encoded list | 1–255 bytes / at most 65535 bytes |
 | TLS version | 1.3 only |
-| Client trust | System store plus `load_verify_file()` |
+| Client trust | System store by default |
 | IPv6 listener | IPv6-only |
-| Scoped IPv6 destinations | Preserved (`native`, `ngtcp2`); rejected (`openssl`) |
+| Scoped IPv6 destinations | Preserved |
 
-The `ngtcp2` backend uses these transport settings. The `openssl` backend uses OpenSSL's defaults.
-
-| `ngtcp2` setting | Value |
-|:--|:--|
-| UDP payload size | 1200 bytes; PMTU discovery off |
-| Per-stream flow-control window | 256 KiB |
-| Connection flow-control window | 4 MiB |
-| Incoming streams exposed at once | 64 per direction; credit returns as handles are released |
-| Internal write chunk | at most 16 KiB |
-| Pending accept queue | 128 connections |
-| Incomplete server handshake | expires after 10 s, even without an `accept()` |
-| Idle timeout | 30 s |
-| Packets per receive or send batch | 64 |
-| Active connection migration | Disabled |
-
-The native backend starts with the same 256 KiB stream and 4 MiB connection windows and can grow each
-to four times its initial size. It accepts up to 256 pending connections. Set the idle timeout on the
-context before connecting or listening.
+The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to four times those sizes.
+A listener queues up to 256 pending connections. The idle timeout defaults to 30 seconds and can be set through
+`transport_options::set_idle_timeout()`.
 
 ## See also
 
@@ -663,19 +616,13 @@ context before connecting or listening.
 - [Platform support](../platform-support.md) and [build options](../build-options.md)
 - Tutorial: [QUIC and HTTP/3](../../tutorial/13-quic-and-http3.md)
 - [Runnable example](../../../examples/tutorial_quic.cpp)
-- [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000), [ngtcp2 programmer's guide](https://nghttp2.org/ngtcp2/programmers-guide.html),
-  [OpenSSL QUIC](https://docs.openssl.org/3.5/man7/openssl-quic/)
+- [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)
 
 ## QUIC through CONNECT-UDP
 
-An HTTP/3 URL client can send QUIC packets to the origin through a `proxy::chain` ending with a CONNECT-UDP
-hop. The native QUIC transport uses injected packet I/O. The other backends use a context-local UDP bridge
-that accepts packets only from the inner client's bound loopback endpoint.
+An HTTP/3 URL client can send QUIC packets through a `proxy::chain` ending in a CONNECT-UDP hop.
+QUIC uses injected packet I/O. Set `chain::quic_transport` to tune the outer MASQUE connection.
 
 Before the inner handshake, PACE checks the outbound path and the advertised DATAGRAM frame limits in both
-directions, accounting for framing. An insufficient limit fails with `message_size`. ngtcp2 probes intermediate
-UDP payload sizes, including 1,252 bytes to fit a 1,200-byte inner packet on a 1,280-byte IPv4 path.
-
-The native and ngtcp2 transports support RFC 9221 DATAGRAM. The OpenSSL 3.5 transport uses HTTP capsules
-for CONNECT-UDP and leaves the accepted connection's peer address unavailable to the authorization callback.
-See [CONNECT-UDP](../../guides/connect-udp.md).
+directions, accounting for framing. An insufficient limit fails with `message_size`. See
+[CONNECT-UDP](../../guides/connect-udp.md).

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Build QUIC, HTTP/2 and HTTP/3 with PACE's own engines. Remove the backend selection options and the ngtcp2,
+  OpenSSL QUIC, nghttp2 and nghttp3 engines. QUIC and HTTP/3 enable PACE TLS 1.3 automatically.
+- Configure QUIC credentials, trust and ALPN with `tls::config` and tune the transport with
+  `quic::transport_options`. Set `http3_tls` for the unified HTTP client's HTTP/3 connections.
+- Send QUIC through CONNECT-UDP using injected packet I/O. Set `proxy::chain::quic_transport` for the outer
+  MASQUE connection.
+
 ## 1.0.0-beta.1 — 2026-12-02
 
 First beta: native HTTP/3, automatic HTTP/3 upgrades, encrypted DNS and MASQUE (P8). HTTP/3 runs on PACE's own frame

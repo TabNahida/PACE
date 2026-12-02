@@ -10,16 +10,20 @@ using namespace std::chrono_literals;
 
 struct configuration
 {
-    pace::quic::context server{pace::quic::role::server};
-    pace::quic::context client;
+    pace::tls::config server;
+    pace::tls::config client;
 
     configuration()
     {
         const auto cert = std::filesystem::path(__FILE__).parent_path().parent_path() / "certs";
-        server.use_certificate_chain((cert / "localhost.pem").string(), (cert / "localhost-key.pem").string());
-        client.load_verify_file((cert / "ca.pem").string());
-        server.set_alpn_protocols({"h3"});
-        client.set_alpn_protocols({"h3"});
+        server.identity = pace::crypto::credentials::from_pem_files(
+            (cert / "localhost.pem").string(),
+            (cert / "localhost-key.pem").string()
+        );
+        client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((cert / "ca.pem").string());
+        server.alpn = {"h3"};
+        client.alpn = {"h3"};
     }
 };
 

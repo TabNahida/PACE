@@ -15,10 +15,13 @@ option("native_tls", {default = false, showmenu = true, description = "Build exp
 option("tls", {default = false, showmenu = true, description = "Enable TLS/HTTPS streams"})
 option("dns", {default = false, showmenu = true, description = "Enable the native asynchronous DNS resolver"})
 option("quic", {default = false, showmenu = true, description = "Enable QUIC (also enabled by http3)"})
-option("quic_backend", {default = "ngtcp2", values = {"ngtcp2", "openssl", "native"}, showmenu = true, description = "QUIC transport implementation"})
 option("http2", {default = false, showmenu = true, description = "Enable HTTP/2 (enable tls for HTTPS)"})
-option("http2_backend", {default = "native", values = {"native", "nghttp2"}, showmenu = true, description = "HTTP/2 engine"})
 option("http3", {default = false, showmenu = true, description = "Enable HTTP/3 and QUIC"})
-option("http3_backend", {default = "native", values = {"native", "nghttp3"}, showmenu = true, description = "HTTP/3 engine"})
 option("proxy", {default = false, showmenu = true, description = "Enable SOCKS5 and outbound proxy chains"})
 option("socks5_gssapi", {default = false, showmenu = true, description = "Enable Kerberos authentication for SOCKS5"})
+
+-- Deprecated spellings are parsed so on_config can report the replacement.
+for _, protocol in ipairs({"quic", "http2", "http3"}) do
+    local removed = protocol .. "_backend"
+    option(removed, {default = "", showmenu = true, description = "Removed. Use --" .. protocol .. "=y."})
+end

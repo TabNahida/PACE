@@ -345,24 +345,23 @@ task<void> check_malformed_capsule(Connection& connection, std::string_view expe
 #ifdef PACE_HAS_HTTP3
 struct quic_configs
 {
-    quic::context server{quic::role::server}, client;
+    tls::config server, client;
 
     quic_configs()
     {
         const auto certs = test::certificates();
-        server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-        server.set_alpn_protocols({"h3"});
-        client.load_verify_file((certs / "ca.pem").string());
-        client.set_alpn_protocols({"h3"});
+        server.identity = pace::crypto::credentials::from_pem_files(
+            (certs / "localhost.pem").string(),
+            (certs / "localhost-key.pem").string()
+        );
+        server.alpn = {"h3"};
+        client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+        client.alpn = {"h3"};
     }
 };
 
-task<void> exercise_inner_quic(
-    task_group& group,
-    quic::listener& origin,
-    const quic::context& trust,
-    proxy::chain& route
-)
+task<void> exercise_inner_quic(task_group& group, quic::listener& origin, const tls::config& trust, proxy::chain& route)
 {
     (void)group.spawn([&]
                       { return http3::serve(origin, http::make_handler([] { return http::text("tunneled QUIC"); })); });
@@ -616,12 +615,7 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
             proxy::chain route({"masque://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.connect_udp_path = "/udp/{target_port}/{target_host}/";
             route.quic_trust = &config.client;
-#if defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
             auto options = loopback_policy();
-#else
-            // OpenSSL 3.5 does not expose the peer address.
-            auto options = loopback_policy(true);
-#endif
             http::router router;
             router.mount("/udp", proxy::connect_udp(std::move(options)));
             co_await with_task_group(
@@ -635,11 +629,7 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
                             return http3::serve(listener, router, limits);
                         }
                     );
-#if defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2)
                     co_await exercise_udp(route, enabled);
-#else
-                    co_await exercise_udp(route, false);
-#endif
                     co_await exercise_inner_quic(group, origin, config.client, route);
                     group.cancel();
                 }
@@ -649,7 +639,7 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
 }
 #endif
 
-#if defined(PACE_HAS_HTTP3) && (defined(PACE_QUIC_NATIVE) || defined(PACE_QUIC_NGTCP2))
+#ifdef PACE_HAS_HTTP3
 TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less than 1200 bytes for inner QUIC")
 {
     bool reverse = false;
@@ -664,10 +654,16 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
         [reverse](pace::io_context& io) -> pace::task<void>
         {
             quic_configs config;
-            (reverse ? config.client : config.server).set_max_datagram_frame_size(1200);
-            auto listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
+            quic::transport_options transport;
+            transport.set_max_datagram_frame_size(1200);
+            auto listener =
+                quic::listen(io, {"127.0.0.1", 0}, config.server, reverse ? quic::transport_options{} : transport);
             proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.quic_trust = &config.client;
+            if (reverse)
+            {
+                route.quic_transport = transport;
+            }
             proxy::connect_udp_options options;
             options.authorize = [](const proxy::access_request& req)
             { return proxy::access_decision{.allow = req.target.host == "127.0.0.1"}; };
@@ -694,7 +690,7 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
     );
 }
 #endif
-#if defined(PACE_HAS_HTTP3) && defined(PACE_QUIC_NGTCP2)
+#ifdef PACE_HAS_HTTP3
 task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dropped)
 {
     std::optional<udp::endpoint> client;
@@ -721,7 +717,7 @@ task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dro
     }
 }
 
-TEST_CASE("ngtcp2 discovers the DATAGRAM capacity of a 1280-byte IPv4 path")
+TEST_CASE("QUIC discovers the DATAGRAM capacity of a 1280-byte IPv4 path")
 {
     pace::run(
         [](io_context& io) -> task<void>

@@ -1,6 +1,7 @@
 #pragma once
+#ifdef PACE_HAS_QUIC
 #include <pace/quic/connection.hpp>
-#ifdef PACE_QUIC_NATIVE
+
 namespace pace::quic
 {
 struct engine_access
@@ -388,11 +389,17 @@ struct engine_access
 };
 
 template <class Policies>
-basic_connection<Policies>::basic_connection(io_context& loop, const quic::context& cfg, io::injected port)
+basic_connection<Policies>::basic_connection(
+    io_context& loop,
+    const tls::config& cfg,
+    io::injected port,
+    const transport_options& options
+)
 requires injected_io<Policies>
     : native::connection(
           loop,
           cfg,
+          options,
           engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
       )
 {
@@ -401,14 +408,16 @@ requires injected_io<Policies>
 template <class Policies>
 basic_connection<Policies>::basic_connection(
     io_context& loop,
-    const quic::context& cfg,
+    const tls::config& cfg,
     io::injected port,
-    typename Policies::packet_transform transform
+    Policies::packet_transform transform,
+    const transport_options& options
 )
 requires injected_io<Policies>
     : native::connection(
           loop,
           cfg,
+          options,
           engine_access::factory<Policies>(
               [] { return typename Policies::connection_id{}; },
               std::move(port),
@@ -419,16 +428,22 @@ requires injected_io<Policies>
 }
 
 template <class P>
-basic_connection<P>::basic_connection(io_context& io, const quic::context& cfg)
-    : native::connection(io, cfg, engine_access::factory<P>())
+basic_connection<P>::basic_connection(io_context& io, const tls::config& cfg, const transport_options& options)
+    : native::connection(io, cfg, options, engine_access::factory<P>())
 {
 }
 
 template <class P>
-basic_connection<P>::basic_connection(io_context& io, const quic::context& cfg, typename P::packet_transform transform)
+basic_connection<P>::basic_connection(
+    io_context& io,
+    const tls::config& cfg,
+    P::packet_transform transform,
+    const transport_options& options
+)
     : native::connection(
           io,
           cfg,
+          options,
           engine_access::factory<P>(
               [] { return typename P::connection_id{}; },
               {},
@@ -451,12 +466,18 @@ typename P::congestion_control& basic_connection<P>::congestion()
 }
 
 template <class Policies>
-basic_endpoint<Policies>::basic_endpoint(io_context& loop, const quic::context& cfg, io::injected port)
+basic_endpoint<Policies>::basic_endpoint(
+    io_context& loop,
+    const tls::config& cfg,
+    io::injected port,
+    const transport_options& options
+)
 requires injected_io<Policies>
     : native::listener(
           loop,
           udp::endpoint{},
           cfg,
+          options,
           engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
       )
 {
@@ -465,15 +486,17 @@ requires injected_io<Policies>
 template <class Policies>
 basic_endpoint<Policies>::basic_endpoint(
     io_context& loop,
-    const quic::context& cfg,
+    const tls::config& cfg,
     io::injected port,
-    typename Policies::packet_transform transform
+    Policies::packet_transform transform,
+    const transport_options& options
 )
 requires injected_io<Policies>
     : native::listener(
           loop,
           udp::endpoint{},
           cfg,
+          options,
           engine_access::factory<Policies>(
               [] { return typename Policies::connection_id{}; },
               std::move(port),
@@ -484,8 +507,13 @@ requires injected_io<Policies>
 }
 
 template <class P>
-basic_endpoint<P>::basic_endpoint(io_context& io, udp::endpoint local, const quic::context& cfg)
-    : native::listener(io, std::move(local), cfg, engine_access::factory<P>())
+basic_endpoint<P>::basic_endpoint(
+    io_context& io,
+    udp::endpoint local,
+    const tls::config& cfg,
+    const transport_options& options
+)
+    : native::listener(io, std::move(local), cfg, options, engine_access::factory<P>())
 {
 }
 
@@ -493,13 +521,15 @@ template <class P>
 basic_endpoint<P>::basic_endpoint(
     io_context& io,
     udp::endpoint local,
-    const quic::context& cfg,
-    typename P::connection_id issuer
+    const tls::config& cfg,
+    P::connection_id issuer,
+    const transport_options& options
 )
     : native::listener(
           io,
           std::move(local),
           cfg,
+          options,
           engine_access::factory<P>([issuer = std::move(issuer)] { return issuer; })
       )
 {
@@ -509,14 +539,16 @@ template <class P>
 basic_endpoint<P>::basic_endpoint(
     io_context& io,
     udp::endpoint local,
-    const quic::context& cfg,
-    typename P::connection_id issuer,
-    typename P::packet_transform transform
+    const tls::config& cfg,
+    P::connection_id issuer,
+    P::packet_transform transform,
+    const transport_options& options
 )
     : native::listener(
           io,
           std::move(local),
           cfg,
+          options,
           engine_access::factory<P>(
               [issuer = std::move(issuer)] { return issuer; },
               {},

@@ -7,26 +7,6 @@ set_warnings("allextra")
 includes("xmake/options.lua")
 set_languages(get_config("cxxstandard") or "cxx20")
 
-if (has_config("quic") or has_config("http3")) and get_config("quic_backend") ~= "native" and is_plat("windows", "mingw") then
-    -- Error helpers are available in sandbox callbacks, not the top-level DSL.
-    -- Stop before optional dependencies are resolved on an unsupported platform.
-    target("pace_unsupported_protocol")
-        set_kind("phony")
-        on_load(function ()
-            raise("ngtcp2 and OpenSSL QUIC/HTTP3 currently require a POSIX platform; use --quic_backend=native on Windows")
-        end)
-    target_end()
-    return
-end
-if (has_config("quic") or has_config("http3")) and get_config("quic_backend") ~= "native" and get_config("crypto") == "aws-lc" then
-    target("pace_unsupported_crypto")
-        set_kind("phony")
-        on_load(function ()
-            raise("ngtcp2 and OpenSSL QUIC require OpenSSL. Select --quic_backend=native to use AWS-LC with QUIC.")
-        end)
-    target_end()
-    return
-end
 includes("xmake/packages.lua")
 
 -- Flags in this file apply to every target in the included files below.

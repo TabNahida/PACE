@@ -341,14 +341,14 @@ bool engine::send(
     return true;
 }
 
-buffer configuration::take_token(const cache_key& key)
+buffer token_cache::take_token(const cache_key& key)
 {
     std::scoped_lock lock(mutex);
     auto node = cached_tokens.extract(key);
     return node.empty() ? buffer{} : std::move(node.mapped());
 }
 
-void configuration::save_token(cache_key key, bytes value)
+void token_cache::save_token(cache_key key, bytes value)
 {
     // Bound the size of the token that can fit alongside a fragmented Initial.
     if (value.size() > 160)

@@ -5,8 +5,8 @@
 #include "http/dispatch.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/serve_group.hpp"
-#include "http3/backend.hpp"
 #include "http3/datagram.hpp"
+#include "http3/native.hpp"
 #include "http3/pool.hpp"
 #include "quic/driver.hpp"
 #ifdef PACE_HAS_HTTP3
@@ -138,7 +138,7 @@ struct stream_state
 struct transport_state
 {
     quic::stream stream;
-    std::uint64_t written = 0, acknowledged = 0;
+    std::uint64_t written = 0;
     bool read_fin = false, write_fin = false, blocked = false, stopped = false, stopped_input = false;
 
     explicit transport_state(quic::stream value)
@@ -1377,7 +1377,7 @@ struct session
         return retained;
     }
 
-    bool acknowledge()
+    bool retire_streams()
     {
         bool retired = false;
         for (auto it = transports.begin(); it != transports.end();)
@@ -1396,12 +1396,6 @@ struct session
                 continue;
             }
             const auto pending = transport.stopped ? 0 : quic::quic_driver::pending_write_bytes(transport.stream);
-            const auto acknowledged = transport.stopped ? transport.acknowledged : transport.written - pending;
-            if (acknowledged > transport.acknowledged)
-            {
-                engine.acknowledge(id, acknowledged);
-                transport.acknowledged = acknowledged;
-            }
             const bool done =
                 transport.read_fin && (transport.write_fin || transport.stopped) && !engine.blocked_input(id);
             if (done)
@@ -1460,15 +1454,6 @@ task<void> isolated(transport_connection connection, http::handler handle, limit
     }
 }
 
-template <class Transport>
-task<void> close_drained(Transport& transport)
-{
-    while (!quic::quic_driver::close_gracefully(transport, wire::no_error))
-    {
-        co_await quic::quic_driver::wait_events(transport);
-    }
-}
-
 task<std::vector<http::response>> run_client(
     session& state,
     transport_connection& transport,
@@ -1513,7 +1498,7 @@ task<std::vector<http::response>> run_client(
                 progress = state.submit(transport, authority, requests, next) || progress;
             }
             progress = state.flush() || progress;
-            progress = state.acknowledge() || progress;
+            progress = state.retire_streams() || progress;
             if (state.completed == state.responses.size() && (state.streams.empty() || rejected()))
             {
                 if (state.refused)
@@ -1522,7 +1507,7 @@ task<std::vector<http::response>> run_client(
                 }
                 if (!handoff)
                 {
-                    co_await close_drained(transport);
+                    transport.close(wire::no_error);
                 }
                 break;
             }
@@ -1580,15 +1565,8 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     auto connection_info = std::make_shared<http::connection_info>();
     connection_info->secure = true;
     connection_info->server_name = quic::quic_driver::server_name(transport);
-#ifdef PACE_QUIC_NATIVE
     const auto peer = transport.peer_endpoint();
     connection_info->peer.emplace(peer.address, peer.port, peer.family, peer.scope_id);
-#else
-    if (const auto peer = quic::quic_driver::observed_peer(transport))
-    {
-        connection_info->peer.emplace(peer->address, peer->port, peer->family, peer->scope_id);
-    }
-#endif
     state.connection_info = std::move(connection_info);
     state.handoff = handoff;
     state.dispatch = handoff ? nullptr : dispatch.get();
@@ -1721,10 +1699,10 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 dispatch->start(id, std::move(request), found->second.flow, std::exchange(found->second.buffered, 0));
             }
             progress = state.flush() || progress;
-            progress = state.acknowledge() || progress;
+            progress = state.retire_streams() || progress;
             if (state.draining && state.drained())
             {
-                co_await close_drained(transport);
+                transport.close(wire::no_error);
                 break;
             }
             if (handoff && dispatched && state.streams.empty())
@@ -1917,10 +1895,10 @@ static task<void> drive_pool_impl(
             }
             progress = state.flush() || progress;
             // Retiring a stream can free a slot for a queued request without more QUIC events.
-            progress = state.acknowledge() || progress;
+            progress = state.retire_streams() || progress;
             if (goaway_sent && state.drained())
             {
-                co_await close_drained(transport);
+                transport.close(wire::no_error);
                 break;
             }
             pool.refresh();

@@ -894,7 +894,7 @@ void connection_state::handle(kind level, const wire::frame& f)
             {
                 throw wire::error(10, "client sent NEW_TOKEN");
             }
-            owner->config->save_token(token_key(), f.token);
+            owner->config->tokens->save_token(token_key(), f.token);
             break;
         case 0x10:
             remote.max_data = std::max(remote.max_data, f.value);

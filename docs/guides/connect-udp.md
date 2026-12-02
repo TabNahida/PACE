@@ -33,7 +33,8 @@ to use a different path and optional query with the two RFC 6570 simple variable
 `/relay/{target_host,target_port}` expands to `/relay/192.0.2.53,53`. PACE percent-encodes IPv6 colons
 and accepts ports with leading zeros. User information in the proxy URL provides Basic proxy credentials. HTTPS and MASQUE verify the proxy
 certificate using system trust by default. Set `route.trust` for HTTPS or `route.quic_trust` for MASQUE to use
-application trust. Keep those trust contexts alive while the route is in use.
+application trust. For MASQUE, supply a `tls::config` with ALPN `h3`. Keep both borrowed configurations alive
+while the route is in use. Set `route.quic_transport` to tune the outer MASQUE connection.
 
 To use your DNS resolver through the route, set `dns::options::servers` to an explicit numeric DNS endpoint
 and `dns::options::upstream = proxy::udp_dns_transport(route)`. For an HTTP/3 origin, pass `.proxy = &route`

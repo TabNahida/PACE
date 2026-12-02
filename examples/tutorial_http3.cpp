@@ -8,7 +8,7 @@ pace::task<pace::http::response> hello(pace::http::request request)
     co_return pace::http::response{.body = "Hello over HTTP/3, " + request.target + "!"};
 }
 
-pace::task<void> client(pace::io_context& io, pace::udp::endpoint endpoint, const pace::quic::context& config)
+pace::task<void> client(pace::io_context& io, pace::udp::endpoint endpoint, const pace::tls::config& config)
 {
     auto first = co_await pace::http3::async_get(
         co_await pace::quic::connect(config, endpoint, "localhost"),
@@ -41,11 +41,15 @@ int main(int argc, char** argv)
         const auto certs = argc > 1 ? std::filesystem::path(argv[1])
                                     : std::filesystem::path(__FILE__).parent_path().parent_path() / "tests/certs";
         pace::io_context io;
-        pace::quic::context server_config(pace::quic::role::server), client_config;
-        server_config.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-        client_config.load_verify_file((certs / "ca.pem").string());
-        server_config.set_alpn_protocols({"h3"});
-        client_config.set_alpn_protocols({"h3"});
+        pace::tls::config server_config, client_config;
+        server_config.identity = pace::crypto::credentials::from_pem_files(
+            (certs / "localhost.pem").string(),
+            (certs / "localhost-key.pem").string()
+        );
+        client_config.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+        server_config.alpn = {"h3"};
+        client_config.alpn = {"h3"};
         auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_config);
         io.spawn(pace::http3::serve(listener, hello));
         io.spawn(client(io, listener.local_endpoint(), client_config));

@@ -28,7 +28,10 @@ pace::task<void> serve(quic::listener& listener)
         auto peer = co_await listener.accept();
         auto stream = co_await peer.accept_stream();
         require((co_await pace::read_exact(stream, 4)) == "ping", "invalid interop request");
-        require(stream.received_early_data() == (i == 1), "unexpected interop early-data delivery");
+        require(
+            stream.received_early_data() == (i == 1),
+            "unexpected interop early-data delivery on connection " + std::to_string(i + 1)
+        );
         require(peer.resumed() == (i != 0), "unexpected server resumption result");
         std::array<std::byte, 1> tail{};
         require((co_await stream.read_some(tail)) == 0, "duplicated interop early request");
@@ -43,6 +46,7 @@ pace::task<void> request(pace::io_context& io, pace::udp::endpoint remote)
 {
     pace::tls::config cfg;
     cfg.max_early_data = 512;
+    cfg.key_exchange_group = pace::crypto::group::x25519;
     std::shared_ptr<const pace::tls::session_ticket> first;
     cfg.on_ticket = [&](auto t)
     {
@@ -51,15 +55,15 @@ pace::task<void> request(pace::io_context& io, pace::udp::endpoint remote)
             first = std::move(t);
         }
     };
+    cfg.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(
+        (pace::test::certificates() / "ca.pem").string()
+    );
+    quic::transport_options transport;
+    transport.set_version(0x6b3343cf);
     for (unsigned i = 0; i < 3; ++i)
     {
         cfg.resume = first;
-        quic::context settings(quic::role::client, cfg);
-        settings.load_verify_file((pace::test::certificates() / "ca.pem").string());
-#ifdef PACE_QUIC_NATIVE
-        settings.set_version(0x6b3343cf);
-#endif
-        quic::connection peer(io, settings);
+        quic::connection peer(io, cfg, transport);
         auto stream = co_await peer.connect_early(remote, "localhost", "ping");
         stream.finish_write();
         require((co_await pace::read_exact(stream, 4)) == "pong", "invalid interop response");
@@ -88,7 +92,7 @@ pace::task<void> forget_connection(quic::listener& listener)
     listener.context().stop();
 }
 
-pace::task<void> expect_reset(pace::io_context& io, quic::context settings, pace::udp::endpoint remote)
+pace::task<void> expect_reset(pace::io_context& io, pace::tls::config settings, pace::udp::endpoint remote)
 {
     quic::connection conn(io, settings);
     co_await conn.connect(remote, "localhost");
@@ -118,13 +122,17 @@ int run_peer(int argc, char** argv)
             pace::tls::config cfg;
             cfg.tickets = std::make_shared<pace::tls::ticket_keys>();
             cfg.max_early_data = 512;
-            quic::context settings(quic::role::server, cfg);
+            cfg.key_exchange_group = pace::crypto::group::x25519;
+            pace::tls::config settings = cfg;
             const auto dir = pace::test::certificates();
-            settings.use_certificate_chain((dir / "localhost.pem").string(), (dir / "localhost-key.pem").string());
-#ifdef PACE_QUIC_NATIVE
-            settings.require_retry(true);
-#endif
-            quic::listener listener(io, {"127.0.0.1", 0}, settings);
+            settings.identity = pace::crypto::credentials::from_pem_files(
+                (dir / "localhost.pem").string(),
+                (dir / "localhost-key.pem").string()
+            );
+            quic::transport_options transport;
+            transport.require_retry(true);
+            transport.set_version(0x6b3343cf);
+            quic::listener listener(io, {"127.0.0.1", 0}, settings, transport);
             std::cout << listener.local_endpoint().port << std::endl;
             io.spawn(command == "--reset-server" ? forget_connection(listener) : serve(listener));
             io.run();
@@ -135,8 +143,10 @@ int run_peer(int argc, char** argv)
             pace::udp::endpoint remote{"127.0.0.1", static_cast<std::uint16_t>(std::stoul(argv[2]))};
             if (command == "--reset-client")
             {
-                quic::context settings;
-                settings.load_verify_file((pace::test::certificates() / "ca.pem").string());
+                pace::tls::config settings;
+                settings.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(
+                    (pace::test::certificates() / "ca.pem").string()
+                );
                 io.spawn(expect_reset(io, std::move(settings), std::move(remote)));
             }
             else

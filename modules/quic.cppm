@@ -12,18 +12,15 @@ module;
 
 export module pace.quic;
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic
 {
 using ::pace::quic::basic_connection;
 using ::pace::quic::basic_endpoint;
-using ::pace::quic::ecn_state;
-using ::pace::quic::path_statistics;
-using ::pace::quic::transport_statistics;
 } // namespace pace::quic
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::cc
 {
 using ::pace::quic::cc::bbr_v1;
@@ -36,7 +33,7 @@ using ::pace::quic::cc::select;
 } // namespace pace::quic::cc
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::cid
 {
 using ::pace::quic::cid::lb_config;
@@ -50,18 +47,12 @@ export namespace pace::quic
 {
 using ::pace::quic::connect;
 using ::pace::quic::connection;
-using ::pace::quic::context;
-} // namespace pace::quic
-#endif
-
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
-export namespace pace::quic
-{
 using ::pace::quic::default_policies;
+using ::pace::quic::ecn_state;
 } // namespace pace::quic
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::io
 {
 using ::pace::quic::io::injected;
@@ -77,7 +68,7 @@ using ::pace::quic::listener;
 } // namespace pace::quic
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::path
 {
 using ::pace::quic::path::standard;
@@ -87,11 +78,11 @@ using ::pace::quic::path::standard;
 #if defined(PACE_HAS_QUIC)
 export namespace pace::quic
 {
-using ::pace::quic::role;
+using ::pace::quic::path_statistics;
 } // namespace pace::quic
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::sched
 {
 using ::pace::quic::sched::min_rtt;
@@ -108,14 +99,14 @@ using ::pace::quic::stream_type;
 } // namespace pace::quic
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::testing
 {
 using ::pace::quic::testing::simulator;
 } // namespace pace::quic::testing
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::trace
 {
 using ::pace::quic::trace::none;
@@ -123,9 +114,17 @@ using ::pace::quic::trace::qlog;
 } // namespace pace::quic::trace
 #endif
 
-#if defined(PACE_HAS_QUIC) && defined(PACE_QUIC_NATIVE)
+#if defined(PACE_HAS_QUIC)
 export namespace pace::quic::transform
 {
 using ::pace::quic::transform::identity;
 } // namespace pace::quic::transform
+#endif
+
+#if defined(PACE_HAS_QUIC)
+export namespace pace::quic
+{
+using ::pace::quic::transport_options;
+using ::pace::quic::transport_statistics;
+} // namespace pace::quic
 #endif

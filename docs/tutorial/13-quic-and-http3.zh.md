@@ -1,11 +1,11 @@
-<!-- source-hash: a5f180c0dbb2 -->
+<!-- source-hash: 90322bfef5ee -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
 
 QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加入 HTTP 分帧和 QPACK 头部压缩。请一层一层地构建：原始 UDP 数据报不是 QUIC，QUIC 流上的任意字节也不是 HTTP/3 消息。
 
-这两个模块都是可选的。`http3 = true` 会同时启用 QUIC，默认使用原生 HTTP/3。用 `quic_backend` config 选择 QUIC 后端：`"ngtcp2"`（默认）、`"openssl"` 或 `"native"`；Windows 上选择 `"native"`。
+这两个模块均可选。`http3 = true` 会同时启用 QUIC，启用 QUIC 时会自动构建 PACE TLS 1.3。
 
 ## 从一个 HTTP/3 URL 开始
 
@@ -22,18 +22,18 @@ int main()
 }
 ```
 
-HTTP/3 URL 总是 `https://`。对于使用测试证书的服务器，创建一个 `quic::context`，加载测试 CA，设置 ALPN `h3`，然后调用 `pace::http3::get(trust, url)`。在协程中使用 `co_await pace::http3::async_get(url)`。信任和 URL 选项见 [URL 客户端](../reference/http/clients.zh.md)。本章其余部分构建一个本地服务，并展示其下的 QUIC 流；URL 请求本身并不需要这些设置。
+HTTP/3 URL 总是 `https://`。对于使用测试证书的服务器，用 `tls::config` 加载测试 CA，然后调用 `pace::http3::get(trust, url)`。在协程中使用 `co_await pace::http3::async_get(url)`。信任和 URL 选项见 [URL 客户端](../reference/http/clients.zh.md)。本章其余部分构建一个本地服务，并展示其下的 QUIC 流；URL 请求本身并不需要这些设置。
 
 ## 配置身份和应用协议
 
-启用 `quic = true`（`http3 = true` 已经包含它），并包含 `<pace/quic.hpp>`。用[第 10 章](10-tls-and-dns.zh.md)的测试证书、私钥和 CA 创建服务端与客户端的 `quic::context`，并在两端设置 ALPN `pace-demo`：
+启用 `quic = true`（`http3 = true` 已经包含它），并包含 `<pace/quic.hpp>`。用[第 10 章](10-tls-and-dns.zh.md)的测试证书、私钥和 CA 创建服务端与客户端的 `tls::config`，并在两端设置 ALPN `pace-demo`：
 
 ```cpp
-pace::quic::context server_config(pace::quic::role::server), client_config;
-server_config.use_certificate_chain("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-client_config.load_verify_file("tests/certs/ca.pem");
-server_config.set_alpn_protocols({"pace-demo"});
-client_config.set_alpn_protocols({"pace-demo"});
+pace::tls::config server_config, client_config;
+server_config.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
+server_config.alpn = {"pace-demo"};
+client_config.alpn = {"pace-demo"};
 auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_config);
 ```
 
@@ -112,9 +112,9 @@ xmake run tutorial_http3
 
 pace::task<void> serve()
 {
-    pace::quic::context security(pace::quic::role::server);
-    security.use_certificate_chain("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-    security.set_alpn_protocols({"h3"});
+    pace::tls::config security;
+    security.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+    security.alpn = {"h3"};
     auto listener = pace::quic::listen({"127.0.0.1", 9094}, security);
     pace::http::router routes;
     routes.get("/health", [] { return pace::http::text("ok\n"); });
@@ -144,10 +144,9 @@ int main()
 
 pace::task<pace::http::response> get_health()
 {
-    pace::quic::context trust;
-    trust.load_verify_file("tests/certs/ca.pem");
-    trust.set_alpn_protocols({"h3"});
-    auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
+    pace::tls::config trust;
+    trust.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
+        auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
     co_return co_await pace::http3::async_get(std::move(connection), "localhost:9094", "/health");
 }
 

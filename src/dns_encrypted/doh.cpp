@@ -296,10 +296,9 @@ task<h2_transport> connect_h2(const tcp::endpoint& peer, const doh_endpoint& end
 task<http3::ready_transport> connect_h3(const tcp::endpoint& peer, const doh_endpoint& endpoint, tls::config settings)
 {
     settings.alpn = {"h3"};
-    const quic::context trust(quic::role::client, settings);
     auto connection = co_await quic::connect(
         this_context(),
-        trust,
+        std::move(settings),
         {peer.address, peer.port, peer.family, peer.scope_id},
         endpoint.uri.host
     );

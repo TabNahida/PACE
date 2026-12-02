@@ -1283,11 +1283,15 @@ TEST_CASE("HTTP/3 verifies the origin over a multihop SOCKS5 UDP route")
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             chain path({proxy_url(listener.local_endpoint()), proxy_url(listener.local_endpoint())});
             auto certs = pace::test::certificates();
-            quic::context security(quic::role::server), trust;
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            security.set_alpn_protocols({"h3"});
-            trust.load_verify_file((certs / "ca.pem").string());
-            trust.set_alpn_protocols({"h3"});
+            tls::config security, trust;
+            security.identity = pace::crypto::credentials::from_pem_files(
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"h3"};
+            trust.trust =
+                pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+            trust.alpn = {"h3"};
             quic::listener origin(io, {"127.0.0.1", 0}, security);
             co_await with_task_group(
                 [&](task_group& group) -> task<void>

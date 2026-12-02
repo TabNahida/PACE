@@ -1,10 +1,8 @@
-#include "quic/driver.hpp"
-#ifdef PACE_QUIC_NATIVE
-#include <pace/quic/engine_impl.hpp>
-#endif
 #include <pace/quic/connection.hpp>
+#include <pace/quic/engine_impl.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/operation.hpp>
+#include "quic/driver.hpp"
 #include "support/relay_exchange.hpp"
 
 #include <array>
@@ -84,14 +82,19 @@ struct completion
 
 struct configurations
 {
-    pace::quic::context server{pace::quic::role::server}, client;
+    pace::tls::config server, client;
+    pace::quic::transport_options server_transport, client_transport;
 
     explicit configurations(const std::filesystem::path& fixtures)
     {
-        server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-        client.load_verify_file((fixtures / "ca.pem").string());
-        server.set_alpn_protocols({"pace-test", "fallback"});
-        client.set_alpn_protocols({"fallback", "pace-test"});
+        server.identity = pace::crypto::credentials::from_pem_files(
+            (fixtures / "localhost.pem").string(),
+            (fixtures / "localhost-key.pem").string()
+        );
+        client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((fixtures / "ca.pem").string());
+        server.alpn = {"pace-test", "fallback"};
+        client.alpn = {"fallback", "pace-test"};
     }
 };
 
@@ -253,14 +256,15 @@ void roundtrip(
     configurations config(fixtures);
     if (name == "::1")
     {
-        config.server.use_certificate_chain(
+        config.server.identity = pace::crypto::credentials::from_pem_files(
             (fixtures / "a.example.pem").string(),
             (fixtures / "a.example-key.pem").string()
         );
-        config.client.load_verify_file((fixtures / "sni-ca.pem").string());
+        config.client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((fixtures / "sni-ca.pem").string());
     }
-    pace::quic::listener listener(io, {bind, 0}, config.server);
-    pace::quic::connection client(io, config.client);
+    pace::quic::listener listener(io, {bind, 0}, config.server, config.server_transport);
+    pace::quic::connection client(io, config.client, config.client_transport);
     completion done{io, 0, 10};
     pace::udp::socket relay(io, {bind, 0});
     unsigned dropped = 0;
@@ -296,7 +300,7 @@ pace::task<void> accept_failure(pace::quic::listener& listener)
 
 pace::task<void> rejecting_client(
     pace::io_context& io,
-    const pace::quic::context& config,
+    const pace::tls::config& config,
     pace::udp::endpoint endpoint,
     std::string name,
     bool& rejected
@@ -325,18 +329,20 @@ void rejects(
 )
 {
     pace::io_context io;
-    pace::quic::context server(pace::quic::role::server), client;
-    server.use_certificate_chain(
+    pace::tls::config server, client;
+    pace::quic::transport_options server_transport, client_transport;
+    server.identity = pace::crypto::credentials::from_pem_files(
         (fixtures / (expired ? "expired.pem" : "localhost.pem")).string(),
         (fixtures / "localhost-key.pem").string()
     );
     if (trusted)
     {
-        client.load_verify_file((fixtures / "ca.pem").string());
+        client.trust =
+            pace::crypto::trust_store::system_default()->with_roots_from_pem_file((fixtures / "ca.pem").string());
     }
     if (alpn)
     {
-        client.set_alpn_protocols({"unsupported-protocol"});
+        client.alpn = {"unsupported-protocol"};
     }
     pace::quic::listener listener(io, {bind, 0}, server);
     bool rejected = false;
@@ -354,7 +360,7 @@ pace::task<void> stop_soon(pace::io_context& io)
 
 pace::task<void> no_reply(pace::io_context& io, pace::udp::endpoint endpoint, bool cancel, bool& completed)
 {
-    pace::quic::context config;
+    pace::tls::config config;
     pace::quic::connection connection(io, config);
     try
     {
@@ -411,7 +417,7 @@ pace::task<void> closing_server(pace::quic::listener& listener, bool close_liste
 
 pace::task<void> closed_client(
     pace::io_context& io,
-    const pace::quic::context& config,
+    const pace::tls::config& config,
     pace::udp::endpoint endpoint,
     bool listener_closed,
     bool& done
@@ -438,7 +444,7 @@ void closure(const std::filesystem::path& fixtures, bool listener_closed)
 {
     pace::io_context io;
     configurations config(fixtures);
-    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
     bool done = false;
     io.spawn(closing_server(listener, listener_closed));
     io.spawn(closed_client(io, config.client, listener.local_endpoint(), listener_closed, done));
@@ -463,7 +469,7 @@ pace::task<void> conflicting_reader(pace::quic::stream& stream, bool& rejected)
 
 pace::task<void> reset_client(
     pace::io_context& io,
-    const pace::quic::context& config,
+    const pace::tls::config& config,
     pace::udp::endpoint endpoint,
     bool& rejected,
     bool& canceled
@@ -504,7 +510,7 @@ void serialization_and_reset(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
     configurations config(fixtures);
-    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
     bool rejected = false, canceled = false;
     io.spawn(waiting_server(listener));
     io.spawn(reset_client(io, config.client, listener.local_endpoint(), rejected, canceled));
@@ -575,8 +581,9 @@ void connection_isolation(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
     configurations config(fixtures);
-    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
-    pace::quic::connection first(io, config.client), second(io, config.client);
+    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+    pace::quic::connection first(io, config.client, config.client_transport),
+        second(io, config.client, config.client_transport);
     completion done{io, 0, 3};
     io.spawn(isolated_server(listener, second, done));
     io.spawn(isolated_client(first, listener.local_endpoint(), true, done));
@@ -623,7 +630,7 @@ void local_cancellation(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
     configurations config(fixtures);
-    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
     io.spawn(local_accept_deadline(listener));
     io.run();
 }
@@ -632,7 +639,7 @@ void accept_cancellation(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
     configurations config(fixtures);
-    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
     bool canceled = false;
     io.spawn(pending_accept(listener, canceled));
     io.spawn(close_acceptor(listener));
@@ -676,8 +683,8 @@ void recycle_streams(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
     configurations config(fixtures);
-    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
-    pace::quic::connection client(io, config.client);
+    pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+    pace::quic::connection client(io, config.client, config.client_transport);
     completion done{io};
     // The last stream can reach EOF before the peer receives its final ACK.
     // Keep both transports alive until the two tasks have finished.
@@ -695,14 +702,12 @@ pace::task<void> interop_server(Listener& listener)
     auto stream = co_await connection.accept_stream();
     auto message = co_await read_to_end(stream);
     require(message == payload(0), "cross-backend request mismatch");
-#ifdef PACE_QUIC_NATIVE
     // The client's entire request can arrive before its ACK of HANDSHAKE_DONE.
     while (!connection.can_update_keys())
     {
         co_await pace::quic::quic_driver::wait_events(connection);
     }
     connection.update_keys();
-#endif
     co_await stream.write_all(pace::as_bytes(message));
     stream.finish_write();
     // FIN can travel in a separate packet. Keep the server alive until the client has
@@ -722,13 +727,11 @@ pace::task<void> interop_client(pace::quic::connection& connection, pace::udp::e
     const auto data = pace::as_bytes(message);
     const auto half = data.size() / 2;
     co_await stream.write_all(data.first(half));
-#ifdef PACE_QUIC_NATIVE
     while (pace::quic::quic_driver::pending_write_bytes(stream) || !connection.can_update_keys())
     {
         co_await pace::quic::quic_driver::wait_events(stream);
     }
     connection.update_keys();
-#endif
     co_await stream.write_all(data.subspan(half));
     stream.finish_write();
     require(co_await read_to_end(stream) == message, "cross-backend response mismatch");
@@ -745,7 +748,6 @@ void interop(const std::filesystem::path& fixtures, bool server, uint16_t port, 
     watchdog guard{__func__};
     pace::io_context io;
     configurations config(fixtures);
-#ifdef PACE_QUIC_NATIVE
     if (trace_rebinding)
     {
         struct observed : pace::quic::default_policies
@@ -753,31 +755,28 @@ void interop(const std::filesystem::path& fixtures, bool server, uint16_t port, 
             using trace = pace::quic::trace::qlog;
         };
 
-        pace::quic::basic_endpoint<observed> listener(io, {"127.0.0.1", 0}, config.server);
+        pace::quic::basic_endpoint<observed> listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
         std::cout << listener.local_endpoint().port << std::endl;
         io.spawn(interop_server(listener));
         io.run();
         return;
     }
-#else
-    (void)trace_rebinding;
-#endif
     if (server)
     {
-        pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+        pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
         std::cout << listener.local_endpoint().port << std::endl;
         io.spawn(interop_server(listener));
         io.run();
     }
     else
     {
-        pace::quic::connection client(io, config.client);
+        pace::quic::connection client(io, config.client, config.client_transport);
         io.spawn(interop_client(client, {"127.0.0.1", port}));
         io.run();
     }
 }
 
-// Cross-backend interop peer for tests/quic/quic_backend_interop.py; main() calls it instead of doctest:
+// Cross-backend interop peer for tests/quic/quic_interop.py; main() calls it instead of doctest:
 //   --interop-server       listen on 127.0.0.1, print the port and a newline to stdout, serve one exchange
 //   --interop-client PORT  connect to 127.0.0.1:PORT and run one exchange
 // Returns 0 on success; prints the error to stderr and returns 1 on failure.
@@ -801,7 +800,6 @@ int run_interop_peer(int argc, char** argv)
     }
 }
 
-#ifdef PACE_QUIC_NATIVE
 // Run against picoquicdemo -M with the localhost certificate from tests/certs.
 int run_multipath_client(int argc, char** argv)
 {
@@ -813,8 +811,8 @@ int run_multipath_client(int argc, char** argv)
     {
         const pace::udp::endpoint remote{"127.0.0.1", static_cast<std::uint16_t>(std::stoul(argv[2]))};
         configurations config(certificates());
-        config.client.set_initial_max_path_id(2);
-        config.client.set_alpn_protocols({"hq-interop"});
+        config.client_transport.set_initial_max_path_id(2);
+        config.client.alpn = {"hq-interop"};
 
         // Exercise the public scheduler callback and require interop data on path 1.
         struct secondary_first
@@ -834,7 +832,7 @@ int run_multipath_client(int argc, char** argv)
         pace::run(
             [&](pace::io_context& io) -> pace::task<void>
             {
-                pace::quic::basic_connection<observed> client(io, config.client);
+                pace::quic::basic_connection<observed> client(io, config.client, config.client_transport);
                 co_await client.connect(remote, "localhost");
                 require(client.multipath_negotiated(), "multipath negotiation");
                 require(co_await client.add_path({"127.0.0.1", 0}, remote) == 1, "validate second path");
@@ -858,8 +856,8 @@ int run_netns_peer(int argc, char** argv)
 {
     require(argc == (std::string_view(argv[1]) == "--netns-server" ? 2 : 3), "unexpected netns peer arguments");
     configurations config(certificates());
-    config.server.set_initial_max_path_id(1);
-    config.client.set_initial_max_path_id(1);
+    config.server_transport.set_initial_max_path_id(1);
+    config.client_transport.set_initial_max_path_id(1);
 
     struct standby : pace::quic::default_policies
     {
@@ -871,7 +869,8 @@ int run_netns_peer(int argc, char** argv)
         {
             if (std::string_view(argv[1]) == "--netns-server")
             {
-                pace::quic::basic_endpoint<standby> server(io, {"0.0.0.0", 4433}, config.server);
+                pace::quic::basic_endpoint<standby>
+                    server(io, {"0.0.0.0", 4433}, config.server, config.server_transport);
                 std::cout << "listening" << std::endl;
                 auto peer = co_await server.accept();
                 auto stream = co_await peer.accept_stream();
@@ -885,7 +884,7 @@ int run_netns_peer(int argc, char** argv)
             }
             else
             {
-                pace::quic::basic_connection<standby> client(io, config.client);
+                pace::quic::basic_connection<standby> client(io, config.client, config.client_transport);
                 co_await client.connect({"192.0.2.2", 4433}, "localhost");
                 auto stream = co_await client.open_stream();
                 co_await stream.write_all(pace::as_bytes("first"));
@@ -915,7 +914,6 @@ const pace::test::command netns_server_command{"--netns-server", run_netns_peer}
 const pace::test::command netns_client_command{"--netns-client", run_netns_peer};
 const pace::test::command multipath_client_command{"--multipath-client", run_multipath_client};
 const pace::test::command rebinding_server_command{"--rebinding-server", run_interop_peer};
-#endif
 const pace::test::command interop_server_command{"--interop-server", run_interop_peer};
 const pace::test::command interop_client_command{"--interop-client", run_interop_peer};
 } // namespace
@@ -926,8 +924,9 @@ TEST_CASE("QUIC relay forwards binary data and FIN between independent UDP conne
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
-            pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server);
-            pace::quic::connection first(io, config.client), second(io, config.client);
+            pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            pace::quic::connection first(io, config.client, config.client_transport),
+                second(io, config.client, config.client_transport);
             co_await first.connect(listener.local_endpoint(), "localhost");
             auto ingress = co_await listener.accept();
             co_await second.connect(listener.local_endpoint(), "localhost");
@@ -1143,20 +1142,20 @@ TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic l
             server_settings.identity.reset();
             client_settings.trust = std::make_shared<pace::crypto::trust_store>(false);
         }
-        pace::quic::context server_context(pace::quic::role::server, server_settings);
-        pace::quic::context client_context(pace::quic::role::client, client_settings);
+        pace::tls::config server_context = server_settings;
+        pace::tls::config client_context = client_settings;
         if (!pinned)
         {
             CHECK_THROWS_AS(
-                client_context.load_verify_file((certificates() / "missing.pem").string()),
+                client_context.trust->with_roots_from_pem_file((certificates() / "missing.pem").string()),
                 std::system_error
             );
-            server_context.use_certificate_chain(
+            server_context.identity = pace::crypto::credentials::from_pem_files(
                 (certificates() / "localhost.pem").string(),
                 (certificates() / "localhost-key.pem").string()
             );
-            client_context.load_verify_file((certificates() / "ca.pem").string());
-            server_context.set_alpn_protocols({"pace-test"});
+            client_context.trust = client_context.trust->with_roots_from_pem_file((certificates() / "ca.pem").string());
+            server_context.alpn = {"pace-test"};
         }
         auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_context);
         pace::quic::connection client(io, client_context);

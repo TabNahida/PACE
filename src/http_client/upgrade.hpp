@@ -68,12 +68,12 @@ struct https_routes
 };
 
 task<https_routes> discover_routes(io_context&, const http_url::destination&, const pool_options&);
-quic::context quic_trust(const pool_options& options, std::string_view ech = {});
+tls::config quic_trust(const pool_options& options, std::string_view ech = {});
 task<quic::connection> connect_service(
     io_context&,
     const http_url::destination&,
     const service_route&,
-    const quic::context&,
+    const tls::config&,
     const pool_options&
 );
 

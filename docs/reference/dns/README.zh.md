@@ -1,4 +1,4 @@
-<!-- source-hash: 7514fa7ed6d6 -->
+<!-- source-hash: a7648f8c6417 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -74,7 +74,8 @@ Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `nd
 
 ## DNS over TLS
 
-启用 `dns = true` 和 `native_tls = true`，包随后会包含加密传输。在 `options.servers` 中填写上游的数字地址，
+启用 `dns = true` 和 PACE TLS 即可构建加密传输。可通过 `native_tls = true`、`quic = true` 或
+`http3 = true` 启用 PACE TLS。在 `options.servers` 中填写上游的数字地址，
 多个地址用逗号分隔。TLS 认证名省略末尾的点，例如 `resolver.example`。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
 见 [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)。
 

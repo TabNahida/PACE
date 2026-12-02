@@ -1759,9 +1759,13 @@ pace::task<void> quic_tls_client(
 void quic_transport(const std::filesystem::path& fixtures, const transport_contexts& contexts)
 {
     pace::io_context io;
-    pace::quic::context server(pace::quic::role::server), client;
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    client.load_verify_file((fixtures / "ca.pem").string());
+    pace::tls::config server, client;
+    server.identity = pace::crypto::credentials::from_pem_files(
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    client.trust =
+        pace::crypto::trust_store::system_default()->with_roots_from_pem_file((fixtures / "ca.pem").string());
     pace::quic::listener listener(io, {"127.0.0.1", 0}, server);
     pace::quic::connection client_connection(io, client);
     std::optional<pace::quic::connection> server_connection;

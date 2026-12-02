@@ -17,7 +17,7 @@ class tls_driver
 {
 public:
 #ifdef PACE_HAS_NATIVE_TLS
-    static std::optional<config> quic_settings(const context& source);
+    static std::optional<config> client_settings(const context& source);
     static void configure_client(context& target, const config& settings);
     static void require_client_certificate_for_testing(context& target);
 #endif

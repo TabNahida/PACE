@@ -5,7 +5,7 @@
 ## Overview
 
 `pace::http3` is an HTTP/3 (RFC 9114) client and server over authenticated [QUIC](../quic/README.md) connections
-with ALPN `h3`. PACE implements framing and QPACK (RFC 9204) by default. Requests and responses use the shared
+with ALPN `h3`. PACE implements framing and QPACK (RFC 9204). Requests and responses use the shared
 `http::request` and `http::response` types in [`<pace/http.hpp>`](../http/README.md). One-shot clients return
 buffered bodies. Connected clients and server routes can stream bodies.
 
@@ -13,9 +13,8 @@ buffered bodies. Connected clients and server routes can stream bodies.
 |:--|:--|
 | `<pace/http3.hpp>` | `http3 = true` (turns QUIC on) |
 
-The QUIC module can use any of its supported backends. Set `http3_backend = "nghttp3"` to select nghttp3 1.18.0.
-On Windows select `quic_backend = "native"`. The build defines `PACE_HAS_HTTP3`. With `dns = true` the URL
-client resolves host names; otherwise URLs need numeric addresses. The C++ named module is `pace.http3`.
+The build defines `PACE_HAS_HTTP3`. With `dns = true` the URL client resolves host names. Otherwise URLs need numeric
+addresses. The C++ named module is `pace.http3`.
 
 The module has a batch client (`async_exchange`, `async_get`) that sends requests over a QUIC connection you have
 established, and a URL client (`fetch`, `get`, `post` and their `async_` forms) that opens one connection per call.
@@ -35,12 +34,12 @@ pace::task<pace::http::response> hello(pace::http::request request)
 
 int main()
 {
-    pace::quic::context server_config(pace::quic::role::server);
-    server_config.use_certificate_chain("localhost.pem", "localhost-key.pem");
-    server_config.set_alpn_protocols({"h3"});
-    pace::quic::context client_config;
-    client_config.load_verify_file("ca.pem");
-    client_config.set_alpn_protocols({"h3"});
+    pace::tls::config server_config;
+    server_config.identity = pace::crypto::credentials::from_pem_files("localhost.pem", "localhost-key.pem");
+    server_config.alpn = {"h3"};
+    pace::tls::config client_config;
+    client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("ca.pem");
+    client_config.alpn = {"h3"};
 
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
@@ -208,15 +207,7 @@ http::response get(std::string url, blocking_options wait = {}, limits bounds = 
 http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
                     blocking_options wait = {}, limits bounds = {});
 
-// The caller's QUIC client configuration.
-task<http::response> async_fetch(io_context&, const quic::context&, std::string url, http::request,
-                                 limits bounds = {});
-task<http::response> async_get(io_context& io, const quic::context& trust, std::string url, limits bounds = {});
-http::response fetch(const quic::context& trust, std::string url, http::request request,
-                     blocking_options wait = {}, limits bounds = {});
-http::response get(const quic::context& trust, std::string url, blocking_options wait = {}, limits bounds = {});
-
-// A native TLS configuration (native_tls = true); ALPN is set to {"h3"} and the configuration is copied.
+// The client copies the TLS configuration and sets ALPN to {"h3"}.
 task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
                                  limits bounds = {});
 task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});
@@ -226,10 +217,9 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 ```
 
 Each call sends one request on the winning QUIC connection and returns its response. Only `https://` URLs are
-accepted. Without a `quic::context` the call uses the system trust store and ALPN `h3`; a caller-supplied context
-must set ALPN `{"h3"}` itself and outlive the call. A `tls::config` brings the native engine's trust, pins,
-verification callback, ECH, tickets and key log; its ALPN is replaced with `h3`. On the server side, pass a
-`tls::config` with ALPN `{"h3"}` to `quic::listen` and serve the listener as usual. Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
+accepted. The default is system trust. A `tls::config` supplies trust, pins, verification callbacks, ECH, tickets
+and key logging. The URL client sets ALPN to `h3`. On the server, pass a `tls::config` with ALPN `{"h3"}` to
+`quic::listen`. Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
 calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
 called inside a PACE context.
@@ -239,8 +229,7 @@ called inside a PACE context.
 Use [`http::client`](../http/clients.md#http3-discovery-and-fallback) to discover HTTP/3 through Alt-Svc or
 HTTPS records. The pool races ready connections, so QUIC needs enough stream credit to open the control
 and QPACK streams. The native QUIC TLS backend inherits the TCP trust policy when it can apply the same
-settings. The pool uses TCP when it cannot carry the policy unless the caller supplies `http3_tls` or
-`quic_config`. DNS-only ECH bindings require an ECH-capable route. The pool authenticates alternatives
+settings. The pool uses TCP when it cannot carry the policy unless the caller supplies `http3_tls`. DNS-only ECH bindings require an ECH-capable route. The pool authenticates alternatives
 using the original HTTPS host and can retry eligible requests on TCP after a QUIC failure or HTTP 421.
 [DNS over HTTPS](../dns/README.md#dns-over-https) also supports reusable HTTP/3 connections and limits
 the time spent waiting for initial stream credit.
@@ -277,7 +266,7 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 - `serve()` borrows `listener`, which must outlive the call. Closing the listener cancels and joins every accepted
   connection before `serve()` returns.
 - Each connection opens its own control stream and QPACK encoder and decoder streams. Response bodies stay alive
-  until QUIC has accepted them. The nghttp3 backend retains body chunks through acknowledgement.
+  until QUIC has accepted them.
 - When a connection ends, queued requests are dropped and running handlers are canceled and joined before the call
   returns. PACE waits inside a handler observe that cancellation automatically; custom awaiters must take part in
   [cancellation](../runtime/structured-concurrency.md).
@@ -302,11 +291,9 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 
 The native engine sends and receives dynamic QPACK instructions. It resets only the affected stream with
 `H3_EXCESSIVE_LOAD` when its local blocked-byte budget is full. Exceeding the advertised blocked-stream count
-is a connection error. The nghttp3 backend uses static QPACK in both directions because its encoder counts queued
-inserts before QUIC accepts them. PACE applies its decoded field budget in the per-field callback, after nghttp3
-has decoded the individual field into its own buffers.
+is a connection error.
 
-Both engines use the Priority field and PRIORITY_UPDATE (RFC 9218) to schedule responses, giving waiting
+PACE uses the Priority field and PRIORITY_UPDATE (RFC 9218) to schedule responses, giving waiting
 lower-priority streams a turn every 64 KiB. Updates for retired streams are ignored.
 
 Reaching the server's request limit sends GOAWAY and drains accepted streams, including delivery of their
@@ -338,8 +325,7 @@ The server accepts MAX_PUSH_ID. Server push and WebTransport are unsupported.
 - [HTTP/2](../http2/README.md), [protocol tuning](../../guides/protocol-tuning.md)
 - Tutorial: [QUIC and HTTP/3](../../tutorial/13-quic-and-http3.md)
 - [Runnable example](../../../examples/tutorial_http3.cpp)
-- [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204),
-  [nghttp3 programmer's guide](https://nghttp2.org/nghttp3/programmers-guide.html)
+- [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204)
 
 ## Proxy connections
 
