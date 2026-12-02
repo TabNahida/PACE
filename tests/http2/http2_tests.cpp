@@ -26,6 +26,15 @@ namespace
 using namespace std::chrono_literals;
 using pace::test::require;
 
+void reset_on_close(pace::native_socket_type handle)
+{
+    const ::linger reset{1, 0};
+    require(
+        ::setsockopt(handle, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&reset), sizeof(reset)) == 0,
+        "configure a TCP reset after GOAWAY"
+    );
+}
+
 struct completion
 {
     pace::io_context& io;
@@ -301,17 +310,7 @@ pace::task<void> raw_server(pace::tcp::listener& listener, completion& done, uns
                 break;
             }
         }
-        const struct linger reset{1, 0};
-        require(
-            ::setsockopt(
-                stream.native_handle(),
-                SOL_SOCKET,
-                SO_LINGER,
-                reinterpret_cast<const char*>(&reset),
-                sizeof(reset)
-            ) == 0,
-            "configure a TCP reset after GOAWAY"
-        );
+        reset_on_close(stream.native_handle());
         stream.close();
         done.arrive();
         co_return;
@@ -2457,17 +2456,7 @@ TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful
                     std::array<std::byte, 64> bytes{};
                     // The close alert confirms the server processed GOAWAY before we reset TCP.
                     require(co_await secure.read_some(bytes) == 0, "server did not send close_notify after GOAWAY");
-                    const struct linger reset{1, 0};
-                    require(
-                        ::setsockopt(
-                            handle,
-                            SOL_SOCKET,
-                            SO_LINGER,
-                            reinterpret_cast<const char*>(&reset),
-                            sizeof(reset)
-                        ) == 0,
-                        "configure a TCP reset after GOAWAY"
-                    );
+                    reset_on_close(handle);
                     secure.close();
                     co_await server;
                 },
