@@ -1449,7 +1449,7 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
     pace::udp::socket server(io, {"127.0.0.1", 0});
     auto peer = [&]() -> pace::task<void>
     {
-        // Hold both questions before answering either. Deliver A first.
+        // Supply two addresses per family so the race must alternate families.
         std::array<pace::udp::packet, 2> packets;
         for (auto& packet : packets)
         {
@@ -1499,7 +1499,19 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
     };
     auto client = [&]() -> pace::task<void>
     {
-        pace::dns::resolver resolver(io, configuration(server));
+        auto options = configuration(server);
+        options.timeout = 3s;
+        pace::dns::resolver resolver(io, options);
+        // Make both answers available before dialing. UDP completion can span the
+        // 50 ms resolution delay on a busy runner even when replies are sent together.
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto a = group.spawn(resolver.query("race.pace.test.", pace::dns::record_type::a));
+                (void)co_await resolver.query("race.pace.test.", pace::dns::record_type::aaaa);
+                (void)co_await a;
+            }
+        );
         auto winner = co_await pace::dns::detail::connect_hostname<std::string>(resolver, "race.pace.test.", dial);
         require(
             attempts == std::vector<std::string>{"2001:db8::2a", "192.0.2.42", "2001:db8::2b"},
@@ -1510,6 +1522,59 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
             "pending connections were not staggered"
         );
         require(canceled == 2 && winner == attempts.back(), "race returned before both losers were canceled");
+        io.stop();
+    };
+    io.spawn(peer());
+    io.spawn(client());
+    io.run();
+}
+
+TEST_CASE("Happy Eyeballs gives pending AAAA a resolution delay before dialing IPv4")
+{
+    using namespace pace::dns;
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    std::chrono::steady_clock::time_point a_sent;
+    auto peer = [&]() -> pace::task<void>
+    {
+        bool aaaa_received = false;
+        std::string a_reply;
+        pace::udp::endpoint a_sender;
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            auto packet = co_await server.receive(1232);
+            std::string name;
+            unsigned type = 0;
+            auto reply = make_reply(packet.data, name, type);
+            if (type == 1)
+            {
+                a_reply = std::move(reply);
+                a_sender = std::move(packet.sender);
+            }
+            else if (type == 28)
+            {
+                aaaa_received = true;
+            }
+        }
+        require(aaaa_received && !a_reply.empty(), "expected both A and AAAA questions");
+        a_sent = std::chrono::steady_clock::now();
+        co_await server.send_to(pace::as_bytes(a_reply), a_sender);
+    };
+    auto client = [&]() -> pace::task<void>
+    {
+        auto options = configuration(server);
+        options.timeout = 3s;
+        resolver lookup(io, options);
+        auto dial = [&](std::string address) -> pace::task<std::string>
+        {
+            require(std::chrono::steady_clock::now() - a_sent >= 50ms, "IPv4 skipped the resolution delay");
+            co_return address;
+        };
+        auto winner = co_await pace::with_deadline(
+            pace::deadline::after(2s),
+            detail::connect_hostname<std::string>(lookup, "race-delay.pace.test.", dial)
+        );
+        require(winner == "192.0.2.42", "pending AAAA blocked the IPv4 attempt");
         io.stop();
     };
     io.spawn(peer());

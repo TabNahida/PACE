@@ -108,14 +108,14 @@ socks pass { from: 127.0.0.0/8 to: 127.0.0.0/8 command: bindreply udpreply }
     config.write_text(base + "socksmethod: none\nclient pass { from: 127.0.0.0/8 to: 0.0.0.0/0 }\n" + rules)
     check_server(server, port, peer, origin, "all")
 
-    with kdc(root, free_port()):
+    with kdc(root, free_port()) as keytab:
         if sspi:
             sspi_login(sspi, root)
         for level, enctype in enumerate(["clear", "integrity", "confidentiality"]):
             config.write_text(base + f"""socksmethod: gssapi
 client pass {{
     from: 127.0.0.0/8 to: 0.0.0.0/0
-    gssapi.keytab: FILE:{root}/service.keytab
+    gssapi.keytab: FILE:{keytab}
     gssapi.servicename: socks/localhost@PACE.TEST
     gssapi.enctype: {enctype}
 }}
@@ -152,6 +152,12 @@ def gss_server(peer, origin):
 
 @contextlib.contextmanager
 def kdc(root, port):
+    # Dante formats the authenticated name after dropping privileges. MIT GSS
+    # reopens the profile then, so the worker needs access to it as well.
+    root.chmod(0o711)
+    private = root / "kerberos"
+    private.mkdir(mode=0o700)
+    keytab = private / "service.keytab"
     conf = root / "krb5.conf"
     conf.write_text(f"""[libdefaults]
  default_realm = PACE.TEST
@@ -163,18 +169,19 @@ def kdc(root, port):
 [realms]
  PACE.TEST = {{
   kdc = 127.0.0.1:{port}
-  database_name = {root}/principal
-  key_stash_file = {root}/stash
+  database_name = {private}/principal
+  key_stash_file = {private}/stash
  }}
 [kdcdefaults]
  kdc_ports = {port}
  kdc_tcp_ports = {port}
 """)
+    conf.chmod(0o644)
     os.environ.update(KRB5_CONFIG=str(conf), KRB5_KDC_PROFILE=str(conf),
-                      KRB5_KTNAME=f"FILE:{root}/service.keytab", KRB5CCNAME=f"FILE:{root}/ccache")
+                      KRB5_KTNAME=f"FILE:{keytab}", KRB5CCNAME=f"FILE:{private}/ccache")
     subprocess.run(["kdb5_util", "create", "-s", "-P", "fixture-master"], check=True)
     for query in ["addprinc -pw fixture-client client", "addprinc -randkey socks/localhost",
-                  f"ktadd -k {root}/service.keytab socks/localhost"]:
+                  f"ktadd -k {keytab} socks/localhost"]:
         subprocess.run(["kadmin.local", "-q", query], check=True)
     with process(["krb5kdc", "-n"]):
         for attempt in range(30):
@@ -183,7 +190,7 @@ def kdc(root, port):
                 break
             time.sleep(.1)
         result.check_returncode()
-        yield
+        yield keytab
 
 
 def main():

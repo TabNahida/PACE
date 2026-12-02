@@ -74,13 +74,13 @@ jobs:
           service krb5-kdc stop || true
       - name: Stage MIT kinit for the Windows fixture logon
         run: |
-          $msi = "$env:RUNNER_TEMP/kfw-4.4.msi"
+          $msi = Join-Path $env:RUNNER_TEMP 'kfw-4.4.msi'
           Invoke-WebRequest https://web.mit.edu/kerberos/dist/kfw/4.4/kfw-4.4.msi -OutFile $msi
           if ((Get-FileHash $msi).Hash -ne '97c97d3454e318d34c505e9832e70a9b43181dbcf0417585a191714541a37e41') {
             throw 'Kerberos for Windows installer checksum mismatch'
           }
           # Extract the CLI and its adjacent DLLs without registering the KfW desktop client.
-          $target = Join-Path $env:GITHUB_WORKSPACE 'build/kfw'
+          $target = Join-Path (Join-Path $env:GITHUB_WORKSPACE 'build') 'kfw'
           $log = Join-Path $env:RUNNER_TEMP 'kfw-extract.log'
           $arguments = "/a `"$msi`" TARGETDIR=`"$target`" /qn /norestart /L*v `"$log`""
           $extract = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
