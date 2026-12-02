@@ -66,14 +66,14 @@ jobs:
       - uses: Vampire/setup-wsl@v7
         with:
           distribution: Ubuntu-24.04
-          wsl-version: 1
+          wsl-version: 2
       - name: Install the KDC and Dante in WSL
         shell: wsl-bash {0}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          apt-get install -y krb5-kdc krb5-admin-server krb5-user libkrb5-dev build-essential curl ca-certificates python3-socks
-          sh tests/interop/build_dante.sh --wsl1
+          apt-get install -y krb5-kdc krb5-admin-server krb5-user libkrb5-dev build-essential curl ca-certificates iproute2 python3-socks
+          sh tests/interop/build_dante.sh
           service krb5-kdc stop || true
       - name: Stage MIT kinit for the Windows fixture logon
         run: |
@@ -92,11 +92,29 @@ jobs:
             throw "Kerberos for Windows extraction failed (exit $($extract.ExitCode))"
           }
       - name: Verify all three protection levels against Dante
-        shell: wsl-bash {0}
         run: |
-          kinit=$(find build/kfw -type f -name kinit.exe)
-          test -f "$kinit"
-          python3 tests/interop/socks_peers.py build/socks/windows/x64/debug/pace_proxy_peer.exe --sspi "$kinit"
+          $route = (wsl.exe -d Ubuntu-24.04 --exec ip -j -4 route show default | ConvertFrom-Json)
+          $addresses = (wsl.exe -d Ubuntu-24.04 --exec ip -j -4 addr show dev $route.dev | ConvertFrom-Json)
+          $linuxIp = $addresses.addr_info[0].local
+          $windowsIp = $route.gateway
+          $peer = Get-Item build/socks/windows/x64/debug/pace_proxy_peer.exe
+          $kinit = @(Get-ChildItem build/kfw -Recurse -File -Filter kinit.exe)
+          if (!$linuxIp -or !$windowsIp -or $kinit.Count -ne 1) {
+            throw 'Could not locate the WSL network or the Kerberos client'
+          }
+          # Dante originates UDP traffic to the fixture echo socket in the native client.
+          $rule = New-NetFirewallRule -DisplayName 'PACE Dante test UDP' -Direction Inbound -Action Allow `
+            -Program $peer.FullName -Protocol UDP -LocalAddress $windowsIp -RemoteAddress $linuxIp -ErrorAction Stop
+          try {
+            $peerWsl = wsl.exe -d Ubuntu-24.04 --exec wslpath -u $peer.FullName
+            $kinitWsl = wsl.exe -d Ubuntu-24.04 --exec wslpath -u $kinit[0].FullName
+            wsl.exe -d Ubuntu-24.04 -u root --cd $env:GITHUB_WORKSPACE --exec `
+              python3 tests/interop/socks_peers.py $peerWsl `
+              --sspi $kinitWsl --listen-host $linuxIp --client-host $windowsIp
+            if ($LASTEXITCODE -ne 0) { throw "Dante fixture failed (exit $LASTEXITCODE)" }
+          } finally {
+            $rule | Remove-NetFirewallRule
+          }
   peers:
     name: curl, openssl s_client, h2spec
     runs-on: ubuntu-24.04

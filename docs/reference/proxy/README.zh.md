@@ -1,4 +1,4 @@
-<!-- source-hash: af3b83edcf78 -->
+<!-- source-hash: 2dda0f33ba27 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -13,7 +13,8 @@
 连接首个代理。两种 SOCKS URL 的默认端口都是 1080。`http://` 和 `https://` 通过 HTTP/1.1 CONNECT 建立隧道，
 默认端口分别是 80 和 443。URL 中可用百分号编码提供用户名和密码，供 SOCKS 或 HTTP Basic 代理认证使用。
 每一跳 HTTPS 都验证该代理的主机名。`chain.trust` 指定借用的代理 TLS 信任配置，源站 TLS 有自己的配置。
-CONNECT 校验状态行与全部头字段。临时应答与最终应答的头部合计不得超过 16 KiB。最终成功应答的头部读完后即为隧道数据。
+CONNECT 校验状态行与全部头字段。临时应答与最终应答的头部合计不得超过 16 KiB。最终成功应答头部之后的字节都会交给隧道，
+包括同一次读取收到的数据。
 
 `co_await chain.connect(target)` 返回只能移动、满足 `pace::byte_stream` 的 `proxy::stream`。
 `tcp::connect(host, port, {.proxy = chain})` 返回相同类型。TLS 重载接受目标、预期证书名称和 `{.proxy = chain}`。

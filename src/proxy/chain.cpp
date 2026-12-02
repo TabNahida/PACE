@@ -69,7 +69,9 @@ std::string basic(const credentials& login)
     return output;
 }
 
-task<void> http_connect(stream& conn, const address& dest, const std::optional<credentials>& login)
+} // namespace
+
+task<void> chain::http_connect(stream& conn, const address& dest, const std::optional<credentials>& login)
 {
     (void)encode_request(command::connect, dest); // Validate the host before including it in a request line.
     auto authority = (dest.host.find(':') == std::string_view::npos ? dest.host : "[" + dest.host + "]") + ":"
@@ -80,31 +82,52 @@ task<void> http_connect(stream& conn, const address& dest, const std::optional<c
         request += "Proxy-Authorization: Basic " + basic(*login) + "\r\n";
     }
     co_await pace::write(conn, request + "\r\n");
-    // Read exactly through CRLF CRLF. The next octet may already be tunnel data.
-    std::array<std::byte, 1> byte{};
+    constexpr std::size_t maximum = 16384;
+    constexpr std::string_view terminator = "\r\n\r\n";
+    std::array<char, 1024> buffer{};
     std::string head;
-    for (std::size_t total = 0; total < 16384; ++total)
+    std::size_t total = 0;
+    for (unsigned reads = 1; total < maximum; ++reads)
     {
-        co_await pace::read_exact(conn, byte);
-        head += static_cast<char>(byte[0]);
-        if (!head.ends_with("\r\n\r\n"))
+        auto bytes = as_writable_bytes(std::span(buffer)).first(std::min(buffer.size(), maximum - total));
+        const auto size = co_await conn.read_some(bytes);
+        if (!size)
         {
-            continue;
+            throw std::system_error(std::make_error_code(std::errc::connection_reset), "EOF in CONNECT response head");
         }
-        const auto status = connect_status(head);
-        if (status / 100 == 2)
+        // Only the last three bytes of the previous read can start a new delimiter.
+        const auto search = head.size() > 3 ? head.size() - 3 : 0;
+        total += size;
+        head.append(buffer.data(), size);
+        for (auto marker = head.find(terminator, search); marker != std::string::npos; marker = head.find(terminator))
         {
-            co_return;
+            const auto end = marker + terminator.size();
+            const auto status = connect_status(std::string_view(head).substr(0, end));
+            if (status / 100 == 2)
+            {
+                if (end < head.size())
+                {
+                    conn.replay(std::string_view(head).substr(end));
+                }
+                co_return;
+            }
+            if (status / 100 != 1 || status == 101)
+            {
+                throw std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(status));
+            }
+            head.erase(0, end);
         }
-        if (status / 100 != 1 || status == 101)
+        // Some compilers accumulate native stack frames on consecutive synchronous coroutine transfers.
+        if (reads % 32 == 0)
         {
-            throw std::system_error(make_error_code(reply::denied), "proxy returned " + std::to_string(status));
+            co_await conn.context().yield();
         }
-        head.clear();
     }
     throw std::system_error(std::make_error_code(std::errc::message_size), "CONNECT response exceeds 16 KiB");
 }
 
+namespace
+{
 std::string bypass_host(std::string_view host)
 {
     if (host.starts_with('[') && host.ends_with(']'))

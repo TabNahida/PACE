@@ -46,6 +46,7 @@ private:
     };
 
     void append(std::string_view url, client_authenticator auth);
+    static task<void> http_connect(stream& conn, const address& dest, const std::optional<credentials>& login);
     std::vector<hop> hops_;
     task<connection> establish(std::size_t count, command cmd, address target, tcp::connect_options options) const;
 };

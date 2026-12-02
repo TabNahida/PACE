@@ -95,6 +95,14 @@ bool stream::supports_concurrent_io() const noexcept
     return impl_ && impl_->duplex;
 }
 
+void stream::replay(std::string_view bytes)
+{
+    std::string pending(bytes);
+    pending.append(impl_->pending, impl_->offset, std::string::npos);
+    impl_->pending = std::move(pending);
+    impl_->offset = 0;
+}
+
 task<void> stream::close_gracefully(std::chrono::milliseconds timeout)
 {
     return std::visit([&](auto& inner) { return inner.close_gracefully(timeout); }, impl_->socket);

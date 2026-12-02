@@ -2441,13 +2441,17 @@ TEST_CASE("Happy Eyeballs races only addresses of the first resolving search can
     };
     auto client = [&]() -> pace::task<void>
     {
-        resolver lookup(io, configuration(server));
+        auto options = configuration(server);
+        // This test exercises search order, so allow for a busy runner to deliver the DNS replies.
+        options.timeout = 3s;
+        resolver lookup(io, options);
         system_config config;
         config.search = {"empty.test", "corp.test", "lab.test"};
         const std::string hostname = "db";
         auto search = prepare_search(hostname, family::any, [&] { return candidates(hostname, config); });
         auto connect = [&] { return detail::connect_candidates<std::string>(lookup, hostname, search, dial); };
-        CHECK((co_await connect()) == "192.0.2.42");
+        const auto winner = co_await connect();
+        CHECK(winner == "192.0.2.42");
         CHECK(questions == std::vector<std::string>{"db.empty.test", "db.empty.test", "db.corp.test", "db.corp.test"});
         refuse = true;
         try
@@ -2463,7 +2467,7 @@ TEST_CASE("Happy Eyeballs races only addresses of the first resolving search can
         io.stop();
     };
     io.spawn(peer());
-    io.spawn(client());
+    io.spawn(pace::with_deadline(pace::deadline::after(10s), client()));
     io.run();
 }
 

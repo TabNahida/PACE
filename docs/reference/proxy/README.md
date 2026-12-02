@@ -14,7 +14,7 @@ to the proxy. PACE connects to the first proxy with Happy Eyeballs. Both SOCKS s
 supplies SOCKS credentials or HTTP Basic proxy authorization. Each HTTPS hop verifies its own proxy hostname.
 `chain.trust` selects a borrowed TLS trust context for those hops. Origin TLS uses its own configuration.
 CONNECT validates the status line and all header fields within 16 KiB across informational and final replies.
-Bytes after the final successful response head belong to the tunnel.
+The tunnel returns all bytes after the final successful response head, including bytes received in the same read.
 
 `co_await chain.connect(target)` returns a move-only `proxy::stream` satisfying `pace::byte_stream`.
 `tcp::connect(host, port, {.proxy = chain})` returns the same type. The TLS overload accepts the destination,

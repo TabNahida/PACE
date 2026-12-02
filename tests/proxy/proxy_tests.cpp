@@ -826,7 +826,7 @@ task<void> read_http_head(tcp::stream& peer)
     }
 }
 
-TEST_CASE("HTTP CONNECT validates each complete response head and preserves the first tunnel byte")
+TEST_CASE("HTTP CONNECT validates each complete response head and preserves tunnel bytes")
 {
     pace::run(
         [](io_context& io) -> task<void>
@@ -862,6 +862,13 @@ TEST_CASE("HTTP CONNECT validates each complete response head and preserves the 
                     (void)group.spawn(send_head(exact + "z"));
                     auto tunnel = co_await route.connect(target);
                     CHECK(co_await pace::read_exact(tunnel, 1) == "z");
+                    const auto payload = "tunnel data" + std::string(2048, '\0');
+                    const auto interim_and_final = "HTTP/1.1 100 Continue\r\n\r\n" + prefix;
+                    // Split the final head delimiter across two reads when the socket has the whole response ready.
+                    const auto padded = interim_and_final + std::string(1022 - interim_and_final.size(), 'a');
+                    (void)group.spawn(send_head(padded + "\r\n\r\n" + payload));
+                    auto buffered = co_await route.connect(target);
+                    CHECK(co_await pace::read_exact(buffered, payload.size()) == payload);
                     (void)group.spawn(send_head("HTTP/1.1 100 Continue\r\n\r\n" + exact));
                     const auto too_large = co_await as_result(route.connect(target));
                     CHECK(too_large.error() == std::errc::message_size);
@@ -888,23 +895,19 @@ TEST_CASE("proxied WebSocket Upgrade inherits the tunnel deadline and cancellati
                     auto proxy = co_await listener.accept();
                     co_await read_http_head(proxy);
                     co_await io.sleep_for(80ms);
+                    const auto peer_deadline = deadline::after(200ms);
                     co_await pace::write(proxy, "HTTP/1.1 200 Connection Established\r\n\r\n");
                     co_await read_http_head(proxy);
                     if (cancel)
                     {
                         source.request_cancellation();
                     }
-                    else
-                    {
-                        co_await io.sleep_for(200ms);
-                        const auto wrote = co_await as_result(pace::write(proxy, "HTTP/1.1 400 Bad Request\r\n\r\n"));
-                        if (!wrote)
-                        {
-                            co_return;
-                        }
-                    }
+                    // Observe the close before a fresh 240 ms Upgrade budget could expire.
+                    // Sending a late response after the close can reset the peer socket on Windows.
                     std::array<std::byte, 1> byte{};
-                    CHECK(co_await proxy.read_some(byte) == 0);
+                    const auto closed =
+                        co_await with_deadline(cancel ? deadline::after(1s) : peer_deadline, proxy.read_some(byte));
+                    CHECK(closed == 0);
                 };
                 co_await with_task_group(
                     [&](task_group& group) -> task<void>

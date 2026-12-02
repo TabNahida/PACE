@@ -36,10 +36,12 @@ public:
     std::string unprotect_packet(std::string_view wire);
 
 private:
+    friend class chain;
     friend struct gss_method;
     struct implementation;
     std::unique_ptr<implementation> impl_;
     io_context* io_;
+    void replay(std::string_view bytes);
     void protect(
         std::function<std::string(std::string_view)> wrap,
         std::function<std::string(std::string_view, bool datagram)> unwrap,

@@ -20,6 +20,7 @@ void expect(bool ok)
 template <class Auth>
 task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, bool fragments)
 {
+    std::cerr << "SOCKS5 CONNECT\n";
     auto result = co_await open(proxy, command::connect, origin, auth);
     co_await pace::write(result.transport, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
     std::string response;
@@ -33,15 +34,19 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
     {
         co_return;
     }
-    auto bound = co_await open(proxy, command::bind, {"127.0.0.1", 0}, auth);
+    const auto client_host = result.transport.local_endpoint().address;
+    std::cerr << "SOCKS5 BIND\n";
+    auto bound = co_await open(proxy, command::bind, {client_host, 0}, auth);
     auto incoming = co_await dial(bound.bound);
     auto accepted = co_await receive_reply(bound.transport);
     expect(accepted.port == incoming.local_endpoint().port);
     co_await pace::write(incoming, "incoming");
     expect(co_await pace::read_exact(bound.transport, 8) == "incoming");
+    std::cerr << "SOCKS5 UDP ASSOCIATE\n";
     auto association = co_await udp_association::attach(co_await open(proxy, command::udp_associate, {}, auth));
-    udp::socket echo(this_context(), {"127.0.0.1", 0});
-    (void)co_await association.send_to(as_bytes("datagram"), {"127.0.0.1", echo.local_endpoint().port});
+    udp::socket echo(this_context(), {client_host, 0});
+    const address target{client_host, echo.local_endpoint().port};
+    (void)co_await association.send_to(as_bytes("datagram"), target);
     auto packet = co_await echo.receive();
     expect(packet.data == "datagram");
     co_await echo.send("returned", packet.sender);
@@ -50,7 +55,7 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
     if (fragments)
     {
         std::string large(2048, 'x');
-        co_await association.send_to(as_bytes(large), {"127.0.0.1", echo.local_endpoint().port}, 256);
+        co_await association.send_to(as_bytes(large), target, 256);
         auto reassembled = co_await echo.receive();
         expect(reassembled.data == large);
     }
@@ -59,10 +64,12 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
 #ifdef PACE_HAS_SOCKS5_GSSAPI
 task<void> exercise_udp_order(address proxy, const authentication<gss_method>& auth)
 {
+    std::cerr << "SOCKS5 UDP gaps, reordering and replay\n";
     auto binding = co_await open(proxy, command::udp_associate, {}, auth);
-    udp::socket socket(this_context(), {"127.0.0.1", 0});
-    udp::socket echo(this_context(), {"127.0.0.1", 0});
-    const address target{"127.0.0.1", echo.local_endpoint().port};
+    const auto client_host = binding.transport.local_endpoint().address;
+    udp::socket socket(this_context(), {client_host, 0});
+    udp::socket echo(this_context(), {client_host, 0});
+    const address target{client_host, echo.local_endpoint().port};
     const auto wildcard = binding.bound.host == "0.0.0.0" || binding.bound.host == "::";
     const udp::endpoint relay{wildcard ? proxy.host : binding.bound.host, binding.bound.port};
     auto request = binding.transport.protect_packet(encode_udp(target, "request").front());
@@ -127,34 +134,34 @@ task<void> peer(std::span<char*> args)
         co_await serve(listener, {.allow_open_relay = mode == "nat-server"});
         co_return;
     }
-    if (args.size() < 5)
+    if (args.size() < 6)
     {
-        throw std::invalid_argument("client PROXY_PORT HTTP_PORT connect|all|fragments|reorder [level]");
+        throw std::invalid_argument("client HOST PROXY_PORT HTTP_PORT connect|all|fragments|reorder [level]");
     }
-    address proxy{"127.0.0.1", static_cast<std::uint16_t>(std::stoi(args[2]))};
-    address origin{"127.0.0.1", static_cast<std::uint16_t>(std::stoi(args[3]))};
-    const std::string_view commands = args[4];
+    address proxy{args[2], static_cast<std::uint16_t>(std::stoi(args[3]))};
+    address origin{args[2], static_cast<std::uint16_t>(std::stoi(args[4]))};
+    const std::string_view commands = args[5];
     const bool fragments = commands == "fragments";
     const bool all = fragments || commands == "all" || commands == "reorder";
 #ifdef PACE_HAS_SOCKS5_GSSAPI
-    if (args.size() == 6)
+    if (args.size() == 7)
     {
-        auto level = static_cast<protection>(std::stoi(args[5]));
+        auto level = static_cast<protection>(std::stoi(args[6]));
 #ifdef _WIN32
         const std::string service = "socks/localhost@PACE.TEST";
 #else
         const std::string service = "socks@localhost";
 #endif
         const authentication auth{gss_method{service, level, {}}};
-        co_await exercise(proxy, auth, origin, all, fragments);
+        co_await with_deadline(deadline::after(20s), exercise(proxy, auth, origin, all, fragments));
         if (commands == "reorder")
         {
-            co_await exercise_udp_order(proxy, auth);
+            co_await with_deadline(deadline::after(8s), exercise_udp_order(proxy, auth));
         }
         co_return;
     }
 #endif
-    co_await exercise(proxy, authentication{no_auth{}}, origin, all, fragments);
+    co_await with_deadline(deadline::after(20s), exercise(proxy, authentication{no_auth{}}, origin, all, fragments));
 }
 } // namespace
 
