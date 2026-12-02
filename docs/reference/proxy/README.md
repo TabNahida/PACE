@@ -13,7 +13,9 @@ to the proxy. PACE connects to the first proxy with Happy Eyeballs. Both SOCKS s
 `http://` and `https://` use HTTP/1.1 CONNECT, with default ports 80 and 443. Percent-encoded user information
 supplies SOCKS credentials or HTTP Basic proxy authorization. Each HTTPS hop verifies its own proxy hostname.
 `chain.trust` selects a borrowed TLS trust context for those hops. Origin TLS uses its own configuration.
-CONNECT validates the status line and all header fields within 16 KiB across informational and final replies.
+CONNECT accepts HTTP/1.0 and HTTP/1.1 status lines that end immediately after the status code or include a
+space and reason phrase. It validates the status line and all header fields within 16 KiB across informational
+and final replies.
 The tunnel returns all bytes after the final successful response head, including bytes received in the same read.
 
 `co_await chain.connect(target)` returns a move-only `proxy::stream` satisfying `pace::byte_stream`.
@@ -87,10 +89,11 @@ and any nonzero port constrain packet admission. A wildcard address uses the TCP
 learned only after a complete, authorized datagram is forwarded. BIND checks the accepted peer before the
 second reply and closes the temporary listener when the control connection closes.
 
-`bytes_per_second` shares a transfer budget across a user's connections and both directions. Cancelled waits
-release their place in the queue. The limiter admits at most 64 pending writes per user. Excess TCP writes
-fail with `no_buffer_space` and excess UDP writes are dropped. `before_write` may suspend for application-specific
-throttling. `report` receives the request, completed transfer counters and error.
+`bytes_per_second` shares a transfer budget across a user's connections and both directions. Unauthenticated
+connections share one budget. TCP relays wait with at most one pending write per direction per connection,
+so `max_connections` bounds the TCP backlog. The server drops new UDP datagrams when the user's queue has at
+least 64 pending writes. Cancelled waits release their place in the queue. `before_write` may suspend for
+application-specific throttling. `report` receives the request, completed transfer counters and error.
 `handoff` receives non-SOCKS TCP connections with the consumed first byte. Pass the socket and prefix to the
 four-argument HTTP/1 `serve_connection` overload. Negotiation starts before the first byte. The request phase
 covers reading the command, setup (including any DNS lookup) and writing the reply. BIND uses its separate

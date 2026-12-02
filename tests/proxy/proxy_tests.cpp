@@ -617,42 +617,54 @@ TEST_CASE("cancelled UDP writes return their rate limit reservations")
     );
 }
 
-TEST_CASE("the per-user rate limiter rejects excess pending TCP writes")
+TEST_CASE("the per-user rate limiter queues TCP writes while dropping excess UDP datagrams")
 {
     pace::run(
         [](io_context& io) -> task<void>
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             auto origin = tcp::listen(io, {"127.0.0.1", 0});
-            channel<int> overflow(io, 1);
+            udp::socket sender(io, {"127.0.0.1", 0}), receiver(io, {"127.0.0.1", 0});
             server_options options;
-            options.bytes_per_second = 1;
-            options.report = [&](const access_request&, relay_result, std::error_code error)
-            {
-                if (error == std::errc::no_buffer_space)
-                {
-                    overflow.try_send(1);
-                }
-            };
+            options.bytes_per_second = 4096;
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(serve(listener, options));
-                    const auto request = encode_request(command::connect, proxy_address(origin.local_endpoint()));
-                    std::vector<tcp::stream> clients, accepts;
-                    for (unsigned i = 0; i < 65; ++i)
+                    const auto proxy = proxy_address(listener.local_endpoint());
+                    const auto target = proxy_address(origin.local_endpoint());
+                    auto udp_control = co_await open(proxy, command::udp_associate, {});
+                    const udp::endpoint udp_relay{udp_control.bound.host, udp_control.bound.port};
+                    const address udp_target{"127.0.0.1", receiver.local_endpoint().port};
+                    std::vector<stream> clients;
+                    std::vector<tcp::stream> accepts;
+                    for (unsigned i = 0; i < 66; ++i)
                     {
-                        auto client = co_await raw_socks(listener.local_endpoint());
-                        co_await pace::write(client, request);
-                        CHECK(decode_reply(co_await client.read_exact(10)).status == reply::success);
+                        auto client = co_await open(proxy, command::connect, target);
+                        clients.push_back(std::move(client.transport));
                         accepts.push_back(co_await origin.accept());
-                        co_await pace::write(client, std::string(32, 'x'));
-                        clients.push_back(std::move(client));
                     }
-                    co_await with_deadline(
-                        deadline::after(1s),
-                        [&]() -> task<void> { (void)co_await overflow.receive(); }
-                    );
+
+                    // Keep the head busy while all other relays queue their first write.
+                    const std::string head(8192, 'x');
+                    co_await pace::write(clients.front(), head);
+                    co_await io.sleep_for(20ms);
+                    for (std::size_t i = 1; i < clients.size(); ++i)
+                    {
+                        co_await pace::write(clients[i], "x");
+                    }
+                    co_await io.sleep_for(20ms);
+                    co_await sender.send(encode_udp(udp_target, "excess").front(), udp_relay);
+
+                    const auto expires = deadline::after(10s);
+                    CHECK(co_await with_deadline(expires, accepts.front().read_exact(head.size())) == head);
+                    for (std::size_t i = 1; i < accepts.size(); ++i)
+                    {
+                        INFO(i);
+                        CHECK(co_await with_deadline(expires, accepts[i].read_exact(1)) == "x");
+                    }
+                    co_await sender.send(encode_udp(udp_target, "after backlog").front(), udp_relay);
+                    CHECK((co_await with_deadline(expires, receiver.receive())).data == "after backlog");
                     group.cancel();
                 }
             );
@@ -841,6 +853,8 @@ TEST_CASE("HTTP CONNECT validates each complete response head and preserves tunn
             const std::string prefix = status + "X: ";
             const auto exact = prefix + std::string(16384 - prefix.size() - 4, 'a') + "\r\n\r\n";
             const std::array bad{
+                std::string("HTTP/1.1 200OK\r\n\r\n"),
+                std::string("HTTP/1.1 200 \x01\r\n\r\n"),
                 status + "missing colon\r\n\r\n",
                 status + "X : forbidden whitespace\r\n\r\n",
                 status + "X: valid\r\n folded\r\n\r\n",
@@ -857,6 +871,13 @@ TEST_CASE("HTTP CONNECT validates each complete response head and preserves tunn
                 [&](task_group& group) -> task<void>
                 {
                     const address target{"example.com", 443};
+                    for (std::string_view line : {"HTTP/1.1 200 OK", "HTTP/1.1 200", "HTTP/1.0 200", "HTTP/1.1 200 "})
+                    {
+                        INFO(line);
+                        (void)group.spawn(send_head(std::string(line) + "\r\n\r\nz"));
+                        auto tunnel = co_await route.connect(target);
+                        CHECK(co_await pace::read_exact(tunnel, 1) == "z");
+                    }
                     for (const auto& malformed : bad)
                     {
                         (void)group.spawn(send_head(malformed));

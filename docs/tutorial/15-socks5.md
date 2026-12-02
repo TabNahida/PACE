@@ -47,6 +47,10 @@ When accepting hostnames, check the requested name in `authorize` and the numeri
 in the second. The numeric check runs after any rewrite and DNS resolution. Without a separate endpoint
 callback, `authorize` also checks each numeric endpoint.
 
+Set `options.bytes_per_second` to apply a shared limit to both directions across a user's connections. On the
+listener above, all clients share one budget. TCP relays wait for their turn, with the backlog bounded by
+`options.max_connections`.
+
 ## Fetch through the proxy
 
 Run an HTTP service on loopback port 8080. In a second program, pass a chain to the HTTP client. A second URL

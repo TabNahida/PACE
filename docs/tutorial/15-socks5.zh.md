@@ -1,4 +1,4 @@
-<!-- source-hash: 9be27f9fddb6 -->
+<!-- source-hash: 8d8b57df1ec5 -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -46,6 +46,9 @@ int main()
 接受主机名时，可在 `authorize` 中检查请求的名称，在 `authorize_endpoint` 中检查数字目标。
 例如，在第一个回调允许服务域名，在第二个回调允许服务所在的网段。数字地址检查在改写和 DNS 解析后执行。
 未提供单独的端点回调时，`authorize` 也会检查每个数字端点。
+
+设置 `options.bytes_per_second` 可对同一用户所有连接的双向流量统一限速。上例的监听器上，所有客户端共用一个速率预算。
+TCP 中继会排队等待，积压量受 `options.max_connections` 限制。
 
 ## 通过代理访问服务
 

@@ -25,14 +25,15 @@
   for an open relay. Apply policy to numeric destinations after rewrites and DNS and normalize mapped IPv4 addresses.
 - Learn a SOCKS5 UDP source only after forwarding an authorized datagram. Support attaching the client socket
   that declared its endpoint, and bound the packet count and wire size of each send through nested UDP tunnels.
-- Release SOCKS5 BIND listeners on control disconnect, reclaim cancelled rate-limit waits, and cap each user's
-  pending writes.
+- Release SOCKS5 BIND listeners on control disconnect and reclaim cancelled rate-limit waits.
+- Keep SOCKS5 TCP relays open while they wait for a user's rate limit. Drop excess UDP datagrams at the backlog limit.
 - Apply SOCKS5 stage deadlines from the first operation through the reply and enforce handshake frame limits
   on writes. Allow authenticated UDP gaps and reordering under Kerberos while rejecting replays.
 - Accept reordered Kerberos-protected SOCKS5 UDP packets on Windows by using the SSPI confidentiality-only
   context option and checking authenticated RFC 4121 sequences in a replay window.
 - Share one deadline and cancellation token across proxied WebSocket tunnel setup and Upgrade.
 - Match numeric `NO_PROXY` rules by address value and validate complete HTTP CONNECT response heads.
+- Accept HTTP CONNECT status lines that end immediately after the status code.
 - Read HTTP CONNECT responses with bounded stack use and preserve tunnel bytes received with the response head.
 
 - Applications install PACE as an xmake package: this repository is also a package repository, and each module is

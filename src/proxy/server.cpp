@@ -69,17 +69,45 @@ task<stream> connect_target(const server_options& options, const access_request&
     co_return co_await dns::detail::connect_hostname<stream>(lookup, req.target.host, connect, filter);
 }
 
+struct rate_limiter
+{
+    struct queue
+    {
+        channel<int> ready{this_context(), 1};
+        std::size_t pending = 0;
+    };
+
+    const server_options& options;
+    std::map<std::string, queue> users{};
+
+    bool enabled() const
+    {
+        return options.bytes_per_second || options.before_write;
+    }
+
+    task<void> wait(const access_request& req, std::size_t bytes);
+
+    task<void> before_write(const access_request& req, relay_direction direction, std::size_t size)
+    {
+        if (options.bytes_per_second)
+        {
+            co_await wait(req, size);
+        }
+        if (options.before_write)
+        {
+            co_await options.before_write(req.user, direction, size);
+        }
+    }
+};
+
 struct observer
 {
-    const server_options& options;
-    const std::string& user;
+    rate_limiter& limiter;
+    const access_request& req;
 
     task<void> before_write(relay_direction direction, std::size_t size)
     {
-        if (options.before_write)
-        {
-            co_await options.before_write(user, direction, size);
-        }
+        return limiter.before_write(req, direction, size);
     }
 };
 
@@ -163,6 +191,7 @@ struct udp_session
 {
     stream& control;
     const server_options& options;
+    rate_limiter& limiter;
     const access_request& req;
     udp::socket incoming;
     std::array<std::optional<udp::socket>, 2> outgoing;
@@ -176,9 +205,16 @@ struct udp_session
     relay_result stats{};
     unsigned interface_index;
 
-    udp_session(stream& conn, const server_options& config, const access_request& request, unsigned interface_index)
+    udp_session(
+        stream& conn,
+        const server_options& config,
+        rate_limiter& limiter,
+        const access_request& request,
+        unsigned interface_index
+    )
         : control(conn)
         , options(config)
+        , limiter(limiter)
         , req(request)
         , incoming(conn.context(), {conn.local_endpoint().address, 0})
         , writable(conn.context(), 1)
@@ -197,11 +233,11 @@ struct udp_session
             {
                 continue;
             }
-            if (options.before_write)
+            if (limiter.enabled())
             {
                 try
                 {
-                    co_await options.before_write(req.user, relay_direction::b_to_a, packet.data.size());
+                    co_await limiter.before_write(req, relay_direction::b_to_a, packet.data.size());
                 }
                 catch (const std::system_error& error)
                 {
@@ -263,9 +299,9 @@ struct udp_session
         {
             co_return;
         }
-        if (options.before_write)
+        if (limiter.enabled())
         {
-            co_await options.before_write(req.user, relay_direction::a_to_b, data.data.size());
+            co_await limiter.before_write(req, relay_direction::a_to_b, data.data.size());
         }
         auto& socket = outbound(family, group);
         co_await socket.send_to(
@@ -369,7 +405,12 @@ struct udp_session
     }
 };
 
-task<void> serve_connection(tcp::stream socket, const server_options& options, const authenticator& auth)
+task<void> serve_connection(
+    tcp::stream socket,
+    const server_options& options,
+    const authenticator& auth,
+    rate_limiter& limiter
+)
 {
     const auto expires = deadline::after(options.handshake_timeout);
     auto limits = options.limits;
@@ -412,7 +453,7 @@ task<void> serve_connection(tcp::stream socket, const server_options& options, c
         {
             // Authorization may deny setup, but cannot change which client endpoint was declared.
             req.target = declared_source;
-            udp_session session(control, options, req, choice.socket.interface_index.value_or(0));
+            udp_session session(control, options, limiter, req, choice.socket.interface_index.value_or(0));
             session.sources = co_await with_deadline(
                 request_deadline,
                 resolve_addresses(wildcard(req.target.host) ? req.source.address : req.target.host)
@@ -447,7 +488,7 @@ task<void> serve_connection(tcp::stream socket, const server_options& options, c
             replied = true;
             if (remote)
             {
-                totals = co_await relay(control, *remote, options.relay, observer{options, req.user});
+                totals = co_await relay(control, *remote, options.relay, observer{limiter, req});
             }
         }
     }
@@ -472,69 +513,56 @@ task<void> serve_connection(tcp::stream socket, const server_options& options, c
     }
 }
 
-struct rate_limiter
+task<void> rate_limiter::wait(const access_request& req, std::size_t bytes)
 {
-    struct queue
+    const auto entry = users.try_emplace(req.user).first;
+    // Each TCP relay holds at most one pending write per direction under max_connections.
+    // At capacity, shed UDP traffic while letting TCP backpressure its peers.
+    if (req.cmd == command::udp_associate && entry->second.pending >= 64)
     {
-        channel<int> ready{this_context(), 1};
-        std::size_t pending = 0;
-    };
-
-    std::map<std::string, queue, std::less<>> users;
-
-    task<void> wait(std::string_view user, std::size_t bytes, std::uint64_t rate)
-    {
-        auto entry = users.find(user);
-        if (entry == users.end())
-        {
-            entry = users.try_emplace(std::string(user)).first;
-        }
-        if (entry->second.pending == 64)
-        {
-            throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
-        }
-        ++entry->second.pending;
-
-        struct reservation
-        {
-            rate_limiter& owner;
-            decltype(users)::iterator entry;
-            bool acquired = false;
-
-            reservation(rate_limiter& owner, decltype(users)::iterator entry)
-                : owner(owner)
-                , entry(entry)
-            {
-            }
-
-            reservation(const reservation&) = delete;
-            reservation& operator=(const reservation&) = delete;
-
-            ~reservation()
-            {
-                auto& queue = entry->second;
-                if (--queue.pending == 0)
-                {
-                    owner.users.erase(entry);
-                }
-                else if (acquired)
-                {
-                    (void)queue.ready.try_receive();
-                }
-            }
-        } waiting{*this, entry};
-
-        // Only the head reserves time. If it is cancelled, the next writer can start immediately.
-        (void)co_await entry->second.ready.send(1);
-        waiting.acquired = true;
-        using duration = std::chrono::steady_clock::duration;
-        co_await this_context().sleep_for(
-            std::chrono::ceil<duration>(
-                std::chrono::duration<double>(static_cast<double>(bytes) / static_cast<double>(rate))
-            )
-        );
+        throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
     }
-};
+    ++entry->second.pending;
+
+    struct reservation
+    {
+        rate_limiter& owner;
+        decltype(users)::iterator entry;
+        bool acquired = false;
+
+        reservation(rate_limiter& owner, decltype(users)::iterator entry)
+            : owner(owner)
+            , entry(entry)
+        {
+        }
+
+        reservation(const reservation&) = delete;
+        reservation& operator=(const reservation&) = delete;
+
+        ~reservation()
+        {
+            auto& queue = entry->second;
+            if (--queue.pending == 0)
+            {
+                owner.users.erase(entry);
+            }
+            else if (acquired)
+            {
+                (void)queue.ready.try_receive();
+            }
+        }
+    } waiting{*this, entry};
+
+    // Only the head reserves time. If it is cancelled, the next writer can start immediately.
+    (void)co_await entry->second.ready.send(1);
+    waiting.acquired = true;
+    using duration = std::chrono::steady_clock::duration;
+    co_await this_context().sleep_for(
+        std::chrono::ceil<duration>(
+            std::chrono::duration<double>(static_cast<double>(bytes) / static_cast<double>(options.bytes_per_second))
+        )
+    );
+}
 
 } // namespace
 
@@ -557,22 +585,7 @@ task<void> serve_listener(
             throw std::invalid_argument("unauthenticated SOCKS5 listener requires authorize or allow_open_relay");
         }
     }
-    rate_limiter budgets;
-    if (options.bytes_per_second)
-    {
-        options.before_write = [&budgets, rate = options.bytes_per_second, hook = std::move(options.before_write)](
-                                   std::string_view user,
-                                   relay_direction direction,
-                                   std::size_t bytes
-                               ) -> task<void>
-        {
-            co_await budgets.wait(user, bytes, rate);
-            if (hook)
-            {
-                co_await hook(user, direction, bytes);
-            }
-        };
-    }
+    rate_limiter limiter{options};
     std::size_t active = 0;
     auto session = [&](tcp::stream socket) -> task<void>
     {
@@ -592,7 +605,7 @@ task<void> serve_listener(
         } guard{active};
         try
         {
-            co_await serve_connection(std::move(socket), options, auth);
+            co_await serve_connection(std::move(socket), options, auth, limiter);
         }
         catch (const std::system_error&)
         {

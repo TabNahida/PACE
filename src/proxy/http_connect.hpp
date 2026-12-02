@@ -20,9 +20,10 @@ inline unsigned connect_status(std::string_view head)
                || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
     };
     auto line = head.substr(0, head.find("\r\n"));
-    if ((!line.starts_with("HTTP/1.1 ") && !line.starts_with("HTTP/1.0 ")) || line.size() < 13 || line[12] != ' '
-        || line[9] < '1' || line[9] > '5' || line[10] < '0' || line[10] > '9' || line[11] < '0' || line[11] > '9'
-        || !std::all_of(line.begin() + 13, line.end(), field_byte) || !head.ends_with("\r\n\r\n"))
+    if ((!line.starts_with("HTTP/1.1 ") && !line.starts_with("HTTP/1.0 ")) || line.size() < 12 || line[9] < '1'
+        || line[9] > '5' || line[10] < '0' || line[10] > '9' || line[11] < '0' || line[11] > '9'
+        || (line.size() > 12 && (line[12] != ' ' || !std::all_of(line.begin() + 13, line.end(), field_byte)))
+        || !head.ends_with("\r\n\r\n"))
     {
         invalid_connect_head();
     }
