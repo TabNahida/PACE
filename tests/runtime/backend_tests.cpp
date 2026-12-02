@@ -9,6 +9,7 @@
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #endif
 namespace
@@ -25,6 +26,17 @@ void notify(pace::native_socket_type sender, const pace::udp::socket& target)
         ::sendto(sender, "x", 1, 0, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 1,
         "send readiness marker"
     );
+
+    // Let loopback deliver each datagram before sending the next. FreeBSD can drop
+    // packets from a full IP input queue even when sendto succeeds. An independent
+    // poll leaves the marker unread and all PACE subscriptions pending.
+    pollfd queued{target.native_handle(), POLLIN, 0};
+#ifdef _WIN32
+    const auto ready = ::WSAPoll(&queued, 1, 5000);
+#else
+    const auto ready = ::poll(&queued, 1, 5000);
+#endif
+    require(ready == 1 && (queued.revents & POLLIN) != 0, "loopback readiness marker did not arrive");
 }
 
 void drain(pace::native_socket_type fd)

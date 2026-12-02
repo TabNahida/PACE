@@ -107,17 +107,17 @@ clientmethod: none
 socks pass {{ from: {client}/32 to: {host}/32 command: connect }}
 socks pass {{ from: {client}/32 to: {client}/32 command: bind udpassociate bindreply udpreply }}
 """
-    if host != client:
-        base += f"client pass {{ from: {host}/32 to: {host}/32 }}\n"  # Readiness probe on the Linux side.
-    config.write_text(base + f"socksmethod: none\nclient pass {{ from: {client}/32 to: {host}/32 }}\n" + rules)
+    # Dante requires global options before rules. Permit the Linux-side readiness probe in both modes.
+    probe_rule = f"client pass {{ from: {host}/32 to: {host}/32 }}\n" if host != client else ""
+    config.write_text(base + "socksmethod: none\n" + probe_rule
+                      + f"client pass {{ from: {client}/32 to: {host}/32 }}\n" + rules)
     check_server(server, port, peer, origin, "all", host=host)
 
     with kdc(root, free_port(host), host) as keytab:
         if sspi:
             sspi_login(sspi, root)
         for level, enctype in enumerate(["clear", "integrity", "confidentiality"]):
-            config.write_text(base + f"""socksmethod: gssapi
-client pass {{
+            config.write_text(base + "socksmethod: gssapi\n" + probe_rule + f"""client pass {{
     from: {client}/32 to: {host}/32
     gssapi.keytab: FILE:{keytab}
     gssapi.servicename: socks/localhost@PACE.TEST
