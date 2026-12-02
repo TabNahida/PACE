@@ -1034,12 +1034,26 @@ pace::task<void> tls_driver_server(
     pace::tcp::listener& listener,
     const pace::tls::context& config,
     completion& done,
+    pace::channel<bool>& staged,
     bool withhold_close
 )
 {
-    pace::tls::stream stream(co_await listener.accept(), config);
+    auto tcp = co_await listener.accept();
+    const int receive_buffer = 64 * 1024;
+    require(
+        ::setsockopt(
+            tcp.native_handle(),
+            SOL_SOCKET,
+            SO_RCVBUF,
+            reinterpret_cast<const char*>(&receive_buffer),
+            sizeof(receive_buffer)
+        ) == 0,
+        "TLS driver receive buffer smaller than the test payload"
+    );
+    pace::tls::stream stream(std::move(tcp), config);
     co_await stream.handshake();
-    co_await listener.context().sleep_for(20ms);
+    // Hold reads until the sender fills the socket and stages a TLS record.
+    (void)co_await staged.receive();
     std::array<char, 16384> buffer{};
     std::size_t received = 0;
     while (received < 1024 * 1024)
@@ -1074,6 +1088,7 @@ pace::task<void> tls_driver_client(
     pace::tcp::endpoint endpoint,
     const pace::tls::context& config,
     completion& done,
+    pace::channel<bool>& staged,
     bool withhold_close
 )
 {
@@ -1118,9 +1133,13 @@ pace::task<void> tls_driver_client(
             {
                 // Backpressure now lives below SSL_write: completing one
                 // bounded record leaves application reads free to make progress.
-                blocked = true;
                 require(driver.read_allowed(), "queued ciphertext blocked application reads");
                 require(!driver.write_allowed(), "queued ciphertext allowed unbounded writes");
+                if (!blocked)
+                {
+                    blocked = true;
+                    require(staged.try_send(true) == pace::send_status::sent, "release TLS driver peer to read");
+                }
             }
             progress = driver.progress() || progress;
             if (offset == payload.size() && driver.drained())
@@ -1346,10 +1365,17 @@ void tls_driver_backpressure(const tls_configs& configs)
         pace::io_context driver_io;
         pace::tcp::listener driver_listener(driver_io, {"127.0.0.1", 0});
         completion driver_done{driver_io};
-        driver_io.spawn(tls_driver_server(driver_listener, server_config, driver_done, withhold_close));
-        driver_io.spawn(
-            tls_driver_client(driver_io, driver_listener.local_endpoint(), client_config, driver_done, withhold_close)
-        );
+        pace::channel<bool> staged(driver_io, 1);
+        auto deadline = driver_io.call_after(5s, [&] { driver_io.stop(); });
+        driver_io.spawn(tls_driver_server(driver_listener, server_config, driver_done, staged, withhold_close));
+        driver_io.spawn(tls_driver_client(
+            driver_io,
+            driver_listener.local_endpoint(),
+            client_config,
+            driver_done,
+            staged,
+            withhold_close
+        ));
         driver_io.run();
         require(driver_done.count == 2, "TLS protocol driver backpressure test incomplete");
     }
@@ -2715,27 +2741,47 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                 auto listener = pace::tcp::listen({"127.0.0.1", 0});
                 const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
                 pace::channel<bool> finished(pace::this_context(), 1);
+                std::chrono::steady_clock::time_point goaway_received;
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         auto server = group.spawn(
                             [&]() -> pace::task<void>
                             {
-                                pace::tls::stream peer(co_await listener.accept(), tls);
+                                auto tcp = co_await listener.accept();
+                                tcp.set_no_delay();
+                                pace::tls::stream peer(std::move(tcp), tls);
                                 co_await peer.handshake();
                                 (void)co_await read_exact(peer, preface.size());
-                                while (true)
+                                const auto client_settings = co_await next_frame(peer);
+                                require(client_settings.type == 4 && client_settings.flags == 0, "client SETTINGS");
+                                const auto settings = frame(4, 0, 0) + frame(4, 1, 0);
+                                co_await peer.write_all(pace::as_bytes(settings));
+                                bool settings_acked = false;
+                                bool request_received = false;
+                                while (!settings_acked || !request_received)
                                 {
                                     const auto incoming = co_await next_frame(peer);
-                                    if (incoming.type == 1)
-                                    {
-                                        break;
-                                    }
+                                    settings_acked |= incoming.type == 4 && incoming.flags == 1;
+                                    request_received |= incoming.type == 1 && incoming.id == 1;
                                 }
-                                const auto reply = frame(4, 0, 0) + frame(4, 1, 0)
-                                                   + frame(1, 4, 1, std::string("\x88", 1))
-                                                   + frame(1, 5, 1, literal("x-end", "yes"));
+                                const auto reply =
+                                    frame(1, 4, 1, std::string("\x88", 1)) + frame(1, 5, 1, literal("x-end", "yes"));
                                 co_await peer.write_all(pace::as_bytes(reply));
+                                if (mode != 0)
+                                {
+                                    while ((co_await next_frame(peer)).type != 7)
+                                    {
+                                    }
+                                    // GOAWAY marks the end of HTTP/2 I/O. Keep the TLS peer open without replying
+                                    // to close_notify until the client has returned.
+                                    goaway_received = std::chrono::steady_clock::now();
+                                    std::array<std::byte, 1> input{};
+                                    require(
+                                        co_await peer.read_some(input) == 0,
+                                        "upgraded client omitted close_notify"
+                                    );
+                                }
                                 (void)co_await finished.receive();
                             }
                         );
@@ -2749,7 +2795,6 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                                                       : pace::http::client_close_policy::no_wait,
                             .close_timeout = 300ms
                         };
-                        const auto start = std::chrono::steady_clock::now();
                         bool rejected = false;
                         try
                         {
@@ -2761,17 +2806,17 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                         {
                             rejected = true;
                         }
+                        const auto client_finished = std::chrono::steady_clock::now();
                         finished.try_send(true);
                         co_await server;
                         require(rejected == (mode == 0), "upgrade lost caller trailer limit");
-                        const auto elapsed = std::chrono::steady_clock::now() - start;
                         if (mode == 2)
                         {
-                            require(elapsed >= 270ms, "upgrade lost graceful close timeout");
+                            require(client_finished >= goaway_received + 270ms, "upgrade lost graceful close timeout");
                         }
                         else if (mode == 1)
                         {
-                            require(elapsed < 100ms, "no-wait upgrade waited for peer close");
+                            require(client_finished < goaway_received + 100ms, "no-wait upgrade waited for peer close");
                         }
                     },
                     {.deadline = pace::deadline::after(3s)}
