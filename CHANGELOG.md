@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.1 — 2026-12-02
+
+First beta: native HTTP/3, automatic HTTP/3 upgrades, encrypted DNS and MASQUE (P8). HTTP/3 runs on PACE's own frame
+engine and dynamic QPACK by default, with nghttp3 kept as an option, and carries duplex streams, extended CONNECT and
+WebSocket. The unified HTTPS client discovers HTTP/3 through Alt-Svc and DNS HTTPS records and races QUIC against
+TCP. DNS adds DNS over HTTPS and DNS over QUIC. HTTP Datagrams and CONNECT-UDP proxy UDP, DNS and QUIC over HTTP/3,
+HTTP/2 and HTTP/1.1. See the [CONNECT-UDP guide](docs/guides/connect-udp.md).
 
 - Send HTTP Datagrams over HTTP/3 QUIC DATAGRAM or RFC 9297 capsules, with capsule tunnels for HTTP/1.1 and HTTP/2.
 - Proxy UDP and DNS using CONNECT-UDP, serve authorized UDP sessions from the HTTP router, and carry HTTP/3 origin traffic through a MASQUE tunnel.
