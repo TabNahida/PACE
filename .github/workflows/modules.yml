@@ -32,7 +32,7 @@ jobs:
           package-cache: true
           package-cache-key: modules-${{ matrix.name }}
       - name: Configure
-        run: xmake f -c -m release --toolchain=clang --modules=y --cxxstandard=${{ matrix.standard }} --http1=${{ matrix.applications }} --websocket=${{ matrix.applications }} --tls=${{ matrix.optional }} --native_tls=${{ matrix.optional }} --dns=${{ matrix.optional }} --quic=${{ matrix.optional }} --http2=${{ matrix.optional }} --http3=${{ matrix.optional }} --tests=y --examples=n -y
+        run: xmake f -c -m release --toolchain=clang --modules=y --cxxstandard=${{ matrix.standard }} --http1=${{ matrix.applications }} --websocket=${{ matrix.applications }} --tls=${{ matrix.optional }} --native_tls=${{ matrix.optional }} --dns=${{ matrix.optional }} --proxy=${{ matrix.optional }} --quic=${{ matrix.optional }} --http2=${{ matrix.optional }} --http3=${{ matrix.optional }} --tests=y --examples=n -y
       - name: Build module and header consumers
         run: xmake -y
       - name: Test enabled protocols and cross-translation-unit ABI

@@ -1,0 +1,191 @@
+"""Exercise both roles on loopback. --linux also runs Dante, 3proxy and the fixture KDC."""
+import argparse
+import contextlib
+import http.server
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+import socks
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"pace-socks\n")
+
+    def log_message(self, *args):
+        pass
+
+
+@contextlib.contextmanager
+def process(args, **kwargs):
+    proc = subprocess.Popen(args, **kwargs)
+    try:
+        yield proc
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def external_clients(peer, go, origin):
+    env = dict(os.environ, no_proxy=".example:443,10.0.0.0/8", all_proxy="socks5://localhost:1",
+               https_proxy="http://localhost:2")
+    subprocess.run([peer, "environment"], env=env, check=True, timeout=10)
+    with process([peer, "server"], stdout=subprocess.PIPE, text=True) as server:
+        port = int(server.stdout.readline())
+        proxy = f"127.0.0.1:{port}"
+        for mode in ("--socks5", "--socks5-hostname"):
+            body = subprocess.check_output(["curl", "-4", "-fsS", "--max-time", "10", "--noproxy", "",
+                                            mode, proxy, f"http://localhost:{origin}/"])
+            assert body == b"pace-socks\n", mode
+        subprocess.run([go, proxy, f"localhost:{origin}"], check=True, timeout=15)
+        with socks.socksocket() as client:
+            client.settimeout(10)
+            client.set_proxy(socks.SOCKS5, "127.0.0.1", port, rdns=True)
+            client.connect(("localhost", origin))
+            client.sendall(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            with client.makefile("rb") as response:
+                assert response.read().endswith(b"pace-socks\n")
+        print("curl (both DNS modes), Go x/net/proxy and PySocks passed", flush=True)
+
+
+def check_server(args, port, peer, origin, commands, *level):
+    with process(args) as proc:
+        for attempt in range(100):
+            if proc.poll() is not None:
+                raise RuntimeError(f"{args[0]} exited with {proc.returncode}")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=.2):
+                    break
+            except OSError:
+                time.sleep(.05)
+        subprocess.run([peer, "client", str(port), str(origin), commands, *level], check=True, timeout=30)
+
+
+def linux_peers(peer, origin, root):
+    port = free_port()
+    config = root / "3proxy.cfg"
+    config.write_text(f"auth none\nallow *\nsocks -p{port} -i127.0.0.1 -e127.0.0.1\n")
+    check_server(["3proxy", config], port, peer, origin, "connect")
+
+    dante(peer, origin, root)
+
+
+def dante(peer, origin, root, sspi=False):
+    port = free_port()
+    config = root / "danted.conf"
+    base = f"""logoutput: stderr
+internal: 127.0.0.1 port = {port}
+external: 127.0.0.1
+user.privileged: root
+user.unprivileged: nobody
+clientmethod: none
+"""
+    rules = """
+socks pass { from: 127.0.0.0/8 to: 127.0.0.0/8 command: connect bind udpassociate }
+socks pass { from: 127.0.0.0/8 to: 127.0.0.0/8 command: bindreply udpreply }
+"""
+    config.write_text(base + "socksmethod: none\nclient pass { from: 127.0.0.0/8 to: 0.0.0.0/0 }\n" + rules)
+    check_server(["danted", "-f", config], port, peer, origin, "all")
+
+    with kdc(root, 88 if sspi else free_port()):
+        for level, enctype in enumerate(["clear", "integrity", "confidentiality"]):
+            config.write_text(base + f"""socksmethod: gssapi
+client pass {{
+    from: 127.0.0.0/8 to: 0.0.0.0/0
+    gssapi.keytab: "FILE:{root}/service.keytab"
+    gssapi.servicename: "socks/localhost@PACE.TEST"
+    gssapi.enctype: {enctype}
+}}
+""" + rules)
+            check_server(["danted", "-f", config], port, peer, origin, "all", str(level))
+        if not sspi:
+            gss_server(peer, origin)
+
+
+def gss_server(peer, origin):
+    for level in range(4):
+        with process([peer, "server", str(level)], stdout=subprocess.PIPE, text=True) as proc:
+            port = int(proc.stdout.readline())
+            subprocess.run([peer, "client", str(port), str(origin), "fragments", str(level)], check=True, timeout=30)
+            print(f"GSS protection {level}: CONNECT, BIND and UDP passed", flush=True)
+
+
+@contextlib.contextmanager
+def kdc(root, port):
+    conf = root / "krb5.conf"
+    conf.write_text(f"""[libdefaults]
+ default_realm = PACE.TEST
+ dns_lookup_kdc = false
+ dns_canonicalize_hostname = false
+ rdns = false
+[realms]
+ PACE.TEST = {{
+  kdc = 127.0.0.1:{port}
+  database_name = {root}/principal
+  key_stash_file = {root}/stash
+ }}
+[kdcdefaults]
+ kdc_ports = {port}
+ kdc_tcp_ports = {port}
+""")
+    os.environ.update(KRB5_CONFIG=str(conf), KRB5_KDC_PROFILE=str(conf),
+                      KRB5_KTNAME=f"FILE:{root}/service.keytab", KRB5CCNAME=f"FILE:{root}/ccache")
+    subprocess.run(["kdb5_util", "create", "-s", "-P", "fixture-master"], check=True)
+    for query in ["addprinc -pw fixture-client client", "addprinc -randkey socks/localhost",
+                  f"ktadd -k {root}/service.keytab socks/localhost"]:
+        subprocess.run(["kadmin.local", "-q", query], check=True)
+    with process(["krb5kdc", "-n"]):
+        for attempt in range(30):
+            result = subprocess.run(["kinit", "client@PACE.TEST"], input=b"fixture-client\n")
+            if result.returncode == 0:
+                break
+            time.sleep(.1)
+        result.check_returncode()
+        yield
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("peer", type=Path)
+    parser.add_argument("go", type=Path, nargs="?")
+    parser.add_argument("--sspi", action="store_true")
+    parser.add_argument("--linux", action="store_true")
+    parser.add_argument("--gss", action="store_true")
+    args = parser.parse_args()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin:
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        try:
+            port = origin.server_port
+            if not args.sspi:
+                external_clients(args.peer.resolve(), args.go.resolve(), port)
+            with tempfile.TemporaryDirectory() as tmp:
+                if args.sspi:
+                    dante(args.peer.resolve(), port, Path(tmp), sspi=True)
+                elif args.linux:
+                    linux_peers(args.peer.resolve(), port, Path(tmp))
+                elif args.gss:
+                    with kdc(Path(tmp), free_port()):
+                        gss_server(args.peer.resolve(), port)
+        finally:
+            origin.shutdown()
+
+
+if __name__ == "__main__":
+    main()

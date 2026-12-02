@@ -11,6 +11,11 @@ local pace_root = path.directory(os.scriptdir())
 local mode = get_config("fuzz")
 if mode == "libfuzzer" or mode == "replay" then
     local fuzzers = {header_map = "pace_http"}
+    if has_config("proxy") or has_config("socks5_gssapi") then
+        for _, name in ipairs({"methods","password","request","udp","reassembly","gss"}) do
+            fuzzers["socks_" .. name] = "pace_proxy"
+        end
+    end
     if has_config("dns") then
         fuzzers.dns_hosts = "pace_dns"
         fuzzers.dns_message = "pace_dns"

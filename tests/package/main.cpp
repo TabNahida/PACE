@@ -23,6 +23,10 @@ int main()
     app.get("/", [] { return pace::http::text("ok"); });
     ++steps;
 #endif
+#ifdef PACE_HAS_PROXY
+    pace::proxy::chain route({"socks5h://127.0.0.1"});
+    steps += !route.empty();
+#endif
 #ifdef PACE_HAS_TLS
     pace::tls::context tls_context;
     ++steps;

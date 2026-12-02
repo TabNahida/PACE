@@ -19,7 +19,7 @@ end
 local test_modules = {
     runtime = "runtime", backend = "runtime", structured = "runtime", handles = "runtime", signal = "runtime",
     cross_context = "runtime", file_watch = "runtime",
-    network = "net", udp = "net", direct_client = "net",
+    proxy = "proxy", network = "net", udp = "net", direct_client = "net",
     crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway",
     http2 = "http2", http3 = "http3", websocket = "websocket",
@@ -42,6 +42,7 @@ if has_config("tests") then
     local test_names = {
         "runtime", "backend", "network", "udp", "direct_client", "structured", "handles", "file_watch", "signal", "cross_context"
     }
+    if has_config("proxy") or has_config("socks5_gssapi") then table.insert(test_names, "proxy") end
     if has_config("http1") or has_config("http2") or has_config("http3") then table.insert(test_names, "unified_client") end
     if has_config("http1") then
         table.insert(test_names, "http_extended")
@@ -106,6 +107,13 @@ end
 -- External interop peers (curl, openssl s_client, h2spec...) run against this server; see
 -- tests/interop/run_interop.py. It is built with the tests but is not a test itself.
 if has_config("tests") then
+    if has_config("proxy") or has_config("socks5_gssapi") then
+        target("pace_proxy_peer")
+            set_kind("binary")
+            add_files(path.join(pace_root, "tests/interop/proxy_peer.cpp"))
+            add_deps("pace_proxy")
+        target_end()
+    end
     if has_config("dns") then
         target("pace_dns_client")
             set_kind("binary")

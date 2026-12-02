@@ -11,6 +11,72 @@ concurrency:
   group: pace-interop-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  socks:
+    name: SOCKS5 peers and MIT Kerberos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: ubuntu:24.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      XMAKE_ROOT: "y"
+    steps:
+      - name: Install build tools, Dante and the KDC
+        run: |
+          apt-get update
+          apt-get install -y build-essential curl git unzip ca-certificates python3-socks krb5-kdc krb5-admin-server krb5-user libkrb5-dev dante-server
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 3proxy/3proxy
+          ref: 346880eb2e73836385e5f7648f738efcece580ac
+          path: build/3proxy-src
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: tests/interop/socks_go/go.sum
+      - name: Build SOCKS peers
+        run: |
+          make -C build/3proxy-src -f Makefile.Linux -j4
+          install build/3proxy-src/bin/3proxy /usr/local/bin/
+          (cd tests/interop/socks_go && go build -o ../../../build/socks-go .)
+          xmake f -P . -m debug --proxy=y --socks5_gssapi=y --http1=n --websocket=n --examples=n -o build/socks -y
+          xmake -P . pace_proxy_peer
+      - name: Verify CONNECT, BIND, UDP and message protection
+        run: python3 tests/interop/socks_peers.py build/socks/linux/x86_64/debug/pace_proxy_peer build/socks-go --linux
+  socks-sspi:
+    name: Windows SSPI to Linux Dante
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '3.1.1'
+      - name: Build the native SSPI client
+        run: |
+          xmake f -P . -m debug --socks5_gssapi=y --http1=n --websocket=n --examples=n -o build/socks -y
+          xmake -P . pace_proxy_peer
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 1
+      - name: Install the KDC and Dante in WSL
+        shell: wsl-bash {0}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y krb5-kdc krb5-admin-server krb5-user dante-server python3-socks
+          service krb5-kdc stop || true
+      - name: Direct the fixture realm to the WSL KDC
+        run: |
+          ksetup /addkdc PACE.TEST localhost
+          klist add_bind PACE.TEST localhost
+      - name: Verify all three protection levels against Dante
+        shell: wsl-bash {0}
+        run: python3 tests/interop/socks_peers.py build/socks/windows/x64/debug/pace_proxy_peer.exe --sspi
   peers:
     name: curl, openssl s_client, h2spec
     runs-on: ubuntu-24.04
