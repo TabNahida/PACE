@@ -28,6 +28,11 @@ PACE_TRANSPORT = {
 }
 
 
+
+def clock_ticks_per_second():
+    """/proc CPU times are in clock ticks. Measurements run on Linux; other hosts only run the unit tests."""
+    return os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+
 def process_environment(settings):
     return {key: value for key, value in os.environ.items() if key not in PACE_TRANSPORT} | settings
 
@@ -121,7 +126,7 @@ def resources(session, proc=Path("/proc")):
 
 
 def resource_delta(before, after, frontend, minimum_processes):
-    measurement = {"valid": False, "before": before, "after": after, "clock_ticks_per_second": os.sysconf("SC_CLK_TCK")}
+    measurement = {"valid": False, "before": before, "after": after, "clock_ticks_per_second": clock_ticks_per_second()}
     values = {"resource_measurement": measurement, "server_cpu_seconds": None,
               "server_process_high_water_rss_bytes": None}
     if frontend not in before or frontend not in after or min(len(before), len(after)) < minimum_processes:
