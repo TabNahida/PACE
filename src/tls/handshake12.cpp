@@ -265,7 +265,7 @@ struct handshake12::implementation
             return false;
         }
         const auto restored = t.take(48);
-        master.assign(restored.begin(), restored.end());
+        master.assign(restored);
         t.end();
         return true;
     }
@@ -705,7 +705,7 @@ struct handshake12::implementation
                 reject("TLS resumption parameters changed");
             }
             resumed = true;
-            master.assign(t.secret.begin(), t.secret.end());
+            master.assign(t.secret);
             if (staple)
             {
                 reject("OCSP status on abbreviated handshake");

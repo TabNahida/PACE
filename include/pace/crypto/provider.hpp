@@ -43,8 +43,68 @@ struct secret_allocator
     bool operator==(const secret_allocator&) const noexcept = default;
 };
 
-// Released capacity, including storage replaced by reallocation, is wiped.
-using secret_buffer = std::vector<std::uint8_t, secret_allocator<std::uint8_t>>;
+// Discarded bytes and released allocations are wiped.
+class secret_buffer
+{
+public:
+    secret_buffer() = default;
+    explicit secret_buffer(std::size_t size);
+    ~secret_buffer() = default;
+    secret_buffer(const secret_buffer& other);
+    secret_buffer(secret_buffer&& other) noexcept;
+    secret_buffer& operator=(const secret_buffer& other);
+    secret_buffer& operator=(secret_buffer&& other) noexcept;
+
+    std::uint8_t* data() noexcept
+    {
+        return storage_.data();
+    }
+
+    const std::uint8_t* data() const noexcept
+    {
+        return storage_.data();
+    }
+
+    std::size_t size() const noexcept
+    {
+        return size_;
+    }
+
+    bool empty() const noexcept
+    {
+        return size_ == 0;
+    }
+
+    std::uint8_t* begin() noexcept
+    {
+        return data();
+    }
+
+    const std::uint8_t* begin() const noexcept
+    {
+        return data();
+    }
+
+    std::uint8_t* end() noexcept
+    {
+        return data() + size_;
+    }
+
+    const std::uint8_t* end() const noexcept
+    {
+        return data() + size_;
+    }
+
+    void resize(std::size_t size);
+    void clear() noexcept;
+    void assign(bytes input);
+    bool operator==(const secret_buffer& other) const noexcept;
+
+private:
+    // Keep retained bytes alive and zeroed past the logical end.
+    std::vector<std::uint8_t, secret_allocator<std::uint8_t>> storage_;
+    std::size_t size_ = 0;
+};
 
 enum class hash
 {
@@ -72,6 +132,7 @@ std::size_t key_size(cipher algorithm);
 buffer digest(hash algorithm, bytes message);
 secret_buffer hmac(hash algorithm, bytes key, bytes message);
 secret_buffer hkdf_extract(hash algorithm, bytes salt, bytes input);
+// HKDF expand accepts up to 32 KiB of info, including for SHA-1.
 secret_buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size);
 secret_buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes seed, std::size_t size);
 void random_bytes(std::span<std::uint8_t> output);

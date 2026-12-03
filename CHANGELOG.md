@@ -5,7 +5,10 @@
 - Require canonical, non-identity, prime-order public keys for raw Ed25519 verification.
 - Add constant-time BLAKE2s MAC verification for 16- and 32-byte tags and mark MAC, signature and AEAD verification results `[[nodiscard]]`.
 - Return wiping buffers for HMAC, derived keys and shared secrets, clear BLAKE scratch and XChaCha20 subkeys, and derive MODP secrets at fixed width.
-- Accept long SHA-2 HKDF info on both providers and apply the same XChaCha20 input limits before processing the packet.
+- Limit HKDF info to 32 KiB across both providers and keep SHA-2 expansion subject to the provider's HKDF checks.
+- Wipe discarded bytes during `secret_buffer` mutations and store MODP exponents in OpenSSL's secure heap when enabled.
+- Install the vendored BearSSL, BLAKE2 and BLAKE3 licences with the crypto library.
+- Apply the same XChaCha20 input limits on both providers before processing the packet.
 - Consume CFB128, hash and HMAC contexts after provider update failures. Document retryable size errors and fresh, unpredictable CBC and CFB128 encryption IVs.
 
 - Add provider-independent crypto for proxy and VPN protocols, including SHA-512, BLAKE2 and BLAKE3,

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <openssl/bn.h>
+#include <openssl/crypto.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
 #ifndef OPENSSL_IS_AWSLC
@@ -172,12 +173,9 @@ secret_buffer decapsulate(EVP_PKEY* private_key, bytes ciphertext)
 
 secret_buffer hybrid_secret(secret_buffer kem, secret_buffer ecdh)
 {
-    secret_buffer output;
-    output.reserve(64);
-    output.insert(output.end(), kem.begin(), kem.end());
-    output.insert(output.end(), ecdh.begin(), ecdh.end());
-    erase(kem);
-    erase(ecdh);
+    secret_buffer output(kem.size() + ecdh.size());
+    auto* const tail = std::ranges::copy(kem, output.begin()).out;
+    std::ranges::copy(ecdh, tail);
     return output;
 }
 } // namespace
@@ -346,21 +344,50 @@ const modp_parameters& group14()
     return parameters;
 }
 
+struct exponent_deleter
+{
+    std::size_t size;
+
+    void operator()(std::uint8_t* exponent) const noexcept
+    {
+#ifdef OPENSSL_IS_AWSLC
+        erase({exponent, size});
+        OPENSSL_free(exponent);
+#else
+        OPENSSL_secure_clear_free(exponent, size);
+#endif
+    }
+};
+
+using exponent_ptr = std::unique_ptr<std::uint8_t, exponent_deleter>;
+
+exponent_ptr new_exponent(std::size_t size)
+{
+    need(size <= 256);
+#ifdef OPENSSL_IS_AWSLC
+    auto* storage = OPENSSL_malloc(size);
+#else
+    auto* storage = OPENSSL_secure_malloc(size);
+#endif
+    need(storage != nullptr);
+    return exponent_ptr(static_cast<std::uint8_t*>(storage), exponent_deleter{size});
+}
+
 class modp_exchange
 {
 public:
     explicit modp_exchange(bytes fixed_private = {})
+        : exponent_(new_exponent(fixed_private.empty() ? 33 : fixed_private.size()))
     {
+        const std::span exponent(exponent_.get(), exponent_.get_deleter().size);
         if (fixed_private.empty())
         {
             // A fixed-width exponent with 256 bits of randomness.
-            exponent_.resize(33);
-            random_bytes(std::span(exponent_).subspan(1));
-            exponent_.front() = 1;
+            random_bytes(exponent.subspan(1));
+            exponent.front() = 1;
         }
         else
         {
-            need(fixed_private.size() <= 256);
             const auto check_exponent = new_number();
             need(
                 BN_bin2bn(fixed_private.data(), static_cast<int>(fixed_private.size()), check_exponent.get()) != nullptr
@@ -369,7 +396,7 @@ public:
                 BN_cmp(check_exponent.get(), BN_value_one()) > 0
                 && BN_cmp(check_exponent.get(), group14().order.get()) < 0
             );
-            exponent_.assign(fixed_private.begin(), fixed_private.end());
+            std::ranges::copy(fixed_private, exponent.begin());
         }
     }
 
@@ -408,10 +435,15 @@ public:
 private:
     secret_buffer calculate(const BIGNUM* base, BN_CTX* context) const
     {
-        return modp2048_power(base, exponent_, group14().prime.get(), context);
+        return modp2048_power(
+            base,
+            bytes(exponent_.get(), exponent_.get_deleter().size),
+            group14().prime.get(),
+            context
+        );
     }
 
-    secret_buffer exponent_;
+    exponent_ptr exponent_;
 };
 
 group ec_group(ike_group named_group)

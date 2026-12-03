@@ -31,7 +31,7 @@ public:
     {
         erase(secret_);
         auto traffic = engine.traffic_secret(level, mode_);
-        secret_.assign(traffic.begin(), traffic.end());
+        secret_.assign(traffic);
         suite_ = engine.cipher_suite();
         reset();
     }

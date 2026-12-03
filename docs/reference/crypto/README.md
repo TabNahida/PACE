@@ -9,13 +9,16 @@
 ## Types and ownership
 
 `bytes` is a read-only span of `std::uint8_t`. Use `buffer`, a `std::vector<std::uint8_t>`, for
-packets, digests and other ordinary byte storage. `secret_buffer` uses the same vector operations and
-a `secret_allocator` that wipes the entire allocation before releasing it, including on destruction and
-reallocation. It owns HMAC results, HKDF and PBKDF2 output, BLAKE3-derived keys, TLS PRF output, HPKE
-exports and shared secrets from the TLS, IKE and X25519 key exchanges. Both vector types pass directly
-to `bytes` parameters. To discard a secret while keeping its storage, call `erase` before clearing or
-shrinking the vector. Use `erase` on caller-owned keys held in ordinary storage too. Constructors read
-or copy keys during the call. `random_bytes` fills a writable span with cryptographic randomness.
+packets, digests and other ordinary byte storage. `secret_buffer` owns HMAC results, HKDF and PBKDF2
+output, BLAKE3-derived keys, TLS PRF output, HPKE exports and shared secrets from the TLS, IKE and
+X25519 key exchanges. It provides `data()`, `size()`, `empty()` and iteration. Pass it directly to
+a `bytes` parameter or use `std::span(secret)` for writable access to a mutable buffer.
+
+`resize(size)`, `clear()`, `assign(bytes)` and copy assignment wipe any discarded bytes in
+retained storage. Growth exposes zero-initialized bytes. Destruction and reallocation wipe the
+entire allocation before release. Use `erase` to wipe bytes in place without changing the size,
+including keys held in ordinary storage. Constructors read or copy keys during the call.
+`random_bytes` fills a writable span with cryptographic randomness.
 
 Use a separate context for each concurrent operation. Contexts with move operations transfer ownership.
 `hash_context` and `hmac_context` accept any number of `update(bytes)` calls, including empty input.
@@ -41,11 +44,13 @@ HMAC-BLAKE3, PACE uses the 64-byte compression block and the 32-byte digest. Use
 protocols that specify BLAKE3's native derivation mode. Its context is a protocol-specific string and
 `size` selects the output length in bytes.
 
-HKDF permits an empty salt or info and up to 255 digest blocks of output. SHA-2 HKDF accepts info longer
-than 32 KiB on both providers and streams it through HMAC. The keyed BLAKE2s verifiers require exactly
-16 or 32 bytes respectively. For HMAC verification, supply the protocol's expected tag size independently
-of the received tag. Verification checks an exact-length tag against the corresponding HMAC prefix and
-rejects empty tags.
+HKDF permits an empty salt or info and up to 255 digest blocks of output. On both providers,
+`hkdf_expand` and `legacy::hkdf_expand_sha1` accept up to 32 KiB (32,768 bytes) of info. Larger
+values throw `std::length_error`. OpenSSL performs SHA-2 expansion through its HKDF provider.
+
+The keyed BLAKE2s verifiers require exactly 16 or 32 bytes respectively. For HMAC verification,
+supply the protocol's expected tag size independently of the received tag. Verification checks an
+exact-length tag against the corresponding HMAC prefix and rejects empty tags.
 
 ## Packet and block ciphers
 
@@ -78,8 +83,9 @@ payload's public value, then pass the peer's public value to `finish(peer_share)
 | `ecp256` (19) | 32-byte X followed by 32-byte Y | 32-byte X |
 | `ecp384` (20) | 48-byte X followed by 48-byte Y | 48-byte X |
 
-All values retain leading zeroes. MODP derives and encodes its shared secret at fixed width. The ECP
-wire values follow RFC 5903 and carry coordinates directly. Use a fresh exchange object for each handshake.
+All values retain leading zeroes. MODP derives and encodes its shared secret at fixed width. Its private
+exponent is wiped on release and uses OpenSSL's secure heap when the application enables it. The ECP wire
+values follow RFC 5903 and carry coordinates directly. Use a fresh exchange object for each handshake.
 The TLS `key_exchange` API uses its own `group` enum and encoding.
 
 `ed25519_public(seed)` returns the 32-byte public key from a 32-byte Ed25519 seed.
@@ -126,5 +132,6 @@ derivation context, keys and compression scratch, plus the vendored keyed BLAKE2
 [BLAKE3 source](https://github.com/BLAKE3-team/BLAKE3/tree/1.8.2/c)
 
 Both builds use the fixed-width i31 Montgomery exponentiation and export routines from BearSSL 0.6
-under the MIT licence for MODP group 14. The associated source carries the licence.
+under the MIT licence for MODP group 14. The crypto package installs the BearSSL, BLAKE2 and BLAKE3
+licences under `share/licenses/pace/`.
 [BearSSL i31 design](https://www.bearssl.org/bigint.html)

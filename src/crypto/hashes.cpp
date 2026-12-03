@@ -55,8 +55,14 @@ std::array<std::uint8_t, output_size> fixed(bytes value)
     return result;
 }
 
-void check_hkdf_size(std::size_t size, std::size_t digest_size)
+void check_hkdf_sizes(std::size_t size, std::size_t digest_size, std::size_t info_size)
 {
+    // Use OpenSSL's provider limit for every HKDF expand implementation.
+    constexpr auto info_limit = std::size_t{32} * 1024;
+    if (info_size > info_limit)
+    {
+        throw std::length_error("HKDF info exceeds 32 KiB");
+    }
     if (size > 255 * digest_size)
     {
         throw std::length_error("HKDF output exceeds 255 digest blocks");
@@ -66,7 +72,7 @@ void check_hkdf_size(std::size_t size, std::size_t digest_size)
 template <typename NewMac>
 secret_buffer expand_hmac(NewMac new_mac, std::size_t hash_length, bytes info, std::size_t size)
 {
-    check_hkdf_size(size, hash_length);
+    check_hkdf_sizes(size, hash_length, info.size());
     secret_buffer output(size);
     secret_buffer previous;
     for (std::size_t offset = 0; offset < size; offset += hash_length)
@@ -260,16 +266,14 @@ Output hash_context::finish_as()
 {
     require_initialized(impl_ != nullptr);
     auto state = std::move(impl_);
+    Output output(state->size);
     if (auto* ctx = std::get_if<openssl::digest_ptr>(&state->state))
     {
-        std::array<std::uint8_t, EVP_MAX_MD_SIZE> output{};
-        const cleanse guard(output);
         unsigned int written{};
         check(EVP_DigestFinal_ex(ctx->get(), output.data(), &written));
         check(written == state->size);
-        return {output.begin(), output.begin() + written};
+        return output;
     }
-    Output output(state->size);
 #ifdef OPENSSL_IS_AWSLC
     if (auto* b2s = std::get_if<blake2s_state>(&state->state))
     {
@@ -425,14 +429,12 @@ secret_buffer hkdf_extract(hash algorithm, bytes salt, bytes input)
 secret_buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size)
 {
     const auto hash_length = hash_size(algorithm);
-    // The OpenSSL HKDF provider caps info at 32 KiB. Stream longer inputs.
-    constexpr auto provider_info_limit = std::size_t{32} * 1024;
-    if (!is_sha2(algorithm) || info.size() > provider_info_limit)
+    if (!is_sha2(algorithm))
     {
         return expand_hmac([&] { return hmac_context(algorithm, secret); }, hash_length, info, size);
     }
 
-    check_hkdf_size(size, hash_length);
+    check_hkdf_sizes(size, hash_length, info.size());
     secret_buffer result(size);
     if (size == 0)
     {

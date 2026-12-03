@@ -13,6 +13,8 @@
 #include <tuple>
 #include <utility>
 
+#include <openssl/crypto.h>
+
 #ifdef __APPLE__
 #include <sys/mman.h>
 #endif
@@ -174,8 +176,8 @@ TEST_CASE("Derived key results own their secret storage")
     auto output = hkdf_expand(hash::sha256, prk, {}, 32);
     static_assert(std::same_as<decltype(output), secret_buffer>);
     const auto copy = output;
-    output.reserve(output.capacity() + 1);
-    CHECK(output == copy);
+    output.resize(64);
+    CHECK(std::ranges::equal(bytes(output).first(32), copy));
     erase(output);
     CHECK(std::ranges::all_of(output, [](auto byte) { return byte == 0; }));
     const auto moved = std::move(prk);
@@ -183,7 +185,45 @@ TEST_CASE("Derived key results own their secret storage")
     CHECK(hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, {}, as_bytes("temporary input")), {}, 32) == copy);
 }
 
-TEST_CASE("HKDF SHA-512 expands across the OpenSSL provider info boundary")
+TEST_CASE("Secret buffer mutations wipe bytes in retained storage")
+{
+    const auto original = sequence(8);
+    secret_buffer secret;
+    secret.assign(original);
+    // These bytes stay live through in-place mutations. Observe the tail before growing again.
+    const auto retained = bytes(secret);
+    const auto tail_is_wiped = [&]
+    { return std::ranges::all_of(retained.subspan(secret.size()), [](auto byte) { return byte == 0; }); };
+
+    secret.resize(4);
+    REQUIRE(secret.data() == retained.data());
+    CHECK(std::ranges::equal(secret, bytes(original).first(4)));
+    CHECK(tail_is_wiped());
+
+    secret.resize(original.size());
+    CHECK(std::ranges::all_of(bytes(secret).subspan(4), [](auto byte) { return byte == 0; }));
+    secret.assign(original);
+    secret.clear();
+    REQUIRE(secret.data() == retained.data());
+    CHECK(secret.empty());
+    CHECK(tail_is_wiped());
+
+    secret_buffer shorter;
+    shorter.assign(bytes(original).subspan(2, 3));
+    secret.assign(original);
+    secret = shorter;
+    REQUIRE(secret.data() == retained.data());
+    CHECK(secret == shorter);
+    CHECK(tail_is_wiped());
+
+    secret.assign(original);
+    secret.assign(bytes(secret).subspan(2, 3));
+    REQUIRE(secret.data() == retained.data());
+    CHECK(secret == shorter);
+    CHECK(tail_is_wiped());
+}
+
+TEST_CASE("HKDF accepts at most 32 KiB of info")
 {
     // RFC 5869 expand computed independently with Python's hmac.digest.
     const auto prk = sequence(64);
@@ -194,13 +234,15 @@ TEST_CASE("HKDF SHA-512 expands across the OpenSSL provider info boundary")
                 "7d2c86c654963a7b410080d318994a54d62470e9da8b68512357bed1d8f1f65d940bbc098256b7")
         )
     );
-    CHECK(
-        std::ranges::equal(
-            hkdf_expand(hash::sha512, prk, sequence(32769), 72),
-            hex("1457576116c39b16549114524f09d0b81e1dd1d1c4aa1a71881d9edea433b206b"
-                "d851b99906e563f7dd216fd111e67c07865bbeff3d1fa4e7844e84f14e49f283a1be7dbc590feae")
-        )
-    );
+    const auto oversized = sequence(32769);
+    for (auto algorithm :
+         {hash::sha256, hash::sha384, hash::sha512, hash::blake2s_256, hash::blake2b_256, hash::blake3})
+    {
+        CHECK_THROWS_AS(hkdf_expand(algorithm, prk, oversized, 72), std::length_error);
+        CHECK_THROWS_AS(hkdf_expand(algorithm, prk, oversized, 0), std::length_error);
+    }
+    CHECK_THROWS_AS(legacy::hkdf_expand_sha1(prk, oversized, 72), std::length_error);
+    CHECK_THROWS_AS(legacy::hkdf_expand_sha1(prk, oversized, 0), std::length_error);
 }
 
 TEST_CASE("Native BLAKE2s verifies the exact tag length")
@@ -620,6 +662,23 @@ TEST_CASE("RFC 8032 Ed25519 seed, public key and detached signature")
         CHECK_FALSE(ed25519_verify(bytes(hex(encoded)).first<32>(), {}, proof));
     }
 }
+
+#if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_NO_SECURE_MEMORY)
+TEST_CASE("MODP keeps its private exponent in the OpenSSL secure heap")
+{
+    // Initialize the cached group parameters before enabling the temporary secure heap.
+    CHECK(ike_key_exchange(ike_group::modp2048).offer().size() == 256);
+    REQUIRE(CRYPTO_secure_malloc_init(16384, 32) != 0);
+    const auto before = CRYPTO_secure_used();
+    {
+        ike_key_exchange exchange(ike_group::modp2048);
+        CHECK(CRYPTO_secure_used() > before);
+        CHECK(exchange.offer().size() == 256);
+    }
+    CHECK(CRYPTO_secure_used() == before);
+    CHECK(CRYPTO_secure_malloc_done() == 1);
+}
+#endif
 
 TEST_CASE("IKE key exchanges use fixed-width MODP and ECP encodings")
 {

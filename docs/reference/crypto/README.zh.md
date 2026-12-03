@@ -1,4 +1,4 @@
-<!-- source-hash: 76d52254ddff -->
+<!-- source-hash: 63a26ba9fd00 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -10,11 +10,14 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"` 和 `crypto = "aws-lc"` �
 ## 类型和所有权
 
 `bytes` 是只读的 `std::uint8_t` span。`buffer` 是 `std::vector<std::uint8_t>`，用于存放报文、摘要等普通字节数据。
-`secret_buffer` 提供相同的向量操作，使用 `secret_allocator` 在释放前擦除整块分配空间，包括销毁和重新分配时。
-HMAC、HKDF、PBKDF2、BLAKE3 密钥派生、TLS PRF、HPKE 导出以及 TLS、IKE 和 X25519 密钥交换的共享密钥均由此类型持有。
-两种向量都可直接传给 `bytes` 参数。若要丢弃密钥但保留存储空间，先用 `erase` 擦除，再清空或缩短向量。
-调用方用普通存储保存的密钥也应使用 `erase` 擦除。构造函数在调用时读取或复制密钥。
-`random_bytes` 将密码学安全的随机字节写入可写 span。
+`secret_buffer` 持有 HMAC、HKDF、PBKDF2、BLAKE3 密钥派生、TLS PRF、HPKE 导出以及 TLS、IKE 和 X25519 密钥交换的共享密钥。
+它提供 `data()`、`size()`、`empty()` 和迭代访问。可直接将它传给 `bytes` 参数，
+也可用 `std::span(secret)` 获取可修改缓冲区的可写视图。
+
+`resize(size)`、`clear()`、`assign(bytes)` 和复制赋值会擦除保留空间中不再使用的字节。
+缓冲区增长时，新增字节初始化为零。销毁和重新分配时，整块存储会在释放前擦除。
+使用 `erase` 可以原地擦除字节并保持长度不变，也适用于存放在普通存储中的密钥。
+构造函数在调用时读取或复制密钥。`random_bytes` 将密码学安全的随机字节写入可写 span。
 
 每个并发操作使用独立的上下文。可移动的上下文通过移动操作转移所有权。
 `hash_context` 和 `hmac_context` 可多次调用 `update(bytes)`，也可以传入空输入。
@@ -39,8 +42,11 @@ BLAKE2s 原生带密钥模式接受 1 至 32 字节的密钥，并将 16 或 32 
 PACE 的 HMAC-BLAKE3 使用 64 字节的压缩块和 32 字节的摘要。若协议规定使用 BLAKE3 的原生派生模式，
 请调用 `blake3_derive_key`。`context` 是协议专用字符串，`size` 指定输出字节数。
 
-HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。两个提供方的 SHA-2 HKDF 均支持超过 32 KiB 的 info，
-此时分段送入 HMAC。带密钥 BLAKE2s 的两个验证函数分别要求标签恰好为 16 或 32 字节。
+HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。对两个提供方，`hkdf_expand` 和
+`legacy::hkdf_expand_sha1` 接受的 info 均不超过 32 KiB（32768 字节）。超限时抛出 `std::length_error`。
+OpenSSL 的 SHA-2 扩展操作由其 HKDF 提供方执行。
+
+带密钥 BLAKE2s 的两个验证函数分别要求标签恰好为 16 或 32 字节。
 验证 HMAC 时，用协议规定的长度作为预期标签长度。
 验证会拒绝空标签，并将长度符合要求的完整标签与对应长度的 HMAC 前缀进行比较。
 
@@ -73,8 +79,9 @@ AES-CBC 不处理填充和认证。用独立的 MAC 密钥验证协议规定的�
 | `ecp256` (19) | 依次为 32 字节 X 和 32 字节 Y | 32 字节 X |
 | `ecp384` (20) | 依次为 48 字节 X 和 48 字节 Y | 48 字节 X |
 
-所有值保留前导零。MODP 按固定宽度计算并编码共享密钥。ECP 按 RFC 5903 直接传输坐标。每次握手使用新的交换对象。TLS 的
-`key_exchange` API 使用自己的 `group` 枚举和编码。
+所有值保留前导零。MODP 按固定宽度计算并编码共享密钥。私有指数在释放时擦除。应用启用 OpenSSL 安全堆时，
+私有指数存放在安全堆中。ECP 按 RFC 5903 直接传输坐标。每次握手使用新的交换对象。
+TLS 的 `key_exchange` API 使用自己的 `group` 枚举和编码。
 
 `ed25519_public(seed)` 从 32 字节的 Ed25519 种子生成 32 字节公钥。
 `ed25519_sign(seed, message)` 返回 64 字节的独立签名。
@@ -116,4 +123,5 @@ PACE 为链接符号加上前缀，并擦除 BLAKE3 派生的临时上下文、�
 [BLAKE3 源码](https://github.com/BLAKE3-team/BLAKE3/tree/1.8.2/c)
 
 两个构建的 MODP 第 14 组均使用 BearSSL 0.6 的固定宽度 i31 蒙哥马利模幂和编码例程，采用 MIT 许可证。
-内置源码附有许可证。[BearSSL i31 设计](https://www.bearssl.org/bigint.html)
+密码学模块随包将 BearSSL、BLAKE2 和 BLAKE3 的许可证安装至 `share/licenses/pace/`。
+[BearSSL i31 设计](https://www.bearssl.org/bigint.html)

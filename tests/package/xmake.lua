@@ -24,6 +24,14 @@ target("consumer")
     set_kind("binary")
     add_files("main.cpp")
     add_packages("pace")
+    if os.getenv("PACE_PACKAGE_SOURCEDIR") and (configs.tls or configs.quic or configs.http3) then
+        before_build(function (target)
+            local licences = path.join(target:pkg("pace"):installdir(), "share/licenses/pace")
+            for _, notice in ipairs({"bearssl/LICENSE.txt", "blake2/LICENSE-CC0", "blake3/LICENSE-CC0"}) do
+                assert(os.isfile(path.join(licences, notice)), "PACE package is missing " .. notice)
+            end
+        end)
+    end
     if version and (version:match("^1%.0%.0%-alpha") or version == "1.0.0-beta.1")
         and not os.getenv("PACE_PACKAGE_SOURCEDIR") then
         add_defines("PACE_PACKAGE_LEGACY_TLS")

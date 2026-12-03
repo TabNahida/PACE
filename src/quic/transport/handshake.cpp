@@ -270,7 +270,7 @@ void connection_state::install(kind level, crypto::direction dir)
     if (level == kind::application)
     {
         auto& stored = sending ? tx_secret : rx_secret;
-        stored.assign(secret.begin(), secret.end());
+        stored.assign(secret);
     }
 }
 

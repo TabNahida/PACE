@@ -2,6 +2,7 @@
 #include "crypto/openssl.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -111,6 +112,78 @@ void erase(std::span<std::uint8_t> data) noexcept
     {
         OPENSSL_cleanse(data.data(), data.size());
     }
+}
+
+secret_buffer::secret_buffer(std::size_t size)
+    : storage_(size)
+    , size_(size)
+{
+}
+
+secret_buffer::secret_buffer(const secret_buffer& other)
+    : storage_(other.begin(), other.end())
+    , size_(other.size_)
+{
+}
+
+secret_buffer::secret_buffer(secret_buffer&& other) noexcept
+    : storage_(std::move(other.storage_))
+    , size_(std::exchange(other.size_, 0))
+{
+}
+
+secret_buffer& secret_buffer::operator=(const secret_buffer& other)
+{
+    assign(other);
+    return *this;
+}
+
+secret_buffer& secret_buffer::operator=(secret_buffer&& other) noexcept
+{
+    if (this != &other)
+    {
+        storage_ = std::move(other.storage_);
+        size_ = std::exchange(other.size_, 0);
+    }
+    return *this;
+}
+
+void secret_buffer::resize(std::size_t size)
+{
+    if (size < size_)
+    {
+        erase(std::span(*this).subspan(size));
+    }
+    else if (size > storage_.size())
+    {
+        storage_.resize(size);
+    }
+    size_ = size;
+}
+
+void secret_buffer::clear() noexcept
+{
+    erase(*this);
+    size_ = 0;
+}
+
+void secret_buffer::assign(bytes input)
+{
+    if (input.size() > storage_.size())
+    {
+        storage_.resize(input.size());
+    }
+    if (!input.empty())
+    {
+        // A subspan of this buffer may overlap the destination.
+        std::memmove(data(), input.data(), input.size());
+    }
+    resize(input.size());
+}
+
+bool secret_buffer::operator==(const secret_buffer& other) const noexcept
+{
+    return std::ranges::equal(*this, other);
 }
 
 struct aead::implementation

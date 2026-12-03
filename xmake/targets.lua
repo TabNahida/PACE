@@ -83,6 +83,10 @@ if tls_enabled then
         })
         add_files(path.join(pace_root, "src/crypto/vendor/bearssl/modpow.c"))
         if aws then add_files(path.join(pace_root, "src/crypto/vendor/blake2/blake2s-ref.c")) end
+        add_installfiles(path.join(pace_root, "src/crypto/vendor/(bearssl/LICENSE.txt)"),
+                         path.join(pace_root, "src/crypto/vendor/(blake2/LICENSE-CC0)"),
+                         path.join(pace_root, "src/crypto/vendor/(blake3/LICENSE-CC0)"),
+                         {prefixdir = "share/licenses/pace"})
         add_packages(provider, {public = true, links = is_plat("windows") and not aws and "libcrypto" or "crypto"})
     target_end()
     module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})
