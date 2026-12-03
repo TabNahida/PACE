@@ -1,3 +1,4 @@
+#include "http/field_compression.hpp"
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
 #include "http2/native.hpp"
@@ -528,4 +529,24 @@ TEST_CASE("HTTP/2 native services an incremental stream during a large nonincrem
     }
     CHECK(large > 0);
     CHECK(small == 0);
+}
+
+TEST_CASE("the shared Huffman decoder preserves partial output and rejects EOS and excessive padding")
+{
+    using namespace pace::http::compression;
+    constexpr std::string_view encoded{"\x00\x01", 2}; // Three '0' codes and one padding bit.
+    std::string output = "prefix ";
+    std::size_t size = output.size();
+    CHECK(decode_huffman(encoded, &output, size, 9) == string_error::header_limit);
+    CHECK(output == "prefix 00");
+    CHECK(size == 9);
+
+    size = 0;
+    CHECK(decode_huffman(encoded, nullptr, size, 3) == string_error::none);
+    CHECK(size == 3);
+    size = 0;
+    CHECK(decode_huffman("\xff", nullptr, size, 0) == string_error::invalid_encoding);
+    CHECK(size == 0);
+    CHECK(decode_huffman("\xff\xff\xff\xff", nullptr, size, 0) == string_error::invalid_encoding);
+    CHECK(size == 0);
 }

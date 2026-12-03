@@ -1,0 +1,6 @@
+{"workload": "16 routes", "trial": 0, "arguments": ["16", "200000"], "record": {"routes": 16, "iterations": 200000, "ns_per_operation": 123.313}}
+{"workload": "1024 routes", "trial": 0, "arguments": ["1024", "200000"], "record": {"routes": 1024, "iterations": 200000, "ns_per_operation": 92.0994}}
+{"workload": "1024 routes", "trial": 1, "arguments": ["1024", "200000"], "record": {"routes": 1024, "iterations": 200000, "ns_per_operation": 75.6485}}
+{"workload": "16 routes", "trial": 1, "arguments": ["16", "200000"], "record": {"routes": 16, "iterations": 200000, "ns_per_operation": 60.4458}}
+{"workload": "16 routes", "trial": 2, "arguments": ["16", "200000"], "record": {"routes": 16, "iterations": 200000, "ns_per_operation": 61.2463}}
+{"workload": "1024 routes", "trial": 2, "arguments": ["1024", "200000"], "record": {"routes": 1024, "iterations": 200000, "ns_per_operation": 68.9596}}

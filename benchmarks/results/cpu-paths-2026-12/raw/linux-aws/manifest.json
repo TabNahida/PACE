@@ -1,0 +1,30 @@
+{
+  "measured_at": "2026-12-03T01:15:14+00:00",
+  "parent_revision": "ddb6d58fa5069424f6ea56ec0acdabbd281d2f00",
+  "provider": "aws-lc",
+  "host": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "logical_cpus": 16,
+    "details": [
+      "model name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+      "MemTotal:       32864284 kB"
+    ],
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
+  },
+  "suite": "all",
+  "repeats": 5,
+  "execution_order": "parent, candidate, libssl if provided; reverse on even trials",
+  "seconds_between_tls_probes": 1.0,
+  "executable_sha256": {
+    "micro": {
+      "parent": "53ffde958cd7cd5742d83d6f17cdfc3b55b4c43ce9e9154fdc8e36c1dc8f5738",
+      "candidate": "e26a32d4e668ba41e08b0610fe7c206ef3ba625183943c050eafea15b7768408"
+    },
+    "tls": {
+      "parent": "64196d75303bac4576826f7aabeae36b32b7492305290b4d54e24f4c87cb61a5",
+      "candidate": "cc465a244c12b903e909c752866bc081f5551dc363a416f0d39e9f5d4edacfc4"
+    }
+  }
+}

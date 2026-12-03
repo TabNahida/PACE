@@ -5,6 +5,7 @@
 #include "support/pace_test.hpp"
 #include "support/tls_duplex.hpp"
 #include "tls/authentication.hpp"
+#include "tls/record.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -2037,4 +2038,29 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
             );
         }
     );
+}
+
+TEST_CASE("TLS HKDF labels agree with the provider across output and label boundaries")
+{
+    using namespace pace::crypto;
+    const std::string label(249, 'a');
+    const buffer context(255, 0x5c);
+    for (const auto algorithm : {hash::sha256, hash::sha384})
+    {
+        const auto size = hash_size(algorithm);
+        const buffer secret(size, 0x13);
+        for (const auto length : {std::size_t{0}, std::size_t{12}, size, size + 1})
+        {
+            constexpr std::string_view prefix = "tls13 ";
+            buffer info{0, static_cast<std::uint8_t>(length), 255};
+            info.insert(info.end(), prefix.begin(), prefix.end());
+            info.insert(info.end(), label.begin(), label.end());
+            info.push_back(255);
+            info.insert(info.end(), context.begin(), context.end());
+            CHECK(
+                pace::tls::expand_label(algorithm, secret, label, context, length)
+                == hkdf_expand(algorithm, secret, info, length)
+            );
+        }
+    }
 }

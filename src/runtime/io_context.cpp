@@ -1,7 +1,100 @@
 #include "runtime/io_context_state.hpp"
 
+#include <array>
+#include <bit>
+#include <new>
+
+#if defined(__has_feature) && !defined(PACE_SANITIZED)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define PACE_SANITIZED
+#endif
+#endif
+
 namespace pace
 {
+namespace
+{
+constexpr std::size_t smallest_frame = 128;
+constexpr std::size_t largest_frame = 4096;
+constexpr std::size_t frame_cache_limit = std::size_t{128} * 1024;
+
+constexpr std::size_t frame_class(std::size_t size) noexcept
+{
+    return size <= smallest_frame ? 0 : std::bit_width((size - 1) / smallest_frame);
+}
+
+struct frame_cache
+{
+    struct node
+    {
+        node* next;
+    };
+
+    std::array<node*, frame_class(largest_frame) + 1> lists{};
+    std::size_t retained = 0;
+
+    frame_cache() = default;
+    frame_cache(const frame_cache&) = delete;
+    frame_cache& operator=(const frame_cache&) = delete;
+
+    ~frame_cache()
+    {
+        for (auto* head : lists)
+        {
+            while (head)
+            {
+                auto* next = head->next;
+                ::operator delete(head);
+                head = next;
+            }
+        }
+    }
+};
+
+constinit thread_local frame_cache* active_frame_cache = nullptr;
+} // namespace
+
+void* promise_base::operator new(std::size_t size)
+{
+#if !defined(PACE_SANITIZED) && !defined(__SANITIZE_ADDRESS__)
+    if (size <= largest_frame)
+    {
+        const auto index = frame_class(size);
+        const auto capacity = smallest_frame << index;
+        if (auto* cache = active_frame_cache; cache && cache->lists[index])
+        {
+            auto* head = cache->lists[index];
+            cache->lists[index] = head->next;
+            cache->retained -= capacity;
+            return head;
+        }
+        // A task can be allocated off-reactor and destroyed by a reactor.
+        return ::operator new(capacity);
+    }
+#endif
+    return ::operator new(size);
+}
+
+void promise_base::operator delete(void* frame, std::size_t size) noexcept
+{
+#if !defined(PACE_SANITIZED) && !defined(__SANITIZE_ADDRESS__)
+    if (auto* cache = active_frame_cache; cache && size <= largest_frame)
+    {
+        const auto index = frame_class(size);
+        const auto capacity = smallest_frame << index;
+        if (cache->retained + capacity <= frame_cache_limit)
+        {
+            cache->lists[index] = ::new (frame) frame_cache::node{cache->lists[index]};
+            cache->retained += capacity;
+            return;
+        }
+    }
+#else
+    (void)size;
+#endif
+    ::operator delete(frame);
+}
+
 constinit thread_local io_context* active_context = nullptr;
 
 io_context::io_context(io_backend selected)
@@ -191,6 +284,8 @@ void io_context::run()
         throw std::logic_error("io_context already running");
     }
 
+    frame_cache frames;
+
     struct reset_guard
     {
         implementation& p;
@@ -205,6 +300,7 @@ void io_context::run()
 
         ~reset_guard()
         {
+            active_frame_cache = nullptr;
             active_context = nullptr;
             p.running.store(false);
         }
@@ -215,6 +311,7 @@ void io_context::run()
         throw std::logic_error("io_context is single-use");
     }
     p.has_run = true;
+    active_frame_cache = &frames;
     active_context = this;
     profiling::scope run_timing(profiling::stage::reactor_run);
     // By value on purpose: taking the exception_ptr by reference changes how this loop is compiled and

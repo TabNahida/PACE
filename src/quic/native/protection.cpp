@@ -88,23 +88,38 @@ std::array<std::uint8_t, 12> protection::nonce(std::uint64_t number, std::uint32
 
 buffer protection::seal(buffer header, bytes payload, std::uint64_t number, std::uint32_t path_id)
 {
-    const auto width = (header.at(0) & 3U) + 1;
     const auto size = header.size();
-    if (size <= width || payload.size() + width < 4 || number > maximum)
+    header.reserve(size + payload.size() + 16);
+    append(header, payload);
+    header.resize(header.size() + 16);
+    seal(header, size, number, path_id);
+    return header;
+}
+
+void protection::seal(
+    std::span<std::uint8_t> packet,
+    std::size_t header_size,
+    std::uint64_t number,
+    std::uint32_t path_id
+)
+{
+    if (packet.empty() || number > maximum)
     {
         throw std::logic_error("invalid QUIC packet protection input");
     }
-    const auto offset = size - width;
-    append(header, payload);
-    header.resize(header.size() + 16);
-    aead_.seal(nonce(number, path_id), bytes(header).first(size), std::span(header).subspan(size));
-    const auto mask = hp_.mask(bytes(header).subspan(offset + 4).first<16>());
-    header[0] ^= mask[0] & (header[0] & 128 ? 15 : 31);
+    const auto width = (packet.front() & 3U) + 1;
+    if (header_size <= width || header_size > packet.size() || packet.size() - header_size < 20 - width)
+    {
+        throw std::logic_error("invalid QUIC packet protection input");
+    }
+    const auto offset = header_size - width;
+    aead_.seal(nonce(number, path_id), packet.first(header_size), packet.subspan(header_size));
+    const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
+    packet[0] ^= mask[0] & (packet[0] & 128 ? 15 : 31);
     for (unsigned i = 0; i < width; ++i)
     {
-        header[offset + i] ^= mask[i + 1];
+        packet[offset + i] ^= mask[i + 1];
     }
-    return header;
 }
 
 std::optional<plaintext> protection::open(
@@ -121,7 +136,15 @@ std::optional<plaintext> protection::open(
     const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
     const auto flags = static_cast<std::uint8_t>(packet[0] ^ (mask[0] & (packet[0] & 128 ? 15 : 31)));
     const auto width = (flags & 3U) + 1;
-    buffer aad(packet.begin(), packet.begin() + static_cast<std::ptrdiff_t>(offset + width));
+    const auto header_size = offset + width;
+    const auto body = packet.subspan(header_size);
+    // Keep the associated data after the ciphertext so the plaintext can be
+    // returned from the same allocation without shifting it.
+    buffer storage;
+    storage.reserve(packet.size());
+    append(storage, body);
+    append(storage, packet.first(header_size));
+    auto aad = std::span(storage).subspan(body.size());
     aad.front() = flags;
     std::uint32_t truncated{};
     for (unsigned i = 0; i < width; ++i)
@@ -130,9 +153,7 @@ std::optional<plaintext> protection::open(
         truncated = (truncated << 8) | aad[offset + i];
     }
     const auto number = recover_number(expected, truncated, width);
-    auto body = packet.subspan(aad.size());
-    buffer payload(body.begin(), body.end());
-    if (number > maximum || !aead_.open(nonce(number, path_id), aad, payload))
+    if (number > maximum || !aead_.open(nonce(number, path_id), aad, std::span(storage).first(body.size())))
     {
         return {};
     }
@@ -140,8 +161,8 @@ std::optional<plaintext> protection::open(
     {
         throw error(10, "invalid authenticated QUIC reserved bits");
     }
-    payload.resize(payload.size() - 16);
-    return plaintext{std::move(payload), number, flags};
+    storage.resize(body.size() - 16);
+    return plaintext{std::move(storage), number, flags};
 }
 
 buffer update_secret(std::uint32_t version, cipher suite, bytes secret)

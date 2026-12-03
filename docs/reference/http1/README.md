@@ -188,6 +188,10 @@ Messages are owned values. A server owns each accepted connection and its copy o
 transport. Listeners, contexts and TLS configurations are borrowed and must outlive the tasks that use them. The
 exact rules are on each page.
 
+Header value and line delimiter scans use NEON on supported arm64 builds and SSE4.2 when the x86-64
+build targets it. Other builds use the scalar scanner. The parser reads the head from the receive buffer and
+stores the parsed fields in the message. All paths apply the same HTTP/1 field grammar and limits.
+
 ## Limits and defaults
 
 | `limits` member | Default |

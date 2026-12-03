@@ -5,6 +5,10 @@
 - Report cancellation when a pending TCP write resumes after the stream closes.
 - Fix HTTP/1 request handling in GCC builds, including on shared gateway listeners.
 - Restore Windows builds of the OpenSSL and AWS-LC certificate validation code.
+- Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit.
+- Scan HTTP/1 headers with NEON or SSE4.2 and parse buffered heads without a temporary copy.
+- Decode HPACK and QPACK Huffman strings a byte at a time.
+- Protect QUIC packets in a single buffer in the normal transport path and reduce TLS key derivation overhead.
 - Enforce level 2 certificate strength for both peers and OCSP responders on OpenSSL and AWS-LC.
 - Verify received OCSP staples with pins and callbacks, and use the selected virtual host's staple in TLS 1.2.
 - Send `close_notify` before exhausting a TLS 1.2 AES-GCM key and report the limit on further writes.

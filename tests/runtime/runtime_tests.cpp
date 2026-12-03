@@ -2230,3 +2230,25 @@ TEST_CASE("unique_function preserves inline and over-aligned callables across mo
     moved = empty;
     CHECK_FALSE(moved);
 }
+
+TEST_CASE("a context can reuse a task frame allocated before run at a larger size in the same class")
+{
+    constexpr std::size_t original_size = 129;
+    constexpr std::size_t reused_size = 256;
+    auto* original = pace::promise_base::operator new(original_size);
+    pace::io_context io;
+    io.post(
+        [&]
+        {
+            pace::promise_base::operator delete(original, original_size);
+            auto* reused = pace::promise_base::operator new(reused_size);
+#if !defined(PACE_SANITIZED) && !defined(__SANITIZE_ADDRESS__)
+            CHECK(reused == original);
+#endif
+            std::fill_n(static_cast<std::byte*>(reused), reused_size, std::byte{0x55});
+            pace::promise_base::operator delete(reused, reused_size);
+            io.stop();
+        }
+    );
+    io.run();
+}

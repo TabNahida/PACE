@@ -1,4 +1,4 @@
-<!-- source-hash: 14fd8c07fdb2 -->
+<!-- source-hash: 481675b2babe -->
 # 性能
 
 [English](README.md) · [文档](../README.zh.md)
@@ -14,6 +14,9 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 | [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | Linux x86_64 |
 | [协议](protocols.zh.md) | HTTP/1 响应完成、WebSocket 分帧、HTTP/2 与 HTTP/3 处理函数的并发 | Linux x86_64 |
 | [历史](history/README.zh.md) | 早期的研究以及由此带来的优化 | |
+
+[12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)在 macOS arm64 和 Linux x86_64 上将
+任务分配、HTTP 解析及 TLS、QUIC 保护与直接父版本对比。报告包含原始试次、两种密码学提供方的构建结果和 CPU 调度原型。
 
 ## 1.0 基线
 

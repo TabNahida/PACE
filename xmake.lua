@@ -12,10 +12,12 @@ includes("xmake/packages.lua")
 -- Flags in this file apply to every target in the included files below.
 -- libFuzzer needs coverage instrumentation in the library code it exercises, not only in the targets.
 if get_config("fuzz") == "libfuzzer" then
+    add_defines("PACE_SANITIZED")
     add_cxflags("-fsanitize=fuzzer-no-link,address,undefined", "-fno-omit-frame-pointer", {force = true})
     add_ldflags("-fsanitize=address,undefined", {force = true})
 end
 if has_config("sanitizers") and not is_plat("windows") then
+    add_defines("PACE_SANITIZED")
     add_cxxflags("-fsanitize=address,undefined", "-fno-omit-frame-pointer")
     add_ldflags("-fsanitize=address,undefined")
 end

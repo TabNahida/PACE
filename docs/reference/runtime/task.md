@@ -209,6 +209,10 @@ The awaiter type
 An exception escaping a root task (one given to `io_context::spawn`) is not lost: the context records it and stops,
 see [`io_context`](io-context.md#errors).
 
+A running context can reuse heap-allocated coroutine frames up to 4 KiB. Its run thread retains at most
+128 KiB of frames and releases them when `run()` returns. PACE's sanitizer builds use the standard allocator.
+The frame ownership rules apply when tasks are created or destroyed across threads.
+
 ## Threads and concurrency
 
 A task is not tied to a thread until it starts; from then on it runs on the context that resumed it. Awaiting a

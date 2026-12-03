@@ -19,6 +19,9 @@ struct task_access;
 /// Fields other than `cancellation` are io_context bookkeeping.
 struct promise_base
 {
+    static void* operator new(std::size_t size);
+    static void operator delete(void* frame, std::size_t size) noexcept;
+
     cancellation_token cancellation;
     bool cancellation_bound = false;
     std::coroutine_handle<> continuation = std::noop_coroutine();

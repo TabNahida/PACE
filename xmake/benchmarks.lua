@@ -16,6 +16,11 @@ if has_config("protocol_benchmarks") then
         target_end()
     end
     if (has_config("tls") or has_config("quic") or has_config("http3")) then
+        target("pace_cpu_stealing")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/cpu_stealing.cpp"))
+            add_deps("pace_crypto")
+        target_end()
         target("pace_tls_memory_bench")
             set_kind("binary")
             set_rundir(pace_root)
@@ -35,6 +40,14 @@ if has_config("protocol_benchmarks") then
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/tls_handshake.cpp"))
             add_deps("pace_tls")
+        target_end()
+    end
+    if has_config("quic") or has_config("http3") then
+        target("pace_cpu_hotpaths")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/cpu_hotpaths.cpp"))
+            add_deps("pace_http", "pace_quic")
+            if has_config("http1") then add_deps("pace_http1") end
         target_end()
     end
     if is_plat("linux") and (has_config("quic") or has_config("http3")) then

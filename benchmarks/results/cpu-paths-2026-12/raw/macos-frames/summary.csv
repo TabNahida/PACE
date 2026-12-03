@@ -1,0 +1,5 @@
+workload,variant,median,min,max,samples
+in-context-task-chain / 1,parent,33.73935,31.13,35.1866,12
+in-context-task-chain / 1,candidate,33.133399999999995,32.0217,35.4964,12
+in-context-task-chain / 4,parent,82.3063,78.3525,86.5453,12
+in-context-task-chain / 4,candidate,83.07990000000001,78.697,93.9959,12

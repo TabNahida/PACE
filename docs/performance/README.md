@@ -14,6 +14,10 @@ Every number PACE publishes, with the method that produced it and the raw data b
 | [Protocols](protocols.md) | HTTP/1 response completion, WebSocket framing, HTTP/2 and HTTP/3 handler concurrency | Linux x86_64 |
 | [History](history/README.md) | Earlier studies and the optimizations they led to | |
 
+The [December CPU path measurements](../../benchmarks/results/cpu-paths-2026-12/README.md) compare the task
+allocator, HTTP parsers and TLS and QUIC protection with their immediate parent on macOS arm64 and Linux x86_64.
+The report includes raw trials, provider builds and a CPU scheduling prototype.
+
 ## The 1.0 baseline
 
 PACE 0.6.1 was measured on 27 November 2026 as the anchor for the 1.0 work: each phase that rewrites a protocol or

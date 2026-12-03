@@ -1,0 +1,7 @@
+workload,variant,median,min,max,samples
+http1-fields / 2,parent,127.2,125.258,134.554,7
+http1-fields / 2,candidate,133.319,131.612,138.251,7
+http1-fields / 8,parent,673.94,666.188,685.524,7
+http1-fields / 8,candidate,646.845,641.273,652.988,7
+http1-fields / 64,parent,8473.43,8438.31,8605.21,7
+http1-fields / 64,candidate,7530.61,7490.42,7736.74,7

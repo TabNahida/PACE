@@ -5,6 +5,7 @@
 #include "http/request_transport.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
+#include "http1/header_scan.hpp"
 #include "http1/upgrade.hpp"
 #include "tls/protocol_driver.hpp"
 
@@ -52,10 +53,7 @@ bool valid_token(std::string_view text) noexcept
     return !text.empty() && std::all_of(text.begin(), text.end(), token_char);
 }
 
-bool valid_value(std::string_view text) noexcept
-{
-    return std::all_of(text.begin(), text.end(), [](unsigned char c) { return c == '\t' || (c >= 0x20 && c != 0x7f); });
-}
+using header_scan::valid_value;
 
 std::string_view reason(unsigned status) noexcept
 {
@@ -198,13 +196,15 @@ header_field parse_field(std::string_view line)
     return {std::string(name), std::string(value)};
 }
 
-void parse_fields(header_map& fields, std::string_view text, std::size_t maximum)
+} // namespace
+
+void header_scan::parse_fields(header_map& fields, std::string_view text, std::size_t maximum)
 {
     // Count delimiters once instead of repeatedly growing and moving owned fields.
     fields.reserve(std::min(maximum, static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'))));
     while (!text.empty())
     {
-        const auto end = text.find("\r\n");
+        const auto end = header_scan::find_crlf(text);
         if (end == std::string_view::npos || end == 0)
         {
             throw parse_failure{400};
@@ -217,6 +217,10 @@ void parse_fields(header_map& fields, std::string_view text, std::size_t maximum
         text.remove_prefix(end + 2);
     }
 }
+
+namespace
+{
+using header_scan::parse_fields;
 
 framing parse_framing(
     const header_map& fields,
@@ -350,8 +354,9 @@ framing parse_framing(
     return result;
 }
 
+// The caller consumes the head after copying its parsed fields out of pending.
 template <class Transport>
-task<std::optional<std::string>> read_head(
+task<std::optional<std::string_view>> read_head(
     Transport& stream,
     std::string& pending,
     limits bounds,
@@ -378,9 +383,7 @@ task<std::optional<std::string>> read_head(
             {
                 throw parse_failure{431};
             }
-            auto head = pending.substr(0, end + 2);
-            pending.erase(0, end + 4);
-            co_return head;
+            co_return std::string_view(pending).substr(0, end + 2);
         }
         if (pending.size() >= bounds.max_header_bytes)
         {
@@ -709,7 +712,7 @@ task<std::optional<parsed_request>> read_request_head(
         co_return std::nullopt;
     }
     const auto line_end = head->find("\r\n");
-    const auto first = std::string_view(*head).substr(0, line_end);
+    const auto first = head->substr(0, line_end);
     const auto space1 = first.find(' ');
     const auto space2 = first.find(' ', space1 == std::string_view::npos ? 0 : space1 + 1);
     if (space1 == std::string_view::npos || space2 == std::string_view::npos
@@ -738,7 +741,8 @@ task<std::optional<parsed_request>> read_request_head(
     {
         throw parse_failure{400};
     }
-    parse_fields(result.headers, std::string_view(*head).substr(line_end + 2), bounds.max_header_fields);
+    parse_fields(result.headers, head->substr(line_end + 2), bounds.max_header_fields);
+    pending.erase(0, head->size() + 2);
     auto frame = parse_framing(result.headers, result.version, true);
     std::uint16_t authority_default_port = 0;
     if (result.method != "CONNECT" && !result.target.starts_with('/') && result.target != "*")
@@ -1036,7 +1040,7 @@ task<response> read_response(
             throw parse_failure{400};
         }
         const auto end = head->find("\r\n");
-        const auto first = std::string_view(*head).substr(0, end);
+        const auto first = head->substr(0, end);
         if (first.size() < 13 || (first.substr(0, 8) != "HTTP/1.1" && first.substr(0, 8) != "HTTP/1.0")
             || first[8] != ' ' || first[12] != ' ' || !valid_value(first.substr(13)))
         {
@@ -1049,7 +1053,8 @@ task<response> read_response(
         {
             throw parse_failure{400};
         }
-        parse_fields(result.headers, std::string_view(*head).substr(end + 2), bounds.max_header_fields);
+        parse_fields(result.headers, head->substr(end + 2), bounds.max_header_fields);
+        pending.erase(0, head->size() + 2);
         const bool representation_only =
             result.status == 304 || (method == "HEAD" && result.status >= 200 && result.status != 204);
         const auto frame = parse_framing(result.headers, result.version, false, representation_only);

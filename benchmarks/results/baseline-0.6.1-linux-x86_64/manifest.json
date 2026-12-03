@@ -1,0 +1,469 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-03T00:56:26+00:00",
+  "label": "Debian 13 KVM guest, 16 vCPU Xeon E5-2683 v4, 31 GiB, idle",
+  "repeats": 5,
+  "quick": false,
+  "source": {
+    "revision": "3ea97405948ed3e52a9c7a80cb3dc2eb6c3f027d",
+    "describe": "v0.6.1",
+    "status": ""
+  },
+  "runner": {
+    "script_sha256": "09002be4c57db48f98c399ee705b5bd79e09997014de678171f08444c3281346",
+    "revision": "c953d2479fd91ded9b6b2208a2c473388631b05f"
+  },
+  "host": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "logical_cpus": 16,
+    "details": [
+      "model name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+      "MemTotal:       32864284 kB"
+    ],
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
+  },
+  "build_config": "{\n    arch = \"x86_64\",\n    benchmarks = true,\n    buildir = \"build/baseline\",\n    ccache = true,\n    clean = true,\n    components = true,\n    cxxstandard = \"cxx20\",\n    dns = true,\n    examples = false,\n    host = \"linux\",\n    http1 = true,\n    http2 = true,\n    http3 = true,\n    kind = \"static\",\n    mode = \"release\",\n    modules = false,\n    ndk_stdcxx = true,\n    plat = \"linux\",\n    profiling = false,\n    protocol_benchmarks = true,\n    quic = true,\n    quic_backend = \"ngtcp2\",\n    sanitizers = false,\n    scaling = true,\n    tests = false,\n    tls = true,\n    __toolchains_linux_x86_64 = {\n        \"envs\",\n        \"gcc\",\n        \"yasm\",\n        \"nasm\",\n        \"fasm\",\n        \"cuda\",\n        \"go\",\n        \"rust\",\n        \"swift\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    __toolchains_linux_x86_64_host = {\n        \"envs\",\n        \"gcc\",\n        \"yasm\",\n        \"nasm\",\n        \"fasm\",\n        \"cuda\",\n        \"go\",\n        \"rust\",\n        \"swift\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    uring = true,\n    websocket = true\n}",
+  "suites": {
+    "runtime_hotpaths": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_runtime_hotpaths",
+      "binary_sha256": "055d1165b00a98e266210de46ed00f752fdf914856d9e8b71634fea9152ce507",
+      "raw": "raw/runtime-hotpaths.jsonl",
+      "workloads": {
+        "cancel sparse / 0 background": [
+          "sparse_cancel",
+          "0",
+          "1000",
+          "200"
+        ],
+        "cancel sparse / 65536 background": [
+          "sparse_cancel",
+          "65536",
+          "1000",
+          "200"
+        ],
+        "readiness / 1 socket": [
+          "ready_batch",
+          "1",
+          "2000",
+          "300"
+        ],
+        "readiness / 256 sockets": [
+          "ready_batch",
+          "256",
+          "200",
+          "50"
+        ],
+        "inbox / 65536 roots": [
+          "inbox_burst",
+          "65536",
+          "20",
+          "5"
+        ]
+      },
+      "seconds": 2.5
+    },
+    "net_hotpaths": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_net_hotpaths",
+      "binary_sha256": "a04624f622abf6882d3755d57eefb19b70a8a74998f390414795007bf119c394",
+      "raw": "raw/net-hotpaths.jsonl",
+      "workloads": {
+        "poll-dense": [
+          "poll-dense",
+          "400"
+        ],
+        "poll-sparse": [
+          "poll-sparse",
+          "2500"
+        ],
+        "udp": [
+          "udp",
+          "800"
+        ]
+      },
+      "seconds": 1.5
+    },
+    "components": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_components",
+      "binary_sha256": "410b2313576a6c4b05b5f3ca2b680bb98669e07d645a2e30497be697924fdb5a",
+      "results": "components.json",
+      "seconds": 0.7
+    },
+    "router": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_router_bench",
+      "binary_sha256": "825f9ba69c99f4f6fdd993afe3cb3b0f969628b750af8f3dda8414814d193543",
+      "raw": "raw/router.jsonl",
+      "workloads": {
+        "16 routes": [
+          "16",
+          "200000"
+        ],
+        "1024 routes": [
+          "1024",
+          "200000"
+        ]
+      },
+      "seconds": 0.8
+    },
+    "inbox_allocations": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_inbox_allocations",
+      "binary_sha256": "ff77315098dd5ed986460fceffe200ac66cb54cf74e6393a2541ac2a35843371",
+      "raw": "raw/inbox-allocations.json",
+      "seconds": 0.2
+    },
+    "tcp_echo": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_bench",
+      "binary_sha256": "eb173f293e9d6e38d40b6003cc4574684c0f333d37fb36efef3bba5535c75d83",
+      "results": "tcp-echo/",
+      "seconds": 7.0
+    },
+    "scaling": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_scaling",
+      "binary_sha256": "29a464b5001078709adc590e7d84e2db97d394abe0b514f281270f9b9612a428",
+      "results": "scaling.json",
+      "seconds": 7.6
+    },
+    "websocket": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_websocket_bench",
+      "binary_sha256": "165d502abbbdb92a904d5b0be0c9253f27333fe270b3055bfe7e5a1fe9d0863a",
+      "raw": "raw/websocket.jsonl",
+      "workloads": {
+        "64 B": [
+          "--bytes",
+          "64",
+          "--iterations",
+          "30000"
+        ],
+        "16 KiB": [
+          "--bytes",
+          "16384",
+          "--iterations",
+          "30000"
+        ],
+        "16 KiB / 1 KiB fragments": [
+          "--bytes",
+          "16384",
+          "--fragment-bytes",
+          "1024",
+          "--iterations",
+          "30000"
+        ]
+      },
+      "seconds": 28.7
+    },
+    "http_close": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_http_close_probe",
+      "binary_sha256": "04cc00e0e556b437f94b9039402ad65ccecc657deaa6e94c827d1aa02bf5a14e",
+      "raw": "raw/http-close.jsonl",
+      "workloads": {
+        "tcp / length / peer close +0 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tcp / length / peer close +10 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tcp / chunked / peer close +0 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tcp / chunked / peer close +10 ms": [
+          "--transport",
+          "tcp",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / length / peer close +0 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / length / peer close +10 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "length",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / chunked / peer close +0 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "0",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "tls / chunked / peer close +10 ms": [
+          "--transport",
+          "tls",
+          "--framing",
+          "chunked",
+          "--connection",
+          "both",
+          "--trials",
+          "20",
+          "--delays-ms",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ]
+      },
+      "seconds": 11.5
+    },
+    "protocol_multiplex": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_protocol_multiplex",
+      "binary_sha256": "7c91c790e913c9290f038b427a69a58294ff796a9a54dba647e22e24c14782c9",
+      "raw": "raw/protocol-multiplex.jsonl",
+      "workloads": {
+        "h2 / 1 handlers": [
+          "--protocol",
+          "h2",
+          "--handlers",
+          "1",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h2 / 8 handlers": [
+          "--protocol",
+          "h2",
+          "--handlers",
+          "8",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h2tls / 1 handlers": [
+          "--protocol",
+          "h2tls",
+          "--handlers",
+          "1",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h2tls / 8 handlers": [
+          "--protocol",
+          "h2tls",
+          "--handlers",
+          "8",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h3 / 1 handlers": [
+          "--protocol",
+          "h3",
+          "--handlers",
+          "1",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ],
+        "h3 / 8 handlers": [
+          "--protocol",
+          "h3",
+          "--handlers",
+          "8",
+          "--streams",
+          "16",
+          "--delay-ms",
+          "10",
+          "--body-bytes",
+          "1024",
+          "--batches",
+          "10",
+          "--certs",
+          "$SOURCE/tests/certs"
+        ]
+      },
+      "seconds": 29.5
+    },
+    "gateway_components": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_gateway_components",
+      "binary_sha256": "90bba5e62fa64a192264d0d4917cbef868ecf793a3713248ed0024b992be4895",
+      "raw": "raw/gateway-components.jsonl",
+      "workloads": {
+        "fnv / 1 workers": [
+          "fnv",
+          "1",
+          "200000"
+        ],
+        "xxh / 1 workers": [
+          "xxh",
+          "1",
+          "200000"
+        ],
+        "shared / 1 workers": [
+          "shared",
+          "1",
+          "200000"
+        ],
+        "local / 1 workers": [
+          "local",
+          "1",
+          "200000"
+        ],
+        "shared / 2 workers": [
+          "shared",
+          "2",
+          "200000"
+        ],
+        "local / 2 workers": [
+          "local",
+          "2",
+          "200000"
+        ],
+        "shared / 4 workers": [
+          "shared",
+          "4",
+          "200000"
+        ],
+        "local / 4 workers": [
+          "local",
+          "4",
+          "200000"
+        ],
+        "shared / 8 workers": [
+          "shared",
+          "8",
+          "200000"
+        ],
+        "local / 8 workers": [
+          "local",
+          "8",
+          "200000"
+        ]
+      },
+      "seconds": 16.4
+    },
+    "quic_transport": {
+      "status": "ok",
+      "binary": "$SOURCE/build/baseline/linux/x86_64/release/pace_quic_transport",
+      "binary_sha256": "5bdf4c51ea5aee55a8425526c321552e52a207649aa47fee0de55b594a350997",
+      "raw": "raw/quic-transport.jsonl",
+      "workloads": {
+        "bulk 32 MiB / 16 KiB writes": [
+          "bulk"
+        ],
+        "latency 64 B request": [
+          "latency"
+        ]
+      },
+      "seconds": 1.9
+    },
+    "http_gateway": {
+      "status": "ok",
+      "results": "http-gateway/",
+      "seconds": 457.6
+    }
+  }
+}

@@ -8,6 +8,11 @@ the same updated binary. The older TCP Asio/libuv comparison does not establish
 HTTP or WebSocket performance rankings. Remote CI checks functionality and
 portability.
 
+The [December CPU path measurements](../../benchmarks/results/cpu-paths-2026-12/README.md) isolate HTTP/1
+header field parsing, the Huffman decoder shared by HPACK and QPACK, and TLS and QUIC protection. The same
+report compares full and resumed TLS handshakes and bulk throughput with the parent and the historical
+libssl probe.
+
 ## HTTP/1 response completion
 
 [Issue #15](https://github.com/TabNahida/PACE/issues/15) identified an avoidable

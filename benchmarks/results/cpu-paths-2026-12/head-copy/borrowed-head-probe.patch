@@ -1,0 +1,73 @@
+--- a/header-storage/probe.cpp
++++ b/header-storage/probe.cpp
+@@ -126,7 +126,7 @@
+     std::cout << name << ',' << size << ',' << iterations << ',' << elapsed / iterations << ',' << checksum << '\n';
+ }
+ 
+-void http_headers()
++void http_headers(bool copy_head)
+ {
+     const std::string small = "Host: localhost\r\nAccept: */*\r\n";
+     const std::string typical =
+@@ -140,35 +140,41 @@
+     {
+         many += "X-Benchmark-" + std::to_string(i) + ": abcdefghijklmnopqrstuvwxyz0123456789\r\n";
+     }
++    constexpr std::string_view start = "GET /account/profile HTTP/1.1\r\n";
+     for (const auto& [count, text] : {std::pair{2U, small}, {8U, typical}, {64U, many}})
+     {
+-        allocations = 0;
++        const auto pending = std::string(start) + text + "\r\n";
++        const auto parse = [&](unsigned)
+         {
+-            counting = true;
+             header_map fields;
+-            parse_fields(fields, text, count);
+-            counting = false;
+-        }
+-        std::cout << "storage," << count << ',' << sizeof(header_map) << ',' << allocations << '\n';
+-        measure(
+-            "http1-fields",
+-            count,
+-            [&](unsigned)
++            const auto end = pending.find("\r\n\r\n");
++            if (copy_head)
+             {
+-                header_map fields;
+-                parse_fields(fields, text, count);
+-                if (fields.size() != count)
+-                {
+-                    throw std::runtime_error("wrong number of HTTP/1 fields");
+-                }
+-                return fields.back().value.size();
++                const auto head = pending.substr(0, end + 2);
++                parse_fields(fields, std::string_view(head).substr(start.size()), count);
+             }
+-        );
++            else
++            {
++                const auto head = std::string_view(pending).substr(0, end + 2);
++                parse_fields(fields, head.substr(start.size()), count);
++            }
++            return fields.back().value.size();
++        };
++        allocations = 0;
++        counting = true;
++        const auto checksum = parse(0);
++        counting = false;
++        if (!checksum)
++        {
++            throw std::runtime_error("no header value");
++        }
++        std::cout << "allocations," << count << ',' << allocations << '\n';
++        measure(copy_head ? "copy" : "borrow", count, parse);
+     }
+ }
+ } // namespace
+ 
+-int main()
++int main(int argc, char**)
+ {
+-    http_headers();
++    http_headers(argc > 1);
+ }

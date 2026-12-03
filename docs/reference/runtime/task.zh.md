@@ -1,4 +1,4 @@
-<!-- source-hash: 8b92f8029e19 -->
+<!-- source-hash: c0746b590715 -->
 # `pace::task`
 
 [English](task.md) · [运行时](README.zh.md)
@@ -202,6 +202,9 @@ cancellation_awaiter cancellation() noexcept;
 
 从根任务（交给 `io_context::spawn` 的 task）逃出的异常不会丢失：context 记录它并停止，见
 [`io_context`](io-context.zh.md#错误)。
+
+context 运行期间可复用不超过 4 KiB 的堆上协程帧。运行线程最多缓存 128 KiB，在 `run()` 返回时释放。
+PACE 的 Sanitizer 构建使用标准分配器。跨线程创建或销毁任务时，协程帧的所有权规则照常适用。
 
 ## 线程与并发
 

@@ -1,0 +1,118 @@
+--- a/include/pace/http/header_map.hpp
++++ b/include/pace/http/header_map.hpp
+@@ -3,6 +3,7 @@
+ #include <pace/runtime/ascii.hpp>
+ 
+ #include <algorithm>
++#include <array>
+ #include <initializer_list>
+ #include <string>
+ #include <string_view>
+@@ -46,8 +47,16 @@
+ class header_map
+ {
+     using overflow = std::vector<header_field>;
+-    std::variant<std::monostate, header_field, overflow> storage_;
++    static constexpr std::size_t inline_count = 4;
+ 
++    struct inline_fields
++    {
++        std::array<header_field, inline_count> fields;
++        std::size_t count = 0;
++    };
++
++    std::variant<std::monostate, inline_fields, overflow> storage_;
++
+ public:
+     header_map() = default;
+ 
+@@ -66,7 +75,8 @@
+         {
+             return fields->size();
+         }
+-        return std::holds_alternative<header_field>(storage_) ? 1 : 0;
++        const auto* local = std::get_if<inline_fields>(&storage_);
++        return local ? local->count : 0;
+     }
+ 
+     [[nodiscard]] bool empty() const noexcept
+@@ -80,7 +90,8 @@
+         {
+             return fields->data();
+         }
+-        return std::get_if<header_field>(&storage_);
++        auto* local = std::get_if<inline_fields>(&storage_);
++        return local ? local->fields.data() : nullptr;
+     }
+ 
+     [[nodiscard]] const header_field* end() const noexcept
+@@ -94,7 +105,8 @@
+         {
+             return fields->data();
+         }
+-        return std::get_if<header_field>(&storage_);
++        auto* local = std::get_if<inline_fields>(&storage_);
++        return local ? local->fields.data() : nullptr;
+     }
+ 
+     [[nodiscard]] header_field* end() noexcept
+@@ -139,7 +151,7 @@
+ 
+     void reserve(std::size_t capacity)
+     {
+-        if (capacity <= 1)
++        if (capacity <= inline_count)
+         {
+             return;
+         }
+@@ -150,9 +162,12 @@
+         }
+         overflow fields;
+         fields.reserve(capacity);
+-        if (auto* first = std::get_if<header_field>(&storage_))
++        if (auto* local = std::get_if<inline_fields>(&storage_))
+         {
+-            fields.push_back(std::move(*first));
++            for (std::size_t i = 0; i < local->count; ++i)
++            {
++                fields.push_back(std::move(local->fields[i]));
++            }
+         }
+         storage_.emplace<overflow>(std::move(fields));
+     }
+@@ -161,12 +176,16 @@
+     {
+         if (std::holds_alternative<std::monostate>(storage_))
+         {
+-            storage_.emplace<header_field>(std::move(field));
+-            return;
++            storage_.emplace<inline_fields>();
+         }
+-        if (std::holds_alternative<header_field>(storage_))
++        if (auto* local = std::get_if<inline_fields>(&storage_))
+         {
+-            reserve(4);
++            if (local->count < inline_count)
++            {
++                local->fields[local->count++] = std::move(field);
++                return;
++            }
++            reserve(2 * inline_count);
+         }
+         std::get<overflow>(storage_).push_back(std::move(field));
+     }
+@@ -178,9 +197,12 @@
+         {
+             std::erase_if(*fields, std::move(predicate));
+         }
+-        else if (const auto* first = std::get_if<header_field>(&storage_); first && predicate(*first))
++        else if (auto* local = std::get_if<inline_fields>(&storage_))
+         {
+-            clear();
++            const auto end = local->fields.begin() + static_cast<std::ptrdiff_t>(local->count);
++            const auto last = std::remove_if(local->fields.begin(), end, std::move(predicate));
++            std::fill(last, end, header_field{});
++            local->count = static_cast<std::size_t>(last - local->fields.begin());
+         }
+     }
+ 

@@ -41,6 +41,12 @@ struct reader
 };
 
 void integer(buffer&, unsigned width, std::uint64_t);
+
+constexpr unsigned varint_width(std::uint64_t value)
+{
+    return value < 64 ? 1 : value < 16384 ? 2 : value < (1U << 30) ? 4 : 8;
+}
+
 void varint(buffer&, std::uint64_t);
 void append(buffer&, bytes);
 void vector(buffer&, bytes);
@@ -65,7 +71,7 @@ struct header
 };
 
 header inspect(bytes datagram, std::size_t short_cid_size);
-buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source);
+buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source, std::size_t tail_capacity = 0);
 std::uint64_t recover_number(std::uint64_t expected, std::uint32_t truncated, unsigned width);
 
 struct plaintext
@@ -82,6 +88,8 @@ public:
     static protection initial(std::uint32_t version, bytes destination, bool server_secret, crypto::direction mode);
     // Header includes the truncated packet number and its encoded width.
     buffer seal(buffer header, bytes payload, std::uint64_t number, std::uint32_t path_id = 0);
+    // Packet already contains the header, plaintext and the 16-byte tag slot.
+    void seal(std::span<std::uint8_t> packet, std::size_t header_size, std::uint64_t number, std::uint32_t path_id);
     std::optional<plaintext> open(bytes packet, std::size_t offset, std::uint64_t expected, std::uint32_t path_id = 0);
 
 private:

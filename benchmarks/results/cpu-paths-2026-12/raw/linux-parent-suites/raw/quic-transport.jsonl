@@ -1,0 +1,6 @@
+{"workload": "bulk 32 MiB / 16 KiB writes", "trial": 0, "arguments": ["bulk"], "record": {"goodput_mib_s": 63.7764, "peak_rss_kib": 12356.0}}
+{"workload": "latency 64 B request", "trial": 0, "arguments": ["latency"], "record": {"rtt_p50_us": 44.928, "rtt_p99_us": 83.175, "peak_rss_kib": 11984.0}}
+{"workload": "latency 64 B request", "trial": 1, "arguments": ["latency"], "record": {"rtt_p50_us": 49.517, "rtt_p99_us": 70.135, "peak_rss_kib": 11948.0}}
+{"workload": "bulk 32 MiB / 16 KiB writes", "trial": 1, "arguments": ["bulk"], "record": {"goodput_mib_s": 62.6384, "peak_rss_kib": 12388.0}}
+{"workload": "bulk 32 MiB / 16 KiB writes", "trial": 2, "arguments": ["bulk"], "record": {"goodput_mib_s": 61.2513, "peak_rss_kib": 12364.0}}
+{"workload": "latency 64 B request", "trial": 2, "arguments": ["latency"], "record": {"rtt_p50_us": 45.98, "rtt_p99_us": 63.906, "peak_rss_kib": 11908.0}}

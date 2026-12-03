@@ -1,5 +1,6 @@
 #include "quic/native/wire.hpp"
 
+#include <array>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -179,5 +180,31 @@ TEST_CASE("native QUIC decodes core frame types with exact field boundaries")
         CHECK(r.varint() == n);
     }
     CHECK_THROWS_AS(varint(numbers, maximum + 1), std::length_error);
+}
+
+TEST_CASE("QUIC protection authenticates a long header and can open again after a bad tag")
+{
+    using pace::crypto::cipher;
+    using pace::crypto::direction;
+    std::array<std::uint8_t, 32> secret{};
+    for (auto algorithm : {cipher::aes_128_gcm, cipher::chacha20_poly1305})
+    {
+        protection tx(v1, algorithm, direction::encrypt, secret, secret);
+        protection rx(v1, algorithm, direction::decrypt, secret, secret);
+        constexpr std::size_t offset = 300;
+        buffer header(offset, 0x17);
+        header.front() = 0xc0;
+        integer(header, 1, 255);
+        const buffer payload{1, 2, 3};
+        const auto packet = tx.seal(std::move(header), payload, 255);
+        auto damaged = packet;
+        damaged[offset - 1] ^= 1;
+        CHECK_FALSE(rx.open(damaged, offset, 255));
+        const auto plain = rx.open(packet, offset, 255);
+        REQUIRE(plain);
+        CHECK(plain->payload == payload);
+        CHECK(plain->flags == 0xc0);
+        CHECK(plain->number == 255);
+    }
 }
 } // namespace

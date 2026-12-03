@@ -1,6 +1,7 @@
 #include "quic/native/wire.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 
 namespace pace::quic::wire
@@ -48,9 +49,10 @@ void varint(buffer& out, std::uint64_t value)
     {
         throw std::length_error("QUIC integer exceeds 62 bits");
     }
-    const unsigned tag = value < 64 ? 0 : value < 16384 ? 1 : value < (1U << 30) ? 2 : 3;
+    const auto width = varint_width(value);
+    const auto tag = std::countr_zero(width);
     const auto pos = out.size();
-    integer(out, 1U << tag, value);
+    integer(out, width, value);
     out[pos] |= static_cast<std::uint8_t>(tag << 6);
 }
 
@@ -116,20 +118,23 @@ header inspect(bytes datagram, std::size_t short_cid_size)
     return h;
 }
 
-buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source)
+buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source, std::size_t tail_capacity)
 {
     if (destination.size() > 255 || source.size() > 255)
     {
         throw std::invalid_argument("invalid CID length");
     }
+    buffer out;
     if (type == kind::application)
     {
-        buffer out{0x40};
+        out.reserve(1 + destination.size() + tail_capacity);
+        out.push_back(0x40);
         append(out, destination);
         return out;
     }
     const auto code = (static_cast<unsigned>(type) + (version == v2 ? 1 : 0)) & 3;
-    buffer out{static_cast<std::uint8_t>(0xc0 | (code << 4))};
+    out.reserve(7 + destination.size() + source.size() + tail_capacity);
+    out.push_back(static_cast<std::uint8_t>(0xc0 | (code << 4)));
     integer(out, 4, version);
     integer(out, 1, destination.size());
     append(out, destination);

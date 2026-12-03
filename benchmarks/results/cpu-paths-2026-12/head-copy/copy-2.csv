@@ -1,0 +1,6 @@
+allocations,2,2
+copy,2,65536,59.459,202752
+allocations,8,4
+copy,8,65536,267.509,2973696
+allocations,64,60
+copy,64,65536,2858.78,2433024

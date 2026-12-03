@@ -1,0 +1,4 @@
+operation,size,iterations,ns_per_operation,checksum
+http1-fields,2,65536,133.494,202752
+http1-fields,8,65536,646.845,2973696
+http1-fields,64,65536,7517.92,2433024

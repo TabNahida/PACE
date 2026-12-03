@@ -89,6 +89,18 @@ coordinator and the server share one machine's cores: this measures the executio
 Starting the reactors takes 0.02–0.10 ms and shutting them down 0.13–0.18 ms for 1 to 8 workers, the same in every
 mode ([lifecycle table](../../benchmarks/results/baseline-0.6.1-macos-arm64/scaling.md)).
 
+## Task allocation and CPU scheduling
+
+A running context can reuse coroutine frames in size classes up to 4 KiB. The thread running the context
+retains at most 128 KiB of freed frames and releases them as `run()` exits. Sanitizer builds use the standard
+allocator. The [CPU path study](../../benchmarks/results/cpu-paths-2026-12/README.md) measures the cost of
+creating and completing tasks inside a context and the allocation overhead outside it.
+
+The scheduling prototype uses four workers and hashes request bodies after partitioning them by producer.
+The workers can claim batches of plain hashing requests from another partition. A PACE coroutine and its
+associated socket, cancellation and completion state stay on their original context.
+[Scheduling results](../../benchmarks/results/cpu-paths-2026-12/README.md#cpu-work-stealing)
+
 ## Reproduce
 
 ```sh

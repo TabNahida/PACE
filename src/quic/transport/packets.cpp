@@ -84,36 +84,21 @@ bool connection_state::send_packet(
         probe = &*responding;
         probe_cid = peer_ids.at(candidate->cid).id;
     }
-    auto header =
-        wire::prefix(level, level == kind::early ? chosen : version, probe ? probe_cid : bytes(destination), source);
-    header[0] |= 3; // Four packet-number octets leave room for a header-protection sample even for PING.
-    if (level == kind::application && sent_phase)
-    {
-        header[0] |= 4;
-    }
-    if (remote.grease && (level == kind::application || level == kind::handshake))
-    {
-        std::array<std::uint8_t, 1> bit{};
-        crypto::random_bytes(bit);
-        header[0] ^= bit.front() & 0x40;
-    }
-    if (level == kind::initial)
-    {
-        wire::vector(header, token);
-    }
-    buffer body(payload.begin(), payload.end());
-    bool includes_ack = false;
+    const auto destination_id = probe ? probe_cid : bytes(destination);
+    const auto token_size = level == kind::initial ? wire::varint_width(token.size()) + token.size() : 0;
+    const auto prefix_size = destination_id.size() + (level == kind::application ? 1 : 7 + source.size()) + token_size;
+
+    buffer piggybacked_ack;
     if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
     {
         // Repeat the current ACK with handshake data. Losing an ACK-only datagram
         // must not deprive a peer that received our TLS flight of an RTT sample.
         auto ack = s.ack_frame(clock::now());
         constexpr std::size_t overhead = 2 + 4 + 16; // length, packet number, AEAD tag
-        const auto with_ack = header.size() + overhead + body.size() + ack.size();
+        const auto with_ack = prefix_size + overhead + payload.size() + ack.size();
         if (with_ack <= base_mtu && (!server() || address_valid || sent_bytes + with_ack <= 3 * received_bytes))
         {
-            wire::append(body, ack);
-            includes_ack = true;
+            piggybacked_ack = std::move(ack);
         }
     }
     else if (
@@ -125,26 +110,24 @@ bool connection_state::send_packet(
         // frame without a length runs to the end of the packet, so it never carries one.
         auto ack = s.ack_frame(clock::now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
         constexpr std::size_t overhead = 4 + 16; // packet number, AEAD tag
-        if (header.size() + overhead + body.size() + ack.size() <= send_mtu(0))
+        if (prefix_size + overhead + payload.size() + ack.size() <= send_mtu(0))
         {
-            wire::append(body, ack);
-            includes_ack = true;
+            piggybacked_ack = std::move(ack);
         }
     }
+    const bool includes_ack = !piggybacked_ack.empty();
+    auto body_size = payload.size() + piggybacked_ack.size();
     if (level == kind::initial && (!server() || content))
     {
-        const auto overhead = header.size() + 2 + 4 + 16;
-        if (overhead < base_mtu && body.size() < base_mtu - overhead)
+        const auto overhead = prefix_size + 2 + 4 + 16;
+        if (overhead < base_mtu && body_size < base_mtu - overhead)
         {
-            body.resize(base_mtu - overhead);
+            body_size = base_mtu - overhead;
         }
     }
-    if (level != kind::application)
-    {
-        wire::varint(header, 4 + body.size() + 16);
-    }
-    wire::integer(header, 4, s.next);
-    const auto size = header.size() + body.size() + 16;
+    const auto protected_size = 4 + body_size + 16;
+    const auto length_size = level == kind::application ? 0U : wire::varint_width(protected_size);
+    const auto size = prefix_size + length_size + protected_size;
     if (server() && !address_valid && sent_bytes + size > 3 * received_bytes)
     {
         return false;
@@ -163,8 +146,48 @@ bool connection_state::send_packet(
     {
         candidate->sent += size;
     }
+    auto packet = wire::prefix(
+        level,
+        level == kind::early ? chosen : version,
+        destination_id,
+        source,
+        token_size + length_size + protected_size
+    );
+    packet.front() |= 3; // Four packet-number octets leave room for a header-protection sample even for PING.
+    if (level == kind::application && sent_phase)
+    {
+        packet.front() |= 4;
+    }
+    if (remote.grease && (level == kind::application || level == kind::handshake))
+    {
+        std::array<std::uint8_t, 1> bit{};
+        crypto::random_bytes(bit);
+        packet.front() ^= bit.front() & 0x40;
+    }
+    if (level == kind::initial)
+    {
+        wire::vector(packet, token);
+    }
+    if (length_size)
+    {
+        wire::varint(packet, protected_size);
+    }
     const auto pn = s.next++;
-    auto packet = tx->seal(std::move(header), body, pn, path_id);
+    wire::integer(packet, 4, pn);
+    const auto header_size = packet.size();
+    wire::append(packet, payload);
+    wire::append(packet, piggybacked_ack);
+    packet.resize(size); // Append Initial padding and the tag slot.
+    buffer traced_body;
+    if constexpr (tracing)
+    {
+        if (log)
+        {
+            const auto body = bytes(packet).subspan(header_size, body_size);
+            traced_body.assign(body.begin(), body.end());
+        }
+    }
+    tx->seal(packet, header_size, pn, path_id);
     if (level == kind::application)
     {
         ++tx_generation_count;
@@ -220,7 +243,17 @@ bool connection_state::send_packet(
         {
             if (queued_packet)
             {
-                log->packet("packet_sent", level, pn, size, body, {}, tuple, purpose == packet_probe::mtu, path_id);
+                log->packet(
+                    "packet_sent",
+                    level,
+                    pn,
+                    size,
+                    traced_body,
+                    {},
+                    tuple,
+                    purpose == packet_probe::mtu,
+                    path_id
+                );
             }
             else
             {

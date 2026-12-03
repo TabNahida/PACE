@@ -1,0 +1,6 @@
+allocations,2,1
+borrow,2,65536,46.0243,202752
+allocations,8,3
+borrow,8,65536,243.823,2973696
+allocations,64,59
+borrow,64,65536,2800.52,2433024

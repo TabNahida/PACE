@@ -81,16 +81,27 @@ crypto::buffer expand_label(
     {
         throw std::invalid_argument("invalid TLS HKDF label");
     }
-    crypto::buffer info{
-        static_cast<std::uint8_t>(length >> 8),
-        static_cast<std::uint8_t>(length),
-        static_cast<std::uint8_t>(prefix.size() + label.size())
-    };
-    info.insert(info.end(), prefix.begin(), prefix.end());
-    info.insert(info.end(), label.begin(), label.end());
-    info.push_back(static_cast<std::uint8_t>(context.size()));
-    info.insert(info.end(), context.begin(), context.end());
-    return crypto::hkdf_expand(algorithm, secret, info, length);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): only the written prefix is passed to the provider.
+    std::array<std::uint8_t, 2 + 1 + 255 + 1 + 255 + 1> info;
+    info[0] = static_cast<std::uint8_t>(length >> 8);
+    info[1] = static_cast<std::uint8_t>(length);
+    info[2] = static_cast<std::uint8_t>(prefix.size() + label.size());
+    auto* end = std::ranges::copy(prefix, info.data() + 3).out;
+    end = std::ranges::copy(label, end).out;
+    *end++ = static_cast<std::uint8_t>(context.size());
+    end = std::ranges::copy(context, end).out;
+    const auto encoded = crypto::bytes(info.data(), static_cast<std::size_t>(end - info.data()));
+    const auto digest_size = crypto::hash_size(algorithm);
+    if (length > 0 && length <= digest_size && secret.size() == digest_size)
+    {
+        // RFC 5869 T(1) uses an empty previous block and appends the counter to info.
+        *end = 1;
+        auto result = crypto::hmac(algorithm, secret, crypto::bytes(info.data(), encoded.size() + 1));
+        crypto::erase(std::span(result).subspan(length));
+        result.resize(length);
+        return result;
+    }
+    return crypto::hkdf_expand(algorithm, secret, encoded, length);
 }
 
 record_protection::record_protection(

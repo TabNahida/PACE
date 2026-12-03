@@ -1,7 +1,9 @@
 #include "http/field_compression.hpp"
 
+#include <algorithm>
 #include <array>
 #include <limits>
+#include <utility>
 
 namespace pace::http::compression
 {
@@ -89,46 +91,81 @@ constexpr auto make_huffman_tree()
 
 constexpr auto huffman_tree = make_huffman_tree();
 
-struct huffman_step
+// A complete binary tree with 257 leaves has 256 internal states. Leaves
+// immediately emit a symbol and return to the root.
+constexpr auto state_ids = []
 {
-    std::uint16_t next = 0;
-    std::int16_t symbol = -1;
-};
-
-constexpr auto huffman_steps()
-{
-    std::array<std::array<huffman_step, 16>, huffman_tree.size()> transitions{};
+    std::array<std::uint8_t, huffman_tree.size()> result{};
+    unsigned next = 0;
     for (std::size_t node = 0; node < huffman_tree.size(); ++node)
     {
-        for (unsigned nibble = 0; nibble < 16; ++nibble)
+        if (huffman_tree[node].symbol < 0)
         {
-            auto next = static_cast<unsigned>(node);
-            int symbol = -1;
-            for (unsigned bit = 4; bit > 0; --bit)
-            {
-                next = huffman_tree[next].next[(nibble >> (bit - 1)) & 1];
-                if (const auto decoded = huffman_tree[next].symbol; decoded >= 0)
-                {
-                    // The shortest code is five bits, so one nibble emits at most one symbol.
-                    symbol = decoded;
-                    next = 0;
-                }
-            }
-            transitions[node][nibble] = {static_cast<std::uint16_t>(next), static_cast<std::int16_t>(symbol)};
+            result[node] = static_cast<std::uint8_t>(next++);
         }
     }
-    return transitions;
-}
+    return result;
+}();
 
-constexpr auto transitions = huffman_steps();
+constexpr auto state_nodes = []
+{
+    std::array<unsigned, 256> result{};
+    for (unsigned node = 0; node < huffman_tree.size(); ++node)
+    {
+        if (huffman_tree[node].symbol < 0)
+        {
+            result[state_ids[node]] = node;
+        }
+    }
+    return result;
+}();
+
+struct huffman_step
+{
+    std::uint8_t next{};
+    std::uint8_t count{};
+    std::array<char, 2> symbols{};
+};
+
+template <std::size_t state>
+constexpr auto huffman_row = []
+{
+    std::array<huffman_step, 256> row{};
+    for (unsigned byte = 0; byte < row.size(); ++byte)
+    {
+        auto node = state_nodes[state];
+        auto& step = row[byte];
+        for (unsigned bit = 8; bit > 0; --bit)
+        {
+            node = huffman_tree[node].next[(byte >> (bit - 1)) & 1];
+            const auto symbol = huffman_tree[node].symbol;
+            if (symbol == 256)
+            {
+                step.count = 3;
+                break;
+            }
+            if (symbol >= 0)
+            {
+                // The shortest code is five bits, so at most two symbols fit.
+                step.symbols[step.count++] = static_cast<char>(symbol);
+                node = 0;
+            }
+        }
+        step.next = state_ids[node];
+    }
+    return row;
+}();
+
+constexpr auto transitions = []<std::size_t... states>(std::index_sequence<states...>)
+{ return std::array{huffman_row<states>...}; }(std::make_index_sequence<state_nodes.size()>{});
 
 constexpr auto valid_padding = []
 {
-    std::array<bool, huffman_tree.size()> result{};
+    std::array<bool, state_nodes.size()> result{};
     unsigned node = 0;
     for (unsigned bits = 0; bits <= 7; ++bits)
     {
-        result[node] = true;
+        result[state_ids[node]] = true;
         node = huffman_tree[node].next[1];
     }
     return result;
@@ -137,34 +174,27 @@ constexpr auto valid_padding = []
 
 string_error decode_huffman(std::string_view input, std::string* output, std::size_t& size, std::size_t limit)
 {
-    unsigned node = 0;
+    unsigned state = 0;
     for (unsigned char byte : input)
     {
-        const auto first = transitions[node][byte >> 4];
-        const auto second = transitions[first.next][byte & 15U];
-        node = second.next;
-        for (const auto step : {first, second})
+        const auto step = transitions[state][byte];
+        state = step.next;
+        if (step.count > step.symbols.size())
         {
-            if (step.symbol < 0)
-            {
-                continue;
-            }
-            if (step.symbol == 256)
-            {
-                return string_error::invalid_encoding;
-            }
-            if (size == limit)
-            {
-                return string_error::header_limit;
-            }
-            ++size;
-            if (output)
-            {
-                output->push_back(static_cast<char>(step.symbol));
-            }
+            return string_error::invalid_encoding;
+        }
+        const auto count = std::min<std::size_t>(step.count, limit - size);
+        size += count;
+        if (output && count)
+        {
+            output->append(step.symbols.data(), count);
+        }
+        if (count != step.count)
+        {
+            return string_error::header_limit;
         }
     }
-    return valid_padding[node] ? string_error::none : string_error::invalid_encoding;
+    return valid_padding[state] ? string_error::none : string_error::invalid_encoding;
 }
 
 void write_integer(std::string& output, std::uint64_t value, unsigned prefix, unsigned type)

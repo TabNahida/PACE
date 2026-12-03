@@ -1,0 +1,28 @@
+{
+  "measured_at": "2026-12-03T01:00:38+00:00",
+  "parent_revision": "ddb6d58fa5069424f6ea56ec0acdabbd281d2f00",
+  "provider": "openssl",
+  "host": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.9.6",
+    "logical_cpus": 12,
+    "details": [],
+    "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "suite": "all",
+  "repeats": 3,
+  "execution_order": "parent, candidate, libssl if provided; reverse on even trials",
+  "seconds_between_tls_probes": 3.0,
+  "executable_sha256": {
+    "micro": {
+      "parent": "dd6fc639747fbe1d77275d1fd6e174f621fcfe7efafd877eeeb2f020f1766d19",
+      "candidate": "dd6fc639747fbe1d77275d1fd6e174f621fcfe7efafd877eeeb2f020f1766d19"
+    },
+    "tls": {
+      "parent": "8a09a2637502d8d260ce0abeeb71ed64850bc67f41732f4d8ee3faa65e39806b",
+      "candidate": "d07161f54021a3e38c5281fbd351e406e8c2b85ce8fbf13f7424cca430caec4c",
+      "libssl": "96d9298994c61e5c31f6f5a4a221f6d50c1a3609552b51486acb7579eae850bd"
+    }
+  }
+}

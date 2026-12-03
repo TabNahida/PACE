@@ -1,0 +1,59 @@
+workload,variant,median,min,max,samples
+http1-fields / 2,parent,41.6069,39.1197,100.873,5
+http1-fields / 2,candidate,41.1377,37.1265,144.414,5
+http1-fields / 8,parent,249.065,223.956,496.56,5
+http1-fields / 8,candidate,195.234,187.386,440.975,5
+http1-fields / 64,parent,2718.27,2631.43,2981.34,5
+http1-fields / 64,candidate,2132.22,1998.87,2272.13,5
+in-context-task-chain / 1,parent,33.7157,32.4238,42.7783,5
+in-context-task-chain / 1,candidate,14.3633,13.9508,15.8006,5
+in-context-task-chain / 4,parent,84.645,80.4963,88.3497,5
+in-context-task-chain / 4,candidate,38.2573,35.3505,39.8254,5
+huffman-decode / 15,parent,20.6407,20.1855,26.9432,5
+huffman-decode / 15,candidate,18.2387,17.8986,21.56,5
+huffman-count / 15,parent,10.0594,9.67152,10.2088,5
+huffman-count / 15,candidate,7.33122,6.47099,7.62241,5
+huffman-decode / 97,parent,214.668,211.046,218.781,5
+huffman-decode / 97,candidate,137.379,130.365,155.901,5
+huffman-count / 97,parent,185.355,177.383,201.692,5
+huffman-count / 97,candidate,99.3067,98.0358,100.903,5
+huffman-decode / 299,parent,632.725,550.877,644.577,5
+huffman-decode / 299,candidate,362.864,347.85,431.432,5
+huffman-count / 299,parent,375.02,284.785,467.811,5
+huffman-count / 299,candidate,291.789,285.784,294.749,5
+tls-aes128-seal-open / 64,parent,125.605,121.553,145.229,5
+tls-aes128-seal-open / 64,candidate,126.183,125.263,127.729,5
+tls-aes128-seal-open / 1024,parent,303.244,297.112,323.505,5
+tls-aes128-seal-open / 1024,candidate,304.661,302.397,307.023,5
+tls-aes128-seal-open / 16384,parent,2994.65,2964.78,3218.91,5
+tls-aes128-seal-open / 16384,candidate,2966.46,2962.4,3013.63,5
+tls-chacha20-seal-open / 64,parent,534.615,524.282,543.981,5
+tls-chacha20-seal-open / 64,candidate,536.213,532.121,550.819,5
+tls-chacha20-seal-open / 1024,parent,1609.27,1592.98,1625.25,5
+tls-chacha20-seal-open / 1024,candidate,1599.35,1590.68,1640.46,5
+tls-chacha20-seal-open / 16384,parent,20133.9,20046.7,20869.5,5
+tls-chacha20-seal-open / 16384,candidate,20148.8,19923.3,20361.2,5
+quic-aes128-seal-open / 1,parent,363.905,360.324,397.019,5
+quic-aes128-seal-open / 1,candidate,327.199,323.366,331.251,5
+quic-aes128-seal-open / 3,parent,718.985,706.666,784.491,5
+quic-aes128-seal-open / 3,candidate,632.399,629.612,639.382,5
+localhost / X25519 / TLS_AES_128_GCM_SHA256 / full,parent,4071.73,3793.91,4680.77,5
+localhost / X25519 / TLS_AES_128_GCM_SHA256 / full,candidate,3925.91,3784.49,4680.14,5
+localhost / X25519 / TLS_AES_128_GCM_SHA256 / resumed,parent,7044.77,6703.9,7208.1,5
+localhost / X25519 / TLS_AES_128_GCM_SHA256 / resumed,candidate,7139.15,7047.18,7659.75,5
+localhost / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / full,parent,4605.79,4549.53,4641.98,5
+localhost / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / full,candidate,4646.23,4427.12,4668.15,5
+localhost / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / resumed,parent,5855.65,5772.88,6091.29,5
+localhost / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / resumed,candidate,6094.28,5885.65,6099.8,5
+rsa / X25519 / TLS_AES_128_GCM_SHA256 / full,parent,2406.11,2390.61,2437.41,5
+rsa / X25519 / TLS_AES_128_GCM_SHA256 / full,candidate,2415.25,2363.02,2453.74,5
+rsa / X25519 / TLS_AES_128_GCM_SHA256 / resumed,parent,6916.42,6842.63,7237.01,5
+rsa / X25519 / TLS_AES_128_GCM_SHA256 / resumed,candidate,7201.43,7015.02,7265.4,5
+rsa / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / full,parent,2250.28,2216.6,2298.18,5
+rsa / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / full,candidate,2272.66,2262.26,2300.6,5
+rsa / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / resumed,parent,5789.33,5762.99,6018.74,5
+rsa / X25519MLKEM768 / TLS_AES_128_GCM_SHA256 / resumed,candidate,5977.02,5817.48,6119.23,5
+localhost / X25519 / TLS_AES_128_GCM_SHA256 / bulk,parent,2599.57,2292.95,2622.22,5
+localhost / X25519 / TLS_AES_128_GCM_SHA256 / bulk,candidate,2597.75,2543.15,2649.16,5
+localhost / X25519 / TLS_CHACHA20_POLY1305_SHA256 / bulk,parent,674.777,670.4,678.732,5
+localhost / X25519 / TLS_CHACHA20_POLY1305_SHA256 / bulk,candidate,676.281,662.364,679.585,5

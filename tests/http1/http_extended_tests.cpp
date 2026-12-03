@@ -1,6 +1,7 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
+#include "http1/header_scan.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -2394,4 +2395,29 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
             );
         }
     );
+}
+
+TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector boundaries")
+{
+    using namespace pace::http::header_scan;
+    for (std::size_t offset = 0; offset < 48; ++offset)
+    {
+        for (unsigned byte = 0; byte < 256; ++byte)
+        {
+            std::string value(64, 'x');
+            value[offset] = static_cast<char>(byte);
+            CHECK(valid_value(value) == valid_value_scalar(value));
+            value.resize(offset + 1);
+            CHECK(valid_value(value) == valid_value_scalar(value));
+        }
+        std::string head(offset, '\r');
+        head.append("\r\n");
+        CHECK(find_crlf(head) == head.find("\r\n"));
+        head.append(64, 'x');
+        head.append("\r\n");
+        CHECK(find_crlf(head) == head.find("\r\n"));
+        head[offset + 1] = ' ';
+        CHECK(find_crlf(head) == head.find("\r\n"));
+    }
+    CHECK(find_crlf(std::string(64, '\r')) == std::string_view::npos);
 }

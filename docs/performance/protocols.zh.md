@@ -1,4 +1,4 @@
-<!-- source-hash: 0ed59eed35d9 -->
+<!-- source-hash: 3f7a22b77a6c -->
 # HTTP 与 WebSocket 性能调查
 
 [English](protocols.md) · [性能](README.zh.md) · [CI 架构覆盖](../contributing/ci.zh.md)
@@ -6,6 +6,10 @@
 这些测量都在本地 Linux 上进行。HTTP/1 和 WebSocket 是拿 PACE 与它自己 v0.1.1 的行为作比较；
 HTTP/2 和 HTTP/3 实验则是在同一个更新后的二进制中比较不同的处理函数（handler）上限。
 较早的 TCP Asio/libuv 对比并不能说明 HTTP 或 WebSocket 的性能排名。远程 CI 检查的是功能和可移植性。
+
+[12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)单独测量 HTTP/1 头部字段解析、
+HPACK 与 QPACK 共用的 Huffman 解码器以及 TLS、QUIC 保护。报告也将 TLS 完整握手、恢复握手和大块传输与父版本
+及历史 libssl 探测程序对比。
 
 ## HTTP/1 响应完成
 

@@ -1,0 +1,26 @@
+--- a/src/http1/http1.cpp
++++ b/src/http1/http1.cpp
+@@ -198,6 +198,10 @@
+     return {std::string(name), std::string(value)};
+ }
+ 
++} // namespace
++
++namespace header_scan
++{
+ void parse_fields(header_map& fields, std::string_view text, std::size_t maximum)
+ {
+     // Count delimiters once instead of repeatedly growing and moving owned fields.
+@@ -217,6 +221,12 @@
+         text.remove_prefix(end + 2);
+     }
+ }
++
++} // namespace header_scan
++
++namespace
++{
++using header_scan::parse_fields;
+ 
+ framing parse_framing(
+     const header_map& fields,

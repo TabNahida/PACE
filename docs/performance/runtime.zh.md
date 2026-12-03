@@ -1,4 +1,4 @@
-<!-- source-hash: b96f4edeb9c0 -->
+<!-- source-hash: 3061ad1555da -->
 # 运行时与网络热路径
 
 [English](runtime.md) · [性能](README.zh.md)
@@ -86,6 +86,17 @@
 三种模式的开销相同。吞吐量在两个工作线程之后不再增长，是因为 8 个客户端、协调程序和服务器共用同一台机器的核心：
 这里测量的是执行模式，而不是服务器容量。对于 1 到 8 个工作线程，启动反应器需要 0.02–0.10 ms，关闭需要
 0.13–0.18 ms，各模式相同（[生命周期表](../../benchmarks/results/baseline-0.6.1-macos-arm64/scaling.md)）。
+
+## 任务分配与 CPU 调度
+
+正在运行的 context 可按大小复用不超过 4 KiB 的协程帧。运行 context 的线程最多保留 128 KiB 已释放的帧，
+在 `run()` 退出时交还。Sanitizer 构建使用标准分配器。
+[CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)分别记录了 context 内任务创建和完成的开销，
+以及 context 外的分配开销。
+
+调度原型按生产者对请求体分组，由四个工作线程计算哈希。线程可以从其他分组领取一批普通的哈希任务。
+PACE 协程及其 socket、取消和完成状态仍留在原 context。
+[调度结果](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)
 
 ## 复现
 
