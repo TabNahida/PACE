@@ -1,0 +1,2 @@
+{"workload": "relay-copy", "trial": 0, "arguments": ["relay-copy", "1024"], "record": {"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 536.247, "validated": true}}
+{"workload": "relay-splice", "trial": 0, "arguments": ["relay-splice", "1024"], "record": {"backend": "io_uring", "workload": "relay-splice", "iterations": 1024, "mib_per_s": 1011.48, "validated": true}}

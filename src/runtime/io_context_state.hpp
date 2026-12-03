@@ -4,6 +4,7 @@
 #include <pace/runtime/io_context.hpp>
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
+#include "runtime/socket_io.hpp"
 
 #include <algorithm>
 #include <array>
@@ -236,10 +237,12 @@ struct io_context::implementation
 {
     pace::poller poller;
     const bool persistent_interests;
+    const bool completion_io;
 
     explicit implementation(io_backend backend)
         : poller(pace::poller::supports_persistent, backend)
         , persistent_interests(poller.persistent())
+        , completion_io(poller.completion_io())
     {
     }
 
@@ -326,6 +329,8 @@ struct io_context::implementation
     };
 
     std::unordered_map<const void*, service> services;
+
+    std::unordered_multimap<native_socket_type, socket_io*> socket_operations;
 
     struct fd_state
     {

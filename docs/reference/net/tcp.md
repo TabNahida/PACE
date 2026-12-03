@@ -280,10 +280,11 @@ when the peer still has unread request bytes in flight, which would otherwise ma
 void close() noexcept;
 ```
 
-Cancels the stream's pending waits and closes the native handle. `is_open()` becomes `false`. A pending
-`write_all()` reports `std::errc::operation_canceled` even when socket readiness has already queued the write
-to resume. Other suspended operations can report `operation_canceled` or `bad_file_descriptor`. Keep the
-`stream` alive until they finish. Repeated calls are safe. Destruction calls `close()`.
+Marks the stream closed and cancels pending operations. `is_open()` becomes `false`. Completion backends release
+the native handle after its final completion. A pending `write_all()` reports `std::errc::operation_canceled` even
+when socket readiness has already queued the write to resume. Other suspended operations can report
+`operation_canceled` or `bad_file_descriptor`. Keep the `stream` alive until they finish. Repeated calls are safe.
+Destruction calls `close()`.
 
 #### Accessors
 

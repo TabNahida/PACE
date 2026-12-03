@@ -43,8 +43,20 @@ poller::poller(bool persistent, io_backend selected)
     }
     if (selected == io_backend::io_uring)
     {
+#if defined(__linux__) && defined(PACE_HAS_IO_URING)
+        try
+        {
+            impl_->backend = make_uring_poller();
+            return;
+        }
+        catch (const std::system_error&)
+        {
+            selected = io_backend::epoll;
+        }
+#else
         impl_->backend = make_uring_poller();
         return;
+#endif
     }
     if (selected == io_backend::iocp)
     {
@@ -107,6 +119,21 @@ std::size_t poller::wait(std::span<poll_event> events, int timeout_ms)
 void poller::wake() noexcept
 {
     impl_->backend->wake();
+}
+
+bool poller::completion_io() const noexcept
+{
+    return impl_->backend->completion_io();
+}
+
+bool poller::submit(socket_io& operation)
+{
+    return impl_->backend->submit(operation);
+}
+
+void poller::cancel(socket_io& operation) noexcept
+{
+    impl_->backend->cancel(operation);
 }
 
 bool poller::persistent() const noexcept

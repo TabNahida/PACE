@@ -587,7 +587,10 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   `std::logic_error`.
 - Distinct streams progress independently and concurrently. All connections of a listener, and all streams of
   a connection, share one UDP socket.
-- QUIC is driven by PACE UDP readiness and cancellable `io_context` timers, with no polling thread.
+- QUIC uses PACE UDP and cancellable `io_context` timers. On Linux, native UDP ports batch packets with
+  `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. Segmentation groups equal-size packets
+  with the same peer, source and ECN marking, within the path's packet size. PMTU probes travel individually.
+  Use `PACE_QUIC_UDP=mmsg` for only batching or `PACE_QUIC_UDP=single` for per-datagram I/O.
   Library callbacks never resume application code directly: continuations are queued on the context.
 
 ## Lifetime and ownership

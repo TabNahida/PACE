@@ -34,6 +34,11 @@ namespace pace::net
 struct proxy_policy;
 } // namespace pace::net
 
+namespace pace::tls
+{
+class stream;
+} // namespace pace::tls
+
 namespace pace::tcp
 {
 /// A TCP address: numeric, unbracketed IPv4/IPv6 (resolve host names through pace::dns) and a port.
@@ -174,19 +179,23 @@ private:
         std::span<const std::byte> first_write = {}
     );
     friend task<std::string> async_exchange(endpoint, std::string, std::size_t, client_options);
+    task<std::size_t> read_interruptible(std::span<std::byte> buffer);
     template <bool Report>
-    task<result_access::value<Report, std::size_t>> read_impl(std::span<std::byte> buffer);
+    task<result_access::value<Report, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
     template <bool Report>
     task<result_access::value<Report, void>> write_impl(std::span<const std::byte> bytes);
     friend class listener;
+    friend class pace::tls::stream;
     friend struct net::proxy_policy;
     friend struct splice_access;
     // A short read commonly drains a socket. Wait for level readiness before
     // the next attempt instead of issuing a predictable failing recv syscall.
     bool read_may_be_ready_ = true;
+    bool prefetch_reads_ = false;
     stream(io_context& context, native_socket_type fd, address_family family) noexcept;
     io_context* context_;
     native_socket_type fd_ = invalid_socket;
+    bool adopted_ = false;
     address_family family_ = address_family::ipv4;
     bool automatic_family_ = true;
     bool connect_started_ = false;
@@ -268,6 +277,7 @@ private:
     listener(io_context& context, native_socket_type fd, address_family family) noexcept;
     io_context* context_;
     native_socket_type fd_ = invalid_socket;
+    bool adopted_ = false;
     address_family family_ = address_family::ipv4;
     unsigned accept_attempts_ = 0;
     cancellation_source* accept_backoff_ = nullptr;

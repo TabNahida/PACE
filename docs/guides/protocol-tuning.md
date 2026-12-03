@@ -31,6 +31,10 @@ use port zero and `local_endpoint()` in tests. Tune the backlog explicitly throu
 `tcp::listen_options`, not by adding a new loop for each connection.
 [TCP](../reference/net/tcp.md) · [UDP](../reference/net/udp.md) · [Cancellation](../tutorial/09-graceful-shutdown.md).
 
+For native QUIC on Linux, compare the default UDP batching and offload against
+`PACE_QUIC_UDP=mmsg` and `PACE_QUIC_UDP=single` using the same peers and path MTU.
+Keep the configured I/O backend in the benchmark record. [I/O backend settings](../reference/runtime/io-backends.md).
+
 ## DNS and TLS
 
 Reuse a `dns::resolver` on its context for concurrent lookups and cancel the outstanding queries with `cancel()`. The default cache belongs to the runtime or standalone context. Use `dns::options` to select servers, retries, the total deadline and the TTL cap. [DNS reference](../reference/dns/README.md).

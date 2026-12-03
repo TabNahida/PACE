@@ -1543,7 +1543,7 @@ struct reverse_proxy::implementation
     )
     {
         raw_connection raw(transport, pending);
-        (void)co_await pace::relay(downstream, raw, {.idle_timeout = idle_timeout});
+        (void)co_await pace::relay(downstream, raw, {.idle_timeout = idle_timeout, .splice = true});
     }
 
     task<upgrade_result> exchange_upgrade(

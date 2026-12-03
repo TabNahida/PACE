@@ -51,7 +51,7 @@ package("pace")
     add_configs("http3_backend", {description = "HTTP/3 engine.", default = "", values = {"", "native", "nghttp3"}})
     add_configs("crypto", {description = "Cryptographic provider.", default = "openssl", values = {"openssl", "aws-lc"}})
     add_configs("certificate_compression", {description = "Native TLS 1.3 certificate compression codec.", default = "none", values = {"none", "zlib", "brotli"}})
-    add_configs("uring", {description = "Linux io_uring readiness backend.", default = false, type = "boolean"})
+    add_configs("uring", {description = "Linux io_uring socket backend.", default = false, type = "boolean"})
     add_configs("modules", {description = "The C++20 named module (import pace).", default = false, type = "boolean"})
     add_configs("profiling", {description = "Intrusive per-thread stage timings.", default = false, type = "boolean"})
 

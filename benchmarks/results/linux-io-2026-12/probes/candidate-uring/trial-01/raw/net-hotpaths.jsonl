@@ -1,0 +1,3 @@
+{"workload": "poll-dense", "trial": 0, "arguments": ["poll-dense", "400"], "record": {"backend": "io_uring", "workload": "poll-dense", "iterations": 400, "ns_per_operation": 361.594}}
+{"workload": "poll-sparse", "trial": 0, "arguments": ["poll-sparse", "2500"], "record": {"backend": "io_uring", "workload": "poll-sparse", "iterations": 2500, "ns_per_operation": 986}}
+{"workload": "udp", "trial": 0, "arguments": ["udp", "800"], "record": {"backend": "io_uring", "workload": "udp", "iterations": 800, "ns_per_operation": 74666.2}}

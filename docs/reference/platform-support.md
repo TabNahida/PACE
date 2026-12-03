@@ -73,17 +73,18 @@ numbers come from local Linux measurements; see [performance](../performance/REA
 
 ## I/O backends
 
-Each `io_context` uses one readiness backend. With `io_backend::automatic` (the default) it picks:
+Each `io_context` uses one I/O backend. With `io_backend::automatic` (the default) it picks:
 
 | Platform | Automatic choice | Other choices |
 |:--|:--|:--|
 | Linux | epoll | io_uring, when built with `uring = true` |
 | macOS, FreeBSD | kqueue | — |
-| Windows, 64-bit | IOCP socket notifications (`ProcessSocketNotifications`) where Windows provides them, otherwise WSAPoll | WSAPoll |
+| Windows, 64-bit | Overlapped IOCP with socket notifications on supported builds, otherwise WSAPoll | WSAPoll |
 | Windows, 32-bit | WSAPoll | — |
 
 The `PACE_IO_BACKEND` environment variable or an explicit constructor argument selects a backend; asking for one
-the platform does not have throws `std::system_error` with `std::errc::not_supported`. See
+the build does not have throws `std::system_error` with `std::errc::not_supported`. On Linux, if ring
+setup fails in a build with io_uring, PACE selects epoll. See
 [I/O backends](runtime/io-backends.md) for the selection rules and each backend's limits.
 
 ## POSIX-only features

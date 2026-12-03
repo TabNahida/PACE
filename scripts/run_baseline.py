@@ -137,6 +137,17 @@ class Baseline:
         return self.trials("net-hotpaths", self.binary("pace_net_hotpaths"), workloads, ("ns_per_operation",),
                            parse=lambda text: [json.loads(text)])
 
+    def udp_throughput(self):
+        workloads = [(mode, (mode, "800" if self.quick else "16000"))
+                     for mode in ("udp-single", "udp-mmsg", "udp-offload")]
+        return self.trials("udp-throughput", self.binary("pace_socket_throughput"), workloads, ("mib_per_s",),
+                           parse=lambda text: [json.loads(text)])
+
+    def relay_throughput(self):
+        workloads = [(mode, (mode, "64" if self.quick else "1024")) for mode in ("relay-copy", "relay-splice")]
+        return self.trials("relay-throughput", self.binary("pace_socket_throughput"), workloads, ("mib_per_s",),
+                           parse=lambda text: [json.loads(text)])
+
     def router(self):
         workloads = [(f"{routes} routes", (str(routes), "200000")) for routes in (16, 1024)]
         return self.trials("router", self.binary("pace_router_bench"), workloads, ("ns_per_operation",),
@@ -221,7 +232,7 @@ class Baseline:
 
     SUITES = ("runtime_hotpaths", "net_hotpaths", "components", "router", "inbox_allocations", "tcp_echo",
               "scaling", "websocket", "http_close", "protocol_multiplex", "gateway_components", "quic_transport",
-              "http_gateway")
+              "http_gateway", "udp_throughput", "relay_throughput")
 
     # -- driver ------------------------------------------------------------------------------------------------
 

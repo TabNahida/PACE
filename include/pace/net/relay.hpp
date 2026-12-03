@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace pace::tls
 {
@@ -139,6 +140,25 @@ struct relay_access
         }
     }
 
+#if defined(__linux__)
+    template <class Stream>
+    static constexpr bool spliceable =
+        std::same_as<Stream, tcp::stream> || requires(Stream& stream) { stream.relay_socket(true); };
+
+    template <class Stream>
+    static tcp::stream* splice_socket(Stream& stream, [[maybe_unused]] bool reading) noexcept
+    {
+        if constexpr (std::same_as<Stream, tcp::stream>)
+        {
+            return &stream;
+        }
+        else
+        {
+            return stream.relay_socket(reading);
+        }
+    }
+#endif
+
     static pool& buffers(io_context& io)
     {
         static const auto key = std::make_shared<char>();
@@ -148,6 +168,7 @@ struct relay_access
 
 #if defined(__linux__)
 /// Implementation support. Returns false to finish via the copy loop.
+void relay_prefetch(tcp::stream&) noexcept;
 task<bool> relay_splice(tcp::stream&, tcp::stream&, std::uint64_t&, relay_access::state&);
 #endif
 
@@ -162,29 +183,51 @@ task<void> relay_direction_copy(
 )
 {
 #if defined(__linux__)
-    if constexpr (
-        std::same_as<From, tcp::stream> && std::same_as<To, tcp::stream>
-        && std::same_as<Observer, relay_access::no_observer>
-    )
-    {
-        if (state.options.splice && co_await relay_splice(from, to, transferred, state))
-        {
-            co_return;
-        }
-    }
+    constexpr bool spliceable = relay_access::spliceable<From> && relay_access::spliceable<To>
+                                && std::same_as<Observer, relay_access::no_observer>;
+    bool try_splice = state.options.splice && spliceable;
 #endif
-    relay_access::lease buffer(relay_access::buffers(state.io));
+    std::optional<relay_access::lease> buffer;
     std::size_t quantum = 0;
     for (;;)
     {
-        const auto count = co_await from.read_some(*buffer.data);
+#if defined(__linux__)
+        if constexpr (spliceable)
+        {
+            if (try_splice)
+            {
+                auto* source = relay_access::splice_socket(from, true);
+                auto* target = relay_access::splice_socket(to, false);
+                if (source && target)
+                {
+                    if (co_await relay_splice(*source, *target, transferred, state))
+                    {
+                        co_return;
+                    }
+                    try_splice = false;
+                }
+            }
+        }
+        if constexpr (relay_access::spliceable<From>)
+        {
+            if (auto* source = relay_access::splice_socket(from, true))
+            {
+                relay_prefetch(*source);
+            }
+        }
+#endif
+        if (!buffer)
+        {
+            buffer.emplace(relay_access::buffers(state.io));
+        }
+        const auto count = co_await from.read_some(*buffer->data);
         if (!count)
         {
             state.eof();
             co_await to.shutdown_write();
             co_return;
         }
-        if (count > buffer.data->size())
+        if (count > buffer->data->size())
         {
             throw std::length_error("relay read exceeded its buffer");
         }
@@ -193,7 +236,7 @@ task<void> relay_direction_copy(
         {
             co_await observer.before_write(direction, count);
         }
-        co_await to.write_all(std::span(*buffer.data).first(count));
+        co_await to.write_all(std::span(*buffer->data).first(count));
         transferred += count;
         state.progress();
         quantum += count;

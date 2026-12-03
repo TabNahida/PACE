@@ -1,0 +1,66 @@
+{
+  "host": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "logical_cpus": 16,
+    "details": [
+      "model name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+      "MemTotal:       32864284 kB"
+    ],
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
+  },
+  "variants": [
+    [
+      "parent-epoll",
+      "p9-4-parent",
+      "build/release",
+      "epoll",
+      "readiness",
+      "single",
+      "off"
+    ],
+    [
+      "parent-uring",
+      "p9-4-parent",
+      "build/release",
+      "io_uring",
+      "readiness",
+      "single",
+      "off"
+    ],
+    [
+      "candidate-epoll",
+      "p9-4-candidate",
+      "build/release",
+      "epoll",
+      "completion",
+      "offload",
+      "off"
+    ],
+    [
+      "candidate-uring",
+      "p9-4-candidate",
+      "build/release",
+      "io_uring",
+      "completion",
+      "offload",
+      "off"
+    ]
+  ],
+  "suites": [
+    "http_gateway"
+  ],
+  "load_limit": 3.0,
+  "repeats": 5,
+  "sources": {
+    "parent-epoll": null,
+    "parent-uring": null,
+    "candidate-epoll": null,
+    "candidate-uring": null
+  },
+  "gateway_origin": {
+    "binary": "$SOURCE/pace-0.6.1/build/baseline/linux/x86_64/release/pace_http_gateway",
+    "sha256": "d05be5359ec2ac36f68215532b2266639d5cceb07eb9130e32852df04e3745ae"
+  }
+}

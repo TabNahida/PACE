@@ -33,7 +33,7 @@ target("app")
 | `http3` | `false` | HTTP/3, enables QUIC |
 | `crypto` | `"openssl"` | `"openssl"` or `"aws-lc"` |
 | `certificate_compression` | `"none"` | `"zlib"` or `"brotli"` for TLS 1.3 |
-| `uring` | `false` | Linux io_uring readiness backend |
+| `uring` | `false` | Linux io_uring socket backend |
 | `modules` | `false` | C++ named modules |
 | `profiling` | `false` | Intrusive per-thread stage timings |
 
@@ -97,7 +97,7 @@ third-party library; each optional module adds only its own packages.
 | `--modules=y/n` | `n` | Build the C++ named modules (`pace_module`) |
 | `--sanitizers=y/n` | `n` | AddressSanitizer and UndefinedBehaviorSanitizer |
 | `--profiling=y/n` | `n` | Intrusive per-thread stage timings, for diagnostics only |
-| `--uring=y/n` | `n` | Linux io_uring readiness backend (liburing) |
+| `--uring=y/n` | `n` | Linux io_uring socket backend (liburing) |
 | `--fuzz=none/libfuzzer/replay` | `none` | Fuzz targets |
 | `--header_check=y/n` | `n` | Compile every public header on its own |
 

@@ -1,4 +1,4 @@
-<!-- source-hash: b33d31bedcc0 -->
+<!-- source-hash: b73333b692fb -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -216,7 +216,7 @@ void set_broadcast(bool enabled = true);
 
 #### `close` 与访问器
 
-`close()` 取消挂起的等待并关闭句柄；可重复调用，析构函数也会调用它。挂起的操作随后以 `std::system_error` 结束，
+`close()` 将套接字标记为关闭并取消挂起的操作。完成式后端在处理完最后一条完成通知后释放底层句柄。可重复调用，析构函数也会调用它。挂起的操作随后以 `std::system_error` 结束，
 因此在它们退出之前保持对象存活。`local_endpoint()` 返回绑定的地址和端口，套接字已关闭时抛出 `std::system_error`。
 `is_open()` 报告套接字是否拥有句柄，`native_handle()` 返回借用的原生套接字（不要关闭它或改变它的阻塞模式），
 `context()` 返回所属上下文。

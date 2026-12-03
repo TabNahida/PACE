@@ -1,5 +1,10 @@
 #pragma once
 
+#if defined(__APPLE__) && !defined(__APPLE_USE_RFC_3542)
+// The macOS SDK uses this feature macro to expose IPv6 ancillary data.
+#define __APPLE_USE_RFC_3542 // NOLINT(bugprone-reserved-identifier, readability-identifier-naming)
+#endif
+
 #include <pace/net/udp.hpp>
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
@@ -373,102 +378,106 @@ Function message_extension(native_socket_type fd, GUID id)
 }
 #endif
 
-int send_message(
-    native_socket_type fd,
-    net::socket_address& target,
-    std::span<const std::byte> bytes,
-    const packet_info& info
-)
+struct message_buffer
 {
     control_buffer control;
-    encode_control(control, info, target.family());
-    native_message msg{};
-    auto* data = const_cast<char*>(reinterpret_cast<const char*>(bytes.data()));
-    char empty = 0;
-    if (bytes.empty())
-    {
-        data = &empty;
-    }
+    native_message header{};
 #if defined(_WIN32)
-    WSABUF vector{static_cast<ULONG>(bytes.size()), data};
-    msg.name = target.data();
-    msg.namelen = target.length;
-    msg.lpBuffers = &vector;
-    msg.dwBufferCount = 1;
-    msg.Control = {
-        static_cast<ULONG>(control.used),
-        control.used ? reinterpret_cast<char*>(control.bytes.data()) : nullptr
-    };
-    DWORD count = 0;
-    return ::WSASendMsg(fd, &msg, 0, &count, nullptr, nullptr) == 0 ? static_cast<int>(count) : -1;
+    WSABUF vector{};
 #else
-    iovec vector{data, bytes.size()};
-    msg.msg_name = target.data();
-    msg.msg_namelen = target.length;
-    msg.msg_iov = &vector;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control.used ? control.bytes.data() : nullptr;
-    msg.msg_controllen = static_cast<socklen_t>(control.used);
-    return static_cast<int>(::sendmsg(fd, &msg, 0));
+    iovec vector{};
+#endif
+    char empty = 0;
+
+    void prepare(net::socket_address& address, void* data, std::size_t size, bool receive)
+    {
+        auto* storage = size ? static_cast<char*>(data) : &empty;
+        const auto controls = receive ? control.bytes.size() : control.used;
+#if defined(_WIN32)
+        vector = {static_cast<ULONG>(size), storage};
+        header.name = address.data();
+        header.namelen = address.length;
+        header.lpBuffers = &vector;
+        header.dwBufferCount = 1;
+        header.Control = {
+            static_cast<ULONG>(controls),
+            controls ? reinterpret_cast<char*>(control.bytes.data()) : nullptr
+        };
+#else
+        vector = {storage, size};
+        header.msg_name = address.data();
+        header.msg_namelen = address.length;
+        header.msg_iov = &vector;
+        header.msg_iovlen = 1;
+        header.msg_control = controls ? control.bytes.data() : nullptr;
+        header.msg_controllen = static_cast<socklen_t>(controls);
+#endif
+    }
+
+    void decode(net::socket_address& sender, bool& truncated, packet_info* info)
+    {
+#if defined(_WIN32)
+        const auto flags = header.dwFlags;
+        sender.length = header.namelen;
+#else
+        const auto flags = header.msg_flags;
+        sender.length = header.msg_namelen;
+#endif
+        truncated = (flags & MSG_TRUNC) != 0;
+        if (info)
+        {
+            if ((flags & MSG_CTRUNC) != 0)
+            {
+                throw std::system_error(std::make_error_code(std::errc::message_size), "truncated UDP control message");
+            }
+            *info = decode_control(header);
+        }
+    }
+};
+
+#if defined(_WIN32)
+LPFN_WSARECVMSG receive_extension(native_socket_type fd)
+{
+    // PACE UDP sockets use the base IP provider. A failed lookup is retried on the next call.
+    static const auto receive = message_extension<LPFN_WSARECVMSG>(fd, WSAID_WSARECVMSG);
+    return receive;
+}
+
+LPFN_WSASENDMSG send_extension(native_socket_type fd)
+{
+    static const auto send = message_extension<LPFN_WSASENDMSG>(fd, WSAID_WSASENDMSG);
+    return send;
+}
+#endif
+
+int send_message(native_socket_type fd, native_message& message)
+{
+#if defined(_WIN32)
+    DWORD count = 0;
+    return ::WSASendMsg(fd, &message, 0, &count, nullptr, nullptr) == 0 ? static_cast<int>(count) : -1;
+#else
+    return static_cast<int>(::sendmsg(fd, &message, 0));
 #endif
 }
 
-int receive_message(
-    native_socket_type fd,
-    net::socket_address& sender,
-    std::span<std::byte> bytes,
-    bool& truncated,
-    packet_info& info
-)
+int receive_message(native_socket_type fd, native_message& message, std::size_t capacity)
 {
-    control_buffer control;
-    native_message msg{};
 #if defined(_WIN32)
-    WSABUF vector{static_cast<ULONG>(bytes.size()), reinterpret_cast<char*>(bytes.data())};
-    msg.name = sender.data();
-    msg.namelen = sender.length;
-    msg.lpBuffers = &vector;
-    msg.dwBufferCount = 1;
-    msg.Control = {static_cast<ULONG>(control.bytes.size()), reinterpret_cast<char*>(control.bytes.data())};
     DWORD size = 0;
-    // WSARecvMsg is only reachable through the extension table. Every PACE UDP socket uses the base IP provider,
-    // so the first lookup serves the whole process; a failed lookup throws and is retried by the next call.
-    static const auto receive = message_extension<LPFN_WSARECVMSG>(fd, WSAID_WSARECVMSG);
-    if (receive(fd, &msg, &size, nullptr, nullptr) != 0)
+    if (receive_extension(fd)(fd, &message, &size, nullptr, nullptr) != 0)
     {
         if (WSAGetLastError() != WSAEMSGSIZE)
         {
             return -1;
         }
-        msg.dwFlags |= MSG_TRUNC;
-        size = static_cast<DWORD>(bytes.size());
+        message.dwFlags |= MSG_TRUNC;
+        size = static_cast<DWORD>(capacity);
     }
-    const auto flags = msg.dwFlags;
-    sender.length = msg.namelen;
-    const int count = static_cast<int>(size);
+    return static_cast<int>(size);
 #else
-    iovec vector{bytes.data(), bytes.size()};
-    msg.msg_name = sender.data();
-    msg.msg_namelen = sender.length;
-    msg.msg_iov = &vector;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control.bytes.data();
-    msg.msg_controllen = control.bytes.size();
-    const int count = static_cast<int>(::recvmsg(fd, &msg, 0));
-    if (count < 0)
-    {
-        return -1;
-    }
-    const int flags = msg.msg_flags;
-    sender.length = msg.msg_namelen;
+    (void)capacity;
+    return static_cast<int>(::recvmsg(fd, &message, 0));
 #endif
-    if ((flags & MSG_CTRUNC) != 0)
-    {
-        throw std::system_error(std::make_error_code(std::errc::message_size), "truncated UDP control message");
-    }
-    truncated = (flags & MSG_TRUNC) != 0;
-    info = decode_control(msg);
-    return count;
 }
 } // namespace
 } // namespace pace::udp

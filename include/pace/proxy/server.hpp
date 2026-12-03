@@ -32,7 +32,7 @@ struct server_options
     std::function<void(const access_request&, relay_result, std::error_code)> report{};
     /// Owns the TCP socket and every consumed byte when the listener receives another protocol.
     std::function<task<void>(tcp::stream, std::string)> handoff{};
-    relay_options relay{};
+    relay_options relay{.splice = true};
     /// Opt in to serving a non-loopback listener without authentication or an authorization policy.
     bool allow_open_relay = false;
     /// Checks numeric endpoints after rewriting and resolution, or the accepted BIND peer.

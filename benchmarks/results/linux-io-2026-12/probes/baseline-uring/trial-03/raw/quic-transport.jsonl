@@ -1,0 +1,2 @@
+{"workload": "bulk 32 MiB / 16 KiB writes", "trial": 0, "arguments": ["bulk"], "record": {"goodput_mib_s": 129.352, "peak_rss_kib": 12364.0}}
+{"workload": "latency 64 B request", "trial": 0, "arguments": ["latency"], "record": {"rtt_p50_us": 57.012, "rtt_p99_us": 97.719, "peak_rss_kib": 11596.0}}

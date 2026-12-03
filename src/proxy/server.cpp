@@ -514,7 +514,14 @@ task<void> serve_connection(
             replied = true;
             if (remote)
             {
-                totals = co_await relay(control, *remote, options.relay, observer{limiter, req});
+                if (limiter.enabled())
+                {
+                    totals = co_await relay(control, *remote, options.relay, observer{limiter, req});
+                }
+                else
+                {
+                    totals = co_await relay(control, *remote, options.relay);
+                }
             }
         }
     }

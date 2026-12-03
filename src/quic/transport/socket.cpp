@@ -1,3 +1,4 @@
+#include "net/udp_batch.hpp"
 #include "quic/transport/state.hpp"
 #include "tls/wire.hpp"
 
@@ -35,29 +36,115 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
     try
     {
         const bool wildcard = unspecified(port.local(port.state.get()));
+        auto deliver = [&](engine& owner,
+                           std::span<const std::byte> payload,
+                           const udp::endpoint& peer,
+                           const udp::packet_info& info)
+        {
+            auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
+            buffer data(bytes.begin(), bytes.end());
+            if (port.decode(port.state.get(), data))
+            {
+                owner.receive<tracing>(
+                    port,
+                    peer,
+                    data,
+                    info.ecn.value_or(0),
+                    wildcard && !info.local_address.empty() ? &info : nullptr
+                );
+            }
+        };
+#if defined(__linux__)
+        const bool ring_receives = port.native_udp && udp::batch_access::enable_ring_receives(*port.native_udp);
+        if (port.native_udp)
+        {
+            udp::batch_access::enable_gro(*port.native_udp);
+        }
+        if (port.native_udp && !ring_receives && udp::batch_access::mode() != udp::batch_mode::single)
+        {
+            std::vector<std::byte> batch_storage(storage.size() * udp::native_batch_size);
+            std::array<udp::batch_input, udp::native_batch_size> batch{};
+            for (std::size_t i = 0; i < batch.size(); ++i)
+            {
+                batch[i].storage = std::span(batch_storage).subspan(i * storage.size(), storage.size());
+            }
+            std::size_t received_since_yield = 0;
+            for (;;)
+            {
+                auto count = udp::batch_access::try_receive(*port.native_udp, batch);
+                if (!count)
+                {
+                    batch[0].info = {};
+                    batch[0].result = co_await port.receive(port.state.get(), batch[0].storage, batch[0].info);
+                    count = 1;
+                }
+                auto owner = weak.lock();
+                if (!owner || !owner->open || !owner->holds(port))
+                {
+                    co_return;
+                }
+                for (const auto& packet : std::span(batch).first(count))
+                {
+                    if (packet.result.truncated)
+                    {
+                        continue;
+                    }
+                    const auto size = packet.result.size;
+                    const auto segment = packet.info.segment_size ? std::size_t{packet.info.segment_size} : size;
+                    for (std::size_t offset = 0; offset < size; offset += segment)
+                    {
+                        if (!owner->open || !owner->holds(port))
+                        {
+                            co_return;
+                        }
+                        deliver(
+                            *owner,
+                            packet.storage.subspan(offset, std::min(size - offset, segment)),
+                            packet.result.sender,
+                            packet.info
+                        );
+                    }
+                }
+                // recvmmsg may keep succeeding without suspending under sustained traffic.
+                owner.reset();
+                received_since_yield += count;
+                if (received_since_yield >= 64)
+                {
+                    received_since_yield = 0;
+                    co_await port.native_udp->context().yield();
+                }
+            }
+        }
+#endif
         for (;;)
         {
             udp::packet_info info;
-            auto result = co_await port.receive(port.state.get(), std::as_writable_bytes(std::span(storage)), info);
+            auto view = std::as_writable_bytes(std::span(storage));
+            auto result = co_await port.receive(port.state.get(), view, info);
             auto owner = weak.lock();
             if (!owner || !owner->open || !owner->holds(port))
             {
                 co_return;
             }
-            if (result.truncated)
+            if (!result.truncated)
             {
-                continue;
-            }
-            buffer data(storage.begin(), storage.begin() + static_cast<std::ptrdiff_t>(result.size));
-            if (port.decode(port.state.get(), data))
-            {
-                owner->receive<tracing>(
-                    port,
-                    result.sender,
-                    data,
-                    info.ecn.value_or(0),
-                    wildcard && !info.local_address.empty() ? &info : nullptr
-                );
+#if defined(__linux__)
+                if (ring_receives && info.segment_size)
+                {
+                    for (std::size_t offset = 0; offset < result.size && owner->open && owner->holds(port);
+                         offset += info.segment_size)
+                    {
+                        deliver(
+                            *owner,
+                            view.subspan(offset, std::min<std::size_t>(result.size - offset, info.segment_size)),
+                            result.sender,
+                            info
+                        );
+                    }
+                    continue;
+                }
+#endif
+                deliver(*owner, view.first(result.size), result.sender, info);
             }
         }
     }
@@ -70,17 +157,100 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
     }
 }
 
+bool outgoing_live(const engine& owner, const outgoing_packet& packet)
+{
+    if (auto c = packet.connection.lock())
+    {
+        return owner.holds(packet.socket)
+               && (packet.path_id ? !c->paths.at(packet.path_id).abandoned : !c->zero_abandoned);
+    }
+    return owner.holds(packet.socket);
+}
+
+#if defined(__linux__)
+std::size_t send_batch(engine& owner, udp::batch_mode mode)
+{
+    const auto& first = owner.output.front();
+    if (!first.socket.native_udp || owner.output.size() < 2 || !outgoing_live(owner, first))
+    {
+        return 0;
+    }
+    std::array<udp::batch_output, udp::native_batch_size> batch{};
+    std::size_t count = 0, segments = 0;
+    for (const auto& packet : owner.output)
+    {
+        if (count == batch.size() || packet.socket.state != first.socket.state || !outgoing_live(owner, packet))
+        {
+            break;
+        }
+        const bool marked = packet.ect0 && packet.socket.can_mark(packet.socket.state.get());
+        if (mode == udp::batch_mode::offload && segments == count && packet.segmentable && !first.data.empty()
+            && packet.data.size() == first.data.size() && (count + 1) * first.data.size() <= 65507
+            && same_endpoint(first.peer, packet.peer) && first.source.local_address == packet.source.local_address
+            && first.ect0 == packet.ect0)
+        {
+            ++segments;
+        }
+        batch[count++] = {
+            std::as_bytes(std::span(packet.data)),
+            &packet.peer,
+            packet.source.local_address.empty() ? nullptr : &packet.source,
+            marked
+        };
+    }
+    try
+    {
+        if (segments > 1)
+        {
+            if (const auto sent =
+                    udp::batch_access::try_send(*first.socket.native_udp, std::span(batch).first(segments), true))
+            {
+                return sent;
+            }
+        }
+        if (count > 1)
+        {
+            return udp::batch_access::try_send(*first.socket.native_udp, std::span(batch).first(count), false);
+        }
+    }
+    catch (const std::system_error&)
+    {
+        // Per-packet send below applies the policy's source, ECN, and error handling.
+    }
+    return 0;
+}
+#endif
+
 task<void> send_packets(std::shared_ptr<engine> owner)
 {
+#if defined(__linux__)
+    const auto mode = udp::batch_access::mode();
+    std::size_t sent_since_yield = 0;
+#endif
     while (owner->open && !owner->output.empty())
     {
-        auto [socket, peer, source, packet, candidate_path, ect0, weak, path_id] = std::move(owner->output.front());
-        owner->output.pop_front();
-        if (auto c = weak.lock(); c && ((path_id && c->paths.at(path_id).abandoned) || (!path_id && c->zero_abandoned)))
+#if defined(__linux__)
+        if (mode != udp::batch_mode::single)
         {
-            continue;
+            const auto count = send_batch(*owner, mode);
+            if (count)
+            {
+                owner->output.erase(owner->output.begin(), owner->output.begin() + static_cast<std::ptrdiff_t>(count));
+                sent_since_yield += count;
+                if (sent_since_yield >= 64)
+                {
+                    sent_since_yield = 0;
+                    co_await owner->io.yield();
+                }
+                continue;
+            }
         }
-        if (!owner->holds(socket))
+#endif
+        const bool live = outgoing_live(*owner, owner->output.front());
+        auto [socket, peer, source, packet, candidate_path, ect0, segmentable, weak, path_id] =
+            std::move(owner->output.front());
+        owner->output.pop_front();
+        if (!live)
         {
             continue;
         }
@@ -316,7 +486,8 @@ bool engine::send(
     bool ect0,
     std::weak_ptr<connection_state> connection,
     std::uint32_t path_id,
-    const udp::packet_info* source
+    const udp::packet_info* source,
+    bool segmentable
 )
 {
     const auto& socket = via ? *via : port;
@@ -331,6 +502,7 @@ bool engine::send(
          std::move(data),
          candidate_path,
          ect0,
+         segmentable,
          std::move(connection),
          path_id}
     );

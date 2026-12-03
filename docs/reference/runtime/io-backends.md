@@ -4,17 +4,28 @@
 
 ## Overview
 
-`io_backend` names the readiness poller an `io_context` uses; the choice changes no socket or protocol code.
+`io_backend` selects the I/O backend of an `io_context`. Socket and protocol APIs are the same on every backend.
 
 | Header | Package config |
 |:--|:--|
 | `<pace/runtime/io_backend.hpp>` (also `<pace/runtime.hpp>`) | always included; io_uring needs `uring = true` on Linux |
 
-All backends are **readiness** backends: they report that a socket can be read or written, and PACE then performs
-the nonblocking socket call itself. The io_uring backend submits `IORING_OP_POLL_ADD`/`POLL_REMOVE`; the Windows
-IOCP backend uses `ProcessSocketNotifications` with a completion port. Neither does completion-based I/O (io_uring
-`SEND`/`RECV`, registered buffers, zero copy, or overlapped `WSARecv`/`WSASend`/`AcceptEx`), and a newer backend is
-not automatically faster: measure your own workload.
+- **Linux io_uring** submits TCP reads, writes and accepts, and UDP receives and sends to the ring. PACE probes
+  operation support at runtime and uses readiness for unsupported operations. Established TLS uses readiness
+  for reads it can cancel and restart without consuming ciphertext. On supporting kernels, an accept
+  submission can deliver several accepted sockets before it is cancelled.
+- **Windows IOCP** submits overlapped TCP reads, writes, accepts and connects, and UDP receives and sends. It
+  continues to use socket notifications for readiness waits, adopted sockets and unsupported operations.
+- **epoll, kqueue and WSAPoll** report readiness. PACE retries the nonblocking socket operation after the wait.
+
+Raw `wait_*` operations report readiness on every backend. Use `PACE_URING_MODE=readiness` or
+`PACE_IOCP_MODE=readiness` to compare the same backend with socket completions disabled. On Linux,
+with io_uring, `PACE_TCP_ZEROCOPY=uring` uses `IORING_OP_SEND_ZC` and `PACE_TCP_ZEROCOPY=msg` uses
+`MSG_ZEROCOPY` and the socket error queue. Both are experimental and apply to writes of at least 64 KiB
+on PACE-created TCP sockets. A write waits for the kernel to release the buffer. Cancelling a zero-copy
+write disconnects the TCP stream to release queued bytes. Set `PACE_URING_MODE=multishot`
+to try provided-buffer multishot reads in native QUIC and TCP relay copy loops. The ring keeps each receive batch
+bounded and falls back to single completions if buffer rings are unavailable.
 
 ## Synopsis
 
@@ -69,9 +80,9 @@ actually in use, never `automatic`.
 
 ### Selection
 
-1. A constructor argument other than `automatic` is used as given. If that backend is not available in this build
-   or on this system, construction throws `std::system_error` with `std::errc::not_supported`; PACE never
-   substitutes another backend for an explicit choice.
+1. A constructor argument other than `automatic` selects that backend. On Linux with `uring = true`,
+   io_uring setup failure selects epoll. When the selected backend is unavailable in that build,
+   construction throws `std::system_error` with `std::errc::not_supported`.
 2. With `automatic`, the environment variable `PACE_IO_BACKEND` is read. Accepted values are the enumerator names
    (`automatic`, `epoll`, `kqueue`, `wsapoll`, `io_uring`, `iocp`); the named backend is then treated as in step 1.
    Any other value throws `std::invalid_argument` at construction.
@@ -94,8 +105,8 @@ The lower-case name of `value`, the same string `PACE_IO_BACKEND` accepts: `"epo
 | Error | When |
 |:--|:--|
 | `std::invalid_argument` | `PACE_IO_BACKEND` holds an unknown name |
-| `std::system_error(not_supported)` | An explicitly chosen backend is unavailable: io_uring without `uring = true` or off Linux, a kernel without `IORING_FEAT_NODROP`, IOCP off Windows, in a 32-bit build or before build 20348, or a native backend of another platform |
-| `std::system_error` (native code) | The kernel refused the poller, for example io_uring setup blocked by a container's seccomp policy or a low locked-memory limit |
+| `std::system_error(not_supported)` | An explicitly chosen backend is unavailable: io_uring without `uring = true` or off Linux, IOCP off Windows, in a 32-bit build or before build 20348, or a native backend of another platform |
+| `std::system_error` (native code) | The kernel refused the selected platform poller or its fallback |
 
 PACE does not change system limits for you.
 
@@ -116,10 +127,10 @@ released. When you own a raw socket:
   the backend's registration, so a later socket that reuses the descriptor number cannot be confused with the old
   one.
 
-PACE's sockets, and the DNS module's resolver, do this themselves. Internally, registrations carry monotonically
-increasing integer keys, never pointers to awaiters or buffers, so a notification that arrives late (after
-cancellation or descriptor reuse) is discarded instead of resuming a destroyed coroutine. On IOCP a socket
-re-registered after a cancellation waits for the removal to be acknowledged first.
+PACE sockets cancel their operations on close. For completion I/O, a coroutine resumes after the terminal
+kernel completion, and close keeps the native socket alive until all of its completions have drained.
+Keep the socket object and borrowed buffers alive until the coroutine returns. Readiness registrations carry
+generation keys so late events can be discarded after a descriptor is reused.
 
 ## Limits and defaults
 
@@ -135,7 +146,7 @@ re-registered after a cancellation waits for the removal to be acknowledged firs
 | IOCP sockets | Microsoft Winsock provider sockets; one-shot level-triggered registrations |
 | Readiness events per poll | 256 |
 
-io_uring is not the Linux default: it stays an explicit choice until measurements justify a change. The
+Linux defaults to epoll. Select io_uring explicitly to use the completion path. The
 `pace_iocp_diagnostic` test program exercises the Windows API directly, without PACE's poller; the 64-bit-only
 limit for IOCP comes from its result that every 32-bit registration fails with `WSAEINVAL` under WoW64.
 

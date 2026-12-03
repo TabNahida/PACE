@@ -1,0 +1,43 @@
+{
+  "trials": [
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 160000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 5.42922,
+      "requests_per_second": 29470.2,
+      "p50_us": 1077.9,
+      "p95_us": 1175.16,
+      "p99_us": 1253.08,
+      "client_cpu_seconds": 2.48884,
+      "host_before": {
+        "load_average": [
+          0.60888671875,
+          0.89990234375,
+          2.02490234375
+        ],
+        "total_ticks": 1713942909,
+        "idle_ticks": 1708783123
+      },
+      "host_after": {
+        "load_average": [
+          0.80078125,
+          0.93505859375,
+          2.0302734375
+        ],
+        "total_ticks": 1713951796,
+        "idle_ticks": 1708790831
+      },
+      "backend": "nginx",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": "daemon off;\nmaster_process on;\npid ~/pace-bench/p9-4-candidate/results/gateway-fixed-origin/gateway-vapahs7d/pace-gateway-bench-lh1jqd8x/nginx.pid;\nerror_log ~/pace-bench/p9-4-candidate/results/gateway-fixed-origin/gateway-vapahs7d/pace-gateway-bench-lh1jqd8x/error.log warn;\nworker_processes 1;\nevents { worker_connections 8192; }\nhttp {\n    access_log off;\n    default_type application/octet-stream;\n    sendfile on;\n    tcp_nodelay on;\n    keepalive_timeout 60;\n    keepalive_requests 10000000;\n    client_body_temp_path ~/pace-bench/p9-4-candidate/results/gateway-fixed-origin/gateway-vapahs7d/pace-gateway-bench-lh1jqd8x/body;\n    proxy_temp_path ~/pace-bench/p9-4-candidate/results/gateway-fixed-origin/gateway-vapahs7d/pace-gateway-bench-lh1jqd8x/proxy_temp;\n    upstream origin {\n        server 127.0.0.1:34353 max_fails=1 fail_timeout=1s;\n        server 127.0.0.1:56989 max_fails=1 fail_timeout=1s;\n        keepalive 256;\n    }\n    server { listen 127.0.0.1:38829 reuseport; location / { proxy_pass http://origin;\n            proxy_http_version 1.1;\n            proxy_set_header Connection \"\";\n            proxy_next_upstream off;\n            proxy_buffering on;\n            proxy_buffers 8 64k;\n            proxy_busy_buffers_size 128k;\n            proxy_max_temp_file_size 0;\n            proxy_connect_timeout 30s;\n            proxy_read_timeout 30s; } }\n}\n",
+      "server_cpu_seconds": 5.43,
+      "server_process_high_water_rss_bytes": 17436672
+    }
+  ],
+  "errors": {
+    "epoll": "warmup failed: connect: Connection refused\n"
+  }
+}

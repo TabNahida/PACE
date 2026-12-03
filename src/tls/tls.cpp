@@ -145,9 +145,15 @@ struct stream::implementation
         return *engine;
     }
 
-    task<std::size_t> read_some(std::span<std::byte> input)
+    task<std::size_t> read_some(std::span<std::byte> input, bool interruptible = false)
     {
-        return socket ? socket->read_some(input) : transport->read_some(input);
+        if (socket)
+        {
+            // Established TLS may cancel a parked read and continue using the stream.
+            // A readiness wait leaves the next TLS record queued when it is canceled.
+            return interruptible ? socket->read_interruptible(input) : socket->read_some(input);
+        }
+        return transport->read_some(input);
     }
 
     task<void> write_all(std::span<const std::byte> output)
@@ -217,7 +223,7 @@ struct stream::implementation
             {
                 *waiting_for_input = true;
             }
-            const auto count = co_await read_some(data);
+            const auto count = co_await read_some(data, waiting_for_input != nullptr);
             if (waiting_for_input)
             {
                 *waiting_for_input = false;

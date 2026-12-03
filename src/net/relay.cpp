@@ -14,6 +14,16 @@ namespace pace::tcp
 {
 struct splice_access
 {
+    static bool ready(const stream& s) noexcept
+    {
+        return !s.pending_proxy_policy_;
+    }
+
+    static void prefetch(stream& s) noexcept
+    {
+        s.prefetch_reads_ = true;
+    }
+
     static bool& reading(stream& s) noexcept
     {
         return s.reading_;
@@ -76,8 +86,17 @@ bool unsupported_splice(int error)
 }
 } // namespace
 
+void relay_prefetch(tcp::stream& from) noexcept
+{
+    tcp::splice_access::prefetch(from);
+}
+
 task<bool> relay_splice(tcp::stream& from, tcp::stream& to, std::uint64_t& transferred, relay_access::state& state)
 {
+    if (!tcp::splice_access::ready(from) || !tcp::splice_access::ready(to))
+    {
+        co_return false;
+    }
     splice_pipe pipe;
     if (::pipe2(pipe.ends, O_NONBLOCK | O_CLOEXEC) != 0)
     {

@@ -266,9 +266,10 @@ task<void> close_gracefully(
 void close() noexcept;
 ```
 
-取消流上挂起的等待并关闭原生句柄，`is_open()` 变为 `false`。即使套接字已就绪且挂起的 `write_all()` 已排队等待恢复，
-该写操作也会报告 `std::errc::operation_canceled`。其他挂起的操作可能报告 `operation_canceled` 或
-`bad_file_descriptor`。在操作结束前，`stream` 对象必须保持存活。可重复调用，析构时也会调用 `close()`。
+将流标记为关闭并取消挂起的操作，`is_open()` 变为 `false`。完成式后端在处理完最后一条完成通知后释放底层句柄。
+即使套接字已就绪且挂起的 `write_all()` 已排队等待恢复，该写操作也会报告 `std::errc::operation_canceled`。其他挂起的
+操作可能报告 `operation_canceled` 或 `bad_file_descriptor`。在操作结束前，`stream` 对象必须保持存活。可重复调用，
+析构时也会调用 `close()`。
 
 #### 访问器
 

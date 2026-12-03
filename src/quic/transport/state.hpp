@@ -352,7 +352,7 @@ struct outgoing_packet
     udp::endpoint peer;
     udp::packet_info source;
     buffer data;
-    bool candidate_path, ect0;
+    bool candidate_path, ect0, segmentable;
     std::weak_ptr<connection_state> connection;
     std::uint32_t path_id;
 };
@@ -399,7 +399,8 @@ struct engine : std::enable_shared_from_this<engine>
         bool ect0 = false,
         std::weak_ptr<connection_state> connection = {},
         std::uint32_t path_id = 0,
-        const udp::packet_info* source = nullptr
+        const udp::packet_info* source = nullptr,
+        bool segmentable = false
     );
     template <bool tracing>
     void receive(

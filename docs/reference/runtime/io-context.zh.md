@@ -1,11 +1,11 @@
-<!-- source-hash: a9b810108ac6 -->
+<!-- source-hash: afa245b44d15 -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
 
 ## 概述
 
-一个 `io_context` 就是由一个线程运行的一个反应器：它拥有原生就绪轮询器、就绪协程队列、投递回调队列，
+一个 `io_context` 就是由一个线程运行的一个反应器：它拥有原生 I/O 后端、就绪协程队列、投递回调队列，
 以及它所运行的 task 的定时器。
 
 | 头文件 | 包 config |

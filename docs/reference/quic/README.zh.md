@@ -520,7 +520,10 @@ task<connection> connect(tls::config configuration, udp::endpoint peer, std::str
 - 每个流同时最多有一个读和一个写。每个连接同时最多有一个 `connect()`、一个打开和一个接受操作。每个监听器同时
   最多一个 `accept()`。同类的第二个操作会抛出 `std::logic_error`。
 - 不同的流相互独立地并发推进。一个监听器的所有连接以及一个连接的所有流共享同一个 UDP 套接字。
-- QUIC 由 PACE 的 UDP 就绪通知和可取消的 `io_context` 定时器驱动，没有轮询线程。库回调从不直接恢复
+- QUIC 使用 PACE UDP 和可取消的 `io_context` 定时器。在 Linux 上，原生 UDP 端口使用
+  `sendmmsg` 和 `recvmmsg` 批量收发，并尝试启用 UDP 分段和合并。分段只用于等长、对端、源地址与 ECN 标记
+  相同且在路径包大小以内的数据包。PMTU 探测包单独发送。可以设置 `PACE_QUIC_UDP=mmsg` 仅使用批处理，
+  或设置 `PACE_QUIC_UDP=single` 逐条收发。
   应用代码：后续执行会排入 context 的队列。
 
 ## 生命周期与所有权

@@ -138,7 +138,7 @@ The concept checks the signatures. A type that models it also keeps this contrac
 | `read_some(buffer)` | Completes with 1 to `buffer.size()` bytes, or with 0 only at end of stream (and for an empty buffer) |
 | `write_all(bytes)` | Completes once every byte was accepted by the transport, not when the peer received it |
 | `shutdown_write()` | Ends this direction: the peer reads end of stream, while this side can still read |
-| `close()` | Releases the stream at once; suspended operations resume with `std::errc::operation_canceled` |
+| `close()` | Marks the stream closed and cancels suspended operations. Completion backends release the native handle after the final completion. |
 | `context()` | The `io_context` that runs every operation of the stream |
 
 One read and one write may be outstanding at a time, unless the type documents a stricter limit: a `tls::stream`
@@ -324,4 +324,6 @@ completed.
 
 `co_await pace::relay(a, b, options)` forwards both directions on the streams' common context. TCP streams, bidirectional QUIC streams and handshaken TLS streams can be paired in any combination. The relay owns the TLS session for the duration of the transfer. Custom transports must permit one concurrent read and write. EOF half-closes the opposite writer using TCP FIN, QUIC FIN or TLS `close_notify`, so the peer can still send a reply. Completion returns the byte counts `a_to_b` and `b_to_a`. An error, cancellation or timeout during the transfer closes both endpoints.
 
-`relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Both default to zero, disabling the deadline. An optional fourth argument owns an observer whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. For two TCP streams on Linux, `.splice = true` requests zero-copy forwarding. An observer selects the copy path.
+`relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Both default to zero, disabling the deadline. An optional fourth argument owns an observer whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway uses it for
+plain HTTP/1 upgrade tunnels after forwarding buffered upgrade bytes, and SOCKS5 enables it by default. Relays
+with TLS, framed streams or an observer use the copy loop.

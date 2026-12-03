@@ -121,7 +121,7 @@ def run_trial(args, backend, scenario, workers):
             if scenario.startswith("proxy"):
                 for _ in range(2):
                     upstream = port()
-                    p = start([args.pace, "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
+                    p = start([getattr(args, "origin", None) or args.pace, "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
                               dict(os.environ, PACE_IO_BACKEND="epoll"))
                     wait_listening(p, upstream)
                     origins.append(upstream)
@@ -191,6 +191,7 @@ def main():
     for name in ("pace", "nginx", "load"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--baseline", help="Optional alternate PACE binary; runs as baseline with epoll")
+    parser.add_argument("--origin", help="Optional PACE binary hosting the proxy origins")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--connections", type=int, default=32)
     parser.add_argument("--iterations", type=int, default=5000)
@@ -209,6 +210,7 @@ def main():
     if not set(backends) <= {"epoll", "io_uring", "nginx", "baseline"} or not set(scenarios) <= {"static", "static_cached", "proxy", "proxy_cached"} or not all(1 <= n <= 64 for n in workers): parser.error("invalid cases")
     if "baseline" in backends and not args.baseline: parser.error("baseline backend requires --baseline")
     if args.baseline: args.baseline = str(Path(args.baseline).resolve(strict=True))
+    if args.origin: args.origin = str(Path(args.origin).resolve(strict=True))
     for name in ("pace", "nginx", "load"):
         setattr(args, name, str(Path(getattr(args, name)).resolve(strict=True)))
     result = {"schema": 1, "environment": {"platform": platform.platform(), "cpu": platform.processor(),
@@ -217,7 +219,7 @@ def main():
                "compiler": subprocess.check_output(["c++", "--version"], text=True),
                "source_sha256": {str(p): digest(p) for root in ("src", "include", "benchmarks", "xmake") for p in sorted(Path(root).rglob("*")) if p.suffix in (".cpp", ".hpp", ".lua")},
                "runner_sha256": digest(__file__),
-               "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline") if getattr(args, name)}},
+               "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin") if getattr(args, name)}},
               "workload": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}, "trials": []}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for scenario in scenarios:

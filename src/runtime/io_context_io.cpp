@@ -1,8 +1,122 @@
 // Readiness waits on sockets and handles, and their cancellation.
 #include "runtime/io_context_state.hpp"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace pace
 {
+namespace
+{
+void close_native_socket(native_socket_type fd) noexcept
+{
+#ifdef _WIN32
+    ::closesocket(fd);
+#else
+    ::close(fd);
+#endif
+}
+} // namespace
+
+bool socket_io::submit(std::coroutine_handle<> waiting)
+{
+    check_affinity(&context);
+    if (context.stopped())
+    {
+        result.error = canceled();
+        return false;
+    }
+
+    auto& state = *context.impl_;
+    const auto slot = state.socket_operations.emplace(fd, this);
+    result.supported = false;
+    bool submitted;
+    try
+    {
+        submitted = state.poller.submit(*this);
+    }
+    catch (...)
+    {
+        state.socket_operations.erase(slot);
+        throw;
+    }
+    if (!submitted)
+    {
+        state.socket_operations.erase(slot);
+        return false;
+    }
+    continuation = waiting;
+    pending = true;
+    return true;
+}
+
+void socket_io::cancel(std::error_code error) noexcept
+{
+    if (pending && !canceled_with)
+    {
+        canceled_with = error;
+        context.impl_->poller.cancel(*this);
+    }
+}
+
+void socket_io::complete(socket_io_result outcome)
+{
+    auto& state = *context.impl_;
+    const auto [first, last] = state.socket_operations.equal_range(fd);
+    auto slot = std::find_if(first, last, [this](const auto& entry) { return entry.second == this; });
+    state.socket_operations.erase(slot);
+    pending = false;
+    registration.cancel();
+
+    if (canceled_with)
+    {
+        if (opcode == socket_opcode::accept && !outcome.error && outcome.supported)
+        {
+            close_native_socket(outcome.value);
+        }
+        outcome = {.error = canceled_with};
+    }
+    if (closing && !state.socket_operations.contains(fd))
+    {
+        close_native_socket(fd);
+    }
+    result = outcome;
+    state.ready.push_back(continuation);
+}
+
+bool socket_completion_access::enabled(const io_context& io, [[maybe_unused]] bool adopted) noexcept
+{
+#if defined(_WIN32)
+    // The caller can configure an adopted handle to suppress completion packets on immediate success.
+    if (adopted)
+    {
+        return false;
+    }
+#endif
+    return io.impl_->completion_io && active_context == &io;
+}
+
+void socket_completion_access::close(io_context& io, native_socket_type fd) noexcept
+{
+    io.release_socket(fd);
+    if (!io.impl_->completion_io)
+    {
+        close_native_socket(fd);
+        return;
+    }
+    const auto [first, last] = io.impl_->socket_operations.equal_range(fd);
+    if (first == last)
+    {
+        close_native_socket(fd);
+        return;
+    }
+    for (auto it = first; it != last; ++it)
+    {
+        it->second->closing = true;
+    }
+}
+
 bool io_context::io_awaiter::await_ready() noexcept
 {
     if (context.stopped())
@@ -112,6 +226,14 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
 void io_context::cancel(native_socket_type fd) noexcept
 {
     auto& p = *impl_;
+    if (p.completion_io)
+    {
+        const auto [first, last] = p.socket_operations.equal_range(fd);
+        for (auto it = first; it != last; ++it)
+        {
+            it->second->cancel(canceled());
+        }
+    }
     const auto it = p.tokens.find(fd);
     if (it == p.tokens.end())
     {

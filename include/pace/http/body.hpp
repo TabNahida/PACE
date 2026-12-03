@@ -3,6 +3,16 @@
 #include <pace/http/types.hpp>
 #include <pace/net/stream_io.hpp>
 
+namespace pace
+{
+struct relay_access;
+
+namespace tcp
+{
+class stream;
+} // namespace tcp
+} // namespace pace
+
 namespace pace::http
 {
 /// A request body delivered as owned, nonempty chunks. An empty chunk marks EOF.
@@ -31,6 +41,14 @@ class tunnel
     std::function<task<void>()> end_;
     std::function<void()> close_;
     bool open_ = true;
+    friend struct pace::relay_access;
+    void* relay_transport_ = nullptr;
+    tcp::stream* (*relay_handle_)(void*, bool) = nullptr;
+
+    tcp::stream* relay_socket(bool reading) noexcept
+    {
+        return is_open() && relay_handle_ ? relay_handle_(relay_transport_, reading) : nullptr;
+    }
 
 public:
     template <byte_stream Stream>
@@ -41,6 +59,17 @@ public:
         , end_([&stream] { return stream.shutdown_write(); })
         , close_([&stream] { stream.close(); })
     {
+        if constexpr (requires { stream.relay_socket(true); })
+        {
+            relay_transport_ = &stream;
+            relay_handle_ = [](void* transport, bool reading)
+            { return static_cast<Stream*>(transport)->relay_socket(reading); };
+        }
+        else if constexpr (std::same_as<Stream, tcp::stream>)
+        {
+            relay_transport_ = &stream;
+            relay_handle_ = [](void* transport, bool) { return static_cast<tcp::stream*>(transport); };
+        }
     }
 
     tunnel(tunnel&&) noexcept = default;

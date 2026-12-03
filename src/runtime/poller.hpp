@@ -10,6 +10,8 @@
 
 namespace pace
 {
+struct socket_io;
+
 struct poll_event
 {
     std::uint64_t token;
@@ -44,6 +46,9 @@ public:
     void forget(native_socket_type fd) noexcept; // Owner is about to close the native socket.
     std::size_t wait(std::span<poll_event> events, int timeout_ms);
     void wake() noexcept;
+    bool completion_io() const noexcept;
+    bool submit(socket_io& operation);
+    void cancel(socket_io& operation) noexcept;
 
 private:
     struct implementation;

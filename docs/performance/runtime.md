@@ -16,6 +16,14 @@ What the scheduler, the reactor and the socket layer cost per operation, measure
 All values are medians across trials, with the observed minimum and maximum. Nothing here is compared with another
 library: these numbers only make sense against the same workload on the same machine.
 
+## Linux socket I/O in PACE 1.0
+
+The Linux comparison uses the same Debian performance host for the 0.6.1 release, the parent revision,
+and the candidate. It covers epoll, readiness io_uring, completion io_uring, UDP batching and segmentation,
+and copy and splice TCP relays. Linux defaults to epoll. The report includes rotating trials, mode settings
+and the raw records. [Linux I/O results](../../benchmarks/results/linux-io-2026-12/README.md).
+
+
 ## Scheduler components
 
 `pace_components` times one kind of operation in repeated batches on one thread and reports the batch average per

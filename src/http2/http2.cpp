@@ -209,6 +209,16 @@ public:
         (void)co_await ready_.receive();
     }
 
+    task<void> finish_write()
+    {
+        while (writing_)
+        {
+            progress();
+            co_await wait();
+        }
+        progress();
+    }
+
     bool read_allowed() const noexcept
     {
         return true;
@@ -1744,7 +1754,25 @@ template <class Stream>
 task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, std::string scheme)
 {
     session state(false, bounds);
-    co_await drive_transport(transport, [&](auto& driver) { return pooled_impl(pool, state, driver, bounds, scheme); });
+    co_await drive_transport(
+        transport,
+        [&](auto& driver) -> task<void>
+        {
+            co_await pooled_impl(pool, state, driver, bounds, scheme);
+            if constexpr (requires { driver.finish_write(); })
+            {
+                // Closing an idle pool can race a control-frame write. Let it finish before
+                // the driver cancels its I/O group, so TLS can still send close_notify.
+                if (!driver.drained() && pool.close_timeout.count() > 0)
+                {
+                    co_await with_deadline(
+                        deadline::after(pool.close_timeout),
+                        [&driver] { return driver.finish_write(); }
+                    );
+                }
+            }
+        }
+    );
     co_await finish_transport(transport, state, pool.close_timeout);
 }
 

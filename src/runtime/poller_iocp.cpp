@@ -2,12 +2,17 @@
 
 #include <system_error>
 #ifdef _WIN32
+#include "runtime/socket_io.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <windows.h>
 
@@ -51,6 +56,153 @@ class iocp_poller final : public poller_backend
     std::uintptr_t next_ = 0;
     std::unordered_map<SOCKET, std::uintptr_t> current_;
     std::unordered_map<std::uintptr_t, subscription> live_;
+    std::unordered_map<OVERLAPPED*, socket_io*> operations_;
+    std::unordered_set<SOCKET> attached_;
+    bool overlapped_ = true;
+
+    template <class Function>
+    static Function extension(SOCKET fd, GUID id)
+    {
+        Function function = nullptr;
+        DWORD returned = 0;
+        ::WSAIoctl(
+            fd,
+            SIO_GET_EXTENSION_FUNCTION_POINTER,
+            &id,
+            sizeof(id),
+            &function,
+            sizeof(function),
+            &returned,
+            nullptr,
+            nullptr
+        );
+        return function;
+    }
+
+    static int start(socket_io& operation)
+    {
+        const auto fd = operation.fd;
+        auto* request = &operation.overlapped;
+        auto* buffer = &operation.buffer;
+        DWORD count = 0;
+        switch (operation.opcode)
+        {
+            case socket_opcode::receive:
+                return WSARecv(fd, buffer, 1, &count, &operation.receive_flags, request, nullptr);
+            case socket_opcode::send:
+                return WSASend(fd, buffer, 1, &count, 0, request, nullptr);
+            case socket_opcode::receive_message:
+                if (operation.receive_message)
+                {
+                    return operation
+                        .receive_message(fd, static_cast<WSAMSG*>(operation.data), &count, request, nullptr);
+                }
+                return WSARecvFrom(
+                    fd,
+                    buffer,
+                    1,
+                    &count,
+                    &operation.receive_flags,
+                    operation.address,
+                    operation.received_address_size,
+                    request,
+                    nullptr
+                );
+            case socket_opcode::send_message:
+                if (operation.send_message)
+                {
+                    return operation
+                        .send_message(fd, static_cast<WSAMSG*>(operation.data), 0, &count, request, nullptr);
+                }
+                return WSASendTo(fd, buffer, 1, &count, 0, operation.address, operation.address_size, request, nullptr);
+            case socket_opcode::accept:
+                if (auto accept = extension<LPFN_ACCEPTEX>(fd, WSAID_ACCEPTEX))
+                {
+                    operation.accepted = create_windows_socket(operation.flags, SOCK_STREAM, IPPROTO_TCP);
+                    if (operation.accepted == invalid_socket)
+                    {
+                        return SOCKET_ERROR;
+                    }
+                    constexpr DWORD address_size = sizeof(sockaddr_storage) + 16;
+                    return accept(
+                               fd,
+                               operation.accepted,
+                               operation.accept_addresses,
+                               0,
+                               address_size,
+                               address_size,
+                               &count,
+                               request
+                           )
+                               ? 0
+                               : SOCKET_ERROR;
+                }
+                break;
+            case socket_opcode::connect:
+                if (auto connect = extension<LPFN_CONNECTEX>(fd, WSAID_CONNECTEX))
+                {
+                    return connect(
+                               fd,
+                               operation.address,
+                               operation.address_size,
+                               operation.data,
+                               operation.size,
+                               &count,
+                               request
+                           )
+                               ? 0
+                               : SOCKET_ERROR;
+                }
+                break;
+        }
+        WSASetLastError(WSAEOPNOTSUPP);
+        return SOCKET_ERROR;
+    }
+
+    static socket_io_result result_for(socket_io& operation, DWORD count, int error)
+    {
+        const auto fd = operation.fd;
+        if (operation.opcode == socket_opcode::receive_message && error == WSAEMSGSIZE)
+        {
+            if (operation.receive_message)
+            {
+                static_cast<WSAMSG*>(operation.data)->dwFlags |= MSG_TRUNC;
+            }
+            else
+            {
+                *operation.truncated = true;
+            }
+            return {.value = operation.size, .error = {}};
+        }
+        if (operation.opcode == socket_opcode::accept)
+        {
+            if (!error
+                && ::setsockopt(
+                       operation.accepted,
+                       SOL_SOCKET,
+                       SO_UPDATE_ACCEPT_CONTEXT,
+                       reinterpret_cast<const char*>(&fd),
+                       sizeof(fd)
+                   ) == 0)
+            {
+                return {.value = operation.accepted, .error = {}};
+            }
+            if (!error)
+            {
+                error = WSAGetLastError();
+            }
+            if (operation.accepted != invalid_socket)
+            {
+                ::closesocket(operation.accepted);
+            }
+        }
+        if (!error && operation.opcode == socket_opcode::connect
+            && ::setsockopt(fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, nullptr, 0) != 0)
+        {
+            error = WSAGetLastError();
+        }
+        return {.value = count, .error = {error, std::system_category()}};
+    }
 
     void check(DWORD error, const char* message)
     {
@@ -71,6 +223,10 @@ public:
             "IOCP socket notifications require a 64-bit PACE build"
         );
 #endif
+        if (const auto* mode = std::getenv("PACE_IOCP_MODE"))
+        {
+            overlapped_ = std::string_view(mode) != "readiness";
+        }
         initialize_sockets();
         const auto module = GetModuleHandleW(L"ws2_32.dll");
         process_ = reinterpret_cast<process_notifications>(GetProcAddress(module, "ProcessSocketNotifications"));
@@ -90,8 +246,7 @@ public:
 
     ~iocp_poller() override
     {
-        // The port owns only integer/pointer keys, never coroutine/buffer state.
-        // Closing it prevents future delivery before registration storage dies.
+        // The reactor drains overlapped operations before destroying the port.
         CloseHandle(port_);
     }
 
@@ -168,6 +323,48 @@ public:
         }
     }
 
+    bool completion_io() const noexcept override
+    {
+        return overlapped_;
+    }
+
+    bool submit(socket_io& operation) override
+    {
+        const auto [it, inserted] = attached_.insert(operation.fd);
+        if (inserted && CreateIoCompletionPort(reinterpret_cast<HANDLE>(operation.fd), port_, 0, 0) != port_)
+        {
+            attached_.erase(it);
+            return false;
+        }
+        operation.buffer = {operation.size, static_cast<char*>(operation.data)};
+        const auto slot = operations_.emplace(&operation.overlapped, &operation).first;
+        if (start(operation) == 0)
+        {
+            // Synchronous success also queues a packet for these socket handles.
+            return true;
+        }
+        const int error = WSAGetLastError();
+        if (error == WSA_IO_PENDING)
+        {
+            return true;
+        }
+        operations_.erase(slot);
+        if (error != WSAEOPNOTSUPP && error != WSAENOPROTOOPT && error != WSAEWOULDBLOCK)
+        {
+            operation.result = result_for(operation, 0, error);
+        }
+        else if (operation.accepted != invalid_socket)
+        {
+            ::closesocket(operation.accepted);
+        }
+        return false;
+    }
+
+    void cancel(socket_io& operation) noexcept override
+    {
+        ::CancelIoEx(reinterpret_cast<HANDLE>(operation.fd), &operation.overlapped);
+    }
+
     void remove(native_socket_type fd) noexcept override
     {
         const auto it = current_.find(fd);
@@ -196,6 +393,7 @@ public:
 
     void forget(native_socket_type fd) noexcept override
     {
+        attached_.erase(fd);
         // closesocket auto-deregisters without promising a REMOVE packet. Drop
         // local ownership before handle reuse; monotonic keys reject late packets.
         const auto it = current_.find(fd);
@@ -234,6 +432,18 @@ public:
         for (ULONG i = 0; i < received; ++i)
         {
             const auto& entry = entries[i];
+            if (const auto pending = operations_.find(entry.lpOverlapped); pending != operations_.end())
+            {
+                auto& operation = *pending->second;
+                operations_.erase(pending);
+                DWORD transferred = 0, flags = 0;
+                const int error =
+                    WSAGetOverlappedResult(operation.fd, &operation.overlapped, &transferred, FALSE, &flags)
+                        ? 0
+                        : WSAGetLastError();
+                operation.complete(result_for(operation, transferred, error));
+                continue;
+            }
             if (!entry.lpCompletionKey)
             {
                 continue; // PostQueuedCompletionStatus wakeup.

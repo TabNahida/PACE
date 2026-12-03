@@ -1,4 +1,4 @@
-<!-- source-hash: a040ad716b6e -->
+<!-- source-hash: 3c9f0720e6b7 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -34,7 +34,7 @@ target("app")
 | `http3` | `false` | HTTP/3；会启用 QUIC |
 | `crypto` | `"openssl"` | `"openssl"` 或 `"aws-lc"` |
 | `certificate_compression` | `"none"` | 自研 TLS 1.3 证书压缩：`"zlib"` 或 `"brotli"` |
-| `uring` | `false` | Linux io_uring 就绪通知后端 |
+| `uring` | `false` | Linux io_uring 套接字后端 |
 | `modules` | `false` | C++ 命名模块 |
 | `profiling` | `false` | 侵入式的每线程阶段计时 |
 
@@ -96,7 +96,7 @@ xmake test -v
 | `--modules=y/n` | `n` | 构建 C++ 命名模块（`pace_module`） |
 | `--sanitizers=y/n` | `n` | AddressSanitizer 与 UndefinedBehaviorSanitizer |
 | `--profiling=y/n` | `n` | 侵入式的按线程阶段计时，仅用于诊断 |
-| `--uring=y/n` | `n` | Linux io_uring 就绪后端（liburing） |
+| `--uring=y/n` | `n` | Linux io_uring 套接字后端（liburing） |
 | `--fuzz=none/libfuzzer/replay` | `none` | fuzz 目标 |
 | `--header_check=y/n` | `n` | 单独编译每个公共头文件 |
 

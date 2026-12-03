@@ -27,7 +27,8 @@ class io_context
     struct cancellation_records;
 
 public:
-    /// Creates the poller. Throws std::system_error if it cannot be created or `selected` is unavailable, and
+    /// Creates the poller. A Linux io_uring build falls back to epoll when ring setup fails.
+    /// Throws std::system_error if the poller cannot be created or `selected` is unavailable in this build, and
     /// std::invalid_argument for an unknown PACE_IO_BACKEND.
     explicit io_context(io_backend selected = io_backend::automatic);
 
@@ -339,6 +340,8 @@ public:
 private:
     friend class runtime;
     runtime* runtime_ = nullptr;
+    friend struct socket_io;
+    friend struct socket_completion_access;
     friend struct scheduler_access;
     friend struct remote_access;
     void cancel_wait(io_awaiter&, std::error_code);

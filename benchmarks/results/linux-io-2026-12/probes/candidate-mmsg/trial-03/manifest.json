@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "measured_at": "2026-12-03T01:31:44+00:00",
+  "label": "idle Linux performance host",
+  "repeats": 1,
+  "quick": false,
+  "source": {
+    "revision": null,
+    "describe": null,
+    "status": null
+  },
+  "runner": {
+    "script_sha256": "a319e437907b67a5cba6b58b0b69e996f5f4d8eb8c2997b0a9e3435fe01b7d92",
+    "revision": null
+  },
+  "host": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "logical_cpus": 16,
+    "details": [
+      "model name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+      "MemTotal:       32864284 kB"
+    ],
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
+  },
+  "build_config": "{\n    arch = \"x86_64\",\n    benchmarks = true,\n    buildir = \"build/release\",\n    ccache = true,\n    certificate_compression = \"none\",\n    clean = true,\n    components = true,\n    crypto = \"openssl\",\n    cxxstandard = \"cxx20\",\n    dns = true,\n    examples = false,\n    fuzz = \"none\",\n    header_check = false,\n    host = \"linux\",\n    http1 = true,\n    http2 = true,\n    http2_backend = \"\",\n    http3 = true,\n    http3_backend = \"\",\n    http_client = true,\n    kind = \"static\",\n    libssl_test_peers = true,\n    mode = \"release\",\n    modules = false,\n    native_tls = \"\",\n    ndk_stdcxx = true,\n    plat = \"linux\",\n    profiling = false,\n    protocol_benchmarks = true,\n    proxy = true,\n    quic = true,\n    quic_backend = \"\",\n    sanitizers = false,\n    scaling = true,\n    socks5_gssapi = false,\n    tests = true,\n    tls = true,\n    __toolchains_linux_x86_64 = {\n        \"envs\",\n        \"gcc\",\n        \"yasm\",\n        \"nasm\",\n        \"fasm\",\n        \"cuda\",\n        \"go\",\n        \"rust\",\n        \"swift\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    __toolchains_linux_x86_64_host = {\n        \"envs\",\n        \"gcc\",\n        \"yasm\",\n        \"nasm\",\n        \"fasm\",\n        \"cuda\",\n        \"go\",\n        \"rust\",\n        \"swift\",\n        \"gfortran\",\n        \"fpc\"\n    },\n    uring = true,\n    websocket = true\n}",
+  "suites": {
+    "net_hotpaths": {
+      "status": "ok",
+      "binary": "$SOURCE/build/release/linux/x86_64/release/pace_net_hotpaths",
+      "binary_sha256": "b45c059adba96736ecf2f1c9733368b3e2ca7553a4c717f3cd8e9907b2e44a24",
+      "raw": "raw/net-hotpaths.jsonl",
+      "workloads": {
+        "poll-dense": [
+          "poll-dense",
+          "400"
+        ],
+        "poll-sparse": [
+          "poll-sparse",
+          "2500"
+        ],
+        "udp": [
+          "udp",
+          "800"
+        ]
+      },
+      "seconds": 0.3
+    },
+    "quic_transport": {
+      "status": "ok",
+      "binary": "$SOURCE/build/release/linux/x86_64/release/pace_quic_transport",
+      "binary_sha256": "5ad4d2083852ed455e8906cd14bf0d0fdc56dda07ae0920bbbd463247a1bec4d",
+      "raw": "raw/quic-transport.jsonl",
+      "workloads": {
+        "bulk 32 MiB / 16 KiB writes": [
+          "bulk"
+        ],
+        "latency 64 B request": [
+          "latency"
+        ]
+      },
+      "seconds": 0.8
+    },
+    "udp_throughput": {
+      "status": "ok",
+      "binary": "$SOURCE/build/release/linux/x86_64/release/pace_socket_throughput",
+      "binary_sha256": "680c06cfb8e4fdc697abb40ebe3a7a64263ab9af824bcd4910b80899597a26c4",
+      "raw": "raw/udp-throughput.jsonl",
+      "workloads": {
+        "udp-single": [
+          "udp-single",
+          "16000"
+        ],
+        "udp-mmsg": [
+          "udp-mmsg",
+          "16000"
+        ],
+        "udp-offload": [
+          "udp-offload",
+          "16000"
+        ]
+      },
+      "seconds": 1.0
+    },
+    "relay_throughput": {
+      "status": "ok",
+      "binary": "$SOURCE/build/release/linux/x86_64/release/pace_socket_throughput",
+      "binary_sha256": "680c06cfb8e4fdc697abb40ebe3a7a64263ab9af824bcd4910b80899597a26c4",
+      "raw": "raw/relay-throughput.jsonl",
+      "workloads": {
+        "relay-copy": [
+          "relay-copy",
+          "1024"
+        ],
+        "relay-splice": [
+          "relay-splice",
+          "1024"
+        ]
+      },
+      "seconds": 0.6
+    }
+  }
+}

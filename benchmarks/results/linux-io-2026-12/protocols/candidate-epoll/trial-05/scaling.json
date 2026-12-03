@@ -1,0 +1,1650 @@
+{
+  "schema_version": 1,
+  "status": "completed",
+  "measurement_kind": "uninstrumented_worker_scaling",
+  "label": "idle Linux performance host",
+  "started_utc": "2026-12-03T01:48:44.733025+00:00",
+  "environment": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz",
+    "logical_cpus": 16,
+    "executable": "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+    "executable_sha256": "3c15dc1a1b17bb5827cccdd5f8b1a9f7f3d601d8385a85a1e7bb5a5087cd9fea",
+    "build": {
+      "modes": [
+        "runtime",
+        "caller",
+        "external"
+      ],
+      "cpp_standard": 202002,
+      "compiler": "GCC 14.2.0",
+      "ndebug": true,
+      "profiling_enabled": false
+    },
+    "git_commit": null,
+    "git_status_tracked": null,
+    "source_sha256_at_run": {
+      "benchmarks/scaling_bench.cpp": "666b344141be2ed332a2b1872a3d2106c4e492ba24a541590ae09b7d6e13b555",
+      "scripts/run_scaling.py": "3b9078cd026e8bbbefa3f69b10fca6ce9c3f4002775e0192d3cfd380c37ada16",
+      "include/pace/crypto/certificates.hpp": "5ccb6c79e069abef2f840167896fcf18d13e8128499c9625c675e26917c9fb46",
+      "include/pace/crypto/hpke.hpp": "c22856ea21f51f693bc217395f2cbfdc964e43051e66e338d4f861460b629ba2",
+      "include/pace/crypto/key_exchange.hpp": "cf70b82b5844814c53aa2b1e842a2c1045eeeb0eb22417aacd39f9ce866a2050",
+      "include/pace/crypto/provider.hpp": "8f6ba9c831b00773ac39784831665dc06d55f211f84bc04415f0d5484de2c592",
+      "include/pace/crypto.hpp": "08e87a2f41ea6ce470f1aa3740d24014efd16137f920a6ded2681c320896da2d",
+      "include/pace/dns/encrypted.hpp": "612b9ab17c5d911e2419bfd1be68b84b992bcb61a70036ab8b44e98ef0ed7daa",
+      "include/pace/dns/records.hpp": "7db0d857d93977f499e9b7fe398b8b137de8efc23546627ae9bc19a75b075f42",
+      "include/pace/dns/resolver.hpp": "8a89634a2746a6bf2ebd0e830ebfd76d2e8dd016282271bcbb53ccca8ee83982",
+      "include/pace/dns.hpp": "74169b9ea131f626a8365630a6c360f5c0248faf2d5b54d975c6f6d22d12be6a",
+      "include/pace/gateway/edge.hpp": "de48ff27c42198b48830b7ea1f5fa84c8c009d694a8ca96e1495285b4d9bcef4",
+      "include/pace/gateway/services.hpp": "6e89ab293e2ebadffd9fcee3b61387c37b4e56c52f6362909c4dd83bd72a7e1e",
+      "include/pace/gateway.hpp": "1f7f683a54f4ab032657b693458cc2ec30477c83b702b276d955db6822b1ba26",
+      "include/pace/http/body.hpp": "e67d87f2f3c18fa640fde48ddcf6d391df4b7ec0996f911f89f844a9a06be6ce",
+      "include/pace/http/datagram.hpp": "bc35aa148e2df226e2b6bbb64e5f4aef4b8ce14c9d45619a400a7f2967961d5c",
+      "include/pace/http/header_map.hpp": "ccdbd6150ee70558e7ae2280827138498536b9e3efd7e3aa2244a1b0f06815f4",
+      "include/pace/http/router.hpp": "b180d4133937de924974b62dd2f45a9a765da288a276f43f3ed4178fc61bbe81",
+      "include/pace/http/types.hpp": "1c55247f45907c65fff22ba3a4ef649ac726b7be7245d28006901b0582d4ba9e",
+      "include/pace/http/url_calls.hpp": "8caf3429d0e58905e8bc7428a539a961d524c27534b0092893559e1c1c0bd723",
+      "include/pace/http.hpp": "631e8c85bb555f47bc237e54d203c17cb3158fefd441ab1266cea5bd5200a35e",
+      "include/pace/http1/protocol.hpp": "16078d08c24ee3eabea444f3cde3f9adeda18ef24eae2c67d2710d8833652eb6",
+      "include/pace/http1.hpp": "a560c5f336ed1936f63617b9dd3dc47e9774be42d892d877eedecf29330659bb",
+      "include/pace/http2/protocol.hpp": "8c10f2e0fa4357edba8ff6ae8967af0ac0feb8fbee6034fab84320acde465684",
+      "include/pace/http2.hpp": "42dd1399c72cf97a2532b73e44b510b4fdca11b17129ce08e8f58eb79b040167",
+      "include/pace/http3/protocol.hpp": "3eadb031fadabc30fa218cceb4280285e93c6b5a9c4aa9f511496f59a80d062f",
+      "include/pace/http3.hpp": "1ee3b40eb4b9209197dcf70b08db0df998209fed6ac3335d7f76630a3d159bf8",
+      "include/pace/http_client/client.hpp": "ca4171f86eefb7a9aed7fee360c5da7e380b5a372c024f6acc5be1d21999659d",
+      "include/pace/http_client.hpp": "0ffea014dacaff9e09f8693c4f25e148bef587dc981e41ca980e9de05e487983",
+      "include/pace/net/buffer.hpp": "7331be00df4720ee461e95792ec351a26dec837f0924f13529b68a7883b9faf5",
+      "include/pace/net/client_options.hpp": "51550d3fdc09b9c018108746070061f8ee117e5c59e4c5ddeade9c7edb8d16cf",
+      "include/pace/net/ip.hpp": "2e37bd85420d06a5a003ed1b73bcfdad1a23f87f1672a1561a3e3056edd10d92",
+      "include/pace/net/proxy_protocol.hpp": "9e94753271002b1dc8c69406f11088eac609736647c0ba5fbc22983484a22d9d",
+      "include/pace/net/relay.hpp": "a9f24c7c4e7ceb78953c99653ee4d80a153d59492219128c127298d3c9b375f1",
+      "include/pace/net/socket_options.hpp": "265f88f77744e211a1a263508ccfc35e561c81b068dd3caf037e37f9a0740aa2",
+      "include/pace/net/stream_io.hpp": "057da61f08755f93ff1b6e5d9e704fd23a8541d189d674a6b23382b2f410ec56",
+      "include/pace/net/tcp.hpp": "494a29588f48bf43c3552d363fbe13067383b081a4bc496cd8d0a51bd7be8988",
+      "include/pace/net/udp.hpp": "84b663337d0514f2dd7d67545a0275911dcdf98d5fbdc987988605ecfa10960e",
+      "include/pace/net.hpp": "c05417a376a2e9ded53cb2bda9dbac573da71b539888e416c6b11fbce44361db",
+      "include/pace/pace.hpp": "b2e9501d8740d9f7740186a957e1a43efe0c91b94bb4b0ad5eee06a9d268b277",
+      "include/pace/proxy/auth.hpp": "ef500d803189f6a00249dca04b2e8ce21dc297229036779a889906b7c7236fd9",
+      "include/pace/proxy/chain.hpp": "a6261a81012e5e1a5b12e1a88b0895b3392d981e5d15a7a577a73fe3f5d1bf19",
+      "include/pace/proxy/client.hpp": "a5f3a9c42aa0092d3041a6941de4bf98d47e9a915ce2d91cb8bf8a949d132efa",
+      "include/pace/proxy/connect_udp.hpp": "453f1d59ba1c198d6951825cb959c2ea2099f78c62d875559d9c04c424a1df73",
+      "include/pace/proxy/gss.hpp": "6a2166670a13b6de1330adf360752f6d0d2d0aa51a5d2fe17110abacbbd7f19d",
+      "include/pace/proxy/protocol.hpp": "90fe51d4b48f01035a66f3ec8b0d003a193551c6a29545cb5f3237c3bb9b41c8",
+      "include/pace/proxy/server.hpp": "74a843858544b6d82f578ec5481b7f0994f37b6c3759e9d4837fbaea5dabbd7a",
+      "include/pace/proxy/stream.hpp": "dbe07eb7d99a760fd852acefdb3868eb6810983b3ac19a604f608eeda5005ef6",
+      "include/pace/proxy.hpp": "5d5d51ddd9f5dbea00d09064384d2128212ad898b4c7b962141ed5be86c3f01d",
+      "include/pace/quic/congestion.hpp": "9975e20b624a6b0a30e6914f71061de12f8da5fb3e4f5c6b75be1053ed315352",
+      "include/pace/quic/connection.hpp": "898a00bfd2c3f7ecb2f8982fdaa66cd06dc048f83488afdea9883cdde6cc3942",
+      "include/pace/quic/engine_impl.hpp": "382c9e30830d4d18eb048f13d1615b54da2bdbf8331c12edbed567377c4242d9",
+      "include/pace/quic/load_balancer.hpp": "0b37052133127f1af9a793cbf95c679b99069fc533631ed2bd5b27c78ebe0dd8",
+      "include/pace/quic/policies.hpp": "683398b70566bc9dd39f3ac090b46d89a4daa867831de501b42cf50b8f65c31a",
+      "include/pace/quic/qlog.hpp": "1b2ee20bb7046d08251a77b210f476b154ef52d51011a1a0682db75970700430",
+      "include/pace/quic/testing.hpp": "318bf2021e526dde7ebbfc4b383b39daf8044b7fce56408744b104392cf072f4",
+      "include/pace/quic.hpp": "8d3fc7b5e556929d705f1e6f199f60121a6dd0ca1cff953fcdcec17d98892ea5",
+      "include/pace/runtime/ascii.hpp": "9385172c9b0426062d72cf7f1fb682812ce0cedfb6878c0f73e97a34da4b463d",
+      "include/pace/runtime/blocking.hpp": "15c71f90bd4f9903049e607adf6918f1b4dd550ab506eaa7180f4cb4c2a76b34",
+      "include/pace/runtime/cancellation.hpp": "29c72b24790bf51b24374b56ea89dbae8f1a805a75cf2955d519dfb0146d646c",
+      "include/pace/runtime/channel.hpp": "c3daac7cd5b52abacfb1d012dc72472abf0f5668183ff05a5e38eabfbdf6375d",
+      "include/pace/runtime/file_watch.hpp": "9464c136de249149cefe998c482fdceeebd6d3c90ffa778d9f2f5d6fea879d77",
+      "include/pace/runtime/io_backend.hpp": "5f1c2ab922a233ad45752772ace31999ab92ccd300f7f10078f00a4ecbab8a10",
+      "include/pace/runtime/io_context.hpp": "697545aafbf6973f353edd37b50171a20596f8f3c73dbea277d76a2b6f3b26f4",
+      "include/pace/runtime/on.hpp": "6c8019ff6a3b3fc6312c93f36234d2f9036c1822167254db2209dd45f384320b",
+      "include/pace/runtime/operation.hpp": "775736e42061b42535203c6fe4053be38ea318d9f2e67a20b6bb6c5eae67ca3e",
+      "include/pace/runtime/platform.hpp": "dba0d82fb95ed6b6d7f5f34680287b885b3a682c038c8548d973ec60f585c6cb",
+      "include/pace/runtime/requirements.hpp": "3c6643e8f86a47c5cf8c02bed59a90ff4c462138018f83a6075f0e658b6c89e0",
+      "include/pace/runtime/result.hpp": "7078b6310873c952ea5f5aba8a7078be78f9832c856362e2fc9f23dd4704e4d2",
+      "include/pace/runtime/run.hpp": "ebf4dd9d73146784aef52294cbc4e1fa1c05db9a0971c9b0553be2227e3e0a9b",
+      "include/pace/runtime/runtime.hpp": "6dd07031f702d5b81afe0f6445491626cadfc95d9553e765823d4c5f3e51138c",
+      "include/pace/runtime/signal.hpp": "31d0eae1fc1b3b6dc95f6fe65a9069e1de28c77d9f249664c0d9322e122e0272",
+      "include/pace/runtime/snapshot.hpp": "012d20a5f796dc1bbfe3bcebac7c58efa3421ef2c5a80e9193b3d0ca976d9a00",
+      "include/pace/runtime/task.hpp": "c22ab00f99e87e06d29c79f61e3415580421951b901884ccc3c0a698da298c77",
+      "include/pace/runtime/task_group.hpp": "9a6bd92bd9c14cbe01061bdfb9b1c21b94b8d1f483137fb148ab21d6818f5db9",
+      "include/pace/runtime/this_context.hpp": "41a93f9d1829d7370e1e543f13977ffeefc9a9834ed77f100045e15703561522",
+      "include/pace/runtime/unique_function.hpp": "575c057fc1e054a8deae6d06e8720ff70f86c335a93b1a65a00db762eed10c48",
+      "include/pace/runtime.hpp": "f416bd4cbab2a0c84ff8836348f0766a7f15d3dc158c88dd3f569851dda36237",
+      "include/pace/tls/client_hello.hpp": "433b535bf24825eca4c51d6bda58cc92c51db361c7d87f70bb5f7d6d11188b67",
+      "include/pace/tls/ech.hpp": "7ff8969a696a342671a912d9fff6468dde1145c2db72b7d8d9304651209b49a5",
+      "include/pace/tls/ech_split.hpp": "839f09ffb1e1d2d62e08141da0178634611985536d3f64945e4b8b2be1665042",
+      "include/pace/tls/handshake.hpp": "25e8f340207f4f4bac6acb9e9033ed18656e5ffa00416a03d69cbbfd011b098c",
+      "include/pace/tls/session.hpp": "b392f986755aaab7118f2c9f062eb3787e1b38a5ba1edea4c5518f9be6ab42cc",
+      "include/pace/tls/stream.hpp": "57a05fa8ea61eefc6a698bb764b559fe327d707d58969e0aa103aef423a23671",
+      "include/pace/tls/ticket.hpp": "83037df73bf933986b75749fd23640b2729b1ee7c358fd4708b66242b6b10620",
+      "include/pace/tls.hpp": "95fded0b56441c1223f54c4fc16c0cdcd2c32a3209341def7ead2a6865ab4bbc",
+      "include/pace/websocket/http2.hpp": "0c62d4a69731c15494b67f8f9ee4c00b51749313d297715745060dd79d9fc40d",
+      "include/pace/websocket/http3.hpp": "b11d12a0e2f0cec5e8cddcc75a5782e973f78b4ea953954aec83c3597ef5f7ac",
+      "include/pace/websocket/stream.hpp": "43d42bb839c12480a6231c4b4267ccd2f7f41c5ddd93b61d91f1a7fdc1e406b2",
+      "include/pace/websocket.hpp": "d73e1041be838152c8f3d69c10c003087be8d90aef55b2f912230200fe3054ed",
+      "src/crypto/certificates.cpp": "da0c471903f52ab24351c4cc1df19b8d3864dfc43b0b1b926b3568e6859d8d73",
+      "src/crypto/hpke.cpp": "dd259d7084c5602ba3cd99284d32f922307a1c424c228230b0abb8380d419a34",
+      "src/crypto/key_exchange.cpp": "6ba71a0d9206c4391c9e77ec4d93a6e32c54514c4f71bc1024f9956c87f11240",
+      "src/crypto/provider.cpp": "d0e20049a520ed5ef0ba3c850e5cedd496bea195020adf0229172761d738381a",
+      "src/dns/cache.cpp": "9b0360ab638d33d7143a644b9d24c17bb1a73a911a75388a07525461ce531aa0",
+      "src/dns/configuration.cpp": "051c141c5c683f57e3ae71543dd3c82b7b8729b030da6836d77b74e6b4c33cf0",
+      "src/dns/connect.cpp": "28a62702805c38900bc74f032e8adc232062faf5ccaf67279e03c5f5a552da58",
+      "src/dns/resolver.cpp": "e562ea9ea4ca3a17de109c775a491e2dd306030dbccb2283bde74f580dc3a883",
+      "src/dns/tcp_pipeline.cpp": "809a70da1ea00cf27ac0dd3be2f881cb1de290b5e4e05f086742750c80b9579c",
+      "src/dns/wire.cpp": "3444ebb0f4a73fda1834c2eb9c176d01d46571bdaaa5772fe4537f77f5eb7709",
+      "src/dns_encrypted/doh.cpp": "8f60fc8a7f6069eb64c4bdf2628c91f77e9bad93937272cff4fd3ab80157dc63",
+      "src/dns_encrypted/doq.cpp": "403adde3872b60af6be2d69e68c9ec5acc1659d203258bbf180f7642ddd2267a",
+      "src/dns_encrypted/dot.cpp": "040369aa37f5303d1a509e8101a56a33cfdbb8677d07f2c6492dd40e62f97924",
+      "src/gateway/edge.cpp": "055b24eecbba17aa238a37f248b691cc67f1a3dc9e68b47037340f89aaa94a79",
+      "src/gateway/services.cpp": "ddd67cccac6d2eaaeeb74332515087888d38cda47c55c1551f60f248779e7377",
+      "src/gateway/upstream.cpp": "5441d876c6a5da7a55ea559180332963f3e6090b5ac5ba7125c663d8a198bf6f",
+      "src/http/datagram.cpp": "7409097b2fe4b8af75d3366f761ed67bbe7a69c7dc21a2dfd6bb284ba583955e",
+      "src/http/field_compression.cpp": "b128ee1b2bff7c1a21048eaff7b8b5d0a93e06744c7101763f414844c8343295",
+      "src/http/router.cpp": "19f72eb328e5a3e7f4e4a3b6c5b3093d6161536d4d035c63383fcafc6bdc6f2f",
+      "src/http1/http1.cpp": "fefd0fe221b7fbaf2a4235835f8129e5de160e92cb4a460e346ce43caec90820",
+      "src/http1/url.cpp": "166fb46db978b574e533fe2f9bd295a81c045738dc1ce661d18385d5bc33bae8",
+      "src/http2/hpack.cpp": "e1573bd6c223d4ec99fd005eeee09be4f8c1990ffc4ef6ade3539fe9c098f5e2",
+      "src/http2/http2.cpp": "f72ca15a71ca4fd2d6f65533e689bfc14882b66b37b30e9326ee4bab34b3b25a",
+      "src/http2/native.cpp": "937cdf2d2926cc10dc6c391a630b43c83d261abff361c40521bc994638b2ea5f",
+      "src/http2/url.cpp": "c45197d52842eebc2fe4938593cf0400731c62e630e41e2fc3541e98f29775e4",
+      "src/http3/http3.cpp": "dcdfe8911d4d0b1628886a2ec40948eb776bc56e3c77cd01bd75a6febd90b1ec",
+      "src/http3/native.cpp": "016467a0e9dbcfc19aede9df7a122160bbb3ca5422049cad9a893ed6ae137a64",
+      "src/http3/qpack.cpp": "d4630fc0b9af7b0c81e29020744de2a403256ec8c1e842c24690b4ded8de8c6f",
+      "src/http3/url.cpp": "1ad119f9f6bf723d4b105c268c46db5ccb4534346453da0592e7eaa8bc3e3391",
+      "src/http_client/client.cpp": "bca5dd429ad3901d5e3289a78f1529554882b8adcf26da212f384e022d750029",
+      "src/http_client/upgrade.cpp": "4af1d0dfd3cb2bcd6b0030b629d0f1c8d482e33629643873e265b6ffcece57dc",
+      "src/net/net.cpp": "8705a1d1fe000be122b87e0b667f84d043e17d825449288305f07bedb43257fd",
+      "src/net/original_destination.cpp": "5f4df346724da10db1d4d5f67310a988b6e2b7bf08b59f8bb7611eab303bdf1a",
+      "src/net/proxy_protocol.cpp": "1edd80ab0e4404b8ce8aaa0ccc00c508fc3b4ce63b11f9bdfc85f19a8f5e6916",
+      "src/net/relay.cpp": "b41de1b5d784e8f61abdc9a1f6ebeba9d2c10fd28161f7f319644b6a570afe3e",
+      "src/net/udp.cpp": "bbb501a495e33a130fc7ded94395241935a11aeacab6c22d3390458e46ba3627",
+      "src/proxy/auth.cpp": "9da385735ccfbf4c5eedc4d5852f769b137f9a3e89512e4a727a69715e2be9dd",
+      "src/proxy/chain.cpp": "fb2acb061ff52126a38c7795a4c55af4dca50b65b276e31ee6e5e7b7911ae9a8",
+      "src/proxy/client.cpp": "2293e8ce581c317f6312eb35e13d322797e85333fd689c745ae23914613708cb",
+      "src/proxy/connect_udp.cpp": "abfeb3a5131a8f02facf67d219ccd44e6b94bf999d0f2b74eca00b28999e5964",
+      "src/proxy/dns.cpp": "9448922a5cd9e920ffa7867ed4cde26693de27f9866acd1bb2f6ca69af387856",
+      "src/proxy/gss.cpp": "651ef59ebd267cbeeeecb3e7b4d3f09bf95f7fed843fe91b9334089e96b7308e",
+      "src/proxy/gss_posix.cpp": "0c2d54f160de9a4f5ff862f2496ebd8677f1bfecaf3d86131135f053a046b004",
+      "src/proxy/gss_windows.cpp": "33919f27331f55adacfdd08ad52072af0c49edbaafdb43c0af244c6438c2b419",
+      "src/proxy/protocol.cpp": "52568b5590edfd9b6d60ffc61d613593cff43fb72a00303dd558f274e4f45c06",
+      "src/proxy/quic.cpp": "4086414f5c406077e420195ef391c3ea00bc5b472853dbe8c95c6454bccd640d",
+      "src/proxy/server.cpp": "1e8e0fed8ecff8e2cf55f359708d848ecfd30ce025be3ccc7390e7af9ad50c12",
+      "src/proxy/stream.cpp": "78b11698d304cf456dc3045ff6b9347871bf131304be1a2c1f721a3e1bc07c9a",
+      "src/quic/native/congestion.cpp": "c1d401e479fdf3c9986d26682acabec513f9fd759cb02a2d3f96ad499a727868",
+      "src/quic/native/frames.cpp": "0ba43f593d9b69e6808a47272a11f45b30dbef0bc7d4ba843ad4670a22962222",
+      "src/quic/native/load_balancer.cpp": "390ff8b4c96abe30ea896634d64fd73114c8e5f862896c81f574c3808f5679a6",
+      "src/quic/native/parameters.cpp": "4d0aca9defc176a55b148a7bfe291d60a9c4a40662fe81148ff1272aa6a46344",
+      "src/quic/native/protection.cpp": "dd586bfce3b8675716000608eb7d24571fa23db9ef32861adfed4930fba86721",
+      "src/quic/native/wire.cpp": "82f32a8ad4761c1b4aae3b59f9091aaec4623da5ff5a4d4e2ce3bcf22203f6dd",
+      "src/quic/native_engine.cpp": "92509964ac1dcb8955287c7ac575b7e37edea022a21c333d6207fbfdde45172f",
+      "src/quic/transport/ecn.cpp": "2419058ad3f448ab7e47cb6f0f769db81a57530a323632a6c14424e720dcb06b",
+      "src/quic/transport/handles.cpp": "4f9b0588fd76ebb66afda030a5bb4a3a79c3411b6fb170b20659dccfe758cae2",
+      "src/quic/transport/handshake.cpp": "3c32c38143f1cdac045f9a8784ef2d1e72e088ac0392f0c35439e81f896e45c0",
+      "src/quic/transport/migration.cpp": "6a2dfa9f690e37000e5f9e94128fcbd538413f250d2e7e28e14e5761680237d9",
+      "src/quic/transport/multipath.cpp": "09b0640d7250de14f760f5a5e5842f9784188c361615fef041029e6631a93190",
+      "src/quic/transport/packets.cpp": "08bd00e3b10bbbde93a1fbc8c9952869dad9d42ca13fe9fbd982b074fa6cfeb3",
+      "src/quic/transport/pmtud.cpp": "80149c42bafe377045a82122437bccd92ccf24d93377739fc7e4e095b6909474",
+      "src/quic/transport/qlog.cpp": "bfc50a5eca6c187ea758547381ab3fd38a73cbac98185ff200e5875654c9f660",
+      "src/quic/transport/recovery.cpp": "4f4f24566b1a75217b66de362f9f16552132ca1ec72cd3fcd5671489a8473a9d",
+      "src/quic/transport/socket.cpp": "81f67fdfd68da105fb0d435b2943d037a4127cbe454d7f00a77a3d70a7da346c",
+      "src/quic/transport/streams.cpp": "0bd0edd165342ec4685622dd5fd3a730578812636080bd735a3403d08880cc41",
+      "src/runtime/cancellation.cpp": "19fd6e4a04fe248b119bad0e83aff3c0ca587b637894d64692e127d8d7c9400e",
+      "src/runtime/file_watch.cpp": "2b3bd67d2d0f16701c6b50d8751d7da61d0bdea66a465a1d25d96dead2d38970",
+      "src/runtime/io_context.cpp": "6154af39999a4ff11a1d540f78fc1cef416be31c4825e998375900f33a9709e3",
+      "src/runtime/io_context_cancellation.cpp": "9798953fb83cf0b24936a0000afebbf8c80010d433c9492b2a9dda1e1e75ab84",
+      "src/runtime/io_context_io.cpp": "e8f9b49190c6717c9ce696bff582b36d7c2350642bad326b1ca53fbaf7f1ea89",
+      "src/runtime/io_context_timers.cpp": "bd1980071ceec7d0a8ebb10e4f713f564dcb5a0707544cd84f45103ecfc07b03",
+      "src/runtime/poller.cpp": "0c74f32e3951e21f9e6338e6fa6215afb590ca972899891cb9cfa5d7e43c958a",
+      "src/runtime/poller_iocp.cpp": "88690c30a3abc9b6bf228ab98da75d81cbea73f019b20cf1ca03eb703201cbe8",
+      "src/runtime/poller_native.cpp": "1dfaeac29dd5a4f009e82ce4096e386311cbe35ca9e5594c9206994f0aba0d9d",
+      "src/runtime/poller_uring.cpp": "dbfdf026f0d4d42fc25fa54587710e92fc2bf8dac53cc37bb295f42d86edc5d6",
+      "src/runtime/remote.cpp": "d1ef81f651a76a4a4b78834e27cbafdbdba195aa63085afc7216c71b3d754d14",
+      "src/runtime/runtime.cpp": "d564bf23482120ab8406d96316391757520cee5eb96e3f617c6bcb85bd9225c5",
+      "src/runtime/signal.cpp": "804f777ddb37aabc919d6d00e4d477525891b8490bb5ac6bc946b1c9b846e29a",
+      "src/tls/client_hello.cpp": "2605d257dab4b87c7074fcf97f61711c0fa8e788f0715bb0a036eeff9bd374aa",
+      "src/tls/config.cpp": "18f75748a5f5816a3b0243fae994467253057b31e62a9f98a89945a142283de7",
+      "src/tls/ech.cpp": "bc9feb08a7113d743f1310ea1991b817e648cac40b237379db5363e4157d33b7",
+      "src/tls/handshake.cpp": "2871f2691783ca2b7f665e4c1464d9f96c27696c71072ffc82c98420df05b6ea",
+      "src/tls/handshake12.cpp": "ccb3301fc18f67362d63bf87fd37f89bf9f1c9e294ad9c7417787cead11c877f",
+      "src/tls/record.cpp": "4b646f4ff9a5fff7ff335c34d7bbd437e5471868d073fedcacea094714103084",
+      "src/tls/session.cpp": "c29f7a4effc79e972e6e40891155d868b8a0dd2cee03e3a4920ebfce20afc939",
+      "src/tls/ticket.cpp": "0a0cb9b7f8faa5f3478aec6e16788ebfee93bbe71e743553162a697372f8aba1",
+      "src/tls/tls.cpp": "f59760943e6719c041a737b60a0c831b349fde59c3750d7053cba06dcb743c8c",
+      "src/websocket/websocket.cpp": "81786353346eb473991b8ae2163f79ff5a3d77771c3b3059aef639c273ad24e9"
+    }
+  },
+  "configuration": {
+    "modes": [
+      "runtime",
+      "caller",
+      "external"
+    ],
+    "workers": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "clients": 8,
+    "requests": 2000,
+    "warmup": 200,
+    "bytes": 64,
+    "repeats": 1,
+    "timeout_ms": 5000,
+    "process_timeout_seconds": 60
+  },
+  "execution": {
+    "runtime": "N spawned reactor threads; calling thread waits in runtime::run",
+    "caller": "N-1 spawned reactor threads plus calling thread in runtime::run_on_current_thread",
+    "external": "N application-owned io_context threads; calling thread joins them"
+  },
+  "timing_boundaries": {
+    "setup_ns": "Context and listener construction, port binding, accept task and readiness marker submission",
+    "launch_ns": "Execution call entry until every reactor dispatches its initial posted marker",
+    "startup_ns": "setup_ns + launch_ns; excludes coordinator creation between these intervals",
+    "client_setup_warmup_ns": "After all reactors report ready: client thread creation, connect, warmup and shared start-gate readiness",
+    "steady_ns": "Immediately before releasing the shared start gate until all client threads join; includes client-side full response validation",
+    "shutdown_ns": "Immediately before stop() until the execution call returns after reactor threads join; excludes object destruction"
+  },
+  "aggregation": "Median/min/max across fresh-process trials for each mode/worker cell; latency percentiles computed per trial, then medians",
+  "limitations": [
+    "Separate PACE-only workload: one port per worker with fixed, evenly balanced persistent clients; no Asio/libuv comparison",
+    "Clients, coordinator and server run on one host and contend for CPU; this is not an isolated server-capacity or linear-scaling estimate",
+    "Changing workers also changes connections per reactor while total clients and requests stay fixed; workers are never inferred from CPU count",
+    "All modes use the same coordinator plus one blocking thread per client; caller mode reduces spawned reactor threads, not the N active reactor threads",
+    "Startup and steady-state windows are separate; warmup and startup are excluded from throughput, but client scheduling and join overhead are included",
+    "TCP_NODELAY, pipeline=1 and loopback echo do not establish HTTP, accept balancing, remote-network or mixed-workload performance",
+    "No CPU affinity or frequency controls are applied; run benchmarks sequentially on an otherwise idle host and inspect trial spread",
+    "Source hashes describe files at runner invocation, not proof that a supplied binary was built from them; retain the compiler command with results"
+  ],
+  "commands": [
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "runtime",
+      "--workers",
+      "1",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "caller",
+      "--workers",
+      "1",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "external",
+      "--workers",
+      "1",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "runtime",
+      "--workers",
+      "2",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "caller",
+      "--workers",
+      "2",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "external",
+      "--workers",
+      "2",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "runtime",
+      "--workers",
+      "4",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "caller",
+      "--workers",
+      "4",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "external",
+      "--workers",
+      "4",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "runtime",
+      "--workers",
+      "8",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "caller",
+      "--workers",
+      "8",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ],
+    [
+      "$SOURCE/build/release/linux/x86_64/release/pace_scaling",
+      "--mode",
+      "external",
+      "--workers",
+      "8",
+      "--clients",
+      "8",
+      "--requests",
+      "2000",
+      "--warmup",
+      "200",
+      "--bytes",
+      "64",
+      "--timeout-ms",
+      "5000",
+      "--trial",
+      "1"
+    ]
+  ],
+  "runs": [
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "runtime",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 1,
+      "server_threads": 1,
+      "spawned_server_threads": 1,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 8,
+      "listener_count": 1,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        16000
+      ],
+      "setup_ns": 117545,
+      "launch_ns": 176078,
+      "startup_ns": 293623,
+      "shutdown_ns": 189034,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 16040561,
+      "steady_ns": 147665371,
+      "seconds": 0.147665371,
+      "requests_per_second": 108353.0951884447,
+      "roundtrip_mib_per_second": 13.226696189996,
+      "p50_us": 53.748,
+      "p99_us": 117.552,
+      "max_us": 141.722,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "caller",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 1,
+      "server_threads": 1,
+      "spawned_server_threads": 0,
+      "caller_runs_reactor": true,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 8,
+      "listener_count": 1,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        16000
+      ],
+      "setup_ns": 52388,
+      "launch_ns": 5232,
+      "startup_ns": 57620,
+      "shutdown_ns": 92362,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 19389207,
+      "steady_ns": 163760265,
+      "seconds": 0.163760265,
+      "requests_per_second": 97703.79890384276,
+      "roundtrip_mib_per_second": 11.926733264629,
+      "p50_us": 61.064,
+      "p99_us": 138.672,
+      "max_us": 186.674,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "external",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 1,
+      "server_threads": 1,
+      "spawned_server_threads": 1,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 8,
+      "listener_count": 1,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        16000
+      ],
+      "setup_ns": 60494,
+      "launch_ns": 133603,
+      "startup_ns": 194097,
+      "shutdown_ns": 196841,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 16040727,
+      "steady_ns": 150813233,
+      "seconds": 0.150813233,
+      "requests_per_second": 106091.48601701285,
+      "roundtrip_mib_per_second": 12.950620851686,
+      "p50_us": 55.062,
+      "p99_us": 118.617,
+      "max_us": 156.007,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "runtime",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 2,
+      "server_threads": 2,
+      "spawned_server_threads": 2,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 4,
+      "listener_count": 2,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        8000,
+        8000
+      ],
+      "setup_ns": 108309,
+      "launch_ns": 180171,
+      "startup_ns": 288480,
+      "shutdown_ns": 222141,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 8730234,
+      "steady_ns": 79944701,
+      "seconds": 0.079944701,
+      "requests_per_second": 200138.3431279579,
+      "roundtrip_mib_per_second": 24.430950088862,
+      "p50_us": 39.059,
+      "p99_us": 47.456,
+      "max_us": 120.386,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "caller",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 2,
+      "server_threads": 2,
+      "spawned_server_threads": 1,
+      "caller_runs_reactor": true,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 4,
+      "listener_count": 2,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        8000,
+        8000
+      ],
+      "setup_ns": 80731,
+      "launch_ns": 97856,
+      "startup_ns": 178587,
+      "shutdown_ns": 169112,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 8800201,
+      "steady_ns": 80276858,
+      "seconds": 0.080276858,
+      "requests_per_second": 199310.2420625381,
+      "roundtrip_mib_per_second": 24.329863533025,
+      "p50_us": 39.162,
+      "p99_us": 50.415,
+      "max_us": 101.14,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "external",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 2,
+      "server_threads": 2,
+      "spawned_server_threads": 2,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 4,
+      "listener_count": 2,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        8000,
+        8000
+      ],
+      "setup_ns": 74163,
+      "launch_ns": 182876,
+      "startup_ns": 257039,
+      "shutdown_ns": 211005,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 8505732,
+      "steady_ns": 78531388,
+      "seconds": 0.078531388,
+      "requests_per_second": 203740.191119505,
+      "roundtrip_mib_per_second": 24.870628798768,
+      "p50_us": 38.231,
+      "p99_us": 48.447,
+      "max_us": 87.201,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "runtime",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 4,
+      "server_threads": 4,
+      "spawned_server_threads": 4,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 2,
+      "listener_count": 4,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        4000,
+        4000,
+        4000,
+        4000
+      ],
+      "setup_ns": 127864,
+      "launch_ns": 329550,
+      "startup_ns": 457414,
+      "shutdown_ns": 235367,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 9264239,
+      "steady_ns": 95804629,
+      "seconds": 0.095804629,
+      "requests_per_second": 167006.5441201176,
+      "roundtrip_mib_per_second": 20.386541030288,
+      "p50_us": 43.133,
+      "p99_us": 57.146,
+      "max_us": 89.617,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "caller",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 4,
+      "server_threads": 4,
+      "spawned_server_threads": 3,
+      "caller_runs_reactor": true,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 2,
+      "listener_count": 4,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        4000,
+        4000,
+        4000,
+        4000
+      ],
+      "setup_ns": 100891,
+      "launch_ns": 287077,
+      "startup_ns": 387968,
+      "shutdown_ns": 211873,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 10639412,
+      "steady_ns": 92486609,
+      "seconds": 0.092486609,
+      "requests_per_second": 172998.01747515687,
+      "roundtrip_mib_per_second": 21.117922055073,
+      "p50_us": 42.597,
+      "p99_us": 63.277,
+      "max_us": 121.558,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "external",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 4,
+      "server_threads": 4,
+      "spawned_server_threads": 4,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 2,
+      "listener_count": 4,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        4000,
+        4000,
+        4000,
+        4000
+      ],
+      "setup_ns": 133435,
+      "launch_ns": 293534,
+      "startup_ns": 426969,
+      "shutdown_ns": 243743,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 9476283,
+      "steady_ns": 93239315,
+      "seconds": 0.093239315,
+      "requests_per_second": 171601.4322928048,
+      "roundtrip_mib_per_second": 20.94744046543,
+      "p50_us": 41.2,
+      "p99_us": 56.419,
+      "max_us": 104.296,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "runtime",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 8,
+      "server_threads": 8,
+      "spawned_server_threads": 8,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 1,
+      "listener_count": 8,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000
+      ],
+      "setup_ns": 169071,
+      "launch_ns": 526495,
+      "startup_ns": 695566,
+      "shutdown_ns": 285689,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 10666026,
+      "steady_ns": 96005617,
+      "seconds": 0.096005617,
+      "requests_per_second": 166656.9155011003,
+      "roundtrip_mib_per_second": 20.343861755505,
+      "p50_us": 43.517,
+      "p99_us": 56.5,
+      "max_us": 146.801,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "caller",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 8,
+      "server_threads": 8,
+      "spawned_server_threads": 7,
+      "caller_runs_reactor": true,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 1,
+      "listener_count": 8,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000
+      ],
+      "setup_ns": 146928,
+      "launch_ns": 544179,
+      "startup_ns": 691107,
+      "shutdown_ns": 275044,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 10453809,
+      "steady_ns": 99872954,
+      "seconds": 0.099872954,
+      "requests_per_second": 160203.53217949276,
+      "roundtrip_mib_per_second": 19.556095236754,
+      "p50_us": 42.739,
+      "p99_us": 64.319,
+      "max_us": 221.75,
+      "validated": true,
+      "instrumented": false
+    },
+    {
+      "benchmark": "tcp_worker_scaling",
+      "mode": "external",
+      "role": "combined",
+      "trial": 1,
+      "worker_count": 8,
+      "server_threads": 8,
+      "spawned_server_threads": 8,
+      "caller_runs_reactor": false,
+      "client_threads": 8,
+      "connections": 8,
+      "connections_per_worker": 1,
+      "listener_count": 8,
+      "pipeline": 1,
+      "payload_bytes": 64,
+      "requests_per_client": 2000,
+      "warmup_per_client": 200,
+      "socket_timeout_ms": 5000,
+      "completed_requests": 16000,
+      "checksum": 72036000,
+      "per_worker_completed_requests": [
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000
+      ],
+      "setup_ns": 148292,
+      "launch_ns": 677453,
+      "startup_ns": 825745,
+      "shutdown_ns": 275174,
+      "pinned_threads": false,
+      "client_setup_warmup_ns": 11195488,
+      "steady_ns": 98598515,
+      "seconds": 0.098598515,
+      "requests_per_second": 162274.24926227337,
+      "roundtrip_mib_per_second": 19.808868318149,
+      "p50_us": 44.907,
+      "p99_us": 57.834,
+      "max_us": 89.382,
+      "validated": true,
+      "instrumented": false
+    }
+  ],
+  "summary": [
+    {
+      "mode": "runtime",
+      "workers": 1,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 108353.0951884447,
+        "min": 108353.0951884447,
+        "max": 108353.0951884447
+      },
+      "p50_us": {
+        "median": 53.748,
+        "min": 53.748,
+        "max": 53.748
+      },
+      "p99_us": {
+        "median": 117.552,
+        "min": 117.552,
+        "max": 117.552
+      },
+      "max_us": {
+        "median": 141.722,
+        "min": 141.722,
+        "max": 141.722
+      },
+      "setup_ns": {
+        "median": 117545,
+        "min": 117545,
+        "max": 117545
+      },
+      "launch_ns": {
+        "median": 176078,
+        "min": 176078,
+        "max": 176078
+      },
+      "startup_ns": {
+        "median": 293623,
+        "min": 293623,
+        "max": 293623
+      },
+      "client_setup_warmup_ns": {
+        "median": 16040561,
+        "min": 16040561,
+        "max": 16040561
+      },
+      "steady_ns": {
+        "median": 147665371,
+        "min": 147665371,
+        "max": 147665371
+      },
+      "shutdown_ns": {
+        "median": 189034,
+        "min": 189034,
+        "max": 189034
+      }
+    },
+    {
+      "mode": "caller",
+      "workers": 1,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 97703.79890384276,
+        "min": 97703.79890384276,
+        "max": 97703.79890384276
+      },
+      "p50_us": {
+        "median": 61.064,
+        "min": 61.064,
+        "max": 61.064
+      },
+      "p99_us": {
+        "median": 138.672,
+        "min": 138.672,
+        "max": 138.672
+      },
+      "max_us": {
+        "median": 186.674,
+        "min": 186.674,
+        "max": 186.674
+      },
+      "setup_ns": {
+        "median": 52388,
+        "min": 52388,
+        "max": 52388
+      },
+      "launch_ns": {
+        "median": 5232,
+        "min": 5232,
+        "max": 5232
+      },
+      "startup_ns": {
+        "median": 57620,
+        "min": 57620,
+        "max": 57620
+      },
+      "client_setup_warmup_ns": {
+        "median": 19389207,
+        "min": 19389207,
+        "max": 19389207
+      },
+      "steady_ns": {
+        "median": 163760265,
+        "min": 163760265,
+        "max": 163760265
+      },
+      "shutdown_ns": {
+        "median": 92362,
+        "min": 92362,
+        "max": 92362
+      }
+    },
+    {
+      "mode": "external",
+      "workers": 1,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 106091.48601701285,
+        "min": 106091.48601701285,
+        "max": 106091.48601701285
+      },
+      "p50_us": {
+        "median": 55.062,
+        "min": 55.062,
+        "max": 55.062
+      },
+      "p99_us": {
+        "median": 118.617,
+        "min": 118.617,
+        "max": 118.617
+      },
+      "max_us": {
+        "median": 156.007,
+        "min": 156.007,
+        "max": 156.007
+      },
+      "setup_ns": {
+        "median": 60494,
+        "min": 60494,
+        "max": 60494
+      },
+      "launch_ns": {
+        "median": 133603,
+        "min": 133603,
+        "max": 133603
+      },
+      "startup_ns": {
+        "median": 194097,
+        "min": 194097,
+        "max": 194097
+      },
+      "client_setup_warmup_ns": {
+        "median": 16040727,
+        "min": 16040727,
+        "max": 16040727
+      },
+      "steady_ns": {
+        "median": 150813233,
+        "min": 150813233,
+        "max": 150813233
+      },
+      "shutdown_ns": {
+        "median": 196841,
+        "min": 196841,
+        "max": 196841
+      }
+    },
+    {
+      "mode": "runtime",
+      "workers": 2,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 200138.3431279579,
+        "min": 200138.3431279579,
+        "max": 200138.3431279579
+      },
+      "p50_us": {
+        "median": 39.059,
+        "min": 39.059,
+        "max": 39.059
+      },
+      "p99_us": {
+        "median": 47.456,
+        "min": 47.456,
+        "max": 47.456
+      },
+      "max_us": {
+        "median": 120.386,
+        "min": 120.386,
+        "max": 120.386
+      },
+      "setup_ns": {
+        "median": 108309,
+        "min": 108309,
+        "max": 108309
+      },
+      "launch_ns": {
+        "median": 180171,
+        "min": 180171,
+        "max": 180171
+      },
+      "startup_ns": {
+        "median": 288480,
+        "min": 288480,
+        "max": 288480
+      },
+      "client_setup_warmup_ns": {
+        "median": 8730234,
+        "min": 8730234,
+        "max": 8730234
+      },
+      "steady_ns": {
+        "median": 79944701,
+        "min": 79944701,
+        "max": 79944701
+      },
+      "shutdown_ns": {
+        "median": 222141,
+        "min": 222141,
+        "max": 222141
+      }
+    },
+    {
+      "mode": "caller",
+      "workers": 2,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 199310.2420625381,
+        "min": 199310.2420625381,
+        "max": 199310.2420625381
+      },
+      "p50_us": {
+        "median": 39.162,
+        "min": 39.162,
+        "max": 39.162
+      },
+      "p99_us": {
+        "median": 50.415,
+        "min": 50.415,
+        "max": 50.415
+      },
+      "max_us": {
+        "median": 101.14,
+        "min": 101.14,
+        "max": 101.14
+      },
+      "setup_ns": {
+        "median": 80731,
+        "min": 80731,
+        "max": 80731
+      },
+      "launch_ns": {
+        "median": 97856,
+        "min": 97856,
+        "max": 97856
+      },
+      "startup_ns": {
+        "median": 178587,
+        "min": 178587,
+        "max": 178587
+      },
+      "client_setup_warmup_ns": {
+        "median": 8800201,
+        "min": 8800201,
+        "max": 8800201
+      },
+      "steady_ns": {
+        "median": 80276858,
+        "min": 80276858,
+        "max": 80276858
+      },
+      "shutdown_ns": {
+        "median": 169112,
+        "min": 169112,
+        "max": 169112
+      }
+    },
+    {
+      "mode": "external",
+      "workers": 2,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 203740.191119505,
+        "min": 203740.191119505,
+        "max": 203740.191119505
+      },
+      "p50_us": {
+        "median": 38.231,
+        "min": 38.231,
+        "max": 38.231
+      },
+      "p99_us": {
+        "median": 48.447,
+        "min": 48.447,
+        "max": 48.447
+      },
+      "max_us": {
+        "median": 87.201,
+        "min": 87.201,
+        "max": 87.201
+      },
+      "setup_ns": {
+        "median": 74163,
+        "min": 74163,
+        "max": 74163
+      },
+      "launch_ns": {
+        "median": 182876,
+        "min": 182876,
+        "max": 182876
+      },
+      "startup_ns": {
+        "median": 257039,
+        "min": 257039,
+        "max": 257039
+      },
+      "client_setup_warmup_ns": {
+        "median": 8505732,
+        "min": 8505732,
+        "max": 8505732
+      },
+      "steady_ns": {
+        "median": 78531388,
+        "min": 78531388,
+        "max": 78531388
+      },
+      "shutdown_ns": {
+        "median": 211005,
+        "min": 211005,
+        "max": 211005
+      }
+    },
+    {
+      "mode": "runtime",
+      "workers": 4,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 167006.5441201176,
+        "min": 167006.5441201176,
+        "max": 167006.5441201176
+      },
+      "p50_us": {
+        "median": 43.133,
+        "min": 43.133,
+        "max": 43.133
+      },
+      "p99_us": {
+        "median": 57.146,
+        "min": 57.146,
+        "max": 57.146
+      },
+      "max_us": {
+        "median": 89.617,
+        "min": 89.617,
+        "max": 89.617
+      },
+      "setup_ns": {
+        "median": 127864,
+        "min": 127864,
+        "max": 127864
+      },
+      "launch_ns": {
+        "median": 329550,
+        "min": 329550,
+        "max": 329550
+      },
+      "startup_ns": {
+        "median": 457414,
+        "min": 457414,
+        "max": 457414
+      },
+      "client_setup_warmup_ns": {
+        "median": 9264239,
+        "min": 9264239,
+        "max": 9264239
+      },
+      "steady_ns": {
+        "median": 95804629,
+        "min": 95804629,
+        "max": 95804629
+      },
+      "shutdown_ns": {
+        "median": 235367,
+        "min": 235367,
+        "max": 235367
+      }
+    },
+    {
+      "mode": "caller",
+      "workers": 4,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 172998.01747515687,
+        "min": 172998.01747515687,
+        "max": 172998.01747515687
+      },
+      "p50_us": {
+        "median": 42.597,
+        "min": 42.597,
+        "max": 42.597
+      },
+      "p99_us": {
+        "median": 63.277,
+        "min": 63.277,
+        "max": 63.277
+      },
+      "max_us": {
+        "median": 121.558,
+        "min": 121.558,
+        "max": 121.558
+      },
+      "setup_ns": {
+        "median": 100891,
+        "min": 100891,
+        "max": 100891
+      },
+      "launch_ns": {
+        "median": 287077,
+        "min": 287077,
+        "max": 287077
+      },
+      "startup_ns": {
+        "median": 387968,
+        "min": 387968,
+        "max": 387968
+      },
+      "client_setup_warmup_ns": {
+        "median": 10639412,
+        "min": 10639412,
+        "max": 10639412
+      },
+      "steady_ns": {
+        "median": 92486609,
+        "min": 92486609,
+        "max": 92486609
+      },
+      "shutdown_ns": {
+        "median": 211873,
+        "min": 211873,
+        "max": 211873
+      }
+    },
+    {
+      "mode": "external",
+      "workers": 4,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 171601.4322928048,
+        "min": 171601.4322928048,
+        "max": 171601.4322928048
+      },
+      "p50_us": {
+        "median": 41.2,
+        "min": 41.2,
+        "max": 41.2
+      },
+      "p99_us": {
+        "median": 56.419,
+        "min": 56.419,
+        "max": 56.419
+      },
+      "max_us": {
+        "median": 104.296,
+        "min": 104.296,
+        "max": 104.296
+      },
+      "setup_ns": {
+        "median": 133435,
+        "min": 133435,
+        "max": 133435
+      },
+      "launch_ns": {
+        "median": 293534,
+        "min": 293534,
+        "max": 293534
+      },
+      "startup_ns": {
+        "median": 426969,
+        "min": 426969,
+        "max": 426969
+      },
+      "client_setup_warmup_ns": {
+        "median": 9476283,
+        "min": 9476283,
+        "max": 9476283
+      },
+      "steady_ns": {
+        "median": 93239315,
+        "min": 93239315,
+        "max": 93239315
+      },
+      "shutdown_ns": {
+        "median": 243743,
+        "min": 243743,
+        "max": 243743
+      }
+    },
+    {
+      "mode": "runtime",
+      "workers": 8,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 166656.9155011003,
+        "min": 166656.9155011003,
+        "max": 166656.9155011003
+      },
+      "p50_us": {
+        "median": 43.517,
+        "min": 43.517,
+        "max": 43.517
+      },
+      "p99_us": {
+        "median": 56.5,
+        "min": 56.5,
+        "max": 56.5
+      },
+      "max_us": {
+        "median": 146.801,
+        "min": 146.801,
+        "max": 146.801
+      },
+      "setup_ns": {
+        "median": 169071,
+        "min": 169071,
+        "max": 169071
+      },
+      "launch_ns": {
+        "median": 526495,
+        "min": 526495,
+        "max": 526495
+      },
+      "startup_ns": {
+        "median": 695566,
+        "min": 695566,
+        "max": 695566
+      },
+      "client_setup_warmup_ns": {
+        "median": 10666026,
+        "min": 10666026,
+        "max": 10666026
+      },
+      "steady_ns": {
+        "median": 96005617,
+        "min": 96005617,
+        "max": 96005617
+      },
+      "shutdown_ns": {
+        "median": 285689,
+        "min": 285689,
+        "max": 285689
+      }
+    },
+    {
+      "mode": "caller",
+      "workers": 8,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 160203.53217949276,
+        "min": 160203.53217949276,
+        "max": 160203.53217949276
+      },
+      "p50_us": {
+        "median": 42.739,
+        "min": 42.739,
+        "max": 42.739
+      },
+      "p99_us": {
+        "median": 64.319,
+        "min": 64.319,
+        "max": 64.319
+      },
+      "max_us": {
+        "median": 221.75,
+        "min": 221.75,
+        "max": 221.75
+      },
+      "setup_ns": {
+        "median": 146928,
+        "min": 146928,
+        "max": 146928
+      },
+      "launch_ns": {
+        "median": 544179,
+        "min": 544179,
+        "max": 544179
+      },
+      "startup_ns": {
+        "median": 691107,
+        "min": 691107,
+        "max": 691107
+      },
+      "client_setup_warmup_ns": {
+        "median": 10453809,
+        "min": 10453809,
+        "max": 10453809
+      },
+      "steady_ns": {
+        "median": 99872954,
+        "min": 99872954,
+        "max": 99872954
+      },
+      "shutdown_ns": {
+        "median": 275044,
+        "min": 275044,
+        "max": 275044
+      }
+    },
+    {
+      "mode": "external",
+      "workers": 8,
+      "trials": 1,
+      "requests_per_second": {
+        "median": 162274.24926227337,
+        "min": 162274.24926227337,
+        "max": 162274.24926227337
+      },
+      "p50_us": {
+        "median": 44.907,
+        "min": 44.907,
+        "max": 44.907
+      },
+      "p99_us": {
+        "median": 57.834,
+        "min": 57.834,
+        "max": 57.834
+      },
+      "max_us": {
+        "median": 89.382,
+        "min": 89.382,
+        "max": 89.382
+      },
+      "setup_ns": {
+        "median": 148292,
+        "min": 148292,
+        "max": 148292
+      },
+      "launch_ns": {
+        "median": 677453,
+        "min": 677453,
+        "max": 677453
+      },
+      "startup_ns": {
+        "median": 825745,
+        "min": 825745,
+        "max": 825745
+      },
+      "client_setup_warmup_ns": {
+        "median": 11195488,
+        "min": 11195488,
+        "max": 11195488
+      },
+      "steady_ns": {
+        "median": 98598515,
+        "min": 98598515,
+        "max": 98598515
+      },
+      "shutdown_ns": {
+        "median": 275174,
+        "min": 275174,
+        "max": 275174
+      }
+    }
+  ],
+  "failure": null,
+  "finished_utc": "2026-12-03T01:48:46.223481+00:00"
+}

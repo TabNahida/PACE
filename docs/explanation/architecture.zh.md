@@ -1,4 +1,4 @@
-<!-- source-hash: 616137019c7a -->
+<!-- source-hash: 2d7277fbb403 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -59,7 +59,7 @@ ABI，可以在同一个程序中混用。即使某个模块的库被禁用，�
 
 ## 每个 worker 一个反应器
 
-`pace::io_context` 持有一个就绪轮询器、一个就绪队列、一个定时器堆、活动的协程根任务以及 socket 等待注册。
+`pace::io_context` 持有一个 I/O 后端、一个就绪队列、一个定时器堆、活动的协程根任务以及 socket 等待注册。
 同一时间只能有一个线程执行某个上下文的 `run()`。提交到该上下文的协程在它的运行线程上恢复，不会在上下文之间迁移。
 
 `pace::runtime` 持有一组数量固定的上下文。`run()` 为每个上下文创建一个 worker 线程，并在返回前 join 所有 worker。
@@ -99,9 +99,9 @@ flowchart LR
 |---|---|---|
 | Linux | `epoll`，持久的水平触发兴趣 | 非阻塞 `eventfd` |
 | macOS / FreeBSD，64 位 | `kqueue`，`EV_ONESHOT` 读/写过滤器 | `EVFILT_USER` |
-| Windows 64 位，build 20348+ | IOCP socket 状态通知 | `PostQueuedCompletionStatus` |
+| Windows 64 位，build 20348+ | 重叠式 IOCP 与套接字状态通知 | `PostQueuedCompletionStatus` |
 | Windows 兼容路径 / x86 | `WSAPoll` 就绪数组 | 非阻塞 UDP 回环 socket |
-| Linux 可选 `uring = true` | io_uring 一次性 poll | 非阻塞 `eventfd` |
+| Linux 可选 `uring = true` | io_uring 套接字完成通知与一次性 poll | 非阻塞 `eventfd` |
 
 内部轮询器产生带有可读、可写和错误标志的令牌。在 Linux 上，反应器在相继的协程等待之间保留匹配的兴趣，
 并在下一次轮询前调和有变化的订阅。恢复后的读者可以不调用 `epoll_ctl` 就重新等待；真正空闲的方向会在轮询前移除，
@@ -112,9 +112,8 @@ flowchart LR
 socket 注册使用与原生 socket 句柄无关的令牌，反应器因此能在取消和句柄复用之后丢弃过时的投递。`UINT64_MAX`
 保留给内部唤醒令牌。Windows 句柄保持其原生的指针宽度。
 
-[可选择的后端](../reference/runtime/io-backends.zh.md)（`pace::io_backend`，按上下文或按 runtime 选择）包括 IOCP
-socket 通知和可选的 io_uring 轮询。读写仍使用非阻塞 socket 调用；这些路径不会提交重叠 I/O 或直接的 io_uring
-数据传输。WSAPoll 仍是 Windows 的兼容路径。性能取决于具体负载。
+完成式后端还报告已提交操作的结果。取消套接字操作时，反应器会请求内核取消传输，并在收到最终完成通知后才恢复协程
+或释放底层句柄。应用发起的就绪等待继续使用轮询器。参见 [I/O 后端](../reference/runtime/io-backends.zh.md)。
 
 ## 任务与对象所有权
 
@@ -185,11 +184,11 @@ TCP 头文件是 `<pace/net/tcp.hpp>`，由 `<pace/net.hpp>` 包含。它声明�
 `pace::tcp::endpoint` 和 `pace::tcp::listen_options`；`endpoint` 表示数字形式的 IPv4/IPv6 地址、端口、地址族
 以及可选的数字 IPv6 scope。
 
-TCP 使用非阻塞的数字 IPv4/IPv6 socket。IPv6 listener 默认只接受 IPv6；应用需要显式选择双栈绑定。操作先尝试
-原生调用；会阻塞时，就等待相应的就绪事件后重试。`write_all()` 在整个缓冲区发送完之前一直借用其输入字节。
+TCP 使用非阻塞的数字 IPv4/IPv6 socket。IPv6 listener 默认只接受 IPv6；应用需要显式选择双栈绑定。完成式路径提交原生操作。
+就绪路径在收到就绪事件后重试非阻塞调用。`write_all()` 在整个缓冲区发送完之前一直借用其输入字节。
 socket 错误以 `std::system_error` 报告。Linux 在每次发送时抑制 `SIGPIPE`；支持 `SO_NOSIGPIPE` 的平台在 socket
 上设置该选项。
-一次短读之后，下一次非空读取会先等待水平就绪再重试 `recv`，省去常见的多余 EAGAIN 调用。这只是一个提示，
+在就绪路径上，一次短读后的下一次非空读取会先等待水平就绪再重试 `recv`，省去常见的多余 EAGAIN 调用。这只是一个提示，
 不是对 EOF 的判断：已排队的数据、新到达的数据和对端关闭仍由轮询器报告并经 `recv` 确认。读满缓冲区的读取
 保留立即读取的路径；这个提示会随移动操作一起转移。
 

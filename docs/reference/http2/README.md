@@ -74,6 +74,7 @@ resets its stream. The connection does not replay requests. `close_gracefully()`
 for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Pass a
 timeout to control how long it waits for the transport peer after sending the local close. The default is
 100 ms. Zero sends only the local close.
+An idle HTTP/2 pool waits for its current TLS write before closing the transport.
 `close()` cancels outstanding calls and closes the connection, including after a peer GOAWAY. GOAWAY
 fails requests whose HEADERS have yet to be sent and allows accepted streams to finish.
 After a graceful peer GOAWAY and completion of all streams, a TCP reset during transport shutdown is treated as completion.

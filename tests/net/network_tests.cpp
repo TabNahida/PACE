@@ -1345,29 +1345,19 @@ pace::task<void> second_operation_rejected(pace::io_context& context)
     auto received = std::make_shared<std::string>();
     context.spawn(read_into(server, received));
     co_await context.yield(); // the first read runs until it waits for data
-    co_await client.write_all(pace::as_bytes("x"));
-    // Wait until the byte has reached the server (loopback delivery can be asynchronous), so that an unguarded
-    // second read would find it instead of waiting.
-    for (;;)
-    {
-        char peeked = 0;
-        if (::recv(server->native_handle(), &peeked, 1, MSG_PEEK) == 1)
-        {
-            break;
-        }
-        co_await context.yield();
-    }
     bool read_rejected = false;
     try
     {
         std::array<char, 8> buffer{};
-        (void)co_await server->read_some(pace::as_writable_bytes(buffer));
+        auto read = server->read_some(pace::as_writable_bytes(buffer));
+        (void)co_await pace::with_deadline(pace::deadline::after(100ms), std::move(read));
     }
     catch (const std::logic_error&)
     {
         read_rejected = true;
     }
     require(read_rejected, "a second TCP read was not rejected");
+    co_await client.write_all(pace::as_bytes("x"));
     while (received->empty())
     {
         co_await context.yield();
@@ -1858,6 +1848,43 @@ TEST_CASE("stop cancels pending read")
 TEST_CASE("socket close cancels pending read")
 {
     run_test(close_pending_read);
+}
+
+TEST_CASE("closing a backpressured TCP stream completes the borrowed write")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto writer = co_await pace::tcp::connect(listener.local_endpoint());
+            auto reader = co_await listener.accept();
+            const int size = 4096;
+            require(
+                ::setsockopt(
+                    writer.native_handle(),
+                    SOL_SOCKET,
+                    SO_SNDBUF,
+                    reinterpret_cast<const char*>(&size),
+                    sizeof(size)
+                ) == 0,
+                "SO_SNDBUF"
+            );
+            require(
+                ::setsockopt(
+                    reader.native_handle(),
+                    SOL_SOCKET,
+                    SO_RCVBUF,
+                    reinterpret_cast<const char*>(&size),
+                    sizeof(size)
+                ) == 0,
+                "SO_RCVBUF"
+            );
+            const std::string data(8 * 1024 * 1024, 'x');
+            auto closing = io.call_after(10ms, [&writer] { writer.close(); });
+            auto result = co_await writer.write_all(pace::as_result, pace::as_bytes(data));
+            require(!result && result.error() == std::errc::operation_canceled, "close of blocked write");
+        }
+    );
 }
 
 TEST_CASE("graceful close drains input and bounds peer wait")

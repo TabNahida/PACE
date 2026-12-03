@@ -12,6 +12,7 @@
 #include "net/socket_result.hpp"
 #include "net/tcp_options.hpp"
 #include "runtime/profiling.hpp"
+#include "runtime/socket_io.hpp"
 
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -55,11 +56,8 @@ using net::would_block;
 }
 
 #if defined(_WIN32)
-// ConnectEx can put the first application bytes in the SYN. Its OVERLAPPED and buffer
-// must stay alive through cancellation, even when the socket is closed during the wait.
-task<std::size_t> fast_open_send(stream& client, const net::socket_address& peer, std::span<const std::byte> bytes)
+void bind_for_connect_ex(native_socket_type fd, const net::socket_address& peer)
 {
-    const auto fd = client.native_handle();
     net::socket_address local;
     if (::getsockname(fd, local.data(), &local.length) != 0)
     {
@@ -73,6 +71,14 @@ task<std::size_t> fast_open_send(stream& client, const net::socket_address& peer
             socket_error("bind before ConnectEx");
         }
     }
+}
+
+// ConnectEx can put the first application bytes in the SYN. Its OVERLAPPED and buffer
+// must stay alive through cancellation, even when the socket is closed during the wait.
+task<std::size_t> fast_open_send(stream& client, const net::socket_address& peer, std::span<const std::byte> bytes)
+{
+    const auto fd = client.native_handle();
+    bind_for_connect_ex(fd, peer);
     GUID guid = WSAID_CONNECTEX;
     LPFN_CONNECTEX connect_ex{};
     DWORD count{};
@@ -314,6 +320,7 @@ stream stream::adopt(io_context& context, native_socket_type fd)
     }
     net::configure_stream(fd);
     stream result(context, fd, family);
+    result.adopted_ = true;
     result.connect_started_ = connected;
     return result;
 }
@@ -325,8 +332,10 @@ stream::~stream()
 
 stream::stream(stream&& other) noexcept
     : read_may_be_ready_(other.read_may_be_ready_)
+    , prefetch_reads_(other.prefetch_reads_)
     , context_(other.context_)
     , fd_(std::exchange(other.fd_, invalid_socket))
+    , adopted_(other.adopted_)
     , family_(other.family_)
     , automatic_family_(other.automatic_family_)
     , connect_started_(other.connect_started_)
@@ -343,8 +352,10 @@ stream& stream::operator=(stream&& other) noexcept
     {
         close();
         read_may_be_ready_ = other.read_may_be_ready_;
+        prefetch_reads_ = other.prefetch_reads_;
         context_ = other.context_;
         fd_ = std::exchange(other.fd_, invalid_socket);
+        adopted_ = other.adopted_;
         family_ = other.family_;
         automatic_family_ = other.automatic_family_;
         connect_started_ = other.connect_started_;
@@ -378,7 +389,7 @@ task<result_access::value<Report, void>> stream::connect_impl(
         co_return result_access::fail<Report, void>(error, "TCP connect");
     }
 
-    const auto address =
+    auto address =
         net::parse_socket_address(destination.address, destination.port, destination.family, destination.scope_id);
     if (connect_started_)
     {
@@ -424,6 +435,34 @@ task<result_access::value<Report, void>> stream::connect_impl(
             co_return result_access::fail<Report, void>(error, "TCP connect");
         }
     }
+#if defined(_WIN32)
+    if (first_write.empty() && socket_completion_access::enabled(*context_, adopted_))
+    {
+        try
+        {
+            bind_for_connect_ex(fd_, address);
+        }
+        catch (const std::system_error& error)
+        {
+            co_return result_access::fail<Report, void>(error.code(), "bind before ConnectEx");
+        }
+        auto completion = co_await socket_io{
+            .context = *context_,
+            .fd = fd_,
+            .opcode = socket_opcode::connect,
+            .address = address.data(),
+            .address_size = address.length
+        };
+        if (completion.supported)
+        {
+            if (completion.error)
+            {
+                co_return result_access::fail<Report, void>(completion.error, "ConnectEx");
+            }
+            co_return result_access::success<Report>();
+        }
+    }
+#endif
     std::size_t queued = 0;
     int status;
     do
@@ -516,6 +555,11 @@ task<std::size_t> stream::read_some(std::span<std::byte> buffer)
     return read_impl<false>(buffer);
 }
 
+task<std::size_t> stream::read_interruptible(std::span<std::byte> buffer)
+{
+    return read_impl<false>(buffer, false);
+}
+
 task<result<std::size_t>> stream::read_some(as_result_t, std::span<std::byte> buffer)
 {
     return read_impl<true>(buffer);
@@ -545,7 +589,7 @@ task<void> stream::prepare_proxy_header()
 }
 
 template <bool Report>
-task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std::byte> buffer)
+task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std::byte> buffer, bool use_completion)
 {
     if (auto error = net::socket_state(*context_, fd_))
     {
@@ -582,6 +626,30 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
     {
         co_return 0;
     }
+    const auto capacity = static_cast<unsigned>(std::min<std::size_t>(buffer.size(), INT_MAX));
+    if (use_completion && socket_completion_access::enabled(*context_, adopted_))
+    {
+        const auto completion = co_await socket_io{
+            .context = *context_,
+            .fd = fd_,
+            .opcode = socket_opcode::receive,
+            .data = buffer.data(),
+            .size = capacity,
+            .prefetch = prefetch_reads_
+        };
+        if (completion.supported)
+        {
+            if (!completion.error)
+            {
+                read_may_be_ready_ = std::cmp_equal(completion.value, capacity);
+                co_return static_cast<std::size_t>(completion.value);
+            }
+            if (!would_block(completion.error.value()) && !interrupted(completion.error.value()))
+            {
+                co_return result_access::fail<Report, std::size_t>(completion.error, "TCP read_some");
+            }
+        }
+    }
     if (!read_may_be_ready_)
     {
         if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
@@ -598,15 +666,7 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
 
         const auto count = profiling::measure(
             profiling::stage::recv,
-            [&]
-            {
-                return ::recv(
-                    fd_,
-                    reinterpret_cast<char*>(buffer.data()),
-                    static_cast<int>(std::min<std::size_t>(buffer.size(), INT_MAX)),
-                    0
-                );
-            }
+            [&] { return ::recv(fd_, reinterpret_cast<char*>(buffer.data()), static_cast<int>(capacity), 0); }
         );
         if (count >= 0)
         {
@@ -671,12 +731,37 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
 #else
         constexpr int flags = 0;
 #endif
-        const auto size = static_cast<int>(std::min(bytes.size(), budget));
-        const auto count = profiling::measure(
-            profiling::stage::send,
-            [&] { return ::send(fd_, reinterpret_cast<const char*>(bytes.data()), size, flags); }
-        );
-        if (count > 0)
+        const auto size = static_cast<unsigned>(std::min(bytes.size(), budget));
+        socket_io_result completion{.error = {}, .supported = false};
+        if (socket_completion_access::enabled(*context_, adopted_))
+        {
+            completion = co_await socket_io{
+                .context = *context_,
+                .fd = fd_,
+                .opcode = socket_opcode::send,
+                .data = const_cast<std::byte*>(bytes.data()),
+                .size = size,
+                .flags = flags,
+                .allow_zero_copy = !adopted_
+            };
+        }
+        if (!completion.supported)
+        {
+            const auto count = profiling::measure(
+                profiling::stage::send,
+                [&] { return ::send(fd_, reinterpret_cast<const char*>(bytes.data()), static_cast<int>(size), flags); }
+            );
+            if (count < 0)
+            {
+                completion.error = socket_error_code(last_socket_error());
+            }
+            else
+            {
+                completion.value = static_cast<native_socket_type>(count);
+            }
+        }
+        const auto count = completion.value;
+        if (!completion.error && count > 0)
         {
             const auto sent = static_cast<std::size_t>(count);
             if (sent == bytes.size())
@@ -699,18 +784,18 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
             }
             continue;
         }
-        if (count == 0)
+        if (!completion.error)
         {
             co_return result_access::fail<Report, void>(std::make_error_code(std::errc::broken_pipe), "TCP write_all");
         }
-        const auto error = last_socket_error();
+        const auto error = completion.error.value();
         if (interrupted(error))
         {
             continue;
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, void>(socket_error_code(error), "send");
+            co_return result_access::fail<Report, void>(completion.error, "send");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
         {
@@ -862,8 +947,7 @@ void stream::close() noexcept
 {
     if (fd_ != invalid_socket)
     {
-        context_->release_socket(fd_);
-        close_socket(std::exchange(fd_, invalid_socket));
+        socket_completion_access::close(*context_, std::exchange(fd_, invalid_socket));
     }
 }
 
@@ -956,7 +1040,9 @@ listener listener::adopt(io_context& context, native_socket_type fd)
         throw std::invalid_argument("adopt requires a listening TCP socket");
     }
     net::configure_stream(fd);
-    return listener(context, fd, family);
+    listener result(context, fd, family);
+    result.adopted_ = true;
+    return result;
 }
 
 listener::~listener()
@@ -967,6 +1053,7 @@ listener::~listener()
 listener::listener(listener&& other) noexcept
     : context_(other.context_)
     , fd_(std::exchange(other.fd_, invalid_socket))
+    , adopted_(other.adopted_)
     , family_(other.family_)
     , accept_attempts_(other.accept_attempts_)
     , proxy_policy_(std::move(other.proxy_policy_))
@@ -980,6 +1067,7 @@ listener& listener::operator=(listener&& other) noexcept
         close();
         context_ = other.context_;
         fd_ = std::exchange(other.fd_, invalid_socket);
+        adopted_ = other.adopted_;
         family_ = other.family_;
         accept_attempts_ = other.accept_attempts_;
         proxy_policy_ = std::move(other.proxy_policy_);
@@ -1055,11 +1143,49 @@ task<result_access::value<Report, stream>> listener::accept_impl()
             continue;
         }
         ++accept_attempts_;
-        const native_socket_type accepted =
-            profiling::measure(profiling::stage::accept, [&] { return accept_socket(fd_); });
+        native_socket_type accepted = invalid_socket;
+        std::error_code failure;
+        socket_io_result completion{.error = {}, .supported = false};
+        if (socket_completion_access::enabled(*context_, adopted_))
+        {
+            completion = co_await socket_io{
+                .context = *context_,
+                .fd = fd_,
+                .opcode = socket_opcode::accept,
+                .flags = net::native_address_family(family_)
+            };
+        }
+        if (completion.supported)
+        {
+            failure = completion.error;
+            if (!failure)
+            {
+                accepted = completion.value;
+#if defined(_WIN32)
+                try
+                {
+                    net::configure_stream(accepted);
+                }
+                catch (...)
+                {
+                    close_socket(accepted);
+                    throw;
+                }
+#endif
+            }
+        }
+        else
+        {
+            accepted = profiling::measure(profiling::stage::accept, [&] { return accept_socket(fd_); });
+            if (accepted == invalid_socket)
+            {
+                failure = socket_error_code(last_socket_error());
+            }
+        }
         if (accepted != invalid_socket)
         {
             auto connection = stream(*context_, accepted, family_);
+            connection.adopted_ = adopted_;
             if (proxy_policy_)
             {
                 try
@@ -1078,7 +1204,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
             }
             co_return std::move(connection);
         }
-        const auto error = last_socket_error();
+        const auto error = failure.value();
         if (interrupted(error) || retry_accept(error))
         {
             continue;
@@ -1101,7 +1227,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
         }
         else
         {
-            co_return result_access::fail<Report, stream>(socket_error_code(error), "accept");
+            co_return result_access::fail<Report, stream>(failure, "accept");
         }
     }
 }
@@ -1125,8 +1251,7 @@ void listener::close() noexcept
         {
             accept_backoff_->request_cancellation();
         }
-        context_->release_socket(fd_);
-        close_socket(std::exchange(fd_, invalid_socket));
+        socket_completion_access::close(*context_, std::exchange(fd_, invalid_socket));
     }
 }
 

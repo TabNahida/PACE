@@ -1,4 +1,4 @@
-<!-- source-hash: 35506044607a -->
+<!-- source-hash: c9cf7c2bc105 -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -136,7 +136,7 @@ concept byte_stream =
 | `read_some(buffer)` | 以 1 到 `buffer.size()` 个字节完成；只有在流结束时（以及缓冲区为空时）才以 0 完成 |
 | `write_all(bytes)` | 在传输层接收了全部字节后完成，而不是在对端收到之后 |
 | `shutdown_write()` | 结束本方向：对端读到流结束，本端仍然可以读 |
-| `close()` | 立即释放流；挂起的操作以 `std::errc::operation_canceled` 恢复 |
+| `close()` | 将流标记为关闭，取消挂起的操作。完成式后端在处理完最后一条完成通知后释放底层句柄。 |
 | `context()` | 执行该流全部操作的 `io_context` |
 
 同一时间可以有一个读和一个写未完成，除非该类型规定了更严格的限制：`tls::stream` 总共只允许一个操作。缓冲区在操作
@@ -314,4 +314,5 @@ span 重载借用调用方的缓冲区。`<pace/net/buffer.hpp>` 的视图借用
 
 `co_await pace::relay(a, b, options)` 在两个流共同的 context 上双向转发。TCP 流、QUIC 双向流和已完成握手的 TLS 流可以任意配对。转发期间，relay 独占 TLS 会话。自定义传输须允许一次读和一次写同时进行。收到 EOF 时，relay 向另一端发送 TCP FIN、QUIC FIN 或 TLS `close_notify`，对端仍可回传数据。两个方向均结束后返回字节数 `a_to_b` 和 `b_to_a`。运行中出错、取消或超时会关闭两端。
 
-`relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。两者默认为零，表示禁用。第四个参数可以是观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。两个普通 TCP 流在 Linux 上可用 `.splice = true` 请求零拷贝，使用观察者时走复制路径。
+`relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。两者默认为零，表示禁用。第四个参数可以是观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道在转发完已缓冲的数据后使用该路径，
+SOCKS5 默认启用。涉及 TLS、带帧的流或观察者时走复制路径。

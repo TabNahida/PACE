@@ -220,7 +220,8 @@ Sets or clears `SO_BROADCAST`. IPv4 only: on an IPv6 socket it throws `std::syst
 
 #### `close` and accessors
 
-`close()` cancels pending waits and closes the handle; it is idempotent and also run by the destructor. Suspended
+`close()` marks the socket closed and cancels pending operations. Completion backends release the native handle
+after its final completion. The call is idempotent and also run by the destructor. Suspended
 operations then finish with `std::system_error`, so keep the object alive until they have unwound.
 `local_endpoint()` returns the bound address and port and throws `std::system_error` on a closed socket.
 `is_open()` reports whether the socket owns a handle, `native_handle()` returns the borrowed native socket (do not

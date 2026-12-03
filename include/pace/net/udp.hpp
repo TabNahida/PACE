@@ -186,6 +186,7 @@ public:
     }
 
 private:
+    friend struct batch_access;
     socket(io_context& context, native_socket_type fd, address_family family, bool ipv6_only) noexcept;
     template <bool Report>
     task<result_access::value<Report, std::size_t>> send_impl(
@@ -198,8 +199,10 @@ private:
     void select_family(address_family family);
     io_context* context_;
     native_socket_type fd_ = invalid_socket;
+    bool adopted_ = false;
     bool sending_ = false, receiving_ = false;
     bool coalescing_ = false;
+    bool prefetch_reads_ = false;
     std::optional<bool> dont_fragment_;
     address_family family_ = address_family::ipv4;
     bool automatic_family_ = true, family_selected_ = false, ipv6_only_ = true;

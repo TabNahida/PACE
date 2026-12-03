@@ -464,7 +464,19 @@ void io_context::run()
             }
             if (p.ready.empty() && p.posts.empty() && !inbox_buffered && inbox_empty)
             {
-                break;
+                if (p.socket_operations.empty())
+                {
+                    break;
+                }
+                // Cancellation is itself asynchronous. Keep polling until the kernel has released the buffers.
+                try
+                {
+                    p.poller.wait(events, -1);
+                }
+                catch (...)
+                {
+                    record_error(std::current_exception());
+                }
             }
             continue;
         }
@@ -524,7 +536,7 @@ void io_context::run()
         timer_timing.close();
         // Task-only loops have no descriptor readiness to collect. Inbox and
         // timers are still checked on every bounded dispatch turn above.
-        if (timeout == 0 && !p.descriptor_count)
+        if (timeout == 0 && !p.descriptor_count && p.socket_operations.empty())
         {
             continue;
         }

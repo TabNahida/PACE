@@ -201,6 +201,7 @@ struct socket_binding
     crypto::buffer (*cid)(void*);
     bool can_probe_mtu{};
     bool (*can_mark)(void*);
+    udp::socket* native_udp = nullptr;
 };
 
 struct policy_factory

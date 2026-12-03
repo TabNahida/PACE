@@ -6,6 +6,10 @@ namespace pace
 void io_context::implementation::cancel_all(bool running_on_owner)
 {
     notify_shutdown();
+    for (const auto& entry : socket_operations)
+    {
+        entry.second->cancel(canceled());
+    }
     for (auto& state : descriptors)
     {
         if (state.fd == invalid_socket)

@@ -1,0 +1,3 @@
+{"workload": "udp-single", "trial": 0, "arguments": ["udp-single", "16000"], "record": {"backend": "epoll", "workload": "udp-single", "iterations": 16000, "mib_per_s": 278.455, "validated": true}}
+{"workload": "udp-mmsg", "trial": 0, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "epoll", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 418.719, "validated": true}}
+{"workload": "udp-offload", "trial": 0, "arguments": ["udp-offload", "16000"], "record": {"backend": "epoll", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 1406.91, "validated": true}}

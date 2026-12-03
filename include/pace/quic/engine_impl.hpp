@@ -338,7 +338,7 @@ struct engine_access
                         co_return co_await binding.socket.receive_from(data);
                     };
                 }
-                return {
+                native::socket_binding binding{
                     socket,
                     [](void* p) { return static_cast<port*>(p)->socket.local_endpoint(); },
                     [](void* p) { static_cast<port*>(p)->socket.close(); },
@@ -371,6 +371,13 @@ struct engine_access
                     socket->can_probe_mtu,
                     [](void* p) { return static_cast<port*>(p)->mark; }
                 };
+#if defined(__linux__)
+                if constexpr (std::is_same_v<packet_io, udp::socket>)
+                {
+                    binding.native_udp = &socket->socket;
+                }
+#endif
+                return binding;
             }
         };
     }

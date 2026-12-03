@@ -79,8 +79,8 @@ and hand the result back to the context that needs it with `post`, or with `chan
 
 ## Stopping
 
-`stop()` is a permanent, cooperative request, safe from any thread. The reactor cancels every registered wait and
-timer, which resume with `std::system_error` equal to `std::errc::operation_canceled`, and then keeps running until
+`stop()` is a permanent, cooperative request, safe from any thread. The reactor cancels socket operations, registered waits and timers. It drains pending completion
+notifications before the corresponding coroutines resume with `std::system_error` equal to `std::errc::operation_canceled`, and then keeps running until
 the resumed coroutines have unwound. New submissions after `stop()` are rejected. A context runs once: it cannot be
 restarted after `run()` returns.
 

@@ -65,7 +65,7 @@ nothing.
 
 ## One reactor per worker
 
-`pace::io_context` owns a readiness poller, a ready queue, a timer heap, active coroutine roots, and socket wait registrations. Only one thread may execute a context's `run()` method. Coroutines submitted to that context resume on its running thread and do not migrate between contexts.
+`pace::io_context` owns an I/O backend, a ready queue, a timer heap, active coroutine roots, and socket wait registrations. Only one thread may execute a context's `run()` method. Coroutines submitted to that context resume on its running thread and do not migrate between contexts.
 
 `pace::runtime` owns a fixed vector of contexts. `run()` creates one worker thread per context and joins all workers before returning. `run_on_current_thread()` instead runs context zero on the calling thread and creates N−1 workers; with one context it creates no worker. Both modes block, drain and join before returning, and share a single-use guard. The default count is the reported hardware concurrency, with a minimum of one; an explicit positive count overrides it. Access `runtime.context(index)` to choose where work is submitted. The runtime does not provide work stealing, automatic task balancing, or CPU affinity.
 
@@ -95,9 +95,9 @@ Optional [stage profiling](../../benchmarks/profiling.md) (`profiling = true`) a
 |---|---|---|
 | Linux | `epoll`, persistent level-triggered interests | Nonblocking `eventfd` |
 | macOS / FreeBSD, 64-bit | `kqueue`, `EV_ONESHOT` read/write filters | `EVFILT_USER` |
-| Windows 64-bit, build 20348+ | IOCP socket state notifications | `PostQueuedCompletionStatus` |
+| Windows 64-bit, build 20348+ | Overlapped IOCP and socket state notifications | `PostQueuedCompletionStatus` |
 | Windows compatibility / x86 | `WSAPoll` readiness array | Nonblocking UDP loopback sockets |
-| Linux optional `uring = true` | io_uring one-shot polls | Nonblocking `eventfd` |
+| Linux optional `uring = true` | io_uring socket completions and one-shot polls | Nonblocking `eventfd` |
 
 The internal poller emits a token with readable, writable, and error flags. On
 Linux the reactor retains matching interests across successive coroutine waits,
@@ -110,7 +110,9 @@ are merged and any undelivered counterpart is disarmed. Wakeups are internal.
 
 Socket registrations have tokens independent of the native socket handle, allowing the reactor to discard stale deliveries after cancellation and handle reuse. `UINT64_MAX` is reserved for the internal wakeup token. Windows handles retain their native pointer width.
 
-[Selectable backends](../reference/runtime/io-backends.md) (`pace::io_backend`, chosen per context or per runtime) include IOCP socket notifications and optional io_uring polling. Reads and writes still use nonblocking socket calls; these paths do not submit overlapped or direct io_uring data transfers. WSAPoll remains the Windows compatibility path. Performance remains workload-dependent.
+Completion backends also report the result of a submitted operation. Socket cancellation asks the kernel to
+cancel the transfer and waits for its terminal completion before resuming the coroutine or releasing the
+native handle. Application readiness waits continue to use the poller. [Selectable I/O backends](../reference/runtime/io-backends.md).
 
 ## Tasks and object ownership
 
@@ -157,8 +159,8 @@ Stop is cooperative, not a forced thread interruption. An application coroutine 
 
 The TCP header is `<pace/net/tcp.hpp>`, included by `<pace/net.hpp>`. It declares `pace::tcp::listener`, `pace::tcp::stream`, `pace::tcp::endpoint`, and `pace::tcp::listen_options`; `endpoint` represents a numeric IPv4/IPv6 address, port, address family and optional numeric IPv6 scope.
 
-TCP uses nonblocking numeric IPv4/IPv6 sockets. IPv6 listeners default to IPv6-only; applications explicitly opt into dual-stack binding. Operations first attempt the native call; when it would block, they await the relevant readiness event and retry. `write_all()` borrows its input bytes until the complete buffer has been sent. Socket errors use `std::system_error`. Linux sends suppress `SIGPIPE` per operation; platforms with `SO_NOSIGPIPE` configure it on the socket.
-After a short TCP read, the next nonempty read waits for level readiness before
+TCP uses nonblocking numeric IPv4/IPv6 sockets. IPv6 listeners default to IPv6-only; applications explicitly opt into dual-stack binding. The completion path submits a native operation. The readiness path retries the nonblocking call after a readiness event. `write_all()` borrows its input bytes until the complete buffer has been sent. Socket errors use `std::system_error`. Linux sends suppress `SIGPIPE` per operation; platforms with `SO_NOSIGPIPE` configure it on the socket.
+On the readiness path, after a short TCP read the next nonempty read waits for level readiness before
 retrying `recv`, avoiding the common redundant EAGAIN call. This is a hint,
 not an EOF decision: queued data, new arrivals and peer shutdown are still
 reported by the poller and verified with `recv`. Full-buffer reads keep the

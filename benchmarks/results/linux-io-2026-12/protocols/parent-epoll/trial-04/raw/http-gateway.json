@@ -1,0 +1,7 @@
+{
+  "trials": [],
+  "errors": {
+    "nginx": "warmup failed: non-200 response\n",
+    "epoll": "warmup failed: connect: Connection refused\n"
+  }
+}

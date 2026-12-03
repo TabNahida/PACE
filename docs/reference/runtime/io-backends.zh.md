@@ -1,20 +1,30 @@
-<!-- source-hash: 334b7de71ded -->
+<!-- source-hash: 8b978eb763d5 -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
 
 ## 概述
 
-`io_backend` 指定 `io_context` 使用的就绪轮询器；选择哪个后端不影响任何 socket 或协议代码。
+`io_backend` 选择 `io_context` 的 I/O 后端。各后端使用相同的套接字与协议 API。
 
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/runtime/io_backend.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含；Linux 上的 io_uring 需要 `uring = true` |
 
-所有后端都是**就绪**后端：它们报告 socket 可读或可写，随后由 PACE 自己执行非阻塞 socket 调用。io_uring 后端提交
-`IORING_OP_POLL_ADD`/`POLL_REMOVE`；Windows IOCP 后端使用 `ProcessSocketNotifications` 和完成端口。
-两者都不做基于完成的 I/O（io_uring 的 `SEND`/`RECV`、注册缓冲区、零拷贝，或重叠的 `WSARecv`/`WSASend`/`AcceptEx`），
-更新的后端也不一定更快：请用自己的负载测量。
+- **Linux io_uring** 向环提交 TCP 读取、写入与接受连接，以及 UDP 收发。PACE 在运行时探测操作支持情况，
+  不支持的操作走就绪路径。已建立的 TLS 连接用就绪式读取，以便取消后从未消费的密文位置继续。
+  在支持的内核上，一次接受连接的提交可以在取消前交付多个连接。
+- **Windows IOCP** 提交重叠的 TCP 读取、写入、接受连接与发起连接，以及 UDP 收发。就绪等待、接管的套接字与
+  不受支持的操作继续使用套接字通知。
+- **epoll、kqueue 和 WSAPoll** 报告就绪状态。等待结束后，PACE 重试非阻塞套接字操作。
+
+各后端的底层 `wait_*` 操作均报告就绪状态。设置 `PACE_URING_MODE=readiness` 或
+`PACE_IOCP_MODE=readiness` 可以与同一后端的就绪式收发对比。在 Linux 上使用 io_uring 时，
+`PACE_TCP_ZEROCOPY=uring` 选择 `IORING_OP_SEND_ZC`，`PACE_TCP_ZEROCOPY=msg` 选择
+`MSG_ZEROCOPY` 和套接字错误队列。两种模式都处于实验阶段，只用于 PACE 创建的 TCP 套接字上至少 64 KiB 的写入。
+写入会等待内核释放缓冲区后再返回。取消零拷贝写入会断开 TCP 连接，以释放排队的数据。
+设置 `PACE_URING_MODE=multishot` 可在原生 QUIC 和 TCP 复制转发中试用由缓冲环提供缓冲区的多次接收。
+每批接收的大小有限，缓冲环不可用时回退到单次完成。
 
 ## 概要
 
@@ -67,8 +77,9 @@ enum class io_backend
 
 ### 选择规则
 
-1. 构造函数参数不是 `automatic` 时按原样使用。若该后端在本次构建或本系统中不可用，构造时抛出带
-   `std::errc::not_supported` 的 `std::system_error`；对于显式选择，PACE 从不替换成其他后端。
+1. 构造函数参数不是 `automatic` 时选择对应的后端。在以 `uring = true` 构建的 Linux 上，
+   io_uring 初始化失败时回退到 epoll。构建未包含所选后端时，构造抛出带 `std::errc::not_supported` 的
+   `std::system_error`。
 2. 参数为 `automatic` 时读取环境变量 `PACE_IO_BACKEND`。接受的值是枚举名（`automatic`、`epoll`、`kqueue`、
    `wsapoll`、`io_uring`、`iocp`），所指的后端随后按第 1 步处理。其他任何值都会在构造时抛出 `std::invalid_argument`。
 3. 否则使用平台默认值：Linux 上为 epoll，macOS 和 FreeBSD 上为 kqueue，Windows 上若系统支持 socket 通知则为 IOCP，
@@ -90,8 +101,8 @@ inline const char* backend_name(io_backend value) noexcept;
 | 错误 | 时机 |
 |:--|:--|
 | `std::invalid_argument` | `PACE_IO_BACKEND` 是未知名称 |
-| `std::system_error(not_supported)` | 显式选择的后端不可用：未使用 `uring = true` 或不在 Linux 上的 io_uring、内核不支持 `IORING_FEAT_NODROP`、不在 Windows 上或 32 位构建或早于 build 20348 的 IOCP，或其他平台的原生后端 |
-| `std::system_error`（原生错误码） | 内核拒绝创建轮询器，例如容器的 seccomp 策略或过低的锁定内存上限阻止了 io_uring 初始化 |
+| `std::system_error(not_supported)` | 显式选择的后端不可用：未使用 `uring = true` 或不在 Linux 上的 io_uring、不在 Windows 上或 32 位构建或早于 build 20348 的 IOCP，或其他平台的原生后端 |
+| `std::system_error`（原生错误码） | 内核拒绝创建所选的平台轮询器或其后备轮询器 |
 
 PACE 不会替你修改系统限制。
 
@@ -110,9 +121,9 @@ context 在 socket 第一次等待时注册它，并保留该注册直到 socket
 - 关闭它之前必须立即调用 `io_context::release_socket(fd)`。它取消等待并丢弃后端的注册，
   这样复用同一描述符编号的新 socket 不会与旧 socket 混淆。
 
-PACE 的 socket 和 DNS 模块的解析器会自行完成这些操作。在内部，注册使用单调递增的整数键，从不使用指向 awaiter
-或缓冲区的指针，因此迟到的通知（在取消或描述符复用之后到达）会被丢弃，而不会恢复已销毁的协程。
-在 IOCP 上，取消后重新注册的 socket 会先等待移除被确认。
+PACE 套接字在关闭时取消正在执行的操作。完成式 I/O 在收到内核的最终完成通知后才恢复协程，关闭时也会等该套接字的
+所有完成通知处理完毕后再释放底层句柄。请在协程返回前保持套接字对象和借用的缓冲区有效。就绪注册具有带代数的键，
+用来在描述符被复用后丢弃迟到的事件。
 
 ## 限制与默认值
 
@@ -128,7 +139,7 @@ PACE 的 socket 和 DNS 模块的解析器会自行完成这些操作。在内�
 | IOCP socket | Microsoft Winsock 提供程序的 socket；一次性水平触发注册 |
 | 每次轮询的就绪事件 | 256 |
 
-io_uring 不是 Linux 的默认值：在测量结果证明值得改变之前，它保持为显式选择。测试程序 `pace_iocp_diagnostic`
+Linux 默认使用 epoll。显式选择 io_uring 即可使用完成式收发。测试程序 `pace_iocp_diagnostic`
 绕过 PACE 的轮询器直接调用 Windows API；IOCP 仅支持 64 位的限制就来自它的结果：在 WoW64 下，
 所有 32 位注册都以 `WSAEINVAL` 失败。
 

@@ -1,6 +1,9 @@
 #include <pace/net/udp.hpp>
 #include <pace/runtime/run.hpp>
 #include "net/socket_address.hpp"
+#if defined(__linux__)
+#include "net/udp_batch.hpp"
+#endif
 #include "support/pace_test.hpp"
 
 #include <array>
@@ -668,3 +671,40 @@ TEST_CASE("UDP result overloads distinguish empty and truncated datagrams from e
         }
     );
 }
+
+#if defined(__linux__)
+TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0}, {.packet_info = true});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            const std::array payloads{as_bytes("one"), as_bytes("two")};
+            const std::array batch{
+                udp::batch_output{payloads[0], &target, nullptr, true},
+                udp::batch_output{payloads[1], &target, nullptr, false}
+            };
+            require(udp::batch_access::try_send(sender, batch, false) == batch.size(), "sendmmsg prefix");
+            std::array<std::array<std::byte, 32>, 2> buffers{};
+            std::array slots{udp::batch_input{buffers[0]}, udp::batch_input{buffers[1]}};
+            require(udp::batch_access::try_receive(receiver, slots) == slots.size(), "recvmmsg count");
+            for (std::size_t i = 0; i < slots.size(); ++i)
+            {
+                const auto& slot = slots[i];
+                require(slot.result.size == payloads[i].size() && !slot.result.truncated, "batch datagram size");
+                require(
+                    std::ranges::equal(slot.storage.first(slot.result.size), payloads[i]),
+                    "batch datagram payload"
+                );
+                require(slot.result.sender.port == sender.local_endpoint().port, "batch remote port");
+                require(slot.info.local_address == target.address, "batch local address");
+                require(slot.info.ecn == (i == 0 ? 2 : 0), "batch ECN");
+            }
+            co_return;
+        }
+    );
+}
+#endif

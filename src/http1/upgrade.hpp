@@ -27,6 +27,20 @@ class raw_connection
     decltype(relay_access::endpoint(std::declval<Transport&>())) stream_;
     std::string& pending_;
     std::size_t offset_ = 0;
+    friend struct pace::relay_access;
+    friend class tunnel;
+
+    tcp::stream* relay_socket(bool reading) noexcept
+    {
+        if constexpr (std::same_as<Transport, tcp::stream>)
+        {
+            if (!reading || offset_ == pending_.size())
+            {
+                return &stream_;
+            }
+        }
+        return nullptr;
+    }
 
 public:
     raw_connection(Transport& stream, std::string& pending)

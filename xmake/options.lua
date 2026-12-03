@@ -3,7 +3,7 @@
 option("cxxstandard", {default = "cxx20", values = {"cxx20", "cxx23", "cxxlatest"}, description = "C++ language standard (C++20 or newer)"})
 option("modules", {default = false, showmenu = true, description = "Build the optional C++20 named module (import pace)"})
 option("sanitizers", {default = false, description = "Enable AddressSanitizer and UndefinedBehaviorSanitizer"})
-option("uring", {default = false, showmenu = true, description = "Build the optional Linux io_uring readiness backend (liburing)"})
+option("uring", {default = false, showmenu = true, description = "Build the optional Linux io_uring socket backend (liburing)"})
 option("profiling", {default = false, description = "Enable intrusive per-thread stage timings (diagnostics only)"})
 option("fuzz", {default = "none", values = {"none", "libfuzzer", "replay"}, showmenu = true, description = "Build fuzz targets with libFuzzer (Clang) or a corpus replay driver"})
 option("http_client", {default = true, showmenu = true, description = "Build the unified client when an HTTP protocol is enabled"})

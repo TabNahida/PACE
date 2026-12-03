@@ -4,7 +4,7 @@
 
 ## Overview
 
-An `io_context` is one reactor run by one thread: it owns a native readiness poller, the queues of ready coroutines
+An `io_context` is one reactor run by one thread: it owns a native I/O backend, the queues of ready coroutines
 and posted callbacks, and the timers of the tasks it runs.
 
 | Header | Package config |
@@ -117,7 +117,7 @@ The context is neither copyable nor movable.
 | `stopped()` | Whether stop was requested. Thread-safe. `true` does not mean `run()` has returned. |
 | `current()` | The context `run()` is executing on the calling thread, or `nullptr`. |
 
-When stop is requested the context cancels every registered readiness wait and timer (they resume with
+When stop is requested the context cancels socket operations, readiness waits and timers (they resume with
 `operation_canceled`), dispatches its `on_cancel` registrations, discards pending callback timers, and keeps
 running ready coroutines and posted callbacks until all queues are empty. Coroutines resumed during this drain
 observe the stop and should finish; `spawn` and `post` already refuse new work. A context cannot be restarted.

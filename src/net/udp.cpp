@@ -8,7 +8,9 @@
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
+#include "net/udp_batch.hpp"
 #include "net/udp_message.hpp"
+#include "runtime/socket_io.hpp"
 
 #if defined(_WIN32)
 #include <mstcpip.h>
@@ -24,7 +26,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -182,6 +186,7 @@ socket socket::adopt(io_context& context, native_socket_type fd)
     ignore_peer_resets(fd);
 #endif
     socket result(context, fd, family, only);
+    result.adopted_ = true;
     result.coalescing_ = coalescing;
     return result;
 }
@@ -194,7 +199,9 @@ socket::~socket()
 socket::socket(socket&& other) noexcept
     : context_(other.context_)
     , fd_(std::exchange(other.fd_, invalid_socket))
+    , adopted_(other.adopted_)
     , coalescing_(other.coalescing_)
+    , prefetch_reads_(other.prefetch_reads_)
     , dont_fragment_(other.dont_fragment_)
     , family_(other.family_)
     , automatic_family_(other.automatic_family_)
@@ -210,7 +217,9 @@ socket& socket::operator=(socket&& other) noexcept
         close();
         context_ = other.context_;
         fd_ = std::exchange(other.fd_, invalid_socket);
+        adopted_ = other.adopted_;
         coalescing_ = other.coalescing_;
+        prefetch_reads_ = other.prefetch_reads_;
         dont_fragment_ = other.dont_fragment_;
         family_ = other.family_;
         automatic_family_ = other.automatic_family_;
@@ -403,21 +412,63 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
     }
     net::pending_operation guard(sending_, "another UDP operation is pending in this direction");
     family_selected_ = true;
+    message_buffer message;
+    if (info)
+    {
+        encode_control(message.control, *info, target.family());
+    }
+    void* payload = bytes.empty() ? static_cast<void*>(&message.empty) : const_cast<std::byte*>(bytes.data());
     for (;;)
     {
         if (auto error = net::socket_state(*context_, fd_, true))
         {
             co_return result_access::fail<Report, std::size_t>(error, "UDP send_to");
         }
-        const auto count = info ? send_message(fd_, target, bytes, *info)
-                                : ::sendto(
-                                      fd_,
-                                      bytes.empty() ? "" : reinterpret_cast<const char*>(bytes.data()),
-                                      static_cast<int>(bytes.size()),
-                                      0,
-                                      target.data(),
-                                      target.length
-                                  );
+        message.prepare(target, payload, bytes.size(), false);
+        socket_io_result completion{.error = {}, .supported = false};
+#if defined(__linux__) || defined(_WIN32)
+        if (socket_completion_access::enabled(*context_, adopted_))
+        {
+            completion = co_await socket_io{
+                .context = *context_,
+                .fd = fd_,
+                .opcode = socket_opcode::send_message,
+#if defined(_WIN32)
+                .data = info ? static_cast<void*>(&message.header) : payload,
+                .size = static_cast<unsigned>(bytes.size()),
+                .address = target.data(),
+                .address_size = target.length,
+                .send_message = info ? send_extension(fd_) : nullptr
+#else
+                .data = &message.header
+#endif
+            };
+        }
+#endif
+        int count = -1;
+        if (completion.supported)
+        {
+            if (!completion.error)
+            {
+                count = static_cast<int>(completion.value);
+            }
+        }
+        else
+        {
+            count = info ? send_message(fd_, message.header)
+                         : static_cast<int>(::sendto(
+                               fd_,
+                               static_cast<const char*>(payload),
+                               static_cast<int>(bytes.size()),
+                               0,
+                               target.data(),
+                               target.length
+                           ));
+            if (count < 0)
+            {
+                completion.error = socket_error_code(last_socket_error());
+            }
+        }
         if (count >= 0)
         {
             if (static_cast<std::size_t>(count) != bytes.size())
@@ -429,14 +480,14 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
             }
             co_return static_cast<std::size_t>(count);
         }
-        const int error = last_socket_error();
+        const int error = completion.error.value();
         if (interrupted(error))
         {
             continue;
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, std::size_t>(socket_error_code(error), "UDP sendto");
+            co_return result_access::fail<Report, std::size_t>(completion.error, "UDP sendto");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
         {
@@ -502,14 +553,62 @@ task<result_access::value<Report, datagram>> socket::receive_impl(std::span<std:
         net::socket_address sender;
         bool truncated = false;
         const auto capacity = std::min<std::size_t>(buffer.size(), INT_MAX);
-        int count;
-        if (info)
+        message_buffer message;
+        message.prepare(sender, buffer.data(), capacity, info != nullptr);
+        socket_io_result completion{.error = {}, .supported = false};
+#if defined(__linux__) || defined(_WIN32)
+        if (socket_completion_access::enabled(*context_, adopted_))
         {
-            count = receive_message(fd_, sender, buffer.first(capacity), truncated, *info);
+            completion = co_await socket_io{
+                .context = *context_,
+                .fd = fd_,
+                .opcode = socket_opcode::receive_message,
+#if defined(_WIN32)
+                .data = info ? static_cast<void*>(&message.header) : buffer.data(),
+                .size = static_cast<unsigned>(capacity),
+                .address = sender.data(),
+                .received_address_size = &sender.length,
+                .truncated = &truncated,
+                .receive_message = info ? receive_extension(fd_) : nullptr,
+#else
+                .data = &message.header,
+#endif
+                .prefetch = prefetch_reads_
+            };
+        }
+#endif
+        int count = -1;
+        if (completion.supported)
+        {
+            if (!completion.error)
+            {
+                count = static_cast<int>(completion.value);
+#if defined(_WIN32)
+                if (info)
+#endif
+                {
+                    message.decode(sender, truncated, info);
+                }
+            }
         }
         else
         {
-            count = receive_one(fd_, sender, buffer.first(capacity), truncated);
+            if (info)
+            {
+                count = receive_message(fd_, message.header, capacity);
+                if (count >= 0)
+                {
+                    message.decode(sender, truncated, info);
+                }
+            }
+            else
+            {
+                count = receive_one(fd_, sender, buffer.first(capacity), truncated);
+            }
+            if (count < 0)
+            {
+                completion.error = socket_error_code(last_socket_error());
+            }
         }
         if (count >= 0)
         {
@@ -519,14 +618,14 @@ task<result_access::value<Report, datagram>> socket::receive_impl(std::span<std:
                 truncated
             };
         }
-        const int error = last_socket_error();
+        const int error = completion.error.value();
         if (interrupted(error))
         {
             continue;
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, datagram>(socket_error_code(error), "UDP receive");
+            co_return result_access::fail<Report, datagram>(completion.error, "UDP receive");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
         {
@@ -714,12 +813,141 @@ task<std::size_t> socket::receive_batch(std::span<incoming_datagram> messages)
     }
 }
 
+#if defined(__linux__)
+batch_mode batch_access::mode()
+{
+    if (const char* value = std::getenv("PACE_QUIC_UDP"))
+    {
+        if (std::string_view(value) == "single")
+        {
+            return batch_mode::single;
+        }
+        if (std::string_view(value) == "mmsg")
+        {
+            return batch_mode::mmsg;
+        }
+    }
+    return batch_mode::offload;
+}
+
+bool batch_access::enable_ring_receives(socket& port)
+{
+    const char* mode = std::getenv("PACE_URING_MODE");
+    port.prefetch_reads_ =
+        mode && std::string_view(mode) == "multishot" && port.context().backend() == io_backend::io_uring;
+    return port.prefetch_reads_;
+}
+
+bool batch_access::enable_gro(socket& port)
+{
+    if (mode() != batch_mode::offload)
+    {
+        return false;
+    }
+    try
+    {
+        enable_coalescing(port.fd_);
+        port.coalescing_ = true;
+        return true;
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::errc::no_protocol_option || error.code() == std::errc::operation_not_supported
+            || error.code() == std::errc::invalid_argument || error.code() == std::errc::permission_denied)
+        {
+            return false;
+        }
+        throw;
+    }
+}
+
+std::size_t batch_access::try_receive(socket& port, std::span<batch_input> slots)
+{
+    check(*port.context_, port.fd_, true);
+    net::pending_operation guard(port.receiving_, "another UDP operation is pending in this direction");
+    std::array<net::socket_address, native_batch_size> peers;
+    std::array<message_buffer, native_batch_size> messages;
+    std::array<mmsghdr, native_batch_size> headers{};
+    slots = slots.first(std::min(slots.size(), headers.size()));
+    for (std::size_t i = 0; i < slots.size(); ++i)
+    {
+        messages[i].prepare(peers[i], slots[i].storage.data(), slots[i].storage.size(), true);
+        headers[i].msg_hdr = messages[i].header;
+    }
+    // The policy falls back to receive_from, which also waits when the queue is empty.
+    const auto count = ::recvmmsg(port.fd_, headers.data(), static_cast<unsigned>(slots.size()), MSG_DONTWAIT, nullptr);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto index = static_cast<std::size_t>(i);
+        auto& slot = slots[index];
+        auto& peer = peers[index];
+        auto& message = messages[index];
+        message.header = headers[index].msg_hdr;
+        message.decode(peer, slot.result.truncated, &slot.info);
+        slot.result.size = headers[index].msg_len;
+        slot.result.sender = net::socket_endpoint<endpoint>(peer.data(), peer.length);
+    }
+    return count > 0 ? static_cast<std::size_t>(count) : 0;
+}
+
+std::size_t batch_access::try_send(socket& port, std::span<const batch_output> packets, bool gso)
+{
+    check(*port.context_, port.fd_, true);
+    net::pending_operation guard(port.sending_, "another UDP operation is pending in this direction");
+    std::array<net::socket_address, native_batch_size> peers;
+    std::array<message_buffer, native_batch_size> messages;
+    std::array<mmsghdr, native_batch_size> headers{};
+    std::array<iovec, native_batch_size> segments{};
+    packets = packets.first(std::min(packets.size(), headers.size()));
+    for (std::size_t i = 0; i < packets.size(); ++i)
+    {
+        const auto& [bytes, peer, source, ect0] = packets[i];
+        if (gso && i)
+        {
+            segments[i] = {const_cast<std::byte*>(bytes.data()), bytes.size()};
+            continue;
+        }
+        auto& target = peers[i];
+        target = net::parse_socket_address(peer->address, peer->port, peer->family, peer->scope_id);
+        if (port.family_ == address_family::ipv6 && !port.ipv6_only_ && target.family() == address_family::ipv4)
+        {
+            target = net::map_ipv4_address(target);
+        }
+        auto& message = messages[i];
+        packet_info info;
+        if (source)
+        {
+            info.local_address = source->local_address;
+        }
+        if (ect0)
+        {
+            info.ecn = 2;
+        }
+        if (gso)
+        {
+            info.segment_size = static_cast<std::uint16_t>(bytes.size());
+        }
+        encode_control(message.control, info, target.family());
+        message.prepare(target, const_cast<std::byte*>(bytes.data()), bytes.size(), false);
+        headers[i].msg_hdr = message.header;
+    }
+    if (gso)
+    {
+        segments[0] = messages[0].vector;
+        headers[0].msg_hdr.msg_iov = segments.data();
+        headers[0].msg_hdr.msg_iovlen = packets.size();
+        return ::sendmsg(port.fd_, &headers[0].msg_hdr, MSG_DONTWAIT) >= 0 ? packets.size() : 0;
+    }
+    const auto count = ::sendmmsg(port.fd_, headers.data(), static_cast<unsigned>(packets.size()), MSG_DONTWAIT);
+    return count > 0 ? static_cast<std::size_t>(count) : 0;
+}
+#endif
+
 void socket::close() noexcept
 {
     if (fd_ != invalid_socket)
     {
-        context_->release_socket(fd_);
-        close_socket(std::exchange(fd_, invalid_socket));
+        socket_completion_access::close(*context_, std::exchange(fd_, invalid_socket));
     }
 }
 

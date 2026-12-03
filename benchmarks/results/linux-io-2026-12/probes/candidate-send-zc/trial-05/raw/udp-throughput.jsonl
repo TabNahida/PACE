@@ -1,0 +1,3 @@
+{"workload": "udp-single", "trial": 0, "arguments": ["udp-single", "16000"], "record": {"backend": "io_uring", "workload": "udp-single", "iterations": 16000, "mib_per_s": 171.388, "validated": true}}
+{"workload": "udp-mmsg", "trial": 0, "arguments": ["udp-mmsg", "16000"], "record": {"backend": "io_uring", "workload": "udp-mmsg", "iterations": 16000, "mib_per_s": 417.565, "validated": true}}
+{"workload": "udp-offload", "trial": 0, "arguments": ["udp-offload", "16000"], "record": {"backend": "io_uring", "workload": "udp-offload", "iterations": 16000, "mib_per_s": 951.486, "validated": true}}

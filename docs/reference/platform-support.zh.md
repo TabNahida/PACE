@@ -1,4 +1,4 @@
-<!-- source-hash: 2e3418ba6bae -->
+<!-- source-hash: b8043d726315 -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
@@ -70,17 +70,18 @@ C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选
 
 ## I/O 后端
 
-每个 `io_context` 使用一个就绪通知后端。使用 `io_backend::automatic`（默认）时它选择：
+每个 `io_context` 使用一个 I/O 后端。默认的 `io_backend::automatic` 按下表选择：
 
 | 平台 | 自动选择 | 其他选择 |
 |:--|:--|:--|
-| Linux | epoll | io_uring，需以 `uring = true` 构建 |
+| Linux | epoll | 以 `uring = true` 构建时可选 io_uring |
 | macOS、FreeBSD | kqueue | — |
-| Windows，64 位 | Windows 提供时用 IOCP 套接字通知（`ProcessSocketNotifications`），否则用 WSAPoll | WSAPoll |
+| Windows，64 位 | 支持套接字通知时使用可做重叠 I/O 的 IOCP，否则使用 WSAPoll | WSAPoll |
 | Windows，32 位 | WSAPoll | — |
 
-环境变量 `PACE_IO_BACKEND` 或显式的构造参数可以选择后端；请求平台不具备的后端会抛出 `std::errc::not_supported`
-的 `std::system_error`。选择规则和各后端的限制见 [I/O 后端](runtime/io-backends.zh.md)。
+可以通过环境变量 `PACE_IO_BACKEND` 或构造参数选择后端。构建未包含所选后端时抛出带
+`std::errc::not_supported` 的 `std::system_error`。包含 io_uring 的 Linux 构建在初始化环失败时回退到 epoll。
+完整规则与限制见 [I/O 后端](runtime/io-backends.zh.md)。
 
 ## 仅限 POSIX 的功能
 

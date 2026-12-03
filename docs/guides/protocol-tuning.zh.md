@@ -1,4 +1,4 @@
-<!-- source-hash: f2531ca51462 -->
+<!-- source-hash: 2547de4587c5 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -25,6 +25,10 @@ TCP 允许一读一写并行，但这条规则不适用于 TLS 和 WebSocket。
 测试中使用端口 0 加 `local_endpoint()`。backlog 通过 `tcp::listen_options` 显式调整，
 不要为每个连接新建一个事件循环。
 [TCP](../reference/net/tcp.zh.md) · [UDP](../reference/net/udp.zh.md) · [取消](../tutorial/09-graceful-shutdown.zh.md)。
+
+测试 Linux 上的原生 QUIC 时，用相同的对端和路径 MTU，对照默认的 UDP 批处理及卸载、
+`PACE_QUIC_UDP=mmsg` 和 `PACE_QUIC_UDP=single`。在基准记录中注明所选的 I/O 后端。
+参见 [I/O 后端设置](../reference/runtime/io-backends.zh.md)。
 
 ## DNS 与 TLS
 

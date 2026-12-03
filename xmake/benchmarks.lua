@@ -98,6 +98,13 @@ if has_config("protocol_benchmarks") then
     end
 end
 if has_config("scaling") then
+    if is_plat("linux") then
+        target("pace_socket_throughput")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/socket_throughput.cpp"))
+            add_deps("pace_net")
+        target_end()
+    end
     target("pace_scaling")
         set_kind("binary")
         add_files(path.join(pace_root, "benchmarks/scaling_bench.cpp"))
