@@ -189,6 +189,7 @@ void connection_state::retire_data_path(std::uint32_t id, std::string_view reaso
     else
     {
         zero_abandoned = true;
+        clear_output_waiter();
         abandon_path();
         pmtu = {};
         ecn_deadline = never;
@@ -490,6 +491,7 @@ void connection_state::abandon_extra(std::uint32_t id)
     {
         return;
     }
+    clear_output_waiter(id);
     if (open)
     {
         extra_event(id, "abandoned");

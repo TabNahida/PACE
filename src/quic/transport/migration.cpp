@@ -169,8 +169,8 @@ std::size_t connection_state::send_probe(path_view route, bytes frame)
     }
     buffer payload(frame.begin(), frame.end());
     payload.resize(size - overhead);
-    const bool sent = log ? send_packet<true>(kind::application, payload, {}, &route, cid)
-                          : send_packet<false>(kind::application, payload, {}, &route, cid);
+    const bool sent = log ? send_packet<true>(kind::application, payload, {}, &route, cid, packet_probe::validation)
+                          : send_packet<false>(kind::application, payload, {}, &route, cid, packet_probe::validation);
     if (!sent)
     {
         return 0;
@@ -264,6 +264,10 @@ void connection_state::finish_observation(path_view route, std::uint64_t number,
             if (!candidate->migrating)
             {
                 candidate->migrating = true;
+                if (responding_to_migration())
+                {
+                    clear_output_waiter();
+                }
                 path_event(*candidate, "migration_started");
             }
         }
@@ -299,6 +303,10 @@ void connection_state::retire_peer_id(std::uint64_t id)
 
 void connection_state::abandon_path()
 {
+    if (responding_to_migration())
+    {
+        clear_output_waiter();
+    }
     auto p = std::move(candidate);
     if (!p)
     {
@@ -324,6 +332,7 @@ void connection_state::abandon_path()
 void connection_state::activate_path()
 {
     auto p = std::move(candidate);
+    clear_output_waiter();
     const auto old_local = primary_port().local(primary_port().state.get());
     const auto new_local = p->socket.local(p->socket.state.get());
     const bool port_only = old_local.address == new_local.address && old_local.scope_id == new_local.scope_id

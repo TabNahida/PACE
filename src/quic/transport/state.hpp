@@ -60,7 +60,8 @@ enum class packet_probe
 {
     none,
     mtu,
-    pto
+    pto,
+    validation
 };
 
 struct mtu_discovery
@@ -78,7 +79,6 @@ struct mtu_discovery
     std::optional<std::uint64_t> packet_number;
     std::size_t smallest_loss{};
     unsigned attempts{}, large_losses{};
-    bool locally_rejected{};
     std::chrono::nanoseconds pacing_charge{};
     stamp due = never;
 };
@@ -198,7 +198,7 @@ struct sent_packet
     bool limited{}, phase{};
     kind packet_type{};
     std::uint64_t send_order{}, route_id{};
-    bool ect0{};
+    bool ect0{}, filtered{};
     std::chrono::nanoseconds pacing_charge{};
 };
 
@@ -236,7 +236,9 @@ struct packet_space
     std::deque<item> pending;
     // Enqueue-time recovery accounts for these numbers before the writer can submit them.
     std::vector<std::uint64_t> awaiting_send;
+    static constexpr std::size_t max_skipped_ranges = 256;
     std::map<std::uint64_t, std::uint64_t> skipped;
+    std::uint64_t skipped_floor{};
     std::uint64_t next{}, floor{}, rx_phase_start{}, rx_phase_floor{};
     std::optional<std::uint64_t> largest_ack;
     stamp ack_at = never, largest_time{}, last_sent{}, loss_at = never;
@@ -244,6 +246,7 @@ struct packet_space
     ecn_counts received_ecn{};
     bool remember(std::uint64_t number, stamp now, unsigned ecn = 0);
     void skip(std::uint64_t number);
+    bool take_awaiting(std::uint64_t number);
     item outstanding_payload(kind level) const;
     buffer ack_frame(stamp now, std::optional<std::uint32_t> path_id = {}) const;
 
@@ -332,6 +335,7 @@ struct issued_path_cid
 struct pto_round
 {
     kind level{};
+    std::uint64_t generation{};
     std::array<std::pair<kind, item>, 2> probes;
     unsigned count{}, next{};
     bool admitted{};
@@ -353,7 +357,7 @@ struct path_recovery
 
     std::uint64_t in_flight() const
     {
-        return flight + (pmtu.packet_number && !pmtu.locally_rejected ? pmtu.target : 0);
+        return flight + (pmtu.packet_number ? pmtu.target : 0);
     }
 
     loss_history history;
@@ -361,7 +365,8 @@ struct path_recovery
     stamp last_delivery = clock::now(), last_delivery_sent = last_delivery, next_send{};
     micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
     std::size_t queued_bytes{};
-    bool batch_blocked{}, output_blocked{};
+    bool batch_blocked{};
+    std::shared_ptr<socket_output> output_blocked;
     unsigned backoff{};
     std::unique_ptr<pto_round> pending_pto;
     bool backup{}, local_backup{};
@@ -417,7 +422,7 @@ struct socket_output
 {
     static constexpr std::size_t limit = 4096;
     std::deque<outgoing_packet> packets;
-    std::vector<std::pair<std::weak_ptr<connection_state>, std::uint32_t>> waiters;
+    std::map<std::pair<const connection_state*, std::uint32_t>, std::weak_ptr<connection_state>> waiters;
     bool writing{};
 
     void available();
@@ -585,6 +590,7 @@ struct connection_state
     bool probe_path(path_validation&, std::uint32_t id = 0, bytes response = {});
     void abandon_path();
     void activate_path();
+    void clear_output_waiter(std::uint32_t id = 0);
     std::size_t send_probe(path_view, bytes);
     void path_event(const path_validation&, std::string_view) const;
     void restart_recovery();
@@ -596,6 +602,11 @@ struct connection_state
         return candidate && !candidate->initiated && candidate->migrating
                && (!owner->preferred_port || using_preferred_port
                    || candidate->socket.state != owner->preferred_port->state || candidate->validated);
+    }
+
+    std::uint64_t output_route_id() const
+    {
+        return responding_to_migration() ? candidate->id : active_route_id;
     }
 
     void retire_peer_id(std::uint64_t);
@@ -618,6 +629,7 @@ struct connection_state
     template <bool tracing>
     void probe_mtu(std::uint32_t id, stamp now);
     void ack_mtu(std::uint32_t id, const wire::frame&, stamp);
+    void reject_mtu(std::uint32_t id, stamp now, bool too_large);
     void lost_large_packet(std::uint32_t id, std::size_t);
     void log_mtu(std::uint32_t id, std::optional<std::size_t> old) const;
     stamp mtu_deadline(std::uint32_t id) const;
@@ -630,6 +642,7 @@ struct connection_state
     std::size_t largest_send_mtu() const;
 
     std::size_t pending_packet_size(kind, const item&) const;
+    void fit_initial_frame(packet_space&, const item&);
     void select_pto(kind, std::uint32_t id, bool ping_only);
     template <bool tracing>
     void send_pending_pto(std::uint32_t id);
@@ -677,7 +690,8 @@ struct connection_state
     // Retry invalidates writes but only version negotiation restarts packet numbering.
     std::uint64_t send_generation{}, send_space_generation{};
     stamp send_retry_at = never;
-    bool output_submitted(const queued_packet&, std::uint32_t id);
+    unsigned initial_size_rejections{};
+    void output_submitted(const queued_packet&, std::uint32_t id);
     void output_deferred(const queued_packet&, std::uint32_t id);
     void output_finished(const queued_packet&, std::uint32_t id, output_result);
     std::uint64_t received_bytes{}, sent_bytes{};

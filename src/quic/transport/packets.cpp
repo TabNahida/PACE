@@ -53,6 +53,38 @@ std::size_t connection_state::pending_packet_size(kind level, const item& conten
     return level == kind::application ? std::min(size, send_mtu(0)) : size;
 }
 
+void connection_state::fit_initial_frame(packet_space& s, const item& content)
+{
+    if (content->data.front() != 6 || pending_packet_size(kind::initial, content) <= base_mtu)
+    {
+        return;
+    }
+    wire::reader frame{bytes(content->data).subspan(1)};
+    const auto offset = frame.varint();
+    const auto data = frame.vector();
+    const auto header =
+        layout(kind::initial, destination.size(), source.size(), token.size(), base_mtu, false).size() - base_mtu;
+    const auto offset_size = 1 + wire::varint_width(offset);
+    if (header + offset_size + 1 >= base_mtu)
+    {
+        throw wire::error(0x10, "QUIC Initial token leaves no room for CRYPTO data");
+    }
+    const auto room = base_mtu - header - offset_size;
+    auto length = room - wire::varint_width(room);
+    // A fragment at the varint boundary may have room for one more byte.
+    length += length + 1 + wire::varint_width(length + 1) <= room;
+
+    auto first = control({6, offset});
+    wire::vector(first, data.first(length));
+    auto rest = control({6, offset + length});
+    wire::vector(rest, data.subspan(length));
+    s.pending.insert(
+        std::next(s.pending.begin()),
+        std::make_shared<transmission>(transmission{.data = std::move(rest)})
+    );
+    content->data = std::move(first);
+}
+
 template <bool tracing>
 bool connection_state::send_on(
     std::uint32_t id,
@@ -146,10 +178,11 @@ bool connection_state::send_packet(
     auto& r = recovery_for(path_id);
     if (!closing && socket.output->packets.size() >= socket_output::limit)
     {
-        if (!r.output_blocked)
+        if (purpose != packet_probe::validation && r.output_blocked != socket.output)
         {
-            socket.output->waiters.emplace_back(weak_from_this(), path_id);
-            r.output_blocked = true;
+            clear_output_waiter(path_id);
+            socket.output->waiters.emplace(std::pair{this, path_id}, weak_from_this());
+            r.output_blocked = socket.output;
         }
         return false;
     }
@@ -208,6 +241,10 @@ bool connection_state::send_packet(
     }
     const bool includes_ack = !piggybacked_ack.empty();
     const auto size = plan.size();
+    if (level == kind::initial && size > base_mtu)
+    {
+        throw wire::error(0x10, "QUIC Initial exceeds the UDP payload limit");
+    }
     if (size > payload_limit)
     {
         return false;
@@ -433,7 +470,8 @@ bool connection_state::send_packet(
                 tracing ? level : kind::initial,
                 on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
                 route_id,
-                marked
+                marked,
+                filtered
             }
         );
         r.flight += size;
@@ -545,6 +583,8 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             }
         }
         ++send_generation;
+        pending_pto.reset();
+        initial_size_rejections = 0;
         retry_id.assign(h.source.begin(), h.source.end());
         destination = retry_id;
         token.assign(h.token.begin(), h.token.end());
@@ -625,6 +665,8 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         local_ids.clear();
         tls.reset();
         send_space_generation = ++send_generation;
+        pending_pto.reset();
+        initial_size_rejections = 0;
         spaces = {};
         for (auto& level : keys)
         {

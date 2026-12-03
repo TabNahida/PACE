@@ -23,7 +23,13 @@
   packets when the client discards its keys.
 - Use the protected packet size when arming QUIC send timers and keep deferred retry wakeups.
 - Recheck the QUIC congestion window before UDP submission and requeue reliable frames when it shrinks.
-- Reject QUIC ACKs for packet numbers still awaiting UDP submission or definitively rejected locally.
+- Reject QUIC ACKs for packets still awaiting UDP submission or present in the recent local rejection history.
+- Requeue reliable QUIC frames and clear old queue backpressure on migration. Preserve validation responses
+  on UDP bindings that remain open.
+- Fit QUIC Initial CRYPTO fragments around Retry tokens and bound retries when the minimum datagram cannot be sent.
+- Reset deferred QUIC PTO probes when Version Negotiation restarts the handshake.
+- Start QUIC path MTU probe attempts at submission and use definitive local size errors to narrow the search.
+- Bound QUIC packet-number gap history and release UDP queue wait registrations when connections stop.
 - Preserve completed HTTP/3 responses when stopping a CONNECT-UDP relay resets its HTTP/2 tunnel stream.
 - Share an application-owned UDP socket with QUIC using `quic::io::injected::share(socket)`. Both sources wait
   for the same send permit.

@@ -185,7 +185,10 @@ bool outgoing_live(
         }
         const auto& quic = *packet.quic;
         if (!c->open || quic.generation != c->send_generation
-            || (quic.level == kind::initial && !c->key(kind::initial).tx))
+            || (quic.level == kind::initial && !c->key(kind::initial).tx)
+            || (!id && quic.level == kind::application && quic.purpose != packet_probe::validation
+                && (quic.route_id != c->output_route_id() || (quic.candidate && !c->candidate)))
+            || (quic.purpose == packet_probe::mtu && c->recovery_for(id).pmtu.packet_number != quic.number))
         {
             return false;
         }
@@ -410,7 +413,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         }
     }
     output.packets.clear();
-    output.waiters.clear();
+    output.available();
     output.writing = false;
 }
 } // namespace
@@ -676,13 +679,22 @@ void socket_output::available()
     }
     auto ready = std::move(waiters);
     waiters.clear();
-    for (const auto& [weak, id] : ready)
+    for (const auto& [key, weak] : ready)
     {
         if (auto c = weak.lock())
         {
-            c->recovery_for(id).output_blocked = false;
+            auto& blocked = c->recovery_for(key.second).output_blocked;
+            blocked.reset();
             c->schedule();
         }
+    }
+}
+
+void connection_state::clear_output_waiter(std::uint32_t id)
+{
+    if (auto blocked = std::exchange(recovery_for(id).output_blocked, {}))
+    {
+        blocked->waiters.erase({this, id});
     }
 }
 
@@ -1074,6 +1086,7 @@ connection_state::connection_state(std::shared_ptr<engine> socket)
 
 connection_state::~connection_state()
 {
+    clear_output_waiter();
     finish_log("local", "aborted");
     timer.cancel();
     for (const auto& [n, id] : local_ids)
@@ -1098,6 +1111,7 @@ connection_state::~connection_state()
     }
     for (const auto& [path_id, p] : paths)
     {
+        clear_output_waiter(path_id);
         for (const auto& [seq, cid] : p.peer_ids)
         {
             owner->reset_routes.erase(cid.reset_index);
@@ -1148,6 +1162,11 @@ void connection_state::finish_log(
 void connection_state::stop()
 {
     open = false;
+    clear_output_waiter();
+    for (const auto& [id, p] : paths)
+    {
+        clear_output_waiter(id);
+    }
     abandon_path();
     release_extra_sockets();
     finish_log("local", "aborted");

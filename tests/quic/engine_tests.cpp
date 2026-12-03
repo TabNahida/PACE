@@ -46,6 +46,7 @@ namespace
 {
 using namespace std::chrono_literals;
 namespace quic = pace::quic;
+namespace wire = quic::wire;
 using pace::crypto::buffer;
 
 struct network_log
@@ -712,7 +713,7 @@ struct paced_test_writer
 
     pace::reactor_signal gate;
     std::vector<std::size_t> sent;
-    bool blocked{}, entered{}, reject{}, cancel{};
+    bool blocked{}, entered{}, reject{}, cancel{}, reject_all{};
 
     pace::task<std::size_t> send(std::size_t size)
     {
@@ -725,7 +726,7 @@ struct paced_test_writer
         {
             throw std::system_error(std::make_error_code(std::errc::operation_canceled));
         }
-        if (std::exchange(reject, false))
+        if (reject_all || std::exchange(reject, false))
         {
             throw std::system_error(std::make_error_code(std::errc::message_size));
         }
@@ -741,11 +742,15 @@ struct paced_test_connection
     std::shared_ptr<quic::native::engine> owner;
     std::shared_ptr<quic::native::connection_state> state;
 
-    explicit paced_test_connection(pace::io_context& io, std::optional<quic::io::injected> adapter = {})
+    explicit paced_test_connection(
+        pace::io_context& io,
+        std::optional<quic::io::injected> adapter = {},
+        quic::native::role mode = quic::native::role::client
+    )
         : writer(std::make_shared<paced_test_writer>(io))
     {
         using namespace quic::native;
-        auto config = std::make_shared<configuration>(pace::tls::config{}, role::client);
+        auto config = std::make_shared<configuration>(pace::tls::config{}, mode);
         auto factory = quic::engine_access::factory<paced_test_policies>(
             [] { return quic::cid::random{}; },
             adapter ? std::move(*adapter) : quic::io::injected{
@@ -807,6 +812,11 @@ struct paced_test_connection
         data->data.front() = type;
         state->space(level).pending.push_back(data);
         return data;
+    }
+
+    bool enqueue_raw(std::size_t size)
+    {
+        return owner->send(state->peer, quic::wire::buffer(size));
     }
 };
 
@@ -951,6 +961,69 @@ TEST_CASE("QUIC packet threshold excludes local packet number gaps")
     CHECK(c.traffic.packets_lost == 0);
 }
 
+TEST_CASE("QUIC loss detection leaves queued packets and their numbers out of loss accounting")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    const auto now = clock::now();
+    s.sent[0] = {.time = now, .size = base_mtu};
+    s.sent[1] = {.time = now - 10s, .size = base_mtu};
+    s.awaiting_send = {1, 2};
+    s.next = 4;
+    s.largest_ack = 3;
+    c.flight = 2 * base_mtu;
+    c.detect_loss<false>(s, now);
+    CHECK(s.sent.size() == 2);
+    CHECK(c.traffic.packets_lost == 0);
+    CHECK(s.loss_at > now);
+}
+
+TEST_CASE("QUIC bounds skipped packet ranges while settling outstanding sends")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    auto sent = std::make_shared<transmission>();
+    auto filtered = std::make_shared<transmission>();
+    const auto now = clock::now();
+    s.sent[0] = {.content = sent, .time = now};
+    s.sent[1] = {.content = filtered, .time = now, .filtered = true};
+    s.awaiting_send = {2};
+    s.skip(1);
+    // Many disjoint rejects can accumulate while an older packet remains queued.
+    s.next = 4 * packet_space::max_skipped_ranges;
+    for (std::uint64_t number = 3; number < s.next; number += 2)
+    {
+        s.skip(number);
+    }
+    REQUIRE(s.skipped.size() == packet_space::max_skipped_ranges);
+    quic::wire::frame ack{.type = 2, .ranges = {{s.next - 1, s.next - 1}, {0, 0}}};
+    CHECK_THROWS_AS(c.ack<false>(kind::application, ack, false), quic::wire::error);
+    CHECK_FALSE(sent->done);
+    ack.ranges = {{0, 2}};
+    CHECK_THROWS_AS(c.ack<false>(kind::application, ack, false), quic::wire::error);
+    ack.ranges = {{0, 1}};
+    CHECK_THROWS_AS(c.ack<false>(kind::application, ack, false), quic::wire::error);
+    CHECK_FALSE(filtered->done);
+    ack.ranges = {{0, 0}};
+    c.ack<false>(kind::application, ack, false);
+    CHECK(sent->done);
+
+    ack.ranges = {{3, 3}};
+    c.ack<false>(kind::application, ack, false);
+    CHECK(s.largest_ack == 0);
+
+    // Unknown older numbers contribute no packet-threshold distance.
+    s.largest_ack = s.skipped_floor + 1;
+    c.detect_loss<false>(s, now);
+    CHECK(s.sent.contains(1));
+}
+
 TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
 {
     using namespace quic::native;
@@ -1089,7 +1162,7 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             auto& c = *test.state;
             test.writer->blocked = true;
             REQUIRE(c.send_on<false>(0, control({1})));
-            REQUIRE(test.owner->send(c.peer, buffer(200)));
+            REQUIRE(test.enqueue_raw(200));
             while (!test.writer->entered)
             {
                 co_await io.yield();
@@ -1113,7 +1186,7 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             // The old write was submitted, so its cancellation alone cannot rule out delivery.
             quic::wire::frame feedback{.type = 2, .ranges = {{0, 0}}};
             CHECK_NOTHROW(c.ack<false>(kind::application, feedback, false));
-            REQUIRE(test.owner->send(c.peer, buffer(300)));
+            REQUIRE(test.enqueue_raw(300));
             while (test.owner->port.output->writing)
             {
                 co_await io.yield();
@@ -1121,6 +1194,87 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             CHECK(std::ranges::find(replacement.writer->sent, 300) != replacement.writer->sent.end());
         }
     );
+}
+
+TEST_CASE("QUIC preferred address migration drops queued data and preserves old tuple responses")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io, {}, role::server), preferred(io);
+            auto& c = *test.state;
+            const auto& original = test.owner->port;
+            test.owner->preferred_port = preferred.owner->port;
+            c.queued = true;
+            test.writer->blocked = true;
+            REQUIRE(test.enqueue_raw(200));
+            while (!test.writer->entered)
+            {
+                co_await io.yield();
+            }
+            const auto data = test.pending(kind::application, 900);
+            c.flush<false>();
+            REQUIRE(c.space(kind::application).sent.contains(0));
+            const auto response = control({0x1b, 0, 0, 0, 0, 0, 0, 0, 0});
+            REQUIRE(c.send_probe({original, c.peer}, response) == base_mtu);
+            c.candidate = std::make_shared<path_validation>();
+            c.candidate->socket = *test.owner->preferred_port;
+            c.candidate->peer = {"127.0.0.2", c.peer.port};
+            c.candidate->id = 1;
+            c.activate_path();
+            CHECK(c.space(kind::application).sent.empty());
+            CHECK(c.space(kind::application).pending.front() == data);
+            c.flush<false>();
+            while (preferred.owner->port.output->writing)
+            {
+                co_await io.yield();
+            }
+            REQUIRE_FALSE(preferred.writer->sent.empty());
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+            while (original.output->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(test.writer->sent == std::vector<std::size_t>{200, base_mtu});
+            CHECK(c.space(kind::application).skipped.contains(0));
+        }
+    );
+}
+
+TEST_CASE("QUIC removes binding waiters on migration and connection shutdown")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io, {}, role::server), preferred(io);
+    auto& c = *test.state;
+    auto& old = *test.owner->port.output;
+    auto& next = *preferred.owner->port.output;
+    test.owner->preferred_port = preferred.owner->port;
+    old.packets.resize(socket_output::limit);
+    test.pending(kind::application, 120);
+    c.flush<false>();
+    REQUIRE(old.waiters.size() == 1);
+
+    c.candidate = std::make_shared<path_validation>();
+    c.candidate->socket = *test.owner->preferred_port;
+    c.candidate->peer = c.peer;
+    c.candidate->id = 1;
+    c.activate_path();
+    CHECK(old.waiters.empty());
+    c.flush<false>();
+    REQUIRE_FALSE(next.packets.empty());
+
+    next.packets.resize(socket_output::limit);
+    test.pending(kind::application, 120);
+    c.next_send = {};
+    c.flush<false>();
+    REQUIRE(next.waiters.size() == 1);
+    old.available();
+    CHECK(c.output_blocked);
+    c.stop();
+    CHECK(next.waiters.empty());
 }
 
 TEST_CASE("QUIC retains a selected PTO probe until admission opens")
@@ -1299,8 +1453,8 @@ TEST_CASE("a long QUIC Initial token cannot cause an immediate congestion retry"
     paced_test_connection test(io);
     auto& c = *test.state;
     c.token.resize(1050);
-    auto frame = test.pending(kind::initial, 300, 6);
-    test.controller().window = 1300;
+    auto frame = test.pending(kind::initial, 1);
+    test.controller().window = base_mtu - 1;
     c.flush<false>();
     CHECK(c.space(kind::initial).pending.size() == 1);
     CHECK(c.expiry > clock::now());
@@ -1309,6 +1463,112 @@ TEST_CASE("a long QUIC Initial token cannot cause an immediate congestion retry"
     REQUIRE(c.primary_port().output->packets.size() == 1);
     CHECK(c.primary_port().output->packets.front().data.size() == test.controller().window);
     CHECK(c.space(kind::initial).pending.empty());
+}
+
+TEST_CASE("QUIC splits retransmitted Initial CRYPTO to make room for a Retry token")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.connected = false;
+    c.original = c.destination;
+    c.source.assign(8, 0x22);
+    const buffer crypto(segment, 0x44);
+    c.submit({pace::tls::encryption_level::initial, crypto});
+    c.flush<false>();
+    REQUIRE(c.space(kind::initial).sent.size() == 1);
+
+    const buffer retry_cid(8, 0x33), token(1050, 0x55);
+    auto retry = wire::prefix(kind::retry, c.version, c.source, retry_cid);
+    wire::append(retry, token);
+    wire::append(retry, wire::retry_tag(c.version, c.original, retry));
+    const auto route = c.route_for(0);
+    c.receive<false>(wire::inspect(retry, 8), retry, route);
+    REQUIRE(c.token == token);
+    const auto& s = c.space(kind::initial);
+    for (unsigned batch = 0; batch < 3 && !s.pending.empty(); ++batch)
+    {
+        c.next_send = {};
+        c.flush<false>();
+    }
+    REQUIRE(s.pending.empty());
+    REQUIRE(s.sent.size() > 1);
+    buffer reassembled;
+    for (const auto& [number, packet] : s.sent)
+    {
+        CHECK(packet.size == base_mtu);
+        wire::reader reader{packet.content->data};
+        const auto frame = wire::read_frame(reader, kind::initial);
+        CHECK(frame.type == 6);
+        CHECK(frame.offset == reassembled.size());
+        wire::append(reassembled, frame.data);
+    }
+    CHECK(reassembled == crypto);
+}
+
+TEST_CASE("QUIC bounds retries when the writer definitively rejects a minimum Initial")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.queued = true;
+            c.token.resize(1050);
+            test.writer->reject_all = true;
+            test.pending(kind::initial, 1);
+            for (unsigned attempt = 0; attempt < 3; ++attempt)
+            {
+                c.send_retry_at = clock::now() - 1ms;
+                c.flush<false>();
+                REQUIRE(c.primary_port().output->packets.size() == 1);
+                while (c.primary_port().output->writing)
+                {
+                    co_await io.yield();
+                }
+                if (attempt < 2)
+                {
+                    CHECK(c.open);
+                    CHECK(c.send_retry_at != never);
+                }
+            }
+            CHECK_FALSE(c.open);
+            CHECK(c.failure);
+        }
+    );
+}
+
+TEST_CASE("QUIC version negotiation drops PTO data from the replaced handshake attempt")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.connected = false;
+    c.start("localhost");
+    c.flush<false>();
+    c.send_retry_at = clock::now() + 1s;
+    c.select_pto(kind::initial, 0, false);
+    c.send_pending_pto<false>(0);
+    REQUIRE(c.pending_pto);
+    const auto old_hello = c.pending_pto->probes.front().second;
+    auto stale = std::make_unique<pto_round>(*c.pending_pto);
+
+    auto vn = wire::prefix(kind::negotiation, 0, c.source, c.original);
+    wire::integer(vn, 4, wire::v2);
+    c.receive<false>(wire::inspect(vn, 8), vn, c.route_for(0));
+    REQUIRE(c.version == wire::v2);
+    CHECK_FALSE(c.pending_pto);
+    c.pending_pto = std::move(stale);
+    c.send_retry_at = never;
+    c.flush<false>();
+    CHECK_FALSE(c.pending_pto);
+    CHECK(c.backoff == 0);
+    const auto& s = c.space(kind::initial);
+    REQUIRE_FALSE(s.sent.empty());
+    CHECK(s.sent.begin()->second.content != old_hello);
 }
 
 TEST_CASE("QUIC refresh arms a retry that became due after flush deferred output")
@@ -1397,6 +1657,74 @@ TEST_CASE("QUIC rechecks congestion after waiting to submit a UDP datagram")
             CHECK(c.flight == 30);
             REQUIRE(c.space(kind::application).pending.size() == 1);
             CHECK(c.space(kind::application).pending.front() == frame);
+        }
+    );
+}
+
+TEST_CASE("QUIC PMTU attempts start at submission and use definitive size evidence")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.queued = true;
+            c.confirmed = true;
+            c.start_mtu();
+            using phase = mtu_discovery::phase;
+            REQUIRE(c.pmtu.state == phase::base);
+
+            const auto& output = *c.primary_port().output;
+            for (unsigned attempt = 0; attempt <= mtu_discovery::max_probes; ++attempt)
+            {
+                test.controller().window = base_mtu;
+                c.probe_mtu<false>(0, clock::now());
+                REQUIRE(c.pmtu.packet_number);
+                CHECK(c.pmtu.attempts == 0);
+                CHECK(c.pmtu.due == never);
+                test.controller().window = 0;
+                while (output.writing)
+                {
+                    co_await io.yield();
+                }
+                CHECK_FALSE(c.pmtu.packet_number);
+                CHECK(c.pmtu.attempts == 0);
+                CHECK(c.open);
+            }
+            test.controller().window = 10 * base_mtu;
+            test.writer->blocked = true;
+            c.probe_mtu<false>(0, clock::now());
+            while (!test.writer->entered)
+            {
+                co_await io.yield();
+            }
+            CHECK(c.pmtu.attempts == 1);
+            CHECK(c.pmtu.due != never);
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+            while (output.writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(test.writer->sent == std::vector<std::size_t>{base_mtu});
+
+            c.start_mtu(0, true, true);
+            REQUIRE(c.pmtu.state == phase::search);
+            const auto rejected = c.pmtu.target;
+            c.next_send = {};
+            test.writer->reject = true;
+            c.probe_mtu<false>(0, clock::now());
+            REQUIRE(c.pmtu.packet_number);
+            while (output.writing)
+            {
+                co_await io.yield();
+            }
+            CHECK_FALSE(c.pmtu.packet_number);
+            CHECK(c.pmtu.upper == rejected - 1);
+            CHECK(c.pmtu.target < rejected);
+            CHECK(c.traffic.packets_lost == 0);
+            CHECK(c.open);
         }
     );
 }
@@ -2078,7 +2406,7 @@ TEST_CASE("native ECN rejects invalid advancing counters and ignores reordered A
     );
 }
 
-TEST_CASE("native DPLPMTUD retries oversized probes and converges below a tunnel ceiling")
+TEST_CASE("native DPLPMTUD narrows its search after local size errors and converges below a tunnel ceiling")
 {
     settings config;
     config.server_transport.set_max_datagram_frame_size(4096);
@@ -2099,7 +2427,7 @@ TEST_CASE("native DPLPMTUD retries oversized probes and converges below a tunnel
             }
             REQUIRE(client.statistics().path_mtu >= 1435);
             CHECK(client.statistics().path_mtu <= network_log::ceiling);
-            CHECK(network_log::oversize_drops >= 3);
+            CHECK(network_log::oversize_drops > 0);
             CHECK(client.congestion().losses == 0);
             auto data = std::vector<std::byte>(client.max_datagram_size(), std::byte{0x72});
             REQUIRE(data.size() > 1200);

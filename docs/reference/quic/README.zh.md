@@ -1,4 +1,4 @@
-<!-- source-hash: ab30d59f8348 -->
+<!-- source-hash: fa08236b8c59 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -545,6 +545,12 @@ task<connection> connect(tls::config configuration, udp::endpoint peer, std::str
   PMTU 探测包单独发送。可以设置 `PACE_QUIC_UDP=mmsg` 仅使用批处理，
   或设置 `PACE_QUIC_UDP=single` 逐条收发。
   库回调通过 context 队列调度应用代码的后续执行。
+- 切换路由时，取消旧路由上尚未提交的数据包，将可靠帧重新入队，并按新路由的队列容量调度发送。
+  只要原 UDP 绑定仍然打开，待发的路径验证响应仍使用原来的地址和端口。丢包恢复跳过尚未提交的包。
+- Initial CRYPTO 分片连同 Retry token 一起限制在 1,200 字节的 UDP 载荷内。最小数据报反复被本地以过大为由
+  拒绝时，握手失败。版本协商重启握手时，丢弃上一次握手延后的 PTO 探测。
+- 路径 MTU 探测在写入器提交探测包时才计为一次尝试。明确的本地包长错误会立即缩小搜索范围；因拥塞窗口
+  缩小而无法提交的探测包交回调度器。QUIC 只保留有限数量的近期本地包号缺口，并使用已知的包号范围判断是否达到丢包包数阈值。
 
 ## 生命周期与所有权
 

@@ -86,7 +86,7 @@ static void next_mtu(mtu_discovery& mtu, stamp now)
 void connection_state::ack_mtu(std::uint32_t id, const wire::frame& ack, stamp now)
 {
     auto& mtu = recovery_for(id).pmtu;
-    if (!mtu.packet_number || mtu.locally_rejected
+    if (!mtu.packet_number
         || std::ranges::none_of(
             ack.ranges,
             [&](const auto& r) { return r.first <= *mtu.packet_number && *mtu.packet_number <= r.last; }
@@ -105,6 +105,40 @@ void connection_state::ack_mtu(std::uint32_t id, const wire::frame& ack, stamp n
     if (old != mtu.current || mtu.state == phase::complete)
     {
         log_mtu(id, old);
+    }
+}
+
+void connection_state::reject_mtu(std::uint32_t id, stamp now, bool too_large)
+{
+    auto& r = recovery_for(id);
+    auto& mtu = r.pmtu;
+    r.next_send = std::max(now, r.next_send - mtu.pacing_charge);
+    mtu.packet_number.reset();
+    if (mtu.due != never)
+    {
+        --mtu.attempts;
+    }
+    mtu.due = now;
+    if (!too_large)
+    {
+        return;
+    }
+    if (mtu.state != phase::base)
+    {
+        mtu.upper = mtu.target - 1;
+        next_mtu(mtu, now);
+        if (mtu.state == phase::complete)
+        {
+            log_mtu(id, mtu.current);
+        }
+    }
+    else if (has_alternative(id))
+    {
+        retire_data_path(id, "mtu_failure");
+    }
+    else
+    {
+        fail(std::make_exception_ptr(wire::error(0x10, "QUIC path cannot support a 1200-byte datagram")));
     }
 }
 
@@ -138,26 +172,9 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
             const auto route = route_for(id);
             const auto& port = route.socket;
             const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
-            if (!mtu.locally_rejected)
-            {
-                log->packet(
-                    "packet_lost",
-                    kind::application,
-                    mtu.packet_number,
-                    0,
-                    {},
-                    "time_threshold",
-                    tuple,
-                    true,
-                    id
-                );
-            }
+            log->packet("packet_lost", kind::application, mtu.packet_number, 0, {}, "time_threshold", tuple, true, id);
         }
-        if (!mtu.locally_rejected)
-        {
-            ++r.traffic.packets_lost;
-        }
-        mtu.locally_rejected = false;
+        ++r.traffic.packets_lost;
         mtu.packet_number.reset();
         if constexpr (tracing)
         {
@@ -206,8 +223,7 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
     {
         log->metrics(*this, id);
     }
-    ++mtu.attempts;
-    mtu.due = now + std::max(micros(std::chrono::seconds(1)), 3 * pto(true, id));
+    mtu.due = never; // Start the attempt's timer when the writer submits the probe.
     const auto& binding = controller_for(id);
     const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
     mtu.pacing_charge = pacing_interval(mtu.target, rate);
