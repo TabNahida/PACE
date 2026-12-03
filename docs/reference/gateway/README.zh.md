@@ -1,4 +1,4 @@
-<!-- source-hash: 542b48076fed -->
+<!-- source-hash: 045f912f1a22 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -122,7 +122,8 @@ HTTP/2。加密上游使用系统信任根。可用 `upstream_ca_file` 添加 PE
 
 **转发。** 启用 `strip_prefix` 时，代理删除挂载前缀，再加上上游的基础路径。保留方法和查询串，并把 `Host`
 或 `:authority` 改为上游地址。代理移除逐跳字段、`Connection` 点名的字段，以及 `Forwarded` 和
-`X-Forwarded-*`。客户端请求 `TE: trailers` 时，代理向 HTTP/2 和 HTTP/3 上游转发这一字段。挂载的
+`X-Forwarded-*`。客户端请求 `TE: trailers` 时，代理向 HTTP/2 和 HTTP/3 上游转发这一字段。
+响应中的 `Connection` 若点名 `Content-Type`，代理会在转发或缓存前移除该内容类型。挂载的
 HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当前数据写入下游后才继续读取上游。
 请求和响应末尾的 trailer 字段会转发，HTTP/1.1 响应可用分块编码发送。响应正文的总大小受
 `max_response_bytes` 限制。HTTP/1.1 上游、启用缓存时的 GET 和直接调用 `operator()` 的请求会缓冲正文。
@@ -130,7 +131,9 @@ HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当�
 代理按顺序转发最多八个信息性响应头，再转发最终响应。101 仍按 Upgrade 处理。
 [RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
 
-对于已缓冲且没有尾字段的响应，网关把最终响应头和正文一起编码，再向 HTTP/1 下游写入。
+对于已缓冲且没有尾字段的响应，HTTP/1 会把最终响应头和不超过 16 KiB 的正文一起写入。
+正文更大时，先写响应头，再从原有缓冲区发送正文。响应提交后若写入失败，即使处理器捕获了错误，
+服务器也会关闭连接。
 
 对于流式交换，`timeout` 只约束收到最终响应头之前的阶段。收到响应头后，`stream_idle_timeout` 限制双向空闲时间，
 `stream_timeout` 限制余下交换的总时长。如果上游在给出完整响应后停止接收上传，网关会发完响应，然后关闭仍有

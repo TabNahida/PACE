@@ -3,7 +3,7 @@
 #include <pace/runtime/operation.hpp>
 #include "gateway/content_hash.hpp"
 #include "gateway/upstream.hpp"
-#include "http/body_writer.hpp"
+#include "http/stream_exchange.hpp"
 #include "http/url.hpp"
 #include "http1/upgrade.hpp"
 #include "runtime/random_bytes.hpp"
@@ -996,7 +996,7 @@ cache_statistics static_files::cache_stats() const
 
 namespace
 {
-void strip_headers(header_map& headers, bool outgoing_request)
+void strip_headers(header_map& headers, bool outgoing_request, std::string* content_type = nullptr)
 {
     std::vector<std::string> named;
     for (const auto& f : headers)
@@ -1007,8 +1007,11 @@ void strip_headers(header_map& headers, bool outgoing_request)
                 f.value,
                 [&](std::string_view token)
                 {
-                    // Keep-Alive is already stripped below.
-                    if (!iequals(token, "keep-alive"))
+                    if (content_type && iequals(token, "content-type"))
+                    {
+                        content_type->clear();
+                    }
+                    else if (!iequals(token, "keep-alive"))
                     {
                         named.emplace_back(token);
                     }
@@ -1039,6 +1042,11 @@ void strip_headers(header_map& headers, bool outgoing_request)
             return iequals(name, "content-type");
         }
     );
+}
+
+void strip_response_headers(response& message)
+{
+    strip_headers(message.headers, false, &message.content_type);
 }
 
 bool has_connection_upgrade(const header_map& headers)
@@ -1398,7 +1406,7 @@ struct reverse_proxy::implementation
     static task<void> forward_informational(body_writer& writer, const response& head)
     {
         auto metadata = head;
-        strip_headers(metadata.headers, false);
+        strip_response_headers(metadata);
         co_await writer.inform(metadata);
     }
 
@@ -1501,7 +1509,7 @@ struct reverse_proxy::implementation
         {
             throw protocol_error("upstream selected the wrong tunnel protocol");
         }
-        strip_headers(result.headers, false);
+        strip_response_headers(result);
         result.headers.erase_if([](const auto& field) { return iequals(field.name, "Sec-WebSocket-Accept"); });
         if (change.extended)
         {
@@ -1806,7 +1814,7 @@ struct reverse_proxy::implementation
                 // HTTP/1.1 streams use chunked framing so trailers can follow the body.
                 length = static_cast<std::size_t>(*declared);
             }
-            strip_headers(metadata.headers, false);
+            strip_response_headers(metadata);
             budget.response_started();
             committed = true;
             co_await output.start(std::move(metadata), length);
@@ -1934,7 +1942,7 @@ struct reverse_proxy::implementation
                 continue;
             }
             auto& [head, upstream] = opened;
-            strip_headers(head.headers, false);
+            strip_response_headers(head);
             head.headers.erase_if(
                 [](const auto& field)
                 { return iequals(field.name, "Sec-WebSocket-Accept") || iequals(field.name, "Sec-WebSocket-Key"); }
@@ -2393,7 +2401,7 @@ struct reverse_proxy::implementation
             result.representation_length = content_length(result.header("Content-Length"));
         }
         const auto ttl = eligible ? cache_ttl(result, self->options.cache.ttl) : std::chrono::seconds{};
-        strip_headers(result.headers, false);
+        strip_response_headers(result);
         result.close = false;
         sanitize_trailers(result.trailers);
         result.chunked = !result.trailers.empty();
@@ -2436,10 +2444,10 @@ struct reverse_proxy::implementation
             co_await serve(std::move(self), std::move(req), buffer_request ? nullptr : &reader, &writer, &committed);
         if (!committed)
         {
-            if (auto& send = body_writer_access::buffered_sender(writer); send && reply.trailers.empty())
+            if (const auto* send = stream_exchange::buffered_sender(writer); send && reply.trailers.empty())
             {
                 reply.chunked = false;
-                co_await send(std::move(reply));
+                co_await send->send(std::move(reply));
                 co_return;
             }
             auto body = std::exchange(reply.body, {});

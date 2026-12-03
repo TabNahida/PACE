@@ -31,6 +31,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from benchmark_source import git, source_revision
+
 LINUX = sys.platform.startswith("linux")
 EXE = ".exe" if os.name == "nt" else ""
 
@@ -47,6 +49,12 @@ class Baseline:
         self.repeats = args.repeats
         self.label = args.label
         self.quick = args.quick
+        revision = source_revision(self.source)
+        self.source_git = {
+            "revision": revision,
+            "describe": git(self.source, "describe", "--tags", "--always", "--dirty") if revision else None,
+            "status": git(self.source, "status", "--short") if revision else None,
+        }
         self.raw = self.output / "raw"
         self.summary_rows = []
         self.suites = {}
@@ -276,13 +284,9 @@ class Baseline:
             "label": self.label,
             "repeats": self.repeats,
             "quick": self.quick,
-            "source": {
-                "revision": git(self.source, "rev-parse", "HEAD"),
-                "describe": git(self.source, "describe", "--tags", "--always", "--dirty"),
-                "status": git(self.source, "status", "--short"),
-            },
-            "runner": {"script_sha256": sha256(Path(__file__)), "revision": git(Path(__file__).parent, "rev-parse",
-                                                                                  "HEAD")},
+            "source": self.source_git,
+            "runner": {"script_sha256": sha256(Path(__file__)),
+                       "revision": source_revision(Path(__file__).resolve().parents[1])},
             "host": host(),
             "build_config": read_xmake_config(self.source),
             "suites": self.suites,
@@ -290,7 +294,7 @@ class Baseline:
         (self.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
     def write_summary(self):
-        lines = [f"# Baseline: {git(self.source, 'describe', '--tags', '--always', '--dirty')}", "",
+        lines = [f"# Baseline: {self.source_git['describe'] or 'source revision unavailable'}", "",
                  f"- Host: {self.label} ({platform.platform()}, {platform.machine()}, {os.cpu_count()} logical CPUs)",
                  f"- Repeats per workload: {self.repeats}{' (quick mode, not a baseline)' if self.quick else ''}",
                  "- Values are the median of all trials, with min–max spread; raw records are in `raw/` and the "
@@ -330,14 +334,6 @@ def parse_csv(text):
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def git(directory, *arguments):
-    try:
-        return subprocess.check_output(["git", *arguments], cwd=directory, text=True,
-                                       stderr=subprocess.DEVNULL).strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return None
 
 
 def host():

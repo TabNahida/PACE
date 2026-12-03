@@ -15,6 +15,22 @@ import subprocess
 import tempfile
 import time
 
+from benchmark_source import source_revision
+
+
+PACE_TRANSPORT = {
+    "PACE_IO_BACKEND": "epoll",
+    "PACE_URING_MODE": "completion",
+    "PACE_URING_ACCEPT": "multishot",
+    "PACE_TCP_ZEROCOPY": "off",
+    "PACE_QUIC_UDP": "offload",
+    "PACE_IOCP_MODE": "completion",
+}
+
+
+def process_environment(settings):
+    return {key: value for key, value in os.environ.items() if key not in PACE_TRANSPORT} | settings
+
 
 def port():
     with socket.socket() as sock:
@@ -93,18 +109,6 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def source_revision(source):
-    try:
-        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=source, text=True,
-                                      stderr=subprocess.DEVNULL).strip()
-        if Path(top).resolve() != source:
-            return None
-        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True,
-                                       stderr=subprocess.DEVNULL).strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return None
-
-
 def source_hashes(source):
     return {str(path.relative_to(source)): digest(path)
             for root in ("src", "include", "benchmarks", "xmake") for path in sorted((source / root).rglob("*"))
@@ -173,14 +177,50 @@ http {{
     return head + f"    server {{ listen 127.0.0.1:{listen} reuseport; location / {{ {location} }} }}\n}}\n"
 
 
+def wait_load_barrier(load, expected, timeout):
+    with selectors.DefaultSelector() as selector:
+        selector.register(load.stdout, selectors.EVENT_READ)
+        if not selector.select(timeout):
+            raise TimeoutError(f"waiting for load generator: {expected}")
+    line = load.stdout.readline()
+    if line != expected + "\n":
+        if not line:
+            _, error = load.communicate(timeout=timeout)
+            raise RuntimeError(f"load generator exited before {expected}: {error}")
+        raise RuntimeError(f"expected load generator marker {expected}, got {line.strip()!r}")
+
+
+def measure_load(load, pid, timeout, profile):
+    wait_load_barrier(load, "READY", timeout)
+    with profile(pid) if profile else nullcontext():
+        host_before = host_snapshot()
+        before = resources(pid)
+        load.stdin.write("G")
+        load.stdin.flush()
+        wait_load_barrier(load, "MEASURED", timeout)
+        after = resources(pid)
+        host_after = host_snapshot()
+    # Keep the client parked until the frontend snapshots and profiling are done.
+    output, error = load.communicate("F", timeout=timeout)
+    if load.returncode:
+        raise RuntimeError(f"load failed: {error}")
+    return json.loads(output), before, after, host_before, host_after
+
+
 def run_trial(args, backend, scenario, workers, profile=None):
     processes, logs = [], []
     load = None
-    def start(command, directory, env=None):
+    origins, origin_backends = [], []
+    requested = getattr(args, "baseline_backend", "epoll") if backend == "baseline" else backend
+    transport = {"frontend": {} if backend == "nginx" else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
+                 "origin": PACE_TRANSPORT if scenario.startswith("proxy") else None, "load": {}}
+
+    def start(command, directory, settings):
         log = directory / f"process-{len(logs)}.log"
         logs.append(log)
         with log.open("w") as output:
-            p = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            p = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
+                                 env=process_environment(settings), start_new_session=True)
         processes.append(p)
         return p
     with tempfile.TemporaryDirectory(prefix="pace-gateway-bench-") as temporary:
@@ -188,12 +228,11 @@ def run_trial(args, backend, scenario, workers, profile=None):
         (directory / "public").mkdir()
         (directory / "public" / "data.bin").write_bytes(b"x" * args.bytes)
         try:
-            origins, origin_backends = [], []
-            if scenario.startswith("proxy"):
+            if transport["origin"] is not None:
                 for _ in range(2):
                     upstream = port()
                     p = start([getattr(args, "origin", None) or args.pace, "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
-                              dict(os.environ, PACE_IO_BACKEND="epoll"))
+                              transport["origin"])
                     origin_backends.append(wait_worker_backends(p, logs[-1], "epoll", 2))
                     wait_listening(p, upstream)
                     origins.append(upstream)
@@ -202,41 +241,27 @@ def run_trial(args, backend, scenario, workers, profile=None):
             if backend == "nginx":
                 conf = directory / "nginx.conf"
                 conf.write_text(nginx_config(directory, listen, workers, scenario, origins))
-                p = start([args.nginx, "-p", str(directory), "-c", str(conf)], directory)
+                p = start([args.nginx, "-p", str(directory), "-c", str(conf)], directory, transport["frontend"])
                 config = conf.read_text()
             else:
                 mode = "proxy" if origins else "static"
                 resource = ",".join(f"http://127.0.0.1:{n}" for n in origins) if origins else str(directory / "public")
                 capacity = 64 * 1024 * 1024 if scenario.endswith("cached") else 0
-                requested = getattr(args, "baseline_backend", "epoll") if backend == "baseline" else backend
                 p = start([args.baseline if backend == "baseline" else args.pace, mode, str(listen), str(workers), resource, str(capacity), str(args.bytes)], directory,
-                          dict(os.environ, PACE_IO_BACKEND=requested))
+                          transport["frontend"])
                 server_backends = wait_worker_backends(p, logs[-1], requested, workers)
                 config = {"mode": mode, "workers": workers, "cache_bytes": capacity, "upstreams": 2 if origins else 0}
             wait_listening(p, listen)
-            load = subprocess.Popen([args.load, str(listen), str(args.connections), str(args.iterations), str(args.warmup), str(args.bytes), "--barrier"],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            # Bound the entire client lifetime, including the warmup/readiness barrier.
-            with selectors.DefaultSelector() as selector:
-                selector.register(load.stdout, selectors.EVENT_READ)
-                if not selector.select(args.timeout):
-                    raise TimeoutError("warmup")
-            if load.stdout.readline().strip() != "READY":
-                _, error = load.communicate(timeout=1)
-                raise RuntimeError(f"warmup failed: {error}")
-            with profile(p.pid) if profile else nullcontext():
-                host_before = host_snapshot()
-                before = resources(p.pid)
-                output, error = load.communicate("G", timeout=args.timeout)
-                after = resources(p.pid)
-                host_after = host_snapshot()
-            if load.returncode:
-                raise RuntimeError(f"load failed: {error}")
-            record = json.loads(output)
+            load = subprocess.Popen([args.load, str(listen), str(args.connections), str(args.iterations),
+                                     str(args.warmup), str(args.bytes), "--measurement-barriers"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    env=process_environment(transport["load"]))
+            record, before, after, host_before, host_after = measure_load(load, p.pid, args.timeout, profile)
             if record.get("validated") is not True or record["completed_requests"] != args.connections * args.iterations:
                 raise ValueError("unvalidated/incomplete trial")
             record.update(host_before=host_before, host_after=host_after, backend=backend, scenario=scenario, workers=workers, server_config=config,
                           server_worker_backends=server_backends, origin_worker_backends=origin_backends,
+                          transport_environment=transport,
                           **resource_delta(before, after, p.pid, workers + 1 if backend == "nginx" else 1))
             return record
         except Exception:
@@ -292,7 +317,7 @@ def main():
     if args.origin: args.origin = str(Path(args.origin).resolve(strict=True))
     for name in ("pace", "nginx", "load"):
         setattr(args, name, str(Path(getattr(args, name)).resolve(strict=True)))
-    result = {"schema": 2, "environment": {"platform": platform.platform(), "cpu": platform.processor(),
+    result = {"schema": 3, "environment": {"platform": platform.platform(), "cpu": platform.processor(),
                "cpuinfo": Path("/proc/cpuinfo").read_text(), "nginx": subprocess.check_output([args.nginx, "-V"], stderr=subprocess.STDOUT, text=True),
                "source_commit": source_revision(source),
                "compiler": subprocess.check_output(["c++", "--version"], text=True),

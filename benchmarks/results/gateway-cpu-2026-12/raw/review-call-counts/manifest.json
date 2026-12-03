@@ -1,0 +1,36 @@
+{
+  "binaries": {
+    "review": {
+      "path": "~/pace-bench/p9-7-review-candidate/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "8a1d7acda94bfc3c2c7e11b19c45b965dbe711ba3c59385ce89480f536dbdfb9"
+    },
+    "prior": {
+      "path": "~/pace-bench/p9-7-review-prior/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "c06529c6a85e1ef9088a1876bd9d2d3435edc7df7040cab9238b29b0345f1f3e"
+    },
+    "origin": {
+      "path": "~/pace-bench/p9-7-review-prior/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "c06529c6a85e1ef9088a1876bd9d2d3435edc7df7040cab9238b29b0345f1f3e"
+    },
+    "load": {
+      "path": "~/pace-bench/p9-7-review-candidate/build/releasedbg/linux/x86_64/releasedbg/pace_http_load",
+      "sha256": "f93a8776c1287c1a87216699b922b909424f0e17a88117c740e20bcc7e87da03"
+    }
+  },
+  "perf": "perf version 6.12.118",
+  "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+  "workload": {
+    "workers": [
+      1,
+      4
+    ],
+    "backend": "epoll",
+    "iterations": 2500,
+    "stat_repeats": 3,
+    "bytes": 4096,
+    "connections": 32,
+    "warmup": 200,
+    "timeout": 120
+  },
+  "calls_library_sha256": "cdb831c096267cc1e0b4cde5989b4e73a2246b3d05d4226e78d6d8d495ed0310"
+}

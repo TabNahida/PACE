@@ -146,7 +146,8 @@ Encrypted upstreams use system trust. Set `upstream_ca_file` to add a PEM trust 
 **Forwarding.** With `strip_prefix`, the proxy removes the mount prefix and prepends the upstream's base path.
 The method and query are preserved. The upstream address replaces `Host` or `:authority`. The proxy
 removes hop-by-hop fields, fields named by `Connection`, `Forwarded` and `X-Forwarded-*`. To HTTP/2 and HTTP/3
-it forwards `TE: trailers` when requested. A mounted HTTP/2 or HTTP/3 upstream streams request and response
+it forwards `TE: trailers` when requested. On responses, a `Connection` option naming `Content-Type` removes
+the content type before forwarding or caching. A mounted HTTP/2 or HTTP/3 upstream streams request and response
 bodies concurrently. The proxy awaits downstream writes before reading more upstream data. Trailer fields
 pass through, including on chunked HTTP/1.1 responses. The gateway uses `max_response_bytes` to bound the
 total response body. HTTP/1.1 upstream exchanges, cache-enabled GETs, and direct `operator()` calls buffer bodies.
@@ -155,7 +156,9 @@ upstream representation length when supplied. A 204 response has no body framing
 eight informational heads in order before the final response. A 101 still follows the Upgrade path.
 [RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
 
-For a buffered reply without trailers, the HTTP/1 downstream encodes the final head and body into one write.
+For a buffered reply without trailers, HTTP/1 writes the final head and bodies up to 16 KiB together. For
+larger replies, it writes the head and then sends the body from its existing buffer. If a committed write
+fails, the server closes the connection even when the handler catches the error.
 
 For a streamed exchange, `timeout` ends at the final response head. After that head, `stream_idle_timeout`
 measures inactivity in both directions and `stream_timeout` bounds the rest of the exchange. If the origin

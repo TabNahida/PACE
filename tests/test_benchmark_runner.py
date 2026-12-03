@@ -24,10 +24,11 @@ with mock.patch.dict(sys.modules, {"run_benchmarks": RUNNER}):
     PROFILE_SPEC.loader.exec_module(PROFILE)
 GATEWAY_SPEC = importlib.util.spec_from_file_location("pace_gateway_runner", RUNNER_PATH.with_name("run_gateway_benchmarks.py"))
 GATEWAY = importlib.util.module_from_spec(GATEWAY_SPEC)
-GATEWAY_SPEC.loader.exec_module(GATEWAY)
 BASELINE_SPEC = importlib.util.spec_from_file_location("pace_baseline_runner", RUNNER_PATH.with_name("run_baseline.py"))
 BASELINE = importlib.util.module_from_spec(BASELINE_SPEC)
-BASELINE_SPEC.loader.exec_module(BASELINE)
+with mock.patch.object(sys, "path", [str(RUNNER_PATH.parent), *sys.path]):
+    GATEWAY_SPEC.loader.exec_module(GATEWAY)
+    BASELINE_SPEC.loader.exec_module(BASELINE)
 
 
 class GatewaySourceRevisionTests(unittest.TestCase):
@@ -42,6 +43,24 @@ class GatewaySourceRevisionTests(unittest.TestCase):
         with mock.patch.object(GATEWAY.subprocess, "check_output", return_value=str(root)) as git:
             self.assertIsNone(GATEWAY.source_revision(root / "export"))
             self.assertEqual(git.call_count, 1)
+
+    def test_manifest_and_summary_agree_for_a_nested_source_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source, output = root / "export", root / "output"
+            source.mkdir()
+            args = SimpleNamespace(source=source, build_dir=source, output=output,
+                                   repeats=1, label="test", quick=True)
+            with mock.patch.object(BASELINE.subprocess, "check_output", return_value=str(root)) as git, \
+                 mock.patch.object(BASELINE, "host", return_value={}), \
+                 mock.patch.object(BASELINE.platform, "platform", return_value="test platform"):
+                self.assertEqual(BASELINE.Baseline(args).measure([]), 0)
+            manifest = json.loads((output / "manifest.json").read_text())
+            self.assertEqual(manifest["source"], dict(revision=None, describe=None, status=None))
+            self.assertEqual((output / "README.md").read_text().splitlines()[0],
+                             "# Baseline: source revision unavailable")
+            self.assertEqual([call.args[0] for call in git.call_args_list if call.kwargs["cwd"] == source],
+                             [["git", "rev-parse", "--show-toplevel"]])
 
     def test_accepts_a_tree_without_git_metadata_or_git_itself(self):
         for failure in (FileNotFoundError(), subprocess.CalledProcessError(128, "git")):
@@ -65,6 +84,70 @@ class GatewayWorkerBackendTests(unittest.TestCase):
                      "workers io_uring io_uring io_uring"):
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, "2 serving workers"):
                 GATEWAY.validate_worker_backends(line, "io_uring", 2)
+
+
+class GatewayTransportEnvironmentTests(unittest.TestCase):
+    def test_trial_overrides_and_records_transport_settings_per_binary(self):
+        args = SimpleNamespace(pace="candidate", baseline="reference", baseline_backend="io_uring",
+                               origin="origin", nginx="nginx", load="load", bytes=4,
+                               connections=1, iterations=1, warmup=0, timeout=2)
+        pinned = {"PACE_IO_BACKEND": "epoll", "PACE_URING_MODE": "completion", "PACE_URING_ACCEPT": "multishot",
+                  "PACE_TCP_ZEROCOPY": "off", "PACE_QUIC_UDP": "offload", "PACE_IOCP_MODE": "completion"}
+        inherited = dict.fromkeys(pinned, "uncontrolled")
+        inherited["PATH"] = "/bin"
+        record = {"validated": True, "completed_requests": 1}
+        for backend, binary, settings in (("epoll", "candidate", pinned),
+                                           ("baseline", "reference", {**pinned, "PACE_IO_BACKEND": "io_uring"}),
+                                           ("nginx", "nginx", {})):
+            with self.subTest(backend=backend), \
+                 mock.patch.dict(GATEWAY.os.environ, inherited, clear=True), \
+                 mock.patch.object(GATEWAY.subprocess, "Popen") as popen, \
+                 mock.patch.object(GATEWAY, "wait_listening"), \
+                 mock.patch.object(GATEWAY, "wait_worker_backends"), \
+                 mock.patch.object(GATEWAY, "measure_load", return_value=(dict(record), {}, {}, {}, {})):
+                popen.return_value.poll.return_value = 0
+                row = GATEWAY.run_trial(args, backend, "proxy", 1)
+                self.assertEqual(row["transport_environment"], {"frontend": settings, "origin": pinned, "load": {}})
+                self.assertEqual([call.args[0][0] for call in popen.call_args_list],
+                                 ["origin", "origin", binary, "load"])
+                self.assertEqual([call.kwargs["env"] for call in popen.call_args_list],
+                                 [{"PATH": "/bin", **env} for env in (pinned, pinned, settings, {})])
+
+
+@unittest.skipIf(sys.platform == "win32", "gateway load uses POSIX pipe readiness")
+class GatewayMeasurementBarrierTests(unittest.TestCase):
+    def test_frontend_is_sampled_before_the_load_generator_can_tear_down(self):
+        client = """
+import sys
+from pathlib import Path
+
+print("READY", flush=True)
+assert sys.stdin.read(1) == "G"
+Path("measured").touch()
+print("MEASURED", flush=True)
+assert sys.stdin.read(1) == "F"
+Path("teardown").touch()
+print('{"validated": true}')
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def snapshot():
+                return (root / "measured").exists(), (root / "teardown").exists()
+
+            with mock.patch.object(GATEWAY, "resources", side_effect=lambda _pid: snapshot()), \
+                 mock.patch.object(GATEWAY, "host_snapshot", side_effect=snapshot), \
+                 subprocess.Popen([sys.executable, "-c", client], cwd=root, text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as load:
+                try:
+                    record, before, after, host_before, host_after = GATEWAY.measure_load(load, 42, 5, None)
+                finally:
+                    if load.poll() is None:
+                        load.kill()
+            self.assertEqual(record, {"validated": True})
+            self.assertEqual((before, host_before), ((False, False), (False, False)))
+            self.assertEqual((after, host_after), ((True, False), (True, False)))
+            self.assertEqual(snapshot(), (True, True))
 
 
 class GatewayResourcesTests(unittest.TestCase):

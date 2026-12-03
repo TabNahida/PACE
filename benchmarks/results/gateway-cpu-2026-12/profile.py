@@ -5,7 +5,6 @@ import argparse
 from contextlib import contextmanager
 import gzip
 import json
-import os
 from pathlib import Path
 import shlex
 import signal
@@ -102,7 +101,6 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     args.bytes, args.connections, args.warmup, args.timeout = 4096, 32, 200, 120
     args.variant = [(name, str(Path(path).resolve(strict=True))) for name, path in args.variant]
-    os.environ["PACE_URING_MODE"] = "completion"
     (args.output / "manifest.json").write_text(json.dumps({
         "binaries": {name: {"path": path, "sha256": digest(path)}
                      for name, path in [*args.variant, ("origin", args.origin), ("load", args.load)]},

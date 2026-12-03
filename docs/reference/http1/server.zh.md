@@ -1,4 +1,4 @@
-<!-- source-hash: e8559d56d094 -->
+<!-- source-hash: b6be48f6eafa -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -15,6 +15,7 @@
 
 流式路由可在最后一次写入后调用 `body_writer::finish(trailers)`，在 HTTP/1.1 分块响应末尾发送
 trailer 字段。开始响应时省略固定长度即可使用分块编码。
+固定长度的响应发送完成后，中间件也可以调用一次 `body_writer::finish()`，包括代理转发的缓冲响应。
 
 ## 概要
 

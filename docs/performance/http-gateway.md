@@ -9,21 +9,27 @@ libuv is [TCP echo](tcp.md).
 
 ## December 2026 gateway CPU follow-up
 
-In the uncached proxy workload, combining the final HTTP/1 head and buffered body brought the frontend from
+In the initial uncached proxy screen, combining the final HTTP/1 head and buffered body brought the frontend from
 three sends per request to two. The proxy also avoids temporary allocations for common keep-alive and upstream
 selection paths. Compared with the development parent, the candidate cut median frontend CPU per request from
 64.17 to 58.54 µs at one epoll worker and from 57.71 to 52.08 µs at four in the paired screen.
 
-Five-trial medians from a separate rotation with rebuilt v0.6.1 and nginx use the same PACE origins and
-load generator throughout. All 9.6 million timed responses passed validation.
+The reviewed build coalesces trailer-free bodies up to 16 KiB. The runner pins each binary's transport
+settings and captures frontend CPU before the client sorts latency samples or closes sockets.
+In a repeat comparison with the original development parent, the reviewed build used less frontend CPU at both
+worker counts, from 64.48 to 62.29 µs per request at one epoll worker and from 60.10 to 52.19 µs at four.
+The five-trial medians below compare the reviewed build with rebuilt v0.6.1 and nginx, using the same
+PACE origins and load generator. All 9.6 million timed responses passed validation.
 
 | Uncached proxy requests/s | PACE epoll | v0.6.1 epoll | PACE io_uring | v0.6.1 io_uring | nginx (epoll sweep) |
 |:--|--:|--:|--:|--:|--:|
-| 1 worker | 17,237 | 17,735 | 26,829 | 19,628 | 30,854 |
-| 4 workers | 57,670 | 54,481 | 79,253 | 71,815 | 87,537 |
+| 1 worker | 17,924 | 17,904 | 26,652 | 18,558 | 29,628 |
+| 4 workers | 48,432 | 65,907 | 71,542 | 63,215 | 76,929 |
 
-The epoll candidate still spent 58.00 and 53.81 µs of frontend CPU per request, against 56.44 and 49.06 µs for
-v0.6.1. Trial ranges overlap, and parity at both epoll worker counts remains unconfirmed.
+The epoll candidate spent 55.75 and 51.62 µs of frontend CPU per request, against 55.81 and 46.00 µs for
+v0.6.1. The median paired throughput change against v0.6.1 was +0.2% at one epoll worker and −19.5% at four.
+Against `14e2935`, the 4 KiB workload still took two epoll send attempts per request. The median paired
+four-worker throughput fell 10.4% on epoll and 11.0% on io_uring.
 Every PACE frontend and origin reports its serving contexts' effective backends. The runner marks CPU and memory
 invalid when frontend process snapshots are incomplete or process identities change.
 [Raw trials, call counts and profiles](../../benchmarks/results/gateway-cpu-2026-12/README.md).

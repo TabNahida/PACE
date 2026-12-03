@@ -61,7 +61,9 @@ int main(int argc, char** argv)
     {
         if (argc != 6 && argc != 7)
         {
-            throw std::invalid_argument("usage: http_load PORT CONNECTIONS ITERATIONS WARMUP PAYLOAD_BYTES");
+            throw std::invalid_argument(
+                "usage: http_load PORT CONNECTIONS ITERATIONS WARMUP PAYLOAD_BYTES [--measurement-barriers]"
+            );
         }
         const auto port = std::stoul(argv[1]);
         const auto count = std::stoul(argv[2]);
@@ -271,9 +273,12 @@ int main(int argc, char** argv)
             return std::chrono::duration<double>(timer::now() - started).count();
         };
         phase(warmup, false);
+        bool end_barrier = false;
         if (argc == 7)
         {
-            if (std::string(argv[6]) != "--barrier")
+            const std::string_view option(argv[6]);
+            end_barrier = option == "--measurement-barriers";
+            if (option != "--barrier" && !end_barrier)
             {
                 throw std::invalid_argument("unknown option");
             }
@@ -287,6 +292,14 @@ int main(int argc, char** argv)
         const auto cpu_start = cpu_time();
         const auto elapsed = phase(iterations, true);
         const auto cpu = cpu_time() - cpu_start;
+        if (end_barrier)
+        {
+            std::cout << "MEASURED\n" << std::flush;
+            if (std::cin.get() != 'F')
+            {
+                throw std::runtime_error("missing end-of-measurement barrier acknowledgement");
+            }
+        }
         std::sort(latency.begin(), latency.end());
         auto percentile = [&](double p) { return latency[static_cast<std::size_t>((latency.size() - 1) * p)]; };
         std::cout << "{\"validated\":true,\"connections\":" << count << ",\"completed_requests\":" << count * iterations

@@ -2,6 +2,7 @@
 
 #include <pace/http/router.hpp>
 #include <pace/runtime/channel.hpp>
+#include "http/body_writer.hpp"
 #include "http/datagram.hpp"
 
 #include <deque>
@@ -21,6 +22,11 @@ inline tunnel require_open_tunnel(std::optional<tunnel>&& stream)
 // Backends release an output chunk once the transport no longer needs to borrow its storage.
 struct stream_exchange
 {
+    static const buffered_response_start* buffered_sender(const body_writer& writer)
+    {
+        return writer.start_.target<buffered_response_start>();
+    }
+
     streaming_handler handle;
     std::function<void()> wake;
     channel<bool> readable, writable;

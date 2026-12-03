@@ -1,0 +1,1657 @@
+{
+  "schema": 3,
+  "environment": {
+    "platform": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+    "cpu": "",
+    "cpuinfo": "processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 0\ncpu cores\t: 16\napicid\t\t: 0\ninitial apicid\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 1\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 1\ncpu cores\t: 16\napicid\t\t: 1\ninitial apicid\t: 1\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 2\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 2\ncpu cores\t: 16\napicid\t\t: 2\ninitial apicid\t: 2\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 3\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 3\ncpu cores\t: 16\napicid\t\t: 3\ninitial apicid\t: 3\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 4\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 4\ncpu cores\t: 16\napicid\t\t: 4\ninitial apicid\t: 4\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 5\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 5\ncpu cores\t: 16\napicid\t\t: 5\ninitial apicid\t: 5\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 6\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 6\ncpu cores\t: 16\napicid\t\t: 6\ninitial apicid\t: 6\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 7\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 7\ncpu cores\t: 16\napicid\t\t: 7\ninitial apicid\t: 7\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 8\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 8\ncpu cores\t: 16\napicid\t\t: 8\ninitial apicid\t: 8\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 9\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 9\ncpu cores\t: 16\napicid\t\t: 9\ninitial apicid\t: 9\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 10\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 10\ncpu cores\t: 16\napicid\t\t: 10\ninitial apicid\t: 10\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 11\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 11\ncpu cores\t: 16\napicid\t\t: 11\ninitial apicid\t: 11\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 12\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 12\ncpu cores\t: 16\napicid\t\t: 12\ninitial apicid\t: 12\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 13\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 13\ncpu cores\t: 16\napicid\t\t: 13\ninitial apicid\t: 13\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 14\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 14\ncpu cores\t: 16\napicid\t\t: 14\ninitial apicid\t: 14\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\nprocessor\t: 15\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 79\nmodel name\t: Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nstepping\t: 1\nmicrocode\t: 0xb000040\ncpu MHz\t\t: 2095.148\ncache size\t: 16384 KB\nphysical id\t: 0\nsiblings\t: 16\ncore id\t\t: 15\ncpu cores\t: 16\napicid\t\t: 15\ninitial apicid\t: 15\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 20\nwp\t\t: yes\nflags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nvmx flags\t: vnmi preemption_timer posted_intr invvpid ept_x_only ept_ad ept_1gb flexpriority apicv tsc_offset vtpr mtf vapic ept vpid unrestricted_guest vapic_reg vid shadow_vmcs pml\nbugs\t\t: cpu_meltdown spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa mmio_stale_data bhi ibpb_no_ret spectre_v2_user\nbogomips\t: 4190.29\nclflush size\t: 64\ncache_alignment\t: 64\naddress sizes\t: 46 bits physical, 48 bits virtual\npower management:\n\n",
+    "nginx": "nginx version: nginx/1.26.3\nbuilt with OpenSSL 3.5.10 1 Dec 2026 (running with OpenSSL 3.5.9 29 Sep 2026)\nTLS SNI support enabled\nconfigure arguments: --with-cc-opt='-g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/build/reproducible-path/nginx-1.26.3=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fPIC -Wdate-time -D_FORTIFY_SOURCE=2' --with-ld-opt='-Wl,-z,relro -Wl,-z,now -fPIC' --prefix=/usr/share/nginx --conf-path=/etc/nginx/nginx.conf --http-log-path=/var/log/nginx/access.log --error-log-path=stderr --lock-path=/var/lock/nginx.lock --pid-path=/run/nginx.pid --modules-path=/usr/lib/nginx/modules --http-client-body-temp-path=/var/lib/nginx/body --http-fastcgi-temp-path=/var/lib/nginx/fastcgi --http-proxy-temp-path=/var/lib/nginx/proxy --http-scgi-temp-path=/var/lib/nginx/scgi --http-uwsgi-temp-path=/var/lib/nginx/uwsgi --with-compat --with-debug --with-pcre-jit --with-http_ssl_module --with-http_stub_status_module --with-http_realip_module --with-http_auth_request_module --with-http_v2_module --with-http_v3_module --with-http_dav_module --with-http_slice_module --with-threads --with-http_addition_module --with-http_flv_module --with-http_gunzip_module --with-http_gzip_static_module --with-http_mp4_module --with-http_random_index_module --with-http_secure_link_module --with-http_sub_module --with-mail_ssl_module --with-stream_ssl_module --with-stream_ssl_preread_module --with-stream_realip_module --with-http_geoip_module=dynamic --with-http_image_filter_module=dynamic --with-http_perl_module=dynamic --with-http_xslt_module=dynamic --with-mail=dynamic --with-stream=dynamic --with-stream_geoip_module=dynamic\n",
+    "source_commit": null,
+    "compiler": "c++ (Debian 14.2.0-19) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
+    "source_sha256": {
+      "src/crypto/aes_block.hpp": "e2b33d02f005a906f130d2ba6e89370daf8eda4de0029dcea04ee5ca2d39c78d",
+      "src/crypto/certificates.cpp": "ea9f5c1015bbe5666d2be1e830f590c79b9f500ef398ae3a9a40f97c572645d1",
+      "src/crypto/cleanse.hpp": "70c97546629dd97d3fccbfe4349d590b5142eeb2ec4f7c90d4a0d28ee149cf0b",
+      "src/crypto/hpke.cpp": "dd259d7084c5602ba3cd99284d32f922307a1c424c228230b0abb8380d419a34",
+      "src/crypto/key_exchange.cpp": "6ba71a0d9206c4391c9e77ec4d93a6e32c54514c4f71bc1024f9956c87f11240",
+      "src/crypto/provider.cpp": "d0e20049a520ed5ef0ba3c850e5cedd496bea195020adf0229172761d738381a",
+      "src/crypto/provider_access.hpp": "0cc7fe0f4c51cecb9d14a15cc139352f928454ecab6cb0631eafd6d3ed5ff01a",
+      "src/dns/cache.cpp": "9b0360ab638d33d7143a644b9d24c17bb1a73a911a75388a07525461ce531aa0",
+      "src/dns/cache.hpp": "d1c469799db6f5a59b5314ba6421998d05685455357052e8279ab3eb91041f12",
+      "src/dns/configuration.cpp": "051c141c5c683f57e3ae71543dd3c82b7b8729b030da6836d77b74e6b4c33cf0",
+      "src/dns/configuration.hpp": "3bf453084eda83c0f7fd2b3d71ff05d42137c9e4417151313a3e1e845ca37bca",
+      "src/dns/connect.cpp": "28a62702805c38900bc74f032e8adc232062faf5ccaf67279e03c5f5a552da58",
+      "src/dns/happy_eyeballs.hpp": "9b7c7a4dc3fbe5af760aeae923c98a99fdb6b3d77f5ba3b650205762eca8622f",
+      "src/dns/resolver.cpp": "e562ea9ea4ca3a17de109c775a491e2dd306030dbccb2283bde74f580dc3a883",
+      "src/dns/tcp_pipeline.cpp": "809a70da1ea00cf27ac0dd3be2f881cb1de290b5e4e05f086742750c80b9579c",
+      "src/dns/tcp_pipeline.hpp": "a3a6cc7ae928983e142c71eca6d9df4a1a833aafdf587b2d2df2728c1e99268a",
+      "src/dns/transport.hpp": "e8e0d0398b99ebc077efe0e8c7dd523b517ea979e494fcc430e90722c7b1ecf3",
+      "src/dns/wire.cpp": "3444ebb0f4a73fda1834c2eb9c176d01d46571bdaaa5772fe4537f77f5eb7709",
+      "src/dns/wire.hpp": "1f3e690fae29ab974e014378201b77dc1dcf62d540b2b7ea05f9e95cad87c407",
+      "src/dns_encrypted/bootstrap.hpp": "1c33c48a7ee7aa33d60df52808fdd9a867f748a8b67c0d3afec97ac5b08447ea",
+      "src/dns_encrypted/doh.cpp": "8f60fc8a7f6069eb64c4bdf2628c91f77e9bad93937272cff4fd3ab80157dc63",
+      "src/dns_encrypted/doq.cpp": "403adde3872b60af6be2d69e68c9ec5acc1659d203258bbf180f7642ddd2267a",
+      "src/dns_encrypted/dot.cpp": "040369aa37f5303d1a509e8101a56a33cfdbb8677d07f2c6492dd40e62f97924",
+      "src/dns_encrypted/framing.hpp": "dc946f15ce691a0885abadf7dd512f04ea85655c371464852c0795405d759819",
+      "src/dns_encrypted/profiles.hpp": "24f2c9730ccc50a464abab14704ccd32d77f9357ccc6fcfa13983edb017bd094",
+      "src/gateway/content_hash.hpp": "e11d2aeffab866a8db881cd1afce8c4db49071bc007bd302e05de9f09c2f1565",
+      "src/gateway/edge.cpp": "055b24eecbba17aa238a37f248b691cc67f1a3dc9e68b47037340f89aaa94a79",
+      "src/gateway/listener.hpp": "dc5541246789e2eef8982ddcb355d41f005e6588a2ac76b069f619a7d3a055fb",
+      "src/gateway/services.cpp": "5f9a893e27cd2e83f0852791a2f328904ca7af2aff8486441200da210f9c77c2",
+      "src/gateway/upstream.cpp": "5441d876c6a5da7a55ea559180332963f3e6090b5ac5ba7125c663d8a198bf6f",
+      "src/gateway/upstream.hpp": "094f549ca489b24e089b3d46c09516028d6a1e488d7573e337e2beee284ab3c0",
+      "src/http/body_writer.hpp": "a2bd451a72150278f3d40b28aeed146a40f25610a35b4ffdd3aa48fccd30593f",
+      "src/http/capsule.hpp": "2d06e99abba9502fbf37c601504c722ce4352ec1b9d56caa2625f0301a472e28",
+      "src/http/datagram.cpp": "7409097b2fe4b8af75d3366f761ed67bbe7a69c7dc21a2dfd6bb284ba583955e",
+      "src/http/datagram.hpp": "e668e0e09f52dc6765487ff2cec6beb49c58cc5436166a21dd54a5d6bdeff2ed",
+      "src/http/dispatch.hpp": "bd93764e8302f515e1f4d1058284d69d3c51b7e299df7277e9f97b565ff4e2df",
+      "src/http/field_compression.cpp": "517d373e8503ba53aa3c6d7411499fd1383f2898d2e358984a1d2a3c48cf8888",
+      "src/http/field_compression.hpp": "2e269e71eef007f8c513fdf69af6c885fbafa7322ce94f6c3cd42bb17ade4d43",
+      "src/http/host_pattern.hpp": "6c974304bdb52c5b6d8bdf2791d19b552920ac63feb8150e85dc7de87b848fb9",
+      "src/http/multiplex_fields.hpp": "2da1b2647dae36693c7be85f8aa940804ca976a40e21c5a04652a37d95d6495b",
+      "src/http/pool.hpp": "b5428b53650b743ecec09a79af753e911e26149e6ae63267024c533f9b3feb1a",
+      "src/http/priority.hpp": "723a198e5d60d1e57a28bb6f25eadc0c6f3b69954e4922c86068b45f6a2ef5aa",
+      "src/http/request_transport.hpp": "406f78828b1595248a067ed26eae807ef15430d342ddb9c0c331bccd36ff32bd",
+      "src/http/router.cpp": "19f72eb328e5a3e7f4e4a3b6c5b3093d6161536d4d035c63383fcafc6bdc6f2f",
+      "src/http/serve_group.hpp": "dabe94b0cc6de661059722a498eed8b6d959afa9522bee979619f4df7e388c2f",
+      "src/http/stream_exchange.hpp": "16f0092871f893538d8b162a77c8aabfa2a12d386865374891d6d90717e2f730",
+      "src/http/url.hpp": "ca311dc8f7cd1f1f8b68fbfe58fed48073b759f8ac6fe803078e95e2d03884f0",
+      "src/http1/buffered_response.hpp": "2a0a31103a89263d0ce408eaeeac84a84f5ced572ed9e98ddbebe87da2f4078d",
+      "src/http1/client_access.hpp": "52da570bdc78e35d848cb04d909fd66b9de76aefa7aeeea85debce5f8461d8a7",
+      "src/http1/header_scan.hpp": "a63eb71f2655e84aa093386cf1bfd601e0021cefd3bbd0b1198895a5c80683ad",
+      "src/http1/http1.cpp": "ea7c440d8027dd7cd9f4fbfdc18cc40b803ae62784e4fef9e3d9ca7f36c7aa20",
+      "src/http1/upgrade.hpp": "ce202137453b727af33f181c33876ac3c5a09ad0e6326cb3da1479968a16967a",
+      "src/http1/url.cpp": "166fb46db978b574e533fe2f9bd295a81c045738dc1ce661d18385d5bc33bae8",
+      "src/http2/frame.hpp": "43abe316bcde80c5dc948e9ad678557ba9785a2d65703f88a06f9790c8d1f068",
+      "src/http2/hpack.cpp": "e1573bd6c223d4ec99fd005eeee09be4f8c1990ffc4ef6ade3539fe9c098f5e2",
+      "src/http2/hpack.hpp": "d08a40607416b2e2aa1dd8b2f726f192dff0539aed33e042cc78b82fad3ce4c3",
+      "src/http2/http2.cpp": "f72ca15a71ca4fd2d6f65533e689bfc14882b66b37b30e9326ee4bab34b3b25a",
+      "src/http2/native.cpp": "937cdf2d2926cc10dc6c391a630b43c83d261abff361c40521bc994638b2ea5f",
+      "src/http2/native.hpp": "bdb98fd8dc4b57a98b68280db6e1577e695eb2a23db0674e9c9def0785189ac0",
+      "src/http2/pool.hpp": "4aac6e0c7b64cf80f3f9d8532d3170b8e977cc93bc28c27eee5a60ffafc69aa5",
+      "src/http2/serve.hpp": "4c4be6e2e5658fc64a0f23d8e78362121c21973c8d2a494c5beddbdc93d6d348",
+      "src/http2/url.cpp": "c45197d52842eebc2fe4938593cf0400731c62e630e41e2fc3541e98f29775e4",
+      "src/http3/datagram.hpp": "9aeec0adf2e9b01f50172f92b2965b65a0366b9bf601b3a68f0036959e77713e",
+      "src/http3/frame.hpp": "71f84873f717555319d92c732ce94d9c55921caad5fa6d1cfc0541df1f6f8f4b",
+      "src/http3/http3.cpp": "dcdfe8911d4d0b1628886a2ec40948eb776bc56e3c77cd01bd75a6febd90b1ec",
+      "src/http3/native.cpp": "016467a0e9dbcfc19aede9df7a122160bbb3ca5422049cad9a893ed6ae137a64",
+      "src/http3/native.hpp": "85d1664c71cf51921e050569ad76b0c1a40e0c99465a023b7aa6102bc6dec5bc",
+      "src/http3/pool.hpp": "b5c304b1c505771781defc98c38bf5a5761f810e2beb0bf08f7d8088e19d93c1",
+      "src/http3/proxy_client.hpp": "db4462fd8e7009cededb009a27c00fbb5ee5d4f2568fc33f23948149430e9a9a",
+      "src/http3/qpack.cpp": "d4630fc0b9af7b0c81e29020744de2a403256ec8c1e842c24690b4ded8de8c6f",
+      "src/http3/qpack.hpp": "8f572f09c7475138475151623ec8b026eb14ce5cafca94814ce517a7d8b63a44",
+      "src/http3/url.cpp": "1ad119f9f6bf723d4b105c268c46db5ccb4534346453da0592e7eaa8bc3e3391",
+      "src/http_client/client.cpp": "bca5dd429ad3901d5e3289a78f1529554882b8adcf26da212f384e022d750029",
+      "src/http_client/upgrade.cpp": "4af1d0dfd3cb2bcd6b0030b629d0f1c8d482e33629643873e265b6ffcece57dc",
+      "src/http_client/upgrade.hpp": "b1b236efc2f0f57e7f7032708979575c6c02efd59feba295945eba7bf264f9fa",
+      "src/net/adopt_socket.hpp": "e179f7012505baa2aafe4e8e4d745ab2e28c1442ec9b0ca2bc86e14d62e86d51",
+      "src/net/client_operation.hpp": "bd248ab7917817f6534357f21aeba3f225b882cd13f848bc9cc60dd076fecb15",
+      "src/net/edge_protocol.hpp": "422e213fb9e6cdccd05cab4a56729360242476e6aad9910cb8747ba81d5c050d",
+      "src/net/ip_options.hpp": "1000a2566ab878a227ac660507dfd19c4d8a72a619d50899c9f77ae77287e1ea",
+      "src/net/net.cpp": "2218dc552017158f18d2e76c018c23a2157cedf9d05d915082eac6d0bea20555",
+      "src/net/original_destination.cpp": "5f4df346724da10db1d4d5f67310a988b6e2b7bf08b59f8bb7611eab303bdf1a",
+      "src/net/proxy_protocol.cpp": "1edd80ab0e4404b8ce8aaa0ccc00c508fc3b4ce63b11f9bdfc85f19a8f5e6916",
+      "src/net/proxy_protocol.hpp": "5c1496b1549566ba478b61ce844b4440e65481ef73d78b9d54bac079979eba5b",
+      "src/net/relay.cpp": "a4da79c58e5f63cf6cc3e9d0a523ea3959da1dbb402e7d26f1e1c48782980321",
+      "src/net/socket_address.hpp": "d2a0e94d7055bd6269c1960dbef18d5313bd9c9ccc7d17a79cdad09a3f5fc5c5",
+      "src/net/socket_ops.hpp": "3202abe7e6bbab684d0f822c864a249baa07eb45d7d73ea2f2cb5fb50e612d0f",
+      "src/net/socket_result.hpp": "74d4a3e954d1fda9bee34007a376da7fb32d69fd0efe5d734225fbe8393e5502",
+      "src/net/tcp_options.hpp": "adbe674d998c79e15149fe1aae399033b096015220a4736df00ebdb0835fb03d",
+      "src/net/udp.cpp": "bbb501a495e33a130fc7ded94395241935a11aeacab6c22d3390458e46ba3627",
+      "src/net/udp_batch.hpp": "7d81810b437bcbc492ee018d92565160f054a855c9bd2a6cf14c3b66d5d91fd5",
+      "src/net/udp_message.hpp": "86d6362da7b4596f2d20ba77ad7e50a00ebd0e395fb724a50de7de3e033bd77e",
+      "src/proxy/auth.cpp": "9da385735ccfbf4c5eedc4d5852f769b137f9a3e89512e4a727a69715e2be9dd",
+      "src/proxy/chain.cpp": "fb2acb061ff52126a38c7795a4c55af4dca50b65b276e31ee6e5e7b7911ae9a8",
+      "src/proxy/client.cpp": "2293e8ce581c317f6312eb35e13d322797e85333fd689c745ae23914613708cb",
+      "src/proxy/connect_udp.cpp": "abfeb3a5131a8f02facf67d219ccd44e6b94bf999d0f2b74eca00b28999e5964",
+      "src/proxy/connect_udp.hpp": "7eba01cb474b9414eca7cb118532b86b1359cd8cd8fa99f3f171246e63742899",
+      "src/proxy/dns.cpp": "9448922a5cd9e920ffa7867ed4cde26693de27f9866acd1bb2f6ca69af387856",
+      "src/proxy/endpoints.hpp": "40e2b66fc5c9210bd64795812f1cf28b1226bbc471d796ce2a164c42cb4c72dc",
+      "src/proxy/environment.hpp": "897facc857fbd1d9f1d1aeae013d35b0a3c3b84bfb95d6b707e3f8ac2e590109",
+      "src/proxy/fragment_queue.hpp": "f1017b09232a6dd02706f15bba53824ff5c58e9f34369a925c85dee22a2789db",
+      "src/proxy/gss.cpp": "651ef59ebd267cbeeeecb3e7b4d3f09bf95f7fed843fe91b9334089e96b7308e",
+      "src/proxy/gss_context.hpp": "d2fd50be96b8600e10079f353ccc9189117403f22556a06c968e09e726060ee2",
+      "src/proxy/gss_posix.cpp": "0c2d54f160de9a4f5ff862f2496ebd8677f1bfecaf3d86131135f053a046b004",
+      "src/proxy/gss_token.hpp": "d05170220bd5a12ce3d42995f878179eec08fb96b3b08efc68cc767bc05235ea",
+      "src/proxy/gss_windows.cpp": "33919f27331f55adacfdd08ad52072af0c49edbaafdb43c0af244c6438c2b419",
+      "src/proxy/http_connect.hpp": "7cd5f2c9c6a471885241ade6b56ba34e43c47d4142df3302ad45cf644e5fe065",
+      "src/proxy/http_forward.hpp": "3ad986080ddaa3357ec2c1eb42d660c2573baf5490ddcd97d36d00c01d693e40",
+      "src/proxy/protocol.cpp": "52568b5590edfd9b6d60ffc61d613593cff43fb72a00303dd558f274e4f45c06",
+      "src/proxy/quic.cpp": "4086414f5c406077e420195ef391c3ea00bc5b472853dbe8c95c6454bccd640d",
+      "src/proxy/server.cpp": "1e8e0fed8ecff8e2cf55f359708d848ecfd30ce025be3ccc7390e7af9ad50c12",
+      "src/proxy/server.hpp": "4b6b6318f5300dc24a2b25b45b148872db90c48173f6b2e088eccac2d77e874d",
+      "src/proxy/stream.cpp": "8e2d4e9b96406408d1594054ae42ed4bb66640acae05aad9ca417346d60de11b",
+      "src/quic/driver.hpp": "0d8a9f4cb266a9ff0374310ed33156b81524beea60e227bdf3710832f4141ae6",
+      "src/quic/native/congestion.cpp": "c1d401e479fdf3c9986d26682acabec513f9fd759cb02a2d3f96ad499a727868",
+      "src/quic/native/frames.cpp": "0ba43f593d9b69e6808a47272a11f45b30dbef0bc7d4ba843ad4670a22962222",
+      "src/quic/native/load_balancer.cpp": "390ff8b4c96abe30ea896634d64fd73114c8e5f862896c81f574c3808f5679a6",
+      "src/quic/native/parameters.cpp": "4d0aca9defc176a55b148a7bfe291d60a9c4a40662fe81148ff1272aa6a46344",
+      "src/quic/native/protection.cpp": "5c78437a86eb8258e50367477e2231d66fc313fbfdee4383f15ae2687ac185b4",
+      "src/quic/native/wire.cpp": "65b97d3b5f3dd9823fbeda92d7b218f9af8de52fd1dd9a03d623692a6827611e",
+      "src/quic/native/wire.hpp": "cfccfe80ed339d9717f75851bdcb1d1399428c68017d13ebf02e1cacc0a14b2d",
+      "src/quic/native_engine.cpp": "92509964ac1dcb8955287c7ac575b7e37edea022a21c333d6207fbfdde45172f",
+      "src/quic/transport/ecn.cpp": "2419058ad3f448ab7e47cb6f0f769db81a57530a323632a6c14424e720dcb06b",
+      "src/quic/transport/handles.cpp": "4f9b0588fd76ebb66afda030a5bb4a3a79c3411b6fb170b20659dccfe758cae2",
+      "src/quic/transport/handshake.cpp": "3c32c38143f1cdac045f9a8784ef2d1e72e088ac0392f0c35439e81f896e45c0",
+      "src/quic/transport/migration.cpp": "6a2dfa9f690e37000e5f9e94128fcbd538413f250d2e7e28e14e5761680237d9",
+      "src/quic/transport/multipath.cpp": "09b0640d7250de14f760f5a5e5842f9784188c361615fef041029e6631a93190",
+      "src/quic/transport/packet_counts.hpp": "c6975ccc44fb09fc77734efff46c26c47088c4ad26fdd5b540bd75f58996f877",
+      "src/quic/transport/packets.cpp": "3daa4854d53406d432d35296742394a92049c31f746017091b01b52d7d7ba6dd",
+      "src/quic/transport/pmtud.cpp": "80149c42bafe377045a82122437bccd92ccf24d93377739fc7e4e095b6909474",
+      "src/quic/transport/qlog.cpp": "bfc50a5eca6c187ea758547381ab3fd38a73cbac98185ff200e5875654c9f660",
+      "src/quic/transport/qlog.hpp": "54e9aca672b785057960b5429e8f1c8f1d0564d5e93a2130690cdf440c3e8d5e",
+      "src/quic/transport/recovery.cpp": "a803dee8277a9412542e4c45112867d0d6a57259d50c2a2f52dffd4c644b916c",
+      "src/quic/transport/socket.cpp": "f4b7d6209197d81f7d173dea08f8d4f48ea5768d12ea4f5330c0d4a1b3575ae0",
+      "src/quic/transport/state.hpp": "eaaab332bd4bb75cdfd3c040d09cdc929add029dcd201cc85128887466ecf35e",
+      "src/quic/transport/streams.cpp": "0bd0edd165342ec4685622dd5fd3a730578812636080bd735a3403d08880cc41",
+      "src/runtime/cancellation.cpp": "19fd6e4a04fe248b119bad0e83aff3c0ca587b637894d64692e127d8d7c9400e",
+      "src/runtime/file_watch.cpp": "2b3bd67d2d0f16701c6b50d8751d7da61d0bdea66a465a1d25d96dead2d38970",
+      "src/runtime/frame_pool.hpp": "50e7f9db8c8a9af95f79975223ddb02f1a5edf5aec6016b73ee8d1090747a92c",
+      "src/runtime/io_context.cpp": "33ad9b753b436c37e16081ede00533a4b7452a00d40c78cc4be34e394c9e8bd6",
+      "src/runtime/io_context_cancellation.cpp": "ef4191db623374eaa5ce9eb46c34a72cfe21ed36524c51425d246b48e433b6f0",
+      "src/runtime/io_context_io.cpp": "0daf881eb97ca7d0c185bb8a2e915a85c7120815b0d6c37b2876d2169e21d887",
+      "src/runtime/io_context_state.hpp": "b3f66c256a7a9d397c65b6cd87702cb93350a8421714a4c59936eeecc591cf7c",
+      "src/runtime/io_context_timers.cpp": "bd1980071ceec7d0a8ebb10e4f713f564dcb5a0707544cd84f45103ecfc07b03",
+      "src/runtime/poller.cpp": "768c46ab9da3e0265a67c6fcf4f87f22ebd720b3d7051c71694bc69f173d3b19",
+      "src/runtime/poller.hpp": "42a382e32547c10fbbec1971c0721d7e1394e991866ae6e1935d4f6bceb72e7b",
+      "src/runtime/poller_backend.hpp": "8180b0458dc824113c0f905b941b13b28d5ef3873593904e71bbc48d687386d2",
+      "src/runtime/poller_iocp.cpp": "6df4f85267485fab3f06cfafc5237ae384555edb22e943d2f069609185f89e8a",
+      "src/runtime/poller_native.cpp": "1dfaeac29dd5a4f009e82ce4096e386311cbe35ca9e5594c9206994f0aba0d9d",
+      "src/runtime/poller_uring.cpp": "42d24f29522ae99f590693afce5fc501a412aaea8eb4cfcc5588568b61c777df",
+      "src/runtime/profiling.hpp": "b4e4de75d6d751ae6514e4905ee782fecf40dd2094db12ccd7f890c0e7d4a09f",
+      "src/runtime/random_bytes.hpp": "d31c64188db37cf9a9bd959c583d46da087e5ccd2d758e3c64e6d9f17e18d6ac",
+      "src/runtime/reactor_signal.hpp": "cb06e7aec92fc74254ebcf2cd84220fb5d6c6797f46719c866439f33c0c8843e",
+      "src/runtime/remote.cpp": "d1ef81f651a76a4a4b78834e27cbafdbdba195aa63085afc7216c71b3d754d14",
+      "src/runtime/runtime.cpp": "d564bf23482120ab8406d96316391757520cee5eb96e3f617c6bcb85bd9225c5",
+      "src/runtime/signal.cpp": "804f777ddb37aabc919d6d00e4d477525891b8490bb5ac6bc946b1c9b846e29a",
+      "src/runtime/socket_io.hpp": "bb2f88798291a0586f83d5089aea7ffba05fb8ed72a7e6f93b7b473e6e579ea1",
+      "src/runtime/uring_receive.hpp": "4ad56d27b239d72e6776f3b3dc1cdf5a1a88e8b7db6d0236f10d85b25589ff9d",
+      "src/tls/authentication.hpp": "694e891df471a742d47864f0c1a5bae6dec1290c763d71d1e20fe24518d8766e",
+      "src/tls/certificate_compression.hpp": "cde7840cde302efb30d4a115f355dc65813957297a72f6e53814716010867fe2",
+      "src/tls/client_hello.cpp": "2605d257dab4b87c7074fcf97f61711c0fa8e788f0715bb0a036eeff9bd374aa",
+      "src/tls/config.cpp": "18f75748a5f5816a3b0243fae994467253057b31e62a9f98a89945a142283de7",
+      "src/tls/configuration.hpp": "1944ecf94bfcbc724adadffe2ae7794ec306169ca29bc04742dfdc10894d1c4c",
+      "src/tls/ech.cpp": "bc9feb08a7113d743f1310ea1991b817e648cac40b237379db5363e4157d33b7",
+      "src/tls/ech_client.hpp": "22525b6b7b7d020bf99f15175c26c650ce4aa703431e134378c8d63368c77723",
+      "src/tls/handshake.cpp": "2871f2691783ca2b7f665e4c1464d9f96c27696c71072ffc82c98420df05b6ea",
+      "src/tls/handshake12.cpp": "ccb3301fc18f67362d63bf87fd37f89bf9f1c9e294ad9c7417787cead11c877f",
+      "src/tls/handshake12.hpp": "3e18cacd38ebe182254859024f5aa9bc7b4e91f47858ca8b77361c0c585cec38",
+      "src/tls/handshake_fields.hpp": "bfaec4425009bad2413612333d83aa7b76666fb17789cc8cb3751b425470ef35",
+      "src/tls/protocol_driver.hpp": "15823f1772d3bd303561e965f9ce3f29f77ac68d202d2c297ee3dc69f98cf8c6",
+      "src/tls/record.cpp": "8ac4f32dde0581bce9d2800eaf0081bb2c39ca47a6792c567f06f27897f5b1a6",
+      "src/tls/record.hpp": "8a0b39463e64584e15722e8109652de504f80ec5230a53ba836ecabccb332b4b",
+      "src/tls/resumption.hpp": "a86615331ce9da369f8725a6088de65dd860bb04dc4de7c919b50fc03be7813d",
+      "src/tls/session.cpp": "c29f7a4effc79e972e6e40891155d868b8a0dd2cee03e3a4920ebfce20afc939",
+      "src/tls/ticket.cpp": "0a0cb9b7f8faa5f3478aec6e16788ebfee93bbe71e743553162a697372f8aba1",
+      "src/tls/tls.cpp": "1e1f2d4917b4f1ca20bfadb17ff38e7773bdb67582a1314f36eeda8f832e3348",
+      "src/tls/wire.hpp": "89ed15fa04e7911cf5c34a28db143021fabf80c8c2aa68b0198d12cbfe5b3bdf",
+      "src/websocket/upgrade.hpp": "1f01276928764db7de048fce1c2496c40bddd4a570b4c9c9f31144e2e7901c92",
+      "src/websocket/websocket.cpp": "81786353346eb473991b8ae2163f79ff5a3d77771c3b3059aef639c273ad24e9",
+      "include/pace/crypto/certificates.hpp": "5ccb6c79e069abef2f840167896fcf18d13e8128499c9625c675e26917c9fb46",
+      "include/pace/crypto/hpke.hpp": "c22856ea21f51f693bc217395f2cbfdc964e43051e66e338d4f861460b629ba2",
+      "include/pace/crypto/key_exchange.hpp": "cf70b82b5844814c53aa2b1e842a2c1045eeeb0eb22417aacd39f9ce866a2050",
+      "include/pace/crypto/provider.hpp": "8f6ba9c831b00773ac39784831665dc06d55f211f84bc04415f0d5484de2c592",
+      "include/pace/crypto.hpp": "08e87a2f41ea6ce470f1aa3740d24014efd16137f920a6ded2681c320896da2d",
+      "include/pace/dns/encrypted.hpp": "612b9ab17c5d911e2419bfd1be68b84b992bcb61a70036ab8b44e98ef0ed7daa",
+      "include/pace/dns/records.hpp": "7db0d857d93977f499e9b7fe398b8b137de8efc23546627ae9bc19a75b075f42",
+      "include/pace/dns/resolver.hpp": "8a89634a2746a6bf2ebd0e830ebfd76d2e8dd016282271bcbb53ccca8ee83982",
+      "include/pace/dns.hpp": "74169b9ea131f626a8365630a6c360f5c0248faf2d5b54d975c6f6d22d12be6a",
+      "include/pace/gateway/edge.hpp": "de48ff27c42198b48830b7ea1f5fa84c8c009d694a8ca96e1495285b4d9bcef4",
+      "include/pace/gateway/services.hpp": "6e89ab293e2ebadffd9fcee3b61387c37b4e56c52f6362909c4dd83bd72a7e1e",
+      "include/pace/gateway.hpp": "1f7f683a54f4ab032657b693458cc2ec30477c83b702b276d955db6822b1ba26",
+      "include/pace/http/body.hpp": "e67d87f2f3c18fa640fde48ddcf6d391df4b7ec0996f911f89f844a9a06be6ce",
+      "include/pace/http/datagram.hpp": "bc35aa148e2df226e2b6bbb64e5f4aef4b8ce14c9d45619a400a7f2967961d5c",
+      "include/pace/http/header_map.hpp": "ccdbd6150ee70558e7ae2280827138498536b9e3efd7e3aa2244a1b0f06815f4",
+      "include/pace/http/router.hpp": "b180d4133937de924974b62dd2f45a9a765da288a276f43f3ed4178fc61bbe81",
+      "include/pace/http/types.hpp": "1c55247f45907c65fff22ba3a4ef649ac726b7be7245d28006901b0582d4ba9e",
+      "include/pace/http/url_calls.hpp": "8caf3429d0e58905e8bc7428a539a961d524c27534b0092893559e1c1c0bd723",
+      "include/pace/http.hpp": "631e8c85bb555f47bc237e54d203c17cb3158fefd441ab1266cea5bd5200a35e",
+      "include/pace/http1/protocol.hpp": "16078d08c24ee3eabea444f3cde3f9adeda18ef24eae2c67d2710d8833652eb6",
+      "include/pace/http1.hpp": "a560c5f336ed1936f63617b9dd3dc47e9774be42d892d877eedecf29330659bb",
+      "include/pace/http2/protocol.hpp": "8c10f2e0fa4357edba8ff6ae8967af0ac0feb8fbee6034fab84320acde465684",
+      "include/pace/http2.hpp": "42dd1399c72cf97a2532b73e44b510b4fdca11b17129ce08e8f58eb79b040167",
+      "include/pace/http3/protocol.hpp": "3eadb031fadabc30fa218cceb4280285e93c6b5a9c4aa9f511496f59a80d062f",
+      "include/pace/http3.hpp": "1ee3b40eb4b9209197dcf70b08db0df998209fed6ac3335d7f76630a3d159bf8",
+      "include/pace/http_client/client.hpp": "ca4171f86eefb7a9aed7fee360c5da7e380b5a372c024f6acc5be1d21999659d",
+      "include/pace/http_client.hpp": "0ffea014dacaff9e09f8693c4f25e148bef587dc981e41ca980e9de05e487983",
+      "include/pace/net/buffer.hpp": "7331be00df4720ee461e95792ec351a26dec837f0924f13529b68a7883b9faf5",
+      "include/pace/net/client_options.hpp": "51550d3fdc09b9c018108746070061f8ee117e5c59e4c5ddeade9c7edb8d16cf",
+      "include/pace/net/ip.hpp": "2e37bd85420d06a5a003ed1b73bcfdad1a23f87f1672a1561a3e3056edd10d92",
+      "include/pace/net/proxy_protocol.hpp": "9e94753271002b1dc8c69406f11088eac609736647c0ba5fbc22983484a22d9d",
+      "include/pace/net/relay.hpp": "2fc5e513958e5390455d869f036df0466d50453cc83b99dadb10e4ff397546db",
+      "include/pace/net/socket_options.hpp": "265f88f77744e211a1a263508ccfc35e561c81b068dd3caf037e37f9a0740aa2",
+      "include/pace/net/stream_io.hpp": "057da61f08755f93ff1b6e5d9e704fd23a8541d189d674a6b23382b2f410ec56",
+      "include/pace/net/tcp.hpp": "be308869d6378890f438f1daca4a02967b99be5622fee912613cd79c965c6ac5",
+      "include/pace/net/udp.hpp": "84b663337d0514f2dd7d67545a0275911dcdf98d5fbdc987988605ecfa10960e",
+      "include/pace/net.hpp": "c05417a376a2e9ded53cb2bda9dbac573da71b539888e416c6b11fbce44361db",
+      "include/pace/pace.hpp": "b2e9501d8740d9f7740186a957e1a43efe0c91b94bb4b0ad5eee06a9d268b277",
+      "include/pace/proxy/auth.hpp": "ef500d803189f6a00249dca04b2e8ce21dc297229036779a889906b7c7236fd9",
+      "include/pace/proxy/chain.hpp": "a6261a81012e5e1a5b12e1a88b0895b3392d981e5d15a7a577a73fe3f5d1bf19",
+      "include/pace/proxy/client.hpp": "a5f3a9c42aa0092d3041a6941de4bf98d47e9a915ce2d91cb8bf8a949d132efa",
+      "include/pace/proxy/connect_udp.hpp": "453f1d59ba1c198d6951825cb959c2ea2099f78c62d875559d9c04c424a1df73",
+      "include/pace/proxy/gss.hpp": "6a2166670a13b6de1330adf360752f6d0d2d0aa51a5d2fe17110abacbbd7f19d",
+      "include/pace/proxy/protocol.hpp": "90fe51d4b48f01035a66f3ec8b0d003a193551c6a29545cb5f3237c3bb9b41c8",
+      "include/pace/proxy/server.hpp": "74a843858544b6d82f578ec5481b7f0994f37b6c3759e9d4837fbaea5dabbd7a",
+      "include/pace/proxy/stream.hpp": "67c22a05230cc136ae8a69f173f35c3123c9a2dc489e87c665491494a4c8403c",
+      "include/pace/proxy.hpp": "5d5d51ddd9f5dbea00d09064384d2128212ad898b4c7b962141ed5be86c3f01d",
+      "include/pace/quic/congestion.hpp": "9975e20b624a6b0a30e6914f71061de12f8da5fb3e4f5c6b75be1053ed315352",
+      "include/pace/quic/connection.hpp": "898a00bfd2c3f7ecb2f8982fdaa66cd06dc048f83488afdea9883cdde6cc3942",
+      "include/pace/quic/engine_impl.hpp": "382c9e30830d4d18eb048f13d1615b54da2bdbf8331c12edbed567377c4242d9",
+      "include/pace/quic/load_balancer.hpp": "0b37052133127f1af9a793cbf95c679b99069fc533631ed2bd5b27c78ebe0dd8",
+      "include/pace/quic/policies.hpp": "683398b70566bc9dd39f3ac090b46d89a4daa867831de501b42cf50b8f65c31a",
+      "include/pace/quic/qlog.hpp": "1b2ee20bb7046d08251a77b210f476b154ef52d51011a1a0682db75970700430",
+      "include/pace/quic/testing.hpp": "318bf2021e526dde7ebbfc4b383b39daf8044b7fce56408744b104392cf072f4",
+      "include/pace/quic.hpp": "8d3fc7b5e556929d705f1e6f199f60121a6dd0ca1cff953fcdcec17d98892ea5",
+      "include/pace/runtime/ascii.hpp": "9385172c9b0426062d72cf7f1fb682812ce0cedfb6878c0f73e97a34da4b463d",
+      "include/pace/runtime/blocking.hpp": "15c71f90bd4f9903049e607adf6918f1b4dd550ab506eaa7180f4cb4c2a76b34",
+      "include/pace/runtime/cancellation.hpp": "29c72b24790bf51b24374b56ea89dbae8f1a805a75cf2955d519dfb0146d646c",
+      "include/pace/runtime/channel.hpp": "c3daac7cd5b52abacfb1d012dc72472abf0f5668183ff05a5e38eabfbdf6375d",
+      "include/pace/runtime/file_watch.hpp": "9464c136de249149cefe998c482fdceeebd6d3c90ffa778d9f2f5d6fea879d77",
+      "include/pace/runtime/io_backend.hpp": "5f1c2ab922a233ad45752772ace31999ab92ccd300f7f10078f00a4ecbab8a10",
+      "include/pace/runtime/io_context.hpp": "985bd95b297b63088d118515920a15e8e46b6718eb66389e8489381ce7721398",
+      "include/pace/runtime/on.hpp": "6c8019ff6a3b3fc6312c93f36234d2f9036c1822167254db2209dd45f384320b",
+      "include/pace/runtime/operation.hpp": "775736e42061b42535203c6fe4053be38ea318d9f2e67a20b6bb6c5eae67ca3e",
+      "include/pace/runtime/platform.hpp": "dba0d82fb95ed6b6d7f5f34680287b885b3a682c038c8548d973ec60f585c6cb",
+      "include/pace/runtime/requirements.hpp": "3c6643e8f86a47c5cf8c02bed59a90ff4c462138018f83a6075f0e658b6c89e0",
+      "include/pace/runtime/result.hpp": "7078b6310873c952ea5f5aba8a7078be78f9832c856362e2fc9f23dd4704e4d2",
+      "include/pace/runtime/run.hpp": "ebf4dd9d73146784aef52294cbc4e1fa1c05db9a0971c9b0553be2227e3e0a9b",
+      "include/pace/runtime/runtime.hpp": "6dd07031f702d5b81afe0f6445491626cadfc95d9553e765823d4c5f3e51138c",
+      "include/pace/runtime/signal.hpp": "31d0eae1fc1b3b6dc95f6fe65a9069e1de28c77d9f249664c0d9322e122e0272",
+      "include/pace/runtime/snapshot.hpp": "012d20a5f796dc1bbfe3bcebac7c58efa3421ef2c5a80e9193b3d0ca976d9a00",
+      "include/pace/runtime/task.hpp": "cc792d254d89f2300814452a599c6b0af5ccef78e8b5ac8c94c95e82a40fba86",
+      "include/pace/runtime/task_group.hpp": "9a6bd92bd9c14cbe01061bdfb9b1c21b94b8d1f483137fb148ab21d6818f5db9",
+      "include/pace/runtime/this_context.hpp": "41a93f9d1829d7370e1e543f13977ffeefc9a9834ed77f100045e15703561522",
+      "include/pace/runtime/unique_function.hpp": "575c057fc1e054a8deae6d06e8720ff70f86c335a93b1a65a00db762eed10c48",
+      "include/pace/runtime.hpp": "f416bd4cbab2a0c84ff8836348f0766a7f15d3dc158c88dd3f569851dda36237",
+      "include/pace/tls/client_hello.hpp": "433b535bf24825eca4c51d6bda58cc92c51db361c7d87f70bb5f7d6d11188b67",
+      "include/pace/tls/ech.hpp": "7ff8969a696a342671a912d9fff6468dde1145c2db72b7d8d9304651209b49a5",
+      "include/pace/tls/ech_split.hpp": "839f09ffb1e1d2d62e08141da0178634611985536d3f64945e4b8b2be1665042",
+      "include/pace/tls/handshake.hpp": "25e8f340207f4f4bac6acb9e9033ed18656e5ffa00416a03d69cbbfd011b098c",
+      "include/pace/tls/session.hpp": "b392f986755aaab7118f2c9f062eb3787e1b38a5ba1edea4c5518f9be6ab42cc",
+      "include/pace/tls/stream.hpp": "6e3bf3ef32dee09fd0826eb1f2108680d607640e7767ad1ebc11eb7df0205e42",
+      "include/pace/tls/ticket.hpp": "83037df73bf933986b75749fd23640b2729b1ee7c358fd4708b66242b6b10620",
+      "include/pace/tls.hpp": "95fded0b56441c1223f54c4fc16c0cdcd2c32a3209341def7ead2a6865ab4bbc",
+      "include/pace/websocket/http2.hpp": "0c62d4a69731c15494b67f8f9ee4c00b51749313d297715745060dd79d9fc40d",
+      "include/pace/websocket/http3.hpp": "b11d12a0e2f0cec5e8cddcc75a5782e973f78b4ea953954aec83c3597ef5f7ac",
+      "include/pace/websocket/stream.hpp": "43d42bb839c12480a6231c4b4267ccd2f7f41c5ddd93b61d91f1a7fdc1e406b2",
+      "include/pace/websocket.hpp": "d73e1041be838152c8f3d69c10c003087be8d90aef55b2f912230200fe3054ed",
+      "benchmarks/components_bench.cpp": "d0748a3063fa2639cce09e0179a9d957d8961f6113979b1388abe6d4aec6a78d",
+      "benchmarks/cpu_hotpaths.cpp": "8be9112ec41faa8bcf9426730da9950360f6069fbb1425e53c2848bb2798f9fa",
+      "benchmarks/cpu_stealing.cpp": "c3d2a313942cde5dd1df9643130ddde49eeb5fe24d3719c8a69c6861f0f6fe7f",
+      "benchmarks/cross_context_bench.cpp": "c9113826ab5ac80f034bbf47855357537ccef9e7853a54f27b2541d99cf2e7db",
+      "benchmarks/dns_lookup.cpp": "e9eaf643025f3a4574f42f5566f82529784d48319c1f3c50427294004e29bf1b",
+      "benchmarks/echo_bench.cpp": "de99bfd1d4c42e258442c20ffc5a6371be3c3d290f2cd09e69f48caba53fca62",
+      "benchmarks/gateway_components.cpp": "7f150f2bf61bf2b4dd1d4da600f92d3ae7d3a45fc697aa29cfe6de304826831b",
+      "benchmarks/http_close.cpp": "4d53307e68646a0aa16b2c42738f98142773fc9d3705f8e550aa5c3f14703336",
+      "benchmarks/http_gateway.cpp": "ff6d1478c84ad299a61d1ed5e17063fd98f1d225195f549b252434a62fcf3769",
+      "benchmarks/http_load.cpp": "d5b51cdcc21433c5d399fd1980f9fb063b2d23dff6c3efe63ee2a144088bbefc",
+      "benchmarks/inbox_allocations.cpp": "fd94563438d74b5dcfd92e5ebecbafc51bddf5d9de96a145a63e250ce6941c4b",
+      "benchmarks/net_hotpaths.cpp": "b215a46043c6964866577a6e03ecb4123d1a3309427b1eb8d9caca7764c6545e",
+      "benchmarks/protocol_multiplex.cpp": "63c34d168116e7dc2b706d2c4fff0b731b325d973727c0853a2dfd900d04fd19",
+      "benchmarks/quic_transport.cpp": "ed9e51658c6ca654ab284f3672c9b74ec924219b10d10df30a2d7f1b9d221d60",
+      "benchmarks/results/cpu-paths-2026-12/header-storage/probe.cpp": "c0d265b35c1149868a074baa04d08f2ffb1834915f0b52d4d6e8d47cf7fde829",
+      "benchmarks/results/http-close-linux-2026-10-23/before-nagle-default-probe.cpp": "2e3565bf0dbe15b9b3170116b9b506215e58363bed66bc2bc8bc749285dea17f",
+      "benchmarks/results/runtime-network-2026-11-18/probe.cpp": "c64fb2e0b9a4a4356c72dccbc0ccda9dfdf41e6244eedcdc0914e0e414f5347a",
+      "benchmarks/results/tcp-long-connections-2026-11-18/epoll_counts.cpp": "4c4d951489585c28d3192ddb1ddead27c2a63e4f9ab9f5f3a6c173af24b5bcc9",
+      "benchmarks/router_bench.cpp": "868595b893b2bcf2e1627b984c7864b3353f1ac4571c64f6d2f721adf3d8963e",
+      "benchmarks/runtime_hotpaths.cpp": "556ae90bce6dd4941e63bdfbc51b9b34113d320e7af1f65c926dfdbb226b7b1a",
+      "benchmarks/rustls_native/pace.cpp": "b2910b6b65ee1044de682484ea6c42125ebb632c38bb47d1bdf479d6fbd553e4",
+      "benchmarks/rustls_native/verification_timing.hpp": "153498c3d635ed002b784e55e2b0f5eb6b1eaaa273801332a4d03b472351be90",
+      "benchmarks/scaling_bench.cpp": "666b344141be2ed332a2b1872a3d2106c4e492ba24a541590ae09b7d6e13b555",
+      "benchmarks/socket_throughput.cpp": "b351e68031fab1faa39771d9818629e804b1882eea883c2de0d2b12316ae2a61",
+      "benchmarks/tls_handshake.cpp": "bf363ec66812b8d4583f34dbe2f21f2cfed9560e495ee118927083b09498a863",
+      "benchmarks/tls_memory.cpp": "2676dfb51e42529c57c3ce9992cefca49f3e345a63ae1586ba48783c9de5baaa",
+      "benchmarks/tls_provider_cost.cpp": "be54038e9501c6990d012211cd8b5894e9276ae9746530a42dd8fa9c86057e13",
+      "benchmarks/websocket_bench.cpp": "b4101c9d7ccf0629cfcecc3e802ad6a77e5b2166b66bb1f59a2a1ec68f8b3bbd",
+      "xmake/benchmarks.lua": "b528f447563b9bacb6d224a10da99728b88ed7c806d7970d070d419fa2bf33d4",
+      "xmake/checks.lua": "3cb558143cf47629628fe7d2f58a88044affd0a330abf147773069942ee1a8c2",
+      "xmake/examples.lua": "cbf6cea31c8ea25ef850884cd3237f66dc6bcc1d09ae6204172cd9819c041d1f",
+      "xmake/fuzz.lua": "23b4b2f34f68527e769d5f49d0de4e40483973271d44aeb325d04b9da716b5a2",
+      "xmake/modules.lua": "d18e171f7dde9d885102eea6f262e76026298917f8e02fcf1806185685a0ca0d",
+      "xmake/options.lua": "f6a4451af7efb3240a54f158c8e655eba1f60c46fa72c3bc4bd46cc8073f2020",
+      "xmake/packages.lua": "1ca9df3aa0a8ed7c70071b3bd5075bde4eaeb6d743c8697da51743c3a1ea9a1b",
+      "xmake/targets.lua": "d081d5ab97541e69fe006b3c98cc632f8934a6316fa8e423c52dd845659f15a5",
+      "xmake/tests.lua": "0ca3694761d6a30780e688f17a72910d04cd5aba3b270fe1a1ac346f124844ce"
+    },
+    "runner_sha256": "689ece82cb91b94120fdcc7924d88854fe2354f41a2f14328a573448acb3b67c",
+    "binary_sha256": {
+      "pace": "8a1d7acda94bfc3c2c7e11b19c45b965dbe711ba3c59385ce89480f536dbdfb9",
+      "nginx": "779c49140d69d6fe7a573a5ca52d8207628fc0acc29c43d0b986aab78fffee50",
+      "load": "f93a8776c1287c1a87216699b922b909424f0e17a88117c740e20bcc7e87da03",
+      "baseline": "334c8d78d80f880cee26e9ce3a6d8516ff4c532fd5702930a0702de2b5f628ce",
+      "origin": "c06529c6a85e1ef9088a1876bd9d2d3435edc7df7040cab9238b29b0345f1f3e"
+    }
+  },
+  "workload": {
+    "pace": "~/pace-bench/p9-7-review-candidate/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+    "nginx": "/usr/sbin/nginx",
+    "load": "~/pace-bench/p9-7-review-candidate/build/releasedbg/linux/x86_64/releasedbg/pace_http_load",
+    "baseline": "~/pace-bench/p9-7-review-parent/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+    "baseline_backend": "epoll",
+    "origin": "~/pace-bench/p9-7-review-prior/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+    "source": "~/pace-bench/p9-7-review-candidate",
+    "output": "build/final/parent-epoll.json",
+    "connections": 32,
+    "iterations": 3000,
+    "warmup": 200,
+    "bytes": 4096,
+    "repeats": 3,
+    "workers": "1,4",
+    "backends": "epoll,baseline",
+    "scenarios": "proxy",
+    "timeout": 120
+  },
+  "trials": [
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 5.24348,
+      "requests_per_second": 18308.4,
+      "p50_us": 1739.67,
+      "p95_us": 2152.3,
+      "p99_us": 2544.62,
+      "client_cpu_seconds": 1.78274,
+      "host_before": {
+        "load_average": [
+          7.12646484375,
+          7.99267578125,
+          5.35400390625
+        ],
+        "total_ticks": 1743823543,
+        "idle_ticks": 1735477662
+      },
+      "host_after": {
+        "load_average": [
+          6.7958984375,
+          7.90966796875,
+          5.34130859375
+        ],
+        "total_ticks": 1743832123,
+        "idle_ticks": 1735485146
+      },
+      "backend": "epoll",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 1,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381336": {
+            "start_ticks": 108471252,
+            "cpu_ticks": 35,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8830976
+          }
+        },
+        "after": {
+          "3381336": {
+            "start_ticks": 108471252,
+            "cpu_ticks": 560,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8830976
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 5.25,
+      "server_process_high_water_rss_bytes": 8830976,
+      "trial": 1
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 6.92776,
+      "requests_per_second": 13857.3,
+      "p50_us": 2343.83,
+      "p95_us": 3073.21,
+      "p99_us": 3329.66,
+      "client_cpu_seconds": 2.40261,
+      "host_before": {
+        "load_average": [
+          6.7958984375,
+          7.90966796875,
+          5.34130859375
+        ],
+        "total_ticks": 1743833012,
+        "idle_ticks": 1735485934
+      },
+      "host_after": {
+        "load_average": [
+          6.41162109375,
+          7.8115234375,
+          5.3232421875
+        ],
+        "total_ticks": 1743844433,
+        "idle_ticks": 1735496010
+      },
+      "backend": "baseline",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 1,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381387": {
+            "start_ticks": 108471823,
+            "cpu_ticks": 46,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8769536
+          }
+        },
+        "after": {
+          "3381387": {
+            "start_ticks": 108471823,
+            "cpu_ticks": 739,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8769536
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 6.93,
+      "server_process_high_water_rss_bytes": 8769536,
+      "trial": 1
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 6.08804,
+      "requests_per_second": 15768.6,
+      "p50_us": 2050.17,
+      "p95_us": 2504.08,
+      "p99_us": 2955.74,
+      "client_cpu_seconds": 2.32892,
+      "host_before": {
+        "load_average": [
+          6.41162109375,
+          7.8115234375,
+          5.3232421875
+        ],
+        "total_ticks": 1743845282,
+        "idle_ticks": 1735496769
+      },
+      "host_after": {
+        "load_average": [
+          5.73291015625,
+          7.61962890625,
+          5.287109375
+        ],
+        "total_ticks": 1743855275,
+        "idle_ticks": 1735505573
+      },
+      "backend": "baseline",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 1,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381393": {
+            "start_ticks": 108472573,
+            "cpu_ticks": 44,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8720384
+          }
+        },
+        "after": {
+          "3381393": {
+            "start_ticks": 108472573,
+            "cpu_ticks": 652,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8720384
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 6.08,
+      "server_process_high_water_rss_bytes": 8720384,
+      "trial": 2
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 6.1546,
+      "requests_per_second": 15598.1,
+      "p50_us": 2034.48,
+      "p95_us": 2545.25,
+      "p99_us": 3030.63,
+      "client_cpu_seconds": 1.96191,
+      "host_before": {
+        "load_average": [
+          5.73291015625,
+          7.61962890625,
+          5.287109375
+        ],
+        "total_ticks": 1743856097,
+        "idle_ticks": 1735506309
+      },
+      "host_after": {
+        "load_average": [
+          5.43359375,
+          7.52587890625,
+          5.26904296875
+        ],
+        "total_ticks": 1743866196,
+        "idle_ticks": 1735515195
+      },
+      "backend": "epoll",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 1,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381399": {
+            "start_ticks": 108473236,
+            "cpu_ticks": 42,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8503296
+          }
+        },
+        "after": {
+          "3381399": {
+            "start_ticks": 108473236,
+            "cpu_ticks": 657,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8503296
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 6.15,
+      "server_process_high_water_rss_bytes": 8503296,
+      "trial": 2
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 5.98237,
+      "requests_per_second": 16047.2,
+      "p50_us": 1983.82,
+      "p95_us": 2477.16,
+      "p99_us": 2897.71,
+      "client_cpu_seconds": 2.04048,
+      "host_before": {
+        "load_average": [
+          5.43359375,
+          7.52587890625,
+          5.26904296875
+        ],
+        "total_ticks": 1743867021,
+        "idle_ticks": 1735515941
+      },
+      "host_after": {
+        "load_average": [
+          5.158203125,
+          7.43408203125,
+          5.25146484375
+        ],
+        "total_ticks": 1743876855,
+        "idle_ticks": 1735524687
+      },
+      "backend": "epoll",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 1,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381422": {
+            "start_ticks": 108473904,
+            "cpu_ticks": 42,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8704000
+          }
+        },
+        "after": {
+          "3381422": {
+            "start_ticks": 108473904,
+            "cpu_ticks": 640,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8704000
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 5.98,
+      "server_process_high_water_rss_bytes": 8704000,
+      "trial": 3
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 6.1932,
+      "requests_per_second": 15500.9,
+      "p50_us": 2050.93,
+      "p95_us": 2555.43,
+      "p99_us": 3032.57,
+      "client_cpu_seconds": 2.28434,
+      "host_before": {
+        "load_average": [
+          5.158203125,
+          7.43408203125,
+          5.25146484375
+        ],
+        "total_ticks": 1743877710,
+        "idle_ticks": 1735525460
+      },
+      "host_after": {
+        "load_average": [
+          4.74609375,
+          7.27099609375,
+          5.2216796875
+        ],
+        "total_ticks": 1743887878,
+        "idle_ticks": 1735534412
+      },
+      "backend": "baseline",
+      "scenario": "proxy",
+      "workers": 1,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 1,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381439": {
+            "start_ticks": 108474556,
+            "cpu_ticks": 44,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8736768
+          }
+        },
+        "after": {
+          "3381439": {
+            "start_ticks": 108474556,
+            "cpu_ticks": 663,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8736768
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 6.19,
+      "server_process_high_water_rss_bytes": 8736768,
+      "trial": 3
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 1.79081,
+      "requests_per_second": 53607.1,
+      "p50_us": 468.242,
+      "p95_us": 744.867,
+      "p99_us": 841.848,
+      "client_cpu_seconds": 1.23832,
+      "host_before": {
+        "load_average": [
+          4.74609375,
+          7.27099609375,
+          5.2216796875
+        ],
+        "total_ticks": 1743888283,
+        "idle_ticks": 1735534743
+      },
+      "host_after": {
+        "load_average": [
+          4.74609375,
+          7.27099609375,
+          5.2216796875
+        ],
+        "total_ticks": 1743891207,
+        "idle_ticks": 1735536772
+      },
+      "backend": "epoll",
+      "scenario": "proxy",
+      "workers": 4,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 4,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll",
+        "epoll",
+        "epoll",
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381445": {
+            "start_ticks": 108475230,
+            "cpu_ticks": 41,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8720384
+          }
+        },
+        "after": {
+          "3381445": {
+            "start_ticks": 108475230,
+            "cpu_ticks": 557,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8785920
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 5.16,
+      "server_process_high_water_rss_bytes": 8785920,
+      "trial": 1
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 2.36795,
+      "requests_per_second": 40541.3,
+      "p50_us": 595.687,
+      "p95_us": 953.947,
+      "p99_us": 1094.65,
+      "client_cpu_seconds": 1.56787,
+      "host_before": {
+        "load_average": [
+          4.74609375,
+          7.27099609375,
+          5.2216796875
+        ],
+        "total_ticks": 1743891628,
+        "idle_ticks": 1735537116
+      },
+      "host_after": {
+        "load_average": [
+          4.74609375,
+          7.27099609375,
+          5.2216796875
+        ],
+        "total_ticks": 1743895487,
+        "idle_ticks": 1735539933
+      },
+      "backend": "baseline",
+      "scenario": "proxy",
+      "workers": 4,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 4,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll",
+        "epoll",
+        "epoll",
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381454": {
+            "start_ticks": 108475436,
+            "cpu_ticks": 44,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8859648
+          }
+        },
+        "after": {
+          "3381454": {
+            "start_ticks": 108475436,
+            "cpu_ticks": 660,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8904704
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 6.16,
+      "server_process_high_water_rss_bytes": 8904704,
+      "trial": 1
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 2.01929,
+      "requests_per_second": 47541.5,
+      "p50_us": 470.238,
+      "p95_us": 826.659,
+      "p99_us": 963.253,
+      "client_cpu_seconds": 1.47436,
+      "host_before": {
+        "load_average": [
+          4.74609375,
+          7.27099609375,
+          5.2216796875
+        ],
+        "total_ticks": 1743895870,
+        "idle_ticks": 1735540246
+      },
+      "host_after": {
+        "load_average": [
+          4.52587890625,
+          7.18310546875,
+          5.2041015625
+        ],
+        "total_ticks": 1743899166,
+        "idle_ticks": 1735542576
+      },
+      "backend": "baseline",
+      "scenario": "proxy",
+      "workers": 4,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 4,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll",
+        "epoll",
+        "epoll",
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381463": {
+            "start_ticks": 108475702,
+            "cpu_ticks": 39,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8904704
+          }
+        },
+        "after": {
+          "3381463": {
+            "start_ticks": 108475702,
+            "cpu_ticks": 616,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8978432
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 5.77,
+      "server_process_high_water_rss_bytes": 8978432,
+      "trial": 2
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 1.71866,
+      "requests_per_second": 55857.5,
+      "p50_us": 437.037,
+      "p95_us": 700.534,
+      "p99_us": 779.851,
+      "client_cpu_seconds": 1.21857,
+      "host_before": {
+        "load_average": [
+          4.52587890625,
+          7.18310546875,
+          5.2041015625
+        ],
+        "total_ticks": 1743899516,
+        "idle_ticks": 1735542858
+      },
+      "host_after": {
+        "load_average": [
+          4.52587890625,
+          7.18310546875,
+          5.2041015625
+        ],
+        "total_ticks": 1743902322,
+        "idle_ticks": 1735544780
+      },
+      "backend": "epoll",
+      "scenario": "proxy",
+      "workers": 4,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 4,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll",
+        "epoll",
+        "epoll",
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381472": {
+            "start_ticks": 108475930,
+            "cpu_ticks": 35,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8859648
+          }
+        },
+        "after": {
+          "3381472": {
+            "start_ticks": 108475930,
+            "cpu_ticks": 536,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8929280
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 5.01,
+      "server_process_high_water_rss_bytes": 8929280,
+      "trial": 2
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 1.24611,
+      "requests_per_second": 77039.4,
+      "p50_us": 404.203,
+      "p95_us": 518.786,
+      "p99_us": 557.26,
+      "client_cpu_seconds": 1.11318,
+      "host_before": {
+        "load_average": [
+          4.52587890625,
+          7.18310546875,
+          5.2041015625
+        ],
+        "total_ticks": 1743902637,
+        "idle_ticks": 1735545039
+      },
+      "host_after": {
+        "load_average": [
+          4.80419921875,
+          7.19677734375,
+          5.21923828125
+        ],
+        "total_ticks": 1743904680,
+        "idle_ticks": 1735546249
+      },
+      "backend": "epoll",
+      "scenario": "proxy",
+      "workers": 4,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 4,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll",
+        "epoll",
+        "epoll",
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381481": {
+            "start_ticks": 108476126,
+            "cpu_ticks": 34,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8994816
+          }
+        },
+        "after": {
+          "3381481": {
+            "start_ticks": 108476126,
+            "cpu_ticks": 521,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 9048064
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 4.87,
+      "server_process_high_water_rss_bytes": 9048064,
+      "trial": 3
+    },
+    {
+      "validated": true,
+      "connections": 32,
+      "completed_requests": 96000,
+      "payload_bytes": 4096,
+      "elapsed_seconds": 1.73152,
+      "requests_per_second": 55442.5,
+      "p50_us": 470.58,
+      "p95_us": 699.225,
+      "p99_us": 811.18,
+      "client_cpu_seconds": 1.40173,
+      "host_before": {
+        "load_average": [
+          4.80419921875,
+          7.19677734375,
+          5.21923828125
+        ],
+        "total_ticks": 1743905035,
+        "idle_ticks": 1735546534
+      },
+      "host_after": {
+        "load_average": [
+          4.80419921875,
+          7.19677734375,
+          5.21923828125
+        ],
+        "total_ticks": 1743907863,
+        "idle_ticks": 1735548397
+      },
+      "backend": "baseline",
+      "scenario": "proxy",
+      "workers": 4,
+      "server_config": {
+        "mode": "proxy",
+        "workers": 4,
+        "cache_bytes": 0,
+        "upstreams": 2
+      },
+      "server_worker_backends": [
+        "epoll",
+        "epoll",
+        "epoll",
+        "epoll"
+      ],
+      "origin_worker_backends": [
+        [
+          "epoll",
+          "epoll"
+        ],
+        [
+          "epoll",
+          "epoll"
+        ]
+      ],
+      "transport_environment": {
+        "frontend": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "origin": {
+          "PACE_IO_BACKEND": "epoll",
+          "PACE_URING_MODE": "completion",
+          "PACE_URING_ACCEPT": "multishot",
+          "PACE_TCP_ZEROCOPY": "off",
+          "PACE_QUIC_UDP": "offload",
+          "PACE_IOCP_MODE": "completion"
+        },
+        "load": {}
+      },
+      "resource_measurement": {
+        "valid": true,
+        "before": {
+          "3381490": {
+            "start_ticks": 108476273,
+            "cpu_ticks": 39,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8859648
+          }
+        },
+        "after": {
+          "3381490": {
+            "start_ticks": 108476273,
+            "cpu_ticks": 604,
+            "reaped_cpu_ticks": 0,
+            "high_water_rss_bytes": 8896512
+          }
+        },
+        "clock_ticks_per_second": 100
+      },
+      "server_cpu_seconds": 5.65,
+      "server_process_high_water_rss_bytes": 8896512,
+      "trial": 3
+    }
+  ],
+  "summaries": [
+    {
+      "scenario": "proxy",
+      "workers": 1,
+      "backend": "epoll",
+      "requests_per_second": {
+        "median": 16047.2,
+        "min": 15598.1,
+        "max": 18308.4,
+        "samples": 3
+      },
+      "p50_us": {
+        "median": 1983.82,
+        "min": 1739.67,
+        "max": 2034.48,
+        "samples": 3
+      },
+      "p95_us": {
+        "median": 2477.16,
+        "min": 2152.3,
+        "max": 2545.25,
+        "samples": 3
+      },
+      "p99_us": {
+        "median": 2897.71,
+        "min": 2544.62,
+        "max": 3030.63,
+        "samples": 3
+      },
+      "server_cpu_seconds": {
+        "median": 5.98,
+        "min": 5.25,
+        "max": 6.15,
+        "samples": 3
+      },
+      "server_process_high_water_rss_bytes": {
+        "median": 8704000,
+        "min": 8503296,
+        "max": 8830976,
+        "samples": 3
+      }
+    },
+    {
+      "scenario": "proxy",
+      "workers": 1,
+      "backend": "baseline",
+      "requests_per_second": {
+        "median": 15500.9,
+        "min": 13857.3,
+        "max": 15768.6,
+        "samples": 3
+      },
+      "p50_us": {
+        "median": 2050.93,
+        "min": 2050.17,
+        "max": 2343.83,
+        "samples": 3
+      },
+      "p95_us": {
+        "median": 2555.43,
+        "min": 2504.08,
+        "max": 3073.21,
+        "samples": 3
+      },
+      "p99_us": {
+        "median": 3032.57,
+        "min": 2955.74,
+        "max": 3329.66,
+        "samples": 3
+      },
+      "server_cpu_seconds": {
+        "median": 6.19,
+        "min": 6.08,
+        "max": 6.93,
+        "samples": 3
+      },
+      "server_process_high_water_rss_bytes": {
+        "median": 8736768,
+        "min": 8720384,
+        "max": 8769536,
+        "samples": 3
+      }
+    },
+    {
+      "scenario": "proxy",
+      "workers": 4,
+      "backend": "epoll",
+      "requests_per_second": {
+        "median": 55857.5,
+        "min": 53607.1,
+        "max": 77039.4,
+        "samples": 3
+      },
+      "p50_us": {
+        "median": 437.037,
+        "min": 404.203,
+        "max": 468.242,
+        "samples": 3
+      },
+      "p95_us": {
+        "median": 700.534,
+        "min": 518.786,
+        "max": 744.867,
+        "samples": 3
+      },
+      "p99_us": {
+        "median": 779.851,
+        "min": 557.26,
+        "max": 841.848,
+        "samples": 3
+      },
+      "server_cpu_seconds": {
+        "median": 5.01,
+        "min": 4.87,
+        "max": 5.16,
+        "samples": 3
+      },
+      "server_process_high_water_rss_bytes": {
+        "median": 8929280,
+        "min": 8785920,
+        "max": 9048064,
+        "samples": 3
+      }
+    },
+    {
+      "scenario": "proxy",
+      "workers": 4,
+      "backend": "baseline",
+      "requests_per_second": {
+        "median": 47541.5,
+        "min": 40541.3,
+        "max": 55442.5,
+        "samples": 3
+      },
+      "p50_us": {
+        "median": 470.58,
+        "min": 470.238,
+        "max": 595.687,
+        "samples": 3
+      },
+      "p95_us": {
+        "median": 826.659,
+        "min": 699.225,
+        "max": 953.947,
+        "samples": 3
+      },
+      "p99_us": {
+        "median": 963.253,
+        "min": 811.18,
+        "max": 1094.65,
+        "samples": 3
+      },
+      "server_cpu_seconds": {
+        "median": 5.77,
+        "min": 5.65,
+        "max": 6.16,
+        "samples": 3
+      },
+      "server_process_high_water_rss_bytes": {
+        "median": 8904704,
+        "min": 8896512,
+        "max": 8978432,
+        "samples": 3
+      }
+    }
+  ]
+}

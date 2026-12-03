@@ -2,13 +2,18 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/content_hash.hpp"
-#include "http/body_writer.hpp"
+#include "http/stream_exchange.hpp"
+#include "http1/buffered_response.hpp"
 #include "support/pace_test.hpp"
 
 #include <atomic>
 #include <barrier>
 #include <fstream>
 #include <thread>
+
+#ifndef _WIN32
+#include <sys/socket.h>
+#endif
 using namespace std::chrono_literals;
 namespace h = pace::http;
 namespace fs = std::filesystem;
@@ -16,6 +21,21 @@ namespace fs = std::filesystem;
 namespace
 {
 using pace::test::require;
+
+// The body_writer layout from before the buffered response optimization.
+struct body_writer_layout
+{
+    std::function<pace::task<void>(h::response, std::optional<std::size_t>)> start;
+    std::function<pace::task<void>(std::string_view)> write;
+    std::function<pace::task<h::tunnel>(std::optional<h::response>)> takeover;
+    std::function<pace::task<void>(h::header_map)> finish;
+    h::response_head_handler inform;
+    std::shared_ptr<h::datagram_inbox> datagrams;
+    bool* datagram_protocol;
+};
+
+static_assert(sizeof(h::body_writer) == sizeof(body_writer_layout));
+static_assert(alignof(h::body_writer) == alignof(body_writer_layout));
 
 h::request request(std::string target, std::string method = "GET")
 {
@@ -65,6 +85,92 @@ TEST_CASE("portable content hash matches xxHash XXH64 vectors")
         CAPTURE(size);
         require(pace::http::content_hash(std::string_view(input).substr(1, size)) == expected, "portable content hash");
     }
+}
+
+TEST_CASE("HTTP/1 keeps large buffered bodies in their original storage")
+{
+    std::string small(h::max_coalesced_response_body, 's');
+    require(
+        h::take_large_response_body(small).empty() && small.size() == h::max_coalesced_response_body,
+        "small response can be coalesced"
+    );
+    std::string large(h::max_coalesced_response_body + 1, 'x');
+    const auto* storage = large.data();
+    const auto split = h::take_large_response_body(large);
+    require(
+        large.empty() && split.size() == h::max_coalesced_response_body + 1 && split.data() == storage,
+        "large response is sent from the original storage"
+    );
+}
+
+TEST_CASE("HTTP/1 closes when a handler catches a buffered response write timeout")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto& io = pace::this_context();
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::channel<bool> timed_out(io, 1);
+            constexpr auto body_size = 8 * 1024 * 1024;
+            h::router routes;
+            routes.get(
+                "/slow",
+                [&](const h::request&, h::body_reader&, h::body_writer& writer) -> pace::task<void>
+                {
+                    const auto* send = h::stream_exchange::buffered_sender(writer);
+                    require(send, "HTTP/1 buffered callback");
+                    bool expired = false;
+                    auto writing = send->send(h::text(std::string(body_size, 'x')));
+                    try
+                    {
+                        co_await pace::with_deadline(pace::deadline::after(100ms), std::move(writing));
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        expired = error.code() == std::errc::timed_out;
+                    }
+                    timed_out.try_send(expired);
+                }
+            );
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto server = co_await listener.accept();
+                    const int small_buffer = 4096;
+                    require(
+                        ::setsockopt(
+                            server.native_handle(),
+                            SOL_SOCKET,
+                            SO_SNDBUF,
+                            reinterpret_cast<const char*>(&small_buffer),
+                            sizeof(small_buffer)
+                        ) == 0,
+                        "set small send buffer"
+                    );
+                    (void)group.spawn(h::serve_connection(std::move(server), routes));
+                    co_await pace::write(client, "GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                    const auto wait_for_timeout = [&]() -> pace::task<std::optional<bool>>
+                    { co_return co_await timed_out.receive(); };
+                    const auto expired = co_await pace::with_deadline(pace::deadline::after(2s), wait_for_timeout());
+                    require(expired && *expired, "backpressure triggered the handler deadline");
+                    // Read only after the handler has returned. A committed partial reply must end at EOF.
+                    const auto drain = [&]() -> pace::task<std::size_t>
+                    {
+                        std::array<std::byte, 16384> buffer{};
+                        std::size_t received = 0;
+                        for (auto n = co_await client.read_some(buffer); n; n = co_await client.read_some(buffer))
+                        {
+                            received += n;
+                        }
+                        co_return received;
+                    };
+                    const auto received = co_await pace::with_deadline(pace::deadline::after(2s), drain());
+                    require(received > 0 && received < body_size, "partial response reached EOF");
+                }
+            );
+        }
+    );
 }
 
 TEST_CASE("shared response cache bounds, eviction, snapshots and TTL")
@@ -353,6 +459,10 @@ struct upstream
         {
             res.headers.push_back({"Age", "10"});
         }
+        if (req.target == "/large")
+        {
+            res.body.assign(h::max_coalesced_response_body + 1, 'x');
+        }
         if (req.target == "/stale")
         {
             res.headers.push_back({"Age", "60"});
@@ -526,44 +636,67 @@ pace::task<void> proxy_test(
         require(stream, "reverse proxy stream handler");
         const h::header_map trailers;
         h::body_reader reader{[]() -> pace::task<std::string> { co_return std::string{}; }, trailers};
+        unsigned writes = 0;
+        auto start = [&](h::response reply, std::optional<std::size_t> size, bool buffered) -> pace::task<void>
+        {
+            ++writes;
+            require(
+                buffered && size == 8 && reply.status == 200 && reply.body.size() == 8 && !reply.chunked
+                    && reply.trailers.empty(),
+                "complete buffered proxy reply"
+            );
+            co_return;
+        };
         h::body_writer writer{
-            [](h::response, std::optional<std::size_t>) -> pace::task<void>
-            {
-                throw std::logic_error("buffered reply sent a separate head");
-                co_return;
-            },
+            h::buffered_response_start{start},
             [](std::string_view) -> pace::task<void>
             {
                 throw std::logic_error("buffered reply sent a separate body");
                 co_return;
             }
         };
-        unsigned writes = 0;
-        h::body_writer_access::buffered_sender(writer) = [&](h::response reply) -> pace::task<void>
-        {
-            ++writes;
-            require(
-                reply.status == 200 && reply.body.size() == 8 && !reply.chunked && reply.trailers.empty(),
-                "complete buffered proxy reply"
-            );
-            co_return;
-        };
-        co_await (*stream)(std::move(request), reader, writer);
+        auto copy = writer;
+        auto moved = std::move(copy);
+        co_await (*stream)(std::move(request), reader, moved);
         require(writes == 1, "one buffered send");
     }
     // HEAD must preserve the upstream representation size without leaking body
     // bytes into the next response on the downstream persistent connection.
     pace::tcp::listener gateway(io, {"127.0.0.1", 0});
+    const auto route = proxy.as_handler();
+    h::router wrapped;
+    const auto finish = [&](h::request req, h::body_reader& reader, h::body_writer& writer) -> pace::task<void>
+    {
+        const auto* handle = h::select_stream(route, req);
+        require(handle, "reverse proxy stream handler");
+        co_await (*handle)(std::move(req), reader, writer);
+        co_await writer.finish();
+        bool repeated = false;
+        try
+        {
+            co_await writer.finish();
+        }
+        catch (const std::logic_error&)
+        {
+            repeated = true;
+        }
+        require(repeated, "second explicit finish rejected");
+    };
+    wrapped.get("/api/wire", finish);
+    wrapped.get("/api/large", finish);
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
-            (void)group.spawn(h::serve(gateway, proxy));
+            (void)group.spawn(h::serve(gateway, wrapped));
             auto socket = co_await pace::tcp::connect(gateway.local_endpoint());
             h::connection_client client(std::move(socket));
             auto head = co_await client.send(request("/api/wire", "HEAD"));
             require(head.body.empty() && head.header("Content-Length") == "8", "proxied HEAD wire length");
             auto get = co_await client.send(request("/api/wire"));
             require(get.status == 200 && get.body.size() == 8, "HEAD must not corrupt next response");
+            auto large = co_await client.send(request("/api/large"));
+            require(large.body == std::string(h::max_coalesced_response_body + 1, 'x'), "split response bytes");
+            require(client.is_open(), "middleware finish preserves the persistent connection");
             client.close();
             gateway.close();
         }
@@ -585,6 +718,64 @@ pace::task<void> proxy_test(
     io.stop();
 }
 } // namespace
+
+TEST_CASE("reverse proxy strips connection-nominated Content-Type from the response and cache")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto origin = pace::tcp::listen({"127.0.0.1", 0});
+            auto gateway = pace::tcp::listen({"127.0.0.1", 0});
+            h::proxy_options options;
+            options.cache = {.max_bytes = 65536, .ttl = 30s, .shards = 1};
+            h::reverse_proxy proxy("/", {url(origin)}, options);
+            const auto serve_origin = [&]() -> pace::task<void>
+            {
+                auto socket = co_await origin.accept();
+                std::array<char, 4096> bytes{};
+                std::string input;
+                while (input.find("\r\n\r\n") == std::string::npos)
+                {
+                    const auto n = co_await socket.read_some(pace::as_writable_bytes(bytes));
+                    require(n && input.size() < bytes.size(), "complete origin request head");
+                    input.append(bytes.data(), n);
+                }
+                co_await pace::write(
+                    socket,
+                    "HTTP/1.1 200 OK\r\n"
+                    "Connection: keep-alive, CoNtEnT-TyPe, X-Origin-Only\r\n"
+                    "Content-Type: application/octet-stream\r\nX-Origin-Only: private\r\n"
+                    "Cache-Control: public, max-age=30\r\nContent-Length: 2\r\n\r\nok"
+                );
+                origin.close();
+            };
+            const auto check = [](const h::response& reply)
+            {
+                require(
+                    reply.status == 200 && reply.body == "ok",
+                    "origin response: " + std::to_string(reply.status) + " " + reply.body
+                );
+                require(reply.content_type.empty(), "proxy retained the content type: " + reply.content_type);
+                require(
+                    reply.header("Content-Type").empty() && reply.header("X-Origin-Only").empty(),
+                    "proxy retained connection-nominated headers"
+                );
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(serve_origin());
+                    (void)group.spawn(h::serve(gateway, proxy));
+                    h::connection_client client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    check(co_await client.send(request("/")));
+                    check(co_await proxy(request("/")));
+                    client.close();
+                    gateway.close();
+                }
+            );
+        }
+    );
+}
 
 TEST_CASE("static files, mounts and service lifetime")
 {

@@ -137,8 +137,6 @@ class body_writer
     finish_function finish_;
     response_head_handler inform_;
     friend struct stream_exchange;
-    friend struct body_writer_access;
-    std::function<task<void>(response)> send_buffered_;
     std::shared_ptr<datagram_inbox> datagrams_;
     bool* datagram_protocol_ = nullptr;
 

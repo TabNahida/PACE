@@ -1,4 +1,4 @@
-<!-- source-hash: 2ac4a329b5e8 -->
+<!-- source-hash: 9dbb9f62ac23 -->
 # HTTP 网关 CPU 开销，2026 年 12 月
 
 [English](README.md) · [初始剖析](raw/initial-profile) · [上次网关对比](../quic-throughput-2026-12/README.zh.md#http-网关)
@@ -36,7 +36,7 @@ accept 和 connect 的次数。
 
 标签版将最终 HTTP/1 响应头和正文一起序列化。父版本的流式处理器适配层即使已经缓冲完整
 上游响应，也把响应头和正文分两次写入下游。父版本从解析请求到发送响应之间的处理开销也
-有所增加。候选版本让 HTTP/1 适配层将没有尾字段的缓冲响应一起编码并写入，仍先发送
+有所增加。初版候选（`14e2935`）让 HTTP/1 适配层将没有尾字段的缓冲响应一起编码并写入，仍先发送
 信息性响应，并保留分帧、大小限制和写入期限。多路复用和带尾字段的响应继续使用流式写入。
 
 每种前端和线程数另做两轮交替的 `perf stat` 测量，记录 CPU 时间、周期、指令数、上下文
@@ -64,26 +64,55 @@ accept 或 connect。单线程下父版本、标签版和候选版每请求分�
 和 +12.3%。epoll 四线程下候选版本和父版本的吞吐量分布有重叠。
 [epoll 原始试次](raw/allocations-epoll.json) · [io_uring 原始试次](raw/allocations-io_uring.json)
 
+用修订后的计时区间与最初的父版本 `e618836` 再比一次。每种后端和线程数各测三对，每条连接计时
+3,000 个请求。24 个试次共校验 230.4 万个响应，四种配置的每请求前端 CPU 中位数均下降。
+
+| 后端 | 工作线程数 | 每请求 CPU 微秒，`e618836` → 评审修订版 | 成对吞吐变化中位数 |
+|:--|--:|--:|--:|
+| epoll | 1 | 64.48 → 62.29 | +3.5% |
+| epoll | 4 | 60.10 → 52.19 | +32.2% |
+| io_uring | 1 | 42.60 → 36.98 | +15.5% |
+| io_uring | 4 | 55.62 → 43.44 | +14.8% |
+
+[epoll 原始试次](raw/parent-epoll.json) · [io_uring 原始试次](raw/parent-io_uring.json)
+
 ## 最终对比
+
+评审修订版只合并没有尾字段且不超过 16 KiB 的缓冲正文。较大的正文从原有缓冲区发送。
+复测时，计时请求结束后负载生成器保持所有套接字打开，待采集前端 CPU 快照后才继续。
+每个试次记录传给前端、源站和负载生成器的传输设置。当前 PACE 程序使用
+`PACE_URING_MODE=completion`、`PACE_URING_ACCEPT=multishot` 和 `PACE_TCP_ZEROCOPY=off`。
+重建的 v0.6.1 前端在 io_uring 上仍用原有的就绪通知实现。
 
 各前端和线程数做五轮轮换试验，每条连接计时 5,000 个请求。60 个试次均通过后端校验和
 响应校验，计时响应共 960 万个。所有前端资源快照均通过进程身份和完整性检查。
 
 | 后端 | 工作线程数 | v0.6.1 请求/秒 | 候选版本请求/秒 | nginx 1.26.3 请求/秒 | 每请求 CPU 微秒，v0.6.1 → 候选版本 |
 |:--|--:|--:|--:|--:|--:|
-| epoll | 1 | 17,735 (15,819–19,474) | 17,237 (16,244–18,590) | 30,854 (28,195–33,167) | 56.44 → 58.00 |
-| epoll | 4 | 54,481 (52,724–74,738) | 57,670 (53,347–60,356) | 87,537 (71,335–94,411) | 49.06 → 53.81 |
-| io_uring | 1 | 19,628 (18,956–21,339) | 26,829 (24,993–26,965) | 31,931 (25,410–32,624) | 50.94 → 37.31 |
-| io_uring | 4 | 71,815 (50,044–75,660) | 79,253 (66,222–81,021) | 87,566 (59,906–92,316) | 46.56 → 43.62 |
+| epoll | 1 | 17,904 (15,390–18,810) | 17,924 (16,554–18,502) | 29,628 (27,864–32,024) | 55.81 → 55.75 |
+| epoll | 4 | 65,907 (58,585–79,591) | 48,432 (44,861–60,535) | 76,929 (70,616–91,543) | 46.00 → 51.62 |
+| io_uring | 1 | 18,558 (17,256–21,442) | 26,652 (25,799–27,068) | 31,758 (29,629–33,255) | 53.88 → 37.50 |
+| io_uring | 4 | 63,215 (48,223–78,135) | 71,542 (67,361–85,159) | 76,418 (71,207–95,348) | 47.25 → 44.62 |
 
 吞吐量列为中位数和最小至最大值，CPU 列为每个通过校验的请求消耗的前端 CPU 时间中位数。
-io_uring 对比中，v0.6.1 使用就绪通知，候选版本使用套接字完成通知。两轮试验使用相同的 nginx
-配置。相比 v0.6.1，epoll 成对吞吐比值的中位数在单线程和四线程分别变化 +4.8% 和 −2.1%，
-io_uring 分别变化 +34.6% 和 +7.4%。epoll 的吞吐区间重叠，候选版本的 CPU 开销仍高
-2.8% 和 9.7%，因此尚无法确认两种线程数均达到基线吞吐量。
+io_uring 对比中，v0.6.1 使用就绪通知，评审修订版使用套接字完成通知。两轮试验使用相同的 nginx
+配置。相比 v0.6.1，epoll 成对吞吐比值的中位数在单线程和四线程分别变化 +0.2% 和 −19.5%，
+io_uring 分别变化 +45.0% 和 +17.2%。epoll 四线程前端每请求 CPU 开销比标签版高 12.2%。
 [epoll 原始试次](raw/final-epoll.json) · [io_uring 原始试次](raw/final-io_uring.json)
 
-最终 epoll 调用栈显示，流式适配层的用户态转发仍有额外开销。候选版本和标签版的每请求转发
+每种后端和线程数还各测五对，直接比较评审修订版与 `14e2935`。40 个试次共校验 640 万个响应。
+单独进行的 4 KiB 正文调用计数试验中，两个版本的 epoll 单线程与四线程每请求均尝试发送两次。
+
+| 后端 | 工作线程数 | 每请求 CPU 微秒，`14e2935` → 评审修订版 | 成对吞吐变化中位数 |
+|:--|--:|--:|--:|
+| epoll | 1 | 61.00 → 57.12 | +7.4% |
+| epoll | 4 | 51.88 → 53.75 | −10.4% |
+| io_uring | 1 | 36.94 → 38.19 | +0.3% |
+| io_uring | 4 | 45.12 → 43.69 | −11.0% |
+
+[epoll 原始试次](raw/review-epoll.json) · [io_uring 原始试次](raw/review-io_uring.json) · [libc 调用计数](raw/review-call-counts)
+
+初版候选的 epoll 调用栈显示，流式适配层的用户态转发仍有额外开销。候选版本和标签版的每请求转发
 CPU 估算值在单线程下为 4.27 和 1.87 微秒，四线程下为 4.17 和 2.10 微秒。合并发送后，TCP
 发送 CPU 开销更接近，分别为 20.72 对 20.29 微秒和 19.91 对 18.95 微秒。路由和四线程的
 序列化路径增加了较小的开销，两次采样中候选版本的通用内存分配与释放开销略低。剩余的 CPU
@@ -95,24 +124,31 @@ CPU 估算值在单线程下为 4.27 和 1.87 微秒，四线程下为 4.17 和 
 全协议下运行 `xmake test -P . -j 1 -v`，Linux epoll 和 io_uring 各通过 38/38 个目标，
 macOS arm64 OpenSSL 通过 37/37，AWS-LC 通过 36/36。四种配置分别运行的网关验收均
 通过六个用例。MinGW i386 和 x86_64 编译及链接通过。改动行 clang-tidy 22、
-clang-format 22、文档、模块生成检查及 58 项 Python 测试均通过。
+clang-format 22、文档、模块生成检查及 61 项 Python 测试均通过。
+
+记录中的源码哈希来自实际测量的导出目录。之后为通过静态检查改写 16 KiB 常量的字面值，
+重建后 Linux 网关程序逐字节一致。
 
 ## 复现
 
-在独立源码树中用同一编译器构建标签版、父版本和候选版本。配置使用
+在独立源码树中用同一编译器构建 v0.6.1、`14e2935` 和评审修订版。配置使用
 `xmake f -P . -m releasedbg -o build/releasedbg --tls=y --dns=y --quic=y --http2=y --http3=y
 --uring=y --protocol_benchmarks=y -y`，标签版另加 `--quic_backend=ngtcp2`。将
-[报告工作线程后端的基准源码](../../http_gateway.cpp) 复制到标签版和父版本的源码树中，
+[报告工作线程后端的基准源码](../../http_gateway.cpp) 复制到标签版的源码树中，
 并把标签版副本的第一个头文件改为 `<pace/http.hpp>`。三个版本都构建 `pace_http_gateway`，
-在父版本构建 `pace_http_load`。构建用 `nas.sh build`，测量用 `nas.sh bench`，
+用评审修订版构建 `pace_http_load`，两个源站都使用 `14e2935` 的网关程序。
+构建用 `nas.sh build`，测量用 `nas.sh bench`，
 并将 `TMPDIR` 设为测试目录内可写的路径。
 
 从候选版本的源码树运行以下命令，各轮复用同一源站与负载生成器。将 `$compare` 替换为
-标签版或父版本的网关程序，`$backend` 设为 `epoll` 或 `io_uring`。脚本校验每个 PACE
+v0.6.1 的网关程序，`$backend` 设为 `epoll` 或 `io_uring`。与 `14e2935` 直接比较时，
+把 `$compare` 指向其网关程序，并从 `--backends` 去掉 `nginx`。脚本校验每个 PACE
 工作线程的实际后端，包括源站。
+与 `e618836` 做较短的对比时，复制报告工作线程后端的基准源码，构建该网关作为 `$compare`，
+并增加 `--iterations 3000 --repeats 3`。
 
 ```sh
-PACE_URING_MODE=completion python3 scripts/run_gateway_benchmarks.py \
+python3 scripts/run_gateway_benchmarks.py \
   --pace "$candidate" --baseline "$compare" --baseline-backend "$backend" \
   --origin "$origin" --load "$load" --nginx /usr/sbin/nginx \
   --backends "$backend,baseline,nginx" --scenarios proxy --output "$trial_json"
@@ -123,5 +159,6 @@ PACE_URING_MODE=completion python3 scripts/run_gateway_benchmarks.py \
 完整剖析目录可交给 [profile_stages.py](profile_stages.py) 汇总。独立调用计数使用
 [frontend_calls.c](frontend_calls.c)，以 `cc -std=c11 -O2 -shared -fPIC -o build/frontend_calls.so
 frontend_calls.c -ldl` 构建，再给剖析脚本传入 `--calls-library build/frontend_calls.so
---iterations 2500`。该方法统计前端的 libc 调用尝试次数，包括 EAGAIN，不计源站和客户端，
+--iterations 2500`。复测评审修订版时指定 `--variant review "$candidate" --variant prior "$prior"`。
+该方法统计前端的 libc 调用尝试次数，包括 EAGAIN，不计源站和客户端，
 并与吞吐测量分开执行。测试用户无法读取系统调用的 tracepoint。

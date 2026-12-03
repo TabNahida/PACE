@@ -17,6 +17,8 @@ Buffered handlers run after the whole request arrives. A [streaming route](../ht
 
 A streaming route can call `body_writer::finish(trailers)` after the last write to emit trailer fields
 on a chunked HTTP/1.1 response. Start the response without a fixed length to use chunked framing.
+Middleware can also call `body_writer::finish()` once after a fixed-length reply has been sent, including a
+buffered proxy reply.
 
 ## Synopsis
 
