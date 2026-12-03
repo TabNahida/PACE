@@ -1,10 +1,11 @@
--- An application that installs PACE through packages/p/pace, as the install guide describes.
+-- An application that installs PACE through the repo-xmake recipe, as the install guide describes.
+-- PACE_PACKAGE_REPO points at a local repo-xmake checkout (default: the published repository);
 -- PACE_PACKAGE_SOURCEDIR builds the checked-out commit; PACE_PACKAGE_CONFIGS selects modules, for
 -- example "tls=true,dns=true,quic=true".
 set_project("pace_package_consumer")
 set_languages("cxx20")
 add_rules("mode.release")
-add_repositories("pace-local " .. path.join(os.scriptdir(), "../.."))
+add_repositories("tab-repo " .. (os.getenv("PACE_PACKAGE_REPO") or "https://github.com/TabNahida/repo-xmake.git"))
 
 local configs = {}
 for item in (os.getenv("PACE_PACKAGE_CONFIGS") or ""):gmatch("[^,]+") do

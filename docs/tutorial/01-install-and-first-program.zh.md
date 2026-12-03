@@ -1,4 +1,4 @@
-<!-- source-hash: dc082a5cf0be -->
+<!-- source-hash: d6d95fccf091 -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
@@ -31,7 +31,7 @@ hello/
 set_project("hello")
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace")
 
 target("hello")
@@ -40,7 +40,7 @@ target("hello")
     add_packages("pace")
 ```
 
-`add_repositories` 添加 PACE 仓库，它同时也是一个 xmake 包仓库。`add_requires("pace")` 引入带默认模块的包：运行时、TCP 和 UDP、HTTP/1.1 以及 WebSocket。`add_packages("pace")` 为目标提供头文件路径、特性宏定义、按顺序排列的库和平台库。不要把 PACE 的 `.cpp` 文件复制进你的目标，也不要手写链接命令。
+`add_repositories` 添加存放 `pace` 包定义的 [repo-xmake](https://github.com/TabNahida/repo-xmake) 仓库。`add_requires("pace")` 引入带默认模块的包：运行时、TCP 和 UDP、HTTP/1.1 以及 WebSocket。`add_packages("pace")` 为目标提供头文件路径、特性宏定义、按顺序排列的库和平台库。不要把 PACE 的 `.cpp` 文件复制进你的目标，也不要手写链接命令。
 
 ## 编写第一个程序
 

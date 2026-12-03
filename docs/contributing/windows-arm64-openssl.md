@@ -67,13 +67,15 @@ not evidence of recursive source-level calls.
 
 ## Scoped build correction
 
-The local `pace-openssl3-arm64` package (`packages/p/pace-openssl3-arm64/xmake.lua`, selected in `xmake/packages.lua` only
-when building for Windows ARM64 with TLS or QUIC) inherits the upstream OpenSSL 3.5.7
+The `pace-openssl3-arm64` package, defined and selected in `xmake/packages.lua` only when building for Windows ARM64
+with TLS or QUIC, inherits the upstream OpenSSL 3.5.7
 source URL, checksum and installer. Before calling that installer it changes
 the single `/Gs0 /GF /Gy` configuration entry to `/Gs4096 /GF /Gy`.
 The replacement rejects unexpected upstream configuration changes. A distinct
 package identity and disabled precompiled-package lookup prevent reusing the
-old `/Gs0` dependency binary.
+old `/Gs0` dependency binary. The same change for xmake-repo's `openssl3` recipe is proposed in
+[xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401); PACE switches back to `openssl3`
+once it is merged. Until then the `pace` package in repo-xmake rejects OpenSSL on Windows ARM64.
 
 `/Gs4096` is Microsoft's normal stack-probe threshold. Large frames still
 probe stack pages; `/GS`, `/O2`, TLS versions, certificate verification,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Publish the `pace` package recipe for every release in [repo-xmake](https://github.com/TabNahida/repo-xmake) and
+  remove the package recipes from this repository. Add `tab-repo https://github.com/TabNahida/repo-xmake.git`
+  instead of the PACE repository.
 - Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit. Preserve extended
   alignment with compiler support for aligned allocation, and bypass the pool in sanitizer builds.
 - Scan HTTP/1 headers with NEON or SSE4.2 and parse buffered heads without a temporary copy.

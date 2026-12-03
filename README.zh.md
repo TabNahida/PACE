@@ -1,4 +1,4 @@
-<!-- source-hash: e19093aabcf6 -->
+<!-- source-hash: 15cd2112dc09 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -108,13 +108,13 @@ TCP 和 QUIC 共用 `tls::config`。各模块的 API 按当前状态记录，每
 ## 安装
 
 需要 [xmake](https://xmake.io/) 和支持 C++20 的编译器；CI 实际测试的编译器与系统见
-[平台支持](docs/reference/platform-support.zh.md)。本仓库同时是一个 xmake 包仓库：添加它，用所需模块作为
-config 引入 `pace`，再链接这个包。
+[平台支持](docs/reference/platform-support.zh.md)。`pace` 包位于
+[repo-xmake](https://github.com/TabNahida/repo-xmake)：添加这个仓库，用所需模块作为 config 引入 `pace`，再链接这个包。
 
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, dns = true, http2 = true, http3 = true}})
 
 target("app")

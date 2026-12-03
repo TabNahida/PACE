@@ -1,4 +1,4 @@
-<!-- source-hash: 3c9f0720e6b7 -->
+<!-- source-hash: 65f458cc959d -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -11,7 +11,7 @@ config：
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, http2 = true}})
 
 target("app")
@@ -41,8 +41,9 @@ target("app")
 `add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块
 安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。
 `add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。包定义是
-[`packages/p/pace/xmake.lua`](../../packages/p/pace/xmake.lua)，[包工作流](../../.github/workflows/package.yml)
-在 Linux、macOS 和 Windows 上用它安装每一个提交。xmake 官方仓库目前仍提供 0.6 系列；1.0 的包定义会在 API 冻结后迁入官方仓库。
+[repo-xmake](https://github.com/TabNahida/repo-xmake) 中的 `packages/p/pace/xmake.lua`，它提供 0.1.0 起的所有版本；
+[包工作流](../../.github/workflows/package.yml)在 Linux、macOS 和 Windows 上用它安装每一个提交。xmake 官方仓库提供
+0.6 系列；1.0 的包定义会在 API 冻结后迁入官方仓库。
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
 
@@ -128,7 +129,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
 
-Windows ARM64 使用仓库内的 OpenSSL 包定义。参见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
+Windows ARM64 使用 `xmake/packages.lua` 中定义的 `pace-openssl3-arm64` 包，它修正了 OpenSSL 的栈探测编译选项。参见 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.zh.md)。
 
 ## 目标
 

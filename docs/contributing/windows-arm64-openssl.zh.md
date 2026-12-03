@@ -1,4 +1,4 @@
-<!-- source-hash: 348661c511fe -->
+<!-- source-hash: d48250bee337 -->
 # Windows ARM64 上 OpenSSL 握手问题的诊断
 
 [English](windows-arm64-openssl.md) · [参与贡献](README.zh.md) · [CI 覆盖范围](ci.zh.md)
@@ -62,10 +62,11 @@ ret
 
 ## 范围受限的构建修正
 
-本地的 `pace-openssl3-arm64` 包（`packages/p/pace-openssl3-arm64/xmake.lua`，仅在为 Windows ARM64 启用 TLS 或 QUIC 构建时由
-`xmake/packages.lua` 选用）继承上游 OpenSSL 3.5.7 的源码 URL、校验和和安装脚本。在调用安装脚本之前，它把唯一的
+`pace-openssl3-arm64` 包定义在 `xmake/packages.lua` 中，仅在为 Windows ARM64 启用 TLS 或 QUIC 构建时选用。它继承上游 OpenSSL 3.5.7 的源码 URL、校验和和安装脚本。在调用安装脚本之前，它把唯一的
 `/Gs0 /GF /Gy` 配置项改为 `/Gs4096 /GF /Gy`。如果上游配置发生了意料之外的变化，替换会直接报错。独立的包标识和
-禁用的预编译包查找，保证不会复用旧的 `/Gs0` 依赖二进制。
+禁用的预编译包查找，保证不会复用旧的 `/Gs0` 依赖二进制。同样的修改已向 xmake-repo 的 `openssl3` 包定义提交
+[xmake-io/xmake-repo#11401](https://github.com/xmake-io/xmake-repo/pull/11401)，合入后 PACE 改回使用 `openssl3`。在此之前，
+repo-xmake 中的 `pace` 包在 Windows ARM64 上不接受 OpenSSL。
 
 `/Gs4096` 是 Microsoft 的常规栈探测阈值。大的栈帧仍会探测栈页；`/GS`、`/O2`、TLS 版本、证书验证、椭圆曲线和
 后量子算法都没有改变。相关依据见 Microsoft 的

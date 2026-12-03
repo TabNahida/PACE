@@ -37,7 +37,7 @@ Write `xmake.lua`:
 set_project("hello")
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace")
 
 target("hello")
@@ -46,7 +46,8 @@ target("hello")
     add_packages("pace")
 ```
 
-`add_repositories` adds the PACE repository, which is also an xmake package repository. `add_requires("pace")`
+`add_repositories` adds [repo-xmake](https://github.com/TabNahida/repo-xmake), the package repository that holds
+the `pace` recipe. `add_requires("pace")`
 asks for the package with its default modules: the runtime, TCP and UDP, HTTP/1.1 and WebSocket.
 `add_packages("pace")` gives the target the include path, the feature definitions, the libraries in link order
 and the platform libraries. Do not copy PACE's `.cpp` files into your target or write a link line by hand.

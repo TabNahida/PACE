@@ -10,7 +10,7 @@ of the `pace` package, the way Boost's libraries are:
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, http2 = true}})
 
 target("app")
@@ -40,9 +40,10 @@ target("app")
 `add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order
 and the system libraries. The package installs one static library per enabled module (`libpace_http1.a` and so
 on, as Boost installs `libboost_*`); applications never name them. `add_requires("pace 1.0.0-alpha.5", …)` pins a
-release. The recipe is [`packages/p/pace/xmake.lua`](../../packages/p/pace/xmake.lua), and the
-[package workflow](../../.github/workflows/package.yml) installs every commit through it on Linux, macOS and
-Windows. xmake's own repository still serves the 0.6 releases; the 1.0 recipe moves there once the API is frozen.
+release. The recipe is `packages/p/pace/xmake.lua` in [repo-xmake](https://github.com/TabNahida/repo-xmake), which
+serves every release from 0.1.0 on, and the [package workflow](../../.github/workflows/package.yml) installs every
+commit through it on Linux, macOS and Windows. xmake's own repository serves the 0.6 releases; the 1.0 recipe moves
+there once the API is frozen.
 
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.
@@ -129,7 +130,8 @@ xmake fetches these pinned versions the first time an option needs them, which c
 | doctest | 2.5.3 | `--tests` (test executables only) |
 | Asio, libuv | 1.34.2, 1.52.1 | `--benchmarks` (comparison benchmarks only) |
 
-Windows ARM64 uses a repository-local OpenSSL package definition. See
+Windows ARM64 uses `pace-openssl3-arm64`, defined in `xmake/packages.lua`, which corrects OpenSSL's stack-probe
+flags. See
 [Windows ARM64 OpenSSL](../contributing/windows-arm64-openssl.md).
 
 ## Targets

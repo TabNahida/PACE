@@ -110,13 +110,14 @@ updated as each rewrite lands. For QUIC and HTTP/3 on Windows, select the native
 ## Install
 
 You need [xmake](https://xmake.io/) and a C++20 compiler; [platform support](docs/reference/platform-support.md)
-lists the compilers and systems CI tests. This repository is also an xmake package repository: add it, require
-`pace` with the modules you use, and link the package.
+lists the compilers and systems CI tests. The `pace` package lives in
+[repo-xmake](https://github.com/TabNahida/repo-xmake): add that repository, require `pace` with the modules you
+use, and link the package.
 
 ```lua
 set_languages("cxx20")
 add_rules("mode.debug", "mode.release")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, dns = true, http2 = true, http3 = true}})
 
 target("app")

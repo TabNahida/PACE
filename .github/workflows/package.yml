@@ -1,6 +1,6 @@
 name: Package
-# Installs this commit through packages/p/pace, as an application following the install guide would, and
-# links one entry point of every enabled module.
+# Installs this commit through the pace recipe in TabNahida/repo-xmake, as an application following the
+# install guide would, and links one entry point of every enabled module.
 on:
   push:
     branches: [main]
@@ -24,9 +24,14 @@ jobs:
           - {id: windows-openssl, os: windows-2025, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
     env:
       PACE_PACKAGE_SOURCEDIR: ${{ github.workspace }}
+      PACE_PACKAGE_REPO: ${{ github.workspace }}/repo-xmake
       PACE_PACKAGE_CONFIGS: ${{ matrix.configs }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: TabNahida/repo-xmake
+          path: repo-xmake
       - name: Install a compiler with a C++ module scanner
         if: matrix.toolchain == 'clang'
         run: |
