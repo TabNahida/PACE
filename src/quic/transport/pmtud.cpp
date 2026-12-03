@@ -44,7 +44,7 @@ stamp connection_state::mtu_deadline(std::uint32_t id) const
     const auto& r = recovery_for(id);
     const auto& mtu = r.pmtu;
     if (!usable(id) || !confirmed || closing || (!id && candidate) || mtu.state == phase::idle || mtu.due == never
-        || output_blocked || (send_retry_at != never && send_retry_at > clock::now()) || r.batch_blocked)
+        || r.output_blocked || (send_retry_at != never && send_retry_at > clock::now()) || r.batch_blocked)
     {
         return never;
     }

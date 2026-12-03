@@ -17,6 +17,14 @@
 - Allow QUIC's pacer to accumulate up to one initial congestion window of send credit, reducing scheduling overhead on bulk streams.
 - Bound queued QUIC 1-RTT packets to 12,000 bytes per path during UDP stalls, check congestion against
   the protected size including ACKs, and limit PTO exemptions to the selected probes.
+- Keep queued QUIC packets on their original UDP binding across rebinds and let other sockets send while one
+  writer is blocked.
+- Retain blocked PTO probes until admission, skip reset stream data in probes, and invalidate queued Initial
+  packets when the client discards its keys.
+- Use the protected packet size when arming QUIC send timers and keep deferred retry wakeups.
+- Recheck the QUIC congestion window before UDP submission and requeue reliable frames when it shrinks.
+- Share an application-owned UDP socket with QUIC using `quic::io::injected::share(socket)`. Both sources wait
+  for the same send permit.
 - Enable the QUIC transport benchmark on macOS and run the HTTP gateway benchmark from exported source trees.
 - Send trailer-free buffered HTTP/1 proxy replies up to 16 KiB in one write after forwarding any informational
   heads. Send larger bodies from their original buffer. Avoid temporary allocations in the usual keep-alive

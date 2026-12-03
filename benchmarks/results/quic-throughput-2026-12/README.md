@@ -69,6 +69,35 @@ All three cleared 0.95, and the Linux offload median reached 129.8 MiB/s against
 The macOS p99 rose from 74.7 to 82.8 µs.
 [Linux raw trials](raw/paced-send/linux.jsonl) · [macOS raw trials](raw/paced-send/macos.jsonl) · [Linux builds](raw/paced-send/linux-builds.txt) · [macOS builds](raw/paced-send/macos-builds.txt)
 
+## Send-path review fixes against `3043b20`
+
+The review fixes retain enqueue-time accounting. Each UDP binding has a separate writer. Recovery retains probes
+until admission, and native UDP rechecks congestion before submitting a datagram. The comparison used OpenSSL
+release builds and the same workloads as above. Each pair ran both binaries in alternating order. The change
+columns show the median of the per-trial ratios. The Linux runs in the table pinned both binaries to CPU 4 with
+`taskset -c 4`. The macOS runs used the default scheduler.
+
+| Mode, 21 pairs each | Bulk MiB/s, base → candidate | Paired bulk change | RTT p50 µs, base → candidate | Paired p50 change | RTT p99 µs, base → candidate | Paired p99 change |
+|:--|--:|--:|--:|--:|--:|--:|
+| Linux epoll single | 104.66 → 104.01 | +0.48% | 41.98 → 42.54 | −0.06% | 78.92 → 82.69 | +0.07% |
+| Linux epoll offload | 136.31 → 137.39 | −1.48% | 46.63 → 46.53 | +2.47% | 84.66 → 84.13 | +0.45% |
+| macOS arm64 | 219.02 → 219.37 | −0.16% | 61.33 → 61.33 | 0.00% | 84.71 → 86.63 | +2.60% |
+
+All three modes met the paired 3% limit for bulk and both RTT percentiles. Linux offload reached 137.39 MiB/s
+against the same-session v0.6.1 median of 118.65 MiB/s.
+[Linux trials](raw/review-fixes/linux-pinned.jsonl) · [macOS trials](raw/review-fixes/macos.jsonl) ·
+[Build hashes](raw/review-fixes/builds.txt)
+
+Before deferring allocation of PTO state, 21 unpinned Linux pairs passed the bulk gate. Single-datagram p99 rose
+3.42%, and offload p50/p99 rose 3.86%/3.21%. The first pinned run left single-datagram p99 3.07% higher. We
+then allocated deferred PTO state only when needed and skipped probe processing in ordinary flushes. The first
+macOS attempt on that build ran under higher host load, with the baseline falling to 142.75 MiB/s. Its paired bulk
+change was −6.51%. The table uses a repeat after local build and test jobs had finished.
+[Earlier Linux unpinned trials](raw/review-fixes/linux-unpinned.jsonl) ·
+[Earlier Linux pinned trials](raw/review-fixes/linux-before-tuning-pinned.jsonl) ·
+[Earlier macOS trials](raw/review-fixes/macos-before-tuning.jsonl) ·
+[macOS trials under load](raw/review-fixes/macos-loaded.jsonl)
+
 ## Linux profiles and packet counts
 
 `perf stat` accounts for both endpoints, setup, warmup and the transfer. CPU values below divide

@@ -127,7 +127,7 @@ sched::path_candidate connection_state::select_path(std::size_t budget, stamp no
         const auto& cc = controller_for(id);
         const auto packet_bytes = std::min(budget, send_mtu(id));
         auto ready = r.next_send <= now ? stamp{} : r.next_send;
-        if (budget && (r.batch_blocked || r.in_flight() + packet_bytes > cc.window(cc.controller)))
+        if (budget && (r.output_blocked || r.batch_blocked || r.in_flight() + packet_bytes > cc.window(cc.controller)))
         {
             ready = never;
         }

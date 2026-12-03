@@ -11,12 +11,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+
+namespace pace
+{
+class reactor_signal;
+} // namespace pace
 
 namespace pace::udp
 {
@@ -103,6 +110,20 @@ struct packet
 /// outstanding; a second operation in one direction throws std::logic_error. Keep the object and borrowed
 /// buffers alive until completion. Move only while idle. Close on the owning loop (or outside run()), then allow
 /// canceled operations to unwind before destroying the object. Context outlives it.
+// Internal submission check for the native QUIC writer.
+struct send_check
+{
+    static constexpr auto rejected = std::numeric_limits<std::size_t>::max();
+
+    bool (*valid)(const void*) = nullptr;
+    const void* state = nullptr;
+
+    bool allowed() const
+    {
+        return !valid || valid(state);
+    }
+};
+
 class socket
 {
 public:
@@ -187,25 +208,36 @@ public:
 
 private:
     friend struct batch_access;
+    friend struct send_access;
+    friend struct send_test_access;
     socket(io_context& context, native_socket_type fd, address_family family, bool ipv6_only) noexcept;
     template <bool Report>
     task<result_access::value<Report, std::size_t>> send_impl(
         std::span<const std::byte> bytes,
         endpoint destination,
-        const packet_info* info
+        const packet_info* info,
+        send_check check = {}
     );
     template <bool Report>
     task<result_access::value<Report, datagram>> receive_impl(std::span<std::byte> buffer, packet_info* info);
+    task<std::error_code> wait_for_send();
     void select_family(address_family family);
     io_context* context_;
     native_socket_type fd_ = invalid_socket;
     bool adopted_ = false;
     bool sending_ = false, receiving_ = false;
+    std::unique_ptr<reactor_signal> senders_;
     bool coalescing_ = false;
     bool prefetch_reads_ = false;
     std::optional<bool> dont_fragment_;
     address_family family_ = address_family::ipv4;
     bool automatic_family_ = true, family_selected_ = false, ipv6_only_ = true;
+};
+
+struct send_access
+{
+    static void share(socket&);
+    static task<std::size_t> send(socket&, std::span<const std::byte>, endpoint, const packet_info*, send_check);
 };
 
 /// Opens immediately on options.context, or on the running context if omitted.

@@ -1,4 +1,4 @@
-<!-- source-hash: 097185273297 -->
+<!-- source-hash: 8cbc3a35ec64 -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
@@ -66,6 +66,56 @@ stream.finish_write();
 `read_some` 填充一个字节 span，这里是经 `pace::as_writable_bytes` 看作字节的 `char` 数组，并在对端 FIN 时返回 0。`write_all` 借用 `pace::as_bytes` 所指向的字节；字符串字面量的寿命足够长。流结束标记（FIN）只作用于这一个流，而不是连接上的其他流。在流使用期间保持连接存活。`pace::write` 完成并不能证明对端已收到这些字节；关闭发送方之前，请遵循[协议调优](../guides/protocol-tuning.zh.md)中关于送达和 FIN 的规则，下面的配套程序就是这样做的。
 
 配套程序 [`tutorial_quic.cpp`](../../examples/tutorial_quic.cpp) 会等到服务器的回复被确认、两端都结束后才停止，并在五秒后判定失败。以 `--quic=y --examples=y` 配置 PACE 源码目录，运行 `xmake run tutorial_quic`，预期输出 `Hello over verified QUIC!`。在你自己的副本中试试两个流，确认第一个流上的 FIN 不会关闭第二个流。
+
+## 共用 UDP 端口
+
+应用可以让 QUIC 与明文数据报服务共用一个已绑定的端口。用 `io::injected::share(port)` 配置监听器，
+在同一个接收循环中分流。以下代码回显内容恰好为 `plain echo` 的明文消息，并将其他完整的数据报交给 QUIC。
+服务端使用上文的 TLS 配置。可另起一个并发任务，通过 `listener.accept()` 接受并处理 QUIC 连接。
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+#include <pace/runtime.hpp>
+
+#include <algorithm>
+#include <array>
+#include <span>
+
+struct shared_udp : pace::quic::default_policies
+{
+    using packet_io = pace::quic::io::injected;
+};
+
+pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& server_config)
+{
+    auto port = pace::udp::bind(io, {"127.0.0.1", 9094});
+    pace::quic::basic_endpoint<shared_udp> listener(
+        io, server_config, pace::quic::io::injected::share(port)
+    );
+
+    std::array<std::byte, 65536> bytes{};
+    for (;;)
+    {
+        auto packet = co_await port.receive_from(bytes);
+        if (packet.truncated)
+        {
+            continue;
+        }
+        auto payload = std::span(bytes).first(packet.size);
+        if (std::ranges::equal(payload, pace::as_bytes("plain echo")))
+        {
+            co_await port.send_to(payload, packet.sender);
+        }
+        else
+        {
+            listener.inject(payload, packet.sender);
+        }
+    }
+}
+```
+
+应用和 QUIC 轮流使用套接字发送。监听器和所有未完成的发送操作结束前，保持套接字存活。
+[注入式数据报 I/O](../reference/quic/README.zh.md#与应用共用-udp-套接字)
 
 ## 让 HTTP/3 接管协议流
 

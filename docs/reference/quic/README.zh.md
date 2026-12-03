@@ -1,4 +1,4 @@
-<!-- source-hash: 9f762ce2fa39 -->
+<!-- source-hash: ce0c23a6679a -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -47,9 +47,10 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 自定义拥塞控制器满足 `cc::controller`。回调的 `cc::sample` 包含字节数、发送与反馈时间、RTT、以字节每秒计的交付速率、ECN 计数和应用受限标志。
 `congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。主路径有多个 1-RTT 帧排队时，
 节奏控制可积累最多 12,000 字节的发送额度。每条路径最多有 12,000 字节已保护的 1-RTT 数据等待 UDP 发送，
-其中包括正在进行的写入。普通数据包连同搭载的 ACK 必须满足当前拥塞窗口。PTO 到期时，丢包恢复选中的探测包
-可超出窗口。发送队列已满时，帧继续等待发送。如果写入器因 MTU 拒绝数据包，传输层释放其在途额度，并将其中
-的可靠帧重新排队组包。可选用 `cc::new_reno`。在确定性的传输测试中，`testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
+其中包括正在进行的写入。普通数据包连同搭载的 ACK 必须满足当前拥塞窗口。使用 PACE UDP 套接字或
+`io::injected::share` 时，PACE 在提交写入前复查窗口，等待套接字可写后也会复查。如果拥塞窗口或 MTU 在排队期间缩小，传输层释放该包占用的在途额度，并将可靠帧重新
+排队。仅含 ACK 的包和 PTO 恢复选中的探测包可以超出窗口。探测包暂时无法入队时，恢复逻辑保留已选中的探测内容，
+并在探测包入队后才增加 PTO 退避次数。可选用 `cc::new_reno`。在确定性的传输测试中，`testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
 `receive(now)` 按到达顺序取出已到期的包。
 
 客户端可在 TLS 配置后传入包变换对象，服务端可在 TLS 配置和 CID 生成器后传入。使用应用持有的 UDP
@@ -64,6 +65,16 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 发送超长消息抛出 `std::length_error`，对端关闭接收时报告 `operation_not_supported`。
 
 `connection::statistics()` 返回 RTT、拥塞窗口、在途字节数、发送速率（字节/秒）、已发送和已验证接收的受保护包数与字节数，以及判定丢失的包数。
+
+### 与应用共用 UDP 套接字
+
+将端点的 `packet_io` 策略设为 `pace::quic::io::injected`，并传入
+`pace::quic::io::injected::share(socket)` 作为端口适配器。应用持有已绑定的套接字，并在所属上下文上执行接收循环。
+应用对完整的数据报分类，通过 `inject()` 将 QUIC 数据报交给端点。在该套接字上调用 `send_to()`、`send()` 或
+`send_batch()` 时，应用与 QUIC 共用同一个发送许可。写入正在进行时，双方都会等待，包括等待套接字可写的情况。
+
+端点和未完成操作结束前，保持套接字存活且地址不变。自行提供 `injected::send` 回调时，应用应协调回调与同一底层
+传输上的其他发送方。[QUIC 教程中的端口共享示例](../../tutorial/13-quic-and-http3.zh.md#共用-udp-端口)
 
 ### 连接迁移与 NAT rebinding
 
@@ -121,6 +132,8 @@ if (connection.multipath_negotiated())
 默认策略 `sched::min_rtt` 在当前可发送的可用路径中，选择平滑 RTT 最小的一条发送 STREAM、DATAGRAM 和已排队的 1-RTT 控制帧。
 每条路径独立维护包号、RTT、拥塞窗口、发送节奏和丢包定时器。首次 RTT 取自验证挑战的匹配响应。
 验证成功后，PACE 在收包路径上返回 PATH_ACK。跨路径 ACK 可以确认交付，只有同路径 ACK 才更新 RTT。
+每个本地 UDP 绑定有独立的发送队列和写入器。一个绑定的写入挂起时，其他绑定仍可发送。更换绑定后，待发送包仍使用
+入队时选定的套接字。客户端首次成功写入 Handshake 包并丢弃 Initial 密钥后，队列中剩余的 Initial 包一并失效。
 
 两端可以各自选择调度器。若两个方向都使用主备调度，可为客户端和监听器指定同一策略。
 

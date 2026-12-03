@@ -18,6 +18,8 @@
 
 namespace pace::quic
 {
+struct engine_access;
+
 namespace cid
 {
 struct random
@@ -60,6 +62,14 @@ struct injected
     sender send;
     bool supports_ecn{}, dont_fragment{};
 
+    /// Share a bound UDP socket with application sends on its owning context.
+    static injected share(udp::socket& socket)
+    {
+        auto local = socket.local_endpoint();
+        udp::send_access::share(socket);
+        return {std::move(local), shared_sender{&socket}};
+    }
+
     udp::endpoint local_endpoint() const
     {
         return local;
@@ -77,6 +87,25 @@ struct injected
             throw std::system_error(std::make_error_code(std::errc::io_error), "partial UDP datagram write");
         }
         co_return count;
+    }
+
+private:
+    friend struct quic::engine_access;
+
+    struct shared_sender
+    {
+        udp::socket* socket;
+
+        task<std::size_t> operator()(std::span<const std::byte> data, udp::endpoint peer, udp::packet_info info) const
+        {
+            return socket->send_to(data, std::move(peer), std::move(info));
+        }
+    };
+
+    udp::socket* shared_socket() const
+    {
+        const auto* shared = send.target<shared_sender>();
+        return shared ? shared->socket : nullptr;
     }
 };
 } // namespace io
@@ -188,6 +217,8 @@ struct path_binding
     udp::endpoint (*destination)(void*, const udp::endpoint&);
 };
 
+struct socket_output;
+
 struct socket_binding
 {
     std::shared_ptr<void> state;
@@ -195,13 +226,21 @@ struct socket_binding
     void (*close)(void*);
     task<udp::datagram> (*receive)(void*, std::span<std::byte>, udp::packet_info&);
     /// Sends one datagram; `source`, when set, names the local address a wildcard-bound socket replies from.
-    task<std::size_t> (*send)(void*, std::span<const std::byte>, udp::endpoint, bool, const udp::packet_info*);
+    task<std::size_t> (*send)(
+        void*,
+        std::span<const std::byte>,
+        udp::endpoint,
+        bool,
+        const udp::packet_info*,
+        udp::send_check
+    );
     bool (*encode)(void*, crypto::buffer&);
     bool (*decode)(void*, crypto::buffer&);
     crypto::buffer (*cid)(void*);
     bool can_probe_mtu{};
     bool (*can_mark)(void*);
     udp::socket* native_udp = nullptr;
+    std::shared_ptr<socket_output> output{};
 };
 
 struct policy_factory
@@ -210,10 +249,7 @@ struct policy_factory
     path_binding (*path)();
     std::function<socket_binding(io_context&, udp::endpoint, unsigned)> make_socket;
 
-    socket_binding socket(io_context& io, udp::endpoint local, unsigned interface_index = 0)
-    {
-        return make_socket(io, std::move(local), interface_index);
-    }
+    socket_binding socket(io_context& io, udp::endpoint local, unsigned interface_index = 0);
 };
 } // namespace native
 } // namespace pace::quic

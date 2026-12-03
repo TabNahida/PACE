@@ -280,7 +280,7 @@ socket. It does not wait for or prove delivery. `client_options` behaves as for 
 | `receive`/`exchange` capacity above 65536 | `std::length_error` |
 | Payload above 65,507 bytes or sent only in part | `std::system_error` (`message_size`) |
 | `set_broadcast` on IPv6 | `std::system_error` (`operation_not_supported`) |
-| A second send or a second receive while one is outstanding; `bind` while busy | `std::logic_error` |
+| Concurrent sends on an ordinary UDP socket, concurrent receives, or `bind` while busy | `std::logic_error` |
 | Asynchronous operation run outside its owning context | `std::logic_error` |
 | Operation on a closed socket | `std::system_error` (`bad_file_descriptor`) |
 | Context stopped, socket closed during the wait, or task canceled | `std::system_error` (`operation_canceled`) |
@@ -295,7 +295,9 @@ As with TCP, compare `error.code()` with `std::errc` conditions rather than nume
   also run before the context runs or after it has stopped. To close a socket from another thread, `post` the call
   to its context.
 - One `send_to`/`send` and one `receive_from`/`receive` may be outstanding at the same time. A second operation in
-  the same direction throws `std::logic_error` immediately.
+  the same direction throws `std::logic_error` immediately. A socket registered with
+  `pace::quic::io::injected::share(socket)` queues concurrent sends on its owning context, including
+  `send_batch()`. [Shared QUIC ports](../quic/README.md#sharing-an-application-owned-udp-socket)
 
 ## Lifetime and ownership
 

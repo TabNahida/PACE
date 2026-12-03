@@ -1,4 +1,4 @@
-<!-- source-hash: 0c41e428a1e5 -->
+<!-- source-hash: a4eaf95b5c8d -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -272,7 +272,7 @@ std::size_t send(endpoint peer, std::string message, client_options options = {}
 | `receive`/`exchange` 容量超过 65536 | `std::length_error` |
 | 载荷超过 65,507 字节或只发送了一部分 | `std::system_error`（`message_size`） |
 | 在 IPv6 上调用 `set_broadcast` | `std::system_error`（`operation_not_supported`） |
-| 已有发送时再次发送、已有接收时再次接收；忙碌时 `bind` | `std::logic_error` |
+| 普通 UDP 套接字并发发送、并发接收，或在忙碌时调用 `bind` | `std::logic_error` |
 | 在所属上下文之外执行异步操作 | `std::logic_error` |
 | 在已关闭的套接字上操作 | `std::system_error`（`bad_file_descriptor`） |
 | 上下文已停止、等待期间套接字被关闭，或任务被取消 | `std::system_error`（`operation_canceled`） |
@@ -286,7 +286,8 @@ std::size_t send(endpoint peer, std::string message, client_options options = {}
 - 异步操作必须在所属上下文上执行；`bind`、`set_broadcast`、`local_endpoint` 和 `close` 还可以在上下文运行之前或
   停止之后调用。要从其他线程关闭套接字，请把调用 `post` 到它的上下文。
 - 同一时间可以有一个 `send_to`/`send` 和一个 `receive_from`/`receive` 未完成。同一方向上的第二个操作会立即抛出
-  `std::logic_error`。
+  `std::logic_error`。通过 `pace::quic::io::injected::share(socket)` 注册的套接字允许在所属上下文上并发启动发送，
+  包括 `send_batch()`，由套接字排队执行。[QUIC 端口共享](../quic/README.zh.md#与应用共用-udp-套接字)
 
 ## 生命周期与所有权
 

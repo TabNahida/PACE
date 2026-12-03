@@ -85,6 +85,57 @@ acknowledged and until both peers have finished before stopping, and fails after
 checkout with `--quic=y --examples=y` and run `xmake run tutorial_quic`; expect `Hello over verified QUIC!`. In your
 own copy, try two streams, and check that a FIN on the first does not close the second.
 
+## Share a UDP port
+
+An application can put QUIC and a plaintext datagram service on one bound port. Configure the listener with
+`io::injected::share(port)` and run one receive loop. This example echoes the exact plaintext message
+`plain echo` and feeds the other complete datagrams to QUIC. Use the server TLS configuration from above.
+Add your QUIC connection handler as a concurrent task that awaits `listener.accept()`.
+
+```cpp
+#include <pace/quic/engine_impl.hpp>
+#include <pace/runtime.hpp>
+
+#include <algorithm>
+#include <array>
+#include <span>
+
+struct shared_udp : pace::quic::default_policies
+{
+    using packet_io = pace::quic::io::injected;
+};
+
+pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& server_config)
+{
+    auto port = pace::udp::bind(io, {"127.0.0.1", 9094});
+    pace::quic::basic_endpoint<shared_udp> listener(
+        io, server_config, pace::quic::io::injected::share(port)
+    );
+
+    std::array<std::byte, 65536> bytes{};
+    for (;;)
+    {
+        auto packet = co_await port.receive_from(bytes);
+        if (packet.truncated)
+        {
+            continue;
+        }
+        auto payload = std::span(bytes).first(packet.size);
+        if (std::ranges::equal(payload, pace::as_bytes("plain echo")))
+        {
+            co_await port.send_to(payload, packet.sender);
+        }
+        else
+        {
+            listener.inject(payload, packet.sender);
+        }
+    }
+}
+```
+
+Application sends and QUIC writes take turns on the socket. Keep it alive until the listener and all outstanding
+sends finish. [Injected packet I/O](../reference/quic/README.md#sharing-an-application-owned-udp-socket)
+
 ## Let HTTP/3 own the protocol streams
 
 Enable `http3 = true` and change both ALPN lists to `h3`. The request, response and router

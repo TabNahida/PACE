@@ -23,6 +23,25 @@
 #include <system_error>
 #include <utility>
 
+namespace pace::udp
+{
+struct send_test_access
+{
+    // Hold the same permit as a send suspended in the socket backend.
+    static void hold(socket& port)
+    {
+        REQUIRE_FALSE(port.sending_);
+        port.sending_ = true;
+    }
+
+    static void release(socket& port)
+    {
+        port.sending_ = false;
+        port.senders_->notify();
+    }
+};
+} // namespace pace::udp
+
 namespace
 {
 using namespace std::chrono_literals;
@@ -693,7 +712,7 @@ struct paced_test_writer
 
     pace::reactor_signal gate;
     std::vector<std::size_t> sent;
-    bool blocked{}, entered{}, reject{};
+    bool blocked{}, entered{}, reject{}, cancel{};
 
     pace::task<std::size_t> send(std::size_t size)
     {
@@ -701,6 +720,10 @@ struct paced_test_writer
         while (blocked)
         {
             co_await gate.wait();
+        }
+        if (std::exchange(cancel, false))
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
         }
         if (std::exchange(reject, false))
         {
@@ -718,14 +741,14 @@ struct paced_test_connection
     std::shared_ptr<quic::native::engine> owner;
     std::shared_ptr<quic::native::connection_state> state;
 
-    explicit paced_test_connection(pace::io_context& io)
+    explicit paced_test_connection(pace::io_context& io, std::optional<quic::io::injected> adapter = {})
         : writer(std::make_shared<paced_test_writer>(io))
     {
         using namespace quic::native;
         auto config = std::make_shared<configuration>(pace::tls::config{}, role::client);
         auto factory = quic::engine_access::factory<paced_test_policies>(
             [] { return quic::cid::random{}; },
-            quic::io::injected{
+            adapter ? std::move(*adapter) : quic::io::injected{
                 {"127.0.0.1", 25001},
                 [output = writer](auto bytes, auto, auto) { return output->send(bytes.size()); },
                 false,
@@ -758,6 +781,18 @@ struct paced_test_connection
         writer->blocked = false;
         writer->gate.notify();
         owner->close();
+    }
+
+    quic::native::multipath_route& add_path(const quic::native::socket_binding& socket)
+    {
+        auto& path = state->paths[1];
+        path.controller = owner->policies.path();
+        path.validation.socket = socket;
+        path.validation.validated = true;
+        path.validation.peer = state->peer;
+        path.peer_ids[0].id = state->destination;
+        path.recovery.pmtu.state = quic::native::mtu_discovery::phase::complete;
+        return path;
     }
 
     fixed_rate& controller()
@@ -798,7 +833,7 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
                 co_await io.yield();
             }
             // The active write has left the deque. A later flush has fresh time credit.
-            CHECK(test.owner->output.size() == 7);
+            CHECK(test.owner->port.output->packets.size() == 7);
             c.next_send = {};
             c.flush<false>();
             CHECK(s.pending.size() == 10);
@@ -806,7 +841,7 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
             CHECK(test.writer->sent.empty());
             test.writer->blocked = false;
             test.writer->gate.notify();
-            while (!s.pending.empty() || test.owner->writing)
+            while (!s.pending.empty() || test.owner->port.output->writing)
             {
                 co_await io.yield();
             }
@@ -825,7 +860,7 @@ TEST_CASE("a full QUIC output queue retains the frame without charging flight or
             auto& c = *test.state;
             auto& s = c.space(kind::application);
             auto content = test.pending(kind::application, 1200);
-            test.owner->output.resize(engine::output_limit);
+            test.owner->port.output->packets.resize(socket_output::limit);
             const auto deadline = c.next_send;
             c.flush<false>();
             REQUIRE(s.pending.size() == 1);
@@ -834,8 +869,8 @@ TEST_CASE("a full QUIC output queue retains the frame without charging flight or
             CHECK(c.flight == 0);
             CHECK(c.next_send == deadline);
             CHECK(c.sent_bytes == 0);
-            test.owner->output.clear();
-            test.owner->output_available();
+            test.owner->port.output->packets.clear();
+            test.owner->port.output->available();
             while (test.writer->sent.empty())
             {
                 co_await io.yield();
@@ -877,7 +912,7 @@ TEST_CASE("QUIC releases flight and requeues reliable data rejected by the write
             {
                 c.pmtu.current = base_mtu;
             }
-            while (test.owner->writing)
+            while (test.owner->port.output->writing)
             {
                 co_await io.yield();
             }
@@ -930,8 +965,8 @@ TEST_CASE("QUIC checks the protected size of a packet carrying a piggybacked ACK
     test.controller().window = 2400;
     test.pending(kind::application, 1120);
     c.flush<false>();
-    REQUIRE(test.owner->output.size() == 1);
-    CHECK(test.owner->output.front().data.size() == 1149);
+    REQUIRE(test.owner->port.output->packets.size() == 1);
+    CHECK(test.owner->port.output->packets.front().data.size() == 1149);
     CHECK(c.in_flight() <= 2400);
     CHECK(s.ack_at != never);
 }
@@ -956,14 +991,359 @@ TEST_CASE("QUIC applies Handshake PTO credit only to the selected probe")
     c.flight = test.controller().window;
     c.next_send = clock::now() + 1s;
     c.timeout<false>();
-    REQUIRE(test.owner->output.size() == 1);
-    CHECK(quic::wire::inspect(test.owner->output.front().data, 8).type == kind::handshake);
+    REQUIRE(test.owner->port.output->packets.size() == 1);
+    CHECK(quic::wire::inspect(test.owner->port.output->packets.front().data, 8).type == kind::handshake);
     REQUIRE(handshake.sent.contains(1));
     CHECK(handshake.sent.at(1).content == selected);
     REQUIRE(initial.pending.size() == 1);
     CHECK(initial.pending.front() == first);
     REQUIRE(handshake.pending.size() == 1);
     CHECK(handshake.pending.front() == unrelated);
+}
+
+TEST_CASE("QUIC sends a cross-space Initial PTO probe before the Handshake probe")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    for (auto level : {kind::initial, kind::handshake})
+    {
+        auto frame = test.pending(level, 100, 6);
+        auto& space = c.space(level);
+        space.pending.clear();
+        frame->queued = false;
+        frame->latest_packet = 0;
+        space.next = 1;
+        space.last_sent = level == kind::initial ? clock::now() - 2s : clock::now();
+        space.sent[0] = {.content = frame, .time = space.last_sent, .size = 150};
+    }
+    c.flight = 300;
+    c.timeout<false>();
+    const auto& packets = c.primary_port().output->packets;
+    REQUIRE(packets.size() == 2);
+    CHECK(packets[0].quic->level == kind::initial);
+    CHECK(packets[1].quic->level == kind::handshake);
+}
+
+TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io), replacement(io);
+            const auto original = test.owner->port;
+            auto& c = *test.state;
+            test.writer->blocked = true;
+            REQUIRE(test.owner->send(c.peer, buffer(100)));
+            REQUIRE(test.owner->send(c.peer, buffer(200)));
+            while (!test.writer->entered)
+            {
+                co_await io.yield();
+            }
+
+            c.candidate = std::make_shared<path_validation>();
+            c.candidate->socket = replacement.owner->port;
+            c.candidate->peer = c.peer;
+            test.owner->alternate = c.candidate->socket;
+            c.activate_path();
+            test.writer->cancel = true;
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+            while (original.output->writing || test.owner->port.output->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(test.owner->open);
+            CHECK(std::ranges::find(replacement.writer->sent, 200) == replacement.writer->sent.end());
+            CHECK(test.writer->sent.empty());
+            REQUIRE(test.owner->send(c.peer, buffer(300)));
+            while (test.owner->port.output->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(std::ranges::find(replacement.writer->sent, 300) != replacement.writer->sent.end());
+        }
+    );
+}
+
+TEST_CASE("QUIC retains a selected PTO probe until admission opens")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto level = kind::handshake;
+    SUBCASE("full output queue")
+    {
+        c.primary_port().output->packets.resize(socket_output::limit);
+    }
+    SUBCASE("full paced batch")
+    {
+        level = kind::application;
+        c.confirmed = true;
+        c.pmtu.state = mtu_discovery::phase::complete;
+        c.queued_bytes = pacing_burst;
+    }
+    SUBCASE("local retry delay")
+    {
+        c.send_retry_at = clock::now() + 1s;
+    }
+    auto selected = test.pending(level, 100, 6);
+    auto unrelated = test.pending(level, 100, 6);
+    auto& s = c.space(level);
+    s.pending.pop_front();
+    selected->queued = false;
+    selected->latest_packet = 0;
+    s.next = 1;
+    s.last_sent = clock::now() - 2s;
+    s.sent[0] = {.content = selected, .time = s.last_sent, .size = 150};
+    c.flight = test.controller().window;
+    c.timeout<false>();
+    CHECK(c.backoff == 0);
+    REQUIRE(c.pending_pto);
+    CHECK(c.pending_pto->probes[0].second == selected);
+    CHECK(s.sent.size() == 1);
+
+    c.primary_port().output->packets.clear();
+    c.primary_port().output->available();
+    c.queued_bytes = 0;
+    c.batch_blocked = false;
+    c.send_retry_at = clock::now() - 1ms;
+    c.flush<false>();
+    CHECK(c.backoff == 1);
+    CHECK_FALSE(c.pending_pto);
+    REQUIRE(s.sent.contains(1));
+    CHECK(s.sent.at(1).content == selected);
+    REQUIRE(s.pending.size() == 1);
+    CHECK(s.pending.front() == unrelated);
+}
+
+TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& path = test.add_path(test.owner->port);
+    auto& s = path.packets;
+    s.next = 1;
+    path.recovery.flight = 30;
+    s.last_sent = clock::now() - 20s;
+    s.sent[0] = {.content = std::make_shared<transmission>(), .time = s.last_sent, .size = 30};
+    for (unsigned admitted = 0; admitted < 3; ++admitted)
+    {
+        test.owner->port.output->packets.resize(socket_output::limit);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            s.last_sent = clock::now() - 20s;
+            c.timeout<false>();
+            REQUIRE(c.usable(1));
+            CHECK(path.recovery.backoff == admitted);
+        }
+        test.owner->port.output->packets.clear();
+        test.owner->port.output->available();
+        c.flush<false>();
+        CHECK(path.recovery.backoff == admitted + 1);
+        CHECK(s.next == admitted + 2);
+    }
+    s.last_sent = clock::now() - 20s;
+    c.timeout<false>();
+    CHECK_FALSE(c.usable(1));
+}
+
+TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = true;
+    c.pmtu.state = mtu_discovery::phase::complete;
+    auto stopped = std::make_shared<stream_buffer>();
+    auto live = std::make_shared<stream_buffer>();
+    stopped->id = 0;
+    live->id = 4;
+    c.streams[stopped->id] = stopped;
+    c.streams[live->id] = live;
+    stopped->total = live->total = 1;
+    c.buffered_send = 2;
+    auto first = c.enqueue(kind::application, control({0x0a, 0, 1, 'a'}), stopped, 1);
+    auto second = c.enqueue(kind::application, control({0x0a, 4, 1, 'b'}), live, 1);
+    c.flush<false>();
+    auto& s = c.space(kind::application);
+    REQUIRE(s.sent.size() == 1);
+    REQUIRE(s.sent.at(0).content->parts.size() == 2);
+    c.handle<false>(kind::application, quic::wire::frame{.type = 5, .id = 0});
+    REQUIRE(stopped->send_reset);
+    REQUIRE(first->done);
+    test.controller().window = c.flight;
+    s.last_sent = clock::now() - 2s;
+    c.timeout<false>();
+    REQUIRE(s.sent.contains(1));
+    const auto& probe = s.sent.at(1).content;
+    CHECK(probe->data == second->data);
+    REQUIRE(probe->parts.size() == 1);
+    CHECK(probe->parts.front() == second);
+}
+
+TEST_CASE("client Initial output is invalidated at the first completed Handshake write")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            pace::udp::socket sink(io, {"127.0.0.1", 0});
+            bool suspended = false;
+            SUBCASE("an Initial ACK queues behind a suspended Handshake")
+            {
+                suspended = true;
+            }
+            SUBCASE("both packets are available to the native writer")
+            {
+                auto sockets = quic::engine_access::factory<quic::default_policies>();
+                test.owner->port = sockets.socket(io, {"127.0.0.1", 0});
+                c.peer = sink.local_endpoint();
+            }
+            REQUIRE(c.send_packet<false>(kind::handshake, control({1})));
+            const auto handshake_size = c.sent_bytes;
+            if (suspended)
+            {
+                test.writer->blocked = true;
+                while (!test.writer->entered)
+                {
+                    co_await io.yield();
+                }
+            }
+            REQUIRE(c.send_packet<false>(kind::initial, control({2, 0, 0, 0, 0})));
+            REQUIRE(c.sent_bytes > handshake_size);
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+            while (test.owner->port.output->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK_FALSE(c.key(kind::initial).tx);
+            CHECK(c.traffic.packets_sent == 1);
+            CHECK(c.sent_bytes == handshake_size);
+            if (suspended)
+            {
+                CHECK(test.writer->sent.size() == 1);
+            }
+        }
+    );
+}
+
+TEST_CASE("a long QUIC Initial token cannot cause an immediate congestion retry")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.token.resize(1050);
+    auto frame = test.pending(kind::initial, 300, 6);
+    test.controller().window = 1300;
+    c.flush<false>();
+    CHECK(c.space(kind::initial).pending.size() == 1);
+    CHECK(c.expiry > clock::now());
+    test.controller().window = c.pending_packet_size(kind::initial, frame);
+    c.flush<false>();
+    REQUIRE(c.primary_port().output->packets.size() == 1);
+    CHECK(c.primary_port().output->packets.front().data.size() == test.controller().window);
+    CHECK(c.space(kind::initial).pending.empty());
+}
+
+TEST_CASE("QUIC refresh arms a retry that became due after flush deferred output")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    test.add_path(test.owner->port);
+    test.pending(kind::application, 50);
+    c.application_send_at = never;
+    c.send_retry_at = clock::now() - 1ms;
+    c.refresh();
+    CHECK(c.expiry == c.send_retry_at);
+    c.timeout<false>();
+    CHECK(c.send_retry_at == never);
+    CHECK(c.space(kind::application).pending.empty());
+    REQUIRE(c.primary_port().output->packets.size() == 1);
+}
+
+TEST_CASE("a blocked QUIC binding does not hold back another socket on the engine")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io), extra(io);
+            auto& c = *test.state;
+            const auto& port = extra.owner->port;
+            test.owner->path_sockets.emplace(1, port);
+            test.add_path(port);
+            test.writer->blocked = true;
+            REQUIRE(c.send_on<false>(0, control({1})));
+            while (!test.writer->entered)
+            {
+                co_await io.yield();
+            }
+            SUBCASE("the primary path's paced batch is full")
+            {
+                c.queued_bytes = pacing_burst;
+            }
+            SUBCASE("the primary socket's output queue is full")
+            {
+                test.owner->port.output->packets.resize(socket_output::limit);
+            }
+            test.pending(kind::application, 100);
+            c.flush<false>();
+            co_await io.yield();
+            CHECK(c.space(kind::application).pending.empty());
+            CHECK(test.writer->sent.empty());
+            CHECK(extra.writer->sent.size() == 1);
+            test.owner->port.output->packets.clear();
+            test.owner->port.output->available();
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+        }
+    );
+}
+
+TEST_CASE("QUIC rechecks congestion after waiting to submit a UDP datagram")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket shared(io, {"127.0.0.1", 0}), sink(io, {"127.0.0.1", 0});
+            paced_test_connection test(io, quic::io::injected::share(shared));
+            auto& c = *test.state;
+            c.peer = sink.local_endpoint();
+            auto frame = test.pending(kind::application, 900);
+            pace::udp::send_test_access::hold(shared);
+            c.flush<false>();
+            co_await io.yield();
+            REQUIRE(c.primary_port().output->packets.empty()); // The writer is waiting inside UDP.
+            REQUIRE(c.primary_port().output->writing);
+            test.controller().window = 0;
+            auto ping = std::make_shared<transmission>(transmission{.data = control({1}), .queued = false});
+            REQUIRE(c.send_packet<false>(kind::application, ping->data, ping, nullptr, {}, packet_probe::pto));
+            REQUIRE(c.send_packet<false>(kind::application, control({2, 0, 0, 0, 0})));
+            pace::udp::send_test_access::release(shared);
+            while (c.primary_port().output->writing)
+            {
+                co_await io.yield();
+            }
+            CHECK(c.traffic.packets_sent == 2);
+            CHECK(c.flight == 30);
+            REQUIRE(c.space(kind::application).pending.size() == 1);
+            CHECK(c.space(kind::application).pending.front() == frame);
+        }
+    );
 }
 
 TEST_CASE("native QUIC applies a custom post-authentication pacing rate when packets are lost")
@@ -2655,6 +3035,50 @@ pace::task<void> dispatch_udp(Endpoint& endpoint, pace::udp::socket& socket)
     }
 }
 
+TEST_CASE("shared UDP serializes a suspended application send with QUIC output")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket shared(io, {"127.0.0.1", 0}), sink(io, {"127.0.0.1", 0});
+            paced_test_connection test(io, quic::io::injected::share(shared));
+            auto& c = *test.state;
+            c.peer = sink.local_endpoint();
+            pace::udp::send_test_access::hold(shared);
+            REQUIRE(c.send_packet<false>(kind::application, control({1})));
+            bool application_finished = false;
+            auto application_send = [&]() -> pace::task<void>
+            {
+                co_await shared.send_to(pace::as_bytes("application"), c.peer);
+                application_finished = true;
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(application_send());
+                    co_await io.yield();
+                    CHECK_FALSE(application_finished);
+                    CHECK(c.primary_port().output->writing);
+                    pace::udp::send_test_access::release(shared);
+                    std::array<std::byte, 128> data;
+                    std::array<std::size_t, 2> sizes;
+                    for (auto& size : sizes)
+                    {
+                        const auto packet = co_await sink.receive_from(data);
+                        CHECK(packet.sender.port == shared.local_endpoint().port);
+                        size = packet.size;
+                    }
+                    std::ranges::sort(sizes);
+                    CHECK(sizes == std::array<std::size_t, 2>{11, 30});
+                }
+            );
+            CHECK(application_finished);
+            CHECK(test.owner->open);
+        }
+    );
+}
+
 TEST_CASE("native QUIC shares application-owned UDP ports with a plaintext echo service")
 {
     settings config;
@@ -2662,19 +3086,12 @@ TEST_CASE("native QUIC shares application-owned UDP ports with a plaintext echo 
         [&](pace::io_context& io) -> pace::task<void>
         {
             pace::udp::socket server_port(io, {"127.0.0.1", 0}), client_port(io, {"127.0.0.1", 0});
-            auto adapter = [](pace::udp::socket& port) -> quic::io::injected
-            {
-                return {
-                    port.local_endpoint(),
-                    [&port](auto bytes, auto to, auto) { return port.send_to(bytes, std::move(to)); }
-                };
-            };
             auto server_frames = std::make_shared<framing_counts>();
             auto client_frames = std::make_shared<framing_counts>();
             quic::basic_endpoint<shared_udp_policies>
-                server(io, config.server, adapter(server_port), framed_packets{0x32, server_frames});
+                server(io, config.server, quic::io::injected::share(server_port), framed_packets{0x32, server_frames});
             quic::basic_connection<shared_udp_policies>
-                client(io, config.client, adapter(client_port), framed_packets{0x32, client_frames});
+                client(io, config.client, quic::io::injected::share(client_port), framed_packets{0x32, client_frames});
             auto address = server.local_endpoint();
             CHECK(address.port == server_port.local_endpoint().port);
             co_await pace::with_task_group(
@@ -2819,7 +3236,7 @@ TEST_CASE("native QUIC keeps migration credit for CONNECTION_CLOSE when packet p
         config,
         quic::engine_access::factory<quic::default_policies>()
     );
-    owner->writing = true; // Keep queued packets available for inspection.
+    owner->port.output->writing = true; // Keep queued packets available for inspection.
     connection_state connection(owner);
     connection.address_valid = true;
     connection.candidate = std::make_shared<path_validation>();
@@ -2848,14 +3265,14 @@ TEST_CASE("native QUIC keeps migration credit for CONNECTION_CLOSE when packet p
     }
 
     CHECK(candidate.sent == 0);
-    CHECK(owner->output.empty());
+    CHECK(owner->port.output->packets.empty());
 
     cid.assign(valid_cid.begin(), valid_cid.end());
     tx.emplace(quic::wire::protection::initial(quic::wire::v1, valid_cid, true, direction::encrypt));
     connection.closing = true;
     REQUIRE(connection.send_on<false>(0, control({0x1c, 1, 0, 0})));
-    REQUIRE(owner->output.size() == 1);
-    const auto& packet = owner->output.front();
+    REQUIRE(owner->port.output->packets.size() == 1);
+    const auto& packet = owner->port.output->packets.front();
     CHECK(packet.candidate_path);
     CHECK(same_endpoint(packet.peer, candidate.peer));
     CHECK(candidate.sent == packet.data.size());

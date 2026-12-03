@@ -1,0 +1,36 @@
+{"trial": 1, "variant": "base", "workload": "bulk", "goodput_mib_s": 229.54, "peak_rss_kib": 17024}
+{"trial": 1, "variant": "base", "workload": "latency", "rtt_p50_us": 62.583, "rtt_p99_us": 76.583, "peak_rss_kib": 16624}
+{"trial": 1, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 225.298, "peak_rss_kib": 17744}
+{"trial": 1, "variant": "candidate", "workload": "latency", "rtt_p50_us": 62.667, "rtt_p99_us": 73.875, "peak_rss_kib": 16512}
+{"trial": 2, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 234.293, "peak_rss_kib": 17136}
+{"trial": 2, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.375, "rtt_p99_us": 74.625, "peak_rss_kib": 16496}
+{"trial": 2, "variant": "base", "workload": "bulk", "goodput_mib_s": 223.58, "peak_rss_kib": 17328}
+{"trial": 2, "variant": "base", "workload": "latency", "rtt_p50_us": 62.541, "rtt_p99_us": 77.208, "peak_rss_kib": 16640}
+{"trial": 3, "variant": "base", "workload": "bulk", "goodput_mib_s": 233.479, "peak_rss_kib": 17280}
+{"trial": 3, "variant": "base", "workload": "latency", "rtt_p50_us": 63.917, "rtt_p99_us": 119.166, "peak_rss_kib": 16688}
+{"trial": 3, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 233.506, "peak_rss_kib": 16944}
+{"trial": 3, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.375, "rtt_p99_us": 77.333, "peak_rss_kib": 16528}
+{"trial": 4, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 234.694, "peak_rss_kib": 17072}
+{"trial": 4, "variant": "candidate", "workload": "latency", "rtt_p50_us": 62.625, "rtt_p99_us": 85.459, "peak_rss_kib": 16528}
+{"trial": 4, "variant": "base", "workload": "bulk", "goodput_mib_s": 233.099, "peak_rss_kib": 17328}
+{"trial": 4, "variant": "base", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 76.291, "peak_rss_kib": 16656}
+{"trial": 5, "variant": "base", "workload": "bulk", "goodput_mib_s": 234.939, "peak_rss_kib": 17312}
+{"trial": 5, "variant": "base", "workload": "latency", "rtt_p50_us": 61.459, "rtt_p99_us": 76.333, "peak_rss_kib": 16448}
+{"trial": 5, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 232.995, "peak_rss_kib": 17008}
+{"trial": 5, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.375, "rtt_p99_us": 76.125, "peak_rss_kib": 16400}
+{"trial": 6, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 228.066, "peak_rss_kib": 17088}
+{"trial": 6, "variant": "candidate", "workload": "latency", "rtt_p50_us": 62.667, "rtt_p99_us": 74.291, "peak_rss_kib": 16544}
+{"trial": 6, "variant": "base", "workload": "bulk", "goodput_mib_s": 233.402, "peak_rss_kib": 17312}
+{"trial": 6, "variant": "base", "workload": "latency", "rtt_p50_us": 62.625, "rtt_p99_us": 75.0, "peak_rss_kib": 16672}
+{"trial": 7, "variant": "base", "workload": "bulk", "goodput_mib_s": 230.657, "peak_rss_kib": 17232}
+{"trial": 7, "variant": "base", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 76.042, "peak_rss_kib": 16656}
+{"trial": 7, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 234.484, "peak_rss_kib": 17184}
+{"trial": 7, "variant": "candidate", "workload": "latency", "rtt_p50_us": 62.416, "rtt_p99_us": 76.583, "peak_rss_kib": 16480}
+{"trial": 8, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 208.549, "peak_rss_kib": 17056}
+{"trial": 8, "variant": "candidate", "workload": "latency", "rtt_p50_us": 62.5, "rtt_p99_us": 76.834, "peak_rss_kib": 16480}
+{"trial": 8, "variant": "base", "workload": "bulk", "goodput_mib_s": 235.564, "peak_rss_kib": 17264}
+{"trial": 8, "variant": "base", "workload": "latency", "rtt_p50_us": 62.667, "rtt_p99_us": 78.25, "peak_rss_kib": 16656}
+{"trial": 9, "variant": "base", "workload": "bulk", "goodput_mib_s": 233.559, "peak_rss_kib": 17376}
+{"trial": 9, "variant": "base", "workload": "latency", "rtt_p50_us": 61.417, "rtt_p99_us": 76.833, "peak_rss_kib": 16656}
+{"trial": 9, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 236.846, "peak_rss_kib": 17120}
+{"trial": 9, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.417, "rtt_p99_us": 77.958, "peak_rss_kib": 16496}

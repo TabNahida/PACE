@@ -1,0 +1,17 @@
+OpenSSL release builds. Linux used epoll for the measurements. The native Linux
+binaries were built with io_uring support and run with PACE_IO_BACKEND=epoll.
+
+Source basis
+3043b20e2fb59d9e5cae731d90b1ed7a116cbe2d  baseline
+e264440a4672fd1ecce7ceef47bb04dc7844098a0bfca109c6398cb03f2ec1b2  earlier candidate git diff -- include src (SHA-256)
+c8ec63ec819efefd21d768ed56d3b1f51c27ea2f990df2820eb4c3fdf5cf2f1c  final candidate git diff -- include src (SHA-256)
+3ea97405948ed3e52a9c7a80cb3dc2eb6c3f027d  v0.6.1 with ngtcp2
+
+Binary SHA-256
+93c5213708e199aa55fbe0e28de52d6722eeaa7a5ca99f0c3a2b8cfe363b2d1d  Linux baseline
+af40985c2a379ceb7a8a843f4615df57025e2ca59ef7dbf1bcbb9d0545cf2c1a  Linux candidate before PTO allocation tuning
+0992aa397c597ebdd7a43ba9f17ccc60078f51adfd941bd862d366fa74545c1c  Linux tuned candidate
+5bdf4c51ea5aee55a8425526c321552e52a207649aa47fee0de55b594a350997  Linux v0.6.1
+ef9b6c5adeaa11d63595139b5a370ba4b9afac35fc3f96c07a45ce8b7e28431e  macOS baseline
+e4b0982c33fc38d2727e6df8251902cd8b1b3fe14ac3535e539efaded7380b26  macOS candidate before PTO allocation tuning
+efd72ba4862880031e7cbe124cb1d9dd6fa01235c8b3bc6bcbdc170669883f49  macOS tuned candidate

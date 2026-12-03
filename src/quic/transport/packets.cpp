@@ -10,6 +10,49 @@ bool same(bytes a, bytes b)
     return std::ranges::equal(a, b);
 }
 
+namespace
+{
+struct packet_layout
+{
+    std::size_t prefix, token, body, protected_size, length;
+
+    std::size_t size() const
+    {
+        return prefix + length + protected_size;
+    }
+};
+
+packet_layout layout(kind level, std::size_t dcid, std::size_t scid, std::size_t token, std::size_t body, bool pad)
+{
+    const auto token_size = level == kind::initial ? wire::varint_width(token) + token : 0;
+    const auto prefix = dcid + (level == kind::application ? 1 : 7 + scid) + token_size;
+    constexpr std::size_t protection = 4 + 16; // Packet number and AEAD tag.
+    if (pad && prefix + 2 + protection < base_mtu)
+    {
+        body = std::max(body, base_mtu - prefix - 2 - protection);
+    }
+    const auto protected_size = protection + body;
+    return {
+        prefix,
+        token_size,
+        body,
+        protected_size,
+        level == kind::application ? 0U : wire::varint_width(protected_size)
+    };
+}
+} // namespace
+
+std::size_t connection_state::pending_packet_size(kind level, const item& content) const
+{
+    const auto cid_size = level == kind::application && responding_to_migration()
+                              ? peer_ids.at(candidate->cid).id.size()
+                              : destination.size();
+    const auto size =
+        layout(level, cid_size, source.size(), token.size(), content->data.size(), level == kind::initial).size();
+    // STREAM data is split to the path MTU before admission.
+    return level == kind::application ? std::min(size, send_mtu(0)) : size;
+}
+
 template <bool tracing>
 bool connection_state::send_on(
     std::uint32_t id,
@@ -70,15 +113,6 @@ bool connection_state::send_packet(
     {
         return false;
     }
-    if (!closing && owner->output.size() >= engine::output_limit)
-    {
-        if (!output_blocked)
-        {
-            owner->output_waiters.push_back(weak_from_this());
-            output_blocked = true;
-        }
-        return false;
-    }
     if (!closing && send_retry_at != never && send_retry_at > clock::now())
     {
         return false;
@@ -108,9 +142,29 @@ bool connection_state::send_packet(
         probe = &*responding;
         probe_cid = peer_ids.at(candidate->cid).id;
     }
+    const auto& socket = probe ? probe->socket : primary_port();
+    auto& r = recovery_for(path_id);
+    if (!closing && socket.output->packets.size() >= socket_output::limit)
+    {
+        if (!r.output_blocked)
+        {
+            socket.output->waiters.emplace_back(weak_from_this(), path_id);
+            r.output_blocked = true;
+        }
+        return false;
+    }
     const auto destination_id = probe ? probe_cid : bytes(destination);
-    const auto token_size = level == kind::initial ? wire::varint_width(token.size()) + token.size() : 0;
-    const auto prefix_size = destination_id.size() + (level == kind::application ? 1 : 7 + source.size()) + token_size;
+    const auto packet_size = [&](std::size_t body)
+    {
+        return layout(
+            level,
+            destination_id.size(),
+            source.size(),
+            token.size(),
+            body,
+            level == kind::initial && (!server() || content)
+        );
+    };
 
     buffer piggybacked_ack;
     if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
@@ -118,8 +172,7 @@ bool connection_state::send_packet(
         // Repeat the current ACK with handshake data. Losing an ACK-only datagram
         // must not deprive a peer that received our TLS flight of an RTT sample.
         auto ack = s.ack_frame(clock::now());
-        constexpr std::size_t overhead = 2 + 4 + 16; // length, packet number, AEAD tag
-        const auto with_ack = prefix_size + overhead + payload.size() + ack.size();
+        const auto with_ack = packet_size(payload.size() + ack.size()).size();
         if (with_ack <= base_mtu && (!server() || address_valid || sent_bytes + with_ack <= 3 * received_bytes))
         {
             piggybacked_ack = std::move(ack);
@@ -133,13 +186,11 @@ bool connection_state::send_packet(
         // Carry a pending 1-RTT ACK on outgoing data rather than in a datagram of its own. A DATAGRAM
         // frame without a length runs to the end of the packet, so it never carries one.
         auto ack = s.ack_frame(clock::now(), multipath() ? std::optional<std::uint32_t>(0) : std::nullopt);
-        constexpr std::size_t overhead = 4 + 16; // packet number, AEAD tag
-        if (prefix_size + overhead + payload.size() + ack.size() <= send_mtu(0))
+        if (packet_size(payload.size() + ack.size()).size() <= send_mtu(0))
         {
             piggybacked_ack = std::move(ack);
         }
     }
-    auto& r = recovery_for(path_id);
     const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);
     auto payload_limit = std::numeric_limits<std::uint64_t>::max();
     if (content && purpose != packet_probe::pto)
@@ -148,24 +199,15 @@ bool connection_state::send_packet(
         const auto window = binding.window(binding.controller);
         payload_limit = window - std::min(window, r.in_flight());
     }
-    const auto with_ack = prefix_size + 4 + 16 + payload.size() + piggybacked_ack.size();
-    if (level == kind::application && (with_ack > payload_limit || (paced && with_ack > pacing_burst - r.queued_bytes)))
+    auto plan = packet_size(payload.size() + piggybacked_ack.size());
+    if (!piggybacked_ack.empty()
+        && (plan.size() > payload_limit || (paced && plan.size() > pacing_burst - r.queued_bytes)))
     {
         piggybacked_ack.clear();
+        plan = packet_size(payload.size());
     }
     const bool includes_ack = !piggybacked_ack.empty();
-    auto body_size = payload.size() + piggybacked_ack.size();
-    if (level == kind::initial && (!server() || content))
-    {
-        const auto overhead = prefix_size + 2 + 4 + 16;
-        if (overhead < base_mtu && body_size < base_mtu - overhead)
-        {
-            body_size = base_mtu - overhead;
-        }
-    }
-    const auto protected_size = 4 + body_size + 16;
-    const auto length_size = level == kind::application ? 0U : wire::varint_width(protected_size);
-    const auto size = prefix_size + length_size + protected_size;
+    const auto size = plan.size();
     if (size > payload_limit)
     {
         return false;
@@ -194,7 +236,7 @@ bool connection_state::send_packet(
         level == kind::early ? chosen : version,
         destination_id,
         source,
-        token_size + length_size + protected_size
+        plan.token + plan.length + plan.protected_size
     );
     packet.front() |= 3; // Four packet-number octets leave room for a header-protection sample even for PING.
     if (level == kind::application && sent_phase)
@@ -216,9 +258,9 @@ bool connection_state::send_packet(
     {
         wire::vector(packet, token);
     }
-    if (length_size)
+    if (plan.length)
     {
-        wire::varint(packet, protected_size);
+        wire::varint(packet, plan.protected_size);
     }
     const auto pn = s.next++;
     wire::integer(packet, 4, pn);
@@ -231,7 +273,7 @@ bool connection_state::send_packet(
     {
         if (log)
         {
-            const auto body = bytes(packet).subspan(header_size, body_size);
+            const auto body = bytes(packet).subspan(header_size, plan.body);
             traced_body.assign(body.begin(), body.end());
         }
     }
@@ -245,7 +287,6 @@ bool connection_state::send_packet(
         close_packet = packet;
     }
     auto target = probe ? probe->peer : path.destination(path.state.get(), peer);
-    const auto& socket = probe ? probe->socket : primary_port();
     const auto* source = probe ? probe->source : primary_source(socket);
     std::optional<std::size_t> tuple;
     if constexpr (tracing)
@@ -271,7 +312,8 @@ bool connection_state::send_packet(
         includes_ack ? std::optional<std::uint32_t>(0) : ack_path,
         purpose,
         paced,
-        on_candidate
+        on_candidate,
+        (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu
     };
     bool filtered = false;
     const bool accepted = owner->send(

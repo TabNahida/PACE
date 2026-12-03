@@ -1,4 +1,4 @@
-<!-- source-hash: f3ad8ecd307e -->
+<!-- source-hash: 8a29a8b684be -->
 # 2026 年 12 月原生 QUIC 吞吐量与 HTTP 网关
 
 [English](README.md)
@@ -63,6 +63,32 @@ v0.6.1 的中位数。
 逐数据报、卸载和 macOS 的成对吞吐量比值中位数分别为 1.041、1.078 和 0.962，均达到 0.95。
 Linux 卸载吞吐量中位数为 129.8 MiB/s，高于发布版的 114.4 MiB/s。macOS p99 从 74.7 增至 82.8 µs。
 [Linux 原始试次](raw/paced-send/linux.jsonl) · [macOS 原始试次](raw/paced-send/macos.jsonl) · [Linux 构建信息](raw/paced-send/linux-builds.txt) · [macOS 构建信息](raw/paced-send/macos-builds.txt)
+
+## 与 `3043b20` 对比发送路径评审修复
+
+本次修复沿用入队时记账，每个 UDP 绑定有独立写入器。丢包恢复保留尚未入队的探测包，原生 UDP 在提交数据报前
+复查拥塞窗口。复测沿用上文的 OpenSSL release 构建和测试负载，每对试次交替运行两个版本。变化列按每轮
+比值取中位数。表中的 Linux 试次用 `taskset -c 4` 将两个版本都绑到 CPU 4，macOS 使用默认调度。
+
+| 模式，各 21 对 | 吞吐量 MiB/s，基线 → 本次 | 成对吞吐量变化 | RTT p50 µs，基线 → 本次 | 成对 p50 变化 | RTT p99 µs，基线 → 本次 | 成对 p99 变化 |
+|:--|--:|--:|--:|--:|--:|--:|
+| Linux epoll 逐数据报 | 104.66 → 104.01 | +0.48% | 41.98 → 42.54 | −0.06% | 78.92 → 82.69 | +0.07% |
+| Linux epoll 卸载 | 136.31 → 137.39 | −1.48% | 46.63 → 46.53 | +2.47% | 84.66 → 84.13 | +0.45% |
+| macOS arm64 | 219.02 → 219.37 | −0.16% | 61.33 → 61.33 | 0.00% | 84.71 → 86.63 | +2.60% |
+
+三种模式的吞吐量和两个 RTT 分位数均达到成对 3% 门槛。Linux 卸载达到 137.39 MiB/s，高于同轮
+v0.6.1 的 118.65 MiB/s。
+[Linux 试次](raw/review-fixes/linux-pinned.jsonl) · [macOS 试次](raw/review-fixes/macos.jsonl) ·
+[构建哈希](raw/review-fixes/builds.txt)
+
+优化探测状态分配前，Linux 未绑核的 21 对试次达到吞吐量门槛，逐包 p99 增加 3.42%，卸载 p50／p99
+分别增加 3.86%／3.21%。第一次绑核试次中，逐包 p99 仍增加 3.07%。随后改为仅在需要时分配延后的 PTO
+状态，普通发送跳过探测处理。优化后首次 macOS 测量遇到较高的主机负载，基线降至 142.75 MiB/s，
+成对吞吐量变化为 −6.51%。表中采用本地构建与测试作业结束后复测的数据。
+[早期 Linux 未绑核试次](raw/review-fixes/linux-unpinned.jsonl) ·
+[早期 Linux 绑核试次](raw/review-fixes/linux-before-tuning-pinned.jsonl) ·
+[早期 macOS 试次](raw/review-fixes/macos-before-tuning.jsonl) ·
+[macOS 高负载试次](raw/review-fixes/macos-loaded.jsonl)
 
 ## Linux 性能剖析与包计数
 

@@ -1,0 +1,210 @@
+{"trial": 1, "variant": "release", "workload": "bulk", "goodput_mib_s": 113.586, "peak_rss_kib": 12088}
+{"trial": 1, "variant": "release", "workload": "latency", "rtt_p50_us": 53.502, "rtt_p99_us": 119.641, "peak_rss_kib": 11696}
+{"trial": 1, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 100.826, "peak_rss_kib": 12424}
+{"trial": 1, "variant": "base-single", "workload": "latency", "rtt_p50_us": 42.298, "rtt_p99_us": 90.184, "peak_rss_kib": 11936}
+{"trial": 1, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 95.4576, "peak_rss_kib": 12544}
+{"trial": 1, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 42.335, "rtt_p99_us": 83.386, "peak_rss_kib": 11996}
+{"trial": 1, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 135.62, "peak_rss_kib": 13264}
+{"trial": 1, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 46.994, "rtt_p99_us": 96.203, "peak_rss_kib": 12944}
+{"trial": 1, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 117.223, "peak_rss_kib": 13344}
+{"trial": 1, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 48.899, "rtt_p99_us": 97.093, "peak_rss_kib": 13128}
+{"trial": 2, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 130.569, "peak_rss_kib": 13512}
+{"trial": 2, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 48.202, "rtt_p99_us": 97.495, "peak_rss_kib": 13084}
+{"trial": 2, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 128.196, "peak_rss_kib": 13380}
+{"trial": 2, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 45.476, "rtt_p99_us": 93.807, "peak_rss_kib": 13000}
+{"trial": 2, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 98.2612, "peak_rss_kib": 12576}
+{"trial": 2, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 46.029, "rtt_p99_us": 86.514, "peak_rss_kib": 12176}
+{"trial": 2, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 99.1724, "peak_rss_kib": 12424}
+{"trial": 2, "variant": "base-single", "workload": "latency", "rtt_p50_us": 43.286, "rtt_p99_us": 81.791, "peak_rss_kib": 11920}
+{"trial": 2, "variant": "release", "workload": "bulk", "goodput_mib_s": 117.969, "peak_rss_kib": 12352}
+{"trial": 2, "variant": "release", "workload": "latency", "rtt_p50_us": 56.468, "rtt_p99_us": 125.441, "peak_rss_kib": 11560}
+{"trial": 3, "variant": "release", "workload": "bulk", "goodput_mib_s": 118.081, "peak_rss_kib": 12036}
+{"trial": 3, "variant": "release", "workload": "latency", "rtt_p50_us": 57.821, "rtt_p99_us": 120.742, "peak_rss_kib": 11572}
+{"trial": 3, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 105.01, "peak_rss_kib": 12448}
+{"trial": 3, "variant": "base-single", "workload": "latency", "rtt_p50_us": 45.424, "rtt_p99_us": 96.549, "peak_rss_kib": 12008}
+{"trial": 3, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 104.847, "peak_rss_kib": 12456}
+{"trial": 3, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 40.533, "rtt_p99_us": 93.252, "peak_rss_kib": 12088}
+{"trial": 3, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 134.233, "peak_rss_kib": 13264}
+{"trial": 3, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 52.573, "rtt_p99_us": 103.973, "peak_rss_kib": 12952}
+{"trial": 3, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 120.846, "peak_rss_kib": 13212}
+{"trial": 3, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 43.298, "rtt_p99_us": 90.464, "peak_rss_kib": 13012}
+{"trial": 4, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 131.346, "peak_rss_kib": 13396}
+{"trial": 4, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 41.713, "rtt_p99_us": 89.923, "peak_rss_kib": 12780}
+{"trial": 4, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 117.388, "peak_rss_kib": 13352}
+{"trial": 4, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 40.887, "rtt_p99_us": 81.285, "peak_rss_kib": 12824}
+{"trial": 4, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 102.511, "peak_rss_kib": 12476}
+{"trial": 4, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 44.151, "rtt_p99_us": 92.368, "peak_rss_kib": 11904}
+{"trial": 4, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 99.4732, "peak_rss_kib": 12520}
+{"trial": 4, "variant": "base-single", "workload": "latency", "rtt_p50_us": 41.391, "rtt_p99_us": 77.87, "peak_rss_kib": 12036}
+{"trial": 4, "variant": "release", "workload": "bulk", "goodput_mib_s": 116.774, "peak_rss_kib": 12172}
+{"trial": 4, "variant": "release", "workload": "latency", "rtt_p50_us": 53.391, "rtt_p99_us": 125.498, "peak_rss_kib": 11708}
+{"trial": 5, "variant": "release", "workload": "bulk", "goodput_mib_s": 119.723, "peak_rss_kib": 12228}
+{"trial": 5, "variant": "release", "workload": "latency", "rtt_p50_us": 58.189, "rtt_p99_us": 129.529, "peak_rss_kib": 11480}
+{"trial": 5, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 101.586, "peak_rss_kib": 12432}
+{"trial": 5, "variant": "base-single", "workload": "latency", "rtt_p50_us": 40.648, "rtt_p99_us": 96.976, "peak_rss_kib": 12048}
+{"trial": 5, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 94.8803, "peak_rss_kib": 12560}
+{"trial": 5, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 40.913, "rtt_p99_us": 102.012, "peak_rss_kib": 12140}
+{"trial": 5, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 131.213, "peak_rss_kib": 13272}
+{"trial": 5, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 44.003, "rtt_p99_us": 93.446, "peak_rss_kib": 12864}
+{"trial": 5, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 125.327, "peak_rss_kib": 13328}
+{"trial": 5, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 42.886, "rtt_p99_us": 84.966, "peak_rss_kib": 12936}
+{"trial": 6, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 135.56, "peak_rss_kib": 13252}
+{"trial": 6, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 45.0, "rtt_p99_us": 95.896, "peak_rss_kib": 12984}
+{"trial": 6, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 140.087, "peak_rss_kib": 13456}
+{"trial": 6, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 44.148, "rtt_p99_us": 85.215, "peak_rss_kib": 12908}
+{"trial": 6, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 103.091, "peak_rss_kib": 12360}
+{"trial": 6, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 45.343, "rtt_p99_us": 96.851, "peak_rss_kib": 11844}
+{"trial": 6, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 105.286, "peak_rss_kib": 12468}
+{"trial": 6, "variant": "base-single", "workload": "latency", "rtt_p50_us": 44.737, "rtt_p99_us": 93.645, "peak_rss_kib": 12084}
+{"trial": 6, "variant": "release", "workload": "bulk", "goodput_mib_s": 111.706, "peak_rss_kib": 11996}
+{"trial": 6, "variant": "release", "workload": "latency", "rtt_p50_us": 51.898, "rtt_p99_us": 134.107, "peak_rss_kib": 11620}
+{"trial": 7, "variant": "release", "workload": "bulk", "goodput_mib_s": 111.529, "peak_rss_kib": 12144}
+{"trial": 7, "variant": "release", "workload": "latency", "rtt_p50_us": 56.311, "rtt_p99_us": 124.347, "peak_rss_kib": 11708}
+{"trial": 7, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 104.492, "peak_rss_kib": 12388}
+{"trial": 7, "variant": "base-single", "workload": "latency", "rtt_p50_us": 41.677, "rtt_p99_us": 82.408, "peak_rss_kib": 12152}
+{"trial": 7, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 103.39, "peak_rss_kib": 12480}
+{"trial": 7, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 40.578, "rtt_p99_us": 91.461, "peak_rss_kib": 12068}
+{"trial": 7, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 122.467, "peak_rss_kib": 13232}
+{"trial": 7, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 42.988, "rtt_p99_us": 81.294, "peak_rss_kib": 12876}
+{"trial": 7, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 132.063, "peak_rss_kib": 13516}
+{"trial": 7, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 47.064, "rtt_p99_us": 95.057, "peak_rss_kib": 13160}
+{"trial": 8, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 139.707, "peak_rss_kib": 13300}
+{"trial": 8, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 50.337, "rtt_p99_us": 98.546, "peak_rss_kib": 13024}
+{"trial": 8, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 139.437, "peak_rss_kib": 13356}
+{"trial": 8, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 43.638, "rtt_p99_us": 95.477, "peak_rss_kib": 13032}
+{"trial": 8, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 100.408, "peak_rss_kib": 12336}
+{"trial": 8, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 38.47, "rtt_p99_us": 73.361, "peak_rss_kib": 12056}
+{"trial": 8, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 102.421, "peak_rss_kib": 12476}
+{"trial": 8, "variant": "base-single", "workload": "latency", "rtt_p50_us": 46.155, "rtt_p99_us": 95.564, "peak_rss_kib": 11996}
+{"trial": 8, "variant": "release", "workload": "bulk", "goodput_mib_s": 112.154, "peak_rss_kib": 12072}
+{"trial": 8, "variant": "release", "workload": "latency", "rtt_p50_us": 52.599, "rtt_p99_us": 114.922, "peak_rss_kib": 11476}
+{"trial": 9, "variant": "release", "workload": "bulk", "goodput_mib_s": 120.726, "peak_rss_kib": 11936}
+{"trial": 9, "variant": "release", "workload": "latency", "rtt_p50_us": 59.717, "rtt_p99_us": 125.729, "peak_rss_kib": 11544}
+{"trial": 9, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 101.441, "peak_rss_kib": 12432}
+{"trial": 9, "variant": "base-single", "workload": "latency", "rtt_p50_us": 39.963, "rtt_p99_us": 80.398, "peak_rss_kib": 11984}
+{"trial": 9, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 103.599, "peak_rss_kib": 12668}
+{"trial": 9, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 41.95, "rtt_p99_us": 97.336, "peak_rss_kib": 12108}
+{"trial": 9, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 131.266, "peak_rss_kib": 13292}
+{"trial": 9, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 46.822, "rtt_p99_us": 110.095, "peak_rss_kib": 12928}
+{"trial": 9, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 125.605, "peak_rss_kib": 13416}
+{"trial": 9, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 48.545, "rtt_p99_us": 99.423, "peak_rss_kib": 12904}
+{"trial": 10, "variant": "release", "workload": "bulk", "goodput_mib_s": 112.517, "peak_rss_kib": 12124}
+{"trial": 10, "variant": "release", "workload": "latency", "rtt_p50_us": 57.465, "rtt_p99_us": 138.419, "peak_rss_kib": 11720}
+{"trial": 10, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 131.768, "peak_rss_kib": 13176}
+{"trial": 10, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 42.699, "rtt_p99_us": 108.316, "peak_rss_kib": 12792}
+{"trial": 10, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 135.807, "peak_rss_kib": 13364}
+{"trial": 10, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 43.72, "rtt_p99_us": 95.151, "peak_rss_kib": 12992}
+{"trial": 10, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 100.811, "peak_rss_kib": 12296}
+{"trial": 10, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 37.65, "rtt_p99_us": 84.715, "peak_rss_kib": 12008}
+{"trial": 10, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 104.043, "peak_rss_kib": 12420}
+{"trial": 10, "variant": "base-single", "workload": "latency", "rtt_p50_us": 39.587, "rtt_p99_us": 74.289, "peak_rss_kib": 12140}
+{"trial": 11, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 104.698, "peak_rss_kib": 12508}
+{"trial": 11, "variant": "base-single", "workload": "latency", "rtt_p50_us": 38.892, "rtt_p99_us": 87.246, "peak_rss_kib": 12124}
+{"trial": 11, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 104.006, "peak_rss_kib": 12396}
+{"trial": 11, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 39.712, "rtt_p99_us": 75.807, "peak_rss_kib": 12056}
+{"trial": 11, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 122.576, "peak_rss_kib": 13352}
+{"trial": 11, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 42.511, "rtt_p99_us": 91.495, "peak_rss_kib": 13036}
+{"trial": 11, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 134.085, "peak_rss_kib": 13376}
+{"trial": 11, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 44.204, "rtt_p99_us": 91.662, "peak_rss_kib": 13016}
+{"trial": 11, "variant": "release", "workload": "bulk", "goodput_mib_s": 115.37, "peak_rss_kib": 12120}
+{"trial": 11, "variant": "release", "workload": "latency", "rtt_p50_us": 49.408, "rtt_p99_us": 105.808, "peak_rss_kib": 11520}
+{"trial": 12, "variant": "release", "workload": "bulk", "goodput_mib_s": 119.868, "peak_rss_kib": 12088}
+{"trial": 12, "variant": "release", "workload": "latency", "rtt_p50_us": 50.216, "rtt_p99_us": 116.109, "peak_rss_kib": 11580}
+{"trial": 12, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 119.256, "peak_rss_kib": 13300}
+{"trial": 12, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 43.085, "rtt_p99_us": 90.583, "peak_rss_kib": 13012}
+{"trial": 12, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 133.045, "peak_rss_kib": 13448}
+{"trial": 12, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 46.252, "rtt_p99_us": 102.783, "peak_rss_kib": 12944}
+{"trial": 12, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 104.791, "peak_rss_kib": 12568}
+{"trial": 12, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 43.021, "rtt_p99_us": 93.826, "peak_rss_kib": 12172}
+{"trial": 12, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 105.686, "peak_rss_kib": 12356}
+{"trial": 12, "variant": "base-single", "workload": "latency", "rtt_p50_us": 42.559, "rtt_p99_us": 92.878, "peak_rss_kib": 11976}
+{"trial": 13, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 99.746, "peak_rss_kib": 12424}
+{"trial": 13, "variant": "base-single", "workload": "latency", "rtt_p50_us": 44.13, "rtt_p99_us": 95.265, "peak_rss_kib": 12028}
+{"trial": 13, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 96.6323, "peak_rss_kib": 12408}
+{"trial": 13, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 42.197, "rtt_p99_us": 97.592, "peak_rss_kib": 12160}
+{"trial": 13, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 129.763, "peak_rss_kib": 13364}
+{"trial": 13, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 50.027, "rtt_p99_us": 113.276, "peak_rss_kib": 12952}
+{"trial": 13, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 136.691, "peak_rss_kib": 13408}
+{"trial": 13, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 46.255, "rtt_p99_us": 100.888, "peak_rss_kib": 12948}
+{"trial": 13, "variant": "release", "workload": "bulk", "goodput_mib_s": 118.804, "peak_rss_kib": 12120}
+{"trial": 13, "variant": "release", "workload": "latency", "rtt_p50_us": 54.695, "rtt_p99_us": 142.314, "peak_rss_kib": 11360}
+{"trial": 14, "variant": "release", "workload": "bulk", "goodput_mib_s": 119.816, "peak_rss_kib": 12324}
+{"trial": 14, "variant": "release", "workload": "latency", "rtt_p50_us": 52.844, "rtt_p99_us": 105.612, "peak_rss_kib": 11624}
+{"trial": 14, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 129.812, "peak_rss_kib": 13428}
+{"trial": 14, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 43.229, "rtt_p99_us": 87.339, "peak_rss_kib": 12980}
+{"trial": 14, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 123.749, "peak_rss_kib": 13424}
+{"trial": 14, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 42.832, "rtt_p99_us": 82.239, "peak_rss_kib": 12892}
+{"trial": 14, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 106.114, "peak_rss_kib": 12468}
+{"trial": 14, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 39.18, "rtt_p99_us": 79.639, "peak_rss_kib": 12112}
+{"trial": 14, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 104.765, "peak_rss_kib": 12320}
+{"trial": 14, "variant": "base-single", "workload": "latency", "rtt_p50_us": 39.625, "rtt_p99_us": 84.014, "peak_rss_kib": 12064}
+{"trial": 15, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 88.5499, "peak_rss_kib": 12428}
+{"trial": 15, "variant": "base-single", "workload": "latency", "rtt_p50_us": 40.236, "rtt_p99_us": 80.455, "peak_rss_kib": 12068}
+{"trial": 15, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 104.163, "peak_rss_kib": 12488}
+{"trial": 15, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 43.41, "rtt_p99_us": 96.431, "peak_rss_kib": 11880}
+{"trial": 15, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 140.695, "peak_rss_kib": 13188}
+{"trial": 15, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 41.781, "rtt_p99_us": 97.225, "peak_rss_kib": 12928}
+{"trial": 15, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 134.344, "peak_rss_kib": 13444}
+{"trial": 15, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 46.138, "rtt_p99_us": 113.49, "peak_rss_kib": 12912}
+{"trial": 15, "variant": "release", "workload": "bulk", "goodput_mib_s": 118.422, "peak_rss_kib": 12072}
+{"trial": 15, "variant": "release", "workload": "latency", "rtt_p50_us": 50.139, "rtt_p99_us": 109.373, "peak_rss_kib": 11580}
+{"trial": 16, "variant": "release", "workload": "bulk", "goodput_mib_s": 117.528, "peak_rss_kib": 11956}
+{"trial": 16, "variant": "release", "workload": "latency", "rtt_p50_us": 51.336, "rtt_p99_us": 115.757, "peak_rss_kib": 11604}
+{"trial": 16, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 140.679, "peak_rss_kib": 13504}
+{"trial": 16, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 51.085, "rtt_p99_us": 155.911, "peak_rss_kib": 12932}
+{"trial": 16, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 130.235, "peak_rss_kib": 13388}
+{"trial": 16, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 43.951, "rtt_p99_us": 83.377, "peak_rss_kib": 12860}
+{"trial": 16, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 104.979, "peak_rss_kib": 12580}
+{"trial": 16, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 38.085, "rtt_p99_us": 86.634, "peak_rss_kib": 11888}
+{"trial": 16, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 100.332, "peak_rss_kib": 12488}
+{"trial": 16, "variant": "base-single", "workload": "latency", "rtt_p50_us": 41.941, "rtt_p99_us": 93.405, "peak_rss_kib": 11928}
+{"trial": 17, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 103.379, "peak_rss_kib": 12308}
+{"trial": 17, "variant": "base-single", "workload": "latency", "rtt_p50_us": 39.378, "rtt_p99_us": 74.61, "peak_rss_kib": 12004}
+{"trial": 17, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 99.7087, "peak_rss_kib": 12656}
+{"trial": 17, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 39.61, "rtt_p99_us": 75.399, "peak_rss_kib": 12156}
+{"trial": 17, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 132.798, "peak_rss_kib": 13328}
+{"trial": 17, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 44.748, "rtt_p99_us": 92.543, "peak_rss_kib": 12876}
+{"trial": 17, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 136.815, "peak_rss_kib": 13384}
+{"trial": 17, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 52.479, "rtt_p99_us": 103.403, "peak_rss_kib": 13136}
+{"trial": 17, "variant": "release", "workload": "bulk", "goodput_mib_s": 113.942, "peak_rss_kib": 12048}
+{"trial": 17, "variant": "release", "workload": "latency", "rtt_p50_us": 53.844, "rtt_p99_us": 116.153, "peak_rss_kib": 11652}
+{"trial": 18, "variant": "release", "workload": "bulk", "goodput_mib_s": 111.225, "peak_rss_kib": 11936}
+{"trial": 18, "variant": "release", "workload": "latency", "rtt_p50_us": 56.067, "rtt_p99_us": 117.738, "peak_rss_kib": 11568}
+{"trial": 18, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 129.622, "peak_rss_kib": 13264}
+{"trial": 18, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 46.534, "rtt_p99_us": 93.74, "peak_rss_kib": 12952}
+{"trial": 18, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 132.215, "peak_rss_kib": 13300}
+{"trial": 18, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 44.805, "rtt_p99_us": 84.048, "peak_rss_kib": 12832}
+{"trial": 18, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 101.725, "peak_rss_kib": 12548}
+{"trial": 18, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 45.102, "rtt_p99_us": 93.545, "peak_rss_kib": 11984}
+{"trial": 18, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 100.017, "peak_rss_kib": 12568}
+{"trial": 18, "variant": "base-single", "workload": "latency", "rtt_p50_us": 39.791, "rtt_p99_us": 82.848, "peak_rss_kib": 11996}
+{"trial": 19, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 100.398, "peak_rss_kib": 12484}
+{"trial": 19, "variant": "base-single", "workload": "latency", "rtt_p50_us": 43.132, "rtt_p99_us": 92.382, "peak_rss_kib": 12024}
+{"trial": 19, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 101.349, "peak_rss_kib": 12428}
+{"trial": 19, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 40.152, "rtt_p99_us": 85.829, "peak_rss_kib": 12172}
+{"trial": 19, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 126.486, "peak_rss_kib": 13388}
+{"trial": 19, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 43.24, "rtt_p99_us": 97.79, "peak_rss_kib": 13068}
+{"trial": 19, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 142.795, "peak_rss_kib": 13264}
+{"trial": 19, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 47.039, "rtt_p99_us": 85.248, "peak_rss_kib": 12800}
+{"trial": 19, "variant": "release", "workload": "bulk", "goodput_mib_s": 115.232, "peak_rss_kib": 12004}
+{"trial": 19, "variant": "release", "workload": "latency", "rtt_p50_us": 58.383, "rtt_p99_us": 125.261, "peak_rss_kib": 11596}
+{"trial": 20, "variant": "release", "workload": "bulk", "goodput_mib_s": 118.716, "peak_rss_kib": 12120}
+{"trial": 20, "variant": "release", "workload": "latency", "rtt_p50_us": 56.779, "rtt_p99_us": 125.705, "peak_rss_kib": 11736}
+{"trial": 20, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 125.407, "peak_rss_kib": 13500}
+{"trial": 20, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 50.238, "rtt_p99_us": 89.767, "peak_rss_kib": 13044}
+{"trial": 20, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 139.003, "peak_rss_kib": 13248}
+{"trial": 20, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 45.453, "rtt_p99_us": 86.98, "peak_rss_kib": 13140}
+{"trial": 20, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 100.843, "peak_rss_kib": 12280}
+{"trial": 20, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 44.481, "rtt_p99_us": 86.32, "peak_rss_kib": 12136}
+{"trial": 20, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 101.226, "peak_rss_kib": 12356}
+{"trial": 20, "variant": "base-single", "workload": "latency", "rtt_p50_us": 42.181, "rtt_p99_us": 82.733, "peak_rss_kib": 12088}
+{"trial": 21, "variant": "base-single", "workload": "bulk", "goodput_mib_s": 100.174, "peak_rss_kib": 12468}
+{"trial": 21, "variant": "base-single", "workload": "latency", "rtt_p50_us": 37.957, "rtt_p99_us": 73.958, "peak_rss_kib": 12028}
+{"trial": 21, "variant": "candidate-single", "workload": "bulk", "goodput_mib_s": 101.212, "peak_rss_kib": 12596}
+{"trial": 21, "variant": "candidate-single", "workload": "latency", "rtt_p50_us": 41.204, "rtt_p99_us": 94.246, "peak_rss_kib": 12064}
+{"trial": 21, "variant": "base-offload", "workload": "bulk", "goodput_mib_s": 123.31, "peak_rss_kib": 13436}
+{"trial": 21, "variant": "base-offload", "workload": "latency", "rtt_p50_us": 47.51, "rtt_p99_us": 96.914, "peak_rss_kib": 13072}
+{"trial": 21, "variant": "candidate-offload", "workload": "bulk", "goodput_mib_s": 133.929, "peak_rss_kib": 13384}
+{"trial": 21, "variant": "candidate-offload", "workload": "latency", "rtt_p50_us": 47.064, "rtt_p99_us": 88.77, "peak_rss_kib": 12764}
+{"trial": 21, "variant": "release", "workload": "bulk", "goodput_mib_s": 101.278, "peak_rss_kib": 12100}
+{"trial": 21, "variant": "release", "workload": "latency", "rtt_p50_us": 53.804, "rtt_p99_us": 120.244, "peak_rss_kib": 11488}

@@ -326,6 +326,14 @@ struct issued_path_cid
     item announcement;
 };
 
+struct pto_round
+{
+    kind level{};
+    std::array<std::pair<kind, item>, 2> probes;
+    unsigned count{}, next{};
+    bool admitted{};
+};
+
 struct path_recovery
 {
     packet_counts traffic;
@@ -350,8 +358,9 @@ struct path_recovery
     stamp last_delivery = clock::now(), last_delivery_sent = last_delivery, next_send{};
     micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
     std::size_t queued_bytes{};
-    bool batch_blocked{};
+    bool batch_blocked{}, output_blocked{};
     unsigned backoff{};
+    std::unique_ptr<pto_round> pending_pto;
     bool backup{}, local_backup{};
     std::optional<std::size_t> qlog_tuple;
     std::optional<std::uint64_t> status_sequence;
@@ -378,13 +387,11 @@ struct queued_packet
     std::size_t size{};
     std::optional<std::uint32_t> ack_path;
     packet_probe purpose{};
-    bool paced{}, candidate{};
+    bool paced{}, candidate{}, congestion_limited{};
 };
 
 struct outgoing_packet
 {
-    // The primary binding is owned by the engine for the lifetime of its writer.
-    std::optional<socket_binding> via;
     udp::endpoint peer;
     std::optional<udp::packet_info> source;
     buffer data;
@@ -392,6 +399,16 @@ struct outgoing_packet
     std::weak_ptr<connection_state> connection;
     std::uint32_t path_id;
     std::optional<queued_packet> quic;
+};
+
+struct socket_output
+{
+    static constexpr std::size_t limit = 4096;
+    std::deque<outgoing_packet> packets;
+    std::vector<std::pair<std::weak_ptr<connection_state>, std::uint32_t>> waiters;
+    bool writing{};
+
+    void available();
 };
 
 struct engine : std::enable_shared_from_this<engine>
@@ -408,14 +425,10 @@ struct engine : std::enable_shared_from_this<engine>
     std::map<buffer, std::shared_ptr<terminal_route>> terminal;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
     std::deque<std::shared_ptr<connection_state>> pending;
-    static constexpr std::size_t output_limit = 4096;
-    std::deque<outgoing_packet> output;
-    std::vector<std::weak_ptr<connection_state>> output_waiters;
-    void output_available();
     tls::ticket_keys tokens{std::chrono::seconds(30)};
     std::array<std::uint8_t, 32> reset_key{};
     std::size_t cid_length{};
-    bool open = true, accepting{}, writing{}, started{};
+    bool open = true, accepting{}, started{};
     engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory);
     ~engine();
     void close();
@@ -604,12 +617,10 @@ struct connection_state
 
     std::size_t largest_send_mtu() const;
 
-    std::size_t packet_budget(kind level, const item& content) const
-    {
-        return level == kind::application
-                   ? std::clamp(content->data.size() + short_header_budget, base_mtu, send_mtu(0))
-                   : base_mtu;
-    }
+    std::size_t pending_packet_size(kind, const item&) const;
+    void select_pto(kind, std::uint32_t id, bool ping_only);
+    template <bool tracing>
+    void send_pending_pto(std::uint32_t id);
 
     bool fit_application_frame(packet_space&, const item&, std::size_t mtu);
     std::pair<item, std::size_t> bundle(const packet_space&, std::size_t room) const;
@@ -652,9 +663,8 @@ struct connection_state
     receive_window window{connection_window, connection_window};
     stamp idle_since = clock::now(), expiry = never;
     std::uint64_t send_generation{};
-    bool output_blocked{};
     stamp send_retry_at = never;
-    void output_finished(const queued_packet&, std::uint32_t id, bool rejected, bool too_large);
+    void output_finished(const queued_packet&, std::uint32_t id, bool rejected, bool too_large, bool retry = true);
     std::uint64_t received_bytes{}, sent_bytes{};
     bool open = true, queued{}, address_valid{}, connected{}, confirmed{}, early_sent{}, parameters_set{},
          authenticated_packet{};
@@ -755,6 +765,11 @@ struct connection_state
     void send_stream(stream_buffer&, bytes, bool fin, kind level = kind::application);
 
     epoch& key(kind k)
+    {
+        return keys[k == kind::application ? 3 : static_cast<std::size_t>(k)];
+    }
+
+    const epoch& key(kind k) const
     {
         return keys[k == kind::application ? 3 : static_cast<std::size_t>(k)];
     }

@@ -54,10 +54,11 @@ feedback times, RTTs, delivery rate in bytes per second, ECN counters and the ap
 `congestion_window()` returns bytes and `pacing_rate()` returns bytes per second. When multiple 1-RTT frames
 are queued on the primary path, the pacer can accumulate up to 12,000 bytes of send credit. Each path
 can have up to 12,000 bytes of protected 1-RTT data awaiting UDP, including an active write. A normal
-data packet must fit the current congestion window with any bundled ACK. A PTO probe can exceed
-that window for the packet selected by recovery. When the local queue is full, frames stay pending.
-If the writer rejects a packet because of the MTU, the transport releases its in-flight credit and
-queues its reliable frames for repacketization. NewReno is available as `cc::new_reno`. For deterministic
+data packet must fit the current congestion window with any bundled ACK. With PACE UDP sockets and
+`io::injected::share`, PACE checks again before submitting the write, including after a wait for writability. If the window or MTU shrinks while a packet
+is queued, the transport releases its in-flight credit and requeues its reliable frames. ACK-only packets and
+the probes selected by PTO recovery can exceed the window. Recovery keeps a blocked probe selected until
+admission and advances the PTO backoff only when a probe enters the send queue. NewReno is available as `cc::new_reno`. For deterministic
 transport tests, `testing::simulator::send` takes a logical time,
 an owned packet and an optional transit delay. Pass `std::nullopt` to drop a packet and call `receive(now)`
 to collect due packets in delivery order.
@@ -78,6 +79,18 @@ throw `std::length_error`. A peer that disables reception causes sends to report
 
 `connection::statistics()` returns RTTs, congestion window and bytes in flight, pacing rate in bytes
 per second, sent and authenticated received protected packet and byte counts, and packets declared lost.
+
+### Sharing an application-owned UDP socket
+
+Set the endpoint's `packet_io` policy to `pace::quic::io::injected` and pass
+`pace::quic::io::injected::share(socket)` as its port adapter. The application owns the bound socket and runs the
+receive loop on its context. Classify each complete datagram and pass QUIC traffic to `inject()`. Application
+calls to `send_to()`, `send()` and `send_batch()` on that socket share one send permit with QUIC. Both sources
+wait for an in-progress write, including a write waiting for the socket to become writable.
+
+Keep the socket at the same address until the endpoint and its pending operations have finished. When supplying
+a custom `injected::send` callback, coordinate its access with any other producer that writes to the same
+underlying transport. [Sharing a port in the QUIC tutorial](../../tutorial/13-quic-and-http3.md#share-a-udp-port)
 
 ### Connection migration and NAT rebinding
 
@@ -144,7 +157,10 @@ The default `sched::min_rtt` sends STREAM, DATAGRAM and queued 1-RTT control fra
 available path with the lowest smoothed RTT. Each validated path tracks its own packet numbers, RTT,
 congestion window, pacing and loss timer. A matching challenge response supplies its first RTT sample.
 After validation, PACE returns PATH_ACK on the incoming path. Cross-path ACKs acknowledge delivery
-without contributing a same-path RTT sample.
+without contributing a same-path RTT sample. Each local UDP binding has its own send queue and writer, so
+a write suspended on one binding leaves other bindings able to send. Rebinding leaves pending writes tied
+to the socket selected when they were queued. The client invalidates queued Initial packets when its first
+successful Handshake write discards the Initial keys.
 
 Each endpoint chooses its own scheduler. To use primary/backup for both directions, instantiate the client and listener with the same policy.
 

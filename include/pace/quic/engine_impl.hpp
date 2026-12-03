@@ -112,12 +112,53 @@ struct engine_access
                 }
             }
 
+            static task<std::size_t> rejected()
+            {
+                co_return udp::send_check::rejected;
+            }
+
+            task<std::size_t> submit(
+                std::span<const std::byte> data,
+                udp::endpoint to,
+                const udp::packet_info* info,
+                udp::send_check check
+            )
+            {
+                if constexpr (std::is_same_v<packet_io, udp::socket>)
+                {
+                    return udp::send_access::send(socket, data, std::move(to), info, check);
+                }
+                else
+                {
+                    if constexpr (std::is_same_v<packet_io, quic::io::injected>)
+                    {
+                        if (auto* shared = socket.shared_socket())
+                        {
+                            return udp::send_access::send(*shared, data, std::move(to), info, check);
+                        }
+                    }
+                    if (!check.allowed())
+                    {
+                        return rejected();
+                    }
+                    if constexpr (send_ancillary)
+                    {
+                        if (info)
+                        {
+                            return socket.send_to(data, std::move(to), *info);
+                        }
+                    }
+                    return socket.send_to(data, std::move(to));
+                }
+            }
+
             task<std::size_t> send_with_info(
                 std::span<const std::byte> data,
                 udp::endpoint to,
                 bool marked,
                 bool sourced,
-                const udp::packet_info* source
+                const udp::packet_info* source,
+                udp::send_check check
             )
             {
                 if constexpr (send_ancillary)
@@ -133,7 +174,7 @@ struct engine_access
                     }
                     try
                     {
-                        co_return co_await socket.send_to(data, to, std::move(info));
+                        co_return co_await submit(data, to, &info, check);
                     }
                     catch (const std::system_error& e)
                     {
@@ -145,14 +186,15 @@ struct engine_access
                         choose_source = choose_source && !sourced;
                     }
                 }
-                co_return co_await socket.send_to(data, std::move(to));
+                co_return co_await submit(data, std::move(to), nullptr, check);
             }
 
             task<std::size_t> send(
                 std::span<const std::byte> data,
                 udp::endpoint to,
                 bool ect0,
-                const udp::packet_info* source
+                const udp::packet_info* source,
+                udp::send_check check
             )
             {
                 if constexpr (send_ancillary)
@@ -161,10 +203,10 @@ struct engine_access
                     const bool sourced = source && !source->local_address.empty() && choose_source;
                     if (marked || sourced)
                     {
-                        return send_with_info(data, std::move(to), marked, sourced, source);
+                        return send_with_info(data, std::move(to), marked, sourced, source, check);
                     }
                 }
-                return socket.send_to(data, std::move(to));
+                return submit(data, std::move(to), nullptr, check);
             }
 
             [[no_unique_address]] typename P::packet_transform transform;
@@ -362,8 +404,9 @@ struct engine_access
                        std::span<const std::byte> data,
                        udp::endpoint to,
                        bool ect0,
-                       const udp::packet_info* source)
-                    { return static_cast<port*>(p)->send(data, std::move(to), ect0, source); },
+                       const udp::packet_info* source,
+                       udp::send_check check)
+                    { return static_cast<port*>(p)->send(data, std::move(to), ect0, source, check); },
                     [](void* p, crypto::buffer& data)
                     {
                         auto& s = *static_cast<port*>(p);

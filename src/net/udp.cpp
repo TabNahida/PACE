@@ -10,6 +10,7 @@
 #include "net/socket_result.hpp"
 #include "net/udp_batch.hpp"
 #include "net/udp_message.hpp"
+#include "runtime/reactor_signal.hpp"
 #include "runtime/socket_io.hpp"
 
 #if defined(_WIN32)
@@ -36,6 +37,27 @@ namespace pace::udp
 {
 namespace
 {
+struct notify_senders
+{
+    const std::unique_ptr<reactor_signal>& signal;
+
+    explicit notify_senders(const std::unique_ptr<reactor_signal>& signal)
+        : signal(signal)
+    {
+    }
+
+    notify_senders(const notify_senders&) = delete;
+    notify_senders& operator=(const notify_senders&) = delete;
+
+    ~notify_senders()
+    {
+        if (signal)
+        {
+            signal->notify();
+        }
+    }
+};
+
 using net::close_socket;
 using net::interrupted;
 using net::last_socket_error;
@@ -200,6 +222,7 @@ socket::socket(socket&& other) noexcept
     : context_(other.context_)
     , fd_(std::exchange(other.fd_, invalid_socket))
     , adopted_(other.adopted_)
+    , senders_(std::move(other.senders_))
     , coalescing_(other.coalescing_)
     , prefetch_reads_(other.prefetch_reads_)
     , dont_fragment_(other.dont_fragment_)
@@ -218,6 +241,7 @@ socket& socket::operator=(socket&& other) noexcept
         context_ = other.context_;
         fd_ = std::exchange(other.fd_, invalid_socket);
         adopted_ = other.adopted_;
+        senders_ = std::move(other.senders_);
         coalescing_ = other.coalescing_;
         prefetch_reads_ = other.prefetch_reads_;
         dont_fragment_ = other.dont_fragment_;
@@ -377,11 +401,51 @@ task<result<std::size_t>> socket::send_to(
     co_return co_await send_impl<true>(bytes, std::move(destination), &info);
 }
 
+void send_access::share(socket& port)
+{
+    if (!port.senders_)
+    {
+        port.senders_ = std::make_unique<reactor_signal>(*port.context_);
+    }
+}
+
+task<std::size_t> send_access::send(
+    socket& port,
+    std::span<const std::byte> bytes,
+    endpoint destination,
+    const packet_info* info,
+    send_check check
+)
+{
+    return port.send_impl<false>(bytes, std::move(destination), info, check);
+}
+
+task<std::error_code> socket::wait_for_send()
+{
+    while (sending_)
+    {
+        if (auto error = net::socket_state(*context_, fd_, true))
+        {
+            co_return error;
+        }
+        try
+        {
+            co_await senders_->wait();
+        }
+        catch (const std::system_error& e)
+        {
+            co_return e.code();
+        }
+    }
+    co_return net::socket_state(*context_, fd_, true);
+}
+
 template <bool Report>
 task<result_access::value<Report, std::size_t>> socket::send_impl(
     std::span<const std::byte> bytes,
     endpoint destination,
-    const packet_info* info
+    const packet_info* info,
+    send_check check
 )
 {
     if (auto error = net::socket_state(*context_, fd_, true))
@@ -392,6 +456,13 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
     if (bytes.size() > 65507)
     {
         co_return result_access::fail<Report, std::size_t>(std::make_error_code(std::errc::message_size), "UDP sendto");
+    }
+    if (senders_ && sending_)
+    {
+        if (auto error = co_await wait_for_send())
+        {
+            co_return result_access::fail<Report, std::size_t>(error, "UDP send_to");
+        }
     }
     auto target =
         net::parse_socket_address(destination.address, destination.port, destination.family, destination.scope_id);
@@ -410,6 +481,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
             );
         }
     }
+    const notify_senders wake{senders_};
     net::pending_operation guard(sending_, "another UDP operation is pending in this direction");
     family_selected_ = true;
     message_buffer message;
@@ -423,6 +495,10 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         if (auto error = net::socket_state(*context_, fd_, true))
         {
             co_return result_access::fail<Report, std::size_t>(error, "UDP send_to");
+        }
+        if (!check.allowed())
+        {
+            co_return send_check::rejected;
         }
         message.prepare(target, payload, bytes.size(), false);
         socket_io_result completion{.error = {}, .supported = false};
@@ -678,7 +754,15 @@ task<std::size_t> socket::send_batch(std::span<const outgoing_datagram> messages
         header.msg_iovlen = 1;
 #endif
     }
+    if (senders_ && sending_)
+    {
+        if (auto error = co_await wait_for_send())
+        {
+            throw std::system_error(error, "UDP send_batch");
+        }
+    }
     select_family(targets[0].family());
+    const notify_senders wake{senders_};
     net::pending_operation guard(sending_, "another UDP operation is pending in this direction");
     family_selected_ = true;
     for (;;)
