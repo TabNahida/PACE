@@ -16,6 +16,11 @@ export module pace.crypto;
 export namespace pace::crypto
 {
 using ::pace::crypto::aead;
+using ::pace::crypto::aes_block;
+using ::pace::crypto::aes_cbc;
+using ::pace::crypto::blake2s_mac_128;
+using ::pace::crypto::blake2s_mac_256;
+using ::pace::crypto::blake3_derive_key;
 using ::pace::crypto::buffer;
 using ::pace::crypto::bytes;
 using ::pace::crypto::certificate_chain;
@@ -24,16 +29,23 @@ using ::pace::crypto::cipher;
 using ::pace::crypto::credentials;
 using ::pace::crypto::digest;
 using ::pace::crypto::direction;
+using ::pace::crypto::ed25519_public;
+using ::pace::crypto::ed25519_sign;
+using ::pace::crypto::ed25519_verify;
 using ::pace::crypto::erase;
 using ::pace::crypto::exchange_result;
 using ::pace::crypto::group;
 using ::pace::crypto::hash;
+using ::pace::crypto::hash_context;
 using ::pace::crypto::hash_size;
 using ::pace::crypto::header_mask;
 using ::pace::crypto::hkdf_expand;
 using ::pace::crypto::hkdf_extract;
 using ::pace::crypto::hmac;
+using ::pace::crypto::hmac_context;
 using ::pace::crypto::hpke;
+using ::pace::crypto::ike_group;
+using ::pace::crypto::ike_key_exchange;
 using ::pace::crypto::key_exchange;
 using ::pace::crypto::key_size;
 using ::pace::crypto::matches_identity;
@@ -42,8 +54,27 @@ using ::pace::crypto::random_bytes;
 using ::pace::crypto::signature;
 using ::pace::crypto::tls12_prf;
 using ::pace::crypto::trust_store;
+using ::pace::crypto::verify_hmac;
 using ::pace::crypto::verify_signature;
 using ::pace::crypto::x25519_public;
 using ::pace::crypto::x25519_shared;
+using ::pace::crypto::xchacha20_poly1305;
 } // namespace pace::crypto
+#endif
+
+#if defined(PACE_HAS_CRYPTO)
+export namespace pace::crypto::legacy
+{
+using ::pace::crypto::legacy::aes_cfb128;
+using ::pace::crypto::legacy::hkdf_expand_sha1;
+using ::pace::crypto::legacy::hkdf_extract_sha1;
+using ::pace::crypto::legacy::hmac_sha1;
+using ::pace::crypto::legacy::md5;
+using ::pace::crypto::legacy::new_hmac_sha1;
+using ::pace::crypto::legacy::new_md5;
+using ::pace::crypto::legacy::new_sha1;
+using ::pace::crypto::legacy::pbkdf2_hmac_sha1;
+using ::pace::crypto::legacy::sha1;
+using ::pace::crypto::legacy::verify_hmac_sha1;
+} // namespace pace::crypto::legacy
 #endif

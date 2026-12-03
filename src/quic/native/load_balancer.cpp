@@ -1,5 +1,5 @@
+#include <pace/crypto/provider.hpp>
 #include <pace/quic/load_balancer.hpp>
-#include "crypto/aes_block.hpp"
 
 #include <algorithm>
 #include <mutex>
@@ -11,11 +11,11 @@ namespace pace::quic::cid
 {
 namespace
 {
+using crypto::aes_block;
 using crypto::buffer;
 using crypto::bytes;
 using crypto::direction;
-using crypto::detail::aes_block;
-using crypto::detail::block;
+using block = std::array<std::uint8_t, 16>;
 
 // draft-ietf-quic-load-balancers-22 section 5.4.2. The halves overlap by a nibble
 // for odd lengths. Each pass XORs only its own half, so reversing pass order decrypts.

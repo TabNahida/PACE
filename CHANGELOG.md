@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add provider-independent crypto for proxy and VPN protocols, including SHA-512, BLAKE2 and BLAKE3,
+  incremental hash and HMAC, HKDF, AES block and CBC, XChaCha20-Poly1305, IKE MODP and ECP exchanges,
+  and raw Ed25519. Expose SHA-1, MD5, PBKDF2-HMAC-SHA1 and AES-CFB128 in `pace::crypto::legacy`.
+
 ## 1.0.0-beta.2 — 2026-12-04
 
 Second beta: PACE runs on its own protocol engines and finishes the gateway and performance work (P9). QUIC,

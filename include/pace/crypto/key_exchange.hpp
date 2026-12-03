@@ -34,6 +34,30 @@ private:
     std::unique_ptr<implementation> impl_;
 };
 
+enum class ike_group : std::uint16_t
+{
+    modp2048 = 14,
+    ecp256 = 19,
+    ecp384 = 20
+};
+
+// A fresh ephemeral exchange. MODP uses 256-byte big-endian integers; ECP offers X || Y and derives X.
+class ike_key_exchange
+{
+public:
+    explicit ike_key_exchange(ike_group named_group);
+    ~ike_key_exchange();
+    ike_key_exchange(ike_key_exchange&&) noexcept;
+    ike_key_exchange& operator=(ike_key_exchange&&) noexcept;
+
+    buffer offer() const;
+    buffer finish(bytes peer_share) const;
+
+private:
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+
 std::array<std::uint8_t, 32> x25519_public(std::span<const std::uint8_t, 32> private_key);
 buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key);
 } // namespace pace::crypto

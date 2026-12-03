@@ -1248,6 +1248,26 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::aes_block",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::aes_cbc",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::blake2s_mac_128",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::blake2s_mac_256",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::blake3_derive_key",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::buffer",
           "requires": null
         },
@@ -1280,6 +1300,18 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::ed25519_public",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::ed25519_sign",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::ed25519_verify",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::erase",
           "requires": null
         },
@@ -1293,6 +1325,10 @@
         },
         {
           "name": "pace::crypto::hash",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::hash_context",
           "requires": null
         },
         {
@@ -1316,7 +1352,19 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::hmac_context",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::hpke",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::ike_group",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::ike_key_exchange",
           "requires": null
         },
         {
@@ -1352,6 +1400,10 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::verify_hmac",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::verify_signature",
           "requires": null
         },
@@ -1361,6 +1413,54 @@
         },
         {
           "name": "pace::crypto::x25519_shared",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::xchacha20_poly1305",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::aes_cfb128",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::hkdf_expand_sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::hkdf_extract_sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::hmac_sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::md5",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::new_hmac_sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::new_md5",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::new_sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::pbkdf2_hmac_sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::verify_hmac_sha1",
           "requires": null
         }
       ]

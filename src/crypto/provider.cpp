@@ -1,58 +1,29 @@
 #include <pace/crypto/provider.hpp>
-#include "crypto/aes_block.hpp"
+#include "crypto/openssl.hpp"
 
 #include <algorithm>
-#include <climits>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
-#include <openssl/hmac.h>
 #include <openssl/kdf.h>
 #include <openssl/rand.h>
 #ifdef OPENSSL_IS_AWSLC
 #include <openssl/chacha.h>
-#include <openssl/hkdf.h>
 #else
-#include <openssl/core_names.h>
-#include <openssl/params.h>
 #endif
 
 namespace pace::crypto
 {
 namespace
 {
-void check(int result)
-{
-    if (result != 1)
-    {
-        throw std::runtime_error("cryptographic provider operation failed");
-    }
-}
-
-int length(std::size_t size)
-{
-    if (size > INT_MAX)
-    {
-        throw std::length_error("cryptographic provider input too large");
-    }
-    return static_cast<int>(size);
-}
-
-const EVP_MD* md(hash algorithm)
-{
-    switch (algorithm)
-    {
-        case hash::sha256:
-            return EVP_sha256();
-        case hash::sha384:
-            return EVP_sha384();
-    }
-    throw std::invalid_argument("unknown hash");
-}
+using openssl::check;
+using openssl::cipher_ptr;
+using openssl::data;
+using openssl::length;
+using openssl::new_cipher;
 
 const EVP_CIPHER* primitive(cipher algorithm)
 {
@@ -66,18 +37,6 @@ const EVP_CIPHER* primitive(cipher algorithm)
             return EVP_chacha20_poly1305();
     }
     throw std::invalid_argument("unknown cipher");
-}
-
-using cipher_ptr = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
-
-cipher_ptr new_cipher()
-{
-    cipher_ptr ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-    if (!ctx)
-    {
-        throw std::bad_alloc();
-    }
-    return ctx;
 }
 
 #ifndef OPENSSL_IS_AWSLC
@@ -95,108 +54,11 @@ kdf_ptr new_kdf(int id)
 }
 #endif
 
-// Some provider APIs use a null key pointer to request reuse of the previous key.
-const std::uint8_t* data(bytes input)
-{
-    static constexpr std::uint8_t empty{};
-    return input.empty() ? &empty : input.data();
-}
 } // namespace
-
-detail::aes_block::aes_block(const block& key, direction mode)
-    : context_(new_cipher())
-{
-    check(
-        EVP_CipherInit_ex(context_.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr, mode == direction::encrypt)
-    );
-    check(EVP_CIPHER_CTX_set_padding(context_.get(), 0));
-}
-
-detail::block detail::aes_block::operator()(const block& input)
-{
-    block output;
-    int size{};
-    check(EVP_CipherUpdate(context_.get(), output.data(), &size, input.data(), static_cast<int>(input.size())));
-    if (std::cmp_not_equal(size, output.size()))
-    {
-        throw std::runtime_error("incomplete AES block");
-    }
-    return output;
-}
-
-std::size_t hash_size(hash algorithm)
-{
-    return static_cast<std::size_t>(EVP_MD_size(md(algorithm)));
-}
 
 std::size_t key_size(cipher algorithm)
 {
     return static_cast<std::size_t>(EVP_CIPHER_key_length(primitive(algorithm)));
-}
-
-buffer digest(hash algorithm, bytes message)
-{
-    buffer result(hash_size(algorithm));
-    unsigned int size{};
-    check(EVP_Digest(data(message), message.size(), result.data(), &size, md(algorithm), nullptr));
-    return result;
-}
-
-buffer hmac(hash algorithm, bytes key, bytes message)
-{
-    buffer result(hash_size(algorithm));
-    unsigned int size{};
-    if (!HMAC(md(algorithm), data(key), length(key.size()), data(message), message.size(), result.data(), &size))
-    {
-        throw std::runtime_error("HMAC failed");
-    }
-    return result;
-}
-
-buffer hkdf_extract(hash algorithm, bytes salt, bytes input)
-{
-    return hmac(algorithm, salt, input);
-}
-
-buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size)
-{
-    if (size > 255 * hash_size(algorithm))
-    {
-        throw std::length_error("HKDF output exceeds 255 digest blocks");
-    }
-    buffer result(size);
-    if (size == 0)
-    {
-        return result;
-    }
-#ifdef OPENSSL_IS_AWSLC
-    check(HKDF_expand(result.data(), size, md(algorithm), data(secret), secret.size(), data(info), info.size()));
-#else
-    // Configure all HKDF parameters in one provider call. EVP_PKEY_derive wraps
-    // EVP_KDF internally and otherwise sets each parameter in a separate dispatch.
-    // Fetch against the current thread's default library context and property query.
-    const auto hkdf =
-        std::unique_ptr<EVP_KDF, decltype(&EVP_KDF_free)>(EVP_KDF_fetch(nullptr, "HKDF", nullptr), EVP_KDF_free);
-    std::unique_ptr<EVP_KDF_CTX, decltype(&EVP_KDF_CTX_free)> ctx(
-        hkdf ? EVP_KDF_CTX_new(hkdf.get()) : nullptr,
-        EVP_KDF_CTX_free
-    );
-    if (!ctx)
-    {
-        throw std::runtime_error("OpenSSL HKDF context allocation failed");
-    }
-
-    int mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY;
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
-        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, const_cast<char*>(EVP_MD_get0_name(md(algorithm))), 0),
-        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, const_cast<unsigned char*>(data(secret)), secret.size()),
-        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<unsigned char*>(data(info)), info.size()),
-        OSSL_PARAM_construct_end()
-    };
-    check(EVP_KDF_derive(ctx.get(), result.data(), size, params));
-#endif
-    return result;
 }
 
 buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes seed, std::size_t size)
@@ -208,7 +70,7 @@ buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes see
     }
 #ifdef OPENSSL_IS_AWSLC
     check(CRYPTO_tls1_prf(
-        md(algorithm),
+        openssl::sha_md(algorithm),
         result.data(),
         size,
         data(secret),
@@ -222,7 +84,7 @@ buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes see
     ));
 #else
     auto ctx = new_kdf(EVP_PKEY_TLS1_PRF);
-    check(EVP_PKEY_CTX_set_tls1_prf_md(ctx.get(), md(algorithm)));
+    check(EVP_PKEY_CTX_set_tls1_prf_md(ctx.get(), openssl::sha_md(algorithm)));
     check(EVP_PKEY_CTX_set1_tls1_prf_secret(ctx.get(), data(secret), length(secret.size())));
     check(EVP_PKEY_CTX_add1_tls1_prf_seed(
         ctx.get(),

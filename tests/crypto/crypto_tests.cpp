@@ -1,13 +1,15 @@
 #include <pace/crypto/certificates.hpp>
+#include <pace/crypto/ed25519.hpp>
 #include <pace/crypto/hpke.hpp>
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/crypto/provider.hpp>
+#include "crypto/hex.hpp"
+#include "crypto/ike_vectors.hpp"
 #include "crypto/provider_access.hpp"
 #include "support/pace_test.hpp"
 #include "tls/record.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -19,27 +21,7 @@ namespace
 {
 using namespace pace::crypto;
 
-buffer hex(std::string_view input)
-{
-    buffer result;
-    while (!input.empty())
-    {
-        if (input.size() < 2)
-        {
-            throw std::invalid_argument("odd length hex test vector");
-        }
-        unsigned value{};
-        auto end = input.data() + 2;
-        auto parsed = std::from_chars(input.data(), end, value, 16);
-        if (parsed.ec != std::errc{} || parsed.ptr != end)
-        {
-            throw std::invalid_argument("invalid hex test vector");
-        }
-        result.push_back(static_cast<std::uint8_t>(value));
-        input.remove_prefix(2);
-    }
-    return result;
-}
+using pace::test::hex;
 
 TEST_CASE("Wycheproof AES-GCM and ChaCha20-Poly1305 with TLS nonce and tag sizes")
 {
@@ -417,13 +399,17 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             auto peer = field();
             auto shared = field();
             const auto curve = kind == "ecdh256" ? group::p256 : group::p384;
+            const auto ike_curve = kind == "ecdh256" ? ike_group::ecp256 : ike_group::ecp384;
+            const auto ike_point = bytes(peer).subspan(1);
             if (valid)
             {
+                CHECK(ike_vectors::ecp(ike_curve, secret, ike_point) == shared);
                 CHECK(detail::ecdh_with_private_key(curve, secret, peer) == shared);
             }
             else
             {
                 CHECK_THROWS(detail::ecdh_with_private_key(curve, secret, peer));
+                CHECK_THROWS(ike_vectors::ecp(ike_curve, secret, ike_point));
             }
         }
         else if (kind == "hmac256" || kind == "hmac384")
@@ -431,9 +417,8 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             auto key = field();
             auto message = field();
             auto tag = field();
-            auto full = hmac(kind == "hmac256" ? hash::sha256 : hash::sha384, key, message);
-            REQUIRE(tag.size() <= full.size());
-            CHECK(std::ranges::equal(std::span(full).first(tag.size()), tag) == valid);
+            const auto algorithm = kind == "hmac256" ? hash::sha256 : hash::sha384;
+            CHECK(verify_hmac(algorithm, key, message, tag, tag.size()) == valid);
         }
         else if (kind == "hkdf256" || kind == "hkdf384")
         {
@@ -464,6 +449,11 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
                                 : kind == "pkcs2048" ? signature::rsa_pkcs1_sha256
                                                      : throw std::invalid_argument("unknown Wycheproof kind " + kind);
             CHECK(detail::verify_spki_signature(spki, scheme, message, proof) == valid);
+            if (scheme == signature::ed25519)
+            {
+                REQUIRE(spki.size() == 44);
+                CHECK(ed25519_verify(bytes(spki).last<32>(), message, proof) == valid);
+            }
         }
         ++counts[kind];
     }

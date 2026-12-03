@@ -124,6 +124,7 @@ nav:
       - guides/protocol-tuning.md
       - guides/tun-devices.md
       - guides/connect-udp.md
+      - guides/crypto-packets.md
   - Reference:
       - reference/README.md
       - Runtime:
@@ -141,6 +142,7 @@ nav:
           - reference/net/tcp.md
           - reference/net/udp.md
       - reference/tls/README.md
+      - reference/crypto/README.md
       - reference/dns/README.md
       - reference/proxy/README.md
       - reference/quic/README.md

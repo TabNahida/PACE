@@ -1,6 +1,9 @@
 #include <pace/crypto/key_exchange.hpp>
+#include "crypto/cleanse.hpp"
+#include "crypto/ike_vectors.hpp"
 #include "crypto/provider_access.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -124,7 +127,11 @@ buffer agree(EVP_PKEY* local, bytes remote)
     std::size_t size{};
     need(EVP_PKEY_derive(context.get(), nullptr, &size) == 1);
     buffer output(size);
-    need(EVP_PKEY_derive(context.get(), output.data(), &size) == 1);
+    if (EVP_PKEY_derive(context.get(), output.data(), &size) != 1)
+    {
+        erase(output);
+        throw std::runtime_error("key exchange failed");
+    }
     output.resize(size);
     return output;
 }
@@ -252,7 +259,9 @@ buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public
     return agree(local.get(), public_key);
 }
 
-buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point)
+namespace
+{
+key_ptr import_ec_private_key(group named_group, bytes private_scalar)
 {
     if (named_group != group::p256 && named_group != group::p384)
     {
@@ -287,6 +296,224 @@ buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, by
     need(EVP_PKEY_fromdata(context.get(), &raw, EVP_PKEY_KEYPAIR, params.get()) == 1);
     auto local = key(raw);
 #endif
+    return local;
+}
+
+using number_ptr = std::unique_ptr<BIGNUM, decltype(&BN_clear_free)>;
+using number_context = std::unique_ptr<BN_CTX, decltype(&BN_CTX_free)>;
+
+number_ptr new_number()
+{
+    number_ptr number(BN_secure_new(), BN_clear_free);
+    need(number != nullptr);
+    return number;
+}
+
+struct modp_parameters
+{
+    number_ptr prime = new_number();
+    number_ptr upper_bound = new_number();
+    number_ptr order = new_number();
+    number_ptr generator = new_number();
+
+    modp_parameters()
+    {
+        // RFC 3526 section 3. The safe prime is 2q + 1 and generator 2 has order q.
+        constexpr auto prime_hex = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"
+                                   "29024E088A67CC74020BBEA63B139B22514A08798E3404DD"
+                                   "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"
+                                   "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+                                   "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"
+                                   "C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"
+                                   "83655D23DCA3AD961C62F356208552BB9ED529077096966D"
+                                   "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+                                   "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9"
+                                   "DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
+                                   "15728E5A8AACAA68FFFFFFFFFFFFFFFF";
+        auto* p = prime.get();
+        need(BN_hex2bn(&p, prime_hex) == 512);
+        need(BN_copy(upper_bound.get(), prime.get()) != nullptr);
+        need(BN_sub_word(upper_bound.get(), 1) == 1);
+        need(BN_rshift1(order.get(), upper_bound.get()) == 1);
+        need(BN_set_word(generator.get(), 2) == 1);
+    }
+};
+
+const modp_parameters& group14()
+{
+    static const modp_parameters parameters;
+    return parameters;
+}
+
+class modp_exchange
+{
+public:
+    explicit modp_exchange(bytes fixed_private = {})
+    {
+        if (fixed_private.empty())
+        {
+            // Group 14 calls for a private exponent with more than 220 bits of randomness.
+            std::array<std::uint8_t, 33> random{};
+            const cleanse guard(random);
+            random_bytes(std::span(random).subspan<1>());
+            random.front() = 1;
+            need(BN_bin2bn(random.data(), random.size(), exponent_.get()) != nullptr);
+        }
+        else
+        {
+            need(fixed_private.size() <= 256);
+            need(BN_bin2bn(fixed_private.data(), static_cast<int>(fixed_private.size()), exponent_.get()) != nullptr);
+            need(BN_cmp(exponent_.get(), BN_value_one()) > 0 && BN_cmp(exponent_.get(), group14().order.get()) < 0);
+        }
+    }
+
+    buffer offer() const
+    {
+        const number_context context(BN_CTX_secure_new(), BN_CTX_free);
+        need(context != nullptr);
+        return calculate(group14().generator.get(), context.get());
+    }
+
+    buffer finish(bytes share) const
+    {
+        need(share.size() == 256);
+        const number_context context(BN_CTX_secure_new(), BN_CTX_free);
+        const auto peer = new_number();
+        const auto subgroup_check = new_number();
+        const auto& params = group14();
+        need(context && BN_bin2bn(share.data(), static_cast<int>(share.size()), peer.get()) != nullptr);
+        need(BN_cmp(peer.get(), BN_value_one()) > 0 && BN_cmp(peer.get(), params.upper_bound.get()) < 0);
+        need(
+            BN_mod_exp_mont(
+                subgroup_check.get(),
+                peer.get(),
+                params.order.get(),
+                params.prime.get(),
+                context.get(),
+                nullptr
+            )
+            == 1
+        );
+        need(BN_is_one(subgroup_check.get()) == 1);
+        return calculate(peer.get(), context.get());
+    }
+
+private:
+    buffer calculate(const BIGNUM* base, BN_CTX* context) const
+    {
+        const auto result = new_number();
+        need(
+            BN_mod_exp_mont_consttime(result.get(), base, exponent_.get(), group14().prime.get(), context, nullptr) == 1
+        );
+        buffer encoded(256);
+        if (BN_bn2binpad(result.get(), encoded.data(), static_cast<int>(encoded.size())) != 256)
+        {
+            erase(encoded);
+            throw std::runtime_error("key exchange failed");
+        }
+        return encoded;
+    }
+
+    number_ptr exponent_ = new_number();
+};
+
+group ec_group(ike_group named_group)
+{
+    switch (named_group)
+    {
+        case ike_group::ecp256:
+            return group::p256;
+        case ike_group::ecp384:
+            return group::p384;
+        default:
+            throw std::invalid_argument("unsupported IKE elliptic curve group");
+    }
+}
+
+buffer agree_ike_ec(EVP_PKEY* local, bytes peer_share)
+{
+    const std::size_t coordinate_size = EVP_PKEY_bits(local) == 256 ? 32 : 48;
+    need(peer_share.size() == 2 * coordinate_size);
+    // IKE uses fixed-width coordinates directly. Adapt to the provider's uncompressed point parser.
+    std::array<std::uint8_t, 97> point{4};
+    std::copy(peer_share.begin(), peer_share.end(), point.begin() + 1);
+    auto secret = agree(local, bytes(point).first(1 + peer_share.size()));
+    if (secret.size() != coordinate_size)
+    {
+        erase(secret);
+        throw std::runtime_error("unexpected ECP shared secret length");
+    }
+    return secret;
+}
+} // namespace
+
+struct ike_key_exchange::implementation
+{
+    std::unique_ptr<modp_exchange> modp;
+    key_ptr ec{nullptr, EVP_PKEY_free};
+
+    explicit implementation(ike_group named_group)
+    {
+        if (named_group == ike_group::modp2048)
+        {
+            modp = std::make_unique<modp_exchange>();
+        }
+        else
+        {
+            ec = generate(ec_group(named_group));
+        }
+    }
+};
+
+ike_key_exchange::ike_key_exchange(ike_group named_group)
+    : impl_(std::make_unique<implementation>(named_group))
+{
+}
+
+ike_key_exchange::~ike_key_exchange() = default;
+ike_key_exchange::ike_key_exchange(ike_key_exchange&&) noexcept = default;
+ike_key_exchange& ike_key_exchange::operator=(ike_key_exchange&&) noexcept = default;
+
+buffer ike_key_exchange::offer() const
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from IKE exchange");
+    }
+    if (impl_->modp)
+    {
+        return impl_->modp->offer();
+    }
+    auto point = public_bytes(impl_->ec.get());
+    const std::size_t expected = EVP_PKEY_bits(impl_->ec.get()) == 256 ? 65 : 97;
+    need(point.size() == expected && point.front() == 4);
+    return {point.begin() + 1, point.end()};
+}
+
+buffer ike_key_exchange::finish(bytes peer_share) const
+{
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from IKE exchange");
+    }
+    return impl_->modp ? impl_->modp->finish(peer_share) : agree_ike_ec(impl_->ec.get(), peer_share);
+}
+
+buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point)
+{
+    const auto local = import_ec_private_key(named_group, private_scalar);
     return agree(local.get(), peer_point);
+}
+
+exchange_result ike_vectors::modp2048(bytes private_value, bytes peer_share)
+{
+    const modp_exchange local(private_value);
+    return {local.offer(), local.finish(peer_share)};
+}
+
+buffer ike_vectors::ecp(ike_group named_group, bytes private_value, bytes peer_share)
+{
+    const auto local = import_ec_private_key(ec_group(named_group), private_value);
+    return agree_ike_ec(local.get(), peer_share);
 }
 } // namespace pace::crypto

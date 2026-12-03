@@ -11,6 +11,7 @@ Recipes for specific tasks. Each guide stands on its own and assumes you know th
 | [Protocol tuning](protocol-tuning.md) | Reuse buffers, set deadlines and concurrency limits for TCP, UDP, DNS, TLS, WebSocket, HTTP/1, HTTP/2, HTTP/3 and QUIC, and place work on workers |
 | [CONNECT-UDP](connect-udp.md) | Relay UDP, DNS or QUIC through an HTTP proxy |
 | [TUN devices](tun-devices.md) | Read and write IP packets from a TUN device on Linux (multi-queue too), Android, macOS, FreeBSD, or Wintun on Windows |
+| [Opening an authenticated CBC packet](crypto-packets.md) | Verify an ESP-style HMAC before CBC decryption |
 
 More guides arrive with the 1.0 protocol work: reverse proxying, SNI routing, custom congestion control, relays
 and tunnels, SOCKS5 and ECH.

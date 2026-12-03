@@ -78,6 +78,10 @@ if tls_enabled then
                       frameworks = when(is_plat("macosx"), "Security", "CoreFoundation"),
                       syslinks = when(is_plat("windows", "mingw"), "crypt32")})
     target("pace_crypto")
+        add_files(path.join(pace_root, "src/crypto/vendor/blake3/*.c"), {
+            defines = {"BLAKE3_NO_SSE2", "BLAKE3_NO_SSE41", "BLAKE3_NO_AVX2", "BLAKE3_NO_AVX512", "BLAKE3_USE_NEON=0"}
+        })
+        if aws then add_files(path.join(pace_root, "src/crypto/vendor/blake2/blake2s-ref.c")) end
         add_packages(provider, {public = true, links = is_plat("windows") and not aws and "libcrypto" or "crypto"})
     target_end()
     module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})
