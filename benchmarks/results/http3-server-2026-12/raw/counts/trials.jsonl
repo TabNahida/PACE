@@ -1,0 +1,3 @@
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "parent", "requests": 89587, "p50_us": 2830, "p95_us": 3160, "p99_us": 3402, "requests_per_s": 22396.75, "server_cpu_us": 44.537711944813424, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "v061", "requests": 90401, "p50_us": 2847, "p95_us": 3343, "p99_us": 3455, "requests_per_s": 22600.25, "server_cpu_us": 44.136679903983364, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "nginx", "requests": 251383, "p50_us": 1001, "p95_us": 1108, "p99_us": 1248, "requests_per_s": 62845.75, "server_cpu_us": 15.872195017165044, "cpu_ticks": 399}

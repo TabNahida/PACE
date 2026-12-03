@@ -184,6 +184,10 @@ Accept connections on `listener` and serve each one until the listener is closed
 cancel and join every accepted connection and return normally. The listener's server context needs a certificate
 and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine failure propagates.
 
+The receive driver parses only the prefix filled by QUIC. It checks individual streams for QPACK
+blocking only while at least one field section is blocked.
+[HTTP/3 server measurements](../../performance/protocols.md#http3-server-throughput)
+
 ### Application streams after one request
 
 When both peers agree to switch protocols after one successful HTTP/3 request, use

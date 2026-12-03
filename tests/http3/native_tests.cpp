@@ -272,8 +272,10 @@ TEST_CASE("HTTP/3 buffers and resumes a QPACK-blocked section, then cancels the 
     conn.bind({3, 7, 11});
     (void)drain(conn, 11);
     const auto request = frame(1, hex("0381 10 11")) + frame(0, "body");
+    CHECK_FALSE(conn.blocked_input(0));
     CHECK(conn.read(0, request, true) == request.size() - 6);
     CHECK(conn.blocked_input(0));
+    CHECK_FALSE(conn.blocked_input(4));
     CHECK(calls.heads.empty());
     CHECK(error_for(conn, 4, request) == 0x200);
     (void)conn.read(6, hex("02 3fbd01 c00f 7777772e6578616d706c652e636f6d"), false);

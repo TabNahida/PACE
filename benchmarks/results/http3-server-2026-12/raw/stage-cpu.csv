@@ -1,0 +1,60 @@
+peer,stage,samples,sampled_cycles,cycle_percent,estimated_cpu_us_per_request
+parent,ACK generation and ranges,7,15928154,0.18,0.085
+parent,Allocation,174,394856902,4.39,2.104
+parent,Coroutine and event scheduling,110,250466115,2.79,1.335
+parent,Event polling (kernel),10,22788676,0.25,0.121
+parent,HTTP/3 framing,499,1135566084,12.64,6.052
+parent,Other kernel,72,163962316,1.82,0.874
+parent,Other userspace,120,273111836,3.04,1.455
+parent,Packet protection (receive),37,84536562,0.94,0.451
+parent,Packet protection (send),316,716447872,7.97,3.818
+parent,Packet protection (unresolved direction),54,123139413,1.37,0.656
+parent,QPACK,102,232663418,2.59,1.24
+parent,QUIC packet writer,460,1047194422,11.65,5.581
+parent,QUIC receive and frames,40,91269540,1.02,0.486
+parent,Received ACK and loss recovery,81,184208062,2.05,0.982
+parent,Request routing and handler,153,347853609,3.87,1.854
+parent,Stream and flow control,319,726915585,8.09,3.874
+parent,UDP receive (kernel),60,136879284,1.52,0.729
+parent,UDP receive (userspace),39,88801654,0.99,0.473
+parent,UDP send (kernel),1229,2793562066,31.08,14.888
+parent,UDP send (userspace),69,156973778,1.75,0.837
+v061,ACK generation and ranges,16,36591107,0.41,0.18
+v061,Allocation,116,266491227,2.95,1.308
+v061,Coroutine and event scheduling,115,263535821,2.92,1.293
+v061,Event polling (kernel),15,33868816,0.38,0.166
+v061,HTTP/3 framing,361,828997241,9.19,4.068
+v061,Other kernel,356,817248238,9.06,4.01
+v061,Other userspace,50,115003984,1.28,0.564
+v061,Packet protection (receive),32,73717745,0.82,0.362
+v061,Packet protection (send),368,844582253,9.36,4.145
+v061,Packet protection (unresolved direction),88,201941752,2.24,0.991
+v061,QPACK,94,214687681,2.38,1.054
+v061,QUIC packet writer,403,923989975,10.24,4.534
+v061,QUIC receive and frames,89,204119920,2.26,1.002
+v061,Received ACK and loss recovery,120,272522632,3.02,1.337
+v061,Request routing and handler,72,165525644,1.84,0.812
+v061,Stream and flow control,233,535899176,5.94,2.63
+v061,UDP receive (kernel),31,71056159,0.79,0.349
+v061,UDP receive (userspace),2,4617340,0.05,0.023
+v061,UDP send (kernel),1332,3053523397,33.85,14.984
+v061,UDP send (userspace),40,91629595,1.02,0.45
+nginx,ACK generation and ranges,5,11483202,0.13,0.023
+nginx,Allocation,101,231171848,2.56,0.471
+nginx,Coroutine and event scheduling,283,649518208,7.21,1.323
+nginx,Event polling (kernel),46,105668037,1.17,0.215
+nginx,HTTP/3 framing,160,367088622,4.07,0.747
+nginx,Other kernel,405,927427386,10.29,1.888
+nginx,Other userspace,50,112773966,1.25,0.23
+nginx,Packet protection (receive),80,182146588,2.02,0.371
+nginx,Packet protection (send),489,1119115526,12.42,2.279
+nginx,QPACK,231,529919039,5.88,1.079
+nginx,QUIC packet writer,302,693276389,7.69,1.412
+nginx,QUIC receive and frames,3,6946300,0.08,0.014
+nginx,Received ACK and loss recovery,60,137758671,1.53,0.28
+nginx,Request routing and handler,726,1665623876,18.48,3.391
+nginx,Stream and flow control,204,465679259,5.17,0.948
+nginx,UDP receive (kernel),50,114876362,1.27,0.234
+nginx,UDP receive (userspace),104,238681531,2.65,0.486
+nginx,UDP send (kernel),622,1423813550,15.8,2.899
+nginx,UDP send (userspace),13,29742883,0.33,0.061

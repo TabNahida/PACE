@@ -160,7 +160,12 @@ struct stream_buffer
     assembler fragments;
     std::map<std::uint64_t, std::uint64_t> acknowledged_ranges;
     void acknowledge(std::uint64_t offset, std::size_t length);
-    std::deque<buffer> ready;
+    // Most request streams only have one contiguous chunk waiting to be read.
+    buffer ready;
+    std::optional<std::deque<buffer>> later;
+    void push_ready(buffer part);
+    void pop_ready();
+    void clear_receive();
     std::size_t position{};
     receive_window window{stream_window, stream_window};
     std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;

@@ -17,6 +17,10 @@ The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
 
 ## Native transport
 
+The receiver extends consecutive ACK ranges in place. Reordered packets still merge adjacent ranges,
+and duplicate packet numbers are counted once for ECN feedback. Each stream holds the buffer for its
+first readable fragment directly and allocates a receive queue when another fragment needs to wait.
+
 Use [`tls::config`](../tls/README.md#configuration) for credentials, trust, ALPN, ECH, tickets and early data.
 Both peers must enable early data. Use `connection::connect_early` to send a replay-safe first request and
 `stream::received_early_data()` to check its delivery on the server. Share a client `quic::transport_options`

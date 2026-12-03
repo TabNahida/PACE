@@ -8,6 +8,8 @@
 - Add the package config `cxxstandard` (`cxx20`, `cxx23`, `cxxlatest`) so applications can build PACE with their
   own C++ standard.
 - Publish same-host HTTP, QUIC and TLS comparisons with pinned CPUs, raw trials and reproduction scripts.
+- Reduce HTTP/3 receive-loop work and avoid allocations for consecutive QUIC ACK ranges and single-chunk receive queues.
+- Publish the HTTP/3 server comparison with v0.6.1 and nginx, including CPU profiles and UDP datagram counts.
 - Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit. Preserve extended
   alignment with compiler support for aligned allocation, and bypass the pool in sanitizer builds.
 - Scan HTTP/1 headers with NEON or SSE4.2 and parse buffered heads without a temporary copy.

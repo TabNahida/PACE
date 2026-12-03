@@ -3,8 +3,8 @@
 [简体中文](protocols.zh.md) · [Performance](README.md) · [CI architecture coverage](../contributing/ci.md)
 
 These measurements use local Linux. HTTP/1 and WebSocket compare PACE with its
-own v0.1.1 behavior; the HTTP/2 and HTTP/3 experiment compares handler limits in
-the same updated binary. The older TCP Asio/libuv comparison does not establish
+own v0.1.1 behavior. The HTTP/2 and HTTP/3 handler-limit experiment uses the
+same updated binary for each limit. The older TCP Asio/libuv comparison does not establish
 HTTP or WebSocket performance rankings. Remote CI checks functionality and
 portability.
 
@@ -22,6 +22,16 @@ UDP offload, median goodput rose from 68.1 to 125.0 MiB/s, compared with 120.4 M
 with ngtcp2. Per-datagram goodput rose from 64.0 to 100.9 MiB/s. On macOS arm64, native goodput
 rose from 131.8 to 237.0 MiB/s, compared with 217.9 MiB/s for 0.6.1.
 [Raw trials, latency and Linux profiles](../../benchmarks/results/quic-throughput-2026-12/README.md).
+
+## HTTP/3 server throughput
+
+The December follow-up uses one server worker and the same validated 4 KiB response workload for
+native PACE, v0.6.1 and nginx. Native PACE extends consecutive QUIC ACK ranges in place, allocates
+the stream queue when a second readable fragment needs to wait, and reduces HTTP/3 receive-loop
+work. Across nine rotations, the changes raised throughput from 22,372 to 23,133 requests/s.
+v0.6.1 served 22,065 and nginx served 60,454. The largest remaining per-request cost in the
+native profile is sending UDP datagrams through the kernel.
+[Paired trials, profiles and UDP counts](../../benchmarks/results/http3-server-2026-12/README.md).
 
 ## HTTP/1 response completion
 

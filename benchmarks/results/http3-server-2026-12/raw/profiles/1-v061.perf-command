@@ -1,0 +1,1 @@
+perf record --no-buildid-cache -e cycles -F 997 -g --call-graph dwarf,8192 -p $WORKER_PID -o $RUN/perf.data

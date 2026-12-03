@@ -1,0 +1,3 @@
+taskset -c 4 /usr/sbin/nginx -p $RUN -c $RUN/nginx.conf
+taskset -c 8-15 curl -fsS --max-time 5 --resolve localhost:38443:127.0.0.1 --http3-only --cacert $RUN/cert-ecdsa.pem --retry 2 --retry-max-time 10 -w '%{http_version}' -o $RUN/body https://localhost:38443/4096.bin
+taskset -c 8-15 ../p9-9-candidate/build/mtu-client/pace_external_peer h3-load 38443 4096 2 8 4 8 $RUN/cert-ecdsa.pem

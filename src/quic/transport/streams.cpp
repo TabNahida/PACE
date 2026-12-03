@@ -55,6 +55,41 @@ buffer assembler::pop()
     return data;
 }
 
+void stream_buffer::push_ready(buffer part)
+{
+    if (ready.empty())
+    {
+        ready = std::move(part);
+        return;
+    }
+    if (!later)
+    {
+        later.emplace();
+    }
+    later->push_back(std::move(part));
+}
+
+void stream_buffer::pop_ready()
+{
+    if (later && !later->empty())
+    {
+        ready = std::move(later->front());
+        later->pop_front();
+    }
+    else
+    {
+        ready = buffer{};
+    }
+}
+
+void stream_buffer::clear_receive()
+{
+    ready = buffer{};
+    later.reset();
+    position = 0;
+    fragments.parts.clear();
+}
+
 bool receive_window::advance(std::uint64_t amount, micros rtt, std::uint64_t cap)
 {
     consumed += amount;
@@ -190,9 +225,7 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
         {
             s->peer_reset = f.value;
         }
-        s->ready.clear();
-        s->position = 0;
-        s->fragments.parts.clear();
+        s->clear_receive();
     }
     if (s->reset || s->receive_reset || s->read_stopped || s->released)
     {
@@ -202,7 +235,7 @@ void connection_state::stream_frame(const wire::frame& f, bool early)
     s->fragments.insert(f.offset, f.data);
     for (auto part = s->fragments.pop(); !part.empty(); part = s->fragments.pop())
     {
-        s->ready.push_back(std::move(part));
+        s->push_ready(std::move(part));
     }
 }
 
@@ -276,8 +309,7 @@ void connection_state::release(stream_buffer& s)
     {
         enqueue(kind::application, control({5, s.id, 0}));
     }
-    s.ready.clear();
-    s.fragments.parts.clear();
+    s.clear_receive();
     consumed(s, s.highest - s.window.consumed);
 }
 
@@ -436,14 +468,14 @@ std::optional<std::size_t> read(stream_state& state, std::span<std::byte> out, b
     {
         return s.final_size && s.delivered == *s.final_size ? std::optional<std::size_t>(0) : std::nullopt;
     }
-    const auto& first = s.ready.front();
+    const auto& first = s.ready;
     const auto n = std::min(out.size(), first.size() - s.position);
     std::memcpy(out.data(), first.data() + s.position, n);
     s.position += n;
     if (s.position == first.size())
     {
         s.position = 0;
-        s.ready.pop_front();
+        s.pop_ready();
     }
     s.delivered += n;
     if (!defer_credit)
@@ -554,8 +586,7 @@ bool stream::stop_read(std::uint64_t application_error)
         c.enqueue(kind::application, control({5, s.id, application_error}));
     }
     s.read_stopped = true;
-    s.ready.clear();
-    s.fragments.parts.clear();
+    s.clear_receive();
     c.consumed(s, s.highest - s.window.consumed);
     c.events.notify();
     return true;

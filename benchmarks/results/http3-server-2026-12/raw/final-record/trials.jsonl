@@ -1,0 +1,1 @@
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "candidate", "requests": 86839, "p50_us": 2908, "p95_us": 3315, "p99_us": 3584, "requests_per_s": 21709.75, "server_cpu_us": 45.947097502274325, "cpu_ticks": 399}

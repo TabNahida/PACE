@@ -1,0 +1,9 @@
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "parent", "requests": 84022, "p50_us": 3001, "p95_us": 3411, "p99_us": 3682, "requests_per_s": 21005.5, "server_cpu_us": 47.48756278117636, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "v061", "requests": 86880, "p50_us": 2958, "p95_us": 3460, "p99_us": 3610, "requests_per_s": 21720.0, "server_cpu_us": 45.925414364640886, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 1, "peer": "nginx", "requests": 218444, "p50_us": 1155, "p95_us": 1262, "p99_us": 1524, "requests_per_s": 54611.0, "server_cpu_us": 18.219772573291095, "cpu_ticks": 398}
+{"case": ["h3", 1, 4096], "trial": 2, "peer": "v061", "requests": 81195, "p50_us": 3182, "p95_us": 3686, "p99_us": 3984, "requests_per_s": 20298.75, "server_cpu_us": 49.017796662356055, "cpu_ticks": 398}
+{"case": ["h3", 1, 4096], "trial": 2, "peer": "nginx", "requests": 214236, "p50_us": 1177, "p95_us": 1290, "p99_us": 1493, "requests_per_s": 53559.0, "server_cpu_us": 18.62432084243545, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 2, "peer": "parent", "requests": 80462, "p50_us": 3068, "p95_us": 3802, "p99_us": 4229, "requests_per_s": 20115.5, "server_cpu_us": 49.58862568665954, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 3, "peer": "nginx", "requests": 229849, "p50_us": 1094, "p95_us": 1218, "p99_us": 1436, "requests_per_s": 57462.25, "server_cpu_us": 17.359222794095253, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 3, "peer": "parent", "requests": 83816, "p50_us": 3006, "p95_us": 3432, "p99_us": 3660, "requests_per_s": 20954.0, "server_cpu_us": 47.60427603321562, "cpu_ticks": 399}
+{"case": ["h3", 1, 4096], "trial": 3, "peer": "v061", "requests": 80421, "p50_us": 3161, "p95_us": 3622, "p99_us": 3838, "requests_per_s": 20105.25, "server_cpu_us": 49.73825244650029, "cpu_ticks": 400}

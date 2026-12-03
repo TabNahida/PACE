@@ -1,0 +1,6 @@
+case,peer,trials,metric,median,min,max
+h3-1-4096,candidate,1,p50_us,2908,2908,2908
+h3-1-4096,candidate,1,p95_us,3315,3315,3315
+h3-1-4096,candidate,1,p99_us,3584,3584,3584
+h3-1-4096,candidate,1,requests_per_s,21709.75,21709.75,21709.75
+h3-1-4096,candidate,1,server_cpu_us,45.947097502274325,45.947097502274325,45.947097502274325

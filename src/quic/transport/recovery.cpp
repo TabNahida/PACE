@@ -49,28 +49,51 @@ namespace
 {
 bool insert_number(std::map<std::uint64_t, std::uint64_t>& ranges, std::uint64_t n)
 {
+    // Most numbers extend or follow the newest range: update it in place.
+    if (!ranges.empty())
+    {
+        const auto last = std::prev(ranges.end());
+        if (n > last->second)
+        {
+            if (last->second + 1 == n)
+            {
+                last->second = n;
+            }
+            else
+            {
+                ranges.emplace_hint(ranges.end(), n, n);
+            }
+            return true;
+        }
+    }
     auto after = ranges.upper_bound(n);
-    auto begin = n;
-    auto end = n;
+    auto before = ranges.end();
     if (after != ranges.begin())
     {
-        auto before = std::prev(after);
+        before = std::prev(after);
         if (before->second >= n)
         {
             return false;
         }
-        if (before->second + 1 == n)
+        if (before->second + 1 != n)
         {
-            begin = before->first;
-            ranges.erase(before);
+            before = ranges.end();
         }
     }
+    auto end = n;
     if (after != ranges.end() && after->first == n + 1)
     {
         end = after->second;
         after = ranges.erase(after);
     }
-    ranges.emplace_hint(after, begin, end);
+    if (before != ranges.end())
+    {
+        before->second = end;
+    }
+    else
+    {
+        ranges.emplace_hint(after, n, end);
+    }
     return true;
 }
 } // namespace

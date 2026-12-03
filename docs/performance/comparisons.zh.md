@@ -1,4 +1,4 @@
-<!-- source-hash: ded22e88027e -->
+<!-- source-hash: 450755107599 -->
 # 外部协议实现对比
 
 [English](comparisons.md) · [性能](README.zh.md)
@@ -48,6 +48,16 @@ PACE 的每请求服务端 CPU 耗时约为 H2O 的三倍。PACE 的 CPU 自身�
 | HTTP/3 | 1 | 4,096 | 9 | 21.3 [21.1–21.7] | 60.2 [58.7–61.9] | 66.0 [64.4–67.8] |
 
 [HTTP/1.1 和 HTTP/2 的吞吐量、延迟与 CPU 范围](../../benchmarks/results/external-2026-12/raw/http/summary.csv) · [HTTP/3 的 64 字节用例汇总](../../benchmarks/results/external-2026-12/raw/h3/summary.csv) · [HTTP/3 的 4 KiB 复测汇总](../../benchmarks/results/external-2026-12/raw/h3-retry/summary.csv)
+
+### HTTP/3 与 v0.6.1 的复测
+
+在同一主机复跑 4 KiB 工作负载，原生父版本达到 2.253 万请求/秒，使用 nghttp3 和 ngtcp2 的
+v0.6.1 为 2.241 万，nginx 为 5.935 万。原生父版本和 v0.6.1 的配对中位数相差不到 0.4%。
+同一客户端将通告的 UDP 负载上限设为 1,472 字节后，nginx 仍达到 5.350 万请求/秒，96% 的发送数据报
+经 GSO 分段，采用相同大小上限的原生 PACE 为 13.5%。合并接收路径改动后达到 2.313 万请求/秒，
+配对中位数比父版本高 3.4%，比 v0.6.1 高 4.8%。同一轮最终试验中 nginx 为 6.045 万。
+原生实现的剖析中，经内核发送 UDP 仍是开销最大的阶段。
+[发布版对比、UDP 计数和 CPU 剖析](../../benchmarks/results/http3-server-2026-12/README.zh.md)
 
 ## QUIC 传输
 

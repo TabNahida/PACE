@@ -2273,6 +2273,54 @@ TEST_CASE("native ACK_ECN counts authenticated packet numbers once in each numbe
     CHECK(other.ack_frame(now).front() == 2);
 }
 
+TEST_CASE("native QUIC ACK ranges preserve the newest timestamp across a reordered gap")
+{
+    quic::native::packet_space space;
+    const auto now = quic::cc::clock::now();
+    CHECK(space.remember(10, now, 2));
+    CHECK(space.remember(11, now + 1ms, 1));
+    CHECK(space.remember(13, now + 2ms, 2));
+    REQUIRE(space.received.size() == 2);
+    CHECK(space.remember(12, now + 3ms, 3));
+    REQUIRE(space.received.size() == 1);
+    CHECK(space.received.begin()->first == 10);
+    CHECK(space.received.begin()->second == 13);
+    CHECK(space.largest_time == now + 2ms);
+    CHECK_FALSE(space.remember(12, now + 4ms, 2));
+    CHECK(space.remember(14, now + 5ms, 2));
+    CHECK(space.expected() == 15);
+    CHECK(space.largest_time == now + 5ms);
+    CHECK(space.received_ecn == quic::native::ecn_counts{3, 1, 1});
+}
+
+TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragment order")
+{
+    using namespace quic::native;
+    stream_buffer stream;
+    CHECK_FALSE(stream.later);
+    stream.push_ready({1, 2});
+    CHECK_FALSE(stream.later);
+    CHECK(stream.ready == buffer{1, 2});
+    stream.push_ready({3});
+    stream.push_ready({4, 5});
+    REQUIRE(stream.later);
+    stream.pop_ready();
+    CHECK(stream.ready == buffer{3});
+    stream.pop_ready();
+    CHECK(stream.ready == buffer{4, 5});
+    stream.pop_ready();
+    CHECK(stream.ready.empty());
+    stream.push_ready({6});
+    stream.push_ready({7});
+    stream.position = 1;
+    stream.fragments.insert(9, buffer{8});
+    stream.clear_receive();
+    CHECK(stream.ready.empty());
+    CHECK_FALSE(stream.later);
+    CHECK(stream.fragments.parts.empty());
+    CHECK(stream.position == 0);
+}
+
 TEST_CASE("native ECN allows an application ACK delay before handshake confirmation")
 {
     using namespace quic::native;

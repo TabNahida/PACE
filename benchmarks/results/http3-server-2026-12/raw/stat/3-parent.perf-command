@@ -1,0 +1,1 @@
+perf stat -x , -p $WORKER_PID -o $NAS/p9-9-parent/build/h3-stat/3-parent.stat -e cpu-clock,task-clock,cycles,instructions,branches,branch-misses,context-switches

@@ -1262,7 +1262,9 @@ struct session
         {
             engine.peer_bidi_limit(quic::quic_driver::peer_bidi_limit(connection));
         }
-        std::array<char, 16384> bytes{};
+        // try_read initializes the returned prefix before the frame decoder uses it.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+        std::array<char, 16384> bytes;
         for (auto it = transports.begin(); it != transports.end();)
         {
             auto& [id, transport] = *it++;

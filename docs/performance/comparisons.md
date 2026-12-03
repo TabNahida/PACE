@@ -52,6 +52,19 @@ Rates are in thousands of requests/s. The CSV summaries include p50, p95, p99 an
 
 [HTTP/1.1 and HTTP/2 request rates, latency and CPU ranges](../../benchmarks/results/external-2026-12/raw/http/summary.csv) · [HTTP/3 64-byte summary](../../benchmarks/results/external-2026-12/raw/h3/summary.csv) · [HTTP/3 4 KiB rerun summary](../../benchmarks/results/external-2026-12/raw/h3-retry/summary.csv)
 
+### HTTP/3 follow-up against v0.6.1
+
+On the same host and 4 KiB workload, the native parent served 22.53 thousand requests/s,
+v0.6.1 with nghttp3 and ngtcp2 served 22.41 thousand, and nginx served 59.35 thousand.
+The native parent and v0.6.1 were within 0.4% on the median paired trial. With the same
+client advertising a 1,472-byte UDP payload ceiling, nginx reached 53.50 thousand requests/s
+and used GSO for 96% of its sent datagrams, compared with 13.5% for native PACE at the
+same maximum size. The combined receive changes reached 23.13 thousand requests/s,
+up 3.4% over the parent and 4.8% over v0.6.1 on the median paired trial. nginx reached
+60.45 thousand in that final campaign. Sending UDP through the kernel remains the
+largest cost in the native profile.
+[Release comparison, UDP counts and CPU profiles](../../benchmarks/results/http3-server-2026-12/README.md)
+
 ## QUIC transport
 
 MsQuic's SecNetPerf client measures a 64 MiB download and 64-byte request/reply latency

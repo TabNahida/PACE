@@ -790,6 +790,10 @@ bool engine::datagrams() const noexcept
 
 bool engine::blocked_input(stream_id id) const
 {
+    if (!state_->blocked_count)
+    {
+        return false;
+    }
     const auto found = state_->incoming.find(id);
     return found != state_->incoming.end() && found->second.blocked_prefix.has_value();
 }

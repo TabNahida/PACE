@@ -1,0 +1,21 @@
+peer,stage,samples,sampled_cycles,cycle_percent,estimated_cpu_us_per_request
+candidate,ACK generation and ranges,7,15891674,0.18,0.081
+candidate,Allocation,175,396010808,4.41,2.027
+candidate,Coroutine and event scheduling,122,278420235,3.1,1.425
+candidate,Event polling (kernel),14,31942301,0.36,0.163
+candidate,HTTP/3 framing,377,857379159,9.55,4.388
+candidate,Other kernel,96,217721504,2.43,1.114
+candidate,Other userspace,95,216239253,2.41,1.107
+candidate,Packet protection (receive),65,147695581,1.65,0.756
+candidate,Packet protection (send),409,930820499,10.37,4.764
+candidate,Packet protection (unresolved direction),67,152347774,1.7,0.78
+candidate,QPACK,107,242205500,2.7,1.24
+candidate,QUIC packet writer,439,999138961,11.13,5.114
+candidate,QUIC receive and frames,52,118049129,1.31,0.604
+candidate,Received ACK and loss recovery,102,232397489,2.59,1.189
+candidate,Request routing and handler,129,292082150,3.25,1.495
+candidate,Stream and flow control,331,752102333,8.38,3.849
+candidate,UDP receive (kernel),73,166170724,1.85,0.85
+candidate,UDP receive (userspace),48,109384982,1.22,0.56
+candidate,UDP send (kernel),1178,2675485149,29.8,13.694
+candidate,UDP send (userspace),64,145756748,1.62,0.746

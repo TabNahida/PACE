@@ -1,10 +1,10 @@
-<!-- source-hash: 5668a3c5967c -->
+<!-- source-hash: 03814c88e755 -->
 # HTTP 与 WebSocket 性能调查
 
 [English](protocols.md) · [性能](README.zh.md) · [CI 架构覆盖](../contributing/ci.zh.md)
 
-这些测量都在本地 Linux 上进行。HTTP/1 和 WebSocket 是拿 PACE 与它自己 v0.1.1 的行为作比较；
-HTTP/2 和 HTTP/3 实验则是在同一个更新后的二进制中比较不同的处理函数（handler）上限。
+这些测量都在本地 Linux 上进行。HTTP/1 和 WebSocket 将 PACE 与自身 v0.1.1 的行为作比较。
+HTTP/2 和 HTTP/3 的处理函数上限实验在同一个更新后的二进制中比较不同上限。
 较早的 TCP Asio/libuv 对比并不能说明 HTTP 或 WebSocket 的性能排名。远程 CI 检查的是功能和可移植性。
 
 [12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)单独测量 HTTP/1 头部字段解析、
@@ -18,6 +18,14 @@ HPACK 与 QPACK 共用的 Huffman 解码器以及 TLS、QUIC 保护。报告也�
 在 Linux epoll 上启用 UDP 卸载时，吞吐量中位数从 68.1 提高到 125.0 MiB/s，使用 ngtcp2 的 0.6.1 为 120.4 MiB/s。
 逐数据报收发从 64.0 提高到 100.9 MiB/s。在 macOS arm64 上，原生 QUIC 从 131.8 提高到 237.0 MiB/s，
 0.6.1 为 217.9 MiB/s。[原始试次、延迟和 Linux 性能剖析](../../benchmarks/results/quic-throughput-2026-12/README.zh.md)。
+
+## HTTP/3 服务端吞吐量
+
+12 月复测采用单个服务端工作线程，对原生 PACE、v0.6.1 和 nginx 运行相同的 4 KiB 响应负载，
+并校验每个响应。原生 PACE 直接扩展连续的 QUIC ACK 区间，在第二个可读片段需要等待时才分配流接收队列，
+并减少 HTTP/3 接收循环中的工作。九轮轮换中，吞吐量从 22,372 提高到 23,133 请求/秒，
+v0.6.1 为 22,065，nginx 为 60,454。原生实现的每请求开销中，经内核发送 UDP 数据报的占比最高。
+[配对试次、剖析和 UDP 计数](../../benchmarks/results/http3-server-2026-12/README.zh.md)。
 
 ## HTTP/1 响应完成
 
