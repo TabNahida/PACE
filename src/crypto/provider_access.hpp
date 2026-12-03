@@ -3,8 +3,10 @@
 #include <pace/crypto/key_exchange.hpp>
 
 #include <chrono>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <openssl/x509.h>
 
@@ -14,6 +16,14 @@ using parsed_certificate = std::unique_ptr<X509, decltype(&X509_free)>;
 parsed_certificate parse_leaf(const certificate_chain& chain);
 void recycle_leaf(parsed_certificate leaf, const buffer& der) noexcept;
 bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, bytes signature_bytes, bool tls12);
+
+// Android's CA store: the system roots without those the user disabled, then the roots the user added. Each
+// directory holds one PEM certificate per file, possibly with text around it. Platform independent for tests.
+std::vector<parsed_certificate> android_roots(
+    const std::filesystem::path& system,
+    const std::filesystem::path& added,
+    const std::filesystem::path& removed
+);
 
 // Test support for Wycheproof vectors: verification with a DER SubjectPublicKeyInfo, and ECDH with a given
 // private scalar through the same peer-point validation as a TLS key share.
@@ -37,6 +47,12 @@ struct provider_access
     /// Adds the shared platform roots to an OpenSSL store, such as a libssl context's.
     static void add_system_roots(X509_STORE* target);
     static std::shared_ptr<const trust_store> retain_trust_store(X509_STORE* source);
+#ifdef __APPLE__
+    /// An empty store that, like trust_store::system_default() on iOS, evaluates chains its own roots do not
+    /// anchor with the Security framework. Lets macOS tests exercise the iOS trust path; non-empty `anchors`
+    /// replace the platform's anchors in that evaluation.
+    static std::shared_ptr<const trust_store> platform_trust_store(certificate_chain anchors = {});
+#endif
     static EVP_PKEY* private_key(const credentials& identity);
     static bool accepts_chain_signatures(const credentials& identity, std::span<const std::uint16_t> algorithms);
     static bool allows_client_signing(const credentials& identity);

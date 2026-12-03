@@ -45,3 +45,11 @@ authentication. The issuing private keys are absent.
 The `policy-ocsp-*.der` staples answer for the strong leaf. They embed a
 delegated OCSP responder certificate signed with either SHA-256 or SHA-1.
 Both responses are signed with SHA-256.
+
+`platform-ca.pem` is a public test CA (valid 2019–2046) for the Apple platform
+trust evaluation tests. It signs the leaf in `platform-localhost-chain.pem`
+(serial 2001, `localhost-key.pem`, SANs `localhost` and `127.0.0.1`, serverAuth),
+which is followed by the CA in that file. The leaf's validity starts on
+2019-06-01, before Apple's 825-day limit for TLS server certificates took effect,
+so the Security framework accepts it until 2046. `platform-ocsp-good.der` reports
+the leaf as good until 2046. The CA private key is not kept.

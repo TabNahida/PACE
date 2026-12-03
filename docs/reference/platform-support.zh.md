@@ -1,11 +1,11 @@
-<!-- source-hash: b8043d726315 -->
+<!-- source-hash: 1c25a85e3e2c -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
 
 ## 概述
 
-PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上。Windows 上的 QUIC 和 HTTP/3 使用自研 QUIC 引擎。本页列出支持的平台与编译器、CI 在各平台上检查什么、各平台使用的 I/O 后端，以及公共 API 中与平台相关的类型
+PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上，并可为 Android 和 iOS 构建。Windows 上的 QUIC 和 HTTP/3 使用自研 QUIC 引擎。本页列出支持的平台与编译器、CI 在各平台上检查什么、各平台使用的 I/O 后端，以及公共 API 中与平台相关的类型
 和行为。
 
 | 平台 | CI 中运行的架构 | 模块 | I/O 后端 |
@@ -15,6 +15,8 @@ PACE 运行在 Linux、macOS、FreeBSD 和 Windows 上。Windows 上的 QUIC 和
 | FreeBSD | x86_64 | 全部 | kqueue |
 | Windows（MSVC） | x64、x86、arm64 | 全部（自研 QUIC） | IOCP 套接字通知、WSAPoll |
 | Windows（MinGW） | x86_64 | 已测试核心、HTTP/1 和 WebSocket | IOCP 套接字通知、WSAPoll |
+| Android（API 30） | 无；编译 armeabi-v7a、arm64-v8a 和 x86_64，以包形式链接 arm64-v8a | 除 SOCKS5 GSS-API 外全部 | epoll |
+| iOS 15 | 无；编译 arm64 真机与模拟器，以包形式链接真机版本 | 全部 | kqueue |
 
 ## 编译器
 
@@ -60,8 +62,9 @@ C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选
 - **原生执行，核心、HTTP/1 与 WebSocket**：使用 MinGW 的 Windows x86_64。
 - **模拟执行，核心、HTTP/1 与 WebSocket**：在 QEMU 用户模式下运行的 Linux armv7、riscv64、ppc64le 和 s390x。它们
   运行在宿主内核上，不能说明原生硬件上的表现或性能。
-- **仅编译，核心、HTTP/1 与 WebSocket**：Android（armeabi-v7a、arm64-v8a、x86_64；API 30）和 iOS arm64（真机与
-  模拟器）。这些平台上的网络功能、应用集成和设备限制尚未验证。
+- **仅编译，全部模块**：Android（armeabi-v7a、arm64-v8a、x86_64；API 30）和 iOS arm64（真机与模拟器），使用
+  OpenSSL。包工作流还通过包配方为 Android arm64-v8a 和 iOS arm64 安装启用 `tls`、`quic`、`proxy` 和 `dns` 的 PACE，
+  并链接一个使用方程序。这些平台上的网络功能、应用集成和设备限制尚未验证。
 - **仅 Linux**：启用全部模块的 AddressSanitizer、UndefinedBehaviorSanitizer 与内存泄漏检查；启用
   [头文件检查](build-options.zh.md#头文件自包含检查)单独构建并测试每个模块；与 ngtcp2 等外部 QUIC 对端双向交换数据。
 
@@ -83,9 +86,23 @@ C++ 命名模块（`modules = true`）还需要 Clang 或 GCC 16；见[构建选
 `std::errc::not_supported` 的 `std::system_error`。包含 io_uring 的 Linux 构建在初始化环失败时回退到 epoll。
 完整规则与限制见 [I/O 后端](runtime/io-backends.zh.md)。
 
+## Android 和 iOS
+
+应用以静态库形式链接 PACE，例如链接进 Android `VpnService` 的库或 iOS Network Extension。包会自行链接所需的系统库：
+iOS 上 TLS 使用 Security 和 CoreFoundation 框架，DNS 使用 `libresolv`，SOCKS5 GSS-API 使用 GSS 框架；Android 上
+只需 NDK 自带的 C 和 C++ 库。有两处行为与桌面平台不同：
+
+- **信任根。** iOS 不允许 PACE 读取系统信任锚，因此系统信任库请 Security 框架评估证书链；Android 读取系统 CA
+  目录，不信任用户安装的 CA。见 [TLS 平台信任根](tls/README.zh.md#平台信任根)。
+- **DNS 服务器。** iOS 通过 libresolv 报告当前网络的服务器。Android 不向原生代码报告服务器：请用 `LinkProperties`
+  中的服务器调用 `dns::set_system_servers`，或设置 `dns::options::servers`。见
+  [DNS 系统配置](dns/README.zh.md#系统配置)。
+
+Android 上不提供 io_uring 和 SOCKS5 GSS-API。
+
 ## 仅限 POSIX 的功能
 
-- **io_uring** 仅限 Linux；在其他平台上 `uring = true` 不起作用。
+- **io_uring** 仅限 Linux；在其他平台上（包括 Android）`uring = true` 不起作用。
 - **Sanitizer**（`--sanitizers=y`）不用于 MSVC。
 
 ## 原生套接字句柄

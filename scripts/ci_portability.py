@@ -98,7 +98,9 @@ def require_target(metadata, target):
 
 def validate(args, report):
     if args.mode == "compile-only":
-        for name in ("pace_runtime", "pace_net", "pace_http1", "pace_websocket"):
+        # The core archives are always required; every other module archive that was built is checked too.
+        names = {path.name[3:-2] for path in args.build_dir.rglob("libpace_*.a")}
+        for name in sorted(names | {"pace_runtime", "pace_net", "pace_http1", "pace_websocket"}):
             paths = list(args.build_dir.rglob("lib" + name + ".a"))
             if len(paths) != 1:
                 raise ValueError(f"expected one {name} archive, found {len(paths)}")

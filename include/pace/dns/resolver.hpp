@@ -10,6 +10,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -65,7 +66,7 @@ struct options
     std::chrono::milliseconds timeout{5000};
     /// Attempts per server, 1..10. The default (2) can inherit the system setting.
     unsigned tries = 2;
-    /// Empty uses system configuration. Numeric servers, e.g. "127.0.0.1:5353"
+    /// Empty uses the system configuration (see set_system_servers). Numeric servers, e.g. "127.0.0.1:5353"
     /// or "[::1]:5353", separated by commas; never hostnames.
     std::string servers;
     bool randomize_case = false;        ///< Randomize question case and require the peer to echo it.
@@ -80,6 +81,13 @@ struct options
     /// Use TCP directly for plaintext DNS, including opportunistic fallback.
     bool tcp_only = false;
 };
+
+/// Sets the servers that resolvers without options::servers or options::upstream use in place of the platform's,
+/// in the options::servers format; an empty string returns to the platform's servers. The search list and
+/// options still come from the platform. Lookups that start afterwards use the new servers. Android exposes no DNS
+/// servers to native code, so Android applications pass the active network's LinkProperties.getDnsServers() here,
+/// and again when the network changes. Thread-safe. Throws std::invalid_argument for an invalid list.
+void set_system_servers(std::string_view servers);
 
 /// DNS failures retain their historical numeric codes in this error category. Cancellation
 /// and whole-lookup expiry use generic operation_canceled and timed_out instead.

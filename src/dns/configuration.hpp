@@ -26,6 +26,10 @@ struct system_config
 void add_windows_server(system_config& config, tcp::endpoint server);
 void add_windows_search(system_config& config, std::string_view suffixes);
 void read_resolv_conf(std::istream& input, system_config& config);
+#ifdef __APPLE__
+// The servers, search list and ndots that libresolv reports, which on iOS reflect the active network.
+void read_libresolv(system_config& config);
+#endif
 std::optional<result> read_hosts(std::istream& input, std::string_view name, family requested);
 system_config configuration_for(const options& settings);
 std::optional<result> hosts_lookup(std::string_view name, family requested);

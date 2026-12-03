@@ -43,8 +43,10 @@ and the system libraries. The package installs one static library per enabled mo
 on, as Boost installs `libboost_*`); applications never name them. `add_requires("pace 1.0.0-alpha.5", …)` pins a
 release. The recipe is `packages/p/pace/xmake.lua` in [repo-xmake](https://github.com/TabNahida/repo-xmake), which
 serves every release from 0.1.0 on, and the [package workflow](../../.github/workflows/package.yml) installs every
-commit through it on Linux, macOS and Windows. xmake's own repository serves the 0.6 releases; the 1.0 recipe moves
-there once the API is frozen.
+commit through it on Linux, macOS and Windows, and links a consumer for Android and iOS. A cross build selects the
+platform as usual, for example `xmake f -p android --ndk=<path> --ndk_sdkver=30` or `xmake f -p iphoneos`; the
+recipe supports Android and iOS for releases after 1.0.0-beta.1. xmake's own repository serves the 0.6 releases;
+the 1.0 recipe moves there once the API is frozen.
 
 The rest of this page covers building PACE from a source checkout: working on PACE, its tests, examples and
 benchmarks.

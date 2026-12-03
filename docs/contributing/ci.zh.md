@@ -1,4 +1,4 @@
-<!-- source-hash: 13b3c3dd78f7 -->
+<!-- source-hash: d2d0c2661fc8 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -109,8 +109,9 @@ python3 scripts/ci_portability.py --build-dir /tmp/pace-armv7-ci-build \
 | Android NDK 27.3.13750724，API 30 / Ubuntu 24.04 | armeabi-v7a、arm64-v8a、x86_64 | 仅静态库 |
 | iOS SDK，最低 iOS 15 / macOS 15 | arm64 真机和 arm64 模拟器 | 仅静态库 |
 
-两项 SDK 检查都在没有可选依赖的情况下编译运行时、TCP/UDP、HTTP1 和 WebSocket，并检查归档成员是否为预期的
-ELF/Mach-O 架构。它们不链接或签名应用，不启动模拟器，也不运行网络测试。因此设备生命周期、entitlement、沙箱限制
+两项 SDK 检查都编译全部模块，OpenSSL 由 xmake-repo 的 `openssl3` 包构建，并检查每个归档的成员是否为预期的
+ELF/Mach-O 架构。`package.yml` 还通过 repo-xmake 中的配方为 Android arm64-v8a 和 iOS arm64 安装启用 `tls`、`quic`、
+`proxy` 和 `dns` 的 PACE，并链接包使用方程序但不运行。这些任务都不签名应用，不启动模拟器，也不运行网络测试。因此设备生命周期、entitlement、沙箱限制
 和 socket 行为都未经验证；这些目标不被声明为受支持的运行平台。WebAssembly 和 32 位 Apple 目标被略去，
 因为 socket 后端不支持它们。
 

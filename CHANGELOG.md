@@ -14,6 +14,14 @@
   ephemeral private keys and the message with the session ID zeroed, for REALITY-style authentication.
 - Add `crypto::key_exchange::private_key()`.
 - Keep `pre_shared_key` last when a second outer ClientHello after a rejected ECH carries a retry cookie.
+- Build every module for Android and iOS. On iOS, the system trust store asks the Security framework to evaluate
+  chains that the store's own roots do not anchor, and DNS reads the active network's servers through libresolv.
+  On Android, the system trust store reads the system CA directory without the CAs the user disabled (user-installed
+  CAs are not trusted, as for applications targeting API 24), and DNS lookups that need system
+  servers fail with `std::errc::not_supported` until the application supplies them. CI compiles all protocols for
+  both platforms and links a package consumer.
+- Add `dns::set_system_servers()` to replace the platform's DNS servers for resolvers without `options.servers`,
+  including those PACE creates internally. Android applications pass the servers from `LinkProperties`.
 
 - Let TLS leave the record layer at a record boundary: `tls::stream::read_record()` reads exactly one
   application-data record, and `tls::stream::detach()` returns the transport with every byte TLS has not processed.

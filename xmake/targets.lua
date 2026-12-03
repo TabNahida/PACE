@@ -26,7 +26,8 @@ target("pace_runtime")
     if is_plat("windows", "mingw") then
         add_syslinks("ws2_32", "bcrypt", {public = true})
         add_defines("WIN32_LEAN_AND_MEAN", "NOMINMAX", "_WIN32_WINNT=0x0A00", {public = true})
-    else
+    elseif not is_plat("android") then
+        -- Bionic's libc includes the threads API; the NDK has no separate libpthread.
         add_syslinks("pthread", {public = true})
     end
     if is_plat("windows") then add_cxxflags("/utf-8") end
@@ -75,7 +76,7 @@ if tls_enabled then
     local aws = get_config("crypto") == "aws-lc"
     local provider = aws and "aws-lc" or "openssl3"
     module("crypto", {files = "src/crypto/*.cpp", feature = "CRYPTO",
-                      frameworks = when(is_plat("macosx"), "Security", "CoreFoundation"),
+                      frameworks = when(is_plat("macosx", "iphoneos"), "Security", "CoreFoundation"),
                       syslinks = when(is_plat("windows", "mingw"), "crypt32")})
     target("pace_crypto")
         add_files(path.join(pace_root, "src/crypto/vendor/blake3/*.c"), {
@@ -102,7 +103,8 @@ local proxy = has_config("proxy") or has_config("socks5_gssapi")
 if has_config("dns") or proxy then
     module("dns", {files = "src/dns/*.cpp", deps = {"net"}, feature = "DNS",
                    frameworks = when(is_plat("macosx"), "SystemConfiguration", "CoreFoundation"),
-                   syslinks = when(is_plat("windows", "mingw"), "iphlpapi", "advapi32")})
+                   syslinks = join(when(is_plat("windows", "mingw"), "iphlpapi", "advapi32"),
+                                   when(is_plat("macosx", "iphoneos"), "resolv"))})
 end
 if quic then
     module("quic", {
@@ -129,7 +131,7 @@ if proxy then
                                   when(has_config("http3"), "src/http3/url.cpp")),
                      deps = join({"net", "dns", "http"}, tls, when(has_config("http2"), "http2"), when(has_config("http3"), "http3")),
                      feature = "PROXY", defines = when(gss, "PACE_HAS_SOCKS5_GSSAPI"),
-                     frameworks = when(gss and is_plat("macosx"), "GSS"),
+                     frameworks = when(gss and is_plat("macosx", "iphoneos"), "GSS"),
                      syslinks = join(when(gss and is_plat("linux"), "gssapi_krb5"),
                                      when(gss and is_plat("bsd"), "gssapi"),
                                      when(gss and is_plat("windows", "mingw"), "secur32"))})

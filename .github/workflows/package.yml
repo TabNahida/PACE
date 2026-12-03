@@ -1,6 +1,7 @@
 name: Package
 # Installs this commit through the pace recipe in TabNahida/repo-xmake, as an application following the
-# install guide would, and links one entry point of every enabled module.
+# install guide would, and links one entry point of every enabled module. Android and iOS consumers are
+# cross-compiled and linked only; nothing runs on a device or simulator.
 on:
   push:
     branches: [main]
@@ -23,6 +24,8 @@ jobs:
           - {id: linux-modules, os: ubuntu-24.04, toolchain: clang, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,modules=true'}
           - {id: macos-aws-lc, os: macos-15, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,crypto=aws-lc'}
           - {id: windows-openssl, os: windows-2025, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
+          - {id: android-arm64, os: ubuntu-24.04, plat: android, arch: arm64-v8a, configs: 'tls=true,quic=true,proxy=true,dns=true'}
+          - {id: iphoneos-arm64, os: macos-15, plat: iphoneos, arch: arm64, configs: 'tls=true,quic=true,proxy=true,dns=true'}
     env:
       PACE_PACKAGE_SOURCEDIR: ${{ github.workspace }}
       PACE_PACKAGE_REPO: ${{ github.workspace }}/repo-xmake
@@ -39,16 +42,41 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-18 clang-tools-18
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Ensure the pinned Android NDK is installed
+        if: matrix.plat == 'android'
+        shell: bash
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/27.3.13750724" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.3.13750724'
+          fi
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: '3.1.1'
           actions-cache-folder: '.xmake-cache'
       - name: Install PACE as a package and build the consumer
+        if: ${{ !matrix.plat }}
         working-directory: tests/package
         run: |
           xmake f -P . -c -m release ${{ matrix.toolchain && format('--toolchain={0}', matrix.toolchain) || '' }} -y
           xmake -P . -y
+      - name: Cross-install PACE as a package and link the consumer for Android API 30
+        if: matrix.plat == 'android'
+        working-directory: tests/package
+        shell: bash
+        run: |
+          xmake f -P . -c -m release -p android -a ${{ matrix.arch }} --ndk="$ANDROID_HOME/ndk/27.3.13750724" --ndk_sdkver=30 -y
+          xmake -P . -y
+          file build/android/${{ matrix.arch }}/release/consumer
+      - name: Cross-install PACE as a package and link the consumer for iOS 15
+        if: matrix.plat == 'iphoneos'
+        working-directory: tests/package
+        run: |
+          xcodebuild -version
+          xmake f -P . -c -m release -p iphoneos -a ${{ matrix.arch }} --target_minver=15.0 -y
+          xmake -P . -y
+          file build/iphoneos/${{ matrix.arch }}/release/consumer
       - name: Run the consumers
+        if: ${{ !matrix.plat }}
         working-directory: tests/package
         shell: bash
         run: |

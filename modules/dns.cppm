@@ -73,6 +73,7 @@ using ::pace::dns::result;
 using ::pace::dns::service_binding;
 using ::pace::dns::service_location;
 using ::pace::dns::service_parameter;
+using ::pace::dns::set_system_servers;
 using ::pace::dns::transport;
 } // namespace pace::dns
 #endif

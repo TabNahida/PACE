@@ -12,6 +12,7 @@
 #include <fstream>
 #include <istream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -31,7 +32,13 @@
 #include <net/if.h>
 #endif
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#include <resolv.h>
+#if TARGET_OS_OSX
+// iOS has no public SystemConfiguration DNS state.
+#define PACE_DNS_SYSTEM_CONFIGURATION 1
 #include <SystemConfiguration/SystemConfiguration.h>
+#endif
 #endif
 
 namespace pace::dns
@@ -104,6 +111,34 @@ tcp::endpoint server_address(std::string_view server, std::uint16_t port = 53)
     return net::socket_endpoint<tcp::endpoint>(native.data(), native.length);
 }
 
+std::vector<tcp::endpoint> server_list(std::string_view list, std::uint16_t port)
+{
+    std::vector<tcp::endpoint> servers;
+    for (;;)
+    {
+        auto comma = list.find(',');
+        servers.push_back(server_address(list.substr(0, comma), port));
+        if (comma == std::string_view::npos)
+        {
+            return servers;
+        }
+        list.remove_prefix(comma + 1);
+    }
+}
+
+// Servers set by the application in place of the platform's.
+struct application_servers
+{
+    std::mutex lock;
+    std::vector<tcp::endpoint> servers;
+};
+
+application_servers& system_servers_override()
+{
+    static application_servers value;
+    return value;
+}
+
 void add_search(system_config& config, std::string domain)
 {
     try
@@ -129,7 +164,7 @@ void add_search(system_config& config, std::string domain)
     }
 }
 
-#ifdef __APPLE__
+#ifdef PACE_DNS_SYSTEM_CONFIGURATION
 void mac_configuration(system_config& config)
 {
     const auto* store = SCDynamicStoreCreate(nullptr, CFSTR("PACE DNS"), nullptr, nullptr);
@@ -296,6 +331,57 @@ void windows_configuration(system_config& config)
 #endif
 } // namespace
 
+#ifdef __APPLE__
+void read_libresolv(system_config& config)
+{
+    struct __res_state state{};
+    if (res_ninit(&state) != 0)
+    {
+        return;
+    }
+    std::vector<res_sockaddr_union> servers(MAXNS);
+    const int count = res_getservers(&state, servers.data(), static_cast<int>(servers.size()));
+    system_config found;
+    for (std::size_t i = 0; std::cmp_less(i, count) && i < servers.size(); ++i)
+    {
+        const auto* native = reinterpret_cast<const sockaddr*>(&servers[i]);
+        const int family = native->sa_family;
+        if (family != AF_INET && family != AF_INET6)
+        {
+            continue;
+        }
+        try
+        {
+            found.servers.push_back(
+                net::socket_endpoint<tcp::endpoint>(
+                    native,
+                    family == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6)
+                )
+            );
+        }
+        catch (const std::invalid_argument&)
+        {
+            continue;
+        }
+    }
+    for (const char* const* domain = state.dnsrch; *domain && domain < state.dnsrch + MAXDNSRCH; ++domain)
+    {
+        add_search(found, *domain);
+    }
+    const unsigned ndots = state.ndots;
+    res_ndestroy(&state);
+    if (!found.servers.empty())
+    {
+        config.servers = std::move(found.servers);
+        config.ndots = ndots;
+    }
+    if (!found.search.empty())
+    {
+        config.search = std::move(found.search);
+    }
+}
+#endif
+
 void add_windows_server(system_config& config, tcp::endpoint server)
 {
     // socket_endpoint produces canonical numeric addresses. Ignore placeholder resolvers on every interface.
@@ -416,9 +502,35 @@ system_config configuration_for(const options& settings)
 #else
         std::ifstream input("/etc/resolv.conf");
         read_resolv_conf(input, config);
-#ifdef __APPLE__
+#ifdef PACE_DNS_SYSTEM_CONFIGURATION
         mac_configuration(config);
+        if (config.servers.empty())
+        {
+            read_libresolv(config);
+        }
+#elif defined(__APPLE__)
+        // libresolv reports the active network's resolvers.
+        read_libresolv(config);
 #endif
+#endif
+        {
+            auto& application = system_servers_override();
+            const std::scoped_lock hold(application.lock);
+            if (!application.servers.empty())
+            {
+                config.servers = application.servers;
+            }
+        }
+#ifdef __ANDROID__
+        // Android has no /etc/resolv.conf and, since API level 26, no native API for the network's resolvers.
+        if (config.servers.empty())
+        {
+            throw std::system_error(
+                std::make_error_code(std::errc::not_supported),
+                "Android does not expose DNS servers to native code; pass the active network's "
+                "LinkProperties.getDnsServers() to dns::set_system_servers() or dns::options::servers"
+            );
+        }
 #endif
         if (config.servers.empty())
         {
@@ -427,22 +539,13 @@ system_config configuration_for(const options& settings)
     }
     else
     {
-        std::string_view list(settings.servers);
-        for (;;)
+        config.servers = server_list(settings.servers, settings.upstream ? settings.upstream->default_port : 53);
+        for (const auto& server : config.servers)
         {
-            auto comma = list.find(',');
-            auto server =
-                server_address(list.substr(0, comma), settings.upstream ? settings.upstream->default_port : 53);
             if (settings.upstream && (server.port == 53 || settings.upstream->fallback_port == server.port))
             {
                 throw std::invalid_argument("encrypted DNS needs a separate port from plaintext DNS");
             }
-            config.servers.push_back(std::move(server));
-            if (comma == std::string_view::npos)
-            {
-                break;
-            }
-            list.remove_prefix(comma + 1);
         }
     }
     if (!settings.use_system_attempts || !settings.servers.empty() || settings.tries != 2)
@@ -454,6 +557,14 @@ system_config configuration_for(const options& settings)
         config.server_key += endpoint_key(server) + ",";
     }
     return config;
+}
+
+void set_system_servers(std::string_view servers)
+{
+    auto parsed = servers.empty() ? std::vector<tcp::endpoint>{} : server_list(servers, 53);
+    auto& application = system_servers_override();
+    const std::scoped_lock hold(application.lock);
+    application.servers = std::move(parsed);
 }
 
 std::optional<address> numeric_address(const std::string& text)

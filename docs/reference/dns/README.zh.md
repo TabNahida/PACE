@@ -1,4 +1,4 @@
-<!-- source-hash: bbaa711eb4cb -->
+<!-- source-hash: 85d57127943c -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -54,7 +54,7 @@ ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数
 
 | 成员 | 行为 |
 |:--|:--|
-| `servers` | 空值使用系统配置。显式传入逗号分隔的数字端点（如 `127.0.0.1:5353,[::1]:5353`）会覆盖系统配置并按原名查询 |
+| `servers` | 空值使用[系统配置](#系统配置)。显式传入逗号分隔的数字端点（如 `127.0.0.1:5353,[::1]:5353`）会覆盖系统配置并按原名查询 |
 | `timeout` | 包含重试的总期限，默认 5 秒，允许 (0, 24 小时] |
 | `tries` | 每服务器尝试次数，类型为 `unsigned`，范围为 1–10，默认 2 |
 | `use_system_attempts` | 使用系统服务器且 `tries == 2` 时，默认继承系统尝试次数。设为 false 可显式尝试两次 |
@@ -65,9 +65,33 @@ ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数
 | `shared_cache` | 可选的显式 `dns::cache`，构造时传入 `io_context` 或 `runtime` |
 | `upstream` | 可选的加密传输。DoT 和 DoQ 须指定数字地址 |
 
-Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `ndots`、`timeout`、`attempts`、
-`rotate` 和 `no-rotate` 选项。其他选项会被忽略。macOS 在可用时用 SystemConfiguration 的全局服务器及搜索配置
-覆盖相应设置。Windows 按地址及接口作用域对活动网卡的 DNS 服务器去重，并跳过三个旧式站点本地占位地址。搜索时依次使用全局搜索列表、主 DNS 后缀及网卡连接后缀。地址查询在展开搜索域之前先用原名检查平台的 hosts 文件。搜索域列表中的根后缀（`.`）表示在该位置尝试原名。TCP 和 HTTP/3 只对首个解析成功的候选名称的地址发起连接竞速。
+地址查询在展开搜索域之前先用原名检查平台的 hosts 文件。搜索域列表中的根后缀（`.`）表示在该位置尝试原名。TCP 和 HTTP/3 只对首个解析成功的候选名称的地址发起连接竞速。
+
+### 系统配置
+
+未设置 `servers` 和 `upstream` 的解析器在查询首次需要服务器时读取系统配置：
+
+| 平台 | 服务器、搜索列表和选项 |
+|:--|:--|
+| Linux、FreeBSD | 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `ndots`、`timeout`、`attempts`、`rotate` 和 `no-rotate` 选项；其他选项会被忽略 |
+| macOS | `/etc/resolv.conf`，再用 SystemConfiguration 的全局服务器和搜索列表覆盖；SystemConfiguration 没有服务器时使用 libresolv 报告的服务器 |
+| iOS | 可读时使用 `/etc/resolv.conf`，再用 libresolv（`res_ninit`、`res_getservers`）报告的当前网络的服务器、搜索列表和 `ndots` 覆盖 |
+| Windows | 活动网卡的 DNS 服务器，按地址及接口作用域去重，并跳过三个旧式站点本地占位地址；搜索时依次使用全局搜索列表、主 DNS 后缀及网卡连接后缀 |
+| Android | 没有服务器，见下文 |
+
+找不到服务器时，解析器使用 `127.0.0.1:53`。hosts 文件为 `/etc/hosts`（在 Android 上即其链接到的
+`/system/etc/hosts`）或 `%SystemRoot%\System32\drivers\etc\hosts`。
+
+`dns::set_system_servers(servers)` 为所有未设置 `servers` 和 `upstream` 的解析器替换平台的服务器，包括 PACE 内部
+创建的解析器（代理服务端、代理主机名、URL 辅助函数）。参数格式与 `options.servers` 相同，列表无效时抛出
+`std::invalid_argument`。搜索列表和选项仍来自平台。调用之后开始的查询使用新服务器；传入空字符串则恢复使用平台的服务器。
+该函数是线程安全的。
+
+**Android** 没有 `/etc/resolv.conf`，从 API 级别 26 起也没有可报告网络 DNS 服务器的原生 API。请把当前网络的
+`LinkProperties.getDnsServers()`（通过 `ConnectivityManager` 获取）传给 `dns::set_system_servers`，并在网络变化时再次调用，
+或者为每个解析器设置 `options.servers`。在此之前，需要服务器的查询会抛出带 `std::errc::not_supported` 的
+`std::system_error`，消息中会指出这两个 API；数字地址、`localhost` 名称和 hosts 文件条目仍可解析。在 `VpnService` 中，
+请传入底层网络的服务器，或隧道自身提供的服务器。
 
 默认传输使用随机 ID 和源端口发送 EDNS0 查询，并核对应答来源和问题。若明文服务器返回不带 OPT 记录的 FORMERR，解析器会在该次尝试的截止时间内用不含 EDNS 的问题重试一次。UDP 应答被截断时，会向同一服务器发起 TCP 查询；同一解析器向该服务器并发回退时复用同一条连接，可按不同于请求的顺序接收应答。空闲达到 `tcp_idle_timeout` 后关闭连接。若连续两个已发送的查询超时，或有 64 个已发送的查询被放弃且仍未收到应答，解析器会更换连接。一次性查询和显式解析器默认共享所属 runtime 的缓存，独立上下文则使用自己的缓存。缓存按上游配置隔离。正缓存取应答链的最短 TTL，负缓存取所属区域 SOA 的 TTL 和 MINIMUM 中的较小值。NXDOMAIN 适用于不存在名称的所有记录类型，NODATA 仅适用于所查类型。
 不同 worker 对同一问题使用相同上游和重试设置时共享进行中的查询，TTL 上限为零时也可合并请求。各调用方独立计时，最后一个等待者取消时也会取消上游请求，但因双栈等待期结束而留在后台刷新缓存的请求除外。

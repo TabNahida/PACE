@@ -11,9 +11,11 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <sstream>
 #include <system_error>
 
@@ -374,6 +376,142 @@ TEST_CASE("platform trust roots load and SSL_CERT_FILE overrides the search")
     }
 #endif
 }
+
+TEST_CASE("Android CA store drops the roots the user disabled and adds the user's roots")
+{
+    namespace fs = std::filesystem;
+    using namespace pace::crypto;
+    auto read = [](const char* name)
+    {
+        std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+        REQUIRE(input.good());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+
+    struct scratch
+    {
+        fs::path path;
+
+        scratch()
+        {
+            std::random_device random;
+            do
+            {
+                path = fs::temp_directory_path() / ("pace-cacerts-" + std::to_string(random()));
+            } while (!fs::create_directory(path));
+        }
+
+        ~scratch()
+        {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } root;
+
+    auto write = [](const fs::path& file, const std::string& text)
+    {
+        fs::create_directories(file.parent_path());
+        std::ofstream output(file, std::ios::binary);
+        output << text;
+        REQUIRE(output.good());
+    };
+    // Android names each file by subject hash; older releases put the text form of the certificate around it.
+    write(root.path / "system" / "1a2b3c4d.0", "Certificate:\n    Data:\n        Version: 3 (0x2)\n" + read("ca.pem"));
+    write(root.path / "system" / "5e6f7a8b.0", read("sni-ca.pem") + "Certificate:\n    Signature Algorithm\n");
+    write(root.path / "system" / "README", "not a certificate\n");
+    write(root.path / "removed" / "5e6f7a8b.0", read("sni-ca.pem"));
+    write(root.path / "added" / "9c0d1e2f.0", read("client-ca.pem"));
+    auto encoded = [](const std::vector<detail::parsed_certificate>& roots)
+    {
+        certificate_chain result;
+        for (const auto& certificate : roots)
+        {
+            const int size = i2d_X509(certificate.get(), nullptr);
+            REQUIRE(size > 0);
+            buffer der(static_cast<std::size_t>(size));
+            auto* out = der.data();
+            REQUIRE(i2d_X509(certificate.get(), &out) == size);
+            result.push_back(std::move(der));
+        }
+        std::ranges::sort(result);
+        return result;
+    };
+    auto expected = [&](std::initializer_list<const char*> names)
+    {
+        certificate_chain result;
+        for (const char* name : names)
+        {
+            result.push_back(certificates_from_pem(read(name)).front());
+        }
+        std::ranges::sort(result);
+        return result;
+    };
+    CHECK(
+        encoded(detail::android_roots(root.path / "system", root.path / "added", root.path / "removed"))
+        == expected({"ca.pem", "client-ca.pem"})
+    );
+    // Without user changes the system roots stand as installed.
+    CHECK(
+        encoded(detail::android_roots(root.path / "system", root.path / "missing", root.path / "missing"))
+        == expected({"ca.pem", "sni-ca.pem"})
+    );
+}
+
+#ifdef __APPLE__
+TEST_CASE("Platform trust evaluation anchors chains its added roots do not, and PACE still checks them")
+{
+    using namespace pace::crypto;
+    auto read = [](const char* name)
+    {
+        std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+        REQUIRE(input.good());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    auto bytes_of = [&](const char* name)
+    {
+        auto text = read(name);
+        return buffer(text.begin(), text.end());
+    };
+    const auto chain = certificates_from_pem(read("localhost-chain.pem"));
+    // The test CA is no platform anchor, so the Security framework rejects the chain.
+    const auto platform = detail::provider_access::platform_trust_store();
+    try
+    {
+        platform->verify_server(chain, "localhost");
+        FAIL("a private CA passed platform trust evaluation");
+    }
+    catch (const detail::certificate_rejected& error)
+    {
+        CHECK(std::string_view(error.what()).starts_with("certificate rejected by platform trust evaluation"));
+    }
+    // Roots added to the store are verified by PACE without consulting the platform.
+    const auto extended = platform->with_roots(certificates_from_pem(read("ca.pem")));
+    CHECK_NOTHROW(extended->verify_server(chain, "localhost"));
+    CHECK_NOTHROW(extended->verify_server(chain, "127.0.0.1"));
+    CHECK_THROWS(extended->verify_server(chain, "other.example"));
+    CHECK_THROWS_AS(
+        extended->verify_server(certificates_from_pem(read("a.example.pem")), "a.example"),
+        detail::certificate_rejected
+    );
+
+    // A chain the platform anchors: PACE checks the name, the path's key strength and the OCSP staple.
+    const auto platform_chain = certificates_from_pem(read("platform-localhost-chain.pem"));
+    const auto anchored = detail::provider_access::platform_trust_store(certificates_from_pem(read("platform-ca.pem")));
+    CHECK_NOTHROW(anchored->verify_server(platform_chain, "localhost"));
+    CHECK_NOTHROW(anchored->verify_server(platform_chain, "127.0.0.1"));
+    CHECK_NOTHROW(anchored->verify_server(platform_chain, "localhost", bytes_of("platform-ocsp-good.der")));
+    // The leaf alone: the platform supplies the anchor, which PACE uses as the staple's issuer.
+    CHECK_NOTHROW(anchored->verify_server(
+        certificate_chain{platform_chain.front()},
+        "localhost",
+        bytes_of("platform-ocsp-good.der")
+    ));
+    CHECK_THROWS(anchored->verify_server(platform_chain, "other.example"));
+    CHECK_THROWS(anchored->verify_server(platform_chain, "127.0.0.2"));
+    CHECK_THROWS(anchored->verify_server(platform_chain, "localhost", bytes_of("ocsp-good.der")));
+    CHECK_THROWS(anchored->verify_server(chain, "localhost"));
+}
+#endif
 
 TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
 {

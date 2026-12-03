@@ -1814,6 +1814,82 @@ TEST_CASE("DNS loads native system configuration and the system hosts file")
 #endif
 }
 
+TEST_CASE("Application system servers replace the platform servers until cleared")
+{
+    using namespace pace::dns;
+
+    struct restore
+    {
+        ~restore()
+        {
+            set_system_servers({});
+        }
+    } cleanup;
+
+    const auto platform = configuration_for({});
+    set_system_servers("192.0.2.53:5353,[2001:db8::53]");
+    const auto config = configuration_for({});
+    REQUIRE(config.servers.size() == 2);
+    CHECK(config.servers[0].address == "192.0.2.53");
+    CHECK(config.servers[0].port == 5353);
+    CHECK(config.servers[1].address == "2001:db8::53");
+    CHECK(config.servers[1].port == 53);
+    CHECK(config.search == platform.search);
+    CHECK(config.server_key != platform.server_key);
+    // Explicit resolver servers still take precedence.
+    const auto explicit_servers = configuration_for({.servers = "192.0.2.1"});
+    REQUIRE(explicit_servers.servers.size() == 1);
+    CHECK(explicit_servers.servers[0].address == "192.0.2.1");
+    // An invalid list is rejected and leaves the previous servers in place.
+    CHECK_THROWS_AS(set_system_servers("192.0.2.1,"), std::invalid_argument);
+    CHECK_THROWS_AS(set_system_servers("dns.example"), std::invalid_argument);
+    CHECK(configuration_for({}).server_key == config.server_key);
+    set_system_servers({});
+    CHECK(configuration_for({}).server_key == platform.server_key);
+
+    // A resolver with default options sends its queries to the application's server.
+    pace::io_context io;
+    pace::udp::socket server(io, {"127.0.0.1", 0});
+    unsigned queries = 0;
+    set_system_servers("127.0.0.1:" + std::to_string(server.local_endpoint().port));
+    auto client = [&]() -> pace::task<void>
+    {
+        resolver lookup(io, {.timeout = 2s, .tries = 1});
+        auto found = co_await lookup.resolve("address.pace.test", family::ipv4);
+        CHECK(contains(found, family::ipv4, "192.0.2.42"));
+        CHECK(queries > 0);
+        io.stop();
+    };
+    io.spawn(nameserver(server, queries));
+    io.spawn(client());
+    io.run();
+}
+
+#ifdef __APPLE__
+TEST_CASE("libresolv reports the servers of the resolver configuration file")
+{
+    // iOS reads its DNS servers through libresolv. On macOS, it reads the /etc/resolv.conf that configd writes.
+    using namespace pace::dns;
+    system_config from_file;
+    std::ifstream input("/etc/resolv.conf");
+    read_resolv_conf(input, from_file);
+    system_config from_library;
+    read_libresolv(from_library);
+    if (from_file.servers.empty())
+    {
+        return; // No active network.
+    }
+    REQUIRE_FALSE(from_library.servers.empty());
+    // libresolv keeps at most three servers.
+    for (std::size_t i = 0; i < from_library.servers.size(); ++i)
+    {
+        REQUIRE(i < from_file.servers.size());
+        CHECK(from_library.servers[i].address == from_file.servers[i].address);
+        CHECK(from_library.servers[i].port == 53);
+    }
+}
+#endif
+
 TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
 {
     using namespace pace::dns;

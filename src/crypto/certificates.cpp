@@ -27,6 +27,14 @@
 
 #ifdef __APPLE__
 #include <Security/Security.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+// macOS exposes its anchors and trust settings, so system roots load into PACE's own store.
+#define PACE_TRUST_KEYCHAIN_ROOTS 1
+#else
+// iOS, tvOS, visionOS and Mac Catalyst expose only trust evaluation, so system roots stay in the platform.
+#define PACE_TRUST_PLATFORM_EVALUATION 1
+#endif
 #elif defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -34,6 +42,8 @@
 #include <windows.h>
 
 #include <wincrypt.h>
+#elif defined(__ANDROID__)
+#include <unistd.h>
 #endif
 
 namespace pace::crypto
@@ -215,7 +225,7 @@ void insert_root(X509_STORE* store, X509* certificate)
 
 using root_list = std::vector<std::unique_ptr<X509, decltype(&X509_free)>>;
 
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(PACE_TRUST_KEYCHAIN_ROOTS) || defined(_WIN32)
 // One unparsable or unusual platform root must not take every other root with it.
 void keep_root(root_list& roots, const unsigned char* data, std::size_t size)
 {
@@ -236,7 +246,6 @@ void keep_root(root_list& roots, const unsigned char* data, std::size_t size)
 }
 #endif
 
-#if !defined(__APPLE__) && !defined(_WIN32)
 void keep_pem_file(root_list& roots, const std::filesystem::path& file)
 {
     std::ifstream input(file, std::ios::binary);
@@ -268,9 +277,104 @@ void keep_directory(root_list& roots, const std::filesystem::path& directory)
         }
     }
 }
-#endif
 
 #ifdef __APPLE__
+buffer certificate_bytes(SecCertificateRef certificate)
+{
+    auto data = own<CFRelease>(SecCertificateCopyData(certificate));
+    const auto* begin = CFDataGetBytePtr(data.get());
+    return {begin, begin + CFDataGetLength(data.get())};
+}
+
+std::string describe(CFErrorRef error)
+{
+    std::string message = "certificate rejected by platform trust evaluation";
+    if (!error)
+    {
+        return message;
+    }
+    const std::unique_ptr<const void, decltype(&CFRelease)> text(CFErrorCopyDescription(error), CFRelease);
+    char buffer[512]{};
+    if (text && CFStringGetCString(static_cast<CFStringRef>(text.get()), buffer, sizeof(buffer), kCFStringEncodingUTF8))
+    {
+        message += ": ";
+        message += buffer;
+    }
+    return message;
+}
+
+// The Security framework builds and checks the path to a platform anchor, leaf first and anchor last.
+// PACE still checks the peer name, key strength, validity and the stapled OCSP response on that path.
+// Tests replace the platform anchors with `anchors`; an empty list keeps the platform's own.
+root_list platform_path(const certificate_chain& chain, std::string_view peer_name, const certificate_chain& anchors)
+{
+    auto certificates = [](const certificate_chain& list)
+    {
+        auto array =
+            own<CFRelease>(CFArrayCreateMutable(nullptr, static_cast<CFIndex>(list.size()), &kCFTypeArrayCallBacks));
+        for (const auto& entry : list)
+        {
+            require_certificate(entry.size() <= LONG_MAX, "invalid certificate DER size");
+            auto data = own<CFRelease>(CFDataCreate(nullptr, entry.data(), static_cast<CFIndex>(entry.size())));
+            const std::unique_ptr<const void, decltype(&CFRelease)> certificate(
+                SecCertificateCreateWithData(nullptr, data.get()),
+                CFRelease
+            );
+            require_certificate(certificate != nullptr, "certificate rejected by platform trust evaluation");
+            CFArrayAppendValue(array.get(), certificate.get());
+        }
+        return array;
+    };
+    auto presented = certificates(chain);
+    // An IP literal is matched by PACE below; the platform SSL policy checks DNS names itself as well.
+    std::unique_ptr<const void, decltype(&CFRelease)> host(nullptr, CFRelease);
+    const std::string name(peer_name);
+    if (auto* ip = a2i_IPADDRESS(name.c_str()))
+    {
+        ASN1_OCTET_STRING_free(ip);
+    }
+    else if (!name.empty())
+    {
+        host.reset(CFStringCreateWithBytes(
+            nullptr,
+            reinterpret_cast<const UInt8*>(name.data()),
+            static_cast<CFIndex>(name.size()),
+            kCFStringEncodingUTF8,
+            false
+        ));
+        check(host != nullptr);
+    }
+    ERR_clear_error();
+    auto policy = own<CFRelease>(SecPolicyCreateSSL(!name.empty(), static_cast<CFStringRef>(host.get())));
+    SecTrustRef created = nullptr;
+    check(SecTrustCreateWithCertificates(presented.get(), policy.get(), &created) == errSecSuccess);
+    auto trust = own<CFRelease>(created);
+    if (!anchors.empty())
+    {
+        check(SecTrustSetAnchorCertificates(trust.get(), certificates(anchors).get()) == errSecSuccess);
+    }
+    // Evaluate from local data only, so a handshake never blocks its event loop on revocation or AIA fetches.
+    check(SecTrustSetNetworkFetchAllowed(trust.get(), false) == errSecSuccess);
+    CFErrorRef error = nullptr;
+    if (!SecTrustEvaluateWithError(trust.get(), &error))
+    {
+        const std::unique_ptr<const void, decltype(&CFRelease)> release(error, CFRelease);
+        throw detail::certificate_rejected(describe(error));
+    }
+    auto path = own<CFRelease>(SecTrustCopyCertificateChain(trust.get()));
+    root_list roots;
+    for (CFIndex i = 0; i < CFArrayGetCount(path.get()); ++i)
+    {
+        const auto encoded =
+            certificate_bytes(static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(path.get(), i))));
+        roots.push_back(decode_peer<d2i_X509, X509_free>(encoded));
+    }
+    require_certificate(!roots.empty(), "empty platform certificate path");
+    return roots;
+}
+#endif
+
+#ifdef PACE_TRUST_KEYCHAIN_ROOTS
 // Result of the user and admin trust settings for a certificate: nullopt when the settings say nothing.
 std::optional<bool> trusted_as_root(SecCertificateRef certificate, SecTrustSettingsDomain domain)
 {
@@ -315,19 +419,13 @@ std::optional<bool> trusted_as_root(SecCertificateRef certificate, SecTrustSetti
     }
     return verdict;
 }
-
-buffer certificate_bytes(SecCertificateRef certificate)
-{
-    auto data = own<CFRelease>(SecCertificateCopyData(certificate));
-    const auto* begin = CFDataGetBytePtr(data.get());
-    return {begin, begin + CFDataGetLength(data.get())};
-}
 #endif
 
+#ifndef PACE_TRUST_PLATFORM_EVALUATION
 root_list system_roots()
 {
     root_list roots;
-#ifdef __APPLE__
+#ifdef PACE_TRUST_KEYCHAIN_ROOTS
     // Built-in anchors, then the admin and user trust settings, which can add roots or distrust anchors.
     std::vector<buffer> denied;
     std::vector<buffer> added;
@@ -399,6 +497,19 @@ root_list system_roots()
     }
     else
     {
+#ifdef __ANDROID__
+        // Android 14 and later update the roots through the Conscrypt APEX; earlier releases keep them in /system.
+        std::error_code error;
+        std::filesystem::path system = "/apex/com.android.conscrypt/cacerts";
+        if (!std::filesystem::is_directory(system, error) || std::filesystem::is_empty(system, error))
+        {
+            system = "/system/etc/security/cacerts";
+        }
+        // System CAs the user disabled live under the Android user id, which is the application uid / 100000.
+        // As Android does for applications targeting API level 24 and later, user-installed CAs are not trusted.
+        const auto user = std::filesystem::path("/data/misc/user") / std::to_string(::getuid() / 100000);
+        roots = detail::android_roots(system, {}, user / "cacerts-removed");
+#else
         static constexpr const char* bundles[] = {
             "/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Arch, Gentoo
             "/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL
@@ -418,7 +529,7 @@ root_list system_roots()
         }
         if (roots.empty())
         {
-            for (const char* candidate : {"/etc/ssl/certs", "/etc/pki/tls/certs", "/system/etc/security/cacerts"})
+            for (const char* candidate : {"/etc/ssl/certs", "/etc/pki/tls/certs"})
             {
                 keep_directory(roots, candidate);
                 if (!roots.empty())
@@ -427,6 +538,7 @@ root_list system_roots()
                 }
             }
         }
+#endif
     }
 #endif
     if (roots.empty())
@@ -438,6 +550,7 @@ root_list system_roots()
     }
     return roots;
 }
+#endif
 
 bool strong_certificate(X509* certificate, bool anchor)
 {
@@ -607,6 +720,28 @@ void verify_ocsp(X509* leaf, X509* issuer, bytes encoded, detail::verification_p
     }
     throw detail::certificate_rejected("OCSP staple does not identify the peer certificate");
 }
+
+// Key strength, validity and the stapled OCSP response of a verified path, leaf first and anchor last.
+void accept_path(STACK_OF(X509) * path, X509* leaf, bytes stapled_ocsp, detail::verification_period* validity)
+{
+    check_chain_policy(path, validity);
+    if (!stapled_ocsp.empty())
+    {
+        auto* issuer = sk_X509_value(path, 1);
+        require_certificate(issuer != nullptr, "missing issuer for OCSP staple");
+        verify_ocsp(leaf, issuer, stapled_ocsp, validity);
+    }
+}
+
+#ifdef __APPLE__
+// Verification errors meaning that no root in PACE's store anchors the chain.
+bool missing_anchor(int error)
+{
+    return error == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT || error == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+           || error == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT || error == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN
+           || error == X509_V_ERR_CERT_UNTRUSTED;
+}
+#endif
 
 buffer read_pem_file(const std::string& path)
 {
@@ -1078,6 +1213,9 @@ struct trust_store::implementation
 {
     root_list system;
     certificate_chain added;
+    // Chains that no root in `store` anchors are evaluated against the platform's own anchors (Apple only).
+    bool platform = false;
+    certificate_chain platform_anchors; // Replaces the platform's anchors in tests.
     std::atomic<std::uint64_t> version{0};
     std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store = own<X509_STORE_free>(X509_STORE_new());
 
@@ -1097,7 +1235,11 @@ trust_store::trust_store(bool system_roots)
 {
     if (system_roots)
     {
+#ifdef PACE_TRUST_PLATFORM_EVALUATION
+        impl_->platform = true;
+#else
         impl_->use_system(crypto::system_roots());
+#endif
     }
 }
 
@@ -1134,6 +1276,8 @@ std::shared_ptr<const trust_store> trust_store::with_roots(const certificate_cha
 {
     // Reuse the already parsed platform roots: a derived store reflects this store, not a fresh import.
     auto store = std::make_shared<trust_store>(false);
+    store->impl_->platform = impl_->platform;
+    store->impl_->platform_anchors = impl_->platform_anchors;
     store->impl_->use_system(impl_->system);
     for (const auto& root : impl_->added)
     {
@@ -1205,15 +1349,28 @@ void detail::provider_access::verify_chain(
     const int verified = X509_verify_cert(ctx.get());
     const int error = X509_STORE_CTX_get_error(ctx.get());
     check(verified >= 0 && error != X509_V_ERR_OUT_OF_MEM);
-    require_certificate(verified == 1, X509_verify_cert_error_string(error));
-    auto* path = X509_STORE_CTX_get0_chain(ctx.get());
-    check_chain_policy(path, validity);
-    if (!stapled_ocsp.empty())
+#ifdef __APPLE__
+    if (verified != 1 && trust.impl_->platform && missing_anchor(error))
     {
-        auto* issuer = sk_X509_value(path, 1);
-        require_certificate(issuer != nullptr, "missing issuer for OCSP staple");
-        verify_ocsp(leaf, issuer, stapled_ocsp, validity);
+        ctx.reset();
+        recycle_intermediates(std::move(untrusted), chain);
+        auto roots = platform_path(chain, peer_name, trust.impl_->platform_anchors);
+        require_certificate(
+            peer_name.empty() || matches_identity(leaf, peer_name),
+            "certificate does not match the peer name"
+        );
+        auto release = [](STACK_OF(X509) * stack) { sk_X509_free(stack); };
+        auto path = own<+release>(sk_X509_new_null());
+        for (const auto& root : roots)
+        {
+            check(sk_X509_push(path.get(), root.get()) > 0);
+        }
+        accept_path(path.get(), leaf, stapled_ocsp, validity);
+        return;
     }
+#endif
+    require_certificate(verified == 1, X509_verify_cert_error_string(error));
+    accept_path(X509_STORE_CTX_get0_chain(ctx.get()), leaf, stapled_ocsp, validity);
     ctx.reset();
     recycle_intermediates(std::move(untrusted), chain);
 }
@@ -1291,6 +1448,38 @@ std::shared_ptr<const trust_store> detail::provider_access::retain_trust_store(X
 EVP_PKEY* detail::provider_access::private_key(const credentials& identity)
 {
     return identity.impl_->external ? nullptr : identity.impl_->key.get();
+}
+
+#ifdef __APPLE__
+std::shared_ptr<const trust_store> detail::provider_access::platform_trust_store(certificate_chain anchors)
+{
+    auto trust = std::make_shared<trust_store>(false);
+    trust->impl_->platform = true;
+    trust->impl_->platform_anchors = std::move(anchors);
+    return trust;
+}
+#endif
+
+std::vector<detail::parsed_certificate> detail::android_roots(
+    const std::filesystem::path& system,
+    const std::filesystem::path& added,
+    const std::filesystem::path& removed
+)
+{
+    // Removal markers are copies of the system roots the user disabled in Settings.
+    root_list disabled;
+    keep_directory(disabled, removed);
+    std::vector<buffer> denied;
+    denied.reserve(disabled.size());
+    for (const auto& root : disabled)
+    {
+        denied.push_back(der(root.get()));
+    }
+    root_list roots;
+    keep_directory(roots, system);
+    std::erase_if(roots, [&](const auto& root) { return std::ranges::find(denied, der(root.get())) != denied.end(); });
+    keep_directory(roots, added);
+    return roots;
 }
 
 void detail::provider_access::add_system_roots(X509_STORE* target)

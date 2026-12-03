@@ -74,7 +74,7 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 
 | Member | Behavior |
 |:--|:--|
-| `servers` | Empty uses system configuration. A comma-separated list of numeric endpoints, e.g. `127.0.0.1:5353,[::1]:5353`, overrides it and selects exact-name lookups |
+| `servers` | Empty uses the [system configuration](#system-configuration). A comma-separated list of numeric endpoints, e.g. `127.0.0.1:5353,[::1]:5353`, overrides it and selects exact-name lookups |
 | `timeout` | Total lookup budget including retries, 5 s by default, in (0, 24 h] |
 | `tries` | Unsigned attempts per server, 1–10. Defaults to 2 |
 | `use_system_attempts` | With system servers and `tries == 2`, inherit system attempts when true (default). Set false to explicitly use two attempts |
@@ -85,13 +85,37 @@ A trailing dot makes a name absolute. Use an address's reverse DNS owner name fo
 | `shared_cache` | Optional explicit `dns::cache` constructed with an `io_context` or `runtime` |
 | `upstream` | Optional encrypted transport. DoT and DoQ require numeric bootstrap addresses |
 
-On Unix the resolver reads `nameserver`, `search`/`domain` and the `ndots`, `timeout`, `attempts`, `rotate`
-and `no-rotate` options from `/etc/resolv.conf`. Other options are ignored. macOS overlays global server and
-search settings from SystemConfiguration when available. Windows deduplicates active adapters' DNS servers by address and interface scope
-and skips the three legacy site-local placeholders. It checks the global search list, primary DNS suffix and
-connection suffixes in that order. Address lookups check the supplied name in the platform hosts file before expanding search domains.
+Address lookups check the supplied name in the platform hosts file before expanding search domains.
 A root suffix (`.`) places the bare name at that position in the search list. TCP and HTTP/3 race addresses
 from the first candidate that resolves.
+
+### System configuration
+
+A resolver without `servers` or `upstream` reads the system configuration when a lookup first needs a server:
+
+| Platform | Servers, search list and options |
+|:--|:--|
+| Linux, FreeBSD | `nameserver`, `search`/`domain` and the `ndots`, `timeout`, `attempts`, `rotate` and `no-rotate` options from `/etc/resolv.conf`; other options are ignored |
+| macOS | `/etc/resolv.conf`, overlaid by the global servers and search list from SystemConfiguration; libresolv's servers when SystemConfiguration has none |
+| iOS | `/etc/resolv.conf` if readable, overlaid by the servers, search list and `ndots` that libresolv (`res_ninit`, `res_getservers`) reports for the active network |
+| Windows | The DNS servers of active adapters, deduplicated by address and interface scope, without the three legacy site-local placeholders; the global search list, primary DNS suffix and connection suffixes in that order |
+| Android | No servers: see below |
+
+Where no server is found, the resolver uses `127.0.0.1:53`. The hosts file is `/etc/hosts` (on Android, the
+`/system/etc/hosts` it links to) or `%SystemRoot%\System32\drivers\etc\hosts`.
+
+`dns::set_system_servers(servers)` replaces the platform's servers for every resolver without `servers` or
+`upstream`, including the resolvers PACE creates internally (proxy servers, proxy host names, URL helpers). It
+takes the `options.servers` format and throws `std::invalid_argument` for an invalid list. The search list and
+options still come from the platform. Lookups that start after the call use the new servers; an empty string
+returns to the platform's servers. It is thread-safe.
+
+**Android** has no `/etc/resolv.conf`, and since API level 26 no native API reports the network's DNS servers.
+Pass the active network's `LinkProperties.getDnsServers()` (from `ConnectivityManager`) to
+`dns::set_system_servers`, and again when the network changes, or set `options.servers` on each resolver. Until
+then, a lookup that needs a server throws `std::system_error` with `std::errc::not_supported` and a message naming
+these two APIs; numeric addresses, `localhost` names and hosts-file entries still resolve. Inside a `VpnService`,
+pass the servers of the underlying network, or those your tunnel provides.
 
 The default transport sends EDNS0 queries with a random ID and source port. It verifies the responding endpoint
 and echoed question. If a plaintext server returns FORMERR without an OPT record, the resolver retries once

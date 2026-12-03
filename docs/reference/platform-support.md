@@ -4,7 +4,7 @@
 
 ## Overview
 
-PACE runs on Linux, macOS, FreeBSD and Windows. On Windows, QUIC and HTTP/3 use the native QUIC engine. This page lists the supported platforms and compilers, what CI checks on each, the
+PACE runs on Linux, macOS, FreeBSD and Windows, and builds for Android and iOS. On Windows, QUIC and HTTP/3 use the native QUIC engine. This page lists the supported platforms and compilers, what CI checks on each, the
 I/O backend each one uses, and the platform-specific types and behavior of the public API.
 
 | Platform | Architectures run in CI | Modules | I/O backends |
@@ -14,6 +14,8 @@ I/O backend each one uses, and the platform-specific types and behavior of the p
 | FreeBSD | x86_64 | All | kqueue |
 | Windows (MSVC) | x64, x86, arm64 | All (native QUIC) | IOCP socket notifications, WSAPoll |
 | Windows (MinGW) | x86_64 | Core, HTTP/1 and WebSocket tested | IOCP socket notifications, WSAPoll |
+| Android (API 30) | None; armeabi-v7a, arm64-v8a and x86_64 compiled, arm64-v8a package linked | All except SOCKS5 GSS-API | epoll |
+| iOS 15 | None; arm64 device and simulator compiled, device package linked | All | kqueue |
 
 ## Compilers
 
@@ -61,9 +63,10 @@ The [CI coverage guide](../contributing/ci.md) lists every job; in short:
 - **Native execution, core, HTTP/1 and WebSocket**: Windows x86_64 with MinGW.
 - **Emulated execution, core, HTTP/1 and WebSocket**: Linux armv7, riscv64, ppc64le and s390x under QEMU user mode.
   These run on the host kernel and say nothing about native hardware or performance.
-- **Compile only, core, HTTP/1 and WebSocket**: Android (armeabi-v7a, arm64-v8a, x86_64; API 30) and iOS arm64
-  (device and simulator). Networking, application integration and device restrictions on these platforms are
-  unverified.
+- **Compile only, every module**: Android (armeabi-v7a, arm64-v8a, x86_64; API 30) and iOS arm64 (device and
+  simulator), with OpenSSL. The package workflow also installs PACE through the recipe for Android arm64-v8a and
+  iOS arm64 with `tls`, `quic`, `proxy` and `dns` and links a consumer. Networking, application integration and
+  device restrictions on these platforms are unverified.
 - **Linux only**: AddressSanitizer, UndefinedBehaviorSanitizer and leak checks with every module; each module
   built and tested on its own with the [header check](build-options.md#header-self-containment-check); bidirectional QUIC
   transfers with external QUIC peers including ngtcp2.
@@ -87,9 +90,25 @@ the build does not have throws `std::system_error` with `std::errc::not_supporte
 setup fails in a build with io_uring, PACE selects epoll. See
 [I/O backends](runtime/io-backends.md) for the selection rules and each backend's limits.
 
+## Android and iOS
+
+Applications link PACE as static libraries, for example into an Android `VpnService` library or an iOS Network
+Extension. The package links the system libraries itself: on iOS the Security and CoreFoundation frameworks for
+TLS, `libresolv` for DNS and the GSS framework for SOCKS5 GSS-API; on Android nothing beyond the NDK's C and C++
+libraries. Two behaviors differ from the desktop platforms:
+
+- **Trust roots.** iOS does not let PACE read the system anchors, so the system trust store asks the Security
+  framework to evaluate the chain; Android reads the system CA directory, without user-installed CAs. See
+  [TLS platform roots](tls/README.md#platform-roots).
+- **DNS servers.** iOS reports the active network's servers through libresolv. Android does not report them to
+  native code: call `dns::set_system_servers` with the servers from `LinkProperties`, or set
+  `dns::options::servers`. See [DNS system configuration](dns/README.md#system-configuration).
+
+io_uring and SOCKS5 GSS-API are not available on Android.
+
 ## POSIX-only features
 
-- **io_uring** is Linux only; `uring = true` does nothing elsewhere.
+- **io_uring** is Linux only; `uring = true` does nothing elsewhere, Android included.
 - **Sanitizers** (`--sanitizers=y`) are not applied with MSVC.
 
 ## Native socket handles

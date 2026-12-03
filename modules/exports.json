@@ -947,6 +947,10 @@
           "requires": null
         },
         {
+          "name": "pace::dns::set_system_servers",
+          "requires": null
+        },
+        {
           "name": "pace::dns::transport",
           "requires": null
         }

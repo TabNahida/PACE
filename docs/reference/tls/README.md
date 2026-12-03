@@ -25,8 +25,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 ```
 
 - **Trust.** Clients verify the chain and the expected DNS name or IP address. An empty `trust` uses the shared
-  platform roots, loaded on first use. On Windows, both providers load these roots from the Windows ROOT
-  certificate store. To trust only application roots, initialize `trust` with
+  platform roots, loaded on first use; [Platform roots](#platform-roots) lists where they come from. To trust only
+  application roots, initialize `trust` with
   `std::make_shared<pace::crypto::trust_store>(false)`. `load_verify_file(config, path)` and
   `load_verify_pem(config, pem)` extend the configured store, including platform roots when `trust` is empty.
   The PEM input can be released after the call. Empty or mixed-content PEM throws `std::invalid_argument`.
@@ -55,6 +55,35 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `certificate_compression = "zlib"` or `"brotli"`.
 - **Diagnostics.** `key_log` receives NSS-format lines without a trailing newline. These contain connection
   secrets. Exceptions from the callback are ignored.
+
+### Platform roots
+
+`crypto::trust_store::system_default()`, used when `trust` is empty, takes its roots from the platform:
+
+| Platform | Roots |
+|:--|:--|
+| Linux, FreeBSD | `SSL_CERT_FILE` and `SSL_CERT_DIR` when set; otherwise the first distribution bundle found (for example `/etc/ssl/certs/ca-certificates.crt`), then the `/etc/ssl/certs` or `/etc/pki/tls/certs` directory |
+| macOS | The system anchors with the admin and user trust settings applied: roots trusted there are added and distrusted anchors removed |
+| Windows | The Windows ROOT certificate store |
+| iOS | None are loaded; the platform evaluates the chain, as described below |
+| Android | The system CA store without the certificates the user disabled, plus the CA certificates the user installed |
+
+On **iOS** (and tvOS, visionOS and Mac Catalyst) the public Security framework API cannot list the system
+anchors. PACE first verifies the chain against the roots added to the store, such as those from `load_verify_file`.
+When none of them anchors the chain, PACE passes the chain to `SecTrustEvaluateWithError` with the SSL policy for
+the peer name, with network fetching disabled so a handshake never waits for a revocation or intermediate
+download. On the path the platform returns, PACE then checks the peer name, key and signature strength and any
+stapled OCSP response, as it does for its own roots. `trust_store(false)` never consults the platform.
+
+On **Android**, PACE reads `/apex/com.android.conscrypt/cacerts` (Android 14 and later) or
+`/system/etc/security/cacerts` and drops the certificates in `/data/misc/user/<user>/cacerts-removed` (system CAs
+disabled in Settings), where `<user>` is the Android user of the process. As Android does by default for
+applications targeting API level 24 and later, CAs the user installed are not trusted. `SSL_CERT_FILE` and
+`SSL_CERT_DIR` override this search. PACE does not read the application's Network Security Configuration; an
+application that trusts user CAs adds them with `load_verify_file` or `with_roots`.
+
+When no platform roots are found, the first use of the system store throws `std::system_error` with
+`std::errc::no_such_file_or_directory`.
 
 ### Client certificates
 

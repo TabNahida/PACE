@@ -1,4 +1,4 @@
-<!-- source-hash: 5b668b501713 -->
+<!-- source-hash: 64553098b5dc -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -23,8 +23,8 @@ client.alpn = {"http/1.1"};
 auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls = &client});
 ```
 
-- **信任根。** 客户端验证证书链和预期的 DNS 名称或 IP 地址。`trust` 为空时使用首次访问时加载的共享系统信任根。
-  在 Windows 上，两种密码学提供方均从 Windows ROOT 证书存储区加载这些信任根。
+- **信任根。** 客户端验证证书链和预期的 DNS 名称或 IP 地址。`trust` 为空时使用首次访问时加载的共享系统信任根，
+  其来源见[平台信任根](#平台信任根)。
   若只信任应用提供的根证书，将 `trust` 初始化为 `std::make_shared<pace::crypto::trust_store>(false)`。
   `load_verify_file(config, path)` 和 `load_verify_pem(config, pem)` 扩充当前信任库，`trust` 为空时保留系统信任根。
   调用返回后即可释放 PEM 输入。空输入或混有其他内容的 PEM 会抛出 `std::invalid_argument`。
@@ -48,6 +48,32 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `version` 可限制 TCP 的 TLS 版本，QUIC 使用 TLS 1.3。`record_size_limit` 限制入站记录保护后的明文长度。
   设置 `certificate_compression = "zlib"` 或 `"brotli"` 可启用 TLS 1.3 证书压缩。
 - **诊断。** `key_log` 接收不带换行符的 NSS 格式密钥日志。日志包含连接密钥，回调抛出的异常会被忽略。
+
+### 平台信任根
+
+`trust` 为空时使用的 `crypto::trust_store::system_default()` 从平台获取信任根：
+
+| 平台 | 信任根 |
+|:--|:--|
+| Linux、FreeBSD | 设置了 `SSL_CERT_FILE` 和 `SSL_CERT_DIR` 时使用它们；否则使用找到的第一个发行版证书包（如 `/etc/ssl/certs/ca-certificates.crt`），再依次尝试 `/etc/ssl/certs` 或 `/etc/pki/tls/certs` 目录 |
+| macOS | 系统信任锚，并应用管理员和用户的信任设置：其中受信任的根会加入，不受信任的信任锚会移除 |
+| Windows | Windows ROOT 证书存储区 |
+| iOS | 不加载信任根，改由平台评估证书链，见下文 |
+| Android | 系统 CA 存储中去掉用户停用的证书，再加上用户安装的 CA 证书 |
+
+在 **iOS**（以及 tvOS、visionOS 和 Mac Catalyst）上，Security 框架的公开 API 无法列出系统信任锚。PACE 先用信任库中
+添加的根（例如 `load_verify_file` 加载的根）验证证书链。这些根都无法锚定证书链时，PACE 将证书链交给
+`SecTrustEvaluateWithError`，使用针对对端名称的 SSL 策略，并禁止联网获取，因此握手不会等待吊销信息或中间证书的下载。
+在平台返回的路径上，PACE 随后像对待自身信任根一样检查对端名称、密钥与签名强度以及附带的 OCSP 响应。
+`trust_store(false)` 从不咨询平台。
+
+在 **Android** 上，PACE 读取 `/apex/com.android.conscrypt/cacerts`（Android 14 及以后）或
+`/system/etc/security/cacerts`，并去掉 `/data/misc/user/<user>/cacerts-removed` 中的证书（用户在设置中停用的系统 CA），
+其中 `<user>` 是进程所属的 Android 用户。与 Android 对目标 API 级别 24 及以上应用的默认行为一致，用户安装的 CA 不受信任。
+`SSL_CERT_FILE` 和 `SSL_CERT_DIR` 会覆盖这一查找。PACE 不读取应用的网络安全配置（Network Security Configuration）；
+需要信任用户 CA 的应用可用 `load_verify_file` 或 `with_roots` 自行加入。
+
+找不到任何平台信任根时，首次使用系统信任库会抛出带 `std::errc::no_such_file_or_directory` 的 `std::system_error`。
 
 ### 客户端证书
 

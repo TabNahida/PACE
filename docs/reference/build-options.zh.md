@@ -1,4 +1,4 @@
-<!-- source-hash: 37296b54fa4f -->
+<!-- source-hash: c2e657b04f47 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -43,7 +43,9 @@ target("app")
 安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。
 `add_requires("pace 1.0.0-alpha.5", …)` 可固定到某个版本。包定义是
 [repo-xmake](https://github.com/TabNahida/repo-xmake) 中的 `packages/p/pace/xmake.lua`，它提供 0.1.0 起的所有版本；
-[包工作流](../../.github/workflows/package.yml)在 Linux、macOS 和 Windows 上用它安装每一个提交。xmake 官方仓库提供
+[包工作流](../../.github/workflows/package.yml)在 Linux、macOS 和 Windows 上用它安装每一个提交，并为 Android 和 iOS
+链接一个使用方程序。交叉构建照常选择平台，例如 `xmake f -p android --ndk=<path> --ndk_sdkver=30` 或
+`xmake f -p iphoneos`；包定义从 1.0.0-beta.1 之后的版本起支持 Android 和 iOS。xmake 官方仓库提供
 0.6 系列；1.0 的包定义会在 API 冻结后迁入官方仓库。
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。

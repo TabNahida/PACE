@@ -118,9 +118,11 @@ without optional third-party protocol dependencies, not a second full dependency
 | Android NDK 27.3.13750724, API 30 / Ubuntu 24.04 | armeabi-v7a, arm64-v8a, x86_64 | Static libraries only |
 | iOS SDK, minimum iOS 15 / macOS 15 | arm64 device and arm64 simulator | Static libraries only |
 
-Both SDK checks compile the runtime, TCP/UDP, HTTP1 and WebSocket without optional dependencies. Archive members
-are inspected to verify the expected ELF/Mach-O architecture. They do not link or sign an application, launch a
-simulator, or run network tests. Device lifecycle, entitlements, sandbox restrictions and socket behavior
+Both SDK checks compile every module, with OpenSSL built by xmake-repo's `openssl3` package. Every archive's
+members are inspected to verify the expected ELF/Mach-O architecture. `package.yml` additionally installs PACE
+through the repo-xmake recipe for Android arm64-v8a and iOS arm64 with `tls`, `quic`, `proxy` and `dns`, and links
+the package consumer without running it. None of these jobs signs an application, launches a simulator, or runs
+network tests. Device lifecycle, entitlements, sandbox restrictions and socket behavior
 therefore remain unverified; these targets are not claimed as supported runtime platforms. WebAssembly and
 32-bit Apple targets are omitted because the socket backends do not support them.
 

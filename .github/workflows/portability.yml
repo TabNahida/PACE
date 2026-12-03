@@ -10,7 +10,8 @@ concurrency:
   group: pace-portability-${{ github.ref }}
   cancel-in-progress: true
 # These jobs complement ci.yml. QEMU runs functional tests on the host kernel;
-# mobile SDK jobs only compile archives. Neither provides performance evidence.
+# mobile SDK jobs only compile archives, every protocol included, and package.yml links a
+# consumer on those platforms. Neither provides performance evidence.
 jobs:
   linux-qemu:
     name: Linux ${{ matrix.arch }} / QEMU functional execution
@@ -70,10 +71,10 @@ jobs:
           if [ ! -d "$ANDROID_HOME/ndk/27.3.13750724" ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.3.13750724'
           fi
-      - name: Compile core, HTTP1 and WebSocket against Android API 30
+      - name: Compile every protocol and OpenSSL against Android API 30
         shell: bash
         run: |
-          xmake f -c -p android -a ${{ matrix.arch }} --ndk="$ANDROID_HOME/ndk/27.3.13750724" --ndk_sdkver=30 -m release -o build/portability --cxxstandard=cxx20 --http1=y --websocket=y --tls=n --dns=n --quic=n --http2=n --http3=n --benchmarks=n --components=n --scaling=n --profiling=n --sanitizers=n --examples=n --tests=n -y
+          xmake f -c -p android -a ${{ matrix.arch }} --ndk="$ANDROID_HOME/ndk/27.3.13750724" --ndk_sdkver=30 -m release -o build/portability --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --dns=y --proxy=y --quic=y --http2=y --http3=y --benchmarks=n --components=n --scaling=n --profiling=n --sanitizers=n --examples=n --tests=n -y
           xmake -y
       - name: Verify archive target architecture (no device execution)
         run: python3 scripts/ci_portability.py --build-dir build/portability --target ${{ matrix.arch }} --mode compile-only --output ci-results/android-compile.json
@@ -98,10 +99,10 @@ jobs:
         with:
           xmake-version: '3.0.9'
           actions-cache-folder: '.xmake-cache'
-      - name: Compile core, HTTP1 and WebSocket against the iOS SDK
+      - name: Compile every protocol and OpenSSL against the iOS SDK
         run: |
           xcodebuild -version
-          xmake f -c -p iphoneos -a arm64 --appledev=${{ matrix.device }} --target_minver=15.0 -m release -o build/portability --cxxstandard=cxx20 --http1=y --websocket=y --tls=n --dns=n --quic=n --http2=n --http3=n --benchmarks=n --components=n --scaling=n --profiling=n --sanitizers=n --examples=n --tests=n -y
+          xmake f -c -p iphoneos -a arm64 --appledev=${{ matrix.device }} --target_minver=15.0 -m release -o build/portability --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --dns=y --proxy=y --quic=y --http2=y --http3=y --benchmarks=n --components=n --scaling=n --profiling=n --sanitizers=n --examples=n --tests=n -y
           xmake -y
       - name: Verify Mach-O archive architecture (no device or simulator execution)
         run: python3 scripts/ci_portability.py --build-dir build/portability --target arm64 --mode compile-only --output ci-results/ios-compile.json
