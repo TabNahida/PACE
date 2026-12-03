@@ -21,6 +21,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -1759,7 +1760,7 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
         [&](auto& driver) -> task<void>
         {
             co_await pooled_impl(pool, state, driver, bounds, scheme);
-            if constexpr (requires { driver.finish_write(); })
+            if constexpr (std::same_as<std::remove_cvref_t<decltype(driver)>, tunnel_driver>)
             {
                 // Closing an idle pool can race a control-frame write. Let it finish before
                 // the driver cancels its I/O group, so TLS can still send close_notify.

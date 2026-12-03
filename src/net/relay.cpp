@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 namespace pace::tcp
@@ -84,6 +85,12 @@ bool unsupported_splice(int error)
 {
     return error == EINVAL || error == EOPNOTSUPP || error == ENOSYS;
 }
+
+bool at_urgent_mark(int fd) noexcept
+{
+    int at_mark = 0;
+    return ::ioctl(fd, SIOCATMARK, &at_mark) == 0 && at_mark != 0;
+}
 } // namespace
 
 void relay_prefetch(tcp::stream& from) noexcept
@@ -110,13 +117,13 @@ task<bool> relay_splice(tcp::stream& from, tcp::stream& to, std::uint64_t& trans
         for (;;)
         {
             const auto fd = from.native_handle();
-            if (::sockatmark(fd) == 1)
+            if (at_urgent_mark(fd))
             {
                 co_return false;
             }
             const auto count = ::splice(fd, nullptr, pipe.ends[1], nullptr, 65536, SPLICE_F_NONBLOCK);
             const auto error = count < 0 ? errno : 0;
-            if ((count == 0 || net::would_block(error)) && ::sockatmark(fd) == 1)
+            if ((count == 0 || net::would_block(error)) && at_urgent_mark(fd))
             {
                 co_return false;
             }

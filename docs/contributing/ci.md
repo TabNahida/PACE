@@ -22,7 +22,7 @@ and on pull requests, and can be started by hand.
 | Code style | `style.yml` | clang-format, generated module interfaces |
 | Static analysis | `tidy.yml` | clang-tidy on the lines a change touches |
 | Documentation | `docs.yml` | Translations, structure, links and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
-| Fuzz | `fuzz.yml` | libFuzzer on the HTTP/1 and WebSocket parsers; seed corpus replay on macOS and Windows |
+| Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers |
 | Native QUIC interop | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
 | Benchmark baseline | `baseline.yml` | Manual: every benchmark suite for one revision, raw results as artifacts |
@@ -145,11 +145,12 @@ enabled tests, including the cross-translation-unit ABI test.
 - `tidy.yml` configures every protocol on Linux, exports compile commands and runs the pinned clang-tidy 22.1.8
   on the lines of `include/` and `src/` that the change touches; any warning fails the job. `.clang-tidy` lists
   the checks and the reasons for the ones that are off.
-- `fuzz.yml` builds the `http1_server`, `http1_client` and `websocket_server` targets with libFuzzer, ASan and
-  UBSan (Clang 21, `--fuzz=libfuzzer`) and fuzzes each for 60 seconds on pushes and pull requests and for
+- `fuzz.yml` builds protocol parser targets with libFuzzer, ASan and UBSan (Clang 21, `--fuzz=libfuzzer`)
+  and fuzzes each for 60 seconds on pushes and pull requests and for
   30 minutes nightly. The working corpus is cached between runs and crash reproducers are uploaded as artifacts.
-  The seed corpus in `tests/fuzz/corpus` is replayed as an ordinary test (`--fuzz=replay`) on macOS 15 and
-  Windows 2025.
+  Ubuntu 24.04, macOS 15 and Windows 2025 build standalone drivers (`--fuzz=replay`) to replay the seeds in
+  `tests/fuzz/corpus`. Windows runs the corpus on WSAPoll and IOCP. Each driver has a 15-second limit and
+  prints the seed path before each replay so the CI log identifies the active seed on timeout.
 
 ## Interoperability with external peers
 

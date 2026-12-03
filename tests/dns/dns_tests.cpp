@@ -3295,9 +3295,8 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                     trust.version = pace::tls::protocol_version::tls12;
                     trust.key_log = [&](std::string_view line) { tls12 |= line.starts_with("CLIENT_RANDOM "); };
                 }
-                auto tcp = pace::tcp::listen({"127.0.0.1", 0});
+                auto [tcp, sink] = bind_nameservers(pace::this_context());
                 const auto port = tcp.local_endpoint().port;
-                auto sink = pace::udp::bind({"127.0.0.1", port});
                 auto plaintext = pace::udp::bind({"127.0.0.1", 0});
                 pace::dns::options settings;
                 settings.servers = "127.0.0.1";

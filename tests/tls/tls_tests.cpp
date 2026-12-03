@@ -1,4 +1,5 @@
 #include <pace/quic/connection.hpp>
+#include <pace/runtime/channel.hpp>
 #include <pace/tls/stream.hpp>
 #include "runtime/reactor_signal.hpp"
 #include "support/relay_exchange.hpp"
@@ -401,12 +402,19 @@ pace::task<void> conflicting_reader(pace::tls::stream& socket, bool& rejected)
     socket.context().stop();
 }
 
-pace::task<void> waiting_tls_server(pace::tcp::listener& listener, const pace::tls::config& config, bool& canceled)
+pace::task<void> waiting_tls_server(
+    pace::tcp::listener& listener,
+    const pace::tls::config& config,
+    pace::channel<bool>& server_ready,
+    bool& canceled
+)
 {
     pace::tls::stream socket(co_await listener.accept(), config);
+    co_await socket.handshake();
+    // The client can finish its handshake before the server processes its Finished record.
+    server_ready.try_send(true);
     try
     {
-        co_await socket.handshake();
         char byte;
         co_await socket.read_some(pace::as_writable_bytes(std::span<char>(&byte, 1)));
     }
@@ -421,12 +429,14 @@ pace::task<void> waiting_tls_client(
     pace::io_context& io,
     const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
+    pace::channel<bool>& server_ready,
     bool& rejected,
     bool& canceled
 )
 {
     pace::tls::stream socket(io, config);
     co_await socket.connect(std::move(endpoint), "localhost");
+    require((co_await server_ready.receive()).value_or(false), "server TLS handshake did not complete");
     io.spawn(conflicting_reader(socket, rejected));
     try
     {
@@ -451,9 +461,10 @@ void read_cancellation_and_serialization(const std::filesystem::path& fixtures)
     );
     pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    pace::channel<bool> server_ready(io, 1);
     bool server_canceled = false, client_canceled = false, rejected = false;
-    io.spawn(waiting_tls_server(listener, server, server_canceled));
-    io.spawn(waiting_tls_client(io, client, listener.local_endpoint(), rejected, client_canceled));
+    io.spawn(waiting_tls_server(listener, server, server_ready, server_canceled));
+    io.spawn(waiting_tls_client(io, client, listener.local_endpoint(), server_ready, rejected, client_canceled));
     io.run();
     require(server_canceled && client_canceled && rejected, "TLS active operation contract failed");
 }

@@ -1,4 +1,4 @@
-<!-- source-hash: 53dee1aecc4c -->
+<!-- source-hash: 13b3c3dd78f7 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -21,7 +21,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | 代码风格 | `style.yml` | clang-format、生成的模块接口 |
 | 静态分析 | `tidy.yml` | 对改动涉及的行运行 clang-tidy |
 | 文档 | `docs.yml` | 检查译文、结构、链接与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
-| 模糊测试 | `fuzz.yml` | 对 HTTP/1 和 WebSocket 解析器运行 libFuzzer；在 macOS 和 Windows 上回放种子语料 |
+| 模糊测试 | `fuzz.yml` | 对协议解析器运行 libFuzzer；在 Linux、macOS 和 Windows 上回放种子语料 |
 | 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端 |
 | 原生 QUIC 互通 | `quic-interop.yml` | 手动运行 22 个上游用例，对五个固定版本的对端分别执行客户端和服务端测试。每组归档 runner JSON 和用例日志。 |
 | 基准基线 | `baseline.yml` | 手动：为某个版本运行全部基准套件，原始结果作为产物上传 |
@@ -132,10 +132,11 @@ NAT 端口变化、多路径切换和 qlog。
   `python scripts/generate_modules.py --check`，确认命名模块接口与 `modules/exports.json` 一致。
 - `tidy.yml` 在 Linux 上启用全部协议，导出编译命令，并用固定版本的 clang-tidy 22.1.8 检查改动涉及的
   `include/` 和 `src/` 中的行；任何警告都会让任务失败。`.clang-tidy` 列出了启用的检查以及关闭某些检查的理由。
-- `fuzz.yml` 用 libFuzzer、ASan 和 UBSan（Clang 21，`--fuzz=libfuzzer`）构建 `http1_server`、`http1_client` 和
-  `websocket_server` 三个目标，推送和 pull request 时每个目标模糊测试 60 秒，每晚 30 分钟。工作语料在运行之间
-  缓存，导致崩溃的输入作为产物上传。`tests/fuzz/corpus` 中的种子语料在 macOS 15 和 Windows 2025 上作为普通测试
-  回放（`--fuzz=replay`）。
+- `fuzz.yml` 用 libFuzzer、ASan 和 UBSan（Clang 21，`--fuzz=libfuzzer`）构建协议解析器目标，推送和
+  pull request 时每个目标模糊测试 60 秒，每晚 30 分钟。工作语料在运行之间缓存，导致崩溃的输入作为产物上传。
+  Ubuntu 24.04、macOS 15 和 Windows 2025 构建独立驱动（`--fuzz=replay`），回放 `tests/fuzz/corpus`
+  中的种子。Windows 分别使用 WSAPoll 和 IOCP。每个驱动的运行时限为 15 秒，回放每个种子前会打印其路径，
+  以便从 CI 日志中确定超时时正在处理的种子。
 
 ## 与外部对端的互通
 

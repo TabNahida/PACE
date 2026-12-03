@@ -2400,7 +2400,29 @@ TEST_CASE("native QUIC shares application-owned UDP ports with a plaintext echo 
 
 TEST_CASE("native QUIC rotates remote ports on a timer during bidirectional stream traffic")
 {
+    struct traced_udp : quic::default_policies
+    {
+        using trace = quic::trace::qlog;
+    };
+
     settings config;
+    std::vector<std::uint16_t> observed;
+    const quic::basic_connection<traced_udp>* hopping_client = nullptr;
+    config.client_transport.set_qlog(
+        quic::trace::qlog(
+            [&](std::string_view) -> quic::trace::qlog::writer
+            {
+                return [&](std::string_view record)
+                {
+                    // An echo can span multiple migrations. Record each activation as it happens.
+                    if (hopping_client && record.find("\"new\":\"migration_complete\"") != record.npos)
+                    {
+                        observed.push_back(hopping_client->peer_endpoint().port);
+                    }
+                };
+            }
+        )
+    );
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
@@ -2408,7 +2430,7 @@ TEST_CASE("native QUIC rotates remote ports on a timer during bidirectional stre
             auto direct = server.local_endpoint();
             auto relay = std::make_shared<nat_gateway>(io, direct);
             io.spawn(nat_gateway::forward(relay, false));
-            quic::connection client(io, config.client, config.client_transport);
+            quic::basic_connection<traced_udp> client(io, config.client, config.client_transport);
             co_await client.connect(direct, "localhost");
             auto peer = co_await server.accept();
             auto stream = co_await client.open_stream();
@@ -2419,7 +2441,7 @@ TEST_CASE("native QUIC rotates remote ports on a timer during bidirectional stre
             const auto local = client.local_endpoint().port;
             std::vector<std::uint16_t> hops{alternate, direct.port, alternate, direct.port};
             const auto start = std::chrono::steady_clock::now();
-            std::vector<std::uint16_t> observed{direct.port};
+            hopping_client = &client;
             bool finished = false;
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
@@ -2437,17 +2459,13 @@ TEST_CASE("native QUIC rotates remote ports on a timer during bidirectional stre
                         CHECK((co_await pace::read_exact(echo, 1)) == "x");
                         co_await echo.write_all(pace::as_bytes("y"));
                         CHECK((co_await pace::read_exact(stream, 1)) == "y");
-                        const auto port = client.peer_endpoint().port;
-                        if (observed.back() != port)
-                        {
-                            observed.push_back(port);
-                        }
                     } while (!finished);
                 }
             );
+            hopping_client = nullptr;
             CHECK(std::chrono::steady_clock::now() - start >= 80ms);
             CHECK(client.local_endpoint().port == local);
-            CHECK(std::ranges::equal(std::span(observed).subspan(1), hops));
+            CHECK(observed == hops);
             relay->inside.close();
         }
     );
