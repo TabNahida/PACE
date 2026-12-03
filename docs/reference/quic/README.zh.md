@@ -1,4 +1,4 @@
-<!-- source-hash: fa08236b8c59 -->
+<!-- source-hash: 35639c93deb4 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -15,6 +15,9 @@ PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端�
 并使用选定的密码学提供方。构建定义 `PACE_HAS_QUIC`，C++ 命名模块是 `pace.quic`。[DNS 解析](../dns/README.zh.md)
 
 ## 原生传输
+
+接收端直接扩展连续的 ACK 区间。乱序包仍可合并相邻区间，重复包号在 ECN 反馈中只计一次。
+每条流直接持有首个可读片段的缓冲区，第二个片段需要等待时才分配接收队列。
 
 用 [`tls::config`](../tls/README.zh.md) 配置证书、信任根、ALPN、ECH、票据和早期数据。
 两端须启用早期数据。客户端可用 `connection::connect_early` 发送可安全重放的首个请求，服务端可用
