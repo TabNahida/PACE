@@ -32,6 +32,48 @@ def process_environment(settings):
     return {key: value for key, value in os.environ.items() if key not in PACE_TRANSPORT} | settings
 
 
+def cpu_list(value):
+    try:
+        cpus = [int(cpu) for cpu in value.split(",")]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a comma-separated list of CPU numbers") from error
+    if min(cpus) < 0 or len(set(cpus)) != len(cpus):
+        raise argparse.ArgumentTypeError("CPU numbers must be nonnegative and unique")
+    return cpus
+
+
+def add_affinity_arguments(parser):
+    parser.add_argument("--frontend-cpus", type=cpu_list, help="CPU list, one entry per possible frontend worker")
+    parser.add_argument("--origin-cpus", type=cpu_list, nargs=2, metavar=("FIRST", "SECOND"),
+                        help="Two disjoint CPU lists, one for each origin")
+    parser.add_argument("--load-cpus", type=cpu_list, help="CPU list for the load generator")
+
+
+def cpu_affinity(args, workers, proxy):
+    frontend = getattr(args, "frontend_cpus", None)
+    origins = getattr(args, "origin_cpus", None)
+    load = getattr(args, "load_cpus", None)
+    if frontend is None and origins is None and load is None:
+        return None
+    if frontend is None or len(frontend) < workers or load is None or (proxy and origins is None):
+        raise ValueError("pinning requires a CPU per frontend worker, both proxy origin lists and a load CPU list")
+    if origins and any(len(cpus) < 2 for cpus in origins):
+        raise ValueError("pinning requires at least two CPUs per origin")
+    groups = [frontend, *(origins or []), load]
+    assigned = [cpu for group in groups for cpu in group]
+    if len(set(assigned)) != len(assigned):
+        raise ValueError("frontend, origin and load CPU lists must be disjoint")
+    if not set(assigned) <= os.sched_getaffinity(0):
+        raise ValueError("CPU lists must be within the runner's CPU affinity")
+    return {"frontend": frontend[:workers], "origins": origins if proxy else None, "load": load}
+
+
+def taskset(command, cpus):
+    if cpus is None:
+        return command
+    return ["taskset", "-c", ",".join(map(str, cpus)), *command]
+
+
 def port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -214,12 +256,13 @@ def run_trial(args, backend, scenario, workers, profile=None):
     requested = getattr(args, "baseline_backend", "epoll") if backend == "baseline" else backend
     transport = {"frontend": {} if backend == "nginx" else {**PACE_TRANSPORT, "PACE_IO_BACKEND": requested},
                  "origin": PACE_TRANSPORT if scenario.startswith("proxy") else None, "load": {}}
+    affinity = cpu_affinity(args, workers, transport["origin"] is not None)
 
-    def start(command, directory, settings):
+    def start(command, directory, settings, cpus):
         log = directory / f"process-{len(logs)}.log"
         logs.append(log)
         with log.open("w") as output:
-            p = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
+            p = subprocess.Popen(taskset(command, cpus), stdout=output, stderr=subprocess.STDOUT,
                                  env=process_environment(settings), start_new_session=True)
         processes.append(p)
         return p
@@ -229,10 +272,10 @@ def run_trial(args, backend, scenario, workers, profile=None):
         (directory / "public" / "data.bin").write_bytes(b"x" * args.bytes)
         try:
             if transport["origin"] is not None:
-                for _ in range(2):
+                for index in range(2):
                     upstream = port()
                     p = start([getattr(args, "origin", None) or args.pace, "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
-                              transport["origin"])
+                              transport["origin"], affinity["origins"][index] if affinity else None)
                     origin_backends.append(wait_worker_backends(p, logs[-1], "epoll", 2))
                     wait_listening(p, upstream)
                     origins.append(upstream)
@@ -241,19 +284,21 @@ def run_trial(args, backend, scenario, workers, profile=None):
             if backend == "nginx":
                 conf = directory / "nginx.conf"
                 conf.write_text(nginx_config(directory, listen, workers, scenario, origins))
-                p = start([args.nginx, "-p", str(directory), "-c", str(conf)], directory, transport["frontend"])
+                p = start([args.nginx, "-p", str(directory), "-c", str(conf)], directory,
+                          transport["frontend"], affinity["frontend"] if affinity else None)
                 config = conf.read_text()
             else:
                 mode = "proxy" if origins else "static"
                 resource = ",".join(f"http://127.0.0.1:{n}" for n in origins) if origins else str(directory / "public")
                 capacity = 64 * 1024 * 1024 if scenario.endswith("cached") else 0
                 p = start([args.baseline if backend == "baseline" else args.pace, mode, str(listen), str(workers), resource, str(capacity), str(args.bytes)], directory,
-                          transport["frontend"])
+                          transport["frontend"], affinity["frontend"] if affinity else None)
                 server_backends = wait_worker_backends(p, logs[-1], requested, workers)
                 config = {"mode": mode, "workers": workers, "cache_bytes": capacity, "upstreams": 2 if origins else 0}
             wait_listening(p, listen)
-            load = subprocess.Popen([args.load, str(listen), str(args.connections), str(args.iterations),
-                                     str(args.warmup), str(args.bytes), "--measurement-barriers"],
+            load = subprocess.Popen(taskset([args.load, str(listen), str(args.connections), str(args.iterations),
+                                             str(args.warmup), str(args.bytes), "--measurement-barriers"],
+                                            affinity["load"] if affinity else None),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     env=process_environment(transport["load"]))
             record, before, after, host_before, host_after = measure_load(load, p.pid, args.timeout, profile)
@@ -261,7 +306,7 @@ def run_trial(args, backend, scenario, workers, profile=None):
                 raise ValueError("unvalidated/incomplete trial")
             record.update(host_before=host_before, host_after=host_after, backend=backend, scenario=scenario, workers=workers, server_config=config,
                           server_worker_backends=server_backends, origin_worker_backends=origin_backends,
-                          transport_environment=transport,
+                          transport_environment=transport, cpu_affinity=affinity,
                           **resource_delta(before, after, p.pid, workers + 1 if backend == "nginx" else 1))
             return record
         except Exception:
@@ -305,6 +350,7 @@ def main():
     parser.add_argument("--backends", default="epoll,io_uring,nginx")
     parser.add_argument("--scenarios", default="static,static_cached,proxy,proxy_cached")
     parser.add_argument("--timeout", type=float, default=120)
+    add_affinity_arguments(parser)
     args = parser.parse_args()
     source = args.source.resolve(strict=True)
     if platform.system() != "Linux": parser.error("performance measurements are Linux-only")
@@ -313,6 +359,10 @@ def main():
     backends = args.backends.split(","); workers = list(map(int, args.workers.split(","))); scenarios = args.scenarios.split(",")
     if not set(backends) <= {"epoll", "io_uring", "nginx", "baseline"} or not set(scenarios) <= {"static", "static_cached", "proxy", "proxy_cached"} or not all(1 <= n <= 64 for n in workers): parser.error("invalid cases")
     if "baseline" in backends and not args.baseline: parser.error("baseline backend requires --baseline")
+    try:
+        cpu_affinity(args, max(workers), any(s.startswith("proxy") for s in scenarios))
+    except ValueError as error:
+        parser.error(str(error))
     if args.baseline: args.baseline = str(Path(args.baseline).resolve(strict=True))
     if args.origin: args.origin = str(Path(args.origin).resolve(strict=True))
     for name in ("pace", "nginx", "load"):

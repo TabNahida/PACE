@@ -16,7 +16,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from run_gateway_benchmarks import digest, run_trial
+from run_gateway_benchmarks import add_affinity_arguments, cpu_affinity, digest, run_trial
 
 
 CALLS = ("accept", "accept4", "connect", "recv", "send", "sendmsg", "epoll_ctl", "epoll_wait")
@@ -53,7 +53,7 @@ def perf(pid, path, mode):
                    "-o", path.with_suffix(".data")]
     else:
         command = ["stat", "--no-big-num", "-x,", "-e",
-                   "task-clock,cycles,instructions,context-switches,cpu-migrations,page-faults",
+                   "task-clock,cycles,instructions,context-switches,cpu-migrations,cache-misses,page-faults",
                    "-o", path.with_suffix(".csv")]
     with path.with_suffix(".log").open("w") as log:
         process = subprocess.Popen(["perf", *command, "-p", str(pid)], stdout=log, stderr=log)
@@ -94,7 +94,12 @@ def main():
     parser.add_argument("--iterations", type=int, default=15000)
     parser.add_argument("--stat-repeats", type=int, default=3)
     parser.add_argument("--calls-library", type=Path, help="Run only the separate libc call-count diagnostic")
+    add_affinity_arguments(parser)
     args = parser.parse_args()
+    try:
+        cpu_affinity(args, max(args.workers), True)
+    except ValueError as error:
+        parser.error(str(error))
     args.origin = str(Path(args.origin).resolve(strict=True))
     args.load = str(Path(args.load).resolve(strict=True))
     library = args.calls_library.resolve(strict=True) if args.calls_library else None
@@ -106,6 +111,7 @@ def main():
                      for name, path in [*args.variant, ("origin", args.origin), ("load", args.load)]},
         "perf": subprocess.check_output(["perf", "--version"], text=True).strip(),
         "compiler": subprocess.check_output(["c++", "--version"], text=True).splitlines()[0],
+        "runner_sha256": digest(Path(__file__).resolve().parents[3] / "scripts" / "run_gateway_benchmarks.py"),
         "workload": {key: value for key, value in vars(args).items()
                      if key not in {"variant", "origin", "load", "output", "calls_library"}},
         "calls_library_sha256": digest(library) if library else None,

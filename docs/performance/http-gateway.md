@@ -34,6 +34,20 @@ Every PACE frontend and origin reports its serving contexts' effective backends.
 invalid when frontend process snapshots are incomplete or process identities change.
 [Raw trials, call counts and profiles](../../benchmarks/results/gateway-cpu-2026-12/README.md).
 
+### CPU-pinned follow-up
+
+With the frontends, origins and load generator assigned separate Linux CPU sets, nine rotating pairs put
+the four-worker epoll throughput gap at −0.8%, down from −19.5% in the earlier unpinned pairs.
+The median rates for the reviewed build and v0.6.1 were 62,612 and 65,457 requests/s.
+Frontend CPU remained higher at 51.06 versus 46.75 µs per request. The pinned call graphs estimate
+4.14 versus 1.96 µs of userspace forwarding per request.
+[Pinned trials and frontend profiles](../../benchmarks/results/gateway-cpu-2026-12/README.md#cpu-pinned-follow-up).
+
+The shorter buffered forwarding path cut median paired frontend CPU per request by 2.8% against
+`4233a7b` at four epoll workers. In a separate direct comparison with v0.6.1, it reached 57,446 versus
+57,524 requests/s (−0.3% paired) and used 50.81 versus 49.06 µs of CPU per request (+3.6% paired).
+[Direct comparison](../../benchmarks/results/gateway-cpu-2026-12/raw/pinned/forwarding-v061-epoll.json).
+
 ## December 2026 reverse proxy rerun
 
 The PACE 1.0 development build and nginx 1.26.3 completed all 120 trials in the baseline runner's

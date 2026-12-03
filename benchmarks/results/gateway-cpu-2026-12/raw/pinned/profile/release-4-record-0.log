@@ -1,0 +1,2 @@
+[ perf record: Woken up 229 times to write data ]
+[ perf record: Captured and wrote 62.899 MB build/pinned/profile/release-4-record-0.data (7784 samples) ]

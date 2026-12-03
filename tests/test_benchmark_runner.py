@@ -114,6 +114,34 @@ class GatewayTransportEnvironmentTests(unittest.TestCase):
                                  [{"PATH": "/bin", **env} for env in (pinned, pinned, settings, {})])
 
 
+class GatewayCpuAffinityTests(unittest.TestCase):
+    def test_each_child_inherits_its_own_recorded_mask(self):
+        args = SimpleNamespace(pace="candidate", origin="origin", load="load", bytes=4,
+                               connections=1, iterations=1, warmup=0, timeout=2,
+                               frontend_cpus=[2, 3, 4, 5], origin_cpus=[[6, 7], [8, 9]], load_cpus=[10])
+        record = {"validated": True, "completed_requests": 1}
+        with mock.patch.object(GATEWAY.os, "sched_getaffinity", create=True, return_value=set(range(16))), \
+             mock.patch.object(GATEWAY.subprocess, "Popen") as popen, \
+             mock.patch.object(GATEWAY, "wait_listening"), \
+             mock.patch.object(GATEWAY, "wait_worker_backends"), \
+             mock.patch.object(GATEWAY, "measure_load", return_value=(record, {}, {}, {}, {})):
+            popen.return_value.poll.return_value = 0
+            row = GATEWAY.run_trial(args, "epoll", "proxy", 1)
+            self.assertEqual(row["cpu_affinity"], {"frontend": [2], "origins": [[6, 7], [8, 9]], "load": [10]})
+            self.assertEqual([call.args[0][:4] for call in popen.call_args_list],
+                             [["taskset", "-c", "6,7", "origin"], ["taskset", "-c", "8,9", "origin"],
+                              ["taskset", "-c", "2", "candidate"], ["taskset", "-c", "10", "load"]])
+
+    def test_rejects_overlapping_or_unavailable_cpus(self):
+        args = SimpleNamespace(frontend_cpus=[2, 3], origin_cpus=[[4, 5], [6, 7]], load_cpus=[7])
+        with mock.patch.object(GATEWAY.os, "sched_getaffinity", create=True, return_value=set(range(8))):
+            with self.assertRaisesRegex(ValueError, "disjoint"):
+                GATEWAY.cpu_affinity(args, 2, True)
+            args.load_cpus = [8]
+            with self.assertRaisesRegex(ValueError, "within the runner"):
+                GATEWAY.cpu_affinity(args, 2, True)
+
+
 @unittest.skipIf(sys.platform == "win32", "gateway load uses POSIX pipe readiness")
 class GatewayMeasurementBarrierTests(unittest.TestCase):
     def test_frontend_is_sampled_before_the_load_generator_can_tear_down(self):

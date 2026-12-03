@@ -5,6 +5,7 @@
 #include "gateway/upstream.hpp"
 #include "http/stream_exchange.hpp"
 #include "http/url.hpp"
+#include "http1/client_access.hpp"
 #include "http1/upgrade.hpp"
 #include "runtime/random_bytes.hpp"
 #include "websocket/upgrade.hpp"
@@ -1259,15 +1260,15 @@ struct reverse_proxy::implementation
             return plain && plain->is_open();
         }
 
-        task<response> send(request req, const response_head_handler& informational)
+        task<response> send(const request& req, const response_head_handler& informational)
         {
 #ifdef PACE_HAS_TLS
             if (secure)
             {
-                return secure->send(std::move(req), informational);
+                return http1_client_access::send(*secure, req, informational);
             }
 #endif
-            return plain->send(std::move(req), informational);
+            return http1_client_access::send(*plain, req, informational);
         }
     };
 
@@ -1422,7 +1423,7 @@ struct reverse_proxy::implementation
     task<response> exchange(
         worker_state& worker,
         std::size_t index,
-        request req,
+        const request& req,
         const response_head_handler& informational
     )
     {
@@ -1466,7 +1467,7 @@ struct reverse_proxy::implementation
             transport->plain = std::make_unique<connection_client>(std::move(stream), bounds);
 #endif
         }
-        auto result = co_await transport->send(std::move(req), informational);
+        auto result = co_await transport->send(req, informational);
         if (!options.upstream_proxy_protocol && transport->open() && state.idle.size() < options.max_idle_connections)
         {
             transport->used = clock_type::now();
@@ -2356,8 +2357,7 @@ struct reverse_proxy::implementation
                 req.version = "HTTP/1.1";
                 req.chunked = !req.trailers.empty();
                 req.keep_alive = true;
-                result =
-                    co_await with_deadline(expires, self->exchange(*worker, chosen, std::move(req), informational));
+                result = co_await with_deadline(expires, self->exchange(*worker, chosen, req, informational));
             }
         }
         catch (const std::system_error& error)

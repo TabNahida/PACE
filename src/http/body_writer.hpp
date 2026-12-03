@@ -9,14 +9,14 @@ namespace pace::http
 class buffered_response_start
 {
     void* state_;
-    task<void> (*start_)(void*, response, std::optional<std::size_t>, bool);
+    task<void> (*start_)(void*, response&&, std::optional<std::size_t>, bool);
 
 public:
     template <class Start>
     requires(!std::same_as<Start, buffered_response_start>)
     explicit buffered_response_start(Start& start)
         : state_(std::addressof(start))
-        , start_([](void* state, response head, std::optional<std::size_t> length, bool buffered)
+        , start_([](void* state, response&& head, std::optional<std::size_t> length, bool buffered)
                  { return (*static_cast<Start*>(state))(std::move(head), length, buffered); })
     {
     }

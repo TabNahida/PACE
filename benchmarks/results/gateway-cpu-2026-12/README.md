@@ -133,6 +133,91 @@ Estimated forwarding CPU was 4.27 vs 1.87 µs per request at one worker and 4.17
 candidate's generic allocation and release cost was slightly lower in both recordings. The remaining increase comes mainly from userspace protocol handling. The independent
 call-count run recorded two sends per request with both versions on established connections. [Final call graphs, counters and stage estimates](raw/final-profile)
 
+## CPU-pinned follow-up
+
+The pinned comparison kept the 32-connection workload, the 200 warmups per connection,
+and the 5,000 timed requests per connection. The frontend used CPU 2 at one worker and
+CPUs 2–5 at four workers. Two origin workers ran on CPUs 6–7 for the first origin and
+8–9 for the second. The load generator ran on CPU 11. The runner starts each process
+under `taskset` and records its CPU list. Both frontends used origins and a load generator
+built from `4233a7b`.
+
+Across nine rotating four-worker epoll pairs, the median paired throughput difference
+between `4233a7b` and v0.6.1 narrowed from −19.5% in the earlier trials to −0.8%.
+The medians were 62,612 and 65,457 requests/s. Frontend CPU remained 9.2% higher at
+51.06 versus 46.75 µs per request. [Pinned baseline trials](raw/pinned/reference-epoll.json)
+
+| Backend | Workers | v0.6.1 req/s | `4233a7b` req/s | CPU µs/req, v0.6.1 → `4233a7b` | Median paired throughput change |
+|:--|--:|--:|--:|--:|--:|
+| epoll | 1 | 19,620 (17,969–19,927) | 18,171 (16,592–19,135) | 51.00 → 55.06 | −7.6% |
+| epoll | 4 | 65,457 (52,592–76,606) | 62,612 (44,371–73,237) | 46.75 → 51.06 | −0.8% |
+| io_uring | 1 | 21,234 (20,210–21,952) | 26,282 (24,173–27,054) | 47.06 → 38.00 | +25.1% |
+| io_uring | 4 | 64,077 (50,666–75,090) | 70,430 (51,773–84,820) | 46.81 → 44.56 | +9.6% |
+
+All 72 trials passed, validating 11.52 million timed responses. The four-worker throughput
+ranges still overlap. [epoll trials](raw/pinned/reference-epoll.json) · [io_uring trials](raw/pinned/reference-io_uring.json)
+
+At four epoll workers, call-graph samples still attribute an estimated 4.14 µs per request
+to userspace forwarding in `4233a7b`, versus 1.96 µs in v0.6.1. Routing and policy account
+for 3.01 versus 2.17 µs. Header copies and serialization account for 2.17 versus 2.76 µs.
+The estimates apportion the CPU time in each recording by sampled cycles. Across the three
+separate `perf stat` trials per build, median context switches were 480 versus 504, migrations
+were 0 versus 0, and cache misses were 105,309 versus 68,458 per 160,000 requests. Cache misses
+varied from 84,017 to 112,480 in `4233a7b` and from 25,688 to 144,153 in v0.6.1.
+[Frontend-only counters and call graphs](raw/pinned/profile)
+
+The uncached path already keeps upstream pools, balancing cursors, and connection limits in
+each worker's context. An HTTP/1 proxy route still increments and decrements the shared proxy
+implementation's reference count on every request. Visible shared-count helper frames beneath
+proxy callers made up about 0.42% of sampled cycles in the pinned `4233a7b` recording. That
+estimate combines several owners and misses inlined atomic operations.
+
+Each experiment below ran nine rotating four-worker epoll pairs against `4233a7b`. CPU and
+throughput changes are medians of within-pair ratios.
+
+| Experiment | Paired throughput | Paired frontend CPU/req | Pairs with lower CPU |
+|:--|--:|--:|--:|
+| Store HTTP/1 streaming callbacks by reference | +4.1% | +1.7% | 4/9 |
+| Borrow proxy ownership from the connection's route | +8.0% | −1.1% | 5/9 |
+| Pass the buffered exchange through fewer coroutine frames | +0.7% | −2.8% | 6/9 |
+
+The callback and ownership variants were reverted. A fresh nine-pair run of the ownership
+variant returned −14.1% paired throughput and +3.2% paired CPU, with higher CPU in all nine
+pairs. The shared cache and the per-worker pool configuration were identical across the
+uncached runs.
+[Callback trials](raw/pinned/callbacks-epoll.json) · [Ownership trials](raw/pinned/worker-local-epoll.json) · [Ownership confirmation](raw/pinned/worker-local-confirm-epoll.json) · [Forwarding trials](raw/pinned/forwarding-epoll.json)
+
+The forwarding variant borrows the upstream request and informational callback from the
+awaiting proxy exchange and moves the final reply directly into the HTTP/1 writer's start
+coroutine. This removes an upstream forwarding coroutine and intermediate request and reply
+moves. The response deadline covers the write, completion follows success, and the writer
+accepts one explicit `finish()`. The coalescing limit is 16 KiB.
+
+| Backend | Workers | `4233a7b` req/s | Forwarding variant req/s | CPU µs/req, `4233a7b` → variant | Paired throughput | Paired CPU |
+|:--|--:|--:|--:|--:|--:|--:|
+| epoll | 1 | 18,445 | 18,332 | 54.19 → 54.50 | +1.6% | −1.8% |
+| epoll | 4 | 59,501 | 60,592 | 52.25 → 52.19 | +0.7% | −2.8% |
+| io_uring | 1 | 26,691 | 26,034 | 37.44 → 38.44 | −0.2% | +0.2% |
+| io_uring | 4 | 67,252 | 71,059 | 44.25 → 43.25 | +5.5% | −2.6% |
+
+[One-worker epoll trials](raw/pinned/forwarding-guard-epoll.json) · [io_uring trials](raw/pinned/forwarding-guard-io_uring.json)
+
+Nine additional pairs at one io_uring worker gave +0.9% throughput and −1.0% CPU per request
+versus `4233a7b`. Pooled across 18 pairs, the median changes were +0.2% and −0.4%.
+[One-worker io_uring confirmation](raw/pinned/forwarding-uring-confirm-io_uring.json)
+
+In a fresh direct comparison with v0.6.1 at four epoll workers, the forwarding variant
+reached 57,446 requests/s (47,161–70,418) versus 57,524 (50,609–62,678). The median paired
+throughput difference was −0.3%. The variant used 50.81 versus 49.06 µs of frontend CPU
+per request, a 3.6% median paired increase. [Direct comparison](raw/pinned/forwarding-v061-epoll.json)
+
+The second set of call graphs estimates 3.83 µs of userspace forwarding per request for the
+variant, 3.92 µs for `4233a7b` and 1.95 µs for v0.6.1. The remaining samples include the
+HTTP/1 streaming-route dispatch and writer, which carry informational responses and streaming
+framing. Routing and policy account for 2.60, 3.38 and 2.24 µs respectively. These estimates
+come from a single recording per build and include differences in the callers that appear in
+each stack. [Follow-up call graphs and counters](raw/pinned/forwarding-profile)
+
 ## Verification
 
 The all-protocol `xmake test -P . -j 1 -v` runs passed 38/38 targets each on Linux epoll and
@@ -143,6 +228,12 @@ checks passed, along with all 61 Python tests.
 
 The recorded source hashes describe the benchmark export. A later lint-only rewrite of the
 16 KiB constant produced a byte-identical Linux gateway binary.
+
+For the pinned follow-up, the all-protocol build and `xmake test -P . -j 1 -v` passed
+38/38 targets on each Linux backend, 37/37 on macOS arm64 with OpenSSL, and 36/36 with
+AWS-LC. The gateway acceptance filter passed all six cases on each configuration. The
+MinGW i386 and x86_64 builds compiled and linked. clang-format 22, changed-line clang-tidy 22,
+documentation and module generation checks passed, along with all 63 Python tests.
 
 ## Reproduce
 
@@ -178,3 +269,18 @@ frontend_calls.c -ldl` and pass `--calls-library build/frontend_calls.so --itera
 Interposition counts libc call attempts, including EAGAIN, and the trace excludes
 the origins and client. It is separate from the timing runs. Direct syscall tracepoints were
 unavailable to the benchmark user.
+
+For the CPU-pinned comparison, compare `4233a7b` as `--pace` against the rebuilt tag,
+use `--backends "$backend,baseline" --workers 4,1 --repeats 9`, omit nginx from the case list,
+and pass the following arguments to both the benchmark runner and the profiler.
+
+```sh
+--frontend-cpus 2,3,4,5 --origin-cpus 6,7 8,9 --load-cpus 11
+```
+
+Run the profiler with `--workers 4 --iterations 5000 --stat-repeats 3`. Give both commands
+the same origins and load generator built from `4233a7b`.
+
+For the forwarding sweep, use the follow-up build as `--pace` and `4233a7b` as `--baseline`.
+For the direct v0.6.1 comparison, pass the tag as `--baseline`, set `--baseline-backend epoll`
+and run only `--backends epoll,baseline --workers 4`.

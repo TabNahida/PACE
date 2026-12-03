@@ -1,0 +1,9 @@
+# started on Thu Dec  3 07:15:03 2026
+
+10408.00,msec,task-clock,10407997520,100.00,2.864,CPUs utilized
+23349457325,,cycles,10407997520,100.00,2.243,GHz
+13555384806,,instructions,10407997520,100.00,0.58,insn per cycle
+316,,context-switches,10407997520,100.00,30.361,/sec
+0,,cpu-migrations,10407997520,100.00,0.000,/sec
+105309,,cache-misses,10407997520,100.00,,
+10,,page-faults,10407997520,100.00,0.961,/sec

@@ -1,4 +1,4 @@
-<!-- source-hash: 71179067fc56 -->
+<!-- source-hash: aa995b2c538a -->
 # HTTP 网关：PACE 与 nginx
 
 [English](http-gateway.md) · [性能](README.zh.md)
@@ -31,6 +31,19 @@ epoll 和 io_uring 分别下降 10.4% 和 11.0%。
 每个 PACE 前端和源站都会报告各服务上下文
 的实际后端，前端进程快照不完整或进程身份变化时，脚本将 CPU 和内存测量标为无效。
 [原始试次、调用计数和剖析](../../benchmarks/results/gateway-cpu-2026-12/README.zh.md)。
+
+### 绑定 CPU 后复测
+
+在 Linux 上为前端、源站和负载生成器分别绑定独立的 CPU 集合后，九组成对轮换试次中，
+epoll 四线程的吞吐比值中位数从先前未绑定时的 −19.5% 收窄至 −0.8%。评审修订版与
+v0.6.1 的吞吐量中位数分别为 62,612 和 65,457 请求/秒。前端每请求 CPU 仍偏高，分别为
+51.06 和 46.75 微秒。绑定后的调用栈估算出每请求用户态转发开销分别为 4.14 和 1.96 微秒。
+[绑定 CPU 的试次和前端剖析](../../benchmarks/results/gateway-cpu-2026-12/README.zh.md#绑定-cpu-后复测)。
+
+简化缓冲转发路径后，epoll 四线程每请求前端 CPU 相对 `4233a7b` 的成对中位数下降 2.8%。
+在另外一轮直接对比中，新方案与 v0.6.1 分别达到 57,446 和 57,524 请求/秒（成对变化 −0.3%），
+每请求 CPU 分别为 50.81 和 49.06 微秒（成对变化 +3.6%）。
+[直接对比试次](../../benchmarks/results/gateway-cpu-2026-12/raw/pinned/forwarding-v061-epoll.json)。
 
 ## 2026 年 12 月反向代理复测
 

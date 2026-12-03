@@ -1,0 +1,42 @@
+variant,backend,workers,stage,sampled_cycles,percent,estimated_cpu_us_per_request
+forwarding,epoll,4,TCP send syscalls,6668067820,35.01,18.19
+forwarding,epoll,4,Poll and readiness syscalls,2259512733,11.86,6.16
+forwarding,epoll,4,HTTP/1 parsing,1749439222,9.19,4.77
+forwarding,epoll,4,Forwarding and TCP userspace,1405546083,7.38,3.83
+forwarding,epoll,4,Timers and cancellation,1331683617,6.99,3.63
+forwarding,epoll,4,Allocation and release,1248100676,6.55,3.40
+forwarding,epoll,4,Routing and policy,951568781,5.00,2.60
+forwarding,epoll,4,Reactor and dispatch,874115853,4.59,2.38
+forwarding,epoll,4,Header copies and serialization,847610438,4.45,2.31
+forwarding,epoll,4,TCP receive syscalls,824112442,4.33,2.25
+forwarding,epoll,4,Other kernel,498771014,2.62,1.36
+forwarding,epoll,4,Upstream exchange and pooling,309467817,1.63,0.84
+forwarding,epoll,4,Coroutine frames,73692367,0.39,0.20
+forwarding,epoll,4,Other userspace,2421089,0.01,0.01
+reference,epoll,4,TCP send syscalls,7544435605,35.78,20.64
+reference,epoll,4,Poll and readiness syscalls,2367337055,11.23,6.48
+reference,epoll,4,HTTP/1 parsing,1831007183,8.68,5.01
+reference,epoll,4,Forwarding and TCP userspace,1432887010,6.79,3.92
+reference,epoll,4,Timers and cancellation,1325756905,6.29,3.63
+reference,epoll,4,Allocation and release,1240875691,5.88,3.39
+reference,epoll,4,Routing and policy,1234750462,5.86,3.38
+reference,epoll,4,Reactor and dispatch,1032148950,4.89,2.82
+reference,epoll,4,Header copies and serialization,1030897087,4.89,2.82
+reference,epoll,4,TCP receive syscalls,1006609460,4.77,2.75
+reference,epoll,4,Other kernel,535463452,2.54,1.46
+reference,epoll,4,Upstream exchange and pooling,403262160,1.91,1.10
+reference,epoll,4,Coroutine frames,100313665,0.48,0.27
+reference,epoll,4,Other userspace,2410203,0.01,0.01
+release,epoll,4,TCP send syscalls,6800442745,36.40,18.77
+release,epoll,4,Poll and readiness syscalls,2213085669,11.85,6.11
+release,epoll,4,HTTP/1 parsing,1490418796,7.98,4.11
+release,epoll,4,Allocation and release,1302358666,6.97,3.59
+release,epoll,4,Timers and cancellation,1261706258,6.75,3.48
+release,epoll,4,Other userspace,1189954632,6.37,3.28
+release,epoll,4,Header copies and serialization,933067487,4.99,2.58
+release,epoll,4,TCP receive syscalls,898700021,4.81,2.48
+release,epoll,4,Routing and policy,810971850,4.34,2.24
+release,epoll,4,Forwarding and TCP userspace,706722681,3.78,1.95
+release,epoll,4,Other kernel,573528259,3.07,1.58
+release,epoll,4,Upstream exchange and pooling,331101462,1.77,0.91
+release,epoll,4,Reactor and dispatch,171590027,0.92,0.47

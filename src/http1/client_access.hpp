@@ -11,5 +11,15 @@ struct http1_client_access
     {
         return client.send_impl(outgoing, &response_started);
     }
+
+    template <class Transport>
+    static task<response> send(
+        basic_client<Transport>& client,
+        const request& outgoing,
+        const response_head_handler& informational
+    )
+    {
+        return client.send_impl(outgoing, nullptr, informational);
+    }
 };
 } // namespace pace::http
