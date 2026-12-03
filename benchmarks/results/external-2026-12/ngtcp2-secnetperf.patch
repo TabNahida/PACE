@@ -1,0 +1,172 @@
+--- a/examples/CMakeLists.txt
++++ b/examples/CMakeLists.txt
+@@ -483,5 +483,20 @@
+   target_link_libraries(osslclient ${ossl_LIBS})
+   target_link_libraries(osslserver ${ossl_LIBS})
+ 
++  set(osslperfserver_SOURCES ${osslserver_SOURCES})
++  list(REMOVE_ITEM osslperfserver_SOURCES http3_server_proto_codec.cc)
++  add_executable(osslperfserver ${osslperfserver_SOURCES}
++    hq_server_proto_codec.cc
++    $<TARGET_OBJECTS:http-parser>
++    $<TARGET_OBJECTS:urlparse>
++  )
++  set_target_properties(osslperfserver PROPERTIES
++    COMPILE_FLAGS "${WARNCXXFLAGS} -DWITH_EXAMPLE_OSSL -DWITH_EXAMPLE_HQ_PROTO_CODEC"
++    CXX_STANDARD 23
++    CXX_STANDARD_REQUIRED ON
++  )
++  target_include_directories(osslperfserver PUBLIC ${ossl_INCLUDE_DIRS})
++  target_link_libraries(osslperfserver ${ossl_LIBS})
++
+   # TODO prevent client and example servers from being installed?
+ endif()
+--- a/examples/hq_server_proto_codec.cc
++++ b/examples/hq_server_proto_codec.cc
+@@ -38,39 +38,6 @@
+ ProtoCodec::ProtoCodec(Handler *h, ngtcp2_ccerr &last_error)
+   : handler_{h}, conn_{handler_->conn()}, last_error_{last_error} {}
+ 
+-namespace {
+-int on_msg_begin(http_parser *htp) {
+-  auto s = static_cast<Stream *>(htp->data);
+-  if (s->eos) {
+-    return -1;
+-  }
+-  return 0;
+-}
+-} // namespace
+-
+-namespace {
+-int on_url_cb(http_parser *htp, const char *data, size_t datalen) {
+-  auto s = static_cast<Stream *>(htp->data);
+-  s->uri.append(data, datalen);
+-  return 0;
+-}
+-} // namespace
+-
+-namespace {
+-int on_msg_complete(http_parser *htp) {
+-  auto s = static_cast<Stream *>(htp->data);
+-  s->eos = true;
+-  (void)s->start_response();
+-  return 0;
+-}
+-} // namespace
+-
+-constexpr auto htp_settings = http_parser_settings{
+-  .on_message_begin = on_msg_begin,
+-  .on_url = on_url_cb,
+-  .on_message_complete = on_msg_complete,
+-};
+-
+ std::expected<void, Error>
+ ProtoCodec::recv_stream_data(uint32_t flags, int64_t stream_id,
+                              std::span<const uint8_t> data) {
+@@ -83,19 +50,17 @@
+     return {};
+   }
+ 
+-  if (!stream->eos) {
+-    auto nread = http_parser_execute(
+-      &stream->htp, &htp_settings, reinterpret_cast<const char *>(data.data()),
+-      data.size());
+-    if (nread != data.size()) {
+-      if (auto rv = ngtcp2_conn_shutdown_stream(conn_, 0, stream_id,
+-                                                /* app error code */ 1);
+-          rv != 0) {
+-        std::println(stderr, "ngtcp2_conn_shutdown_stream: {}",
+-                     ngtcp2_strerror(rv));
+-        ngtcp2_ccerr_set_liberr(&last_error_, NGTCP2_ERR_INTERNAL, nullptr, 0);
+-        return std::unexpected{Error::QUIC};
+-      }
++  // SecNetPerf sends a big-endian response size, optional padding, and FIN.
++  auto prefix = data.first(std::min(data.size(), 8 - stream->uri.size()));
++  if (!prefix.empty())
++  {
++    stream->uri.append(reinterpret_cast<const char *>(prefix.data()), prefix.size());
++  }
++  if (flags & NGTCP2_STREAM_DATA_FLAG_FIN)
++  {
++    if (auto result = start_response(stream); !result)
++    {
++      return result;
+     }
+   }
+ 
+@@ -215,48 +180,24 @@
+ }
+ 
+ std::expected<void, Error> ProtoCodec::start_response(Stream *stream) {
+-  if (stream->uri.empty()) {
+-    send_status_response(stream, 400);
+-    return {};
+-  }
+-
+-  auto maybe_req = stream->request_path();
+-  if (!maybe_req) {
+-    send_status_response(stream, 400);
+-    return {};
+-  }
+-
+-  const auto &req = *maybe_req;
+-
+-  auto path = config.htdocs;
+-  path /= std::filesystem::path{req.path}.relative_path();
+-
+-  auto maybe_fe = stream->open_file(path);
+-  if (!maybe_fe) {
+-    send_status_response(stream, 404);
+-    return {};
+-  }
+-
+-  const auto &fe = *maybe_fe;
+-
+-  if (fe.flags & FILE_ENTRY_TYPE_DIR) {
+-    send_status_response(stream, 404);
+-    return {};
+-  }
+-
+-  stream->map_file(fe);
+-
+-  if (!config.quiet) {
+-    auto nva = std::to_array({
+-      util::make_nv_nn(":status", "200"),
+-    });
+-
+-    debug::print_http_response_headers(stream->stream_id, nva.data(),
+-                                       nva.size());
+-  }
+-
++  uint64_t size = 0;
++  for (unsigned char byte : stream->uri)
++  {
++    size = (size << 8) | byte;
++  }
++
++  static const std::array<uint8_t, 64 * 1024 * 1024> payload{};
++  if (stream->uri.size() != 8 || (size != 64 && size != payload.size()))
++  {
++    if (auto rv = ngtcp2_conn_shutdown_stream(conn_, 0, stream->stream_id, 1); rv != 0)
++    {
++      ngtcp2_ccerr_set_liberr(&last_error_, rv, nullptr, 0);
++      return std::unexpected{Error::QUIC};
++    }
++    return {};
++  }
++  stream->resp_data = std::span(payload).first(static_cast<size_t>(size));
+   sendq_.emplace(stream);
+-
+   return {};
+ }
+ 
+--- a/examples/shared.h
++++ b/examples/shared.h
+@@ -91,6 +91,6 @@
+   return {s, N - 1};
+ }
+ 
+-inline constexpr uint8_t RAW_HQ_ALPN[] = "\xAhq-interop";
++inline constexpr uint8_t RAW_HQ_ALPN[] = "\x04" "perf";
+ inline constexpr auto HQ_ALPN = span_from_lit(RAW_HQ_ALPN);
+ inline constexpr auto HQ_ALPN_V1 = span_from_lit(RAW_HQ_ALPN);

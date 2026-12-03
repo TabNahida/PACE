@@ -2,30 +2,26 @@
 
 [简体中文](comparisons.zh.md) · [Performance](README.md)
 
-PACE, nginx, H2O, MsQuic and OpenSSL ran on the same Linux x86-64 host in December 2026.
-All tests used IPv4 loopback with disjoint server and load-generator CPU sets. PACE
-ran at `239493d`, including the `e618836` QUIC pacing fix. Figures show medians with
-observed minimum–maximum ranges from five or nine rotated trials. The complete record
-includes the builds, tuning, pinned commands, raw output and replay scripts.
+PACE, nginx, H2O, ngtcp2, MsQuic and OpenSSL ran on the same Linux x86-64 host in December 2026.
+All tests used IPv4 loopback with disjoint server and load-generator CPU sets. PACE ran at
+`0878871` for the QUIC and HTTP/3 reruns and at `239493d` for TCP HTTP and TLS. Figures show
+medians with observed minimum–maximum ranges from five or nine rotated trials. The complete
+record includes build flags, pinned commands, raw output and replay scripts.
 [Benchmark record](../../benchmarks/results/external-2026-12/README.md)
 
-## HTTP/1.1, HTTP/2 and HTTP/3
+## HTTP/1.1 and HTTP/2
 
 The TCP workloads serve either 64 bytes or 4 KiB on persistent connections. HTTP/1.1 uses wrk.
 HTTP/2 uses h2load with eight streams per connection. Both use one and four server workers
-and run across plaintext and TLS 1.3. The HTTP/3 cases use one worker and the same PACE
-client for all three servers. The installed h2load lacks HTTP/3 support.
+and run across plaintext and TLS 1.3.
 
 With four workers and 64-byte plaintext HTTP/1.1 replies, PACE served 319.3 thousand
 requests/s, followed by H2O at 240.3 thousand and nginx at 203.7 thousand. Server CPU
 per request was 12.4, 16.4 and 19.3 µs, respectively. With one worker and 4 KiB HTTP/2
 over TLS, H2O led at 132.1 thousand requests/s. PACE delivered 58.6 thousand requests/s
 and used 17.1 µs of server CPU per request, compared with H2O's 7.6 µs.
-With 4 KiB HTTP/3 replies, PACE served 21.3 thousand requests/s, nginx 60.2 thousand and
-H2O 66.0 thousand. PACE used about three times as much server CPU per request as H2O.
-One AES-GCM routine accounted for 8.4% of PACE HTTP/2 TLS self samples. HTTP/3 samples
-were spread across the kernel, allocation, cryptography and QUIC packet construction.
-[HTTP/2 profile](../../benchmarks/results/external-2026-12/raw/profiles/h2/h2-tls-1-4096/1-pace.perf-report) · [HTTP/3 profile](../../benchmarks/results/external-2026-12/raw/profiles/h3/h3-1-4096/1-pace.perf-report)
+One AES-GCM routine accounted for 8.4% of PACE HTTP/2 TLS self samples.
+[HTTP/2 profile](../../benchmarks/results/external-2026-12/raw/profiles/h2/h2-tls-1-4096/1-pace.perf-report)
 
 Rates are in thousands of requests/s. The CSV summaries include p50, p95, p99 and server CPU per request, each with its range.
 
@@ -47,10 +43,29 @@ Rates are in thousands of requests/s. The CSV summaries include p50, p95, p99 an
 | HTTP/2 TLS | 1 | 4,096 | 5 | 58.6 [57.0–60.7] | 38.3 [37.5–41.3] | 132.1 [130.5–137.0] |
 | HTTP/2 TLS | 4 | 64 | 9 | 544.1 [523.0–547.6] | 206.3 [174.0–213.2] | 567.8 [543.6–574.4] |
 | HTTP/2 TLS | 4 | 4,096 | 5 | 249.8 [245.5–261.2] | 160.5 [143.2–175.8] | 391.7 [375.8–397.4] |
-| HTTP/3 | 1 | 64 | 5 | 63.2 [61.7–63.7] | 77.9 [71.7–81.9] | 138.6 [131.6–140.2] |
-| HTTP/3 | 1 | 4,096 | 9 | 21.3 [21.1–21.7] | 60.2 [58.7–61.9] | 66.0 [64.4–67.8] |
 
-[HTTP/1.1 and HTTP/2 request rates, latency and CPU ranges](../../benchmarks/results/external-2026-12/raw/http/summary.csv) · [HTTP/3 64-byte summary](../../benchmarks/results/external-2026-12/raw/h3/summary.csv) · [HTTP/3 4 KiB rerun summary](../../benchmarks/results/external-2026-12/raw/h3-retry/summary.csv)
+[HTTP/1.1 and HTTP/2 request rates, latency and CPU ranges](../../benchmarks/results/external-2026-12/raw/http/summary.csv)
+
+## HTTP/3
+
+PACE, nginx, H2O and ngtcp2 each run on one server CPU. All use the same PACE client because
+the installed h2load lacks HTTP/3 support. The client uses eight connections and runs eight
+request loops on each connection. The ngtcp2 OpenSSL sample serves the same static files as
+nginx and H2O.
+
+For 4 KiB replies, PACE used 43.9 µs of server CPU per request and the other servers used
+15.2–17.0 µs. In a separate PACE profile, a kernel spin unlock routine accounted for
+9.6% of self samples. AES-GCM and QUIC packet construction also appeared among the leading
+symbols.
+
+Rates are in thousands of requests/s.
+
+| Body (bytes) | Trials | PACE | nginx | H2O | ngtcp2 |
+|--:|--:|--:|--:|--:|--:|
+| 64 | 5 | 69.3 [68.4–70.3] | 80.2 [77.1–81.7] | 139.4 [136.6–142.2] | 112.3 [109.2–116.6] |
+| 4,096 | 9 | 22.7 [21.9–23.0] | 58.1 [55.1–62.4] | 65.5 [62.7–68.8] | 63.4 [58.9–64.2] |
+
+[HTTP/3 request rates, latency and CPU ranges](../../benchmarks/results/external-2026-12/raw/h3-peers/summary.csv) · [HTTP/3 profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
 
 ### HTTP/3 follow-up against v0.6.1
 
@@ -67,23 +82,28 @@ largest cost in the native profile.
 
 ## QUIC transport
 
-MsQuic's SecNetPerf client measures a 64 MiB download and 64-byte request/reply latency
-on an established QUIC connection. Both servers use CUBIC and equal initial flow-control
-windows. ngtcp2's library and OpenSSL helper built, but the sample endpoints need libev
-and nghttp3 development files. The host lacked Cargo and rustc for quiche.
+MsQuic's SecNetPerf client drives all three servers. It measures a 64 MiB download and
+64-byte request/reply latency on one established QUIC connection. The servers use CUBIC,
+a 4 MiB initial connection window and a 256 KiB initial stream window. The ngtcp2 transport
+server adapts its HTTP/0.9 sample to SecNetPerf framing. quiche `0.30.1` requires Rust 1.88
+and the host has 1.85.1, so quiche has no QUIC or HTTP/3 measurements.
 
-PACE delivered 60% less bulk throughput than MsQuic. Short exchanges had similar latency.
+PACE delivered 62% less bulk throughput than ngtcp2 and 67% less than MsQuic. Median p50
+latencies for short exchanges ranged from 98 to 105 µs across the three peers.
 
-In the PACE bulk profile, one AES-GCM routine accounted for 7.9% of self samples. QUIC packet construction,
-allocation and system calls also appeared among the most sampled symbols.
-[QUIC bulk profile](../../benchmarks/results/external-2026-12/raw/profiles/quic/bulk/1-pace.perf-report)
+In the PACE bulk profile, an AES-GCM routine accounted for 6.7% of self samples and
+the QUIC packet construction routine accounted for 4.4%. Kernel UDP enqueue was also
+among the leading symbols.
+[QUIC bulk profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/quic/bulk/1-pace.perf-report)
 
-| Workload | Trials | PACE | MsQuic |
-|:--|--:|--:|--:|
-| 64 MiB download (MiB/s) | 5 | 254.9 [242.5–259.1] | 644.8 [635.4–655.9] |
-| 64-byte request/reply (req/s) | 9 | 8,628 [8,120–8,833] | 8,840 [8,689–9,089] |
-| 64-byte request/reply p50 (µs) | 9 | 108 [105–115] | 106 [103–108] |
-| 64-byte request/reply p99 (µs) | 9 | 160 [155–174] | 155 [151–160] |
+| Workload | Trials | PACE | ngtcp2 | MsQuic |
+|:--|--:|--:|--:|--:|
+| 64 MiB download (MiB/s) | 9 | 222.5 [176.9–248.8] | 584.3 [557.6–587.8] | 666.3 [583.7–695.7] |
+| 64-byte request/reply (req/s) | 9 | 8,871 [8,527–8,961] | 8,927 [8,172–9,529] | 9,214 [8,805–9,400] |
+| 64-byte request/reply p50 (µs) | 9 | 105 [103–108] | 98 [94–99] | 101 [100–108] |
+| 64-byte request/reply p99 (µs) | 9 | 155 [151–163] | 152 [133–177] | 147 [143–153] |
+
+[QUIC summary](../../benchmarks/results/external-2026-12/raw/quic-rerun/summary.csv)
 
 ## TLS handshakes
 

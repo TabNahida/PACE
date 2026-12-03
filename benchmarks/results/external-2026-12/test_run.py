@@ -80,6 +80,26 @@ class ExternalBenchmarks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing"):
             run.parse_quic("App Main returning status 0", ("latency",))
 
+    def test_ngtcp2_h3_serves_the_shared_fixtures(self):
+        scratch = Path("fixtures")
+        cert, key = scratch / "cert.pem", scratch / "key.pem"
+        command, config = run.http_config("ngtcp2", "h3", 1, 38443, scratch, cert, key)
+        self.assertIsNone(config)
+        self.assertEqual(command, [
+            run.NGTCP2_H3, "--quiet", "--ciphers", run.CIPHER, "--groups", "X25519",
+            "--htdocs", scratch / "www", "127.0.0.1", 38443, key, cert,
+        ])
+
+    def test_ngtcp2_transport_uses_the_common_initial_windows(self):
+        cert, key = Path("cert.pem"), Path("key.pem")
+        command = run.quic_config("ngtcp2", 38443, "4", cert, key)
+        self.assertEqual(command, [
+            run.NGTCP2_PERF, "--quiet", "--ciphers", run.CIPHER, "--groups", "X25519",
+            "--cc=cubic", "--max-data=4194304", "--max-stream-data-bidi-local=262144",
+            "--max-stream-data-bidi-remote=262144", "--max-stream-data-uni=262144",
+            "127.0.0.1", 38443, key, cert,
+        ])
+
     def test_summary_csv_matches_trial_extrema(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

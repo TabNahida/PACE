@@ -1,0 +1,83 @@
+{
+  "options": {
+    "suite": "h3",
+    "output": "h3",
+    "commit": "087887155d7db246f0877ee25b07927c70e62b9c",
+    "seconds": 4,
+    "handshakes": 1000,
+    "port": 38443,
+    "server_cpus": "4-7",
+    "single_cpu": "4",
+    "client_cpus": "8-15",
+    "latency_cpu": "8",
+    "case": "h3-1-4096",
+    "smoke": true,
+    "profile": "pace"
+  },
+  "cpu_ticks_per_second": 100,
+  "loadavg": "2.01 2.69 2.85 1/266 3510481",
+  "uname": "Linux 7.3.4+deb13-amd64 x86_64 GNU/Linux",
+  "lscpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           46 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  16\nOn-line CPU(s) list:                     0-15\nVendor ID:                               GenuineIntel\nModel name:                              Intel(R) Xeon(R) CPU E5-2683 v4 @ 2.10GHz\nCPU family:                              6\nModel:                                   79\nThread(s) per core:                      1\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                1\nBogoMIPS:                                4190.29\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault pti ssbd ibrs ibpb stibp tpr_shadow flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm rdseed adx smap xsaveopt arat vnmi umip md_clear flush_l1d arch_capabilities\nVirtualization:                          VT-x\nHypervisor vendor:                       KVM\nVirtualization type:                     full\nL1d cache:                               512 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                64 MiB (16 instances)\nL3 cache:                                16 MiB (1 instance)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-15\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Mitigation; PTE Inversion; VMX flush not necessary, SMT disabled\nVulnerability Mds:                       Mitigation; Clear CPU buffers; SMT Host state unknown\nVulnerability Meltdown:                  Mitigation; PTI\nVulnerability Mmio stale data:           Mitigation; Clear CPU buffers; SMT Host state unknown\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Not affected\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Retpolines; IBPB conditional; IBRS_FW; STIBP disabled; RSB filling; PBRSB-eIBRS Not affected; BHI Retpoline\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Not affected\nVulnerability Tsx async abort:           Mitigation; Clear CPU buffers; SMT Host state unknown\nVulnerability Vmscape:                   Not affected",
+  "gcc-14": "gcc-14 (Debian 14.2.0-19) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+  "openssl": "OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)\nbuilt on: Sat Oct  3 16:00:50 2026 UTC\nplatform: debian-amd64\noptions:  bn(64,64)\ncompiler: gcc -fPIC -pthread -m64 -Wa,--noexecstack -Wall -fzero-call-used-regs=used-gpr -Wa,--noexecstack -g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/build/reproducible-path/openssl-3.5.9=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -DOPENSSL_USE_NODELETE -DL_ENDIAN -DOPENSSL_PIC -DOPENSSL_BUILDING_OPENSSL -DZLIB -DZSTD -DNDEBUG -Wdate-time -D_FORTIFY_SOURCE=2\nOPENSSLDIR: \"/usr/lib/ssl\"\nENGINESDIR: \"/usr/lib/x86_64-linux-gnu/engines-3\"\nMODULESDIR: \"/usr/lib/x86_64-linux-gnu/ossl-modules\"\nSeeding source: os-specific\nCPUINFO: OPENSSL_ia32cap=0xfffab2234f8bffff:0x00000004001c2fbb:0x00000000bc000400:0x0000000000000000:0x0000000000000000",
+  "/usr/sbin/nginx": "nginx version: nginx/1.26.3\nbuilt with OpenSSL 3.5.10 1 Dec 2026 (running with OpenSSL 3.5.9 29 Sep 2026)\nTLS SNI support enabled\nconfigure arguments: --with-cc-opt='-g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/build/reproducible-path/nginx-1.26.3=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fPIC -Wdate-time -D_FORTIFY_SOURCE=2' --with-ld-opt='-Wl,-z,relro -Wl,-z,now -fPIC' --prefix=/usr/share/nginx --conf-path=/etc/nginx/nginx.conf --http-log-path=/var/log/nginx/access.log --error-log-path=stderr --lock-path=/var/lock/nginx.lock --pid-path=/run/nginx.pid --modules-path=/usr/lib/nginx/modules --http-client-body-temp-path=/var/lib/nginx/body --http-fastcgi-temp-path=/var/lib/nginx/fastcgi --http-proxy-temp-path=/var/lib/nginx/proxy --http-scgi-temp-path=/var/lib/nginx/scgi --http-uwsgi-temp-path=/var/lib/nginx/uwsgi --with-compat --with-debug --with-pcre-jit --with-http_ssl_module --with-http_stub_status_module --with-http_realip_module --with-http_auth_request_module --with-http_v2_module --with-http_v3_module --with-http_dav_module --with-http_slice_module --with-threads --with-http_addition_module --with-http_flv_module --with-http_gunzip_module --with-http_gzip_static_module --with-http_mp4_module --with-http_random_index_module --with-http_secure_link_module --with-http_sub_module --with-mail_ssl_module --with-stream_ssl_module --with-stream_ssl_preread_module --with-stream_realip_module --with-http_geoip_module=dynamic --with-http_image_filter_module=dynamic --with-http_perl_module=dynamic --with-http_xslt_module=dynamic --with-mail=dynamic --with-stream=dynamic --with-stream_geoip_module=dynamic",
+  "wrk": "wrk debian/4.1.0-4+b1 [epoll] Copyright (C) 2012 Will Glozer\nUsage: wrk <options> <url>                            \n  Options:                                            \n    -c, --connections <N>  Connections to keep open   \n    -d, --duration    <T>  Duration of test           \n    -t, --threads     <N>  Number of threads to use   \n                                                      \n    -s, --script      <S>  Load Lua script file       \n    -H, --header      <H>  Add header to request      \n        --latency          Print latency statistics   \n        --timeout     <T>  Socket/request timeout     \n    -v, --version          Print version details      \n                                                      \n  Numeric arguments may include a SI unit (1k, 1M, 1G)\n  Time arguments may include a time unit (2s, 2m, 2h)",
+  "h2load": "h2load nghttp2/1.64.0",
+  "peers/h2o/build/h2o": "h2o version 2.3.0-DEV@18a1f0f0d\nOpenSSL: OpenSSL 3.5.9 29 Sep 2026\nbrotli: YES\nfusion: YES\nssl-zerocopy: YES\nktls: YES\nio_uring: YES\nkey-exchanges: X25519MLKEM768, secp521r1, secp384r1, x25519, SecP384r1MLKEM1024, SecP256r1MLKEM768, MLKEM1024, MLKEM768, MLKEM512, secp256r1",
+  "sha256": {
+    "build/external/linux/x86_64/releasedbg/pace_external_peer": "ea6c90a1caf4f1140de0171ad289955edb4d2651f2a49a05ce6fd1f4c630b85b",
+    "build/external/tls_client": "4add387b1b7632a4ffde4426e687a7530bd984414b83e0632f6b56a1065dcc36",
+    "peers/h2o/build/h2o": "3bc8e71c3cc2ce8bc187a702f9dd7667697cec8447caabde23c812dc407a11ae",
+    "peers/msquic/build/bin/Release/secnetperf": "3634cffb18352a570ecbfa96286657677d4f9d1918d03832ddc0345c51e8f53f",
+    "peers/ngtcp2/build/examples/osslserver": "0eafd732eeedc289eb831d807e929f88796afe8a01590cbc7d12d9ec80c37bb4",
+    "peers/ngtcp2/build/examples/osslperfserver": "4ef03294d7627fa58d1cb7a843ea44cda679538e68bdee2c24ecd1ae1dc30ba3"
+  },
+  "ecdsa": {
+    "command": [
+      "openssl",
+      "req",
+      "-new",
+      "-x509",
+      "-nodes",
+      "-newkey",
+      "ec",
+      "-sha256",
+      "-days",
+      "7",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+      "-keyout",
+      "key-ecdsa.pem",
+      "-out",
+      "cert-ecdsa.pem",
+      "-pkeyopt",
+      "ec_paramgen_curve:P-256"
+    ],
+    "certificate": "sha256 Fingerprint=3F:8E:FF:B2:B9:96:73:32:D5:03:39:35:90:45:00:CA:19:48:44:0E:B5:CB:9C:68:21:7C:CA:90:83:F0:7C:94"
+  },
+  "rsa": {
+    "command": [
+      "openssl",
+      "req",
+      "-new",
+      "-x509",
+      "-nodes",
+      "-newkey",
+      "rsa:2048",
+      "-sha256",
+      "-days",
+      "7",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+      "-keyout",
+      "key-rsa.pem",
+      "-out",
+      "cert-rsa.pem"
+    ],
+    "certificate": "sha256 Fingerprint=41:77:EA:C1:AE:95:24:15:0D:00:7A:49:75:41:6C:17:FF:4B:60:52:9A:4D:97:AF:B7:6D:1A:FA:7B:60:BA:92"
+  }
+}

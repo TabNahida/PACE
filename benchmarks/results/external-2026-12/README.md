@@ -2,8 +2,9 @@
 
 [简体中文](README.zh.md) · [Performance report](../../../docs/performance/comparisons.md)
 
-PACE was measured at `239493d2d55b4c371f6375069fcbe6373a55c34d`, which includes the
-`e618836` QUIC pacing change. The benchmark executables use the PACE library at that revision.
+The TCP HTTP and TLS results use PACE at `239493d2d55b4c371f6375069fcbe6373a55c34d`.
+The QUIC and HTTP/3 reruns use `087887155d7db246f0877ee25b07927c70e62b9c` with the
+updated native QUIC send and receive paths.
 The Linux host was a Debian 13 x86-64 guest with 16 vCPUs on an Intel Xeon E5-2683 v4. All traffic
 used IPv4 loopback. The server CPU set was 4 for one worker and 4–7 for four workers.
 Load generators used CPUs 8–15 for HTTP and CPU 8 for the sequential TLS and single-stream QUIC tests.
@@ -13,12 +14,12 @@ The NAS wrapper held its exclusive measurement lock for each campaign.
 
 | Implementation | Version and source | Build |
 |:--|:--|:--|
-| PACE | `239493d2d55b4c371f6375069fcbe6373a55c34d` | xmake `releasedbg`, GCC 14, OpenSSL 3.5.7 crypto, epoll |
+| PACE | `239493d` for TCP HTTP and TLS, `0878871` for the QUIC and HTTP/3 reruns | xmake `releasedbg`, GCC 14, OpenSSL 3.5.7 crypto, epoll |
 | nginx | 1.26.3, Debian `1.26.3-3+deb13u12` | Installed with HTTP/2 and HTTP/3, OpenSSL 3.5.9 at runtime |
 | H2O | 2.3.0-DEV, `18a1f0f0d08eafc648af9373b088a364ed29e61b` | GCC 14, CMake Release, MRuby off, OpenSSL 3.5.9 |
 | MsQuic | `v2.6.3`, `16ca4d8d785d34fb22285e7c652e477ac16475a5` | GCC 14, CMake Release, system OpenSSL 3.5.9, SecNetPerf |
-| ngtcp2 | `v1.26.0`, `6a22a4d7a111f6b52391910e40ad3681a09cfb9c` | GCC 14, CMake Release, OpenSSL helper built. Sample endpoints need libev development files and nghttp3 ≥1.18.0 development files. |
-| quiche | `0.30.1`, `7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b` | Source fetched. The host lacked Cargo and rustc. |
+| ngtcp2 | `v1.26.0`, `6a22a4d7a111f6b52391910e40ad3681a09cfb9c` | GCC 14, CMake Release, OpenSSL 3.5.9, libev 4.33 and a local build of nghttp3 `v1.18.0` at `dbfc24286138cb0b6490160e7ca87fe1ce6722a0` |
+| quiche | `0.30.1`, `7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b` | Build blocked. The tag declares Rust 1.88 minimum and the host has rustc and Cargo 1.85.1. Cargo also reported that the lockfile needed updating. |
 | OpenSSL | `s_server` 3.5.9, Debian `3.5.9-1~deb13u1` | System binary and shared libraries |
 
 H2O stopped tagging releases in 2019 and directs users to track its current branch.
@@ -32,7 +33,7 @@ Each percentile describes a single trial's completed requests, and the report ta
 percentiles across trials. Trial logs include commands, configuration and tool output.
 
 - HTTP servers return identical 64-byte and 4,096-byte bodies. PACE constructs buffered responses
-  through its public protocol handlers. nginx and H2O use warmed static files. nginx enables
+  through its public protocol handlers. nginx, H2O and ngtcp2 use warmed static files. nginx enables
   `sendfile`, `tcp_nodelay` and a cache of open file descriptors. Four-worker TCP tests use
   `SO_REUSEPORT` for all three. Three verified requests establish readiness and warm the page cache
   before each measurement. [nginx directives](https://nginx.org/en/docs/http/ngx_http_core_module.html) · [H2O directives](https://h2o.examp1e.net/configure/base_directives.html)
@@ -46,19 +47,23 @@ percentiles across trials. Trial logs include commands, configuration and tool o
   histograms preserving every recorded latency at one-microsecond resolution.
 - HTTP/3 uses one worker and a common PACE client because the installed h2load lacks `--h3`.
   Four client threads share eight persistent connections with eight outstanding request loops each.
-  nginx and H2O enable UDP segmentation offload. PACE uses its default UDP batch and offload path.
+  nginx and H2O enable UDP segmentation offload. PACE and ngtcp2 use their default UDP batch and offload paths.
+  The ngtcp2 HTTP/3 server uses the upstream OpenSSL example and serves the shared file fixtures.
   The timed window lasts two seconds and includes client and connection startup. The client
   validates every completed response and counts those completed within the window.
   [nginx QUIC configuration](https://nginx.org/en/docs/quic.html) · [H2O HTTP/3 directives](https://h2o.examp1e.net/configure/http3_directives.html)
-- QUIC uses one connection and one active bidirectional stream. Both servers use CUBIC, with
+- QUIC uses one connection and one active bidirectional stream. All servers use CUBIC, with
   4 MiB initial connection credit and 256 KiB initial stream credit. Each transport retains its
   receive-window update policy. SecNetPerf compares a 64 MiB download after an eight-byte request
   and repeated 64-byte requests with 64-byte replies on fresh streams of the same established
-  connection. The benchmark shares SecNetPerf's client across both servers and uses its native
-  sample server for MsQuic. PACE implements the same framing over a native QUIC stream.
-  MsQuic uses its epoll datapath and disables ECN for this run. The
-  sample patch supplies the same certificate as PACE, matches the window settings and removes
-  unused listeners. [SecNetPerf](https://github.com/microsoft/msquic/tree/v2.6.3/src/perf)
+  connection. All servers use the same client and P-256 ECDSA certificate. PACE implements the
+  SecNetPerf framing over a native QUIC stream. The ngtcp2 build adds an OpenSSL sample target
+  that adapts the HTTP/0.9 example's stream codec to the `perf` ALPN and SecNetPerf framing.
+  It retains the sample's packet I/O and transport settings apart from the explicit cipher,
+  group, congestion controller and initial window options. The build also produces ngtcp2's
+  HTTP/3 sample client, `osslclient`. MsQuic uses its epoll datapath, with ECN disabled on both
+  sides. Its sample patch matches the window and certificate settings and removes unused listeners.
+  [ngtcp2 examples](https://github.com/ngtcp2/ngtcp2/tree/v1.26.0/examples) · [SecNetPerf](https://github.com/microsoft/msquic/tree/v2.6.3/src/perf)
 - TLS uses a common libssl client on sequential TCP connections. The client verifies the
   certificate and host, the negotiated version, group, cipher and expected session reuse.
   TLS 1.3 uses AES-128-GCM with either X25519 or P-256 and either P-256 ECDSA or RSA-2048.
@@ -72,10 +77,11 @@ percentiles across trials. Trial logs include commands, configuration and tool o
 
 ## Reproduce
 
-Use GCC 14, CMake, Ninja, xmake, Python 3.11 or newer, curl, OpenSSL 3.5, wrk, h2load and an
-nginx with HTTP/2 and HTTP/3. From the controller, sync a worktree with the benchmark drivers
-and the recorded PACE library source to a fresh NAS directory. The source builds and xmake
-state stay in that directory.
+Use GCC 14, CMake, Ninja, xmake, Python 3.11 or newer, HTTP/3-enabled curl, OpenSSL 3.5,
+libev development files and nginx with HTTP/3. From the controller, sync a worktree
+containing the drivers and recorded PACE library source to a fresh NAS directory.
+The source builds and xmake state stay there. The peer build compiles nghttp3 locally because
+the host's `libnghttp3-dev` is 1.8.0 and ngtcp2 `v1.26.0` requires at least 1.18.0.
 
 ```sh
 nas.sh sync "$PWD" external-repeat
@@ -83,11 +89,9 @@ nas.sh build external-repeat 'sh benchmarks/results/external-2026-12/build.sh'
 nas.sh bench external-repeat '
   status=0
   driver=benchmarks/results/external-2026-12/run.py
-  rev=239493d2d55b4c371f6375069fcbe6373a55c34d
-  for suite in http h3 quic; do
-    python3 "$driver" "$suite" "build/results/$suite" --commit "$rev" || status=1
-  done
-  python3 "$driver" tls build/results/tls --handshakes 800 --commit "$rev" || status=1
+  rev=087887155d7db246f0877ee25b07927c70e62b9c
+  python3 "$driver" quic build/results/quic-rerun --commit "$rev" || status=1
+  python3 "$driver" h3 build/results/h3-peers --commit "$rev" || status=1
   exit "$status"
 '
 nas.sh fetch external-repeat/build/results "$PWD/build/external-repeat"
@@ -97,6 +101,9 @@ Pass `--case` to select one case and override the CPU sets with `--server-cpus`,
 `--single-cpu`, `--client-cpus` and `--latency-cpu`. The driver records the PACE revision
 supplied by `--commit` and the executable hashes. Use a fresh output directory for each run.
 For an instrumented repeat, pass `--profile pace --case h3-1-4096 --seconds 4` to the HTTP/3 suite.
+For the original TCP HTTP and TLS workloads, build PACE at `239493d`, use the `http` and `tls`
+suites and pass `--handshakes 800` for TLS. The TCP HTTP suite also requires wrk, h2load and
+nginx with HTTP/2. The separate `build.sh quiche` mode attempts the pinned quiche build.
 
 ## Raw records
 
@@ -106,12 +113,15 @@ when present, the pinned commands, and the nginx and H2O configuration templates
 templates and commands, `$RUN` names the temporary fixture directory. Certificates and keys
 are generated for each campaign using the manifest's commands.
 
-The HTTP/3 campaign had one H2O validation request time out before the ninth 4 KiB measurement.
-The original campaign is preserved. A fresh nine-trial 4 KiB series with curl retries during
-validation supplies the published numbers for all three servers. The 64-byte numbers come
-from the original campaign. Separate `perf` runs record self samples from PACE using the
+The original HTTP/3 campaign and its 4 KiB retry series are retained. A validation request
+for H2O timed out before the ninth 4 KiB measurement in the original campaign. The new
+HTTP/3 campaign uses the same validation retries as that retry series. The first QUIC
+campaign is also retained. Separate `perf` runs record self samples from PACE using the
 `cpu-clock` event at 99 Hz.
 
-[Build record](raw/builds.txt) · [TCP HTTP](raw/http/trials.jsonl) · [Initial HTTP/3](raw/h3/trials.jsonl) ·
-[HTTP/3 rerun](raw/h3-retry/trials.jsonl) · [QUIC](raw/quic/trials.jsonl) · [TLS](raw/tls/trials.jsonl) ·
-[Profiles](raw/profiles/)
+[Rerun build record](raw/builds-rerun.txt) · [QUIC rerun](raw/quic-rerun/trials.jsonl) ·
+[HTTP/3 rerun](raw/h3-peers/trials.jsonl) · [Rerun profiles](raw/profiles-rerun/)
+
+[Original build record](raw/builds.txt) · [TCP HTTP](raw/http/trials.jsonl) · [TLS](raw/tls/trials.jsonl) ·
+[Original HTTP/3](raw/h3/trials.jsonl) · [Original HTTP/3 retry](raw/h3-retry/trials.jsonl) ·
+[Original QUIC](raw/quic/trials.jsonl) · [Original profiles](raw/profiles/)

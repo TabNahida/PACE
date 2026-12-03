@@ -7,6 +7,13 @@ export XMAKE_GLOBALDIR="$PWD/xmake-state"
 export TMPDIR="$PWD/build/tmp"
 mkdir -p peers "$TMPDIR"
 
+clone_tag() {
+    git clone --depth 1 --branch "$2" "$1" "peers/$3"
+    revision=$(git -C "peers/$3" rev-parse HEAD)
+    test "$revision" = "$4"
+    printf '%s %s\n' "$3" "$revision"
+}
+
 case ${1:-all} in
 all|pace)
     xmake f -P . -c -m releasedbg --cc=gcc-14 --cxx=g++-14 -o build/external \
@@ -16,7 +23,14 @@ all|pace)
     g++-14 -std=c++20 -O3 -g "$benchmarks/tls_client.cpp" -lssl -lcrypto -o build/external/tls_client
     ;;
 peers) ;;
-*) echo "usage: $0 [all|pace|peers]" >&2; exit 2 ;;
+quiche)
+    clone_tag https://github.com/cloudflare/quiche.git 0.30.1 quiche 7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b
+    git -C peers/quiche submodule update --init --recursive
+    export CARGO_HOME="$PWD/peers/cargo-cache"
+    cd peers/quiche
+    exec cargo build --locked --release -p quiche_apps -j 4
+    ;;
+*) echo "usage: $0 [all|pace|peers|quiche]" >&2; exit 2 ;;
 esac
 
 if [ "${1:-all}" = pace ]; then
@@ -36,25 +50,20 @@ git -C peers/h2o submodule update --init --recursive
 configure h2o -DWITH_MRUBY=OFF
 cmake --build peers/h2o/build --target h2o -j 4
 
-git clone --depth 1 --branch v2.6.3 https://github.com/microsoft/msquic.git peers/msquic
-test "$(git -C peers/msquic rev-parse HEAD)" = 16ca4d8d785d34fb22285e7c652e477ac16475a5
-git -C peers/msquic rev-parse HEAD
+clone_tag https://github.com/microsoft/msquic.git v2.6.3 msquic 16ca4d8d785d34fb22285e7c652e477ac16475a5
 python3 "$benchmarks/prepare_msquic.py" peers/msquic
 configure msquic -DQUIC_TLS_LIB=openssl -DQUIC_USE_EXTERNAL_OPENSSL=ON \
     -DQUIC_BUILD_PERF=ON -DQUIC_ENABLE_LOGGING=OFF
 cmake --build peers/msquic/build --target secnetperf -j 4
 
-git clone --depth 1 --branch v1.26.0 https://github.com/ngtcp2/ngtcp2.git peers/ngtcp2
-test "$(git -C peers/ngtcp2 rev-parse HEAD)" = 6a22a4d7a111f6b52391910e40ad3681a09cfb9c
-git -C peers/ngtcp2 rev-parse HEAD
-configure ngtcp2 -DENABLE_OPENSSL=ON -DBUILD_TESTING=OFF
-cmake --build peers/ngtcp2/build -j 4
+clone_tag https://github.com/ngtcp2/nghttp3.git v1.18.0 nghttp3 dbfc24286138cb0b6490160e7ca87fe1ce6722a0
+git -C peers/nghttp3 submodule update --init --recursive
+configure nghttp3 -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX="$PWD/peers/nghttp3/local"
+cmake --build peers/nghttp3/build -j 4
+cmake --install peers/nghttp3/build
 
-git clone --depth 1 --branch 0.30.1 https://github.com/cloudflare/quiche.git peers/quiche
-test "$(git -C peers/quiche rev-parse HEAD)" = 7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b
-git -C peers/quiche rev-parse HEAD
-if command -v rustc >/dev/null && command -v cargo >/dev/null; then
-    (cd peers/quiche && CARGO_HOME="$PWD/../cargo-cache" cargo build --locked --release -p quiche_apps)
-else
-    echo "Skipped quiche build: this host has no Rust compiler and Cargo."
-fi
+clone_tag https://github.com/ngtcp2/ngtcp2.git v1.26.0 ngtcp2 6a22a4d7a111f6b52391910e40ad3681a09cfb9c
+git -C peers/ngtcp2 submodule update --init --recursive
+git -C peers/ngtcp2 apply "$PWD/$benchmarks/ngtcp2-secnetperf.patch"
+configure ngtcp2 -DENABLE_OPENSSL=ON -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH="$PWD/peers/nghttp3/local"
+cmake --build peers/ngtcp2/build -j 4

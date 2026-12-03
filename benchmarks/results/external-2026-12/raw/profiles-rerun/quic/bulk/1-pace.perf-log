@@ -1,0 +1,2 @@
+[ perf record: Woken up 8 times to write data ]
+[ perf record: Captured and wrote 1.839 MB $RUN/perf.data (225 samples) ]

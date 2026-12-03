@@ -1,28 +1,25 @@
-<!-- source-hash: 450755107599 -->
+<!-- source-hash: 4c81418c36b3 -->
 # 外部协议实现对比
 
 [English](comparisons.md) · [性能](README.zh.md)
 
-2026 年 12 月在同一台 Linux x86-64 主机上测量 PACE、nginx、H2O、MsQuic 和 OpenSSL。
-所有测试都走 IPv4 回环，服务端与压测端的 CPU 集互不重叠。PACE 使用提交 `239493d`，含
-`e618836` 的 QUIC pacing 修复。结果取五轮或九轮轮换测试的中位数和实测最小–最大范围。完整
-记录包含构建参数、调优配置、绑核命令、原始输出和复现脚本。
+2026 年 12 月在同一台 Linux x86-64 主机上测量 PACE、nginx、H2O、ngtcp2、MsQuic 和 OpenSSL。
+所有测试都走 IPv4 回环，服务端与压测端的 CPU 集互不重叠。QUIC 和 HTTP/3 复测使用 PACE
+`0878871`，基于 TCP 的 HTTP 和 TLS 使用 `239493d`。结果取五轮或九轮轮换测试的中位数和
+实测最小–最大范围。完整记录包含构建参数、绑核命令、原始输出和复现脚本。
 [基准记录](../../benchmarks/results/external-2026-12/README.zh.md)
 
-## HTTP/1.1、HTTP/2 和 HTTP/3
+## HTTP/1.1 和 HTTP/2
 
 TCP 测试通过长连接发送 64 字节或 4 KiB 正文。HTTP/1.1 使用 wrk，HTTP/2 使用 h2load，
 每条连接八条并发流。两者分别测试单工作线程和四工作线程，以及明文和 TLS 1.3。
-HTTP/3 使用单工作线程，三个服务端共用 PACE 客户端。主机上的 h2load 缺少 HTTP/3 支持。
 
 四工作线程、64 字节正文的明文 HTTP/1.1 中，PACE 达到 31.93 万请求/秒，H2O 为 24.03 万，
 nginx 为 20.37 万。每请求的服务端 CPU 耗时分别为 12.4、16.4 和 19.3 µs。单工作线程、4 KiB
 正文的 TLS HTTP/2 中，H2O 领先，达到 13.21 万请求/秒。PACE 为 5.86 万请求/秒，每请求
 消耗 17.1 µs 服务端 CPU，H2O 为 7.6 µs。
-4 KiB 正文的 HTTP/3 中，PACE 为 2.13 万请求/秒，nginx 为 6.02 万，H2O 为 6.60 万。
-PACE 的每请求服务端 CPU 耗时约为 H2O 的三倍。PACE 的 CPU 自身采样显示，HTTP/2 TLS 的 AES-GCM
-热点占 8.4%，HTTP/3 则分布在内核、分配、密码运算与 QUIC 组包等路径。
-[HTTP/2 采样](../../benchmarks/results/external-2026-12/raw/profiles/h2/h2-tls-1-4096/1-pace.perf-report) · [HTTP/3 采样](../../benchmarks/results/external-2026-12/raw/profiles/h3/h3-1-4096/1-pace.perf-report)
+PACE 的 CPU 自身采样显示，HTTP/2 TLS 中一个 AES-GCM 例程占 8.4%。
+[HTTP/2 采样](../../benchmarks/results/external-2026-12/raw/profiles/h2/h2-tls-1-4096/1-pace.perf-report)
 
 下表单位为千请求/秒。单轮 p50、p95、p99 及每请求服务端 CPU 耗时的中位数和范围见汇总。
 
@@ -44,10 +41,26 @@ PACE 的每请求服务端 CPU 耗时约为 H2O 的三倍。PACE 的 CPU 自身�
 | HTTP/2 TLS | 1 | 4,096 | 5 | 58.6 [57.0–60.7] | 38.3 [37.5–41.3] | 132.1 [130.5–137.0] |
 | HTTP/2 TLS | 4 | 64 | 9 | 544.1 [523.0–547.6] | 206.3 [174.0–213.2] | 567.8 [543.6–574.4] |
 | HTTP/2 TLS | 4 | 4,096 | 5 | 249.8 [245.5–261.2] | 160.5 [143.2–175.8] | 391.7 [375.8–397.4] |
-| HTTP/3 | 1 | 64 | 5 | 63.2 [61.7–63.7] | 77.9 [71.7–81.9] | 138.6 [131.6–140.2] |
-| HTTP/3 | 1 | 4,096 | 9 | 21.3 [21.1–21.7] | 60.2 [58.7–61.9] | 66.0 [64.4–67.8] |
 
-[HTTP/1.1 和 HTTP/2 的吞吐量、延迟与 CPU 范围](../../benchmarks/results/external-2026-12/raw/http/summary.csv) · [HTTP/3 的 64 字节用例汇总](../../benchmarks/results/external-2026-12/raw/h3/summary.csv) · [HTTP/3 的 4 KiB 复测汇总](../../benchmarks/results/external-2026-12/raw/h3-retry/summary.csv)
+[HTTP/1.1 和 HTTP/2 的吞吐量、延迟与 CPU 范围](../../benchmarks/results/external-2026-12/raw/http/summary.csv)
+
+## HTTP/3
+
+PACE、nginx、H2O 和 ngtcp2 服务端各占用一个 CPU。主机上的 h2load 缺少 HTTP/3 支持，
+因此共用 PACE 客户端。客户端建立八条连接，每条连接有八个循环发送请求的并发任务。
+ngtcp2 使用 OpenSSL 示例服务端，提供与 nginx 和 H2O 相同的静态文件。
+
+4 KiB 正文用例中，PACE 每个请求消耗 43.9 µs 的服务端 CPU 时间，其他三个服务端为 15.2–17.0 µs。
+PACE 的单独采样中，内核的自旋锁释放例程占 9.6% 的自身样本，AES-GCM 和 QUIC 组包也位居前列。
+
+下表单位为千请求/秒。
+
+| 正文字节数 | 轮数 | PACE | nginx | H2O | ngtcp2 |
+|--:|--:|--:|--:|--:|--:|
+| 64 | 5 | 69.3 [68.4–70.3] | 80.2 [77.1–81.7] | 139.4 [136.6–142.2] | 112.3 [109.2–116.6] |
+| 4,096 | 9 | 22.7 [21.9–23.0] | 58.1 [55.1–62.4] | 65.5 [62.7–68.8] | 63.4 [58.9–64.2] |
+
+[HTTP/3 吞吐量、延迟与 CPU 范围](../../benchmarks/results/external-2026-12/raw/h3-peers/summary.csv) · [HTTP/3 采样](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
 
 ### HTTP/3 与 v0.6.1 的复测
 
@@ -61,22 +74,25 @@ v0.6.1 为 2.241 万，nginx 为 5.935 万。原生父版本和 v0.6.1 的配对
 
 ## QUIC 传输
 
-MsQuic 的 SecNetPerf 客户端测量 64 MiB 下载吞吐，以及在已建立的 QUIC 连接上收发 64 字节
-请求和回复的延迟。两个服务端均用 CUBIC，初始流控窗口相同。ngtcp2 的库和 OpenSSL 辅助库
-编译成功，示例端点还需要 libev 和 nghttp3 开发文件。主机缺少 quiche 所需的 Cargo 和 rustc。
+三个服务端共用 MsQuic 的 SecNetPerf 客户端，测量 64 MiB 下载吞吐，以及在同一条已建立的 QUIC
+连接上收发 64 字节请求和回复的延迟。服务端使用 CUBIC，初始连接窗口为 4 MiB，流窗口为 256 KiB。
+ngtcp2 的传输测试服务端由 HTTP/0.9 示例改成使用 SecNetPerf 帧格式。quiche `0.30.1` 需要
+Rust 1.88，主机只有 1.85.1，因此本次没有 quiche 的 QUIC 和 HTTP/3 数据。
 
-PACE 批量下载吞吐比 MsQuic 低 60%。短请求的延迟接近。
+PACE 批量下载吞吐比 ngtcp2 低 62%，比 MsQuic 低 67%。三个服务端的短请求 p50 延迟中位数为 98 至 105 µs。
 
-PACE 的批量下载自身采样中，单个 AES-GCM 例程占 7.9%，QUIC 的组包路径、内存分配和系统调用
-也出现在前列。
-[QUIC 批量下载采样](../../benchmarks/results/external-2026-12/raw/profiles/quic/bulk/1-pace.perf-report)
+PACE 的批量下载自身采样中，一个 AES-GCM 例程占 6.7%，QUIC 组包例程占 4.4%，
+内核将 UDP 数据报加入队列的例程也位居前列。
+[QUIC 批量下载采样](../../benchmarks/results/external-2026-12/raw/profiles-rerun/quic/bulk/1-pace.perf-report)
 
-| 负载 | 轮数 | PACE | MsQuic |
-|:--|--:|--:|--:|
-| 64 MiB 下载（MiB/s） | 5 | 254.9 [242.5–259.1] | 644.8 [635.4–655.9] |
-| 64 字节请求与响应（请求/秒） | 9 | 8,628 [8,120–8,833] | 8,840 [8,689–9,089] |
-| 64 字节请求与响应 p50（µs） | 9 | 108 [105–115] | 106 [103–108] |
-| 64 字节请求与响应 p99（µs） | 9 | 160 [155–174] | 155 [151–160] |
+| 负载 | 轮数 | PACE | ngtcp2 | MsQuic |
+|:--|--:|--:|--:|--:|
+| 64 MiB 下载（MiB/s） | 9 | 222.5 [176.9–248.8] | 584.3 [557.6–587.8] | 666.3 [583.7–695.7] |
+| 64 字节请求与响应（请求/秒） | 9 | 8,871 [8,527–8,961] | 8,927 [8,172–9,529] | 9,214 [8,805–9,400] |
+| 64 字节请求与响应 p50（µs） | 9 | 105 [103–108] | 98 [94–99] | 101 [100–108] |
+| 64 字节请求与响应 p99（µs） | 9 | 155 [151–163] | 152 [133–177] | 147 [143–153] |
+
+[QUIC 汇总](../../benchmarks/results/external-2026-12/raw/quic-rerun/summary.csv)
 
 ## TLS 握手
 

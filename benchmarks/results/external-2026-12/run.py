@@ -26,6 +26,9 @@ PEER = Path("build/external/linux/x86_64/releasedbg/pace_external_peer")
 TLS_CLIENT = Path("build/external/tls_client")
 H2O = Path("peers/h2o/build/h2o")
 MSQUIC = Path("peers/msquic/build/bin/Release/secnetperf")
+NGTCP2 = Path("peers/ngtcp2/build/examples")
+NGTCP2_H3 = NGTCP2 / "osslserver"
+NGTCP2_PERF = NGTCP2 / "osslperfserver"
 CIPHER = "TLS_AES_128_GCM_SHA256"
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 PERCENTILES = (50, 95, 99)
@@ -154,6 +157,8 @@ def http_config(impl, mode, workers, port, scratch, cert, key):
     cert_args = [cert, key] if mode.endswith("-tls") or mode == "h3" else []
     if impl == "pace":
         return [PEER, mode, port, workers, *cert_args], None
+    if impl == "ngtcp2":
+        return ngtcp2_server(NGTCP2_H3, port, cert, key, "--htdocs", root), None
     if impl == "nginx":
         listen = f"127.0.0.1:{port}"
         if mode == "h3":
@@ -360,15 +365,29 @@ def run_tls(args, impl, case, scratch, raw, certs):
     return {"handshakes_per_s": len(samples) * 1e9 / sum(samples), "handshakes": len(samples)}
 
 
+def ngtcp2_server(binary, port, cert, key, *options):
+    return [binary, "--quiet", "--ciphers", CIPHER, "--groups", "X25519", *options,
+            "127.0.0.1", port, key, cert]
+
+
+def quic_config(impl, port, cpu, cert, key):
+    if impl == "pace":
+        return [PEER, "quic", port, 1, cert, key]
+    if impl == "ngtcp2":
+        return ngtcp2_server(
+            NGTCP2_PERF, port, cert, key, "--cc=cubic", "--max-data=4194304",
+            "--max-stream-data-bidi-local=262144", "--max-stream-data-bidi-remote=262144",
+            "--max-stream-data-uni=262144",
+        )
+    return [
+        MSQUIC, f"-bind:127.0.0.1:{port}", f"-cert:{cert}", f"-key:{key}",
+        f"-cpu:{cpu}", "-cc:cubic", "-ecn:0", "-cipher:1",
+    ]
+
+
 def run_quic(args, impl, case, scratch, raw, certs):
     cert, key = certs["ecdsa"]
-    if impl == "pace":
-        command = [PEER, "quic", args.port, 1, cert, key]
-    else:
-        command = [
-            MSQUIC, f"-bind:127.0.0.1:{args.port}", f"-cert:{cert}", f"-key:{key}",
-            f"-cpu:{args.single_cpu}", "-cc:cubic", "-ecn:0", "-cipher:1",
-        ]
+    command = quic_config(impl, args.port, args.single_cpu, cert, key)
     load = [
         MSQUIC, "-target:127.0.0.1", f"-port:{args.port}", f"-cpu:{args.latency_cpu}", "-cc:cubic",
         "-ecn:0", "-cipher:1", "-threads:1", "-conns:1", "-streams:1", "-rconn:0",
@@ -524,7 +543,7 @@ def main():
     parser.add_argument("--case", help="run one case, e.g. h2-tls-4-4096, or 13-P-256-ecdsa-resumed")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument(
-        "--profile", choices=("pace", "h2o", "nginx", "msquic", "openssl"),
+        "--profile", choices=("pace", "h2o", "nginx", "msquic", "ngtcp2", "openssl"),
         help="profile one server in a separate run",
     )
     args = parser.parse_args()
@@ -542,12 +561,14 @@ def main():
         if not cases:
             parser.error("unknown case")
 
-    if args.suite in ("http", "h3"):
+    if args.suite == "http":
         execute, peers, metric = run_http, ("pace", "nginx", "h2o"), "requests_per_s"
+    elif args.suite == "h3":
+        execute, peers, metric = run_http, ("pace", "nginx", "h2o", "ngtcp2"), "requests_per_s"
     elif args.suite == "tls":
         execute, peers, metric = run_tls, ("pace", "openssl"), "handshakes_per_s"
     else:
-        execute, peers, metric = run_quic, ("pace", "msquic"), "requests_per_s"
+        execute, peers, metric = run_quic, ("pace", "msquic", "ngtcp2"), "requests_per_s"
     if args.profile:
         if args.profile not in peers or not args.case:
             parser.error("profiling requires one case and a peer in its suite")
@@ -565,7 +586,7 @@ def main():
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
             manifest[command[0]] = (result.stdout + result.stderr).strip()
     manifest["sha256"] = {}
-    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC):
+    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF):
         if (ROOT / binary).is_file():
             with (ROOT / binary).open("rb") as executable:
                 manifest["sha256"][str(binary)] = hashlib.file_digest(executable, "sha256").hexdigest()

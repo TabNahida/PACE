@@ -8,6 +8,7 @@
 - Add the package config `cxxstandard` (`cxx20`, `cxx23`, `cxxlatest`) so applications can build PACE with their
   own C++ standard.
 - Publish same-host HTTP, QUIC and TLS comparisons with pinned CPUs, raw trials and reproduction scripts.
+- Add ngtcp2 to the HTTP/3 and QUIC comparisons and rerun both workloads with the updated PACE transport.
 - Reduce HTTP/3 receive-loop work and avoid allocations for consecutive QUIC ACK ranges and single-chunk receive queues.
 - Coalesce adjacent unread QUIC stream fragments into bounded chunks and release unread data and flow-control
   credit on local reset.
