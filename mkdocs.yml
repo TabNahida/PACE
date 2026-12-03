@@ -172,6 +172,7 @@ nav:
       - performance/tcp.md
       - performance/http-gateway.md
       - performance/protocols.md
+      - performance/comparisons.md
       - History:
           - performance/history/README.md
           - performance/history/gateway-optimization-2026-11-03.md
