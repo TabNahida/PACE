@@ -17,7 +17,7 @@ and on pull requests, and can be started by hand.
 |---|---|---|
 | Build and functional validation | `ci.yml` | Native builds and tests on Linux, macOS, Windows and FreeBSD; sanitizers; each module on its own |
 | Architecture portability | `portability.yml` | QEMU execution on four Linux architectures, Android and iOS compilation, MinGW |
-| Protocols and modern compilers | `protocols.yml` | All protocols on GCC 15, GCC 16 and Clang 21, named modules and QUIC transport tests |
+| Protocols and modern compilers | `quic-backends.yml` | All protocols on GCC 15, GCC 16 and Clang 21, named modules and QUIC transport tests |
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
 | Code style | `style.yml` | clang-format, generated module interfaces |
 | Static analysis | `tidy.yml` | clang-tidy on the lines a change touches |
@@ -126,7 +126,7 @@ therefore remain unverified; these targets are not claimed as supported runtime 
 
 ## Protocols and modern compilers
 
-`protocols.yml` builds all protocols with GCC 15, GCC 16.2 and Clang 21, and runs the tests and tutorials.
+`quic-backends.yml` builds all protocols with GCC 15, GCC 16.2 and Clang 21, and runs the tests and tutorials.
 GCC 16 and Clang 21 also build the named modules and run `pace_module_tests` across header and module
 translation units. GCC 15 has an internal compiler error on imported inline coroutines. The Clang 21 job
 also exercises loss and reordering, resumption, stateless reset, NAT rebinding, multipath failover, and qlog.

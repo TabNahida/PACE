@@ -1,4 +1,4 @@
-<!-- source-hash: 9e05764cc8df -->
+<!-- source-hash: 53dee1aecc4c -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -16,7 +16,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 |---|---|---|
 | 构建与功能验证 | `ci.yml` | Linux、macOS、Windows 和 FreeBSD 上的原生构建与测试；sanitizer；逐个模块单独构建 |
 | 架构可移植性 | `portability.yml` | 四种 Linux 架构上的 QEMU 执行、Android 与 iOS 编译、MinGW |
-| 协议与新编译器 | `protocols.yml` | GCC 15、GCC 16 和 Clang 21 上的全部协议、命名模块和 QUIC 传输测试 |
+| 协议与新编译器 | `quic-backends.yml` | GCC 15、GCC 16 和 Clang 21 上的全部协议、命名模块和 QUIC 传输测试 |
 | C++ 命名模块 | `modules.yml` | 用 Clang 18 在三种配置下 `import pace` |
 | 代码风格 | `style.yml` | clang-format、生成的模块接口 |
 | 静态分析 | `tidy.yml` | 对改动涉及的行运行 clang-tidy |
@@ -116,7 +116,7 @@ ELF/Mach-O 架构。它们不链接或签名应用，不启动模拟器，也不
 
 ## 协议与新编译器
 
-`protocols.yml` 使用 GCC 15、GCC 16.2 和 Clang 21 构建全部协议并运行全部测试和教程。
+`quic-backends.yml` 使用 GCC 15、GCC 16.2 和 Clang 21 构建全部协议并运行全部测试和教程。
 GCC 16 和 Clang 21 还会构建命名模块并运行 `pace_module_tests`，在多个翻译单元中混用头文件和模块；
 GCC 15 导入内联协程时会出现编译器内部错误。Clang 21 的任务还检查 QUIC 丢包重排、恢复会话、无状态重置、
 NAT 端口变化、多路径切换和 qlog。
