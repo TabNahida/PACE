@@ -227,7 +227,7 @@ class QuicBenchmarkEnvironmentTests(unittest.TestCase):
             root = Path(directory)
             runner = BASELINE.Baseline(SimpleNamespace(source=root, build_dir=root, output=root / "output",
                                                        repeats=1, label="test", quick=True))
-            binary = root / "pace_quic_transport"
+            binary = root / f"pace_quic_transport{BASELINE.EXE}"
             binary.touch()
             with mock.patch.object(BASELINE, "LINUX", True), \
                  mock.patch.object(BASELINE.os, "environ", {"PACE_QUIC_UDP": "single", "PACE_IO_BACKEND": "io_uring",

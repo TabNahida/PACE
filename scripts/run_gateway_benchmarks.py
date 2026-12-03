@@ -157,7 +157,7 @@ def digest(path):
 
 
 def source_hashes(source):
-    return {str(path.relative_to(source)): digest(path)
+    return {path.relative_to(source).as_posix(): digest(path)
             for root in ("src", "include", "benchmarks", "xmake") for path in sorted((source / root).rglob("*"))
             if path.suffix in (".cpp", ".hpp", ".lua")}
 
