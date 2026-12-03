@@ -5,19 +5,15 @@
 #include "runtime/socket_io.hpp"
 #include "runtime/uring_receive.hpp"
 
-#include <array>
 #include <bitset>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <limits>
 #include <string_view>
 #include <unordered_map>
 
 #include <liburing.h>
-#include <linux/errqueue.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/utsname.h>
@@ -55,12 +51,14 @@ void checked(int result, const char* op)
 class uring_poller final : public poller_backend
 {
     io_uring ring_{};
+    const pid_t process_ = ::getpid();
     int notification_ = -1;
+    int failure_ = 0;
+    bool wake_needs_arm_ = true;
+    bool draining_ = false;
     std::uint64_t next_ = 0;
     std::unique_ptr<io_uring_probe, decltype(&io_uring_free_probe)> probe_{nullptr, io_uring_free_probe};
     bool send_zc_ = false;
-    bool send_msg_zc_ = false;
-    std::unordered_map<int, std::uint32_t> send_sequences_;
     bool multishot_accept_ = false;
     bool multishot_receive_ = false;
     std::bitset<64> groups_;
@@ -72,54 +70,109 @@ class uring_poller final : public poller_backend
     struct subscription
     {
         int fd;
+        std::uint64_t id;
         std::uint64_t token;
+        int events = 0;
+        subscription* next = nullptr;
     };
 
     std::unordered_map<std::uint64_t, subscription> pending_;
     std::unordered_map<int, std::uint64_t> current_;
+    subscription* ready_head_ = nullptr;
+    subscription* ready_tail_ = nullptr;
 
-    void submit()
+    void check_ring(int result, const char* action)
+    {
+        // NODROP normally queues overflowed CQEs in the kernel. Allocation of
+        // that queue can fail, and EBADR is reported only once per loss.
+        if (result == -EBADR || IO_URING_READ_ONCE(*ring_.cq.koverflow))
+        {
+            failure_ = EBADR;
+            checked(-failure_, "io_uring lost completion entries");
+        }
+        checked(result, action);
+    }
+
+    void check_live() const
+    {
+        check_process();
+        checked(-failure_, failure_ == EBADR ? "io_uring lost completion entries" : "io_uring failed");
+    }
+
+    int submit_entries()
     {
         int result;
         do
         {
             result = io_uring_submit(&ring_);
         } while (result == -EINTR);
-        checked(result, "io_uring_submit");
+        if (result < 0 && result != -EBUSY)
+        {
+            failure_ = -result;
+        }
+        check_ring(result == -EBUSY ? 0 : result, "io_uring_submit");
+        return result;
     }
 
     io_uring_sqe* entry()
     {
-        auto* sqe = io_uring_get_sqe(&ring_);
-        if (!sqe)
+        for (;;)
         {
-            submit();
-            sqe = io_uring_get_sqe(&ring_);
+            if (auto* sqe = io_uring_get_sqe(&ring_))
+            {
+                return sqe;
+            }
+            if (submit_entries() != -EBUSY)
+            {
+                if (auto* sqe = io_uring_get_sqe(&ring_))
+                {
+                    return sqe;
+                }
+                throw std::system_error(std::make_error_code(std::errc::no_buffer_space), "io_uring SQ full");
+            }
+            // An overflowing CQ can block new submissions. Preserve readiness
+            // events in their existing subscription nodes while making room.
+            reap();
         }
-        if (!sqe)
-        {
-            throw std::system_error(std::make_error_code(std::errc::no_buffer_space), "io_uring SQ full");
-        }
-        return sqe;
     }
 
-    void arm_wake()
+    static void unlink_cancel(socket_io& operation) noexcept
     {
-        auto* sqe = entry();
-        io_uring_prep_poll_add(sqe, notification_, POLLIN);
-        io_uring_sqe_set_data64(sqe, wake_id);
+        if (operation.cancel_link)
+        {
+            *operation.cancel_link = operation.next_cancel;
+            if (operation.next_cancel)
+            {
+                operation.next_cancel->cancel_link = operation.cancel_link;
+            }
+            operation.cancel_link = nullptr;
+            operation.next_cancel = nullptr;
+        }
     }
 
-    void flush_cancellations()
+    void prepare_requests() noexcept
     {
         while (cancellation_head_)
         {
+            auto* sqe = io_uring_get_sqe(&ring_);
+            if (!sqe)
+            {
+                return;
+            }
             auto& operation = *cancellation_head_;
-            auto* sqe = entry();
             io_uring_prep_cancel64(sqe, operation.native_id, 0);
             io_uring_sqe_set_data64(sqe, 0);
-            cancellation_head_ = operation.next_cancel;
-            operation.next_cancel = nullptr;
+            unlink_cancel(operation);
+            operation.cancel_submitted = true;
+        }
+        if (wake_needs_arm_ && !draining_)
+        {
+            if (auto* sqe = io_uring_get_sqe(&ring_))
+            {
+                io_uring_prep_poll_add(sqe, notification_, POLLIN);
+                io_uring_sqe_set_data64(sqe, wake_id);
+                wake_needs_arm_ = false;
+            }
         }
     }
 
@@ -162,7 +215,6 @@ class uring_poller final : public poller_backend
                     if (!operation.canceled_with)
                     {
                         cancel(operation);
-                        flush_cancellations();
                     }
                 }
             }
@@ -221,11 +273,11 @@ class uring_poller final : public poller_backend
             {
                 operation.has_first_result = true;
                 cancel(operation);
-                flush_cancellations();
             }
             return;
         }
 
+        unlink_cancel(operation);
         buffers.active = false;
         operations_.erase(operation.native_id);
         socket_io_result outcome;
@@ -254,98 +306,14 @@ class uring_poller final : public poller_backend
         operation.complete(outcome);
     }
 
-    bool enable_msg_zero_copy(int fd)
-    {
-        const auto [slot, inserted] = send_sequences_.try_emplace(fd);
-        constexpr int enabled = 1;
-        if (inserted && ::setsockopt(fd, SOL_SOCKET, SO_ZEROCOPY, &enabled, sizeof(enabled)) != 0)
-        {
-            send_sequences_.erase(slot);
-            return false;
-        }
-        return true;
-    }
-
-    static void prepare_error_poll(io_uring_sqe& sqe, const socket_io& operation)
-    {
-        io_uring_prep_poll_add(&sqe, operation.fd, POLLERR);
-        io_uring_sqe_set_data64(&sqe, operation.native_id);
-    }
-
-    bool start_msg_zero_copy(io_uring_sqe& sqe, socket_io& operation)
-    {
-        const auto count =
-            ::send(operation.fd, operation.data, operation.size, operation.flags | MSG_ZEROCOPY | MSG_DONTWAIT);
-        if (count > 0)
-        {
-            operation.first_result = static_cast<int>(count);
-            operation.send_sequence = send_sequences_.at(operation.fd)++;
-            operation.msg_zero_copy = true;
-            prepare_error_poll(sqe, operation);
-            return true;
-        }
-        const int error = count == 0 ? 0 : errno;
-        io_uring_prep_nop(&sqe);
-        io_uring_sqe_set_data64(&sqe, 0);
-        operations_.erase(operation.native_id);
-        if (error != ENOBUFS && error != EOPNOTSUPP && error != EINVAL)
-        {
-            operation.result = {.error = {error, std::generic_category()}};
-        }
-        return false;
-    }
-
-    static bool msg_notification(const socket_io& operation)
-    {
-        for (;;)
-        {
-            alignas(cmsghdr) std::array<std::byte, 1024> data;
-            msghdr message{};
-            message.msg_control = data.data();
-            message.msg_controllen = data.size();
-            if (::recvmsg(operation.fd, &message, MSG_ERRQUEUE | MSG_DONTWAIT) < 0)
-            {
-                if (errno == EINTR)
-                {
-                    continue;
-                }
-                return false;
-            }
-            for (auto* header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header))
-            {
-                const bool control = (header->cmsg_level == IPPROTO_IP && header->cmsg_type == IP_RECVERR)
-                                     || (header->cmsg_level == IPPROTO_IPV6 && header->cmsg_type == IPV6_RECVERR);
-                if (control && header->cmsg_len >= CMSG_LEN(sizeof(sock_extended_err)))
-                {
-                    sock_extended_err notification;
-                    std::memcpy(&notification, CMSG_DATA(header), sizeof(notification));
-                    // Unsigned subtraction also handles a sequence range crossing UINT32_MAX.
-                    if (notification.ee_origin == SO_EE_ORIGIN_ZEROCOPY && notification.ee_errno == 0
-                        && operation.send_sequence - notification.ee_info
-                               <= notification.ee_data - notification.ee_info)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
     void complete_operation(std::uint64_t id, int value, unsigned flags)
     {
         const auto found = operations_.find(id);
-        auto& operation = *found->second;
-        if (operation.msg_zero_copy)
+        if (found == operations_.end())
         {
-            if (!msg_notification(operation))
-            {
-                prepare_error_poll(*entry(), operation);
-                return;
-            }
-            operations_.erase(found);
-            operation.complete({.value = operation.first_result});
             return;
         }
+        auto& operation = *found->second;
         if (operation.multishot_receive)
         {
             complete_receive(operation, value, flags);
@@ -358,7 +326,7 @@ class uring_poller final : public poller_backend
             {
                 return;
             }
-            if (value == -EINVAL)
+            if (value == -EINVAL || value == -EOPNOTSUPP || value == -ENOSYS)
             {
                 multishot_accept_ = false;
             }
@@ -375,7 +343,12 @@ class uring_poller final : public poller_backend
                 value = operation.first_result;
             }
         }
+        unlink_cancel(operation);
         operations_.erase(found);
+        if (operation.zero_copy && (value == -EOPNOTSUPP || value == -ENOSYS || value == -EINVAL))
+        {
+            send_zc_ = false;
+        }
         if (value == -EOPNOTSUPP || value == -ENOSYS
             || ((operation.zero_copy || operation.multishot_accept) && value == -EINVAL))
         {
@@ -389,6 +362,90 @@ class uring_poller final : public poller_backend
         {
             operation.complete({.value = value, .error = {}});
         }
+    }
+
+    void reap()
+    {
+        for (std::size_t processed = 0; processed < 4096; ++processed)
+        {
+            io_uring_cqe* cqe = nullptr;
+            const auto peek = io_uring_peek_cqe(&ring_, &cqe);
+            if (peek == -EAGAIN || peek == -EBUSY || peek == -EINTR)
+            {
+                break;
+            }
+            check_ring(peek, "io_uring_peek_cqe");
+            const auto id = io_uring_cqe_get_data64(cqe);
+            const int events = cqe->res;
+            const unsigned flags = cqe->flags;
+            io_uring_cqe_seen(&ring_, cqe);
+            if (id == wake_id)
+            {
+                std::uint64_t value;
+                while (::read(notification_, &value, sizeof(value)) < 0 && errno == EINTR)
+                {
+                }
+                wake_needs_arm_ = true;
+            }
+            else if (id & operation_id)
+            {
+                complete_operation(id, events, flags);
+            }
+            else if (id)
+            {
+                const auto pending = pending_.find(id);
+                if (pending == pending_.end())
+                {
+                    continue;
+                }
+                auto& info = pending->second;
+                const auto active = current_.find(info.fd);
+                if (active == current_.end() || active->second != id)
+                {
+                    pending_.erase(pending);
+                    continue;
+                }
+                info.events = events;
+                if (ready_tail_)
+                {
+                    ready_tail_->next = &info;
+                }
+                else
+                {
+                    ready_head_ = &info;
+                }
+                ready_tail_ = &info;
+            }
+        }
+        check_ring(0, "io_uring_peek_cqe");
+    }
+
+    std::size_t take_ready(std::span<poll_event> output) noexcept
+    {
+        std::size_t count = 0;
+        while (ready_head_ && count < output.size())
+        {
+            const auto info = *ready_head_;
+            ready_head_ = info.next;
+            if (!ready_head_)
+            {
+                ready_tail_ = nullptr;
+            }
+            pending_.erase(info.id);
+            const auto active = current_.find(info.fd);
+            if (active == current_.end() || active->second != info.id)
+            {
+                continue;
+            }
+            current_.erase(active);
+            output[count++] = {
+                info.token,
+                info.events >= 0 && (info.events & (POLLIN | POLLRDHUP | POLLHUP)),
+                info.events >= 0 && (info.events & POLLOUT),
+                info.events < 0 || (info.events & (POLLERR | POLLHUP | POLLNVAL))
+            };
+        }
+        return count;
     }
 
     bool supports(int opcode) const noexcept
@@ -421,15 +478,14 @@ public:
                 {
                     probe_.reset();
                 }
-                multishot_accept_ = kernel_at_least(5, 19) && supports(IORING_OP_ACCEPT);
+                multishot_accept_ =
+                    !setting("PACE_URING_ACCEPT", "single") && kernel_at_least(5, 19) && supports(IORING_OP_ACCEPT);
                 multishot_receive_ = kernel_at_least(6, 0) && setting("PACE_URING_MODE", "multishot");
                 send_zc_ =
                     setting("PACE_TCP_ZEROCOPY", "uring") && kernel_at_least(6, 0) && supports(IORING_OP_SEND_ZC);
-                send_msg_zc_ =
-                    setting("PACE_TCP_ZEROCOPY", "msg") && kernel_at_least(4, 14) && supports(IORING_OP_POLL_ADD);
             }
-            arm_wake();
-            submit();
+            prepare_requests();
+            submit_entries();
         }
         catch (...)
         {
@@ -451,6 +507,13 @@ public:
                 ::close(accepted);
             }
         }
+        if (::getpid() != process_)
+        {
+            for (auto& [fd, buffers] : receives_)
+            {
+                buffers->discard_inherited();
+            }
+        }
         receives_.clear();
         io_uring_queue_exit(&ring_);
         ::close(notification_);
@@ -466,8 +529,25 @@ public:
         return io_backend::io_uring;
     }
 
+    void check_process() const override
+    {
+        if (::getpid() != process_)
+        {
+            throw std::system_error(
+                std::make_error_code(std::errc::operation_not_permitted),
+                "io_uring context inherited across fork; create a context in the child"
+            );
+        }
+    }
+
+    void start_drain() noexcept override
+    {
+        draining_ = true;
+    }
+
     void update(native_socket_type fd, bool read, bool write, std::uint64_t token) override
     {
+        check_live();
         if (token == wake_id)
         {
             throw std::invalid_argument("reserved poll token");
@@ -482,7 +562,7 @@ public:
             throw std::overflow_error("io_uring subscription identity exhausted");
         }
         const auto id = ++next_;
-        pending_.emplace(id, subscription{fd, token});
+        pending_.emplace(id, subscription{fd, id, token});
         try
         {
             current_.emplace(fd, id);
@@ -514,6 +594,7 @@ public:
 
     bool submit(socket_io& operation) override
     {
+        check_live();
         if (operation.opcode == socket_opcode::accept)
         {
             const auto queued = accepted_.find(operation.fd);
@@ -564,7 +645,6 @@ public:
         {
             throw std::overflow_error("io_uring operation identity exhausted");
         }
-        const bool use_msg_zc = send_msg_zc_ && large_write && enable_msg_zero_copy(operation.fd);
         const auto id = operation_id | ++next_;
         const auto slot = operations_.emplace(id, &operation).first;
         io_uring_sqe* sqe;
@@ -578,10 +658,6 @@ public:
             throw;
         }
         operation.native_id = id;
-        if (use_msg_zc)
-        {
-            return start_msg_zero_copy(*sqe, operation);
-        }
         if (buffers)
         {
             operation.multishot_receive = true;
@@ -608,7 +684,15 @@ public:
                 io_uring_prep_sendmsg(sqe, operation.fd, static_cast<msghdr*>(operation.data), operation.flags);
                 break;
             case IORING_OP_ACCEPT:
-                io_uring_prep_accept(sqe, operation.fd, nullptr, nullptr, accept_flags);
+                operation.multishot_accept = multishot_accept_;
+                if (operation.multishot_accept)
+                {
+                    io_uring_prep_multishot_accept(sqe, operation.fd, nullptr, nullptr, accept_flags);
+                }
+                else
+                {
+                    io_uring_prep_accept(sqe, operation.fd, nullptr, nullptr, accept_flags);
+                }
                 break;
             default:
                 std::terminate();
@@ -619,7 +703,11 @@ public:
 
     void cancel(socket_io& operation) noexcept override
     {
-        if (operation.zero_copy || operation.msg_zero_copy)
+        if (::getpid() != process_ || failure_)
+        {
+            return;
+        }
+        if (operation.zero_copy)
         {
             // A submitted TCP send can retain bytes while the peer's receive window is closed.
             // Disconnect to purge queued data, keeping the descriptor alive until the notification.
@@ -628,17 +716,24 @@ public:
             {
             }
         }
-        if (operation.msg_zero_copy)
+        if (!operation.cancel_link && !operation.cancel_submitted)
         {
-            // The error-queue poll must remain armed to observe buffer release.
-            return;
+            operation.next_cancel = cancellation_head_;
+            operation.cancel_link = &cancellation_head_;
+            if (cancellation_head_)
+            {
+                cancellation_head_->cancel_link = &operation.next_cancel;
+            }
+            cancellation_head_ = &operation;
         }
-        operation.next_cancel = cancellation_head_;
-        cancellation_head_ = &operation;
     }
 
     void remove(native_socket_type fd) noexcept override
     {
+        if (::getpid() != process_ || failure_)
+        {
+            return;
+        }
         const auto it = current_.find(fd);
         if (it == current_.end())
         {
@@ -646,6 +741,10 @@ public:
         }
         const auto id = it->second;
         current_.erase(it);
+        if (draining_)
+        {
+            return;
+        }
         // CQEs carry identities, never pointers into a destroyed awaiter. Late
         // poll/cancel completions are discarded even after descriptor reuse.
         try
@@ -661,8 +760,11 @@ public:
 
     void forget(native_socket_type fd) noexcept override
     {
+        if (::getpid() != process_ || failure_)
+        {
+            return;
+        }
         remove(fd);
-        send_sequences_.erase(fd);
         if (const auto found = receives_.find(fd); found != receives_.end() && !found->second->active)
         {
             release_receive(fd);
@@ -682,74 +784,29 @@ public:
         {
             return 0;
         }
-        flush_cancellations();
-        submit();
-        io_uring_cqe* first = nullptr;
-        auto result = io_uring_peek_cqe(&ring_, &first);
-        if (result == -EAGAIN && timeout != 0)
+        check_live();
+        prepare_requests();
+        const bool busy = submit_entries() == -EBUSY;
+        if (!busy && !cancellation_head_ && (draining_ || !wake_needs_arm_) && !ready_head_ && timeout != 0)
         {
-            __kernel_timespec duration{};
-            duration.tv_sec = timeout / 1000;
-            duration.tv_nsec = (timeout % 1000) * 1000000LL;
-            result = io_uring_wait_cqe_timeout(&ring_, &first, timeout < 0 ? nullptr : &duration);
-        }
-        if (result == -EINTR || result == -ETIME || result == -EAGAIN)
-        {
-            return 0;
-        }
-        checked(result, "io_uring_wait_cqe");
-        std::size_t count = 0;
-        for (std::size_t processed = 0; processed < 4096 && count < output.size(); ++processed)
-        {
-            io_uring_cqe* cqe = nullptr;
-            if (io_uring_peek_cqe(&ring_, &cqe) < 0)
+            __kernel_timespec duration{.tv_sec = timeout / 1000, .tv_nsec = (timeout % 1000) * 1000000LL};
+            io_uring_cqe* first = nullptr;
+            const auto result = io_uring_wait_cqe_timeout(&ring_, &first, timeout < 0 ? nullptr : &duration);
+            if (result != -EINTR && result != -ETIME && result != -EAGAIN && result != -EBUSY)
             {
-                break;
-            }
-            const auto id = io_uring_cqe_get_data64(cqe);
-            const int events = cqe->res;
-            const unsigned flags = cqe->flags;
-            io_uring_cqe_seen(&ring_, cqe);
-            if (id == wake_id)
-            {
-                std::uint64_t value;
-                while (::read(notification_, &value, sizeof(value)) < 0 && errno == EINTR)
-                {
-                }
-                arm_wake();
-            }
-            else if (id & operation_id)
-            {
-                complete_operation(id, events, flags);
-            }
-            else if (id)
-            {
-                const auto pending = pending_.find(id);
-                if (pending == pending_.end())
-                {
-                    continue;
-                }
-                const auto info = pending->second;
-                pending_.erase(pending);
-                const auto active = current_.find(info.fd);
-                if (active == current_.end() || active->second != id)
-                {
-                    continue;
-                }
-                current_.erase(active);
-                output[count++] = {
-                    info.token,
-                    bool(events & (POLLIN | POLLRDHUP | POLLHUP)),
-                    bool(events & POLLOUT),
-                    events < 0 || bool(events & (POLLERR | POLLHUP | POLLNVAL))
-                };
+                check_ring(result, "io_uring_wait_cqe");
             }
         }
-        return count;
+        reap();
+        return take_ready(output);
     }
 
     void wake() noexcept override
     {
+        if (::getpid() != process_)
+        {
+            return;
+        }
         const std::uint64_t value = 1;
         while (::write(notification_, &value, sizeof(value)) < 0 && errno == EINTR)
         {

@@ -1,4 +1,4 @@
-<!-- source-hash: 408dba3aa087 -->
+<!-- source-hash: 2cc3f11622ac -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -88,7 +88,8 @@ BIND 在第二次应答前检查已接受的对端，控制连接关闭时会关
 TCP 中继会排队等待，每个连接的每个方向最多有一次待写入操作，因此 TCP 积压量受 `max_connections` 限制。
 用户队列中已有至少 64 次待写入操作时，服务端会丢弃新的 UDP 数据报。取消等待会退出队列。
 `before_write` 可挂起以执行自定义限速。
-在 Linux 上，不限速的 TCP 中继默认使用 splice。设置 `relay.splice = false` 可选择复制转发。
+在 Linux 上，默认情况下，不限速的 TCP 中继在交付已缓冲的输入后，若两端都是明文 TCP 流，则使用 splice。
+TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可让所有流都使用复制转发。
 `report` 接收请求、传输完成后的字节计数和错误。`handoff` 接管非 SOCKS 的 TCP 连接及已读首字节。
 可将套接字与前缀交给四参数的 HTTP/1 `serve_connection` 重载。协商时限从读取首字节前开始计时；请求阶段涵盖读取
 命令、准备连接（包括 DNS 查询）和发送应答。BIND 在第一次应答后使用独立的等待时限。读写都受帧大小限制。

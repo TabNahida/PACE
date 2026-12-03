@@ -51,7 +51,7 @@ struct stream::implementation
     {
     }
 
-    task<std::size_t> read(std::span<std::byte> bytes)
+    task<std::size_t> read(std::span<std::byte> bytes, bool interruptible)
     {
 #ifdef PACE_HAS_TLS
         if (secure_view)
@@ -59,14 +59,48 @@ struct stream::implementation
             return secure_view->stream.read_some(bytes);
         }
 #endif
-        return std::visit([&](auto& inner) { return inner.read_some(bytes); }, socket);
+        return std::visit(
+            [&](auto& inner)
+            {
+                if constexpr (requires { inner.read_interruptible(bytes); })
+                {
+                    if (interruptible)
+                    {
+                        return inner.read_interruptible(bytes);
+                    }
+                }
+                if constexpr (std::same_as<std::remove_cvref_t<decltype(inner)>, http::tunnel>)
+                {
+                    if (interruptible)
+                    {
+                        return read_tunnel(inner, bytes);
+                    }
+                }
+                return inner.read_some(bytes);
+            },
+            socket
+        );
     }
 
-    task<void> read_exact(std::span<std::byte> bytes)
+    static task<std::size_t> read_tunnel(http::tunnel& tunnel, std::span<std::byte> bytes)
+    {
+        try
+        {
+            co_return co_await tunnel.read_some(bytes);
+        }
+        catch (...)
+        {
+            // A type-erased HTTP tunnel may already have consumed ciphertext.
+            tunnel.close();
+            throw;
+        }
+    }
+
+    task<void> read_exact(std::span<std::byte> bytes, bool interruptible)
     {
         while (!bytes.empty())
         {
-            const auto count = co_await read(bytes);
+            const auto count = co_await read(bytes, interruptible);
             if (!count)
             {
                 throw std::system_error(std::make_error_code(std::errc::connection_reset));
@@ -258,30 +292,57 @@ void stream::protect(
     impl_ = std::move(layer);
 }
 
+tcp::stream* stream::relay_socket(bool reading) noexcept
+{
+    if (!impl_ || impl_->wrap || impl_->unwrap || impl_->offset != impl_->pending.size())
+    {
+        return nullptr;
+    }
+    if (auto* socket = std::get_if<tcp::stream>(&impl_->socket))
+    {
+        return socket->is_open() ? socket : nullptr;
+    }
+    if (auto* inner = std::get_if<stream>(&impl_->socket))
+    {
+        return inner->relay_socket(reading);
+    }
+    return nullptr;
+}
+
 task<std::size_t> stream::read_some(std::span<std::byte> bytes)
+{
+    return read_impl(bytes, false);
+}
+
+task<std::size_t> stream::read_interruptible(std::span<std::byte> bytes)
+{
+    return read_impl(bytes, true);
+}
+
+task<std::size_t> stream::read_impl(std::span<std::byte> bytes, bool interruptible)
 {
     auto& state = *impl_;
     if ((!state.unwrap && state.offset == state.pending.size()) || bytes.empty())
     {
-        co_return co_await state.read(bytes);
+        co_return co_await state.read(bytes, interruptible);
     }
     while (state.offset == state.pending.size())
     {
         std::string record(4, '\0');
-        const auto received = co_await state.read(as_writable_bytes(record));
+        const auto received = co_await state.read(as_writable_bytes(record), interruptible);
         if (!received)
         {
             co_return 0;
         }
         try
         {
-            co_await state.read_exact(as_writable_bytes(record).subspan(received));
+            co_await state.read_exact(as_writable_bytes(record).subspan(received), interruptible);
             if (record[1] != 3)
             {
                 throw std::system_error(std::make_error_code(std::errc::protocol_error));
             }
             record.resize(frame_size(phase::gss, record));
-            co_await state.read_exact(as_writable_bytes(record).subspan(4));
+            co_await state.read_exact(as_writable_bytes(record).subspan(4), interruptible);
             state.pending = state.unwrap(record, false);
             state.offset = 0;
         }

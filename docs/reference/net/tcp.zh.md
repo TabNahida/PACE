@@ -23,7 +23,7 @@
 
 `tcp::connect_options::socket` 和 `tcp::listen_options::socket` 共用 `pace::socket_options`。可指定接口索引、mark、FreeBSD 路由表、keepalive 及其空闲时间、间隔、次数、TCP 用户超时、DF、Fast Open 和 Linux 透明绑定。未设置的字段保留系统默认值。平台缺少所选能力时会报告错误。TCP exchange 开启 Fast Open 后可在握手期间发送首批请求字节，适用于可重放请求。Linux 可能在首次写入时才发送 SYN。Darwin 通过 `connectx`、FreeBSD 通过带目标地址的首次发送、Windows 通过 `ConnectEx` 传入请求数据。SYN 是否携带数据取决于缓存的 cookie、内核策略和对端支持。
 
-`pre_connect(fd)` 在地址族选择和选项设置完毕后、系统连接调用前同步执行。钩子抛出的异常会中止这次尝试。`original_destination()` 查询 netfilter 或 PF 的 NAT 映射，PF 需要能够打开 `/dev/pf`。Linux TPROXY 保留目标地址，可直接读取 `local_endpoint()`。
+`pre_connect(fd)` 在地址族选择和选项设置完毕后、系统连接调用前同步执行。钩子抛出的异常会中止这次尝试。在 Windows 上，IOCP 也支持通过此钩子启用 `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` 的套接字。`original_destination()` 查询 netfilter 或 PF 的 NAT 映射，PF 需要能够打开 `/dev/pf`。Linux TPROXY 保留目标地址，可直接读取 `local_endpoint()`。
 
 ## 概要
 

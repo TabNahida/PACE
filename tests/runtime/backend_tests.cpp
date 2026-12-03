@@ -1,3 +1,4 @@
+#include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
 #include <pace/runtime/run.hpp>
 #include "runtime/poller.hpp"
@@ -6,14 +7,78 @@
 
 #include <array>
 #include <cstdlib>
+#include <new>
 #include <set>
+#include <thread>
+#include <utility>
 #include <vector>
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#if defined(__linux__) && defined(PACE_HAS_IO_URING)
+#include <liburing.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
+#endif
+#if defined(__linux__) && defined(PACE_HAS_IO_URING)
+namespace
+{
+thread_local bool fail_allocations = false;
+thread_local bool lose_completion = false;
+thread_local bool reject_multishot = false;
+} // namespace
+
+extern "C" int __real_io_uring_submit(io_uring*);
+
+extern "C" int __wrap_io_uring_submit(io_uring* ring)
+{
+    if (std::exchange(lose_completion, false))
+    {
+        // Simulate NODROP's overflow allocation failing without exhausting host memory.
+        IO_URING_WRITE_ONCE(*ring->cq.koverflow, 1U);
+    }
+    if (reject_multishot)
+    {
+        for (unsigned i = ring->sq.sqe_head; i != ring->sq.sqe_tail; ++i)
+        {
+            auto& entry = ring->sq.sqes[i & ring->sq.ring_mask];
+            if (entry.opcode == IORING_OP_ACCEPT && (entry.ioprio & IORING_ACCEPT_MULTISHOT))
+            {
+                entry.accept_flags |= 1U << 31; // An invalid socket flag yields EINVAL.
+                reject_multishot = false;
+                break;
+            }
+        }
+    }
+    return __real_io_uring_submit(ring);
+} // namespace
+
+void* operator new(std::size_t size)
+{
+    if (!fail_allocations)
+    {
+        if (auto* memory = std::malloc(size ? size : 1))
+        {
+            return memory;
+        }
+    }
+    throw std::bad_alloc();
+}
+
+void operator delete(void* memory) noexcept
+{
+    std::free(memory);
+}
+
+void operator delete(void* memory, std::size_t) noexcept
+{
+    std::free(memory);
+}
+#endif
+
 namespace
 {
 using pace::test::require;
@@ -203,6 +268,351 @@ TEST_CASE(
             };
             auto result = co_await operation;
             require(result.error == std::errc::operation_canceled, "pending receive was canceled by close");
+        }
+    );
+}
+#endif
+
+#if defined(__linux__) && defined(PACE_HAS_IO_URING)
+TEST_CASE("io_uring drains pending receives when inbox promotion runs out of memory")
+{
+    using namespace pace;
+    using namespace std::chrono_literals;
+    io_context io(io_backend::io_uring);
+    if (io.backend() != io_backend::io_uring)
+    {
+        return;
+    }
+    udp::socket receiver(io, {"127.0.0.1", 0});
+    socket_io* pending = nullptr;
+    bool resumed = false;
+    auto read = [&]() -> task<void>
+    {
+        std::byte byte{};
+        socket_io operation{
+            .context = io,
+            .fd = receiver.native_handle(),
+            .opcode = socket_opcode::receive,
+            .data = &byte,
+            .size = 1
+        };
+        pending = &operation;
+        (void)co_await operation;
+        pending = nullptr;
+        resumed = true;
+    };
+    const auto flood_inbox = [&]() -> task<void>
+    {
+        co_await io.sleep_for(2ms);
+        require(pending && pending->pending, "test requires a pending kernel receive");
+        std::thread producer(
+            [&]
+            {
+                for (int i = 0; i < 1024; ++i)
+                {
+                    io.post([] {});
+                }
+            }
+        );
+        producer.join();
+        fail_allocations = true;
+    };
+    bool supports_completion = false;
+    const auto start = [&]() -> task<void>
+    {
+        supports_completion = socket_completion_access::enabled(io, false);
+        if (supports_completion)
+        {
+            io.spawn(read());
+            io.spawn(flood_inbox());
+        }
+        else
+        {
+            io.stop();
+        }
+        co_return;
+    };
+    io.spawn(start());
+    bool failed = false;
+    try
+    {
+        io.run();
+    }
+    catch (const std::bad_alloc&)
+    {
+        failed = true;
+    }
+    catch (...)
+    {
+        fail_allocations = false;
+        throw;
+    }
+    fail_allocations = false;
+    if (!supports_completion)
+    {
+        return;
+    }
+    REQUIRE(failed);
+    REQUIRE(pending);
+    CHECK_FALSE(pending->pending);
+    CHECK_FALSE(resumed);
+}
+
+TEST_CASE("io_uring reports lost completions without retiring the pending buffers")
+{
+    using namespace pace;
+    using namespace std::chrono_literals;
+    io_context probe(io_backend::io_uring);
+    if (probe.backend() != io_backend::io_uring)
+    {
+        return;
+    }
+    // The child intentionally retains the context and its request storage.
+    const auto child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+    {
+        ::alarm(5);
+        bool destroyed = false, reported = false, completed_io = false;
+        {
+            io_context io(io_backend::io_uring);
+            auto receive = [&]() -> task<void>
+            {
+                completed_io = socket_completion_access::enabled(io, false);
+                if (!completed_io)
+                {
+                    io.stop();
+                    co_return;
+                }
+                struct lifetime
+                {
+                    bool& destroyed;
+                    ~lifetime()
+                    {
+                        destroyed = true;
+                    }
+                } guard{destroyed};
+                auto receiver = udp::bind(io, {"127.0.0.1", 0});
+                std::byte byte{};
+                auto fault = io.call_after(2ms, [] { lose_completion = true; });
+                (void)co_await socket_io{
+                    .context = io,
+                    .fd = receiver.native_handle(),
+                    .opcode = socket_opcode::receive,
+                    .data = &byte,
+                    .size = 1
+                };
+            };
+            io.spawn(receive());
+            try
+            {
+                io.run();
+            }
+            catch (const std::system_error& error)
+            {
+                reported = error.code().value() == EBADR
+                           && std::string_view(error.what()).find("lost completion") != std::string_view::npos;
+            }
+        }
+        ::_exit(!completed_io || (reported && !destroyed) ? 0 : 1);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE(
+    "io_uring falls back to single-shot accept when the kernel rejects multishot"
+    * doctest::skip(std::getenv("PACE_TEST_URING_MULTISHOT") == nullptr)
+)
+{
+    using namespace pace;
+    using namespace std::chrono_literals;
+    const auto exercise = [](io_context& io) -> task<void>
+    {
+        require(io.backend() == io_backend::io_uring, "test requires an io_uring ring");
+        auto listener = tcp::listen(io, {"127.0.0.1", 0});
+        auto client = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+        reject_multishot = true;
+        auto connection = co_await listener.accept();
+        CHECK_FALSE(std::exchange(reject_multishot, false));
+        REQUIRE(connection.is_open());
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
+}
+
+TEST_CASE(
+    "io_uring TCP sends leave socket-global zero-copy disabled"
+    * doctest::skip(std::getenv("PACE_TCP_ZEROCOPY") == nullptr)
+)
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            if (io.backend() != io_backend::io_uring || !socket_completion_access::enabled(io, false))
+            {
+                co_return;
+            }
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            auto sender = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+            auto receiver = co_await listener.accept();
+            std::string payload(64 * 1024, 'z');
+            socket_io operation{
+                .context = io,
+                .fd = sender.native_handle(),
+                .opcode = socket_opcode::send,
+                .data = payload.data(),
+                .size = static_cast<unsigned>(payload.size()),
+                .flags = MSG_NOSIGNAL,
+                .allow_zero_copy = true
+            };
+            const auto outcome = co_await operation;
+            REQUIRE(outcome.supported);
+            REQUIRE_FALSE(outcome.error);
+            REQUIRE(outcome.value > 0);
+            const std::string_view mode = std::getenv("PACE_TCP_ZEROCOPY");
+            if (mode == "uring" && std::getenv("PACE_TEST_URING_MULTISHOT"))
+            {
+                CHECK(operation.zero_copy);
+            }
+            int enabled = 0;
+            socklen_t length = sizeof(enabled);
+            REQUIRE(::getsockopt(sender.native_handle(), SOL_SOCKET, SO_ZEROCOPY, &enabled, &length) == 0);
+            CHECK(enabled == 0);
+            CHECK(
+                co_await receiver.read_exact(static_cast<std::size_t>(outcome.value))
+                == payload.substr(0, outcome.value)
+            );
+        }
+    );
+}
+
+TEST_CASE("a child cannot drive its parent's io_uring context")
+{
+    using namespace pace;
+    io_context io(io_backend::io_uring);
+    if (io.backend() != io_backend::io_uring)
+    {
+        return;
+    }
+    const auto child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0)
+    {
+        io.stop();
+        try
+        {
+            io.run();
+        }
+        catch (const std::system_error& error)
+        {
+            ::_exit(error.code() == std::errc::operation_not_permitted ? 0 : 1);
+        }
+        ::_exit(2);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
+    bool ran = false;
+    const auto work = [&]() -> task<void>
+    {
+        ran = true;
+        io.stop();
+        co_return;
+    };
+    io.spawn(work());
+    io.run();
+    CHECK(ran);
+}
+#endif
+
+#ifdef _WIN64
+TEST_CASE("IOCP keeps UDP payload and ancillary truncation flags distinct")
+{
+    using namespace pace;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            if (io.backend() != io_backend::iocp || !socket_completion_access::enabled(io, false))
+            {
+                co_return;
+            }
+            auto receiver = udp::bind(io, {"127.0.0.1", 0}, {.packet_info = true});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            GUID extension = WSAID_WSARECVMSG;
+            LPFN_WSARECVMSG receive = nullptr;
+            DWORD returned = 0;
+            REQUIRE(
+                ::WSAIoctl(
+                    receiver.native_handle(),
+                    SIO_GET_EXTENSION_FUNCTION_POINTER,
+                    &extension,
+                    sizeof(extension),
+                    &receive,
+                    sizeof(receive),
+                    &returned,
+                    nullptr,
+                    nullptr
+                )
+                == 0
+            );
+
+            for (const bool control_truncated : {false, true})
+            {
+                sockaddr_storage peer{};
+                alignas(WSACMSGHDR) std::array<char, 128> control{};
+                std::array<char, 8> data{};
+                const ULONG capacity = control_truncated ? 8 : 1;
+                WSABUF buffer{capacity, data.data()};
+                WSAMSG message{};
+                message.name = reinterpret_cast<sockaddr*>(&peer);
+                message.namelen = sizeof(peer);
+                message.lpBuffers = &buffer;
+                message.dwBufferCount = 1;
+                message.Control = {control_truncated ? 1UL : static_cast<ULONG>(control.size()), control.data()};
+
+                socket_io operation{
+                    .context = io,
+                    .fd = receiver.native_handle(),
+                    .opcode = socket_opcode::receive_message,
+                    .data = &message,
+                    .size = capacity,
+                    .receive_message = receive
+                };
+                sockaddr_in destination{};
+                destination.sin_family = AF_INET;
+                destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                destination.sin_port = htons(receiver.local_endpoint().port);
+                auto send = io.call_after(
+                    std::chrono::milliseconds(2),
+                    [&]
+                    {
+                        require(
+                            ::sendto(
+                                sender.native_handle(),
+                                "xy",
+                                2,
+                                0,
+                                reinterpret_cast<const sockaddr*>(&destination),
+                                sizeof(destination)
+                            ) == 2,
+                            "send UDP truncation marker"
+                        );
+                    }
+                );
+                auto outcome = co_await operation;
+                REQUIRE(outcome.supported);
+                REQUIRE_FALSE(outcome.error);
+                CHECK(((message.dwFlags & MSG_CTRUNC) != 0) == control_truncated);
+                CHECK(((message.dwFlags & MSG_TRUNC) != 0) == !control_truncated);
+                if (!control_truncated)
+                {
+                    CHECK(outcome.value == 1);
+                }
+            }
         }
     );
 }

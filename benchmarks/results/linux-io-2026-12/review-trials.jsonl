@@ -1,0 +1,65 @@
+{"kernel": "7.3.4+deb13-amd64", "build": "GCC 14 release", "linux_load_averages_at_start": [5.42, 3.65, 2.72]}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 112928, "validated": true, "trial": 1, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 81254.3, "validated": true, "trial": 1, "variant": "single"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 88866, "validated": true, "trial": 2, "variant": "single"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 117725, "validated": true, "trial": 2, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 110433, "validated": true, "trial": 3, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 86780, "validated": true, "trial": 3, "variant": "single"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 85943, "validated": true, "trial": 4, "variant": "single"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 122734, "validated": true, "trial": 4, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 123584, "validated": true, "trial": 5, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 85447.6, "validated": true, "trial": 5, "variant": "single"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 81880.3, "validated": true, "trial": 6, "variant": "single"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 118788, "validated": true, "trial": 6, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 116167, "validated": true, "trial": 7, "variant": "multi"}
+{"backend": "io_uring", "workload": "accept-burst", "iterations": 32, "connections_per_s": 86949.5, "validated": true, "trial": 7, "variant": "single"}
+{"backend": "epoll", "workload": "socks-copy", "iterations": 1024, "mib_per_s": 741.46, "validated": true, "trial": 1}
+{"backend": "epoll", "workload": "socks-splice", "iterations": 1024, "mib_per_s": 993.222, "validated": true, "trial": 1}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "single", "trial": 1, "validated": true, "mib_per_s": 61.3697, "peak_rss_kib": 12300}
+{"backend": "epoll", "workload": "quic-latency", "variant": "single", "trial": 1, "validated": true, "p50_us": 49.806, "p99_us": 72.683, "peak_rss_kib": 12084}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "mmsg", "trial": 1, "validated": true, "mib_per_s": 61.2005, "peak_rss_kib": 13216}
+{"backend": "epoll", "workload": "quic-latency", "variant": "mmsg", "trial": 1, "validated": true, "p50_us": 53.211, "p99_us": 89.707, "peak_rss_kib": 12876}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "offload", "trial": 1, "validated": true, "mib_per_s": 62.8242, "peak_rss_kib": 13396}
+{"backend": "epoll", "workload": "quic-latency", "variant": "offload", "trial": 1, "validated": true, "p50_us": 53.857, "p99_us": 89.341, "peak_rss_kib": 12704}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 479.907, "validated": true, "trial": 1, "variant": "off"}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 485.087, "validated": true, "trial": 1, "variant": "uring"}
+{"backend": "epoll", "workload": "socks-splice", "iterations": 1024, "mib_per_s": 961.235, "validated": true, "trial": 2}
+{"backend": "epoll", "workload": "socks-copy", "iterations": 1024, "mib_per_s": 813.267, "validated": true, "trial": 2}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "offload", "trial": 2, "validated": true, "mib_per_s": 63.5137, "peak_rss_kib": 13136}
+{"backend": "epoll", "workload": "quic-latency", "variant": "offload", "trial": 2, "validated": true, "p50_us": 55.432, "p99_us": 92.88, "peak_rss_kib": 12908}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "mmsg", "trial": 2, "validated": true, "mib_per_s": 60.0326, "peak_rss_kib": 13368}
+{"backend": "epoll", "workload": "quic-latency", "variant": "mmsg", "trial": 2, "validated": true, "p50_us": 55.665, "p99_us": 89.023, "peak_rss_kib": 13004}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "single", "trial": 2, "validated": true, "mib_per_s": 61.2078, "peak_rss_kib": 12396}
+{"backend": "epoll", "workload": "quic-latency", "variant": "single", "trial": 2, "validated": true, "p50_us": 51.07, "p99_us": 73.807, "peak_rss_kib": 11944}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 469.903, "validated": true, "trial": 2, "variant": "uring"}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 482.049, "validated": true, "trial": 2, "variant": "off"}
+{"backend": "epoll", "workload": "socks-copy", "iterations": 1024, "mib_per_s": 810.402, "validated": true, "trial": 3}
+{"backend": "epoll", "workload": "socks-splice", "iterations": 1024, "mib_per_s": 961.381, "validated": true, "trial": 3}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "single", "trial": 3, "validated": true, "mib_per_s": 64.7892, "peak_rss_kib": 12284}
+{"backend": "epoll", "workload": "quic-latency", "variant": "single", "trial": 3, "validated": true, "p50_us": 47.369, "p99_us": 69.566, "peak_rss_kib": 12180}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "mmsg", "trial": 3, "validated": true, "mib_per_s": 64.8123, "peak_rss_kib": 13272}
+{"backend": "epoll", "workload": "quic-latency", "variant": "mmsg", "trial": 3, "validated": true, "p50_us": 55.958, "p99_us": 83.019, "peak_rss_kib": 12824}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "offload", "trial": 3, "validated": true, "mib_per_s": 63.4293, "peak_rss_kib": 13144}
+{"backend": "epoll", "workload": "quic-latency", "variant": "offload", "trial": 3, "validated": true, "p50_us": 53.24, "p99_us": 73.543, "peak_rss_kib": 12904}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 465.933, "validated": true, "trial": 3, "variant": "off"}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 479.859, "validated": true, "trial": 3, "variant": "uring"}
+{"backend": "epoll", "workload": "socks-splice", "iterations": 1024, "mib_per_s": 972.009, "validated": true, "trial": 4}
+{"backend": "epoll", "workload": "socks-copy", "iterations": 1024, "mib_per_s": 722.375, "validated": true, "trial": 4}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "offload", "trial": 4, "validated": true, "mib_per_s": 65.6408, "peak_rss_kib": 13108}
+{"backend": "epoll", "workload": "quic-latency", "variant": "offload", "trial": 4, "validated": true, "p50_us": 53.812, "p99_us": 87.5, "peak_rss_kib": 12940}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "mmsg", "trial": 4, "validated": true, "mib_per_s": 60.6186, "peak_rss_kib": 13360}
+{"backend": "epoll", "workload": "quic-latency", "variant": "mmsg", "trial": 4, "validated": true, "p50_us": 57.873, "p99_us": 82.903, "peak_rss_kib": 12924}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "single", "trial": 4, "validated": true, "mib_per_s": 58.111, "peak_rss_kib": 12352}
+{"backend": "epoll", "workload": "quic-latency", "variant": "single", "trial": 4, "validated": true, "p50_us": 50.351, "p99_us": 70.459, "peak_rss_kib": 11948}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 455.178, "validated": true, "trial": 4, "variant": "uring"}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 484.31, "validated": true, "trial": 4, "variant": "off"}
+{"backend": "epoll", "workload": "socks-copy", "iterations": 1024, "mib_per_s": 795.295, "validated": true, "trial": 5}
+{"backend": "epoll", "workload": "socks-splice", "iterations": 1024, "mib_per_s": 967.646, "validated": true, "trial": 5}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "single", "trial": 5, "validated": true, "mib_per_s": 59.4178, "peak_rss_kib": 12352}
+{"backend": "epoll", "workload": "quic-latency", "variant": "single", "trial": 5, "validated": true, "p50_us": 46.524, "p99_us": 67.93, "peak_rss_kib": 12032}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "mmsg", "trial": 5, "validated": true, "mib_per_s": 62.5663, "peak_rss_kib": 13340}
+{"backend": "epoll", "workload": "quic-latency", "variant": "mmsg", "trial": 5, "validated": true, "p50_us": 53.126, "p99_us": 89.082, "peak_rss_kib": 12868}
+{"backend": "epoll", "workload": "quic-bulk", "variant": "offload", "trial": 5, "validated": true, "mib_per_s": 64.3514, "peak_rss_kib": 13596}
+{"backend": "epoll", "workload": "quic-latency", "variant": "offload", "trial": 5, "validated": true, "p50_us": 53.793, "p99_us": 88.639, "peak_rss_kib": 13092}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 501.538, "validated": true, "trial": 5, "variant": "off"}
+{"backend": "io_uring", "workload": "relay-copy", "iterations": 1024, "mib_per_s": 436.619, "validated": true, "trial": 5, "variant": "uring"}

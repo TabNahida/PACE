@@ -344,6 +344,7 @@ private:
     friend struct socket_completion_access;
     friend struct scheduler_access;
     friend struct remote_access;
+    void run_loop();
     void cancel_wait(io_awaiter&, std::error_code);
     void cancel_wait(timer_awaiter&, std::error_code);
     struct implementation;

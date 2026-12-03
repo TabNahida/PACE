@@ -9,7 +9,6 @@
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
-#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -59,6 +58,7 @@ class iocp_poller final : public poller_backend
     std::unordered_map<OVERLAPPED*, socket_io*> operations_;
     std::unordered_set<SOCKET> attached_;
     bool overlapped_ = true;
+    bool draining_ = false;
 
     template <class Function>
     static Function extension(SOCKET fd, GUID id)
@@ -79,12 +79,11 @@ class iocp_poller final : public poller_backend
         return function;
     }
 
-    static int start(socket_io& operation)
+    static int start(socket_io& operation, DWORD& count)
     {
         const auto fd = operation.fd;
         auto* request = &operation.overlapped;
         auto* buffer = &operation.buffer;
-        DWORD count = 0;
         switch (operation.opcode)
         {
             case socket_opcode::receive:
@@ -159,20 +158,31 @@ class iocp_poller final : public poller_backend
         return SOCKET_ERROR;
     }
 
-    static socket_io_result result_for(socket_io& operation, DWORD count, int error)
+    static socket_io_result result_for(socket_io& operation, DWORD count, int error, DWORD flags = 0) noexcept
     {
         const auto fd = operation.fd;
-        if (operation.opcode == socket_opcode::receive_message && error == WSAEMSGSIZE)
+        if (operation.opcode == socket_opcode::receive_message && (!error || error == WSAEMSGSIZE))
         {
             if (operation.receive_message)
             {
-                static_cast<WSAMSG*>(operation.data)->dwFlags |= MSG_TRUNC;
+                auto& message_flags = static_cast<WSAMSG*>(operation.data)->dwFlags;
+                message_flags |= flags;
+                // Some providers report WSAEMSGSIZE without setting an output flag.
+                if (error == WSAEMSGSIZE && !(message_flags & (MSG_TRUNC | MSG_CTRUNC)))
+                {
+                    message_flags |= MSG_TRUNC;
+                }
+                flags = message_flags;
             }
             else
             {
-                *operation.truncated = true;
+                *operation.truncated = (flags & MSG_TRUNC) != 0 || error == WSAEMSGSIZE;
             }
-            return {.value = operation.size, .error = {}};
+            if (error == WSAEMSGSIZE && ((flags & MSG_TRUNC) || !operation.receive_message))
+            {
+                count = operation.size;
+            }
+            error = 0;
         }
         if (operation.opcode == socket_opcode::accept)
         {
@@ -202,6 +212,22 @@ class iocp_poller final : public poller_backend
             error = WSAGetLastError();
         }
         return {.value = count, .error = {error, std::system_category()}};
+    }
+
+    static socket_io_result overlapped_result(socket_io& operation, DWORD transferred) noexcept
+    {
+        DWORD flags = 0;
+        const int error = WSAGetOverlappedResult(operation.fd, &operation.overlapped, &transferred, FALSE, &flags)
+                              ? 0
+                              : WSAGetLastError();
+        return result_for(operation, transferred, error, flags);
+    }
+
+    DWORD enable_notifications(std::uintptr_t key, const subscription& state) noexcept
+    {
+        registration_info info{state.fd, reinterpret_cast<void*>(key), state.interests, enable, oneshot_level, 0};
+        const auto result = process_(port_, 1, &info, 0, 0, nullptr, nullptr);
+        return result ? result : info.registrationResult;
     }
 
     void check(DWORD error, const char* message)
@@ -306,21 +332,20 @@ public:
         {
             return;
         }
-        registration_info info{fd, reinterpret_cast<void*>(id), state.interests, enable, oneshot_level, 0};
-        const auto result = process_(port_, 1, &info, 0, 0, nullptr, nullptr);
-        if (result || info.registrationResult)
+        if (const auto error = enable_notifications(id, state))
         {
             if (inserted)
             {
                 current_.erase(fd);
                 live_.erase(id);
             }
-            const auto message =
-                "ProcessSocketNotifications register (call=" + std::to_string(result)
-                + ", registration=" + std::to_string(info.registrationResult) + ", size=" + std::to_string(sizeof(info))
-                + ", filter=" + std::to_string(info.eventFilter) + ", new=" + std::to_string(inserted) + ")";
-            check(result ? result : info.registrationResult, message.c_str());
+            check(error, "ProcessSocketNotifications register");
         }
+    }
+
+    void start_drain() noexcept override
+    {
+        draining_ = true;
     }
 
     bool completion_io() const noexcept override
@@ -331,17 +356,26 @@ public:
     bool submit(socket_io& operation) override
     {
         const auto [it, inserted] = attached_.insert(operation.fd);
-        if (inserted && CreateIoCompletionPort(reinterpret_cast<HANDLE>(operation.fd), port_, 0, 0) != port_)
+        if (inserted)
         {
-            attached_.erase(it);
-            return false;
+            const auto handle = reinterpret_cast<HANDLE>(operation.fd);
+            if (CreateIoCompletionPort(handle, port_, 0, 0) != port_
+                || !SetFileCompletionNotificationModes(handle, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS))
+            {
+                attached_.erase(it);
+                return false;
+            }
         }
         operation.buffer = {operation.size, static_cast<char*>(operation.data)};
         const auto slot = operations_.emplace(&operation.overlapped, &operation).first;
-        if (start(operation) == 0)
+        DWORD transferred = 0;
+        if (start(operation, transferred) == 0)
         {
-            // Synchronous success also queues a packet for these socket handles.
-            return true;
+            // Registration above sets FILE_SKIP_COMPLETION_PORT_ON_SUCCESS, even
+            // if a pre-connect hook has already set it. There is no packet to drain.
+            operations_.erase(slot);
+            operation.result = result_for(operation, transferred, 0, operation.receive_flags);
+            return false;
         }
         const int error = WSAGetLastError();
         if (error == WSA_IO_PENDING)
@@ -351,7 +385,7 @@ public:
         operations_.erase(slot);
         if (error != WSAEOPNOTSUPP && error != WSAENOPROTOOPT && error != WSAEWOULDBLOCK)
         {
-            operation.result = result_for(operation, 0, error);
+            operation.result = result_for(operation, transferred, error, operation.receive_flags);
         }
         else if (operation.accepted != invalid_socket)
         {
@@ -422,31 +456,27 @@ public:
                 FALSE
             ))
         {
-            if (GetLastError() == WAIT_TIMEOUT)
+            const auto error = GetLastError();
+            if (error == WAIT_TIMEOUT)
             {
                 return 0;
             }
-            check(GetLastError(), "GetQueuedCompletionStatusEx");
+            check(error, "GetQueuedCompletionStatusEx");
         }
         std::size_t count = 0;
+        DWORD failure = 0;
         for (ULONG i = 0; i < received; ++i)
         {
             const auto& entry = entries[i];
-            if (const auto pending = operations_.find(entry.lpOverlapped); pending != operations_.end())
-            {
-                auto& operation = *pending->second;
-                operations_.erase(pending);
-                DWORD transferred = 0, flags = 0;
-                const int error =
-                    WSAGetOverlappedResult(operation.fd, &operation.overlapped, &transferred, FALSE, &flags)
-                        ? 0
-                        : WSAGetLastError();
-                operation.complete(result_for(operation, transferred, error));
-                continue;
-            }
             if (!entry.lpCompletionKey)
             {
-                continue; // PostQueuedCompletionStatus wakeup.
+                if (const auto pending = operations_.find(entry.lpOverlapped); pending != operations_.end())
+                {
+                    auto& operation = *pending->second;
+                    operations_.erase(pending);
+                    operation.complete(overlapped_result(operation, entry.dwNumberOfBytesTransferred));
+                }
+                continue; // Socket I/O or PostQueuedCompletionStatus wakeup.
             }
             const auto it = live_.find(entry.lpCompletionKey);
             if (it == live_.end())
@@ -456,17 +486,27 @@ public:
             const auto flags = entry.dwNumberOfBytesTransferred;
             if (flags & removed)
             {
-                const auto state = it->second;
+                auto& state = it->second;
+                if (state.interests && !draining_)
+                {
+                    // REMOVE is the last notification for this key until re-registration.
+                    const auto error = enable_notifications(entry.lpCompletionKey, state);
+                    if (!error)
+                    {
+                        state.removing = false;
+                        continue;
+                    }
+                    if (!failure)
+                    {
+                        failure = error;
+                    }
+                }
                 const auto current = current_.find(state.fd);
                 if (current != current_.end() && current->second == entry.lpCompletionKey)
                 {
                     current_.erase(current);
                 }
                 live_.erase(it);
-                if (state.interests)
-                {
-                    update(state.fd, state.interests & input, state.interests & output, state.token);
-                }
                 continue;
             }
             if (it->second.removing)
@@ -480,6 +520,7 @@ public:
                 bool(flags & (error_event | hangup))
             };
         }
+        check(failure, "ProcessSocketNotifications rearm");
         return count;
     }
 

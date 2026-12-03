@@ -227,7 +227,6 @@ bool connection_state::send_packet(
         path_id,
         source,
         level == kind::application && purpose == packet_probe::none && !on_candidate && socket.can_probe_mtu
-            && size <= send_mtu(path_id)
     );
     if (includes_ack && queued_packet)
     {

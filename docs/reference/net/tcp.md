@@ -23,7 +23,7 @@ exported by `import pace.net;`.
 
 `tcp::connect_options::socket` and `tcp::listen_options::socket` share `pace::socket_options`. Fields select the interface index, mark, FreeBSD routing table, keepalive and its idle time, interval and probe count, TCP user timeout, DF, Fast Open and Linux transparent bind. Unset fields keep the OS defaults. Requesting an unavailable feature reports an error. With Fast Open enabled, TCP exchange can send the first request bytes during the handshake. Use it for replayable requests. Linux can defer the SYN until the first write. Darwin uses `connectx`, FreeBSD uses an addressed first send, and Windows uses `ConnectEx` for the exchange. A cached cookie, kernel policy and peer support determine whether data goes in the SYN.
 
-The synchronous `pre_connect(fd)` hook runs after family selection and socket configuration, immediately before the system connect call. Throwing aborts that attempt. `original_destination()` looks up the netfilter or PF NAT mapping. PF requires access to `/dev/pf`. Linux TPROXY preserves the destination in `local_endpoint()`.
+The synchronous `pre_connect(fd)` hook runs after family selection and socket configuration, immediately before the system connect call. Throwing aborts that attempt. On Windows, IOCP also supports sockets whose hook enables `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`. `original_destination()` looks up the netfilter or PF NAT mapping. PF requires access to `/dev/pf`. Linux TPROXY preserves the destination in `local_endpoint()`.
 
 ## Synopsis
 

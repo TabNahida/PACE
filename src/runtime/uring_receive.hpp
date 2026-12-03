@@ -122,6 +122,12 @@ public:
         }
     }
 
+    void discard_inherited() noexcept
+    {
+        // Unregistering the group here would unregister it in the parent too.
+        ring_ = nullptr;
+    }
+
     explicit operator bool() const noexcept
     {
         return ring_ != nullptr;

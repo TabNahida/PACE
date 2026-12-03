@@ -470,8 +470,14 @@ int receive_message(native_socket_type fd, native_message& message, std::size_t 
         {
             return -1;
         }
-        message.dwFlags |= MSG_TRUNC;
-        size = static_cast<DWORD>(capacity);
+        if (!(message.dwFlags & (MSG_TRUNC | MSG_CTRUNC)))
+        {
+            message.dwFlags |= MSG_TRUNC;
+        }
+        if (message.dwFlags & MSG_TRUNC)
+        {
+            size = static_cast<DWORD>(capacity);
+        }
     }
     return static_cast<int>(size);
 #else

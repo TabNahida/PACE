@@ -17,6 +17,14 @@ struct poller_backend
     virtual std::size_t wait(std::span<poll_event>, int) = 0;
     virtual void wake() noexcept = 0;
 
+    virtual void check_process() const
+    {
+    }
+
+    virtual void start_drain() noexcept
+    {
+    }
+
     virtual bool completion_io() const noexcept
     {
         return false;

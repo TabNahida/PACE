@@ -3,6 +3,7 @@
 
 #include <array>
 #include <bit>
+#include <cstdio>
 #include <new>
 
 namespace pace
@@ -128,7 +129,28 @@ io_context::~io_context()
         std::scoped_lock lock(impl_->anchor->mutex);
         impl_->anchor->context = nullptr;
     }
+    impl_->drain_sockets();
     impl_->cancel_all(false);
+    if (impl_->retain_requests)
+    {
+        // A terminal completion may have been lost. Keep the frames, services and
+        // backend-owned buffers at their original addresses until process exit.
+        try
+        {
+            std::rethrow_exception(impl_->first_error);
+        }
+        catch (const std::exception& error)
+        {
+            std::fprintf(stderr, "PACE: retaining pending I/O requests: %s\n", error.what());
+        }
+        catch (...)
+        {
+            std::fputs("PACE: retaining pending I/O requests after a completion drain failure\n", stderr);
+        }
+        impl_->cancellations.reset();
+        [[maybe_unused]] auto* retained = impl_.release();
+        return;
+    }
     impl_->incoming_tasks.clear();
     impl_->incoming_posts.clear();
     impl_->posts.clear();
@@ -289,6 +311,7 @@ void io_context::run()
     {
         throw std::logic_error("nested io_context::run is not supported");
     }
+    p.poller.check_process();
     if (p.running.exchange(true))
     {
         throw std::logic_error("io_context already running");
@@ -323,6 +346,58 @@ void io_context::run()
     p.has_run = true;
     active_frame_cache = &frames;
     active_context = this;
+    try
+    {
+        run_loop();
+    }
+    catch (...)
+    {
+        if (!p.first_error)
+        {
+            p.first_error = std::current_exception();
+        }
+        stop();
+    }
+    p.drain_sockets();
+    if (p.first_error)
+    {
+        if (!p.cancellation_started)
+        {
+            p.cancel_all(false);
+        }
+        std::rethrow_exception(p.first_error);
+    }
+}
+
+void io_context::implementation::drain_sockets() noexcept
+{
+    if (retain_requests || socket_operations.empty())
+    {
+        return;
+    }
+    poller.start_drain();
+    for (const auto& entry : socket_operations)
+    {
+        entry.second->cancel(canceled());
+    }
+    std::array<poll_event, 256> events{};
+    try
+    {
+        while (!socket_operations.empty())
+        {
+            poller.wait(events, -1);
+        }
+    }
+    catch (...)
+    {
+        first_error = std::current_exception();
+        retain_requests = !socket_operations.empty();
+    }
+}
+
+void io_context::run_loop()
+{
+    auto& p = *impl_;
     profiling::scope run_timing(profiling::stage::reactor_run);
     // By value on purpose: taking the exception_ptr by reference changes how this loop is compiled and
     // made the yield hot path about 45% slower in most runs (Apple M-series, clang, kqueue).
@@ -437,6 +512,16 @@ void io_context::run()
             p.ready.pop_front();
             handle.resume();
         }
+        for (std::size_t i = 0; i < dispatch_limit && p.socket_ready_head; ++i)
+        {
+            auto* operation = p.socket_ready_head;
+            p.socket_ready_head = operation->next_ready;
+            if (!p.socket_ready_head)
+            {
+                p.socket_ready_tail = nullptr;
+            }
+            operation->continuation.resume();
+        }
         ready_timing.close();
         profiling::scope reap_timing(profiling::stage::root_reaping);
         while (p.completed_head)
@@ -462,20 +547,12 @@ void io_context::run()
                 std::scoped_lock lock(p.inbox_mutex);
                 inbox_empty = p.incoming_tasks.empty() && p.incoming_posts.empty();
             }
-            if (p.ready.empty() && p.posts.empty() && !inbox_buffered && inbox_empty)
+            if (p.ready.empty() && !p.socket_ready_head && p.posts.empty() && !inbox_buffered && inbox_empty)
             {
-                if (p.socket_operations.empty())
+                p.drain_sockets();
+                if (p.retain_requests || !p.socket_ready_head)
                 {
                     break;
-                }
-                // Cancellation is itself asynchronous. Keep polling until the kernel has released the buffers.
-                try
-                {
-                    p.poller.wait(events, -1);
-                }
-                catch (...)
-                {
-                    record_error(std::current_exception());
                 }
             }
             continue;
@@ -516,7 +593,7 @@ void io_context::run()
             continue;
         }
         int timeout = -1;
-        if (!p.ready.empty() || !p.posts.empty() || inbox_buffered || inbox_deferred
+        if (!p.ready.empty() || p.socket_ready_head || !p.posts.empty() || inbox_buffered || inbox_deferred
             || (p.cancellations && p.cancellations->pending.load(std::memory_order_acquire)))
         {
             timeout = 0;
@@ -585,11 +662,12 @@ void io_context::run()
         catch (...)
         {
             record_error(std::current_exception());
+            p.drain_sockets();
+            if (p.retain_requests)
+            {
+                break;
+            }
         }
-    }
-    if (p.first_error)
-    {
-        std::rethrow_exception(p.first_error);
     }
 }
 } // namespace pace

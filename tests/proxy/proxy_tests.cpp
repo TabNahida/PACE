@@ -5,6 +5,10 @@
 #include <cstdlib>
 #include <thread>
 
+#if defined(__linux__)
+#include <sys/socket.h>
+#endif
+
 #if defined(PACE_HAS_SOCKS5_GSSAPI) && !defined(_WIN32)
 #include "proxy/gss_context.hpp"
 #endif
@@ -350,6 +354,31 @@ task<tcp::stream> raw_socks(const tcp::endpoint& peer)
     CHECK(co_await client.read_exact(2) == std::string{5, 0});
     co_return client;
 }
+
+#if defined(__linux__)
+TEST_CASE("SOCKS relay unwraps TCP after replaying buffered input")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto socket = co_await listener.accept();
+            const auto fd = socket.native_handle();
+            stream wrapped(std::move(socket), "replayed");
+            CHECK(relay_access::splice_socket(wrapped, true) == nullptr);
+            CHECK(relay_access::splice_socket(wrapped, false) == nullptr);
+            CHECK(co_await pace::read_exact(wrapped, 8) == "replayed");
+            auto* raw = relay_access::splice_socket(wrapped, true);
+            REQUIRE(raw);
+            CHECK(raw->native_handle() == fd);
+            CHECK(relay_access::splice_socket(wrapped, false) == raw);
+            wrapped.close();
+            CHECK(relay_access::splice_socket(wrapped, true) == nullptr);
+        }
+    );
+}
+#endif
 
 TEST_CASE("non-loopback SOCKS listeners require authentication, authorization or explicit opt-in")
 {
@@ -1208,6 +1237,119 @@ TEST_CASE("HTTPS CONNECT over a SOCKS hop verifies proxy identity and preserves 
         }
     );
 }
+
+#if defined(__linux__)
+struct captured_tls_transport
+{
+    tcp::stream socket;
+    std::string& record;
+    bool& capture;
+
+    task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        return socket.read_some(bytes);
+    }
+
+    task<void> write_all(std::span<const std::byte> bytes)
+    {
+        if (capture)
+        {
+            record.append(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        }
+        else
+        {
+            co_await socket.write_all(bytes);
+        }
+    }
+
+    io_context& context() const noexcept
+    {
+        return socket.context();
+    }
+
+    void close() noexcept
+    {
+        socket.close();
+    }
+
+    task<void> shutdown_write()
+    {
+        return socket.shutdown_write();
+    }
+};
+
+TEST_CASE("cancelling TLS over SOCKS preserves ciphertext already arriving on io_uring")
+{
+    auto exercise = [](io_context& io) -> task<void>
+    {
+        if (io.backend() != io_backend::io_uring)
+        {
+            co_return;
+        }
+        auto socks = tcp::listen(io, {"127.0.0.1", 0});
+        auto certs = pace::test::certificates();
+        tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        tls::use_certificate_chain(
+            security,
+            (certs / "localhost.pem").string(),
+            (certs / "localhost-key.pem").string()
+        );
+        tls::load_verify_file(trust, (certs / "ca.pem").string());
+        chain path({proxy_url(socks.local_endpoint())});
+        channel<bool> staged(io, 1), finished(io, 1);
+        std::string wire;
+        bool capture = false;
+        native_socket_type peer = invalid_socket;
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                (void)group.spawn(
+                    [&]() -> task<void>
+                    {
+                        auto socket = co_await socks.accept();
+                        CHECK(co_await socket.read_exact(3) == std::string{5, 1, 0});
+                        co_await pace::write(socket, std::string{5, 0});
+                        CHECK(decode_request(co_await socket.read_exact(10)).cmd == command::connect);
+                        co_await pace::write(socket, encode_reply(reply::success, {"127.0.0.1", 443}));
+                        peer = socket.native_handle();
+                        tls::stream server(captured_tls_transport{std::move(socket), wire, capture}, security);
+                        co_await server.handshake();
+                        capture = true;
+                        co_await pace::write(server, "first application record");
+                        co_await staged.send(true);
+                        (void)co_await finished.receive();
+                    }
+                );
+                auto tunnel = co_await path.connect({"127.0.0.1", 443});
+                tls::stream client(std::move(tunnel), trust, tls::role::client);
+                co_await client.handshake("localhost");
+                REQUIRE(co_await staged.receive());
+                REQUIRE_FALSE(wire.empty());
+                cancellation_source stop_read, deliver_bytes;
+                auto deliver = io.on_cancel(
+                    deliver_bytes.token(),
+                    [&](std::error_code)
+                    {
+                        // Send while the reactor dispatches cancellations, before it reaps socket CQEs.
+                        REQUIRE(::send(peer, wire.data(), wire.size(), MSG_NOSIGNAL) == std::ssize(wire));
+                        stop_read.request_cancellation();
+                    }
+                );
+                auto timer = io.call_after(5ms, [&] { deliver_bytes.request_cancellation(); });
+                std::array<std::byte, 128> bytes{};
+                const auto read = [&] { return client.read_some(bytes); };
+                auto canceled = co_await as_result(with_cancellation(stop_read.token(), read));
+                REQUIRE_FALSE(canceled);
+                CHECK(canceled.error() == std::errc::operation_canceled);
+                REQUIRE(client.is_open());
+                CHECK(co_await pace::read_exact(client, 24) == "first application record");
+                co_await finished.send(true);
+            }
+        );
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
+}
+#endif
 
 TEST_CASE("origin TLS verifies its own identity over HTTP CONNECT")
 {

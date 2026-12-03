@@ -46,6 +46,8 @@ public:
     void forget(native_socket_type fd) noexcept; // Owner is about to close the native socket.
     std::size_t wait(std::span<poll_event> events, int timeout_ms);
     void wake() noexcept;
+    void check_process() const;
+    void start_drain() noexcept;
     bool completion_io() const noexcept;
     bool submit(socket_io& operation);
     void cancel(socket_io& operation) noexcept;

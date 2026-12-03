@@ -109,7 +109,17 @@ task<bool> relay_splice(tcp::stream& from, tcp::stream& to, std::uint64_t& trans
         std::size_t quantum = 0;
         for (;;)
         {
-            const auto count = ::splice(from.native_handle(), nullptr, pipe.ends[1], nullptr, 65536, SPLICE_F_NONBLOCK);
+            const auto fd = from.native_handle();
+            if (::sockatmark(fd) == 1)
+            {
+                co_return false;
+            }
+            const auto count = ::splice(fd, nullptr, pipe.ends[1], nullptr, 65536, SPLICE_F_NONBLOCK);
+            const auto error = count < 0 ? errno : 0;
+            if ((count == 0 || net::would_block(error)) && ::sockatmark(fd) == 1)
+            {
+                co_return false;
+            }
             if (count == 0)
             {
                 state.eof();
@@ -118,7 +128,6 @@ task<bool> relay_splice(tcp::stream& from, tcp::stream& to, std::uint64_t& trans
             }
             if (count < 0)
             {
-                const int error = errno;
                 if (unsupported_splice(error))
                 {
                     co_return false;
@@ -146,18 +155,18 @@ task<bool> relay_splice(tcp::stream& from, tcp::stream& to, std::uint64_t& trans
                     state.progress();
                     continue;
                 }
-                const auto error = wrote == 0 ? EPIPE : errno;
-                if (unsupported_splice(error))
+                const auto write_error = wrote == 0 ? EPIPE : errno;
+                if (unsupported_splice(write_error))
                 {
                     break;
                 }
-                if (error == EINTR)
+                if (write_error == EINTR)
                 {
                     continue;
                 }
-                if (!net::would_block(error))
+                if (!net::would_block(write_error))
                 {
-                    throw std::system_error(error, std::generic_category(), "splice to TCP");
+                    throw std::system_error(write_error, std::generic_category(), "splice to TCP");
                 }
                 co_await state.io.wait_writable(to.native_handle());
             }

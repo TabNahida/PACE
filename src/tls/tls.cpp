@@ -145,15 +145,20 @@ struct stream::implementation
         return *engine;
     }
 
-    task<std::size_t> read_some(std::span<std::byte> input, bool interruptible = false)
+    task<std::size_t> read_some(std::span<std::byte> input, bool* waiting_for_input = nullptr)
     {
         if (socket)
         {
             // Established TLS may cancel a parked read and continue using the stream.
             // A readiness wait leaves the next TLS record queued when it is canceled.
-            return interruptible ? socket->read_interruptible(input) : socket->read_some(input);
+            if (waiting_for_input)
+            {
+                *waiting_for_input = true;
+                return socket->read_interruptible(input);
+            }
+            return socket->read_some(input);
         }
-        return transport->read_some(input);
+        return transport->read_some(input, waiting_for_input);
     }
 
     task<void> write_all(std::span<const std::byte> output)
@@ -219,11 +224,7 @@ struct stream::implementation
         crypto::bytes input = prefix;
         if (input.empty())
         {
-            if (waiting_for_input)
-            {
-                *waiting_for_input = true;
-            }
-            const auto count = co_await read_some(data, waiting_for_input != nullptr);
+            const auto count = co_await read_some(data, waiting_for_input);
             if (waiting_for_input)
             {
                 *waiting_for_input = false;
@@ -800,7 +801,7 @@ task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
     catch (const std::system_error& error)
     {
         // Cancelling a read parked on transport input leaves the write direction usable.
-        if (!waiting_for_input || context().stopped() || error.code() != std::errc::operation_canceled)
+        if (!waiting_for_input || !is_open() || context().stopped() || error.code() != std::errc::operation_canceled)
         {
             close();
         }

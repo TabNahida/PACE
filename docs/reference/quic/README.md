@@ -589,7 +589,8 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   a connection, share one UDP socket.
 - QUIC uses PACE UDP and cancellable `io_context` timers. On Linux, native UDP ports batch packets with
   `sendmmsg` and `recvmmsg` and attempt UDP segmentation and coalescing. Segmentation groups equal-size packets
-  with the same peer, source and ECN marking, within the path's packet size. PMTU probes travel individually.
+  with the same peer, source and ECN marking, within the current path MTU. If that MTU falls while packets are queued, oversized data packets are left to loss
+  recovery for repacketization. PMTU probes travel individually.
   Use `PACE_QUIC_UDP=mmsg` for only batching or `PACE_QUIC_UDP=single` for per-datagram I/O.
   Library callbacks never resume application code directly: continuations are queued on the context.
 

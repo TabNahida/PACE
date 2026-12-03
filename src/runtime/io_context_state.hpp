@@ -321,6 +321,11 @@ struct io_context::implementation
 
     std::coroutine_handle<> completed_head{};
     std::exception_ptr first_error;
+    socket_io* socket_ready_head = nullptr;
+    socket_io* socket_ready_tail = nullptr;
+    bool retain_requests = false;
+
+    void drain_sockets() noexcept;
 
     struct service
     {
@@ -445,8 +450,8 @@ struct io_context::implementation
     std::uint64_t next_handle_wait = 0;
 
     static void CALLBACK handle_signaled(PTP_CALLBACK_INSTANCE, PVOID, PTP_WAIT, TP_WAIT_RESULT) noexcept;
-    void complete_handle_wait(std::uint64_t id) noexcept;
-    void cancel_handle_wait(handle_awaiter& operation, std::error_code error) noexcept;
+    void complete_handle_wait(std::uint64_t id);
+    void cancel_handle_wait(handle_awaiter& operation, std::error_code error, bool resume = true);
 #endif
 
     fd_state* find_descriptor(std::uint64_t token) noexcept

@@ -24,6 +24,11 @@
 #include <utility>
 #include <vector>
 
+namespace pace::proxy
+{
+class stream;
+} // namespace pace::proxy
+
 namespace pace::proxy_protocol
 {
 struct header;
@@ -186,6 +191,7 @@ private:
     task<result_access::value<Report, void>> write_impl(std::span<const std::byte> bytes);
     friend class listener;
     friend class pace::tls::stream;
+    friend class pace::proxy::stream;
     friend struct net::proxy_policy;
     friend struct splice_access;
     // A short read commonly drains a socket. Wait for level readiness before

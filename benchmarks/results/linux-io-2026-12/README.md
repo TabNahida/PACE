@@ -46,6 +46,52 @@ probe measured 66.8 µs on candidate epoll and 74.8 µs on completion io_uring, 
 65.1 µs on parent epoll, 60.9 µs on parent readiness io_uring and 60.5/58.1 µs on 0.6.1. These
 figures support keeping epoll as the Linux default and leaving multishot receive and zero-copy sends opt-in.
 
+## I/O review follow-up
+
+The review measurements used the same Linux host and GCC 14 release build. Seven paired trials alternated
+single-shot and multishot accept. The timed interval covers accepting and closing 32 bursts of 128 queued
+loopback connections each. Five paired trials alternated copying and splice through an actual SOCKS5
+CONNECT relay, validating 256 MiB and the relay's byte counts per trial. Five trials also rotated the
+native QUIC UDP modes and compared copied sends with request-scoped zero-copy sends. All trials validated.
+The one-minute load average was 5.42 before the locked run. [Raw trials](review-trials.jsonl).
+
+| Workload | Variant | Median (min–max) |
+|:--|:--|--:|
+| Queued TCP accepts, connections/s | io_uring single-shot | 85,943 (81,254–88,866) |
+| Queued TCP accepts, connections/s | io_uring multishot | 117,725 (110,433–123,584) |
+| SOCKS5 relay, MiB/s | epoll copy | 795.3 (722.4–813.3) |
+| SOCKS5 relay, MiB/s | epoll splice | 967.6 (961.2–993.2) |
+| Native QUIC bulk, MiB/s | epoll single datagrams | 61.2 (58.1–64.8) |
+| Native QUIC bulk, MiB/s | epoll mmsg | 61.2 (60.0–64.8) |
+| Native QUIC bulk, MiB/s | epoll mmsg and GSO/GRO | 63.5 (62.8–65.6) |
+| Native QUIC 64 B median RTT, µs | epoll single datagrams | 49.8 (46.5–51.1) |
+| Native QUIC 64 B median RTT, µs | epoll mmsg | 55.7 (53.1–57.9) |
+| Native QUIC 64 B median RTT, µs | epoll mmsg and GSO/GRO | 53.8 (53.2–55.4) |
+| Direct TCP copy relay, MiB/s | io_uring ordinary sends | 482.0 (465.9–501.5) |
+| Direct TCP copy relay, MiB/s | io_uring `IORING_OP_SEND_ZC` | 469.9 (436.6–485.1) |
+
+Multishot accepted 37% more queued connections per second on this workload and remains enabled where
+supported. Splice increased SOCKS5 relay throughput by 22%. With the dequeue-time MTU check, GSO/GRO
+delivered 4% more bulk goodput than single datagrams. Request-scoped zero-copy stays opt-in. The historical
+`MSG_ZEROCOPY` row describes the earlier implementation. The `msg` setting now uses ordinary sends.
+
+Build with `--uring=y --proxy=y --quic=y --scaling=y --protocol_benchmarks=y`. Run these commands from the
+source directory, reversing the order of the variants on alternating trials.
+
+```sh
+PACE_IO_BACKEND=io_uring PACE_URING_ACCEPT=single ./pace_socket_throughput accept-burst 32
+PACE_IO_BACKEND=io_uring ./pace_socket_throughput accept-burst 32
+PACE_IO_BACKEND=epoll ./pace_socket_throughput socks-copy 1024
+PACE_IO_BACKEND=epoll ./pace_socket_throughput socks-splice 1024
+PACE_IO_BACKEND=epoll PACE_QUIC_UDP=offload ./pace_quic_transport bulk
+PACE_IO_BACKEND=epoll PACE_QUIC_UDP=offload ./pace_quic_transport latency
+PACE_IO_BACKEND=io_uring PACE_TCP_ZEROCOPY=off ./pace_socket_throughput relay-copy 1024
+PACE_IO_BACKEND=io_uring PACE_TCP_ZEROCOPY=uring ./pace_socket_throughput relay-copy 1024
+```
+
+Run the QUIC commands with `PACE_QUIC_UDP=single` and `PACE_QUIC_UDP=mmsg` for the other variants. Substitute
+the paths to the built binaries.
+
 ## Protocol sweep
 
 TCP echo, HTTP close, WebSocket, HTTP multiplexing and scaling each produced five validated trials

@@ -104,7 +104,8 @@ connections share one budget. TCP relays wait with at most one pending write per
 so `max_connections` bounds the TCP backlog. The server drops new UDP datagrams when the user's queue has at
 least 64 pending writes. Cancelled waits release their place in the queue. `before_write` may suspend for
 application-specific throttling. `report` receives the request, completed transfer counters and error.
-On Linux, unthrottled TCP relays use splice by default. Set `relay.splice = false` to use copying.
+On Linux, unthrottled TCP relays use splice by default once buffered input has been delivered and both endpoints
+are plain TCP. TLS or GSS-protected streams use copying. Set `relay.splice = false` to use copying for all streams.
 `handoff` receives non-SOCKS TCP connections with the consumed first byte. Pass the socket and prefix to the
 four-argument HTTP/1 `serve_connection` overload. Negotiation starts before the first byte. The request phase
 covers reading the command, setup (including any DNS lookup) and writing the reply. BIND uses its separate

@@ -1,4 +1,4 @@
-<!-- source-hash: 8b978eb763d5 -->
+<!-- source-hash: 4d983550b0bd -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -12,17 +12,17 @@
 | `<pace/runtime/io_backend.hpp>`（也可用 `<pace/runtime.hpp>`） | 始终包含；Linux 上的 io_uring 需要 `uring = true` |
 
 - **Linux io_uring** 向环提交 TCP 读取、写入与接受连接，以及 UDP 收发。PACE 在运行时探测操作支持情况，
-  不支持的操作走就绪路径。已建立的 TLS 连接用就绪式读取，以便取消后从未消费的密文位置继续。
-  在支持的内核上，一次接受连接的提交可以在取消前交付多个连接。
-- **Windows IOCP** 提交重叠的 TCP 读取、写入、接受连接与发起连接，以及 UDP 收发。就绪等待、接管的套接字与
-  不受支持的操作继续使用套接字通知。
+  不支持的操作走就绪路径。在支持的内核上，一次接受连接的提交可以在取消前交付多个连接。
+  设置 `PACE_URING_ACCEPT=single` 可对比单次接受连接的性能。
+- **Windows IOCP** 提交重叠的 TCP 读取、写入、接受连接与发起连接，以及 UDP 收发。提交前会设置套接字的完成通知模式，
+  同步成功的操作当场完成。就绪等待、接管的套接字和无法使用该模式的句柄使用套接字通知。
 - **epoll、kqueue 和 WSAPoll** 报告就绪状态。等待结束后，PACE 重试非阻塞套接字操作。
 
 各后端的底层 `wait_*` 操作均报告就绪状态。设置 `PACE_URING_MODE=readiness` 或
 `PACE_IOCP_MODE=readiness` 可以与同一后端的就绪式收发对比。在 Linux 上使用 io_uring 时，
-`PACE_TCP_ZEROCOPY=uring` 选择 `IORING_OP_SEND_ZC`，`PACE_TCP_ZEROCOPY=msg` 选择
-`MSG_ZEROCOPY` 和套接字错误队列。两种模式都处于实验阶段，只用于 PACE 创建的 TCP 套接字上至少 64 KiB 的写入。
-写入会等待内核释放缓冲区后再返回。取消零拷贝写入会断开 TCP 连接，以释放排队的数据。
+`PACE_TCP_ZEROCOPY=uring` 为 PACE 创建的 TCP 套接字启用实验性的 `IORING_OP_SEND_ZC`，仅用于至少
+64 KiB 的写入。每次写入都有独立的缓冲区释放通知。未启用此设置或内核不支持该操作时，使用普通发送。此前的 `msg` 设置也使用普通发送。
+取消零拷贝写入会断开 TCP 连接，以释放排队的数据。
 设置 `PACE_URING_MODE=multishot` 可在原生 QUIC 和 TCP 复制转发中试用由缓冲环提供缓冲区的多次接收。
 每批接收的大小有限，缓冲环不可用时回退到单次完成。
 
@@ -124,6 +124,12 @@ context 在 socket 第一次等待时注册它，并保留该注册直到 socket
 PACE 套接字在关闭时取消正在执行的操作。完成式 I/O 在收到内核的最终完成通知后才恢复协程，关闭时也会等该套接字的
 所有完成通知处理完毕后再释放底层句柄。请在协程返回前保持套接字对象和借用的缓冲区有效。就绪注册具有带代数的键，
 用来在描述符被复用后丢弃迟到的事件。
+
+停止上下文时会排空未完成的套接字操作，`run()` 抛出异常时也会执行此步骤。
+如果 io_uring 报告完成通知丢失，`run()` 会报告环的致命错误。由于无法确认相关操作已经结束，上下文会保留未完成的请求及其存储。
+
+`fork()` 后请在子进程中创建新的上下文。在继承的 io_uring 上下文上调用 `run()` 会抛出
+`std::errc::operation_not_permitted`。
 
 ## 限制与默认值
 

@@ -6,6 +6,12 @@
 #include <functional>
 #include <memory>
 
+namespace pace::tls
+{
+template <byte_stream Transport>
+class tls_transport_model;
+} // namespace pace::tls
+
 namespace pace::proxy
 {
 /// Connected SOCKS or CONNECT tunnel. Move only while idle.
@@ -38,6 +44,12 @@ public:
 
 private:
     friend class chain;
+    friend struct pace::relay_access;
+    template <byte_stream Transport>
+    friend class pace::tls::tls_transport_model;
+    tcp::stream* relay_socket(bool reading) noexcept;
+    task<std::size_t> read_interruptible(std::span<std::byte> bytes);
+    task<std::size_t> read_impl(std::span<std::byte> bytes, bool interruptible);
     friend struct gss_method;
     struct implementation;
     std::unique_ptr<implementation> impl_;

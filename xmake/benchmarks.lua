@@ -103,6 +103,10 @@ if has_config("scaling") then
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/socket_throughput.cpp"))
             add_deps("pace_net")
+            if has_config("proxy") or has_config("socks5_gssapi") then
+                add_defines("PACE_BENCH_PROXY")
+                add_deps("pace_proxy")
+            end
         target_end()
     end
     target("pace_scaling")

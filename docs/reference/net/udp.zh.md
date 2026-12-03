@@ -1,4 +1,4 @@
-<!-- source-hash: b73333b692fb -->
+<!-- source-hash: 0c41e428a1e5 -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -22,7 +22,8 @@
 
 用 `udp::bind_options{.dont_fragment = true}` 在绑定前启用 DF，也可对已有套接字调用 `socket.set_dont_fragment(true)`。传入 `false` 可关闭 DF。省略绑定选项时保留内核设置。自动选择 IPv4/IPv6 后会沿用显式配置。双栈套接字须同时支持 IPv4 和 IPv6 策略。如果系统拒绝在 IPv6 描述符上设置 IPv4 选项，可分别使用两个套接字。选项不受支持或数据报超过路径 MTU 时，由原生协议栈报告错误。
 
-通配地址监听器可设置 `bind_options{.packet_info = true}`，然后使用 `receive_from(buffer, info)`。每次成功接收都会用本地目的地址以及内核提供的接口索引和 ECN 替换 `udp::packet_info`。接口索引不可用时为零。FreeBSD IPv4 用 `IP_RECVDSTADDR` 获取地址，再用 `IP_SENDSRCADDR` 将它设为回包源地址。用 `send_to(bytes, peer, info)` 指定回复源地址及 ECN。Linux 上 `.transparent = true` 还会在 `original_destination` 中返回原始目的地址和端口。
+通配地址监听器可设置 `bind_options{.packet_info = true}`，然后使用 `receive_from(buffer, info)`。每次成功接收都会用本地目的地址以及内核提供的接口索引和 ECN 替换 `udp::packet_info`。接口索引不可用时为零。数据报负载被截断时会设置 `datagram::truncated`。请求包信息时，如果辅助数据被截断，则会报告
+`std::errc::message_size`，与负载是否被截断无关。FreeBSD IPv4 用 `IP_RECVDSTADDR` 获取地址，再用 `IP_SENDSRCADDR` 将它设为回包源地址。用 `send_to(bytes, peer, info)` 指定回复源地址及 ECN。Linux 上 `.transparent = true` 还会在 `original_destination` 中返回原始目的地址和端口。
 
 `send_batch(span<outgoing_datagram>)` 和 `receive_batch(span<incoming_datagram>)` 每次处理至多 32 条，返回已完成的前缀长度。发送批次使用同一地址族。保持整个数组以及缓冲区有效，按返回数推进数组。Linux 使用 sendmmsg/recvmmsg。单独指定 `packet_info::segment_size` 可以请求 GSO/USO。以 `.coalesce = true` 启用 GRO/URO 后，使用带 `packet_info&` 的接收重载，按返回的分段大小拆分数据，末段可以较短。
 

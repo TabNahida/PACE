@@ -1948,6 +1948,69 @@ TEST_CASE("relay closes both streams on idle or half-close timeout")
     run_test(relay_timeouts);
 }
 
+#if defined(__linux__)
+TEST_CASE("splice relay switches to copying at a TCP urgent mark")
+{
+    using namespace pace;
+    auto exercise = [](io_context& io) -> task<void>
+    {
+        auto listener = tcp::listen(io, {"127.0.0.1", 0});
+        auto source = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+        auto left = co_await listener.accept();
+        auto right = co_await tcp::connect(listener.local_endpoint(), {.context = &io});
+        auto sink = co_await listener.accept();
+        const int enabled = 1;
+        REQUIRE(::setsockopt(left.native_handle(), SOL_SOCKET, SO_OOBINLINE, &enabled, sizeof(enabled)) == 0);
+        co_await pace::write(source, "before");
+        REQUIRE(::send(source.native_handle(), "!", 1, MSG_OOB | MSG_NOSIGNAL) == 1);
+        co_await pace::write(source, "after");
+        co_await source.shutdown_write();
+        co_await sink.shutdown_write();
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                auto forwarding = group.spawn(relay(left, right, {.splice = true}));
+                CHECK(co_await read_exact(sink, 12) == "before!after");
+                std::array<std::byte, 1> byte{};
+                CHECK(co_await sink.read_some(byte) == 0);
+                CHECK((co_await forwarding).a_to_b == 12);
+            }
+        );
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
+}
+#endif
+
+#ifdef _WIN64
+TEST_CASE("pre-connect hooks can suppress immediate completion packets")
+{
+    using namespace pace;
+    auto exercise = [](io_context& io) -> task<void>
+    {
+        if (io.backend() != io_backend::iocp)
+        {
+            co_return;
+        }
+        auto listener = tcp::listen(io, {"127.0.0.1", 0});
+        tcp::connect_options options;
+        options.pre_connect = [](native_socket_type fd)
+        {
+            REQUIRE(
+                SetFileCompletionNotificationModes(reinterpret_cast<HANDLE>(fd), FILE_SKIP_COMPLETION_PORT_ON_SUCCESS)
+            );
+        };
+        tcp::stream client(io);
+        co_await client.connect(listener.local_endpoint(), std::move(options));
+        auto server = co_await listener.accept();
+        co_await pace::write(client, "ping");
+        CHECK(co_await server.read_exact(4) == "ping");
+        co_await pace::write(server, "pong");
+        CHECK(co_await client.read_exact(4) == "pong");
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
+}
+#endif
+
 TEST_CASE("relay copy and optional splice deliver identical multi-buffer payloads")
 {
     run_test(relay_payloads);

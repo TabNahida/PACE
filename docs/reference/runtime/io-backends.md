@@ -11,19 +11,20 @@
 | `<pace/runtime/io_backend.hpp>` (also `<pace/runtime.hpp>`) | always included; io_uring needs `uring = true` on Linux |
 
 - **Linux io_uring** submits TCP reads, writes and accepts, and UDP receives and sends to the ring. PACE probes
-  operation support at runtime and uses readiness for unsupported operations. Established TLS uses readiness
-  for reads it can cancel and restart without consuming ciphertext. On supporting kernels, an accept
-  submission can deliver several accepted sockets before it is cancelled.
+  operation support at runtime and uses readiness for unsupported operations. On supporting kernels, an accept
+  submission can deliver several accepted sockets before it is cancelled. Set `PACE_URING_ACCEPT=single`
+  to use single-shot accepts for comparison.
 - **Windows IOCP** submits overlapped TCP reads, writes, accepts and connects, and UDP receives and sends. It
-  continues to use socket notifications for readiness waits, adopted sockets and unsupported operations.
+  establishes the socket's completion notification mode before submitting and handles synchronous success
+  inline. Readiness waits, adopted sockets, and handles that cannot use this mode use socket notifications.
 - **epoll, kqueue and WSAPoll** report readiness. PACE retries the nonblocking socket operation after the wait.
 
 Raw `wait_*` operations report readiness on every backend. Use `PACE_URING_MODE=readiness` or
 `PACE_IOCP_MODE=readiness` to compare the same backend with socket completions disabled. On Linux,
-with io_uring, `PACE_TCP_ZEROCOPY=uring` uses `IORING_OP_SEND_ZC` and `PACE_TCP_ZEROCOPY=msg` uses
-`MSG_ZEROCOPY` and the socket error queue. Both are experimental and apply to writes of at least 64 KiB
-on PACE-created TCP sockets. A write waits for the kernel to release the buffer. Cancelling a zero-copy
-write disconnects the TCP stream to release queued bytes. Set `PACE_URING_MODE=multishot`
+with io_uring, `PACE_TCP_ZEROCOPY=uring` enables experimental `IORING_OP_SEND_ZC` for writes of at least
+64 KiB on PACE-created TCP sockets. It uses a release notification tied to each write. Ordinary sends are
+used when this setting or the opcode is unavailable. The earlier `msg` setting also uses ordinary sends. Cancelling a zero-copy write disconnects the TCP
+stream to release queued bytes. Set `PACE_URING_MODE=multishot`
 to try provided-buffer multishot reads in native QUIC and TCP relay copy loops. The ring keeps each receive batch
 bounded and falls back to single completions if buffer rings are unavailable.
 
@@ -131,6 +132,13 @@ PACE sockets cancel their operations on close. For completion I/O, a coroutine r
 kernel completion, and close keeps the native socket alive until all of its completions have drained.
 Keep the socket object and borrowed buffers alive until the coroutine returns. Readiness registrations carry
 generation keys so late events can be discarded after a descriptor is reused.
+
+Stopping the context drains outstanding socket operations, including when `run()` exits with an error.
+If io_uring reports lost completion entries, `run()` reports a fatal ring error. The context retains outstanding
+requests and their storage because their terminal completions can no longer be observed.
+
+Create a fresh context in the child after `fork()`. An inherited io_uring context rejects `run()` with
+`std::errc::operation_not_permitted`.
 
 ## Limits and defaults
 

@@ -208,7 +208,10 @@ task<void> relay_direction_copy(
                 }
             }
         }
-        if constexpr (relay_access::spliceable<From>)
+        if constexpr (
+            relay_access::spliceable<From>
+            && (std::same_as<From, tcp::stream> || std::same_as<Observer, relay_access::no_observer>)
+        )
         {
             if (auto* source = relay_access::splice_socket(from, true))
             {

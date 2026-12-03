@@ -161,8 +161,10 @@ bool outgoing_live(const engine& owner, const outgoing_packet& packet)
 {
     if (auto c = packet.connection.lock())
     {
-        return owner.holds(packet.socket)
-               && (packet.path_id ? !c->paths.at(packet.path_id).abandoned : !c->zero_abandoned);
+        const bool active = packet.path_id ? !c->paths.at(packet.path_id).abandoned : !c->zero_abandoned;
+        // Loss recovery still owns the frames and can fit them to the reduced MTU.
+        return owner.holds(packet.socket) && active
+               && (!packet.path_mtu_limited || packet.data.size() <= c->send_mtu(packet.path_id));
     }
     return owner.holds(packet.socket);
 }
@@ -184,7 +186,7 @@ std::size_t send_batch(engine& owner, udp::batch_mode mode)
             break;
         }
         const bool marked = packet.ect0 && packet.socket.can_mark(packet.socket.state.get());
-        if (mode == udp::batch_mode::offload && segments == count && packet.segmentable && !first.data.empty()
+        if (mode == udp::batch_mode::offload && segments == count && packet.path_mtu_limited && !first.data.empty()
             && packet.data.size() == first.data.size() && (count + 1) * first.data.size() <= 65507
             && same_endpoint(first.peer, packet.peer) && first.source.local_address == packet.source.local_address
             && first.ect0 == packet.ect0)
@@ -247,7 +249,7 @@ task<void> send_packets(std::shared_ptr<engine> owner)
         }
 #endif
         const bool live = outgoing_live(*owner, owner->output.front());
-        auto [socket, peer, source, packet, candidate_path, ect0, segmentable, weak, path_id] =
+        auto [socket, peer, source, packet, candidate_path, ect0, path_mtu_limited, weak, path_id] =
             std::move(owner->output.front());
         owner->output.pop_front();
         if (!live)
@@ -487,7 +489,7 @@ bool engine::send(
     std::weak_ptr<connection_state> connection,
     std::uint32_t path_id,
     const udp::packet_info* source,
-    bool segmentable
+    bool path_mtu_limited
 )
 {
     const auto& socket = via ? *via : port;
@@ -502,7 +504,7 @@ bool engine::send(
          std::move(data),
          candidate_path,
          ect0,
-         segmentable,
+         path_mtu_limited,
          std::move(connection),
          path_id}
     );

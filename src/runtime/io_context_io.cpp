@@ -19,12 +19,20 @@ void close_native_socket(native_socket_type fd) noexcept
 }
 } // namespace
 
+socket_io::~socket_io()
+{
+    if (opcode == socket_opcode::accept && result.supported && !result.error)
+    {
+        close_native_socket(result.value);
+    }
+}
+
 bool socket_io::submit(std::coroutine_handle<> waiting)
 {
     check_affinity(&context);
     if (context.stopped())
     {
-        result.error = canceled();
+        result = {.error = canceled()};
         return false;
     }
 
@@ -60,7 +68,7 @@ void socket_io::cancel(std::error_code error) noexcept
     }
 }
 
-void socket_io::complete(socket_io_result outcome)
+void socket_io::complete(socket_io_result outcome) noexcept
 {
     auto& state = *context.impl_;
     const auto [first, last] = state.socket_operations.equal_range(fd);
@@ -82,7 +90,15 @@ void socket_io::complete(socket_io_result outcome)
         close_native_socket(fd);
     }
     result = outcome;
-    state.ready.push_back(continuation);
+    if (state.socket_ready_tail)
+    {
+        state.socket_ready_tail->next_ready = this;
+    }
+    else
+    {
+        state.socket_ready_head = this;
+    }
+    state.socket_ready_tail = this;
 }
 
 bool socket_completion_access::enabled(const io_context& io, [[maybe_unused]] bool adopted) noexcept
@@ -302,7 +318,7 @@ io_context::implementation::handle_signaled(PTP_CALLBACK_INSTANCE, PVOID paramet
     }
 }
 
-void io_context::implementation::complete_handle_wait(std::uint64_t id) noexcept
+void io_context::implementation::complete_handle_wait(std::uint64_t id)
 {
     const auto it = handle_waits.find(id);
     if (it == handle_waits.end())
@@ -318,7 +334,7 @@ void io_context::implementation::complete_handle_wait(std::uint64_t id) noexcept
     ready.push_back(operation.continuation);
 }
 
-void io_context::implementation::cancel_handle_wait(handle_awaiter& operation, std::error_code error) noexcept
+void io_context::implementation::cancel_handle_wait(handle_awaiter& operation, std::error_code error, bool resume)
 {
     const auto it = handle_waits.find(operation.id);
     if (it == handle_waits.end() || it->second != &operation)
@@ -333,7 +349,10 @@ void io_context::implementation::cancel_handle_wait(handle_awaiter& operation, s
     WaitForThreadpoolWaitCallbacks(wait, TRUE);
     CloseThreadpoolWait(wait);
     operation.error = error;
-    ready.push_back(operation.continuation);
+    if (resume)
+    {
+        ready.push_back(operation.continuation);
+    }
 }
 
 bool io_context::arm(handle_awaiter& operation, std::coroutine_handle<> handle)

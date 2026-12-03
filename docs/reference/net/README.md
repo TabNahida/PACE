@@ -326,4 +326,4 @@ completed.
 
 `relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Both default to zero, disabling the deadline. An optional fourth argument owns an observer whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway uses it for
 plain HTTP/1 upgrade tunnels after forwarding buffered upgrade bytes, and SOCKS5 enables it by default. Relays
-with TLS, framed streams or an observer use the copy loop.
+with TLS, framed streams or an observer use the copy loop. A TCP urgent mark switches that direction to copying.

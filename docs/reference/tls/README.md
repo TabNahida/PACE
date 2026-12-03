@@ -159,8 +159,10 @@ HTTPS proxy hops independently with `chain.trust`. [Proxy reference](../proxy/RE
 
 ## Errors and operation limits
 
-Run operations on the transport's owning context. A cancelled read waiting for ciphertext leaves the write
-direction available. Cancelling a write closes the stream, since part of a TLS record may already be on the wire.
+Run operations on the transport's owning context. With TCP or a plain SOCKS5 tunnel, a read cancelled while
+waiting for ciphertext can be retried without losing data. On other transports, TLS closes the stream if a
+cancelled read may have consumed ciphertext. Cancelling a write closes the stream, since part of a TLS record
+may already be on the wire.
 Overlapping operations in one direction, using a moved-from stream, or reading or writing before the handshake
 throws `std::logic_error`. Handshake and full shutdown require exclusive access.
 `shutdown` and `close_gracefully` default to a 100 ms bound. Apply a deadline to bound a handshake.

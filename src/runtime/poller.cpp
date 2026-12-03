@@ -121,6 +121,16 @@ void poller::wake() noexcept
     impl_->backend->wake();
 }
 
+void poller::check_process() const
+{
+    impl_->backend->check_process();
+}
+
+void poller::start_drain() noexcept
+{
+    impl_->backend->start_drain();
+}
+
 bool poller::completion_io() const noexcept
 {
     return impl_->backend->completion_io();

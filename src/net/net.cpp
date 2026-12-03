@@ -1148,12 +1148,17 @@ task<result_access::value<Report, stream>> listener::accept_impl()
         socket_io_result completion{.error = {}, .supported = false};
         if (socket_completion_access::enabled(*context_, adopted_))
         {
-            completion = co_await socket_io{
+            socket_io operation{
                 .context = *context_,
                 .fd = fd_,
                 .opcode = socket_opcode::accept,
                 .flags = net::native_address_family(family_)
             };
+            completion = co_await operation;
+            if (!completion.supported && operation.multishot_accept)
+            {
+                continue; // The backend disabled multishot. Retry as a single accept.
+            }
         }
         if (completion.supported)
         {

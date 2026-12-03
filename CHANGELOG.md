@@ -12,13 +12,16 @@
 - Scan HTTP/1 headers with NEON or SSE4.2 and parse buffered heads without a temporary copy.
 - Decode HPACK and QPACK Huffman strings a byte at a time.
 - Protect QUIC packets in a single buffer in the normal transport path and reduce TLS key derivation overhead.
-- Use Linux io_uring socket completions for TCP and UDP, with operation-level readiness fallback and epoll when ring setup fails.
+- Use Linux io_uring socket completions for TCP and UDP, with multishot accepts where supported, operation-level readiness fallback, and epoll when ring setup fails.
 - Use overlapped socket I/O on the Windows IOCP backend. Complete cancellations before releasing socket buffers.
 - Finish in-flight HTTP/2 pool writes before closing the TLS transport.
 - Batch native Linux QUIC datagrams and use UDP segmentation and coalescing when supported.
 - Use Linux splice for plain HTTP/1 upgrade tunnels and unthrottled SOCKS5 TCP relays.
-- Offer experimental TCP zero-copy sends on the io_uring backend through `PACE_TCP_ZEROCOPY=uring` or `msg`.
-
+- Keep pending socket requests alive through shutdown and report lost io_uring completions. Reject inherited io_uring contexts after `fork()`.
+- Use request-scoped release notifications for experimental `PACE_TCP_ZEROCOPY=uring` sends. Other sockets use ordinary sends.
+- Handle synchronous IOCP success inline, including TCP sockets configured by `pre_connect` hooks. Preserve UDP truncation flags and finish processing dequeued IOCP batches after errors.
+- Preserve ciphertext when a read over a plain SOCKS5 tunnel is cancelled, and switch Linux splice relays to copying at TCP urgent marks.
+- Recheck the path MTU when dequeuing QUIC datagrams and leave oversized packets to loss recovery.
 - Enforce level 2 certificate strength for both peers and OCSP responders on OpenSSL and AWS-LC.
 - Verify received OCSP staples with pins and callbacks, and use the selected virtual host's staple in TLS 1.2.
 - Send `close_notify` before exhausting a TLS 1.2 AES-GCM key and report the limit on further writes.

@@ -39,7 +39,7 @@ public:
     virtual io_context& context() const noexcept = 0;
     virtual bool is_open() const noexcept = 0;
     virtual bool supports_concurrent_io() const noexcept = 0;
-    virtual task<std::size_t> read_some(std::span<std::byte>) = 0;
+    virtual task<std::size_t> read_some(std::span<std::byte>, bool* waiting_for_input) = 0;
     virtual task<void> write_all(std::span<const std::byte>) = 0;
     virtual task<void> shutdown(std::chrono::milliseconds) = 0;
     virtual void close() noexcept = 0;
@@ -93,8 +93,18 @@ public:
         }
     }
 
-    task<std::size_t> read_some(std::span<std::byte> buffer) override
+    task<std::size_t> read_some(std::span<std::byte> buffer, bool* waiting_for_input) override
     {
+        if constexpr (requires {
+                          { transport_.read_interruptible(buffer) } -> std::same_as<task<std::size_t>>;
+                      })
+        {
+            if (waiting_for_input)
+            {
+                *waiting_for_input = true;
+                return transport_.read_interruptible(buffer);
+            }
+        }
         return transport_.read_some(buffer);
     }
 

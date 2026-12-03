@@ -97,6 +97,9 @@ if has_config("tests") then
             use_doctest()
             add_deps("pace")
             if name == "network" and not has_config("http1") then add_defines("PACE_CORE_ONLY_TESTS") end
+            if name == "backend" and is_plat("linux") and has_config("uring") then
+                add_ldflags("-Wl,--wrap=io_uring_submit", {force = true})
+            end
             set_rundir(pace_root)
             add_tests("default")
         target_end()

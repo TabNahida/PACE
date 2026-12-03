@@ -1704,6 +1704,42 @@ TEST_CASE("native multipath isolates MTU discovery and ECN feedback across paths
     network_log::clear(false);
 }
 
+TEST_CASE("QUIC dequeue drops queued data above the current MTU and sends probes")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto config = std::make_shared<configuration>(pace::tls::config{}, role::client);
+            auto owner = std::make_shared<engine>(
+                io,
+                pace::udp::endpoint{"127.0.0.1", 0},
+                config,
+                quic::engine_access::factory<quic::default_policies>()
+            );
+            auto connection = std::make_shared<connection_state>(owner);
+            pace::udp::socket receiver(io, {"127.0.0.1", 0});
+            const auto peer = receiver.local_endpoint();
+            const auto enqueue = [&](std::size_t size, std::uint8_t marker, bool mtu_limited)
+            {
+                return owner
+                    ->send(peer, buffer(size, marker), nullptr, false, false, connection, 0, nullptr, mtu_limited);
+            };
+            connection->pmtu.current = 1450;
+            REQUIRE(enqueue(1450, 'a', true));
+            REQUIRE(enqueue(1450, 'b', true));
+            connection->pmtu.current = 1200;
+            REQUIRE(enqueue(1450, 'p', false));
+            REQUIRE(enqueue(1200, 'd', true));
+            const auto probe = co_await pace::with_deadline(pace::deadline::after(2s), receiver.receive());
+            CHECK(probe.data == std::string(1450, 'p'));
+            const auto data = co_await pace::with_deadline(pace::deadline::after(2s), receiver.receive());
+            CHECK(data.data == std::string(1200, 'd'));
+            owner->close();
+        }
+    );
+}
+
 TEST_CASE("cross-path feedback resolves only the named path's probe and ECN trial")
 {
     using namespace quic::native;

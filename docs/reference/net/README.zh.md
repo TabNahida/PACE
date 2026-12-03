@@ -1,4 +1,4 @@
-<!-- source-hash: c9cf7c2bc105 -->
+<!-- source-hash: b7066e6fe8f4 -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -315,4 +315,4 @@ span 重载借用调用方的缓冲区。`<pace/net/buffer.hpp>` 的视图借用
 `co_await pace::relay(a, b, options)` 在两个流共同的 context 上双向转发。TCP 流、QUIC 双向流和已完成握手的 TLS 流可以任意配对。转发期间，relay 独占 TLS 会话。自定义传输须允许一次读和一次写同时进行。收到 EOF 时，relay 向另一端发送 TCP FIN、QUIC FIN 或 TLS `close_notify`，对端仍可回传数据。两个方向均结束后返回字节数 `a_to_b` 和 `b_to_a`。运行中出错、取消或超时会关闭两端。
 
 `relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。两者默认为零，表示禁用。第四个参数可以是观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道在转发完已缓冲的数据后使用该路径，
-SOCKS5 默认启用。涉及 TLS、带帧的流或观察者时走复制路径。
+SOCKS5 默认启用。涉及 TLS、带帧的流或观察者时走复制路径。遇到 TCP 紧急数据标记时，该方向切换为复制。

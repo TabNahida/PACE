@@ -5,6 +5,7 @@ namespace pace
 {
 void io_context::implementation::cancel_all(bool running_on_owner)
 {
+    poller.start_drain();
     notify_shutdown();
     for (const auto& entry : socket_operations)
     {
@@ -17,8 +18,11 @@ void io_context::implementation::cancel_all(bool running_on_owner)
             continue;
         }
         poller.remove(state.fd);
-        finish(state, state.reader, canceled());
-        finish(state, state.writer, canceled());
+        if (running_on_owner)
+        {
+            finish(state, state.reader, canceled());
+            finish(state, state.writer, canceled());
+        }
     }
     descriptors.clear();
     free_descriptors.clear();
@@ -28,7 +32,7 @@ void io_context::implementation::cancel_all(bool running_on_owner)
 #ifdef _WIN32
     while (!handle_waits.empty())
     {
-        cancel_handle_wait(*handle_waits.begin()->second, canceled());
+        cancel_handle_wait(*handle_waits.begin()->second, canceled(), running_on_owner);
     }
 #endif
     while (!timers.empty())
@@ -36,7 +40,10 @@ void io_context::implementation::cancel_all(bool running_on_owner)
         auto* timer = timers.top();
         timers.pop();
         timer->error = canceled();
-        ready.push_back(timer->continuation);
+        if (running_on_owner)
+        {
+            ready.push_back(timer->continuation);
+        }
     }
     if (callbacks)
     {
