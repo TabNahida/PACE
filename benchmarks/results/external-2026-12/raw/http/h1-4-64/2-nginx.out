@@ -1,0 +1,15 @@
+Running 2s test @ http://127.0.0.1:38443/64.bin
+  4 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   295.13us   58.99us   1.10ms   67.01%
+    Req/Sec    52.91k     4.27k   76.94k    83.95%
+  Latency Distribution
+     50%  292.00us
+     75%  345.00us
+     90%  366.00us
+     99%  396.00us
+  426250 requests in 2.10s, 128.05MB read
+Requests/sec: 203043.68
+Transfer/sec:     61.00MB
+counts 426250 2099302 0 0 0 0 0
+latency_us 292.0 377.0 396.0

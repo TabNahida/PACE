@@ -1,0 +1,46 @@
+PACE 239493d2d55b4c371f6375069fcbe6373a55c34d (includes e618836).
+xmake f -P . -c -m releasedbg --cc=gcc-14 --cxx=g++-14 -o build/external --tls=y --dns=y --quic=y --http2=y --http3=y --proxy=y --uring=y --tests=n --examples=n --protocol_benchmarks=y -y
+xmake -P . -j 6 -y
+xmake -P . -j 4 -y pace_external_peer
+PACE crypto package: OpenSSL 3.5.7 (static). Socket backend recorded by the probe: epoll.
+CMake Release for all peers, additional configure flags in build.sh.
+
+h2o
+https://github.com/h2o/h2o.git
+18a1f0f0d08eafc648af9373b088a364ed29e61b
+CMAKE_CXX_COMPILER:STRING=/usr/bin/g++-14
+CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+CMAKE_C_COMPILER:STRING=/usr/bin/gcc-14
+CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+msquic
+https://github.com/microsoft/msquic.git
+16ca4d8d785d34fb22285e7c652e477ac16475a5
+CMAKE_CXX_COMPILER:STRING=/usr/bin/g++-14
+CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+CMAKE_C_COMPILER:STRING=/usr/bin/gcc-14
+CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+ngtcp2
+https://github.com/ngtcp2/ngtcp2.git
+6a22a4d7a111f6b52391910e40ad3681a09cfb9c
+CMAKE_CXX_COMPILER:UNINITIALIZED=g++-14
+CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+CMAKE_C_COMPILER:UNINITIALIZED=gcc-14
+CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+quiche
+https://github.com/cloudflare/quiche.git
+7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b
+cmake version 3.31.6
+1.12.1
+xmake v2.9.9+20250409, A cross-platform build utility based on Lua
+perf version 6.12.118
+Python 3.13.5
+curl 8.14.1 (x86_64-pc-linux-gnu) libcurl/8.14.1 OpenSSL/3.5.9 zlib/1.3.1 brotli/1.1.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.64.0 nghttp3/1.8.0 librtmp/2.3 OpenLDAP/2.6.10
+Release-Date: 2025-06-04, security patched: 8.14.1-2+deb13u7
+Protocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp ws wss
+
+ngtcp2 example dependencies and OpenSSL helper build
+-- Could NOT find Libev (missing: LIBEV_LIBRARY LIBEV_INCLUDE_DIR) (Required is at least version "4.11")
+-- Could NOT find Libnghttp3 (missing: LIBNGHTTP3_LIBRARY LIBNGHTTP3_INCLUDE_DIR) (Required is at least version "1.18.0")
+[97/102] Linking C shared library crypto/ossl/libngtcp2_crypto_ossl.so.0.3.2
+
+quiche: neither rustc nor cargo was present in PATH.

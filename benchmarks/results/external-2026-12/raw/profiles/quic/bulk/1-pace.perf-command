@@ -1,0 +1,1 @@
+perf record --no-buildid-cache -e cpu-clock -F 99 --call-graph dwarf,8192 -p $SERVER_PID -o $RUN/perf.data

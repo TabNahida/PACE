@@ -1,0 +1,1 @@
+{"case": ["h2-tls", 1, 4096], "trial": 1, "peer": "pace", "requests": 241016, "p50_us": 4154, "p95_us": 4326, "p99_us": 4385, "requests_per_s": 60254.0, "server_cpu_us": 16.63789955853553, "cpu_ticks": 401}

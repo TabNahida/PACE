@@ -1,0 +1,2 @@
+taskset -c 4 openssl s_server -accept 127.0.0.1:38443 -quiet -tls1_3 -cert $RUN/cert-rsa.pem -key $RUN/key-rsa.pem -groups P-256 -cipher ECDHE-RSA-AES128-GCM-SHA256 -ciphersuites TLS_AES_128_GCM_SHA256 -no_cache -num_tickets 1
+taskset -c 8 build/external/tls_client 38443 $RUN/cert-rsa.pem 13 P-256 resumed rsa 800

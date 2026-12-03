@@ -1,0 +1,2 @@
+case,peer,trials,metric,median,min,max
+13-X25519-ecdsa-resumed,pace,1,handshakes_per_s,1076.8696142814438,1076.8696142814438,1076.8696142814438

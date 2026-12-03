@@ -8,6 +8,14 @@ if has_config("benchmarks") then add_requires("asio 1.34.2", "libuv 1.52.1") end
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
 if has_config("protocol_benchmarks") then
+    if is_plat("linux", "macosx") and has_config("tls") and has_config("http1")
+        and has_config("http2") and has_config("http3") then
+        target("pace_external_peer")
+            set_kind("binary")
+            add_files(path.join(pace_root, "benchmarks/results/external-2026-12/pace_peer.cpp"))
+            add_deps("pace_http1", "pace_http2", "pace_http3")
+        target_end()
+    end
     if has_config("dns") then
         target("pace_dns_lookup")
             set_kind("binary")

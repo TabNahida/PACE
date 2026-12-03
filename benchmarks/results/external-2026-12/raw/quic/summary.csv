@@ -1,0 +1,9 @@
+case,peer,trials,metric,median,min,max
+bulk,pace,5,mib_per_s,254.87142931101084,242.47200206101203,259.1386877864697
+bulk,msquic,5,mib_per_s,644.7648119603873,635.4312493174078,655.8653836300099
+latency,msquic,9,requests_per_s,8840.0,8689.0,9089.0
+latency,msquic,9,p50_us,106.0,103.0,108.0
+latency,msquic,9,p99_us,155.0,151.0,160.0
+latency,pace,9,requests_per_s,8628.0,8120.0,8833.0
+latency,pace,9,p50_us,108.0,105.0,115.0
+latency,pace,9,p99_us,160.0,155.0,174.0

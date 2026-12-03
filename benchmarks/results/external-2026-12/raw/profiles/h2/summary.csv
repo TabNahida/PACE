@@ -1,0 +1,6 @@
+case,peer,trials,metric,median,min,max
+h2-tls-1-4096,pace,1,p50_us,4154,4154,4154
+h2-tls-1-4096,pace,1,p95_us,4326,4326,4326
+h2-tls-1-4096,pace,1,p99_us,4385,4385,4385
+h2-tls-1-4096,pace,1,requests_per_s,60254.0,60254.0,60254.0
+h2-tls-1-4096,pace,1,server_cpu_us,16.63789955853553,16.63789955853553,16.63789955853553

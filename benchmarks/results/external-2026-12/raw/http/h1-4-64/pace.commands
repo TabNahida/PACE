@@ -1,0 +1,3 @@
+taskset -c 4-7 build/external/linux/x86_64/releasedbg/pace_external_peer h1 38443 4
+taskset -c 8-15 curl -fsS --max-time 5 --resolve localhost:38443:127.0.0.1 --http1.1 --cacert $RUN/cert-ecdsa.pem -w '%{http_version}' -o $RUN/body http://localhost:38443/64.bin
+taskset -c 8-15 wrk -t 4 -c 64 -d 2s --latency -s benchmarks/results/external-2026-12/wrk.lua http://127.0.0.1:38443/64.bin

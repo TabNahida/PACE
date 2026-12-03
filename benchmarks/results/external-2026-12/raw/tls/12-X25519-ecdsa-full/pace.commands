@@ -1,0 +1,2 @@
+taskset -c 4 build/external/linux/x86_64/releasedbg/pace_external_peer tls 38443 1 $RUN/cert-ecdsa.pem $RUN/key-ecdsa.pem 12 X25519 full
+taskset -c 8 build/external/tls_client 38443 $RUN/cert-ecdsa.pem 12 X25519 full ecdsa 800

@@ -1,0 +1,3 @@
+taskset -c 4 peers/h2o/build/h2o -c $RUN/h2o.conf
+taskset -c 8-15 curl -fsS --max-time 5 --resolve localhost:38443:127.0.0.1 --http1.1 --cacert $RUN/cert-ecdsa.pem -w '%{http_version}' -o $RUN/body https://localhost:38443/4096.bin
+taskset -c 8-15 wrk -t 4 -c 32 -d 2s --latency -s benchmarks/results/external-2026-12/wrk.lua https://127.0.0.1:38443/4096.bin
