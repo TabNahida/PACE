@@ -1152,12 +1152,6 @@ pace::task<void> tls_abort_server(
 )
 {
     auto tcp = co_await listener.accept();
-    const int small = 4096;
-    require(
-        ::setsockopt(tcp.native_handle(), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof(small))
-            == 0,
-        "TLS abort small receive buffer"
-    );
     pace::tls::stream stream(std::move(tcp), config);
     co_await stream.handshake();
     // A client's handshake can finish before the server consumes its Finished
@@ -1221,7 +1215,12 @@ pace::task<void> tls_abort_client(
                     require(writing.try_send(true) == pace::send_status::sent, "signal TLS writer start");
                     try
                     {
-                        co_await stream.write_all(pace::as_bytes(data));
+                        // Socket buffer sizes do not bound the amount TCP can queue. Keep writing until the
+                        // transport suspends, with a limit so a fixture that never backpressures fails promptly.
+                        for (int attempt = 0; attempt < 64; ++attempt)
+                        {
+                            co_await stream.write_all(pace::as_bytes(data));
+                        }
                     }
                     catch (const std::system_error& error)
                     {
@@ -1236,13 +1235,14 @@ pace::task<void> tls_abort_client(
             );
             // The writer runs until the socket backpressures it. The peer reads only after close.
             require((co_await writing.receive()).value_or(false), "TLS abort writer start barrier");
-            CHECK_FALSE(finished);
+            CHECK_MESSAGE(!finished, "TLS writer did not encounter backpressure");
             stream.close();
             require(closed.try_send(true) == pace::send_status::sent, "release TLS peer to observe truncation");
             co_await group.join();
         }
     );
-    require(cancelled && !stream.is_open(), "abandoning a pending TLS write did not close the stream");
+    require(cancelled, "closing TLS did not cancel the pending write");
+    require(!stream.is_open(), "TLS stream remained open after close");
     done.arrive();
 }
 
@@ -1368,6 +1368,18 @@ void tls_driver_abandonment(const tls_configs& configs)
     const auto& client_config = configs.client_config;
     pace::io_context abort_io;
     pace::tcp::listener abort_listener(abort_io, {"127.0.0.1", 0});
+    // Set the receive buffer before TCP negotiates its receive window.
+    const int small = 4096;
+    require(
+        ::setsockopt(
+            abort_listener.native_handle(),
+            SOL_SOCKET,
+            SO_RCVBUF,
+            reinterpret_cast<const char*>(&small),
+            sizeof(small)
+        ) == 0,
+        "TLS abort small receive buffer"
+    );
     completion abort_done{abort_io};
     pace::channel<bool> closed(abort_io, 1);
     abort_io.spawn(tls_abort_server(abort_listener, server_config, closed, abort_done));
