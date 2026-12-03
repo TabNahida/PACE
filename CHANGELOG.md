@@ -119,6 +119,8 @@
 - Route split-mode ECH by inner or outer SNI and forward client addresses to TLS backends with PROXY protocol.
 - Bound incomplete first HTTP request heads and silent ECH backends on shared listeners, and skip rejected
   early records on ECH retry.
+- End `http3::serve` with `timed_out` when its own deadline expires. It used to retry `accept` without
+  suspending, which kept the thread busy and never returned.
 
 ## 1.0.0-beta.1 — 2026-12-02
 

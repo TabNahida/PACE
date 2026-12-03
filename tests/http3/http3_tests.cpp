@@ -799,6 +799,28 @@ void handshake_isolation(const std::filesystem::path& certs)
     require(complete, "failed handshake isolation incomplete");
 }
 
+pace::task<void> serve_until_deadline(fixture& test, std::error_code& result)
+{
+    try
+    {
+        co_await pace::with_deadline(pace::deadline::after(50ms), pace::http3::serve(*test.listener, echo));
+    }
+    catch (const std::system_error& error)
+    {
+        result = error.code();
+    }
+    test.io.stop();
+}
+
+void serve_deadline(const std::filesystem::path& certs)
+{
+    fixture test(certs);
+    std::error_code result;
+    test.io.spawn(serve_until_deadline(test, result));
+    test.io.run();
+    CHECK(result == std::errc::timed_out);
+}
+
 void rejection(const std::filesystem::path& certs)
 {
     for (bool cancellation : {false, true})
@@ -945,6 +967,11 @@ TEST_CASE("a failed HTTP/3 handshake does not stop the listener")
 TEST_CASE("HTTP/3 rejects a non-h3 ALPN and unwinds on cancellation")
 {
     rejection(certificates());
+}
+
+TEST_CASE("HTTP/3 serve ends with timed_out when its own deadline expires")
+{
+    serve_deadline(certificates());
 }
 
 TEST_CASE("HTTP/3 bounds handler concurrency without blocking other streams")

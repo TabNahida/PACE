@@ -185,7 +185,8 @@ task<void> serve(quic::listener& listener, http::handler handle, limits bounds =
 
 Accept connections on `listener` and serve each one until the listener is closed or the call is canceled; then
 cancel and join every accepted connection and return normally. The listener's server context needs a certificate
-and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine failure propagates.
+and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine failure propagates. A deadline
+on the call that expires also cancels and joins the connections, then throws `std::errc::timed_out`.
 
 The receive driver parses only the prefix filled by QUIC. It checks individual streams for QPACK
 blocking only while at least one field section is blocked.

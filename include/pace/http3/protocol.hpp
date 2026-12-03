@@ -152,7 +152,8 @@ task<std::vector<http::response>> async_exchange(
 task<void> serve_connection(transport_connection transport, http::handler handle, limits bounds = {});
 /// Accepts connections on `listener` and serves each one until the listener is closed or the call is canceled.
 /// The listener's server context needs a certificate and ALPN {"h3"}. A failed handshake or connection ends
-/// only itself. Returns after cancelling and joining every accepted connection. `listener` must outlive the call.
+/// only itself. Returns after cancelling and joining every accepted connection; an expired deadline on the call
+/// ends it the same way and then throws std::errc::timed_out. `listener` must outlive the call.
 task<void> serve(transport_listener& listener, http::handler handle, limits bounds = {});
 
 /// One GET of `target` over an owned connection; a batch of one for async_exchange().

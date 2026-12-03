@@ -1,4 +1,4 @@
-<!-- source-hash: 15c68ee20a98 -->
+<!-- source-hash: ddaa998ee30b -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -175,7 +175,8 @@ task<void> serve(quic::listener& listener, http::handler handle, limits bounds =
 ```
 
 在 `listener` 上接受连接并逐一服务，直到监听器被关闭或调用被取消；随后取消并等待所有已接受的连接结束，再正常
-返回。监听器的服务端 context 需要证书和 ALPN `{"h3"}`。失败的握手或连接只结束它自己；引擎失败会传播。
+返回。监听器的服务端 context 需要证书和 ALPN `{"h3"}`。失败的握手或连接只结束它自己；引擎失败会传播。调用自身的
+期限到期时，同样取消并等待所有连接结束，然后抛出 `std::errc::timed_out`。
 
 接收驱动仅解析 QUIC 实际写入的字节。仅当至少有一个字段段被 QPACK 阻塞时，才逐流检查阻塞状态。
 [HTTP/3 服务端测量](../../performance/protocols.zh.md#http3-服务端吞吐量)

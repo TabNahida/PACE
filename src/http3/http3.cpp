@@ -2633,6 +2633,7 @@ task<void> serve(transport_listener& listener, http::handler handle, limits boun
     co_await pace::http::serve_group(
         [&](task_group& group) -> task<void>
         {
+            const auto token = co_await this_task::cancellation();
             for (;;)
             {
                 try
@@ -2650,6 +2651,9 @@ task<void> serve(transport_listener& listener, http::handler handle, limits boun
                     if (error.code() == std::errc::protocol_error || error.code() == std::errc::connection_aborted
                         || error.code() == std::errc::timed_out)
                     {
+                        // An expired deadline on this task also reports timed_out. Every later accept
+                        // would fail the same way without suspending, so it must end the loop.
+                        token.throw_if_cancelled();
                         if (listener.is_open())
                         {
                             continue;
