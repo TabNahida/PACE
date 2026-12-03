@@ -11,11 +11,18 @@ bool same(bytes a, bytes b)
 }
 
 template <bool tracing>
-bool connection_state::send_on(std::uint32_t id, bytes payload, item content, packet_probe purpose)
+bool connection_state::send_on(
+    std::uint32_t id,
+    bytes payload,
+    item content,
+    packet_probe purpose,
+    std::optional<std::uint32_t> ack_path
+)
 {
     if (!id)
     {
-        return send_packet<tracing>(kind::application, payload, std::move(content), nullptr, {}, purpose);
+        return send_packet<
+            tracing>(kind::application, payload, std::move(content), nullptr, {}, purpose, never, ack_path);
     }
     const auto route = route_for(id);
     return send_packet<tracing>(
@@ -24,12 +31,14 @@ bool connection_state::send_on(std::uint32_t id, bytes payload, item content, pa
         std::move(content),
         &route,
         paths.at(id).peer_ids.begin()->second.id,
-        purpose
+        purpose,
+        never,
+        ack_path
     );
 }
 
-template bool connection_state::send_on<true>(std::uint32_t, bytes, item, packet_probe);
-template bool connection_state::send_on<false>(std::uint32_t, bytes, item, packet_probe);
+template bool connection_state::send_on<true>(std::uint32_t, bytes, item, packet_probe, std::optional<std::uint32_t>);
+template bool connection_state::send_on<false>(std::uint32_t, bytes, item, packet_probe, std::optional<std::uint32_t>);
 
 template <bool tracing>
 bool connection_state::send_packet(
@@ -39,7 +48,8 @@ bool connection_state::send_packet(
     const path_view* probe,
     bytes probe_cid,
     packet_probe purpose,
-    stamp pacing_time
+    stamp pacing_time,
+    std::optional<std::uint32_t> ack_path
 )
 {
     std::optional<path_view> surviving;
@@ -57,6 +67,19 @@ bool connection_state::send_packet(
     auto& s = path_id ? paths.at(path_id).packets : space(level);
     auto& tx = key(level).tx;
     if (!tx)
+    {
+        return false;
+    }
+    if (!closing && owner->output.size() >= engine::output_limit)
+    {
+        if (!output_blocked)
+        {
+            owner->output_waiters.push_back(weak_from_this());
+            output_blocked = true;
+        }
+        return false;
+    }
+    if (!closing && send_retry_at != never && send_retry_at > clock::now())
     {
         return false;
     }
@@ -116,6 +139,20 @@ bool connection_state::send_packet(
             piggybacked_ack = std::move(ack);
         }
     }
+    auto& r = recovery_for(path_id);
+    const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);
+    auto payload_limit = std::numeric_limits<std::uint64_t>::max();
+    if (content && purpose != packet_probe::pto)
+    {
+        const auto& binding = controller_for(path_id);
+        const auto window = binding.window(binding.controller);
+        payload_limit = window - std::min(window, r.in_flight());
+    }
+    const auto with_ack = prefix_size + 4 + 16 + payload.size() + piggybacked_ack.size();
+    if (level == kind::application && (with_ack > payload_limit || (paced && with_ack > pacing_burst - r.queued_bytes)))
+    {
+        piggybacked_ack.clear();
+    }
     const bool includes_ack = !piggybacked_ack.empty();
     auto body_size = payload.size() + piggybacked_ack.size();
     if (level == kind::initial && (!server() || content))
@@ -129,6 +166,15 @@ bool connection_state::send_packet(
     const auto protected_size = 4 + body_size + 16;
     const auto length_size = level == kind::application ? 0U : wire::varint_width(protected_size);
     const auto size = prefix_size + length_size + protected_size;
+    if (size > payload_limit)
+    {
+        return false;
+    }
+    if (paced && size > pacing_burst - r.queued_bytes)
+    {
+        r.batch_blocked = true;
+        return false;
+    }
     if (server() && !address_valid && sent_bytes + size > 3 * received_bytes)
     {
         return false;
@@ -157,9 +203,14 @@ bool connection_state::send_packet(
     }
     if (remote.grease && (level == kind::application || level == kind::handshake))
     {
-        std::array<std::uint8_t, 1> bit{};
-        crypto::random_bytes(bit);
-        packet.front() ^= bit.front() & 0x40;
+        // Use one independently generated bit per packet without a provider call for every header.
+        if (!fixed_bit_remaining)
+        {
+            crypto::random_bytes(fixed_bit_random);
+            fixed_bit_remaining = static_cast<unsigned>(fixed_bit_random.size()) * 8;
+        }
+        const auto bit = --fixed_bit_remaining;
+        packet.front() ^= static_cast<std::uint8_t>(((fixed_bit_random[bit / 8] >> (bit % 8)) & 1) << 6);
     }
     if (level == kind::initial)
     {
@@ -189,17 +240,13 @@ bool connection_state::send_packet(
     {
         ++tx_generation_count;
     }
-    auto& r = recovery_for(path_id);
-    ++r.traffic.packets_sent;
-    r.traffic.bytes_sent += packet.size();
-    sent_bytes += packet.size();
     if (closing)
     {
         close_packet = packet;
     }
     auto target = probe ? probe->peer : path.destination(path.state.get(), peer);
     const auto& socket = probe ? probe->socket : primary_port();
-    const auto* source = probe ? probe->source : route_for(0).source;
+    const auto* source = probe ? probe->source : primary_source(socket);
     std::optional<std::size_t> tuple;
     if constexpr (tracing)
     {
@@ -213,12 +260,21 @@ bool connection_state::send_packet(
         }
     }
     const bool marking = level == kind::application && content && !on_candidate && (!probe || usable(path_id))
-                         && purpose == packet_probe::none && !probe_budget && mark_ecn(path_id);
-    if (on_candidate)
-    {
-        candidate->sent += packet.size();
-    }
-    const bool queued_packet = owner->send(
+                         && purpose == packet_probe::none && mark_ecn(path_id, socket);
+    const auto route_id = on_candidate ? candidate->id : active_route_id;
+    const queued_packet metadata{
+        level,
+        pn,
+        send_generation,
+        route_id,
+        size,
+        includes_ack ? std::optional<std::uint32_t>(0) : ack_path,
+        purpose,
+        paced,
+        on_candidate
+    };
+    bool filtered = false;
+    const bool accepted = owner->send(
         std::move(target),
         std::move(packet),
         &socket,
@@ -227,14 +283,50 @@ bool connection_state::send_packet(
         weak_from_this(),
         path_id,
         source,
-        level == kind::application && purpose == packet_probe::none && !on_candidate && socket.can_probe_mtu
+        level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket.can_probe_mtu,
+        closing ? std::nullopt : std::optional(metadata),
+        &filtered
     );
-    if (includes_ack && queued_packet)
+    if (!accepted && !filtered)
+    {
+        if (!s.sent.empty())
+        {
+            s.skipped.insert(pn);
+        }
+        send_retry_at = clock::now() + micros(1000);
+        if constexpr (tracing)
+        {
+            if (log)
+            {
+                log->packet("packet_dropped", level, pn, size, {}, "internal_error", tuple, false, path_id);
+            }
+        }
+        return false;
+    }
+    // A caller's packet transform may deliberately discard a packet to simulate transit loss.
+    // It has no queue slot, and an ACK it carried still needs to go out.
+    if (filtered && (!content || purpose == packet_probe::mtu))
+    {
+        send_retry_at = clock::now() + micros(1000);
+        return false;
+    }
+    ++r.traffic.packets_sent;
+    r.traffic.bytes_sent += size;
+    sent_bytes += size;
+    if (on_candidate)
+    {
+        candidate->sent += size;
+    }
+    if (paced && accepted)
+    {
+        r.queued_bytes += size;
+    }
+    if (includes_ack && accepted)
     {
         s.ack_at = never;
         s.eliciting = 0;
     }
-    const bool marked = queued_packet && marking;
+    const bool marked = accepted && marking;
     if (marked)
     {
         sent_marked(path_id);
@@ -243,7 +335,7 @@ bool connection_state::send_packet(
     {
         if (log)
         {
-            if (queued_packet)
+            if (accepted)
             {
                 log->packet(
                     "packet_sent",
@@ -265,7 +357,7 @@ bool connection_state::send_packet(
     }
     if (purpose == packet_probe::mtu || (path_id && !content))
     {
-        return queued_packet;
+        return true;
     }
     if (content)
     {
@@ -281,7 +373,7 @@ bool connection_state::send_packet(
         {
             part->latest_packet = pn;
         }
-        s.sent.emplace(
+        auto inserted = s.sent.emplace(
             pn,
             sent_packet{
                 std::move(content),
@@ -294,7 +386,7 @@ bool connection_state::send_packet(
                 sent_phase,
                 tracing ? level : kind::initial,
                 on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
-                on_candidate ? candidate->id : active_route_id,
+                route_id,
                 marked
             }
         );
@@ -312,14 +404,16 @@ bool connection_state::send_packet(
             }
         }
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
+        const auto interval = pacing_interval(size, rate);
+        inserted.first->second.pacing_charge = interval;
         if (pacing_time != never)
         {
             r.next_send = pace_packet(r.next_send, pacing_time, size, rate);
         }
         else
         {
-            r.next_send =
-                std::max(r.next_send, now - micros(2 * base_mtu * 1000000 / rate)) + micros(size * 1000000 / rate);
+            r.next_send = std::max(r.next_send, now - std::chrono::nanoseconds(2 * base_mtu * nanos_per_second / rate))
+                          + interval;
         }
     }
     return true;
@@ -404,6 +498,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
                 );
             }
         }
+        ++send_generation;
         retry_id.assign(h.source.begin(), h.source.end());
         destination = retry_id;
         token.assign(h.token.begin(), h.token.end());
@@ -478,6 +573,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         owner->routes.erase(source);
         local_ids.clear();
         tls.reset();
+        ++send_generation;
         spaces = {};
         for (auto& level : keys)
         {
@@ -872,7 +968,8 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
     {
         // Once validated, return feedback on the same path so its RTT sample measures that route.
         const auto via = usable(route.path_id) ? route.path_id : selected_path;
-        send_on<tracing>(via, s.ack_frame(now, route.path_id));
+        s.ack_at =
+            send_on<tracing>(via, s.ack_frame(now, route.path_id), {}, packet_probe::none, route.path_id) ? never : now;
         return;
     }
     if (eliciting)
@@ -1139,8 +1236,10 @@ void connection_state::rotate()
     destination = it->second.id;
 }
 
-template bool connection_state::send_packet<false>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp);
-template bool connection_state::send_packet<true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp);
+template bool connection_state::send_packet<
+    false>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
+template bool connection_state::send_packet<
+    true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
 } // namespace pace::quic::native

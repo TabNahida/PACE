@@ -1,0 +1,5 @@
+Darwin 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:45:26 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8152 arm64
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+ef9b6c5adeaa11d63595139b5a370ba4b9afac35fc3f96c07a45ce8b7e28431e  build/p9-min-openssl/macosx/arm64/release/pace_quic_transport
+49e61a6685234986a2ea676bce54f57bf5271946b8c06bcc38a46afacb3b217c  build/p9-min-base/build/release/macosx/arm64/release/pace_quic_transport
+fd6fe7c073884ae3a85e11dec9ef7adc0ee81ac4947d4b6a8ddbfb122fc86502  build/p9-min-release/build/release/macosx/arm64/release/pace_quic_transport

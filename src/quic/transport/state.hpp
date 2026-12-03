@@ -38,17 +38,22 @@ constexpr std::uint32_t max_additional_paths = 8;
 constexpr std::size_t base_mtu = 1200, segment = 960, stream_window = std::size_t{256} * 1024,
                       connection_window = std::size_t{4} * 1024 * 1024;
 
-// Cap idle pacing credit at the initial congestion window. The congestion
-// controller separately limits total bytes in flight, including after a loss.
+constexpr std::size_t pacing_burst = 10 * base_mtu;
+constexpr std::uint64_t nanos_per_second = 1'000'000'000;
+
+inline std::chrono::nanoseconds pacing_interval(std::size_t size, std::uint64_t rate)
+{
+    const auto scaled = size * nanos_per_second;
+    return std::chrono::nanoseconds(scaled / rate + (scaled % rate != 0));
+}
+
+// The queued byte limit also bounds credit when the controller changes its rate.
 inline stamp pace_packet(stamp next, stamp now, std::size_t size, std::uint64_t rate)
 {
-    constexpr std::uint64_t burst = 10 * base_mtu;
-    constexpr std::uint64_t nanos_per_second = 1'000'000'000;
     rate = std::max<std::uint64_t>(1, rate);
     const auto credit =
-        std::chrono::nanoseconds((burst - std::min<std::uint64_t>(size, burst)) * nanos_per_second / rate);
-    const auto interval = std::chrono::nanoseconds(std::max<std::uint64_t>(1, size * nanos_per_second / rate));
-    return std::max(next, now - credit) + interval;
+        std::chrono::nanoseconds((pacing_burst - std::min(size, pacing_burst)) * nanos_per_second / rate);
+    return std::max(next, now - credit) + pacing_interval(size, rate);
 }
 
 enum class packet_probe
@@ -73,6 +78,8 @@ struct mtu_discovery
     std::optional<std::uint64_t> packet_number;
     std::size_t smallest_loss{};
     unsigned attempts{}, large_losses{};
+    bool locally_rejected{};
+    std::chrono::nanoseconds pacing_charge{};
     stamp due = never;
 };
 
@@ -192,6 +199,7 @@ struct sent_packet
     kind packet_type{};
     std::uint64_t send_order{}, route_id{};
     bool ect0{};
+    std::chrono::nanoseconds pacing_charge{};
 };
 
 /// Track ack-eliciting sends across all packet number spaces after the first RTT sample.
@@ -201,7 +209,8 @@ struct loss_history
     {
         pending,
         acknowledged,
-        lost
+        lost,
+        rejected
     };
 
     struct entry
@@ -225,6 +234,7 @@ struct packet_space
     std::map<std::uint64_t, std::uint64_t> received;
     std::map<std::uint64_t, sent_packet> sent;
     std::deque<item> pending;
+    std::set<std::uint64_t> skipped;
     std::uint64_t next{}, floor{}, rx_phase_start{}, rx_phase_floor{};
     std::optional<std::uint64_t> largest_ack;
     stamp ack_at = never, largest_time{}, last_sent{}, loss_at = never;
@@ -332,13 +342,15 @@ struct path_recovery
 
     std::uint64_t in_flight() const
     {
-        return flight + (pmtu.packet_number ? pmtu.target : 0);
+        return flight + (pmtu.packet_number && !pmtu.locally_rejected ? pmtu.target : 0);
     }
 
     loss_history history;
     std::uint64_t flight{}, delivered{};
     stamp last_delivery = clock::now(), last_delivery_sent = last_delivery, next_send{};
     micros srtt{333000}, variance{166500}, minimum = micros::max(), latest{333000};
+    std::size_t queued_bytes{};
+    bool batch_blocked{};
     unsigned backoff{};
     bool backup{}, local_backup{};
     std::optional<std::size_t> qlog_tuple;
@@ -359,15 +371,27 @@ struct multipath_route
     bool abandoned{};
 };
 
+struct queued_packet
+{
+    kind level{};
+    std::uint64_t number{}, generation{}, route_id{};
+    std::size_t size{};
+    std::optional<std::uint32_t> ack_path;
+    packet_probe purpose{};
+    bool paced{}, candidate{};
+};
+
 struct outgoing_packet
 {
-    socket_binding socket;
+    // The primary binding is owned by the engine for the lifetime of its writer.
+    std::optional<socket_binding> via;
     udp::endpoint peer;
-    udp::packet_info source;
+    std::optional<udp::packet_info> source;
     buffer data;
     bool candidate_path, ect0, path_mtu_limited;
     std::weak_ptr<connection_state> connection;
     std::uint32_t path_id;
+    std::optional<queued_packet> quic;
 };
 
 struct engine : std::enable_shared_from_this<engine>
@@ -384,7 +408,10 @@ struct engine : std::enable_shared_from_this<engine>
     std::map<buffer, std::shared_ptr<terminal_route>> terminal;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
     std::deque<std::shared_ptr<connection_state>> pending;
+    static constexpr std::size_t output_limit = 4096;
     std::deque<outgoing_packet> output;
+    std::vector<std::weak_ptr<connection_state>> output_waiters;
+    void output_available();
     tls::ticket_keys tokens{std::chrono::seconds(30)};
     std::array<std::uint8_t, 32> reset_key{};
     std::size_t cid_length{};
@@ -413,7 +440,9 @@ struct engine : std::enable_shared_from_this<engine>
         std::weak_ptr<connection_state> connection = {},
         std::uint32_t path_id = 0,
         const udp::packet_info* source = nullptr,
-        bool path_mtu_limited = false
+        bool path_mtu_limited = false,
+        const std::optional<queued_packet>& quic = {},
+        bool* filtered = nullptr
     );
     template <bool tracing>
     void receive(
@@ -484,7 +513,13 @@ struct connection_state
     void retire_data_path(std::uint32_t id, std::string_view reason);
     void evacuate(std::uint32_t id);
     template <bool tracing>
-    bool send_on(std::uint32_t id, bytes payload, item content = {}, packet_probe purpose = packet_probe::none);
+    bool send_on(
+        std::uint32_t id,
+        bytes payload,
+        item content = {},
+        packet_probe purpose = packet_probe::none,
+        std::optional<std::uint32_t> ack_path = {}
+    );
 
     bool multipath() const
     {
@@ -506,6 +541,11 @@ struct connection_state
     const socket_binding& primary_port() const
     {
         return using_preferred_port && owner->preferred_port ? *owner->preferred_port : owner->port;
+    }
+
+    const udp::packet_info* primary_source(const socket_binding& socket) const
+    {
+        return !local_source.local_address.empty() && socket.state == owner->port.state ? &local_source : nullptr;
     }
 
     bool active(path_view r) const
@@ -546,7 +586,7 @@ struct connection_state
     void set_ecn(std::uint32_t id, ecn_state, std::string_view);
     micros ecn_trial_duration(std::uint32_t id) const;
     void check_ecn_timer(std::uint32_t id, stamp);
-    bool mark_ecn(std::uint32_t id);
+    bool mark_ecn(std::uint32_t id, const socket_binding&);
     void sent_marked(std::uint32_t id = 0);
     void validate_ecn(std::uint32_t id, packet_space&, const wire::frame&, stamp);
     void start_mtu(std::uint32_t id = 0, bool same_path = false, bool base_validated = false);
@@ -611,12 +651,17 @@ struct connection_state
     std::uint64_t total_received{};
     receive_window window{connection_window, connection_window};
     stamp idle_since = clock::now(), expiry = never;
-    unsigned probe_budget{};
+    std::uint64_t send_generation{};
+    bool output_blocked{};
+    stamp send_retry_at = never;
+    void output_finished(const queued_packet&, std::uint32_t id, bool rejected, bool too_large);
     std::uint64_t received_bytes{}, sent_bytes{};
     bool open = true, queued{}, address_valid{}, connected{}, confirmed{}, early_sent{}, parameters_set{},
          authenticated_packet{};
     bool connecting{}, opening{}, accepting{}, idle_restart{}, sent_phase{}, received_phase{}, phase_acked{}, closing{};
     std::uint64_t tx_generation_count{};
+    std::array<std::uint8_t, 8> fixed_bit_random{};
+    unsigned fixed_bit_remaining{};
     buffer tx_secret, rx_secret, next_secret;
     std::optional<wire::protection> previous_rx, next_rx;
     stamp previous_expiry = never, early_expiry = never;
@@ -680,7 +725,8 @@ struct connection_state
         const path_view* probe = nullptr,
         bytes probe_cid = {},
         packet_probe purpose = packet_probe::none,
-        stamp pacing_time = never
+        stamp pacing_time = never,
+        std::optional<std::uint32_t> ack_path = {}
     );
     item enqueue(
         kind,

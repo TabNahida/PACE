@@ -72,7 +72,7 @@ void connection_state::check_ecn_timer(std::uint32_t id, stamp now)
     }
 }
 
-bool connection_state::mark_ecn(std::uint32_t id)
+bool connection_state::mark_ecn(std::uint32_t id, const socket_binding& port)
 {
     auto& r = recovery_for(id);
     if (r.ecn == ecn_state::idle)
@@ -83,7 +83,6 @@ bool connection_state::mark_ecn(std::uint32_t id)
     {
         return false;
     }
-    const auto& port = route_for(id).socket;
     if (!port.can_mark(port.state.get()))
     {
         set_ecn(id, ecn_state::failed, "socket_ecn_unavailable");

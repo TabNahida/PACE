@@ -313,6 +313,20 @@ void stream_buffer::acknowledge(std::uint64_t offset, std::size_t length)
     acknowledged_ranges.emplace_hint(next, offset, end);
 }
 
+namespace
+{
+buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin)
+{
+    buffer payload;
+    payload.reserve(stream_frame_budget + data.size());
+    wire::varint(payload, fin ? 15U : 14U);
+    wire::varint(payload, id);
+    wire::varint(payload, offset);
+    wire::vector(payload, data);
+    return payload;
+}
+} // namespace
+
 void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind level)
 {
     auto& pending = space(level).pending;
@@ -329,9 +343,7 @@ void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind 
             return;
         }
     }
-    auto payload = control({fin ? 15U : 14U, s.id, s.total});
-    wire::vector(payload, data);
-    enqueue(level, std::move(payload), streams.at(s.id), data.size(), fin, s.total);
+    enqueue(level, stream_payload(s.id, s.total, data, fin), streams.at(s.id), data.size(), fin, s.total);
     s.total += data.size();
     total_sent += data.size();
     buffered_send += data.size();
@@ -369,8 +381,7 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
         const auto begin = end - length;
         const auto offset = frame.offset + begin;
         const bool fin = frame.fin && end == frame.data.size();
-        auto payload = control({fin ? 15U : 14U, frame.id, offset});
-        wire::vector(payload, frame.data.subspan(begin, length));
+        auto payload = stream_payload(frame.id, offset, frame.data.subspan(begin, length), fin);
         s.pending.push_front(
             std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin})
         );

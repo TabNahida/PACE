@@ -94,8 +94,7 @@ path_view connection_state::route_for(std::uint32_t id) const
     if (!id)
     {
         const auto& socket = primary_port();
-        const bool pinned = !local_source.local_address.empty() && socket.state == owner->port.state;
-        return {socket, peer, 0, 0, pinned ? &local_source : nullptr};
+        return {socket, peer, 0, 0, primary_source(socket)};
     }
     const auto& v = paths.at(id).validation;
     return {v.socket, v.peer, 0, id, v.source.local_address.empty() ? nullptr : &v.source};
@@ -128,7 +127,7 @@ sched::path_candidate connection_state::select_path(std::size_t budget, stamp no
         const auto& cc = controller_for(id);
         const auto packet_bytes = std::min(budget, send_mtu(id));
         auto ready = r.next_send <= now ? stamp{} : r.next_send;
-        if (budget && r.in_flight() + packet_bytes > cc.window(cc.controller))
+        if (budget && (r.batch_blocked || r.in_flight() + packet_bytes > cc.window(cc.controller)))
         {
             ready = never;
         }

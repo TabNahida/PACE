@@ -3,8 +3,9 @@
 [简体中文](README.zh.md)
 
 The release anchor is PACE v0.6.1 (`3ea97405948ed3e52a9c7a80cb3dc2eb6c3f027d`) with ngtcp2 1.26.0.
-The native parent is `9acc2e27ffb67687bd04ff2fc2e5d9846199393b`. The candidate adds the pacing changes
-in this patch. The hosts were the Debian 13 KVM guest with 16 Xeon E5-2683 v4 vCPUs and 31 GiB RAM
+The original native comparison measured `9acc2e27ffb67687bd04ff2fc2e5d9846199393b` and the
+paced-burst commit `e61883658297430b2d0f67084ec742e562787087`. The send-path follow-up is reported
+separately below. The hosts were the Debian 13 KVM guest with 16 Xeon E5-2683 v4 vCPUs and 31 GiB RAM
 (GCC 14.2, Linux 7.3.4), and the Apple M6 arm64 Mac (Apple Clang 21). Both QUIC comparisons used
 release builds with OpenSSL. [Linux binaries and tool versions](raw/linux/builds.txt) · [macOS binary hashes](raw/macos/binaries.sha256)
 
@@ -39,6 +40,34 @@ overlapped. The nine-trial confirmation on the shipping code reported lower p99 
 The broader prototype applied the new accounting to single packets as well. In the same 25-trial
 session its p99 was 90.3 µs for single datagrams and 98.0 µs with offload. The candidate uses the
 previous pacing calculation for a lone queued frame. [Latency screening](raw/linux/scoped-latency.jsonl)
+
+## Paced send follow-up
+
+Three revisions moved accounting to socket handoff. That design was dropped after successive reviews
+found new defects in write retries, packet-number history, and path retirement. This follow-up starts
+from `e618836` and retains its asynchronous writer. It limits the protected 1-RTT data awaiting UDP
+on each path, checks final packet sizes, and releases recovery credit after a definitive local rejection.
+
+The same bulk and 64-byte latency workloads were run against freshly built OpenSSL release binaries.
+Each comparison alternated the variant order over nine trials. The throughput gate uses the median
+of the per-trial throughput ratios against `e618836`. The Linux offload median also has to reach the
+same-session v0.6.1 median.
+
+| Host and build | Bulk MiB/s (min–max) | RTT p50 µs (min–max) | RTT p99 µs (min–max) |
+|:--|--:|--:|--:|
+| Linux epoll, v0.6.1 | 114.4 (110.0–119.4) | 51.0 (49.4–59.0) | 115.2 (107.3–125.1) |
+| Linux single, e618836 | 97.7 (94.9–99.4) | 52.8 (47.0–54.0) | 92.5 (86.8–105.4) |
+| Linux single, follow-up | 101.7 (88.0–106.5) | 41.0 (38.5–45.6) | 83.5 (79.0–97.7) |
+| Linux offload, e618836 | 119.0 (114.5–123.8) | 55.1 (49.3–57.1) | 100.1 (88.5–109.3) |
+| Linux offload, follow-up | 129.8 (117.1–142.1) | 45.6 (42.9–50.0) | 97.0 (84.7–102.8) |
+| macOS, v0.6.1 | 216.9 (209.7–217.9) | 52.1 (51.8–53.4) | 76.0 (68.0–82.8) |
+| macOS, e618836 | 238.7 (229.9–241.5) | 61.3 (61.3–62.7) | 74.7 (73.3–112.0) |
+| macOS, follow-up | 229.7 (216.4–234.5) | 61.3 (61.3–62.7) | 82.8 (73.3–108.0) |
+
+The median paired throughput ratios were 1.041 for Linux single, 1.078 for Linux offload, and 0.962 for macOS.
+All three cleared 0.95, and the Linux offload median reached 129.8 MiB/s against the release's 114.4 MiB/s.
+The macOS p99 rose from 74.7 to 82.8 µs.
+[Linux raw trials](raw/paced-send/linux.jsonl) · [macOS raw trials](raw/paced-send/macos.jsonl) · [Linux builds](raw/paced-send/linux-builds.txt) · [macOS builds](raw/paced-send/macos-builds.txt)
 
 ## Linux profiles and packet counts
 
@@ -137,7 +166,12 @@ fixed. The sweep did not isolate an individual HTTP function. [Paired proxy tria
 
 ## Reproduce
 
-Build three copies, the v0.6.1 archive, the native parent, and the candidate. Use the release
+For the follow-up, build the v0.6.1 archive, `e618836`, and the follow-up source using the settings
+below. Pass `e618836` as the parent and the follow-up as the candidate in the alternating driver.
+On macOS use the three source and binary pairs without mode fields. Add `--workload bulk` and
+`--workload latency` to run separate alternating blocks.
+
+For the original comparison, build the v0.6.1 archive, `9acc2e2`, and `e618836`. Use the release
 configuration with `--tls=y --dns=y --quic=y --http2=y --http3=y --protocol_benchmarks=y`, and
 `--uring=y` on Linux. Add `--quic_backend=ngtcp2` to the release-tag build. The
 [macOS adapter](macos-v0.6.1.patch) enables the old probe and changes its RSS reporting on

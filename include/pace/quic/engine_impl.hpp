@@ -112,6 +112,42 @@ struct engine_access
                 }
             }
 
+            task<std::size_t> send_with_info(
+                std::span<const std::byte> data,
+                udp::endpoint to,
+                bool marked,
+                bool sourced,
+                const udp::packet_info* source
+            )
+            {
+                if constexpr (send_ancillary)
+                {
+                    udp::packet_info info;
+                    if (marked)
+                    {
+                        info.ecn = 2;
+                    }
+                    if (sourced)
+                    {
+                        info.local_address = source->local_address;
+                    }
+                    try
+                    {
+                        co_return co_await socket.send_to(data, to, std::move(info));
+                    }
+                    catch (const std::system_error& e)
+                    {
+                        if (!unsupported(e) && e.code() != std::errc::invalid_argument)
+                        {
+                            throw;
+                        }
+                        mark = mark && !marked;
+                        choose_source = choose_source && !sourced;
+                    }
+                }
+                co_return co_await socket.send_to(data, std::move(to));
+            }
+
             task<std::size_t> send(
                 std::span<const std::byte> data,
                 udp::endpoint to,
@@ -125,31 +161,10 @@ struct engine_access
                     const bool sourced = source && !source->local_address.empty() && choose_source;
                     if (marked || sourced)
                     {
-                        udp::packet_info info;
-                        if (marked)
-                        {
-                            info.ecn = 2;
-                        }
-                        if (sourced)
-                        {
-                            info.local_address = source->local_address;
-                        }
-                        try
-                        {
-                            co_return co_await socket.send_to(data, to, std::move(info));
-                        }
-                        catch (const std::system_error& e)
-                        {
-                            if (!unsupported(e) && e.code() != std::errc::invalid_argument)
-                            {
-                                throw;
-                            }
-                            mark = mark && !marked;
-                            choose_source = choose_source && !sourced;
-                        }
+                        return send_with_info(data, std::move(to), marked, sourced, source);
                     }
                 }
-                co_return co_await socket.send_to(data, std::move(to));
+                return socket.send_to(data, std::move(to));
             }
 
             [[no_unique_address]] typename P::packet_transform transform;

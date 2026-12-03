@@ -1,4 +1,7 @@
 #include "net/udp_batch.hpp"
+#if defined(_WIN32)
+#include <winsock2.h>
+#endif
 #include "quic/transport/state.hpp"
 #include "tls/wire.hpp"
 
@@ -157,62 +160,96 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
     }
 }
 
-bool outgoing_live(const engine& owner, const outgoing_packet& packet)
+bool outgoing_live(const engine& owner, const outgoing_packet& packet, const socket_binding& socket)
 {
     if (auto c = packet.connection.lock())
     {
         const bool active = packet.path_id ? !c->paths.at(packet.path_id).abandoned : !c->zero_abandoned;
-        // Loss recovery still owns the frames and can fit them to the reduced MTU.
-        return owner.holds(packet.socket) && active
+        const bool current = !packet.quic || (c->open && packet.quic->generation == c->send_generation);
+        return owner.holds(socket) && active && current
                && (!packet.path_mtu_limited || packet.data.size() <= c->send_mtu(packet.path_id));
     }
-    return owner.holds(packet.socket);
+    return !packet.quic && owner.holds(socket);
+}
+
+void finish_output(const outgoing_packet& packet, bool rejected = false, bool too_large = false)
+{
+    if (packet.quic)
+    {
+        if (auto c = packet.connection.lock())
+        {
+            c->output_finished(*packet.quic, packet.path_id, rejected, too_large);
+        }
+    }
+}
+
+task<std::size_t> send_one(const socket_binding& socket, outgoing_packet& packet)
+{
+    return socket.send(
+        socket.state.get(),
+        std::as_bytes(std::span(packet.data)),
+        std::move(packet.peer),
+        packet.ect0,
+        packet.source ? &*packet.source : nullptr
+    );
+}
+
+bool message_too_large(const std::error_code& error)
+{
+#if defined(_WIN32)
+    if (error == std::error_code(WSAEMSGSIZE, std::system_category()))
+    {
+        return true;
+    }
+#endif
+    return error == std::errc::message_size;
 }
 
 #if defined(__linux__)
 std::size_t send_batch(engine& owner, udp::batch_mode mode)
 {
     const auto& first = owner.output.front();
-    if (!first.socket.native_udp || owner.output.size() < 2 || !outgoing_live(owner, first))
+    const auto& socket = first.via ? *first.via : owner.port;
+    if (!socket.native_udp || owner.output.size() < 2 || !outgoing_live(owner, first, socket))
     {
         return 0;
     }
     std::array<udp::batch_output, udp::native_batch_size> batch{};
+    const auto source_address = [](const outgoing_packet& packet) -> std::string_view
+    { return packet.source ? std::string_view(packet.source->local_address) : std::string_view{}; };
+    const auto first_source = source_address(first);
     std::size_t count = 0, segments = 0;
     for (const auto& packet : owner.output)
     {
-        if (count == batch.size() || packet.socket.state != first.socket.state || !outgoing_live(owner, packet))
+        const auto& binding = packet.via ? *packet.via : owner.port;
+        if (count == batch.size() || binding.state != socket.state || !outgoing_live(owner, packet, binding))
         {
             break;
         }
-        const bool marked = packet.ect0 && packet.socket.can_mark(packet.socket.state.get());
+        const bool marked = packet.ect0 && binding.can_mark(binding.state.get());
         if (mode == udp::batch_mode::offload && segments == count && packet.path_mtu_limited && !first.data.empty()
             && packet.data.size() == first.data.size() && (count + 1) * first.data.size() <= 65507
-            && same_endpoint(first.peer, packet.peer) && first.source.local_address == packet.source.local_address
+            && same_endpoint(first.peer, packet.peer) && first_source == source_address(packet)
             && first.ect0 == packet.ect0)
         {
             ++segments;
         }
-        batch[count++] = {
-            std::as_bytes(std::span(packet.data)),
-            &packet.peer,
-            packet.source.local_address.empty() ? nullptr : &packet.source,
-            marked
-        };
+        batch[count++] =
+            {std::as_bytes(std::span(packet.data)), &packet.peer, packet.source ? &*packet.source : nullptr, marked};
     }
     try
     {
         if (segments > 1)
         {
             if (const auto sent =
-                    udp::batch_access::try_send(*first.socket.native_udp, std::span(batch).first(segments), true))
+                    udp::batch_access::try_send(*socket.native_udp, std::span(batch).first(segments), true))
             {
                 return sent;
             }
         }
         if (count > 1)
         {
-            return udp::batch_access::try_send(*first.socket.native_udp, std::span(batch).first(count), false);
+            return udp::batch_access::try_send(*socket.native_udp, std::span(batch).first(count), false);
         }
     }
     catch (const std::system_error&)
@@ -237,7 +274,23 @@ task<void> send_packets(std::shared_ptr<engine> owner)
             const auto count = send_batch(*owner, mode);
             if (count)
             {
-                owner->output.erase(owner->output.begin(), owner->output.begin() + static_cast<std::ptrdiff_t>(count));
+                for (std::size_t i = 0; i < count && owner->open; ++i)
+                {
+                    // Completing a Handshake write can emit a trace event that closes the engine.
+                    auto& packet = owner->output.front();
+                    auto metadata = packet.quic;
+                    auto connection = std::move(packet.connection);
+                    const auto id = packet.path_id;
+                    owner->output.pop_front();
+                    if (metadata)
+                    {
+                        if (auto c = connection.lock())
+                        {
+                            c->output_finished(*metadata, id, false, false);
+                        }
+                    }
+                }
+                owner->output_available();
                 sent_since_yield += count;
                 if (sent_since_yield >= 64)
                 {
@@ -248,32 +301,32 @@ task<void> send_packets(std::shared_ptr<engine> owner)
             }
         }
 #endif
-        const bool live = outgoing_live(*owner, owner->output.front());
-        auto [socket, peer, source, packet, candidate_path, ect0, path_mtu_limited, weak, path_id] =
-            std::move(owner->output.front());
+        auto packet = std::move(owner->output.front());
         owner->output.pop_front();
-        if (!live)
+        owner->output_available();
+        const auto& socket = packet.via ? *packet.via : owner->port;
+        if (!outgoing_live(*owner, packet, socket))
         {
+            finish_output(packet, true);
             continue;
         }
         try
         {
-            co_await socket.send(
-                socket.state.get(),
-                std::as_bytes(std::span(packet)),
-                std::move(peer),
-                ect0,
-                source.local_address.empty() ? nullptr : &source
-            );
+            co_await send_one(socket, packet);
+            finish_output(packet);
         }
         catch (const std::system_error& error)
         {
-            // A DF datagram that exceeded the interface limit is a per-packet loss.
-            if (error.code() == std::errc::message_size)
+            const bool too_large = message_too_large(error.code());
+            finish_output(packet, true, too_large);
+            if (too_large)
             {
                 continue;
             }
-            if (auto c = weak.lock(); c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned))
+            const auto path_id = packet.path_id;
+            const auto candidate_path = packet.candidate_path;
+            if (auto c = packet.connection.lock();
+                c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned))
             {
                 if (c->open && (path_id || !candidate_path))
                 {
@@ -281,8 +334,8 @@ task<void> send_packets(std::shared_ptr<engine> owner)
                 }
                 continue;
             }
-            // A server's port is shared: one unreachable peer must not stop the others. Its
-            // failed packets count as lost, and a broken socket also fails its receive loop.
+            // One unreachable peer must not stop a shared server port.
+            // A broken server socket also fails its receive loop.
             if (!candidate_path && socket.state == owner->port.state && owner->config->mode == role::client)
             {
                 owner->close();
@@ -478,6 +531,7 @@ void engine::close()
     reset_routes.clear();
     pending.clear();
     output.clear();
+    output_waiters.clear();
 }
 
 bool engine::send(
@@ -489,30 +543,59 @@ bool engine::send(
     std::weak_ptr<connection_state> connection,
     std::uint32_t path_id,
     const udp::packet_info* source,
-    bool path_mtu_limited
+    bool path_mtu_limited,
+    const std::optional<queued_packet>& quic,
+    bool* filtered
 )
 {
     const auto& socket = via ? *via : port;
-    if (!open || io.stopped() || output.size() >= 4096 || !socket.encode(socket.state.get(), data))
+    if (!open || io.stopped() || output.size() >= output_limit)
     {
         return false;
     }
+    if (!socket.encode(socket.state.get(), data))
+    {
+        if (filtered)
+        {
+            *filtered = true;
+        }
+        return false;
+    }
     output.push_back(
-        {socket,
+        {&socket == &port ? std::nullopt : std::optional(socket),
          std::move(to),
-         source ? *source : udp::packet_info{},
+         source && !source->local_address.empty() ? std::optional(*source) : std::nullopt,
          std::move(data),
          candidate_path,
          ect0,
          path_mtu_limited,
          std::move(connection),
-         path_id}
+         path_id,
+         quic}
     );
     if (!std::exchange(writing, true))
     {
         io.spawn(send_packets(shared_from_this()));
     }
     return true;
+}
+
+void engine::output_available()
+{
+    if (output_waiters.empty())
+    {
+        return;
+    }
+    auto waiters = std::move(output_waiters);
+    output_waiters.clear();
+    for (const auto& weak : waiters)
+    {
+        if (auto c = weak.lock())
+        {
+            c->output_blocked = false;
+            c->schedule();
+        }
+    }
 }
 
 buffer token_cache::take_token(const cache_key& key)

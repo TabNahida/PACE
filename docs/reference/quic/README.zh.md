@@ -1,4 +1,4 @@
-<!-- source-hash: 124e2465ec58 -->
+<!-- source-hash: 9f762ce2fa39 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -46,8 +46,10 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 默认策略为 CUBIC、恒等包变换、PACE UDP 套接字、随机定长 CID、地址验证与最小 RTT 多路径调度，并关闭跟踪。
 自定义拥塞控制器满足 `cc::controller`。回调的 `cc::sample` 包含字节数、发送与反馈时间、RTT、以字节每秒计的交付速率、ECN 计数和应用受限标志。
 `congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。主路径有多个 1-RTT 帧排队时，
-发送节奏控制最多可累积一个初始拥塞窗口的额度。每次受节奏控制的发送还必须受当前拥塞窗口限制。NewReno 对应 `cc::new_reno`。
-在确定性测试中，向 `testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
+节奏控制可积累最多 12,000 字节的发送额度。每条路径最多有 12,000 字节已保护的 1-RTT 数据等待 UDP 发送，
+其中包括正在进行的写入。普通数据包连同搭载的 ACK 必须满足当前拥塞窗口。PTO 到期时，丢包恢复选中的探测包
+可超出窗口。发送队列已满时，帧继续等待发送。如果写入器因 MTU 拒绝数据包，传输层释放其在途额度，并将其中
+的可靠帧重新排队组包。可选用 `cc::new_reno`。在确定性的传输测试中，`testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
 `receive(now)` 按到达顺序取出已到期的包。
 
 客户端可在 TLS 配置后传入包变换对象，服务端可在 TLS 配置和 CID 生成器后传入。使用应用持有的 UDP

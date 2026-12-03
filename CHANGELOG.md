@@ -12,12 +12,14 @@
 - Protect QUIC packets in a single buffer in the normal transport path and reduce TLS key derivation overhead.
 - Preserve QUIC migration credit when packet construction or protection fails.
 - Allow QUIC's pacer to accumulate up to one initial congestion window of send credit, reducing scheduling overhead on bulk streams.
+- Bound queued QUIC 1-RTT packets to 12,000 bytes per path during UDP stalls, check congestion against
+  the protected size including ACKs, and limit PTO exemptions to the selected probes.
 - Enable the QUIC transport benchmark on macOS and run the HTTP gateway benchmark from exported source trees.
 
 - Use Linux io_uring socket completions for TCP and UDP, with multishot accepts where supported, operation-level readiness fallback, and epoll when ring setup fails.
 - Use overlapped socket I/O on the Windows IOCP backend. Complete cancellations before releasing socket buffers.
 - Batch native Linux QUIC datagrams and use UDP segmentation and coalescing when supported.
-- Recheck the path MTU when dequeuing QUIC datagrams and leave oversized packets to loss recovery.
+- Release in-flight credit and repacketize reliable QUIC frames when the writer rejects a datagram locally.
 - Use Linux splice for plain HTTP/1 upgrade tunnels and unthrottled SOCKS5 TCP relays.
 - Preserve ciphertext when a read over a plain SOCKS5 tunnel is cancelled, and switch Linux splice relays to copying at TCP urgent marks.
 - Keep pending socket requests alive through shutdown and report lost io_uring completions. Reject inherited io_uring contexts after `fork()`.

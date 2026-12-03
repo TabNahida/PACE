@@ -52,9 +52,13 @@ endpoint validation, minimum-RTT multipath scheduling, and disabled tracing. A c
 satisfies `cc::controller`. Its callbacks receive a `cc::sample` with byte counts, transmission and
 feedback times, RTTs, delivery rate in bytes per second, ECN counters and the application-limited flag.
 `congestion_window()` returns bytes and `pacing_rate()` returns bytes per second. When multiple 1-RTT frames
-are queued on the primary path, the pacer can accumulate send credit for up to one initial congestion
-window. Every paced send must also fit the controller's current window. NewReno is available as
-`cc::new_reno`. For deterministic transport tests, `testing::simulator::send` takes a logical time,
+are queued on the primary path, the pacer can accumulate up to 12,000 bytes of send credit. Each path
+can have up to 12,000 bytes of protected 1-RTT data awaiting UDP, including an active write. A normal
+data packet must fit the current congestion window with any bundled ACK. A PTO probe can exceed
+that window for the packet selected by recovery. When the local queue is full, frames stay pending.
+If the writer rejects a packet because of the MTU, the transport releases its in-flight credit and
+queues its reliable frames for repacketization. NewReno is available as `cc::new_reno`. For deterministic
+transport tests, `testing::simulator::send` takes a logical time,
 an owned packet and an optional transit delay. Pass `std::nullopt` to drop a packet and call `receive(now)`
 to collect due packets in delivery order.
 

@@ -43,7 +43,8 @@ stamp connection_state::mtu_deadline(std::uint32_t id) const
 {
     const auto& r = recovery_for(id);
     const auto& mtu = r.pmtu;
-    if (!usable(id) || !confirmed || closing || (!id && candidate) || mtu.state == phase::idle || mtu.due == never)
+    if (!usable(id) || !confirmed || closing || (!id && candidate) || mtu.state == phase::idle || mtu.due == never
+        || output_blocked || (send_retry_at != never && send_retry_at > clock::now()) || r.batch_blocked)
     {
         return never;
     }
@@ -85,7 +86,7 @@ static void next_mtu(mtu_discovery& mtu, stamp now)
 void connection_state::ack_mtu(std::uint32_t id, const wire::frame& ack, stamp now)
 {
     auto& mtu = recovery_for(id).pmtu;
-    if (!mtu.packet_number
+    if (!mtu.packet_number || mtu.locally_rejected
         || std::ranges::none_of(
             ack.ranges,
             [&](const auto& r) { return r.first <= *mtu.packet_number && *mtu.packet_number <= r.last; }
@@ -137,9 +138,26 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
             const auto route = route_for(id);
             const auto& port = route.socket;
             const auto tuple = log->assign_tuple(port.local(port.state.get()), route.peer);
-            log->packet("packet_lost", kind::application, mtu.packet_number, 0, {}, "time_threshold", tuple, true, id);
+            if (!mtu.locally_rejected)
+            {
+                log->packet(
+                    "packet_lost",
+                    kind::application,
+                    mtu.packet_number,
+                    0,
+                    {},
+                    "time_threshold",
+                    tuple,
+                    true,
+                    id
+                );
+            }
         }
-        ++r.traffic.packets_lost;
+        if (!mtu.locally_rejected)
+        {
+            ++r.traffic.packets_lost;
+        }
+        mtu.locally_rejected = false;
         mtu.packet_number.reset();
         if constexpr (tracing)
         {
@@ -192,7 +210,8 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
     mtu.due = now + std::max(micros(std::chrono::seconds(1)), 3 * pto(true, id));
     const auto& binding = controller_for(id);
     const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
-    r.next_send = now + micros(mtu.target * 1000000 / rate);
+    mtu.pacing_charge = pacing_interval(mtu.target, rate);
+    r.next_send = now + mtu.pacing_charge;
 }
 
 template void connection_state::probe_mtu<true>(std::uint32_t, stamp);
