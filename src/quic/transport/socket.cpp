@@ -187,7 +187,8 @@ bool outgoing_live(
         if (!c->open || quic.generation != c->send_generation
             || (quic.level == kind::initial && !c->key(kind::initial).tx)
             || (!id && quic.level == kind::application && quic.purpose != packet_probe::validation
-                && (quic.route_id != c->output_route_id() || (quic.candidate && !c->candidate)))
+                && (quic.route_id != c->output_route_id()
+                    || (quic.candidate && (!c->candidate || quic.route_id != c->candidate->id))))
             || (quic.purpose == packet_probe::mtu && c->recovery_for(id).pmtu.packet_number != quic.number))
         {
             return false;

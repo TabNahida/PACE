@@ -625,13 +625,17 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
   Use `PACE_QUIC_UDP=mmsg` for only batching or `PACE_QUIC_UDP=single` for per-datagram I/O.
   Library callbacks never resume application code directly: continuations are queued on the context.
 - Route changes invalidate unsubmitted data for the previous route and requeue its reliable frames. Queue
-  backpressure follows the new route. Pending path validation responses keep their original tuple while its
-  UDP binding remains open. Loss recovery excludes packets that still await submission.
-- Initial CRYPTO fragments fit a 1,200-byte UDP payload including the Retry token. Repeated local size errors
-  at that limit fail the handshake. A Version Negotiation restart discards deferred PTO probes from the previous attempt.
+  backpressure follows the new route. Reliable data queued for a candidate is repacketized after activation.
+  Pending path validation responses keep their original tuple while its UDP binding remains open. Loss recovery
+  skips packets awaiting submission and rechecks the deadline at submission if a newer packet was acknowledged first.
+- Initial CRYPTO fragments and standalone ACKs fit a 1,200-byte UDP payload including the Retry token.
+  A standalone ACK omits the oldest ranges as needed. Repeated local size errors at that limit fail the
+  handshake. A Version Negotiation restart discards deferred PTO probes from the previous attempt.
 - Path MTU discovery starts an attempt when the writer submits its probe. A definitive local size error
   immediately narrows the search, while congestion-blocked probes return to the scheduler. QUIC keeps a bounded
   history of recent local packet-number gaps and uses the known portion for packet-threshold loss detection.
+  An ACK that covers pruned history can still settle verified sends. ECN validation requires known history
+  for every range in the ACK.
 
 ## Lifetime and ownership
 

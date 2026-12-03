@@ -53,6 +53,13 @@ std::size_t connection_state::pending_packet_size(kind level, const item& conten
     return level == kind::application ? std::min(size, send_mtu(0)) : size;
 }
 
+std::size_t connection_state::initial_payload_limit() const
+{
+    const auto header =
+        layout(kind::initial, destination.size(), source.size(), token.size(), base_mtu, false).size() - base_mtu;
+    return base_mtu - std::min(base_mtu, header);
+}
+
 void connection_state::fit_initial_frame(packet_space& s, const item& content)
 {
     if (content->data.front() != 6 || pending_packet_size(kind::initial, content) <= base_mtu)
@@ -62,14 +69,13 @@ void connection_state::fit_initial_frame(packet_space& s, const item& content)
     wire::reader frame{bytes(content->data).subspan(1)};
     const auto offset = frame.varint();
     const auto data = frame.vector();
-    const auto header =
-        layout(kind::initial, destination.size(), source.size(), token.size(), base_mtu, false).size() - base_mtu;
+    const auto limit = initial_payload_limit();
     const auto offset_size = 1 + wire::varint_width(offset);
-    if (header + offset_size + 1 >= base_mtu)
+    if (offset_size + 1 >= limit)
     {
         throw wire::error(0x10, "QUIC Initial token leaves no room for CRYPTO data");
     }
-    const auto room = base_mtu - header - offset_size;
+    const auto room = limit - offset_size;
     auto length = room - wire::varint_width(room);
     // A fragment at the varint boundary may have room for one more byte.
     length += length + 1 + wire::varint_width(length + 1) <= room;

@@ -152,7 +152,7 @@ bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
     return true;
 }
 
-buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id) const
+buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, std::size_t limit) const
 {
     auto it = received.rbegin();
     if (it == received.rend())
@@ -165,13 +165,31 @@ buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id) 
         path_id ? control({report ? wire::path_ack_ecn : wire::path_ack, *path_id}) : control({report ? 3U : 2U});
     wire::varint(result, it->second);
     wire::varint(result, static_cast<std::uint64_t>(delay) / 8);
-    wire::varint(result, received.size() - 1);
+    // At most 64 ranges are retained, so the additional range count takes one byte.
+    const auto range_count = result.size();
+    result.push_back(0);
     wire::varint(result, it->second - it->first);
+    const bool limited = limit != std::numeric_limits<std::size_t>::max();
+    std::size_t ecn_size = 0;
+    if (limited && report)
+    {
+        for (auto count : received_ecn)
+        {
+            ecn_size += wire::varint_width(count);
+        }
+    }
     auto previous = it->first;
     for (++it; it != received.rend(); ++it)
     {
-        wire::varint(result, previous - it->second - 2);
-        wire::varint(result, it->second - it->first);
+        const auto gap = previous - it->second - 2;
+        const auto length = it->second - it->first;
+        if (limited && result.size() + wire::varint_width(gap) + wire::varint_width(length) + ecn_size > limit)
+        {
+            break;
+        }
+        wire::varint(result, gap);
+        wire::varint(result, length);
+        ++result[range_count];
         previous = it->first;
     }
     if (report)
@@ -507,7 +525,17 @@ void connection_state::output_submitted(const queued_packet& packet, std::uint32
     if (packet.generation == send_generation)
     {
         auto& s = id ? application_space(id) : space(packet.level);
-        if (s.take_awaiting(packet.number) && packet.purpose == packet_probe::mtu)
+        if (!s.take_awaiting(packet.number))
+        {
+            return;
+        }
+        if (!s.sent.empty() && s.largest_ack && packet.number <= *s.largest_ack)
+        {
+            // A later packet can be acknowledged while this binding is still waiting.
+            s.loss_at = std::min(s.loss_at, clock::now());
+            schedule();
+        }
+        if (packet.purpose == packet_probe::mtu)
         {
             auto& mtu = recovery_for(id).pmtu;
             ++mtu.attempts;
@@ -793,7 +821,12 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
     const auto now = clock::now();
     if (level == kind::application)
     {
-        validate_ecn(id, s, f, now);
+        // Retained sends can still be settled, but pruned gaps cannot validate ECN feedback.
+        if (!s.skipped_floor
+            || std::ranges::all_of(f.ranges, [&](const auto& range) { return range.first >= s.skipped_floor; }))
+        {
+            validate_ecn(id, s, f, now);
+        }
         ack_mtu(id, f, now);
     }
     // An old ACK can still settle a retained send. Only advance loss detection
@@ -1083,7 +1116,8 @@ void connection_state::flush()
                     level,
                     s.ack_frame(
                         now,
-                        level == kind::application && multipath() ? std::optional<std::uint32_t>(0) : std::nullopt
+                        level == kind::application && multipath() ? std::optional<std::uint32_t>(0) : std::nullopt,
+                        level == kind::initial ? initial_payload_limit() : std::numeric_limits<std::size_t>::max()
                     ),
                     {},
                     nullptr,

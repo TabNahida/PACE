@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -253,7 +254,11 @@ struct packet_space
     void skip(std::uint64_t number);
     bool take_awaiting(std::uint64_t number);
     item outstanding_payload(kind level) const;
-    buffer ack_frame(stamp now, std::optional<std::uint32_t> path_id = {}) const;
+    buffer ack_frame(
+        stamp now,
+        std::optional<std::uint32_t> path_id = {},
+        std::size_t limit = std::numeric_limits<std::size_t>::max()
+    ) const;
 
     std::uint64_t expected() const
     {
@@ -647,6 +652,7 @@ struct connection_state
     std::size_t largest_send_mtu() const;
 
     std::size_t pending_packet_size(kind, const item&) const;
+    std::size_t initial_payload_limit() const;
     void fit_initial_frame(packet_space&, const item&);
     void select_pto(kind, std::uint32_t id, bool ping_only);
     template <bool tracing>

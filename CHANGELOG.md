@@ -35,6 +35,10 @@
 - Reset deferred QUIC PTO probes when Version Negotiation restarts the handshake.
 - Start QUIC path MTU probe attempts at submission and use definitive local size errors to narrow the search.
 - Bound QUIC packet-number gap history and release UDP queue wait registrations when connections stop.
+- Trim older QUIC Initial ACK ranges when a long Retry token leaves too little payload space.
+- Recheck QUIC loss deadlines at UDP submission when another binding delivered a newer packet first.
+- Cancel stale QUIC candidate writes after activation even when another candidate is already probing.
+- Ignore ECN feedback from QUIC ACKs that cover pruned packet-number history while settling verified sends.
 - Preserve completed HTTP/3 responses when stopping a CONNECT-UDP relay resets its HTTP/2 tunnel stream.
 - Share an application-owned UDP socket with QUIC using `quic::io::injected::share(socket)`. Both sources wait
   for the same send permit.
