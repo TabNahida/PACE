@@ -545,9 +545,16 @@ task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dro
         }
         else
         {
-            client = packet.sender;
-            if (!dropped_probe && packet.data.size() == 1252
-                && (static_cast<unsigned char>(packet.data.front()) & 0x80) == 0)
+            const bool long_header =
+                !packet.data.empty() && (static_cast<unsigned char>(packet.data.front()) & 0x80) != 0;
+            // Replies go to the client that last started a connection. The CONNECTION_CLOSE of the
+            // previous connection can arrive after the Initial of the next one and must not take
+            // the return path back.
+            if (long_header || !client)
+            {
+                client = packet.sender;
+            }
+            if (!dropped_probe && packet.data.size() == 1252 && !long_header)
             {
                 dropped_probe = true;
                 continue;
