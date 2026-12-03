@@ -5,6 +5,7 @@
 #include "support/pace_test.hpp"
 #include "support/tls_duplex.hpp"
 #include "tls/authentication.hpp"
+#include "tls/ech_client.hpp"
 #include "tls/record.hpp"
 
 #include <algorithm>
@@ -1416,6 +1417,27 @@ TEST_CASE("a ClientHello carries RFC 8701 GREASE in every list and avoids the 25
         CHECK(client.connected());
         CHECK(server.connected());
     }
+}
+
+TEST_CASE("a second outer ClientHello inserts the retry cookie before pre_shared_key")
+{
+    buffer extensions;
+    for (auto type : {std::uint16_t{51}, std::uint16_t{0xfe0d}, std::uint16_t{41}})
+    {
+        wire::extension(extensions, type, buffer{0});
+    }
+    buffer body{3, 3};
+    body.resize(2 + 32);
+    body.push_back(0); // Empty session ID.
+    wire::append(body, buffer{0, 2, 0x13, 0x01, 1, 0});
+    wire::vector(body, 2, extensions);
+    const auto retried = retry_outer_hello(body, buffer{0, 0}, buffer{7, 7});
+    std::vector<std::uint16_t> order;
+    for (std::size_t at = 2 + 32 + 1 + 4 + 2 + 2; at < retried.size(); at += 4 + u16(retried, at + 2))
+    {
+        order.push_back(u16(retried, at));
+    }
+    CHECK(order == std::vector<std::uint16_t>{51, 0xfe0d, 44, 41});
 }
 
 TEST_CASE("a HelloRetryRequest carries a cookie that the second ClientHello must echo")

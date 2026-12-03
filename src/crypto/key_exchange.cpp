@@ -227,6 +227,32 @@ secret_buffer key_exchange::finish(bytes server_share) const
     );
 }
 
+secret_buffer key_exchange::private_key() const
+{
+    auto* local = impl_->dh.get();
+    if (EVP_PKEY_id(local) != EVP_PKEY_EC)
+    {
+        std::size_t size{};
+        need(EVP_PKEY_get_raw_private_key(local, nullptr, &size) == 1);
+        secret_buffer output(size);
+        need(EVP_PKEY_get_raw_private_key(local, output.data(), &size) == 1 && size == output.size());
+        return output;
+    }
+    const auto width = static_cast<std::size_t>((EVP_PKEY_bits(local) + 7) / 8);
+#ifdef OPENSSL_IS_AWSLC
+    const auto* scalar = EC_KEY_get0_private_key(EVP_PKEY_get0_EC_KEY(local));
+    need(scalar != nullptr);
+#else
+    BIGNUM* raw = nullptr;
+    need(EVP_PKEY_get_bn_param(local, OSSL_PKEY_PARAM_PRIV_KEY, &raw) == 1);
+    const std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> owner(raw, BN_clear_free);
+    const auto* scalar = owner.get();
+#endif
+    secret_buffer output(width);
+    need(BN_bn2binpad(scalar, output.data(), static_cast<int>(width)) == static_cast<int>(width));
+    return output;
+}
+
 exchange_result key_exchange::accept(group named_group, bytes client_share)
 {
     auto dh = generate(named_group);

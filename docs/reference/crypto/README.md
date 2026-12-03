@@ -86,7 +86,9 @@ payload's public value, then pass the peer's public value to `finish(peer_share)
 All values retain leading zeroes. MODP derives and encodes its shared secret at fixed width. Its private
 exponent is wiped on release and uses OpenSSL's secure heap when the application enables it. The ECP wire
 values follow RFC 5903 and carry coordinates directly. Use a fresh exchange object for each handshake.
-The TLS `key_exchange` API uses its own `group` enum and encoding.
+The TLS `key_exchange` API uses its own `group` enum and encoding. Its `private_key()` returns the classical
+private key in a wiping buffer: the X25519 scalar (for `x25519_mlkem768`, its X25519 component) or the big-endian
+P-256 or P-384 scalar, padded to the field size.
 
 `ed25519_public(seed)` returns the 32-byte public key from a 32-byte Ed25519 seed.
 `ed25519_sign(seed, message)` returns a 64-byte detached signature.

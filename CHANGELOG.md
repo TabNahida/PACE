@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Let native TLS clients send a browser's ClientHello: `tls::config::fingerprint` takes a declarative
+  `tls::client_hello_template` (cipher suites, ordered extensions, GREASE positions, Chrome-style permutation),
+  checked against the configuration when the client starts. Add versioned presets in `tls::fingerprints`
+  (`chrome_155`, `chrome_133`, `chrome_131`, `firefox_148`, `safari_26_3`, `safari_16_0`, `ios_14`, `edge_106`)
+  and moving `chrome`, `edge`, `firefox` and `safari` aliases, with data from uTLS. Clients answer a server that
+  negotiates ALPS with their own settings, ignore solicited OCSP and certificate timestamp answers, and fail with
+  `handshake_failure` when a server picks an offered suite, group or signature scheme PACE does not implement.
+- Add `tls::config::finalize_client_hello`, called before each ClientHello enters the transcript. Its
+  `tls::client_hello_builder` can rewrite the random and the session ID and exposes the key shares, their
+  ephemeral private keys and the message with the session ID zeroed, for REALITY-style authentication.
+- Add `crypto::key_exchange::private_key()`.
+- Keep `pre_shared_key` last when a second outer ClientHello after a rejected ECH carries a retry cookie.
+
 - Let TLS leave the record layer at a record boundary: `tls::stream::read_record()` reads exactly one
   application-data record, and `tls::stream::detach()` returns the transport with every byte TLS has not processed.
   `tls::session` adds `receive_record()`, `session_output::consumed` and `detach()`.

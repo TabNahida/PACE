@@ -662,7 +662,19 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::client_hello_builder",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::client_hello_extension",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::client_hello_handoff",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::client_hello_template",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -714,7 +726,63 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::extension_type",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::chrome",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::chrome_131",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::chrome_133",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::chrome_155",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::edge",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::edge_106",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::firefox",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::firefox_148",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::ios_14",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::safari",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::safari_16_0",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::fingerprints::safari_26_3",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::forward_tls_record",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::grease",
           "requires": "PACE_HAS_TLS"
         },
         {

@@ -243,6 +243,28 @@ TEST_CASE("TLS key shares use uncompressed EC points and ML-KEM followed by X255
     CHECK_THROWS(key_exchange::accept(group::x25519, buffer(32)));
 }
 
+TEST_CASE("a TLS key share exports the classical private key that produced its offer")
+{
+    using namespace pace::crypto;
+    for (auto curve : {group::x25519, group::x25519_mlkem768, group::p256, group::p384})
+    {
+        CAPTURE(static_cast<unsigned>(curve));
+        key_exchange client(curve);
+        const auto offer = client.offer();
+        const auto local = client.private_key();
+        if (curve == group::x25519 || curve == group::x25519_mlkem768)
+        {
+            REQUIRE(local.size() == 32);
+            const auto derived = x25519_public(std::span<const std::uint8_t, 32>(local.data(), 32));
+            CHECK(std::equal(derived.begin(), derived.end(), offer.end() - 32));
+            continue;
+        }
+        CHECK(local.size() == (curve == group::p256 ? 32 : 48));
+        const auto server = key_exchange::accept(curve, offer);
+        CHECK(detail::ecdh_with_private_key(curve, local, server.share) == server.secret);
+    }
+}
+
 TEST_CASE("HPKE base recipient opens the first two RFC 9180 A.1.1 messages")
 {
     using namespace pace::crypto;

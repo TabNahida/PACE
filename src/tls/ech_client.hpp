@@ -1,6 +1,8 @@
 #pragma once
 #include <pace/tls/ech.hpp>
 
+#include <functional>
+
 namespace pace::tls
 {
 struct ech_parameters
@@ -16,12 +18,21 @@ struct ech_parameters
 std::optional<ech_parameters> select_ech(crypto::bytes encoded);
 crypto::buffer retry_outer_hello(crypto::bytes first, crypto::bytes key_shares, crypto::bytes cookie);
 crypto::buffer grease_ech(std::size_t inner_length);
+// A GREASE ECH value with the given HPKE AEAD, config_id and payload size.
+crypto::buffer grease_ech(std::uint16_t aead, std::uint8_t config_id, std::size_t payload_size);
+// Random identities, ages and binders with the shape of a pre_shared_key value.
+crypto::buffer grease_psk(crypto::bytes inner);
 
 class ech_client
 {
 public:
+    // Builds the ClientHelloOuter body from the ECH extension value (with a zero payload) and the inner
+    // pre_shared_key value. It must carry the ECH value unchanged.
+    using outer_layout = std::function<crypto::buffer(crypto::bytes ech_value, crypto::bytes inner_psk)>;
+
     explicit ech_client(ech_parameters config);
-    crypto::buffer seal(crypto::bytes inner, std::size_t name_length);
+    // Without a layout, the outer hello carries only the extensions that ECH needs.
+    crypto::buffer seal(crypto::bytes inner, std::size_t name_length, const outer_layout& layout = {});
 
     const std::string& public_name() const noexcept
     {

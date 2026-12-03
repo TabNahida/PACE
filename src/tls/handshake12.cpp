@@ -88,6 +88,9 @@ struct handshake12::implementation
     secret_buffer agreed, master;
     bool staple = false;
     bool resumed = false, ticket_requested = false, ticket_promised = false;
+    // What the client's ClientHello offered. A fingerprint template may offer more than PACE negotiates.
+    std::vector<std::uint16_t> offered_suites, offered_groups, offered_signatures;
+    bool offered_status = false, offered_timestamps = false, offered_resumption = false;
     std::shared_ptr<session_ticket> pending_ticket;
     std::optional<record_protection> read, write;
     std::uint16_t peer_limit = 0;
@@ -293,8 +296,8 @@ struct handshake12::implementation
         vector(body, 2, suites);
         append(body, buffer{1, 0});
         buffer ext;
-        ticket_requested = configuration.on_ticket || !sid.empty();
-        if (ticket_requested)
+        const bool ticket = configuration.on_ticket || !sid.empty();
+        if (ticket)
         {
             extension(ext, 35, sid.empty() ? bytes{} : bytes(configuration.resume->identity));
         }
@@ -328,7 +331,50 @@ struct handshake12::implementation
         state = step::server_hello;
         buffer out;
         emit(out, 1, body);
+        learn_offer(framed(1, body));
         return out;
+    }
+
+    // Record what a client's own ClientHello offered, so that server choices outside it are rejected.
+    void learn_offer(bytes message)
+    {
+        reader frame(message);
+        frame.take(4 + 2 + 32);
+        frame.vector(1);
+        offered_suites = list16(frame.vector(2));
+        frame.vector(1);
+        if (frame.empty())
+        {
+            return;
+        }
+        extensions(
+            frame,
+            [&](std::uint16_t type, bytes value)
+            {
+                reader ext(value);
+                switch (type)
+                {
+                    case 5:
+                        offered_status = true;
+                        break;
+                    case 18:
+                        offered_timestamps = true;
+                        break;
+                    case 35:
+                        ticket_requested = true;
+                        offered_resumption = !value.empty() && !sid.empty();
+                        break;
+                    case 10:
+                        offered_groups = list16(ext.vector(2));
+                        break;
+                    case 13:
+                        offered_signatures = list16(ext.vector(2));
+                        break;
+                    default:
+                        break;
+                }
+            }
+        );
     }
 
     buffer signed_params(bytes parameters) const
@@ -624,9 +670,17 @@ struct handshake12::implementation
         // An iterator: MSVC's array iterators are not pointers.
         // NOLINTNEXTLINE(readability-qualified-auto)
         auto it = std::ranges::find_if(suites12, [id](const auto& s) { return s.id == id; });
-        if (it == suites12.end() || in.integer(1) != 0)
+        if (!contains(offered_suites, id))
         {
-            reject("invalid TLS 1.2 suite or compression");
+            reject("unoffered TLS 1.2 suite", wire::alert_description::illegal_parameter);
+        }
+        if (it == suites12.end())
+        {
+            reject("unsupported TLS 1.2 suite", wire::alert_description::handshake_failure);
+        }
+        if (in.integer(1) != 0)
+        {
+            reject("invalid TLS 1.2 compression", wire::alert_description::illegal_parameter);
         }
         suite = &*it;
         bool ems = false;
@@ -651,12 +705,21 @@ struct handshake12::implementation
                         }
                         break;
                     case 5:
-                        if (!configuration.request_ocsp)
+                        if (!offered_status)
                         {
                             reject("unsolicited OCSP acknowledgement", wire::alert_description::unsupported_extension);
                         }
                         staple = true;
                         break;
+                    case 18:
+                        if (!offered_timestamps)
+                        {
+                            reject(
+                                "unsolicited TLS certificate timestamps",
+                                wire::alert_description::unsupported_extension
+                            );
+                        }
+                        return;
                     case 28:
                         if (!configuration.record_size_limit)
                         {
@@ -697,7 +760,7 @@ struct handshake12::implementation
         {
             reject("TLS 1.2 EMS or secure renegotiation indication missing");
         }
-        if (!sid.empty() && equal(sid, echoed))
+        if (offered_resumption && equal(sid, echoed))
         {
             const auto& t = *configuration.resume;
             if (suite->id != t.tls12_suite || selected_alpn != t.alpn)
@@ -812,16 +875,28 @@ struct handshake12::implementation
             reject("TLS requires a named ECDHE group");
         }
         auto g = static_cast<group>(in.integer(2));
+        if (!contains(offered_groups, static_cast<std::uint16_t>(g)))
+        {
+            reject("unoffered TLS group", wire::alert_description::illegal_parameter);
+        }
         if (!contains(groups12, g) || (configuration.key_exchange_group && *configuration.key_exchange_group != g))
         {
-            reject("unoffered TLS group");
+            reject("unsupported TLS 1.2 group", wire::alert_description::handshake_failure);
         }
         auto share = in.vector(1);
         auto params = body.first(body.size() - in.remaining());
         auto sig = static_cast<signature>(in.integer(2));
         auto proof = in.vector(2);
         in.end();
-        if (!contains(sigs12, sig) || rsa_scheme(sig) != suite->rsa
+        if (!contains(offered_signatures, static_cast<std::uint16_t>(sig)))
+        {
+            reject("unoffered TLS 1.2 signature scheme", wire::alert_description::illegal_parameter);
+        }
+        if (!contains(sigs12, sig))
+        {
+            reject("unsupported TLS 1.2 signature scheme", wire::alert_description::handshake_failure);
+        }
+        if (rsa_scheme(sig) != suite->rsa
             || !crypto::detail::verify_handshake_signature(peer_leaf.get(), sig, signed_params(params), proof, true))
         {
             reject("invalid TLS ServerKeyExchange signature", wire::alert_description::decrypt_error);
@@ -933,6 +1008,10 @@ struct handshake12::implementation
             {
                 reject("empty OCSP response");
             }
+            if (!configuration.request_ocsp)
+            {
+                peer_ocsp.clear(); // Solicited by a fingerprint template only.
+            }
             authentication.authenticate(configuration, chain, peer_name, peer_ocsp, peer_leaf.get());
             state = step::server_key;
         }
@@ -989,7 +1068,7 @@ void handshake12::use_client_hello(bytes message, resumable_authentication&& ver
     std::ranges::copy(message.subspan(6, 32), impl_->client_random.begin());
     reader hello(message.subspan(38));
     impl_->sid = copy(hello.vector(1));
-    impl_->ticket_requested = impl_->configuration.on_ticket || !impl_->sid.empty();
+    impl_->learn_offer(message);
     impl_->authentication = std::move(verified);
     impl_->record(message);
     impl_->state = step::server_hello;

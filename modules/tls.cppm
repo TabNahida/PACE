@@ -30,7 +30,10 @@ using ::pace::tls::add_server_name;
 using ::pace::tls::async_exchange;
 using ::pace::tls::client_certificate_request;
 using ::pace::tls::client_hello_action;
+using ::pace::tls::client_hello_builder;
+using ::pace::tls::client_hello_extension;
 using ::pace::tls::client_hello_handoff;
+using ::pace::tls::client_hello_template;
 using ::pace::tls::config;
 using ::pace::tls::detached_session;
 using ::pace::tls::detached_transport;
@@ -43,7 +46,33 @@ using ::pace::tls::ech_route;
 using ::pace::tls::ech_split_access;
 using ::pace::tls::encryption_level;
 using ::pace::tls::exchange;
+using ::pace::tls::extension_type;
+} // namespace pace::tls
+#endif
+
+#if defined(PACE_HAS_TLS)
+export namespace pace::tls::fingerprints
+{
+using ::pace::tls::fingerprints::chrome;
+using ::pace::tls::fingerprints::chrome_131;
+using ::pace::tls::fingerprints::chrome_133;
+using ::pace::tls::fingerprints::chrome_155;
+using ::pace::tls::fingerprints::edge;
+using ::pace::tls::fingerprints::edge_106;
+using ::pace::tls::fingerprints::firefox;
+using ::pace::tls::fingerprints::firefox_148;
+using ::pace::tls::fingerprints::ios_14;
+using ::pace::tls::fingerprints::safari;
+using ::pace::tls::fingerprints::safari_16_0;
+using ::pace::tls::fingerprints::safari_26_3;
+} // namespace pace::tls::fingerprints
+#endif
+
+#if defined(PACE_HAS_TLS)
+export namespace pace::tls
+{
 using ::pace::tls::forward_tls_record;
+using ::pace::tls::grease;
 using ::pace::tls::handshake13;
 using ::pace::tls::handshake_message;
 using ::pace::tls::inspect_client_hello;

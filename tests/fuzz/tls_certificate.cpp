@@ -10,7 +10,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         pace::tls::wire::reader input({data, size});
         certificate_chain chain;
         buffer staple;
-        pace::tls::wire::read_certificate_message(input, true, chain, staple);
+        pace::tls::wire::read_certificate_message(input, {true, true, true, true}, chain, staple);
         if (!chain.empty())
         {
             trust_store roots(false);

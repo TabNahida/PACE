@@ -3,13 +3,16 @@
 #include "tls/certificate_compression.hpp"
 #include "tls/configuration.hpp"
 #include "tls/ech_client.hpp"
+#include "tls/fingerprint.hpp"
 #include "tls/handshake12.hpp"
 #include "tls/record.hpp"
 #include "tls/resumption.hpp"
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <map>
+#include <numeric>
 #include <utility>
 
 #include <openssl/evp.h>
@@ -83,6 +86,86 @@ std::uint16_t suite_id(cipher c)
     throw std::invalid_argument("invalid TLS 1.3 cipher");
 }
 
+// A ClientHello before framing. A padding entry (type 21) is a placeholder sized by render().
+struct hello_plan
+{
+    buffer ciphers;
+    std::vector<std::pair<std::uint16_t, buffer>> extensions;
+    bool boring_padding = false; // BoringSSL's padding rule; otherwise RFC 7685 as PACE sends it.
+};
+
+void split_extensions(bytes block, std::vector<std::pair<std::uint16_t, buffer>>& out)
+{
+    reader entries(block);
+    while (!entries.empty())
+    {
+        const auto type = static_cast<std::uint16_t>(entries.integer(2));
+        out.emplace_back(type, copy(entries.vector(2)));
+    }
+}
+
+buffer render(const hello_plan& plan, bytes random, bytes session_id)
+{
+    buffer body{3, 3};
+    append(body, random);
+    vector(body, 1, session_id);
+    vector(body, 2, plan.ciphers);
+    append(body, buffer{1, 0});
+    std::size_t size = 0;
+    bool padded = false;
+    for (const auto& [type, value] : plan.extensions)
+    {
+        padded |= type == 21;
+        size += type == 21 ? 0 : 4 + value.size();
+    }
+    // Both rules count the four-byte handshake header and keep the message out of 256 to 511 bytes.
+    const auto total = 4 + body.size() + 2 + size;
+    std::optional<std::size_t> padding;
+    if (plan.boring_padding && total > 0xff && total < 0x200)
+    {
+        const auto gap = 0x200 - total;
+        padding = gap >= 5 ? gap - 4 : 1;
+    }
+    else if (!plan.boring_padding && total >= 256 && total < 512)
+    {
+        padding = total + 4 >= 512 ? 0 : 512 - total - 4;
+    }
+    buffer extensions;
+    for (const auto& [type, value] : plan.extensions)
+    {
+        if (type != 21)
+        {
+            extension(extensions, type, value);
+        }
+        else if (padded && padding)
+        {
+            extension(extensions, 21, buffer(*padding));
+        }
+    }
+    vector(body, 2, extensions);
+    return framed(1, body);
+}
+
+const client_hello_extension* template_entry(const client_hello_template& layout, extension_type type)
+{
+    auto it = std::ranges::find(layout.extensions, type, &client_hello_extension::type);
+    return it == layout.extensions.end() ? nullptr : &*it;
+}
+
+// A uniform index below `bound`.
+std::size_t uniform(std::size_t bound)
+{
+    const auto limit = std::numeric_limits<std::uint32_t>::max() - std::numeric_limits<std::uint32_t>::max() % bound;
+    for (;;)
+    {
+        std::uint32_t value{};
+        random_bytes({reinterpret_cast<std::uint8_t*>(&value), sizeof(value)});
+        if (value < limit)
+        {
+            return value % bound;
+        }
+    }
+}
 } // namespace
 
 struct handshake13::implementation
@@ -114,6 +197,21 @@ struct handshake13::implementation
     // used to validate its choices hold only real values.
     std::uint16_t grease_suite = 0, grease_group = 0, grease_signature = 0, grease_version = 0;
     std::uint8_t grease_psk_mode = 0;
+    // Fingerprint state fixed by the first ClientHello and reused after HelloRetryRequest.
+    grease_values template_grease;
+    std::vector<std::size_t> extension_order;
+    std::vector<cipher> template_suites;
+    // What the client offered: TLS 1.3 cipher suites, CertificateVerify schemes and certificate extensions.
+    std::vector<std::uint16_t> offered_suites, offered_signatures;
+    bool offered_status = false, offered_timestamps = false, offered_delegation = false;
+    // The ALPS code point, protocols and client settings offered, and whether the server negotiated ALPS.
+    std::uint16_t alps_type = 0;
+    std::vector<std::string> alps_protocols;
+    buffer alps_settings;
+    bool alps_negotiated = false;
+    // The X25519 share is the X25519 component of the hybrid share.
+    bool x25519_from_hybrid = false, tls12_ticket_offered = false;
+    std::vector<std::pair<group, buffer>> offered_shares;
     bool cookie_echoed = false;
     std::optional<certificate_request_fields> client_request;
     bool retried = false;
@@ -157,7 +255,17 @@ struct handshake13::implementation
         }
         if (client)
         {
+            prepare_fingerprint(configuration, false);
+            if (configuration.quic_parameters && configuration.finalize_client_hello)
+            {
+                throw std::invalid_argument("QUIC ClientHellos cannot be finalized by a callback");
+            }
             offered_sni = client_sni(configuration, peer_name);
+            if (configuration.fingerprint && !offered_sni.empty()
+                && !template_entry(*configuration.fingerprint, extension_type::server_name))
+            {
+                throw std::invalid_argument("TLS fingerprint has no server_name slot for the client SNI");
+            }
         }
         if (client && !configuration.ech_configs.empty())
         {
@@ -203,6 +311,11 @@ struct handshake13::implementation
         {
             throw std::invalid_argument("QUIC requires ALPN");
         }
+        if (client_side && configuration.fingerprint)
+        {
+            configure_fingerprint(*configuration.fingerprint);
+            return;
+        }
         groups = {group::x25519, group::p256, group::p384};
         if (configuration.hybrid)
         {
@@ -224,6 +337,70 @@ struct handshake13::implementation
                 throw std::invalid_argument("invalid TLS 1.3 cipher");
             }
             suites = std::span<const cipher>(&*configuration.tls13_cipher, 1);
+        }
+        offered_suites.clear();
+        for (auto c : suites)
+        {
+            offered_suites.push_back(suite_id(c));
+        }
+        offered_signatures.clear();
+        for (auto scheme : signatures)
+        {
+            offered_signatures.push_back(static_cast<std::uint16_t>(scheme));
+        }
+        offered_status = configuration.request_ocsp;
+    }
+
+    // The negotiable subset of a validated template (see prepare_fingerprint).
+    void configure_fingerprint(const client_hello_template& layout)
+    {
+        groups = fingerprint_groups(layout);
+        template_suites.clear();
+        offered_suites.clear();
+        for (auto id : layout.cipher_suites)
+        {
+            if (is_grease(id))
+            {
+                continue;
+            }
+            offered_suites.push_back(id);
+            // An iterator: MSVC's array iterators are not pointers.
+            // NOLINTNEXTLINE(readability-qualified-auto)
+            const auto c = std::ranges::find_if(default_suites, [id](cipher value) { return suite_id(value) == id; });
+            if (c != default_suites.end() && (!configuration.tls13_cipher || *configuration.tls13_cipher == *c))
+            {
+                template_suites.push_back(*c);
+            }
+        }
+        suites = template_suites;
+        offered_signatures.clear();
+        for (auto scheme : template_entry(layout, extension_type::signature_algorithms)->values)
+        {
+            if (!is_grease(scheme))
+            {
+                offered_signatures.push_back(scheme);
+            }
+        }
+        offered_status = template_entry(layout, extension_type::status_request) != nullptr;
+        offered_timestamps = template_entry(layout, extension_type::signed_certificate_timestamp) != nullptr;
+        offered_delegation = template_entry(layout, extension_type::delegated_credentials) != nullptr;
+        for (auto type : {extension_type::application_settings, extension_type::application_settings_old})
+        {
+            const auto* alps = template_entry(layout, type);
+            if (!alps)
+            {
+                continue;
+            }
+            alps_protocols.clear();
+            for (const auto& protocol : alps->protocols)
+            {
+                if (contains(configuration.alpn, protocol))
+                {
+                    alps_protocols.push_back(protocol);
+                }
+            }
+            alps_type = alps_protocols.empty() ? 0 : static_cast<std::uint16_t>(type);
+            alps_settings = alps->data;
         }
     }
 
@@ -452,7 +629,8 @@ struct handshake13::implementation
         log_secret(configuration, "CLIENT_EARLY_TRAFFIC_SECRET", client_random, early_traffic);
     }
 
-    buffer finish_offer(buffer body, buffer extensions, bool pad = true)
+    // Decide on a PSK and early data for the next ClientHello.
+    void offer_resumption()
     {
         offered_psk = usable_ticket();
         if (offered_psk)
@@ -461,45 +639,29 @@ struct handshake13::implementation
             bool same_alpn = t.alpn.empty() ? configuration.alpn.empty() : contains(configuration.alpn, t.alpn);
             early_offered = !retried && configuration.max_early_data && t.max_early_data && same_alpn;
             early_limit = early_offered ? std::min(configuration.max_early_data, t.max_early_data) : 0;
-            if (early_offered)
-            {
-                extension(extensions, 42, {});
-            }
         }
-        if (pad)
-        {
-            // RFC 7685: some middleboxes fail on a ClientHello of 256 to 511 bytes. Pad the finished message,
-            // including the pre_shared_key extension still to come, to at least 512 bytes.
-            std::size_t psk_size = 0;
-            if (offered_psk)
-            {
-                const auto& t = *configuration.resume;
-                psk_size = 4 + 2 + 2 + t.identity.size() + 4 + 2 + 1 + t.secret.size();
-            }
-            const auto total = 4 + body.size() + 2 + extensions.size() + psk_size;
-            if (total >= 256 && total < 512)
-            {
-                extension(extensions, 21, buffer(total + 4 >= 512 ? 0 : 512 - total - 4));
-            }
-        }
-        if (offered_psk)
-        {
-            const auto& t = *configuration.resume;
-            buffer identity;
-            vector(identity, 2, t.identity);
-            auto age =
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t.received)
-                    .count();
-            integer(identity, 4, t.age_add + static_cast<std::uint32_t>(age));
-            buffer value;
-            vector(value, 2, identity);
-            buffer binders;
-            vector(binders, 1, buffer(t.secret.size()));
-            vector(value, 2, binders);
-            extension(extensions, 41, value);
-        }
-        vector(body, 2, extensions);
-        auto message = framed(1, body);
+    }
+
+    // The pre_shared_key value with zero binders. finish_offer() computes them once the hello is final.
+    buffer psk_value() const
+    {
+        const auto& t = *configuration.resume;
+        buffer identity;
+        vector(identity, 2, t.identity);
+        auto age = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t.received)
+                       .count();
+        integer(identity, 4, t.age_add + static_cast<std::uint32_t>(age));
+        buffer value;
+        vector(value, 2, identity);
+        buffer binders;
+        vector(binders, 1, buffer(t.secret.size()));
+        vector(value, 2, binders);
+        return value;
+    }
+
+    // Fill the PSK binder of a final ClientHello, derive early keys and add the message to the transcript.
+    void finish_offer(buffer& message)
+    {
         if (offered_psk)
         {
             const auto& t = *configuration.resume;
@@ -517,7 +679,6 @@ struct handshake13::implementation
             }
         }
         record(message);
-        return message;
     }
 
     void choose_psk(const psk_offer& offer, bytes message, bool dhe)
@@ -673,55 +834,116 @@ struct handshake13::implementation
         configuration.on_ticket(std::move(t));
     }
 
-    handshake_message client_start()
+    bool has_share(group g) const
     {
-        buffer body{3, 3};
-        if (!retried)
+        return shares.contains(g) || (g == group::x25519 && x25519_from_hybrid);
+    }
+
+    secret_buffer ephemeral_private(group g) const
+    {
+        return (g == group::x25519 && x25519_from_hybrid ? shares.at(group::x25519_mlkem768) : shares.at(g))
+            ->private_key();
+    }
+
+    secret_buffer agree(group g, bytes remote) const
+    {
+        if (g == group::x25519 && x25519_from_hybrid)
         {
-            random_bytes(client_random);
-            if (offer_tls12 && usable_tls12_ticket(configuration, peer_name, authentication))
+            auto local = ephemeral_private(g);
+            cleanse clean(local);
+            return x25519_shared(std::span<const std::uint8_t, 32>(local.data(), 32), remote);
+        }
+        return shares.at(g)->finish(remote);
+    }
+
+    void add_share(buffer& keys, group g, bool reuse_hybrid)
+    {
+        if (reuse_hybrid)
+        {
+            g = group::x25519_mlkem768;
+        }
+        if (!shares.contains(g))
+        {
+            shares.emplace(g, std::make_unique<key_exchange>(g));
+        }
+        auto offer = shares.at(g)->offer();
+        if (reuse_hybrid)
+        {
+            g = group::x25519;
+            x25519_from_hybrid = true;
+            offer.erase(offer.begin(), offer.end() - 32);
+        }
+        integer(keys, 2, static_cast<std::uint16_t>(g));
+        vector(keys, 2, offer);
+        offered_shares.emplace_back(g, std::move(offer));
+    }
+
+    buffer key_share_list()
+    {
+        buffer keys;
+        offered_shares.clear();
+        if (const auto* layout = configuration.fingerprint.get())
+        {
+            if (retry_group)
             {
-                session_id.resize(32);
-                random_bytes(session_id);
+                add_share(keys, *retry_group, false);
+            }
+            else
+            {
+                for (auto value : template_entry(*layout, extension_type::key_share)->values)
+                {
+                    if (is_grease(value))
+                    {
+                        integer(keys, 2, template_grease.group);
+                        vector(keys, 2, buffer{0});
+                        continue;
+                    }
+                    const auto g = static_cast<group>(value);
+                    add_share(keys, g, g == group::x25519 && layout->share_hybrid_x25519);
+                }
             }
         }
-        append(body, client_random);
-        vector(body, 1, session_id);
-        if (!retried)
+        else
         {
-            std::array<std::uint8_t, 6> random{};
-            random_bytes(random);
-            auto value = [&](std::size_t i) { return static_cast<std::uint16_t>(0x0a0a + 0x1010 * (random[i] & 15)); };
-            grease_suite = value(0);
-            grease_group = value(1);
-            grease_signature = value(2);
-            grease_version = value(3);
-            grease_id = value(4);
-            // Distinct groups keep supported_groups and key_share free of duplicates.
-            if (grease_id == grease_group)
+            if (!retry_group)
             {
-                grease_id ^= 0x1010;
+                // A GREASE key share with a one-byte value; a second ClientHello carries only the requested group.
+                integer(keys, 2, grease_group);
+                vector(keys, 2, buffer{0});
             }
-            grease_psk_mode = static_cast<std::uint8_t>(0x0b + 0x1f * (random[5] & 7));
+            for (auto g : groups)
+            {
+                if (retry_group ? g != *retry_group
+                                : (groups.size() > 1 && g != group::x25519 && g != group::x25519_mlkem768))
+                {
+                    continue;
+                }
+                add_share(keys, g, false);
+            }
         }
-        buffer ciphers;
+        buffer key_list;
+        vector(key_list, 2, keys);
+        return key_list;
+    }
+
+    hello_plan default_plan(bytes key_list, bytes psk)
+    {
+        hello_plan plan;
         if (!configuration.tls13_cipher)
         {
-            integer(ciphers, 2, grease_suite);
+            integer(plan.ciphers, 2, grease_suite);
         }
         for (auto c : suites)
         {
-            integer(ciphers, 2, suite_id(c));
+            integer(plan.ciphers, 2, suite_id(c));
         }
         if (offer_tls12)
         {
             for (auto id : {0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8})
             {
-                integer(ciphers, 2, id);
+                integer(plan.ciphers, 2, id);
             }
         }
-        vector(body, 2, ciphers);
-        append(body, buffer{1, 0});
         buffer extensions;
         {
             buffer versions;
@@ -737,9 +959,9 @@ struct handshake13::implementation
         }
         if (offer_tls12)
         {
-            if (configuration.on_ticket || !session_id.empty())
+            if (configuration.on_ticket || tls12_ticket_offered)
             {
-                extension(extensions, 35, session_id.empty() ? bytes{} : bytes(configuration.resume->identity));
+                extension(extensions, 35, tls12_ticket_offered ? bytes(configuration.resume->identity) : bytes{});
             }
             extension(extensions, 23, {});
             extension(extensions, 0xff01, buffer{0});
@@ -760,36 +982,6 @@ struct handshake13::implementation
         offer_record_limit(extensions, configuration.record_size_limit);
         extension(extensions, grease_id, {});
         extension(extensions, 45, buffer{2, grease_psk_mode, 1});
-        buffer keys;
-        if (!retry_group)
-        {
-            // A GREASE key share with a one-byte value; a second ClientHello carries only the requested group.
-            integer(keys, 2, grease_group);
-            vector(keys, 2, buffer{0});
-        }
-        for (auto g : groups)
-        {
-            if (retry_group ? g != *retry_group
-                            : (groups.size() > 1 && g != group::x25519 && g != group::x25519_mlkem768))
-            {
-                continue;
-            }
-            if (!shares.contains(g))
-            {
-                shares.emplace(g, std::make_unique<key_exchange>(g));
-            }
-            integer(keys, 2, static_cast<std::uint16_t>(g));
-            vector(keys, 2, shares.at(g)->offer());
-        }
-        buffer key_list;
-        vector(key_list, 2, keys);
-        if (ech_rejected)
-        {
-            offered_psk = early_offered = false;
-            auto message = framed(1, retry_outer_hello(bytes(outer_hello).subspan(4), key_list, cookie));
-            record(message);
-            return {encryption_level::initial, std::move(message)};
-        }
         extension(extensions, 51, key_list);
         if (!cookie.empty())
         {
@@ -810,21 +1002,366 @@ struct handshake13::implementation
         {
             extension(extensions, 57, *configuration.quic_parameters);
         }
-        state = phase::server_hello;
+        split_extensions(extensions, plan.extensions);
         if (ech)
         {
-            extension(extensions, 0xfe0d, buffer{1});
-            auto& sealer = *ech;
-            auto inner = finish_offer(std::move(body), std::move(extensions), false);
-            outer_hello = framed(1, sealer.seal(bytes(inner).subspan(4), offered_sni.size()));
-            return {encryption_level::initial, outer_hello};
+            plan.extensions.emplace_back(0xfe0d, buffer{1});
         }
+        else
+        {
+            if (!retried)
+            {
+                grease =
+                    grease_ech(2 + 32 + 1 + session_id.size() + 2 + plan.ciphers.size() + 2 + extensions.size() + 7);
+            }
+            plan.extensions.emplace_back(0xfe0d, grease);
+        }
+        if (offered_psk && early_offered)
+        {
+            plan.extensions.emplace_back(42, buffer{});
+        }
+        if (!ech)
+        {
+            plan.extensions.emplace_back(21, buffer{});
+        }
+        if (offered_psk)
+        {
+            plan.extensions.emplace_back(41, copy(psk));
+        }
+        return plan;
+    }
+
+    struct template_inputs
+    {
+        std::string_view sni;
+        bytes key_list, ech, psk;
+        bool early = false;
+        // An ECH ClientHelloInner offers only TLS 1.3, as BoringSSL's does (RFC 9849 section 6.1).
+        bool inner = false;
+    };
+
+    hello_plan template_plan(const template_inputs& in) const
+    {
+        const auto& layout = *configuration.fingerprint;
+        const auto& g = template_grease;
+        hello_plan plan;
+        plan.boring_padding = true;
+        for (auto id : layout.cipher_suites)
+        {
+            if (!in.inner || is_grease(id) || (id >> 8) == 0x13)
+            {
+                integer(plan.ciphers, 2, is_grease(id) ? g.cipher : id);
+            }
+        }
+        auto& out = plan.extensions;
+        auto list = [](const std::vector<std::uint16_t>& values, unsigned width, std::uint16_t replacement)
+        {
+            buffer items;
+            for (auto value : values)
+            {
+                integer(items, 2, is_grease(value) ? replacement : value);
+            }
+            buffer body;
+            vector(body, width, items);
+            return body;
+        };
+        auto protocol_list = [](const std::vector<std::string>& protocols)
+        {
+            buffer block;
+            alpn_extension(block, protocols);
+            return copy(bytes(block).subspan(4));
+        };
+        bool first_grease = true;
+        bool early_placed = false;
+        bool psk_placed = false;
+        for (auto index : extension_order)
+        {
+            const auto& entry = layout.extensions[index];
+            const auto type = static_cast<std::uint16_t>(entry.type);
+            if (is_grease(type))
+            {
+                out.emplace_back(first_grease ? g.extension1 : g.extension2, entry.data);
+                first_grease = false;
+                continue;
+            }
+            if (in.inner
+                && (entry.type == extension_type::extended_master_secret
+                    || entry.type == extension_type::renegotiation_info
+                    || entry.type == extension_type::ec_point_formats || entry.type == extension_type::session_ticket))
+            {
+                continue;
+            }
+            switch (entry.type)
+            {
+                case extension_type::server_name:
+                    if (!in.sni.empty())
+                    {
+                        buffer hostname{0};
+                        vector(hostname, 2, text(in.sni));
+                        buffer names;
+                        vector(names, 2, hostname);
+                        out.emplace_back(type, std::move(names));
+                    }
+                    break;
+                case extension_type::extended_master_secret:
+                case extension_type::signed_certificate_timestamp:
+                    out.emplace_back(type, buffer{});
+                    break;
+                case extension_type::renegotiation_info:
+                    out.emplace_back(type, buffer{0});
+                    break;
+                case extension_type::ec_point_formats:
+                    out.emplace_back(type, buffer{1, 0});
+                    break;
+                case extension_type::status_request:
+                    out.emplace_back(type, buffer{1, 0, 0, 0, 0});
+                    break;
+                case extension_type::session_ticket:
+                    out.emplace_back(type, tls12_ticket_offered ? copy(configuration.resume->identity) : buffer{});
+                    break;
+                case extension_type::supported_groups:
+                    out.emplace_back(type, list(entry.values, 2, g.group));
+                    break;
+                case extension_type::signature_algorithms:
+                case extension_type::signature_algorithms_cert:
+                case extension_type::delegated_credentials:
+                    out.emplace_back(type, list(entry.values, 2, g.signature));
+                    break;
+                case extension_type::supported_versions:
+                {
+                    auto versions = entry.values;
+                    if (in.inner)
+                    {
+                        std::erase_if(versions, [](auto v) { return !is_grease(v) && v < 0x0304; });
+                    }
+                    out.emplace_back(type, list(versions, 1, g.version));
+                    break;
+                }
+                case extension_type::compress_certificate:
+                    out.emplace_back(type, list(entry.values, 1, 0));
+                    break;
+                case extension_type::psk_key_exchange_modes:
+                {
+                    buffer modes;
+                    for (auto mode : entry.values)
+                    {
+                        modes.push_back(is_grease(mode) ? g.psk_mode : static_cast<std::uint8_t>(mode));
+                    }
+                    buffer body;
+                    vector(body, 1, modes);
+                    out.emplace_back(type, std::move(body));
+                    break;
+                }
+                case extension_type::record_size_limit:
+                {
+                    buffer body;
+                    integer(body, 2, configuration.record_size_limit);
+                    out.emplace_back(type, std::move(body));
+                    break;
+                }
+                case extension_type::key_share:
+                    out.emplace_back(type, copy(in.key_list));
+                    if (!cookie.empty())
+                    {
+                        buffer value;
+                        vector(value, 2, cookie);
+                        out.emplace_back(44, std::move(value));
+                    }
+                    break;
+                case extension_type::alpn:
+                    if (!configuration.alpn.empty())
+                    {
+                        out.emplace_back(type, protocol_list(configuration.alpn));
+                    }
+                    break;
+                case extension_type::application_settings:
+                case extension_type::application_settings_old:
+                    if (type == alps_type)
+                    {
+                        out.emplace_back(type, protocol_list(alps_protocols));
+                    }
+                    break;
+                case extension_type::padding:
+                    // BoringSSL does not pad a second ClientHello.
+                    if (!retried)
+                    {
+                        out.emplace_back(type, buffer{});
+                    }
+                    break;
+                case extension_type::encrypted_client_hello:
+                    if (!in.ech.empty())
+                    {
+                        out.emplace_back(type, copy(in.ech));
+                    }
+                    break;
+                case extension_type::early_data:
+                    early_placed = true;
+                    if (in.early)
+                    {
+                        out.emplace_back(type, buffer{});
+                    }
+                    break;
+                case extension_type::pre_shared_key:
+                    psk_placed = true;
+                    if (!in.psk.empty())
+                    {
+                        out.emplace_back(type, copy(in.psk));
+                    }
+                    break;
+                default:
+                    out.emplace_back(type, entry.data);
+            }
+        }
+        if (in.early && !early_placed)
+        {
+            const bool before_psk = !out.empty() && out.back().first == 41;
+            out.emplace(before_psk ? out.end() - 1 : out.end(), 42, buffer{});
+        }
+        if (!in.psk.empty() && !psk_placed)
+        {
+            out.emplace_back(41, copy(in.psk));
+        }
+        return plan;
+    }
+
+    // Chrome permutes all extensions except GREASE, padding and pre_shared_key on each connection.
+    void order_extensions(const client_hello_template& layout)
+    {
+        extension_order.resize(layout.extensions.size());
+        std::iota(extension_order.begin(), extension_order.end(), std::size_t{0});
+        if (!layout.shuffle_extensions)
+        {
+            return;
+        }
+        std::vector<std::size_t> movable;
+        for (std::size_t i = 0; i < layout.extensions.size(); ++i)
+        {
+            const auto type = layout.extensions[i].type;
+            if (!is_grease(static_cast<std::uint16_t>(type)) && type != extension_type::padding
+                && type != extension_type::pre_shared_key)
+            {
+                movable.push_back(i);
+            }
+        }
+        auto permuted = movable;
+        for (auto k = permuted.size(); k > 1; --k)
+        {
+            std::swap(permuted[k - 1], permuted[uniform(k)]);
+        }
+        for (std::size_t i = 0; i < movable.size(); ++i)
+        {
+            extension_order[movable[i]] = permuted[i];
+        }
+    }
+
+    void finalize(const hello_plan& plan)
+    {
+        if (!configuration.finalize_client_hello)
+        {
+            return;
+        }
+        client_hello_draft draft{
+            client_random,
+            &session_id,
+            retried,
+            offered_shares,
+            [this](group g) { return ephemeral_private(g); },
+            [&] { return render(plan, client_random, buffer(session_id.size())); }
+        };
+        auto builder = draft.builder();
+        configuration.finalize_client_hello(builder);
+    }
+
+    handshake_message client_start()
+    {
+        const auto* layout = configuration.fingerprint.get();
         if (!retried)
         {
-            grease = grease_ech(body.size() + extensions.size() + 7);
+            random_bytes(client_random);
+            tls12_ticket_offered = offer_tls12 && usable_tls12_ticket(configuration, peer_name, authentication);
+            if (layout || tls12_ticket_offered)
+            {
+                session_id.resize(32);
+                random_bytes(session_id);
+            }
+            std::array<std::uint8_t, 6> random{};
+            random_bytes(random);
+            auto value = [&](std::size_t i) { return static_cast<std::uint16_t>(0x0a0a + 0x1010 * (random[i] & 15)); };
+            grease_suite = value(0);
+            grease_group = value(1);
+            grease_signature = value(2);
+            grease_version = value(3);
+            grease_id = value(4);
+            // Distinct groups keep supported_groups and key_share free of duplicates.
+            if (grease_id == grease_group)
+            {
+                grease_id ^= 0x1010;
+            }
+            grease_psk_mode = static_cast<std::uint8_t>(0x0b + 0x1f * (random[5] & 7));
+            if (layout)
+            {
+                template_grease = grease_values::generate();
+                order_extensions(*layout);
+                if (!ech && template_entry(*layout, extension_type::encrypted_client_hello))
+                {
+                    std::array<std::uint8_t, 3> choice{};
+                    random_bytes(choice);
+                    const auto& aeads = layout->grease_ech_aeads;
+                    const auto& sizes = layout->grease_ech_payload_lengths;
+                    grease = grease_ech(
+                        aeads[choice[0] % aeads.size()],
+                        choice[1],
+                        std::size_t{sizes[choice[2] % sizes.size()]} + 16
+                    );
+                }
+            }
         }
-        extension(extensions, 0xfe0d, grease);
-        return {encryption_level::initial, finish_offer(std::move(body), std::move(extensions))};
+        const auto key_list = key_share_list();
+        if (ech_rejected)
+        {
+            offered_psk = early_offered = false;
+            auto message = framed(1, retry_outer_hello(bytes(outer_hello).subspan(4), key_list, cookie));
+            record(message);
+            return {encryption_level::initial, std::move(message)};
+        }
+        offer_resumption();
+        const auto psk = offered_psk ? psk_value() : buffer{};
+        state = phase::server_hello;
+        const buffer inner_marker{1};
+        const auto plan = layout ? template_plan(
+                                       {offered_sni,
+                                        key_list,
+                                        ech ? bytes(inner_marker) : bytes(grease),
+                                        psk,
+                                        offered_psk && early_offered,
+                                        ech.has_value()}
+                                   )
+                                 : default_plan(key_list, psk);
+        finalize(plan);
+        auto message = render(plan, client_random, session_id);
+        finish_offer(message);
+        if (!ech)
+        {
+            return {encryption_level::initial, std::move(message)};
+        }
+        auto& sealer = *ech;
+        ech_client::outer_layout outer;
+        if (layout)
+        {
+            // The public ClientHello follows the same template, with the public name and the real ECH payload.
+            outer = [&](bytes value, bytes inner_psk)
+            {
+                const auto fake = inner_psk.empty() ? buffer{} : grease_psk(inner_psk);
+                auto hello = render(
+                    template_plan({sealer.public_name(), key_list, value, fake, offered_psk && early_offered}),
+                    client_random,
+                    session_id
+                );
+                return buffer(hello.begin() + 4, hello.end());
+            };
+        }
+        outer_hello = framed(1, sealer.seal(bytes(message).subspan(4), offered_sni.size(), outer));
+        return {encryption_level::initial, outer_hello};
     }
 
     flight accept_hello(reader& hello, bytes message)
@@ -1280,9 +1817,18 @@ struct handshake13::implementation
         }
         auto id = hello.integer(2);
         auto selected = std::ranges::find_if(suites, [id](cipher c) { return suite_id(c) == id; });
-        if (selected == suites.end() || hello.integer(1) != 0)
+        if (selected == suites.end())
         {
-            reject("invalid TLS ServerHello cipher");
+            // A template may offer suites that PACE cannot negotiate.
+            if (contains(offered_suites, id))
+            {
+                reject("unsupported TLS ServerHello cipher", wire::alert_description::handshake_failure);
+            }
+            reject("invalid TLS ServerHello cipher", wire::alert_description::illegal_parameter);
+        }
+        if (hello.integer(1) != 0)
+        {
+            reject("invalid TLS ServerHello compression", wire::alert_description::illegal_parameter);
         }
         if (retried && suite != *selected)
         {
@@ -1307,7 +1853,7 @@ struct handshake13::implementation
                     selected_group = static_cast<group>(ext.integer(2));
                     if (retry)
                     {
-                        if (shares.contains(selected_group) || !contains(groups, selected_group))
+                        if (has_share(selected_group) || !contains(groups, selected_group))
                         {
                             reject("invalid TLS retry group", wire::alert_description::illegal_parameter);
                         }
@@ -1362,6 +1908,7 @@ struct handshake13::implementation
             if (retry_group)
             {
                 shares.clear();
+                x25519_from_hybrid = false;
             }
             retry_transcript();
             if (ech
@@ -1374,9 +1921,9 @@ struct handshake13::implementation
             record(message);
             return {client_start()};
         }
-        if (!tls13 || !shares.contains(selected_group))
+        if (!tls13 || !has_share(selected_group))
         {
-            reject("invalid TLS ServerHello parameters");
+            reject("invalid TLS ServerHello parameters", wire::alert_description::illegal_parameter);
         }
         if (ech && !ech_rejected)
         {
@@ -1393,8 +1940,9 @@ struct handshake13::implementation
                 transcript = std::move(outer_hello);
             }
         }
-        auto shared = shares.at(selected_group)->finish(remote);
+        auto shared = agree(selected_group, remote);
         shares.clear();
+        x25519_from_hybrid = false;
         record(message);
         handshake_keys(std::move(shared));
         state = phase::encrypted_extensions;
@@ -1407,6 +1955,12 @@ struct handshake13::implementation
             in,
             [&](std::uint16_t type, bytes value)
             {
+                if (type != 0 && type == alps_type)
+                {
+                    // The server's ALPS settings are not used; the client answers with its own.
+                    alps_negotiated = true;
+                    return;
+                }
                 switch (type)
                 {
                     case 28:
@@ -1478,6 +2032,10 @@ struct handshake13::implementation
                 }
             }
         );
+        if (alps_negotiated && !contains(alps_protocols, selected_alpn))
+        {
+            reject("unsolicited TLS application settings", wire::alert_description::unsupported_extension);
+        }
         if (early_accepted && selected_alpn != configuration.resume->alpn)
         {
             reject("early data ALPN changed");
@@ -1490,7 +2048,12 @@ struct handshake13::implementation
 
     void accept_certificate(reader& in)
     {
-        wire::read_certificate_message(in, configuration.request_ocsp, peer_chain, peer_ocsp);
+        wire::read_certificate_message(
+            in,
+            {offered_status, configuration.request_ocsp, offered_timestamps, offered_delegation},
+            peer_chain,
+            peer_ocsp
+        );
         peer_leaf = parse_peer_leaf(peer_chain);
         if (ech_rejected)
         {
@@ -1614,7 +2177,7 @@ struct handshake13::implementation
         }
         else if (state == phase::client_certificate && type == 11)
         {
-            wire::read_certificate_message(in, false, peer_chain, peer_ocsp);
+            wire::read_certificate_message(in, {}, peer_chain, peer_ocsp);
             if (peer_chain.empty())
             {
                 if (configuration.require_client_certificate)
@@ -1635,8 +2198,15 @@ struct handshake13::implementation
             auto scheme = static_cast<signature>(in.integer(2));
             auto sig = in.vector(2);
             in.end();
-            if (!contains(signatures, scheme)
-                || !crypto::detail::verify_handshake_signature(
+            if (client_side && !contains(offered_signatures, static_cast<std::uint16_t>(scheme)))
+            {
+                reject("unoffered TLS CertificateVerify scheme", wire::alert_description::illegal_parameter);
+            }
+            if (!contains(signatures, scheme))
+            {
+                reject("unsupported TLS CertificateVerify scheme", wire::alert_description::handshake_failure);
+            }
+            if (!crypto::detail::verify_handshake_signature(
                     peer_leaf.get(),
                     scheme,
                     signed_message(!client_side),
@@ -1668,6 +2238,14 @@ struct handshake13::implementation
                 if (early_accepted && !configuration.quic_parameters)
                 {
                     output.push_back(emit(encryption_level::early_data, 5, {}));
+                }
+                if (alps_negotiated)
+                {
+                    buffer settings;
+                    extension(settings, alps_type, alps_settings);
+                    buffer body;
+                    vector(body, 2, settings);
+                    output.push_back(emit(encryption_level::handshake, 8, body));
                 }
                 if (client_request)
                 {

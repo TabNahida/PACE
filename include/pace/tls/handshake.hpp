@@ -5,6 +5,7 @@
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/tls/client_hello.hpp>
 #include <pace/tls/ech.hpp>
+#include <pace/tls/fingerprint.hpp>
 #include <pace/tls/ticket.hpp>
 
 #include <functional>
@@ -132,6 +133,11 @@ struct config
     // On the server, request a fresh client certificate and accept an empty Certificate.
     // Both client authentication modes disable tickets.
     bool request_client_certificate = false;
+    // TCP clients only. Send this ClientHello layout instead of PACE's own; see tls::fingerprints.
+    std::shared_ptr<const client_hello_template> fingerprint;
+    // TCP clients only. Called for each ClientHello after its key shares exist and before it enters the
+    // transcript and is sent; with ECH it receives the encrypted inner ClientHello.
+    std::function<void(client_hello_builder&)> finalize_client_hello;
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.

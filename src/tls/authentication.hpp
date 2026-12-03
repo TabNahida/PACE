@@ -137,9 +137,18 @@ inline certificate_request_fields read_certificate_request12(reader& in)
     return result;
 }
 
+// CertificateEntry extensions the receiver solicited. Only `status` and `keep_status` apply to a client chain.
+struct certificate_extensions
+{
+    bool status = false;      // status_request was offered.
+    bool keep_status = false; // The application asked for OCSP; otherwise a staple is ignored.
+    bool timestamps = false;  // signed_certificate_timestamp was offered; timestamps are ignored.
+    bool delegation = false;  // delegated_credentials was offered; PACE cannot use a delegated credential.
+};
+
 inline void read_certificate_message(
     reader& in,
-    bool request_ocsp,
+    certificate_extensions offered,
     crypto::certificate_chain& peer_chain,
     buffer& staple
 )
@@ -160,22 +169,43 @@ inline void read_certificate_message(
         }
         peer_chain.push_back(copy(cert));
         reader ext(chain.vector(2));
+        std::bitset<65536> seen;
         while (!ext.empty())
         {
-            if (ext.integer(2) != 5 || !request_ocsp || !staple.empty() || peer_chain.size() != 1)
+            const auto type = static_cast<std::uint16_t>(ext.integer(2));
+            auto value = ext.vector(2);
+            const bool leaf = peer_chain.size() == 1;
+            if (seen.test(type))
+            {
+                reject("duplicate TLS certificate extension");
+            }
+            seen.set(type);
+            if (type == 18 && offered.timestamps && leaf)
+            {
+                continue;
+            }
+            if (type == 34 && offered.delegation && leaf)
+            {
+                reject("TLS delegated credentials are unsupported", wire::alert_description::handshake_failure);
+            }
+            if (type != 5 || !offered.status || !leaf)
             {
                 reject("unsolicited TLS certificate extension", wire::alert_description::unsupported_extension);
             }
-            reader status(ext.vector(2));
+            reader status(value);
             if (status.integer(1) != 1)
             {
                 reject("invalid TLS certificate status type");
             }
-            staple = copy(status.vector(3));
+            auto response = status.vector(3);
             status.end();
-            if (staple.empty())
+            if (response.empty())
             {
                 reject("empty OCSP staple");
+            }
+            if (offered.keep_status)
+            {
+                staple = copy(response);
             }
         }
     }

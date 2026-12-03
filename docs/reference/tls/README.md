@@ -108,6 +108,149 @@ A handoff returns the original transport and a string containing every byte alre
 constructor prefix. When continuing with a TLS handshake on another stream, pass the string as `pre_read`.
 Use `inspect_client_hello` when borrowing a transport for inspection and routing it yourself.
 
+### Browser ClientHello fingerprints
+
+A TCP client can send the ClientHello of a mainstream browser instead of PACE's own, so that the handshake looks
+like that browser on the wire. Set `fingerprint` to a template from `tls::fingerprints` (`<pace/tls/fingerprint.hpp>`):
+
+```cpp
+pace::tls::config client;
+client.fingerprint = pace::tls::fingerprints::chrome_155();
+auto connection = co_await pace::tls::connect(endpoint, "www.example.com", {.tls = &client});
+```
+
+| Preset | JA4 | Notes |
+|:--|:--|:--|
+| `chrome_155()` | `t13d1517h2_8daaf6152771_cb7bf5808d99` | ML-DSA and GREASE signature schemes, ALPS 0x44cd, trust anchor IDs |
+| `chrome_133()` | `t13d1516h2_8daaf6152771_d8a2da3f94cd` | ALPS 0x44cd |
+| `chrome_131()` | `t13d1516h2_8daaf6152771_02713d6af862` | ALPS 0x4469 |
+| `firefox_148()` | `t13d1715h2_5b57614c22b0_a54fffd0eb61` | See below |
+| `safari_26_3()` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | |
+| `safari_16_0()` | `t13d2014h2_a09f3c656075_14788d8d241b` | No hybrid group, TLS 1.0 and 1.1 in supported_versions |
+| `ios_14()` | `t13d2613h2_2802a3db6c62_845d286b0d67` | From 2020; current iOS is closer to `safari_26_3()` |
+| `edge_106()` | `t13d1516h2_8daaf6152771_e5627efa2ab1` | Current Edge is Chromium and sends Chrome's ClientHello |
+
+The Chrome presets permute their extensions on each connection, as Chrome does, and send X25519MLKEM768 and X25519
+shares and a GREASE ECH extension. `firefox_148()` sends no GREASE, reuses the X25519 component of its hybrid share
+as its X25519 share and also sends a P-256 share. Following its source, it sends neither session_ticket nor
+psk_key_exchange_modes (Firefox 120 sent both), so it never offers resumption. `chrome()`, `edge()`, `firefox()` and
+`safari()` return the newest preset of each browser (`edge()` returns `chrome_155()`) and can change between PACE
+releases; use a versioned name to keep a fingerprint fixed. The preset data are taken from
+[uTLS](https://github.com/refraction-networking/utls) (BSD-3-Clause) at commit 360383f8, and the JA4 values above
+are what PACE sends.
+
+Each connection gets fresh random values. GREASE follows BoringSSL: one value for cipher suites, one for groups
+(shared by supported_groups and key_share), one for signature schemes and one for versions, and two GREASE
+extensions with different values. The session ID has 32 random bytes. The padding extension, when listed, pads a
+ClientHello of 256 to 511 bytes, counting its four-byte header, to 512 bytes. A HelloRetryRequest keeps the
+random, session ID, GREASE values and extension order, drops the GREASE key share and the padding and adds the
+cookie after key_share.
+
+A template lists cipher suites and extensions in wire order. Lists may contain `tls::grease` where a GREASE value
+goes. What an extension carries depends on its `type`:
+
+| `type` | Content |
+|:--|:--|
+| `server_name`, `extended_master_secret`, `renegotiation_info`, `ec_point_formats`, `status_request`, `signed_certificate_timestamp`, `session_ticket`, `padding`, `encrypted_client_hello`, `early_data`, `pre_shared_key` | Written by PACE; leave the fields empty |
+| `supported_groups`, `signature_algorithms`, `signature_algorithms_cert`, `delegated_credentials`, `supported_versions`, `psk_key_exchange_modes`, `compress_certificate` | `values` in wire order |
+| `key_share` | `values`: the groups that get a key share; `grease` adds a one-byte GREASE share |
+| `record_size_limit` | `values`: the limit, or empty to use `config.record_size_limit` |
+| `alpn` | `protocols`, or empty to use `config.alpn` |
+| `application_settings`, `application_settings_old` | `protocols` for ALPS, sent for those also offered in ALPN; `data`: the client's settings |
+| `grease` | `data`: the extension body. At most two |
+| Any other code point | `data`, sent unchanged |
+
+PACE writes SNI from the peer name, the key shares, the ECH extension (real ECH when `ech_configs` is set,
+otherwise GREASE ECH with the template's AEAD IDs and payload lengths), and `pre_shared_key` and `early_data` when
+resuming, at their positions or at the end. `shuffle_extensions` permutes all other extensions except GREASE,
+padding and pre_shared_key; `share_hybrid_x25519` selects the Firefox key share.
+
+The presets offer ALPN `h2, http/1.1`. An empty `config.alpn` takes the template's protocols; a different list
+throws `std::invalid_argument`. To offer other protocols, copy the template and change or empty the `protocols` of
+its `alpn` entry. The record size limit works the same way. Creating the client session or `handshake13` checks
+the template against the configuration and throws `std::invalid_argument` when:
+
+- supported_groups, signature_algorithms, supported_versions or key_share is missing, or an extension is listed
+  twice, or more than two GREASE extensions are listed;
+- a key share names a group outside supported_groups or one PACE does not implement, or the template offers a
+  group that `hybrid = false` or `key_exchange_group` disables;
+- no TLS 1.3 cipher suite, signature scheme or group is one PACE supports, or the template omits `tls13_cipher`;
+- supported_versions omits TLS 1.3, or TLS 1.2 while `version` allows it; with TLS 1.2 allowed the template must
+  also be able to negotiate it (extended_master_secret, renegotiation_info and a PACE TLS 1.2 suite and group);
+- the configuration uses SNI, ALPN, `record_size_limit`, `request_ocsp` or `ech_configs` and the template has no
+  slot for it, or ALPN or the record size limit differ;
+- pre_shared_key is not last, or the template lists cookie, QUIC transport parameters or ECH outer extensions;
+- the configuration is for QUIC or `version = tls12`. QUIC ClientHellos follow RFC 9001 instead, without a session ID.
+
+Templates may offer cipher suites, groups, signature schemes, versions and certificate compression algorithms that
+PACE cannot negotiate, as browsers do. A server that selects one fails the handshake with `handshake_failure`
+(`illegal_parameter` for a value the client did not offer). A server's answers to extensions PACE does not use are
+ignored where TLS allows: OCSP staples unless `request_ocsp` is set, certificate timestamps and TLS 1.2 session
+tickets without `on_ticket`. When a server negotiates ALPS, the client answers with the entry's `data` in its own
+EncryptedExtensions, as Chrome does; the server's settings are not exposed. A server that sends a delegated
+credential fails the handshake, because PACE cannot verify one. PACE decompresses certificates only with the
+codec selected by the `certificate_compression` package config. The Chrome and Edge presets offer Brotli, Safari
+zlib and Firefox all three; with another build, a server that compresses its certificate with an offered codec
+fails the handshake.
+
+With ECH, the inner ClientHello offers only TLS 1.3, as in BoringSSL: TLS 1.2 cipher suites and versions,
+extended_master_secret, renegotiation_info, ec_point_formats and session_ticket are left out. The outer ClientHello
+follows the same template with the public name and the real ECH payload, so, unlike PACE's own outer ClientHello,
+it carries the ALPN list as Chrome's does.
+
+### Finalizing the ClientHello
+
+`finalize_client_hello` runs on a TCP client for each ClientHello after its key shares exist and before the message
+enters the transcript and goes on the wire, with or without a template. After a HelloRetryRequest it runs again
+with the new key share. The `client_hello_builder` is valid during the call:
+
+```cpp
+std::span<std::uint8_t, 32> random() noexcept;
+std::span<std::uint8_t> session_id() noexcept;
+void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero
+bool hello_retry() const noexcept;
+std::vector<crypto::group> key_share_groups() const;
+crypto::buffer key_share(crypto::group named_group) const;
+crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
+crypto::buffer serialized_without_session_id() const;
+```
+
+Changes to the random and the session ID are part of the transcript and the sent message.
+`ephemeral_private_key` returns the X25519 private key (for X25519MLKEM768, its X25519 component) or the
+big-endian P-256 or P-384 scalar of an offered share, in a buffer that is wiped on release.
+`serialized_without_session_id` returns the complete handshake message with its four-byte header, as it will be
+sent, with the session ID bytes zeroed. PSK binders are computed after the callback, so they are zero in it. An
+exception from the callback fails the handshake.
+
+With ECH the callback receives the inner ClientHello. Its session ID is also the outer ClientHello's
+(RFC 9849), and a server's `select_identity` receives the same inner ClientHello. The outer ClientHello cannot be
+authenticated this way, because its ECH payload already authenticates the session ID. RFC 8446 requires the
+second ClientHello after a HelloRetryRequest to repeat the random and session ID; a PACE server rejects a change.
+
+A REALITY-style client hides a token in the session ID, sealed under a key derived from its X25519 share and the
+server's static key, with the ClientHello as associated data:
+
+```cpp
+client.fingerprint = pace::tls::fingerprints::chrome();
+client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& hello) {
+    using namespace pace::crypto;
+    constexpr std::array<std::uint8_t, 7> info{'R', 'E', 'A', 'L', 'I', 'T', 'Y'};
+    auto own = hello.ephemeral_private_key(group::x25519);
+    auto shared = x25519_shared(std::span<const std::uint8_t, 32>(own.data(), 32), server_public);
+    auto key = hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, hello.random().first(20), shared), info, 32);
+    hello.resize_session_id(32);
+    auto aad = hello.serialized_without_session_id();
+    buffer packet = token_bytes(); // 16 bytes, followed by room for the tag
+    packet.resize(32);
+    aead(cipher::aes_256_gcm, direction::encrypt, key).seal(hello.random().last<12>(), aad, packet);
+    std::ranges::copy(packet, hello.session_id().begin());
+};
+```
+
+The server's `select_identity` receives the raw ClientHello: it finds the X25519 key share with
+`parse_client_hello`, derives the same key with its static private key, zeroes the session ID and opens the token,
+returning null to reject the handshake.
+
 ## Stream
 
 `tls::stream(io, config)` owns a new TCP socket. Await `connect(endpoint, peer_name)`. For an accepted or

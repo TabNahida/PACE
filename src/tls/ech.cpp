@@ -332,8 +332,6 @@ buffer ech_config_list(const ech_keys& keys)
     return result;
 }
 
-namespace
-{
 // Random identities, ages and binders with the inner pre_shared_key's shape, so that the outer hello
 // does not reveal resumption by its length.
 buffer grease_psk(bytes inner)
@@ -365,7 +363,6 @@ buffer grease_psk(bytes inner)
     vector(result, 2, fake_binders);
     return result;
 }
-} // namespace
 
 ech_client::ech_client(ech_parameters config)
     : config_(std::move(config))
@@ -374,7 +371,7 @@ ech_client::ech_client(ech_parameters config)
     random_bytes(outer_random_);
 }
 
-buffer ech_client::seal(bytes inner_body, std::size_t name_length)
+buffer ech_client::seal(bytes inner_body, std::size_t name_length, const outer_layout& layout)
 {
     hello inner(inner_body);
     buffer outer_ext;
@@ -405,24 +402,36 @@ buffer ech_client::seal(bytes inner_body, std::size_t name_length)
         name_length == 0 ? config_.max_name + 9 : (name_length < config_.max_name ? config_.max_name - name_length : 0);
     padded.resize((padded.size() + extra + 31) / 32 * 32);
     auto enc = context_.encapsulated_key();
-    buffer zeros(padded.size() + 16);
-    extension(
-        outer_ext,
-        ech_type,
-        outer_value(config_.id, aead_id(config_.suite), first_ ? bytes(enc) : bytes{}, zeros)
-    );
-    std::size_t trailer = 0; // Bytes after the ECH payload.
-    if (!inner_psk.empty())
+    const buffer zeros(padded.size() + 16);
+    const auto value = outer_value(config_.id, aead_id(config_.suite), first_ ? bytes(enc) : bytes{}, zeros);
+    buffer outer;
+    if (layout)
     {
-        // pre_shared_key stays last. Real identities never leave the encrypted hello (section 6.1.2).
-        const auto before = outer_ext.size();
-        extension(outer_ext, 41, grease_psk(inner_psk));
-        trailer = outer_ext.size() - before;
+        outer = layout(value, inner_psk);
     }
-    auto outer = inner.encode(inner.sid, outer_ext);
+    else
+    {
+        extension(outer_ext, ech_type, value);
+        if (!inner_psk.empty())
+        {
+            // pre_shared_key stays last. Real identities never leave the encrypted hello (section 6.1.2).
+            extension(outer_ext, 41, grease_psk(inner_psk));
+        }
+        outer = inner.encode(inner.sid, outer_ext);
+    }
     std::ranges::copy(outer_random_, outer.begin() + 2);
+    std::size_t payload = 0;
+    {
+        const hello parsed(outer);
+        const auto carried = parsed.get(ech_type);
+        if (!std::ranges::equal(carried, value) || !std::ranges::equal(parsed.sid, inner.sid))
+        {
+            throw std::logic_error("ClientHelloOuter layout changed the ECH extension");
+        }
+        payload = static_cast<std::size_t>(carried.data() - outer.data()) + carried.size() - zeros.size();
+    }
     auto ct = context_.seal(outer, padded);
-    std::ranges::copy(ct, outer.end() - static_cast<std::ptrdiff_t>(trailer + ct.size()));
+    std::ranges::copy(ct, outer.begin() + static_cast<std::ptrdiff_t>(payload));
     first_ = false;
     return outer;
 }
@@ -433,17 +442,34 @@ buffer retry_outer_hello(bytes first, bytes key_shares, bytes cookie)
 {
     hello outer(first);
     buffer exts;
+    auto add_cookie = [&]
+    {
+        if (!cookie.empty())
+        {
+            buffer encoded;
+            vector(encoded, 2, cookie);
+            extension(exts, 44, encoded);
+        }
+    };
     for (const auto& [id, value] : outer.exts)
     {
+        if (id == 41)
+        {
+            add_cookie(); // pre_shared_key stays last.
+            cookie = {};
+        }
         extension(exts, id, id == 51 ? key_shares : value);
     }
-    if (!cookie.empty())
-    {
-        buffer encoded;
-        vector(encoded, 2, cookie);
-        extension(exts, 44, encoded);
-    }
+    add_cookie();
     return outer.encode(outer.sid, exts);
+}
+
+buffer grease_ech(std::uint16_t aead, std::uint8_t config_id, std::size_t payload_size)
+{
+    key_exchange ephemeral(group::x25519);
+    buffer payload(payload_size);
+    random_bytes(payload);
+    return outer_value(config_id, aead, ephemeral.offer(), payload);
 }
 
 buffer grease_ech(std::size_t length)

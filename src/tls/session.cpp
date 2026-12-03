@@ -1,5 +1,6 @@
 #include <pace/tls/session.hpp>
 #include "tls/configuration.hpp"
+#include "tls/fingerprint.hpp"
 #include "tls/handshake12.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
@@ -196,8 +197,16 @@ struct session::implementation
             listener.emplace(std::move(configuration));
             return;
         }
-        if (client && configuration.version == protocol_version::automatic && configuration.ech_configs.empty()
-            && !configuration.ech_backend && configuration.decryption_keys.empty())
+        const bool tls12_fallback = client && configuration.version == protocol_version::automatic
+                                    && configuration.ech_configs.empty() && !configuration.ech_backend
+                                    && configuration.decryption_keys.empty();
+        if (client)
+        {
+            // A template can supply ALPN and the record size limit that both handshake engines use.
+            prepare_fingerprint(configuration, tls12_fallback);
+            local_limit = configuration.record_size_limit;
+        }
+        if (tls12_fallback)
         {
             fallback = configuration;
             fallback_name = name;

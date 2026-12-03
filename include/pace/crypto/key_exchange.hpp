@@ -28,6 +28,9 @@ public:
     buffer offer() const;
     secret_buffer finish(bytes server_share) const;
     static exchange_result accept(group named_group, bytes client_share);
+    // The classical private key: the X25519 scalar (for x25519_mlkem768, its X25519 component) or the
+    // big-endian P-256 or P-384 scalar, padded to the field size.
+    secret_buffer private_key() const;
 
 private:
     struct implementation;

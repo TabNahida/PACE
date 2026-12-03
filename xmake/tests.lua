@@ -93,6 +93,9 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/proxy/connect_udp_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))
             end
+            if name == "native" then
+                add_files(path.join(pace_root, "tests/tls/fingerprint_tests.cpp"))
+            end
             if name == "native" and has_config("libssl_test_peers") then
                 add_defines("PACE_TEST_LIBSSL")
                 add_packages(get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3")

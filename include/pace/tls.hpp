@@ -3,6 +3,7 @@
 // TLS streams over TCP or any byte stream.
 #ifdef PACE_HAS_TLS
 #include <pace/tls/ech_split.hpp>
+#include <pace/tls/fingerprint.hpp>
 #include <pace/tls/handshake.hpp>
 #include <pace/tls/session.hpp>
 #include <pace/tls/stream.hpp>
