@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let TLS leave the record layer at a record boundary: `tls::stream::read_record()` reads exactly one
+  application-data record, and `tls::stream::detach()` returns the transport with every byte TLS has not processed.
+  `tls::session` adds `receive_record()`, `session_output::consumed` and `detach()`.
+
 - Require canonical, non-identity, prime-order public keys for raw Ed25519 verification.
 - Add constant-time BLAKE2s MAC verification for 16- and 32-byte tags and mark MAC, signature and AEAD verification results `[[nodiscard]]`.
 - Return wiping buffers for HMAC, derived keys and shared secrets, clear BLAKE scratch and XChaCha20 subkeys, and derive MODP secrets at fixed width.

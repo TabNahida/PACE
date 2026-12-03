@@ -1,4 +1,4 @@
-<!-- source-hash: 79c1de6c86a6 -->
+<!-- source-hash: cacbd12696ac -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -115,6 +115,7 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 `std::errc::protocol_error`。传输错误与取消保留原有错误码。`shutdown(timeout)` 和
 `close_gracefully(timeout)` 交换 `close_notify` 后关闭，超时也会关闭并返回。
 `close()` 取消挂起的操作并立即关闭。所有挂起的操作结束前，请保持流存活且不要移动它。
+`write_all` 完成时，本次调用的全部密文都已交给传输层，流不保留出站缓冲。
 
 ### 自定义传输层
 
@@ -122,6 +123,29 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 要求串行 I/O 的适配器可声明 `supports_concurrent_io() const noexcept` 并返回 false。
 自定义传输可提供 `shutdown(std::chrono::milliseconds)`，在 TLS 关闭后执行清理。
 使用全双工传输时，`pace::relay` 转发两个方向的数据及 TLS 半关闭。
+
+### 在记录边界离开 TLS
+
+XTLS Vision 等代理协议先交换 TLS 记录，收到切换命令后在同一连接上直接复制原始字节。
+`read_record()` 返回下一条应用数据记录的明文，收到经过验证的 `close_notify` 后返回 `std::nullopt`。
+它会顺带处理 KeyUpdate、NewSessionTicket 等握手记录，并且不处理该记录之后的密文，即使这些密文与它在同一次
+传输读取中到达。`read_some` 可能解密已读到的全部记录，因此从对端可能切换的位置起改用 `read_record()`，
+且不要让两者重叠。`read_some` 已解密的明文尚未读完时，`read_record()` 和 `detach()` 抛出 `std::logic_error`。
+
+`detach<Transport>()` 要求握手已完成且没有其他操作。它不写入任何数据：既不发送 `close_notify`，也不回应对端
+请求的 KeyUpdate，因为该响应只需在下一条应用记录之前发送，而已切换的对端会把它当作原始字节读取。然后返回 `detached_transport<Transport>`：其中包含原始传输，以及 `unread`，
+即按线上顺序排列、已从传输读取但 TLS 尚未处理的全部字节。再次读取传输前，先使用 `unread`。之后流处于
+已移出状态。`Transport` 默认为 `tcp::stream`，必须与构造时传入的类型一致。
+
+```cpp
+co_await pace::write(secure, switch_command); // write_all 完成时已交给传输层
+std::optional<pace::crypto::buffer> record;
+while ((record = co_await secure.read_record()) && !is_switch(*record))
+{
+    handle(*record);
+}
+auto [socket, unread] = co_await secure.detach();
+```
 
 ## 函数
 
@@ -185,5 +209,10 @@ PACE 每条连接都会重新执行 `verify_peer`。缓存证书验证失败时�
 会用新连接重试一次。应用自行管理传输时可以处理 `ech_retry`。
 
 `tls::session` 提供与 I/O 分离的记录层。`handshake13` 为 QUIC 等传输提供握手帧和流量密钥。
+`session::receive_record(ciphertext)` 每次至多处理一条记录，并在 `session_output::consumed` 中报告用掉的输入；
+不足一条完整记录的输入会被缓存，也计为已消耗。`application_record` 表示本次调用是否处理完一条应用数据记录。
+`session::detach()` 返回 `detached_session`，其中 `outbound` 是会话仍会发送的记录（例如对方请求的 KeyUpdate
+响应，切换到原始字节的调用方通常直接丢弃），`unread` 是已缓存的密文。
+之后对该会话的任何操作都会抛出 `std::logic_error`。
 协议及对端检查见[互通清单](../../../tests/interop/peers.json)。
 [第 10 章](../../tutorial/10-tls-and-dns.zh.md)提供了使用测试证书的完整回环示例。

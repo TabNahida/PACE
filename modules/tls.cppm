@@ -32,6 +32,8 @@ using ::pace::tls::client_certificate_request;
 using ::pace::tls::client_hello_action;
 using ::pace::tls::client_hello_handoff;
 using ::pace::tls::config;
+using ::pace::tls::detached_session;
+using ::pace::tls::detached_transport;
 using ::pace::tls::ech_config_list;
 using ::pace::tls::ech_frontend;
 using ::pace::tls::ech_key;

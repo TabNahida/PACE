@@ -183,7 +183,7 @@ struct session::implementation
     buffer partial_record, partial_handshake, pending_alert;
     bool peer_fatal = false;
     bool update_requested = false;
-    bool failed = false, peer_close = false, local_close = false, key_limit = false;
+    bool failed = false, peer_close = false, local_close = false, key_limit = false, detached = false;
 
     implementation(config configuration, bool client, std::string name)
         : local_limit(configuration.record_size_limit)
@@ -233,6 +233,10 @@ struct session::implementation
 
     void usable() const
     {
+        if (detached)
+        {
+            throw std::logic_error("TLS session was detached");
+        }
         if (failed)
         {
             throw std::logic_error("TLS session has failed");
@@ -585,6 +589,7 @@ struct session::implementation
                     {
                         reject("TLS application data before Finished", wire::alert_description::unexpected_message);
                     }
+                    result.application_record = true;
                     if (result.application.empty())
                     {
                         result.application = std::move(decoded);
@@ -636,8 +641,10 @@ struct session::implementation
         return size + 5;
     }
 
-    void receive(bytes input, session_output& result)
+    // With `single`, stop after the first complete record so that the rest of the input stays unprocessed.
+    void receive(bytes input, session_output& result, bool single)
     {
+        const auto total = input.size();
         while (!input.empty() && !peer_close)
         {
             if (partial_record.empty() && input.size() >= 5)
@@ -647,9 +654,14 @@ struct session::implementation
                 {
                     process(input.first(size), result);
                     input = input.subspan(size);
+                    if (single)
+                    {
+                        break;
+                    }
                     continue;
                 }
                 partial_record.assign(input.begin(), input.end());
+                input = {};
                 break;
             }
             if (partial_record.size() < 5)
@@ -670,8 +682,13 @@ struct session::implementation
             {
                 process(partial_record, result);
                 partial_record.clear();
+                if (single)
+                {
+                    break;
+                }
             }
         }
+        result.consumed = total - input.size();
     }
 };
 
@@ -745,11 +762,21 @@ buffer session::start()
 
 session_output session::receive(bytes ciphertext)
 {
+    return receive_input(ciphertext, false);
+}
+
+session_output session::receive_record(bytes ciphertext)
+{
+    return receive_input(ciphertext, true);
+}
+
+session_output session::receive_input(bytes ciphertext, bool single_record)
+{
     impl_->usable();
     session_output result;
     try
     {
-        impl_->receive(ciphertext, result);
+        impl_->receive(ciphertext, result, single_record);
         return result;
     }
     catch (const protocol_error& error)
@@ -962,6 +989,31 @@ buffer session::close_notify()
     }
     impl_->local_close = true;
     return impl_->protect(content_type::alert, buffer{1, 0});
+}
+
+detached_session session::detach()
+{
+    impl_->usable();
+    if (!connected())
+    {
+        throw std::logic_error("TLS handshake incomplete");
+    }
+    detached_session result;
+    try
+    {
+        if (std::exchange(impl_->update_requested, false) && !impl_->local_close)
+        {
+            result.outbound = impl_->update(false);
+        }
+    }
+    catch (...)
+    {
+        impl_->failed = true;
+        throw;
+    }
+    result.unread = std::exchange(impl_->partial_record, {});
+    impl_->detached = impl_->failed = true;
+    return result;
 }
 
 bool session::connected() const noexcept

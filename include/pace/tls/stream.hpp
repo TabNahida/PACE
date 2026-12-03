@@ -182,6 +182,16 @@ struct client_hello_handoff
     std::string pre_read;
 };
 
+/// The result of stream::detach().
+template <class Transport>
+struct detached_transport
+{
+    /// The original, still-open transport.
+    Transport transport;
+    /// Every byte read from the transport that TLS has not processed, in wire order.
+    crypto::buffer unread;
+};
+
 /// Move-only TLS over an owned byte stream. After the handshake, a full-duplex transport supports
 /// one active read and one active write. Move only while idle and keep the borrowed buffers alive during I/O.
 class stream
@@ -274,8 +284,14 @@ public:
     /// One read and one write can overlap after the handshake on a full-duplex transport.
     /// Returns decrypted bytes after the handshake; 0 with a nonempty buffer means a verified close_notify.
     /// Transport EOF without close_notify throws std::system_error(protocol_error).
+    /// May decrypt every record already read from the transport; use read_record() before detach().
     task<std::size_t> read_some(std::span<std::byte> buffer);
-    /// Encrypts and sends every byte; completes once the ciphertext was handed to the transport.
+    /// The plaintext of the next application-data record, possibly empty, or std::nullopt after a verified
+    /// close_notify. Handshake records before it are processed; ciphertext after it stays unprocessed for detach().
+    /// Throws std::logic_error while plaintext already decrypted for read_some is unread.
+    task<std::optional<crypto::buffer>> read_record();
+    /// Encrypts and sends every byte. Completes once all ciphertext for this call was handed to the transport;
+    /// the stream buffers no outbound records.
     task<void> write_all(std::span<const std::byte> data);
     /// Sends close_notify and leaves the connection open for reading: the peer reads end of stream, and read_some
     /// keeps returning its data until its own close_notify. Writing afterwards fails. Requires a completed
@@ -291,6 +307,36 @@ public:
     task<void> close_gracefully(std::chrono::milliseconds timeout = std::chrono::milliseconds(100))
     {
         return shutdown(timeout);
+    }
+
+    /// Leaves TLS at a record boundary without close_notify. Requires a completed handshake, no other operation and
+    /// no unread decrypted plaintext. Writes nothing (a KeyUpdate response the peer requested is not sent: no
+    /// application record follows), then returns the transport and the bytes read from it that TLS has not
+    /// processed. The stream becomes moved-from.
+    /// Transport must match the type passed at construction.
+    template <byte_stream Transport = tcp::stream>
+    task<detached_transport<Transport>> detach()
+    {
+        using model_type = tls_transport_model<Transport>;
+        require_transport(std::same_as<Transport, tcp::stream>);
+        if constexpr (!std::same_as<Transport, tcp::stream>)
+        {
+            if (!dynamic_cast<model_type*>(generic_transport()))
+            {
+                throw std::logic_error("TLS detach requires the original transport type");
+            }
+        }
+        auto unread = co_await detach_records();
+        if constexpr (std::same_as<Transport, tcp::stream>)
+        {
+            co_return detached_transport<tcp::stream>{release_detached_tcp(), std::move(unread)};
+        }
+        else
+        {
+            auto released = release_generic();
+            auto& model = static_cast<model_type&>(*released.transport);
+            co_return detached_transport<Transport>{model.release(), std::move(unread)};
+        }
     }
 
     /// Closes or resets the transport immediately, cancelling waits, without close_notify. Keep the object alive
@@ -373,6 +419,9 @@ private:
     void require_tcp_handoff() const;
     tls_transport* generic_transport() const noexcept;
     client_hello_handoff<std::unique_ptr<tls_transport>> release_generic();
+    void require_transport(bool tcp) const;
+    task<crypto::buffer> detach_records();
+    tcp::stream release_detached_tcp();
 };
 
 // Owns the original record prefix for replay and the reassembled frame for routing.

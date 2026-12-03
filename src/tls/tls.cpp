@@ -34,8 +34,9 @@ struct stream::implementation
     role mode;
     std::optional<session> engine;
     std::optional<channel<bool>> output_ready;
+    // `prefix` holds ciphertext read from the transport but not yet given to the session, from `prefix_offset`.
     crypto::buffer prefix, pending, early;
-    std::size_t offset = 0;
+    std::size_t offset = 0, prefix_offset = 0;
     bool in_handshake = false, reading = false, writing = false, relayed = false;
     bool handed_off = false, local_closed = false, output_busy = false, fatal_output = false, key_limit = false;
 
@@ -214,15 +215,31 @@ struct stream::implementation
         return output.send(std::move(data));
     }
 
-    task<void> receive(
+    crypto::bytes unread_prefix() const noexcept
+    {
+        return crypto::bytes(prefix).subspan(prefix_offset);
+    }
+
+    void clear_prefix() noexcept
+    {
+        prefix.clear();
+        prefix_offset = 0;
+    }
+
+    // With `single_record`, the session processes at most one record and the rest of the input stays in `prefix`,
+    // so that handshakes and read_record() never decrypt past the record they need. Returns whether the call
+    // completed an application-data record.
+    task<bool> receive(
         bool* waiting_for_input = nullptr,
         channel<crypto::buffer>* output = nullptr,
-        crypto::buffer* deferred_flight = nullptr
+        crypto::buffer* deferred_flight = nullptr,
+        bool single_record = false
     )
     {
         std::array<std::byte, 5 + 16640> data; // NOLINT(cppcoreguidelines-pro-type-member-init): filled by read_some
-        crypto::bytes input = prefix;
-        if (input.empty())
+        crypto::bytes input = unread_prefix();
+        const bool buffered = !input.empty();
+        if (!buffered)
         {
             const auto count = co_await read_some(data, waiting_for_input);
             if (waiting_for_input)
@@ -240,13 +257,29 @@ struct stream::implementation
         std::exception_ptr error;
         try
         {
-            result = session.receive(input);
+            result = single_record ? session.receive_record(input) : session.receive(input);
         }
         catch (...)
         {
             error = std::current_exception();
         }
-        prefix.clear();
+        if (!single_record || error)
+        {
+            clear_prefix();
+        }
+        else if (buffered)
+        {
+            prefix_offset += result.consumed;
+            if (prefix_offset == prefix.size())
+            {
+                clear_prefix();
+            }
+        }
+        else
+        {
+            const auto rest = input.subspan(result.consumed);
+            prefix.assign(rest.begin(), rest.end());
+        }
         if (error)
         {
             auto alert = session.take_pending_alert();
@@ -284,6 +317,7 @@ struct stream::implementation
         }
         early.insert(early.end(), result.early_data.begin(), result.early_data.end());
         pending = std::move(result.application);
+        co_return result.application_record;
     }
 
     void disable_early_on_serial_transport()
@@ -345,7 +379,7 @@ struct stream::implementation
                 {
                     while (!protocol().connected())
                     {
-                        co_await receive(nullptr, &output);
+                        (void)co_await receive(nullptr, &output, nullptr, true);
                     }
                 }
                 catch (...)
@@ -389,7 +423,7 @@ struct stream::implementation
         while (!session.connected())
         {
             crypto::buffer first;
-            co_await receive(nullptr, nullptr, mode == role::server && duplex() ? &first : nullptr);
+            (void)co_await receive(nullptr, nullptr, mode == role::server && duplex() ? &first : nullptr, true);
             if (!first.empty())
             {
                 co_await exchange_flights(std::move(first));
@@ -403,7 +437,7 @@ struct stream::implementation
         while (!protocol().peer_closed())
         {
             check();
-            co_await receive();
+            (void)co_await receive();
             co_await context().yield();
         }
     }
@@ -582,6 +616,43 @@ client_hello_handoff<std::unique_ptr<tls_transport>> stream::release_generic()
     auto prefix = text(impl_->prefix);
     auto owner = std::move(impl_);
     return {std::move(owner->transport), std::move(prefix)};
+}
+
+void stream::require_transport(bool tcp) const
+{
+    if (tcp != state().socket.has_value())
+    {
+        throw std::logic_error("TLS detach requires the original transport type");
+    }
+}
+
+task<crypto::buffer> stream::detach_records()
+{
+    auto& current = state();
+    implementation::operation op(current, current.in_handshake);
+    current.check(true);
+    if (!current.pending.empty())
+    {
+        throw std::logic_error("TLS detach would discard decrypted application data");
+    }
+    // Send nothing: a peer that switched after our last record reads raw bytes from here on. A KeyUpdate
+    // response is only owed before our next application record, and there is none after detach.
+    auto remainder = current.protocol().detach();
+    auto unread = std::move(remainder.unread);
+    const auto rest = current.unread_prefix();
+    unread.insert(unread.end(), rest.begin(), rest.end());
+    current.clear_prefix();
+    co_return unread;
+}
+
+tcp::stream stream::release_detached_tcp()
+{
+    auto owner = std::move(impl_);
+    if (!owner->socket)
+    {
+        throw std::logic_error("TLS detach requires the original transport type");
+    }
+    return std::move(*owner->socket);
 }
 
 task<void> stream::connect(tcp::endpoint endpoint, std::string peer_name)
@@ -783,7 +854,7 @@ task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
     {
         while (current.pending.empty() && !current.protocol().peer_closed())
         {
-            co_await current.receive(&waiting_for_input);
+            (void)co_await current.receive(&waiting_for_input);
         }
         const auto count = std::min(buffer.size(), current.pending.size() - current.offset);
         if (count)
@@ -801,6 +872,43 @@ task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
     catch (const std::system_error& error)
     {
         // Cancelling a read parked on transport input leaves the write direction usable.
+        if (!waiting_for_input || !is_open() || context().stopped() || error.code() != std::errc::operation_canceled)
+        {
+            close();
+        }
+        throw;
+    }
+    catch (...)
+    {
+        close();
+        throw;
+    }
+}
+
+task<std::optional<crypto::buffer>> stream::read_record()
+{
+    auto& current = state();
+    implementation::operation op(current, current.reading);
+    current.check(true);
+    if (!current.pending.empty())
+    {
+        throw std::logic_error("TLS record read with unread read_some plaintext");
+    }
+    bool waiting_for_input = false;
+    try
+    {
+        while (!current.protocol().peer_closed())
+        {
+            if (co_await current.receive(&waiting_for_input, nullptr, nullptr, true))
+            {
+                co_return std::exchange(current.pending, {});
+            }
+        }
+        co_return std::nullopt;
+    }
+    catch (const std::system_error& error)
+    {
+        // As in read_some, a read canceled while parked on transport input leaves the stream usable.
         if (!waiting_for_input || !is_open() || context().stopped() || error.code() != std::errc::operation_canceled)
         {
             close();

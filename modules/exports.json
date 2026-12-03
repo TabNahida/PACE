@@ -670,6 +670,14 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::detached_session",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::detached_transport",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::ech_config_list",
           "requires": "PACE_HAS_TLS"
         },

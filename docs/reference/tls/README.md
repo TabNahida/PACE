@@ -129,6 +129,8 @@ returns zero after the peer's `close_notify`. Bare transport EOF throws `std::sy
 cancellation retain their own error codes. `shutdown(timeout)` and `close_gracefully(timeout)` exchange
 `close_notify` and close. On timeout they close and return. `close()` cancels pending I/O and closes
 immediately. Keep the stream alive and unmoved until pending operations finish.
+`write_all` completes once all ciphertext for the call has been handed to the transport. The stream keeps no
+outbound buffer.
 
 ### Custom transports
 
@@ -137,6 +139,33 @@ consumed from that transport. An adapter that serializes I/O declares
 `supports_concurrent_io() const noexcept` and returns false. A custom transport may provide
 `shutdown(std::chrono::milliseconds)` for cleanup after the TLS shutdown. With a full-duplex transport,
 `pace::relay` carries both directions and forwards TLS half-closes.
+
+### Leaving TLS at a record boundary
+
+Some proxy protocols, such as XTLS Vision, exchange TLS records until a switch command and then copy raw bytes
+over the same connection. `read_record()` returns the plaintext of the next application-data record, or
+`std::nullopt` after a verified `close_notify`. It processes handshake records such as KeyUpdate and
+NewSessionTicket on the way and leaves the ciphertext after that record unprocessed, even when the same transport
+read returned it. `read_some` may decrypt every record it has read, so use `read_record()` from the point where
+the peer may switch, and do not overlap the two. `read_record()` and `detach()` throw `std::logic_error` while
+plaintext decrypted for `read_some` is still unread.
+
+`detach<Transport>()` requires a completed handshake and no other operation. It writes nothing: no `close_notify`,
+and no response to a KeyUpdate the peer requested, because that response is only owed before another application
+record and a peer that has switched would read it as raw bytes. It returns a
+`detached_transport<Transport>` with the original transport and `unread`: every byte read from the transport that
+TLS has not processed, in wire order. Use `unread` before reading the transport again. The stream is then
+moved-from. `Transport` defaults to `tcp::stream` and must match the type passed at construction.
+
+```cpp
+co_await pace::write(secure, switch_command); // on the transport when write_all completes
+std::optional<pace::crypto::buffer> record;
+while ((record = co_await secure.read_record()) && !is_switch(*record))
+{
+    handle(*record);
+}
+auto [socket, unread] = co_await secure.detach();
+```
 
 ## Functions
 
@@ -208,6 +237,11 @@ authenticated ECH configuration update on a fresh connection. Application-manage
 `ech_retry` to recover.
 
 `tls::session` provides a sans-I/O record layer, and `handshake13` exposes handshake frames and traffic
-secrets for transports such as QUIC. The protocol and peer checks are listed in the
+secrets for transports such as QUIC. `session::receive_record(ciphertext)` processes at most one record and reports
+the input it used in `session_output::consumed`. Input that does not complete a record is buffered and counted as
+consumed. `application_record` reports whether the call completed an application-data record.
+`session::detach()` returns a `detached_session` with the records the session would still send (`outbound`, for
+example a requested KeyUpdate response, which a caller switching to raw bytes normally drops) and the buffered
+ciphertext (`unread`). Afterwards every operation on the session throws `std::logic_error`. The protocol and peer checks are listed in the
 [interop manifest](../../../tests/interop/peers.json). For a complete loopback example with test
 certificates, see [TLS and DNS](../../tutorial/10-tls-and-dns.md).

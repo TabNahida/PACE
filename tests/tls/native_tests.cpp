@@ -2064,3 +2064,385 @@ TEST_CASE("TLS HKDF labels agree with the provider across output and label bound
         }
     }
 }
+
+namespace
+{
+std::string text_of(bytes data)
+{
+    return {data.begin(), data.end()};
+}
+
+buffer joined(std::initializer_list<bytes> parts)
+{
+    buffer result;
+    for (auto part : parts)
+    {
+        result.insert(result.end(), part.begin(), part.end());
+    }
+    return result;
+}
+
+// A byte stream that is not a tcp::stream, so that tls::stream uses its generic transport constructor. While corked,
+// it collects writes so that uncork() sends a TLS record and the raw bytes after it in one TCP segment.
+struct plain_tcp
+{
+    pace::tcp::stream socket;
+    std::shared_ptr<std::optional<buffer>> corked = std::make_shared<std::optional<buffer>>();
+
+    pace::io_context& context() const noexcept
+    {
+        return socket.context();
+    }
+
+    void close() noexcept
+    {
+        socket.close();
+    }
+
+    pace::task<void> shutdown_write()
+    {
+        return socket.shutdown_write();
+    }
+
+    pace::task<std::size_t> read_some(std::span<std::byte> data)
+    {
+        return socket.read_some(data);
+    }
+
+    pace::task<void> write_all(std::span<const std::byte> data)
+    {
+        if (*corked)
+        {
+            const auto* first = reinterpret_cast<const std::uint8_t*>(data.data());
+            (*corked)->insert((*corked)->end(), first, first + data.size());
+            co_return;
+        }
+        co_await socket.write_all(data);
+    }
+
+    pace::task<void> uncork()
+    {
+        auto held = std::move(corked->value());
+        corked->reset();
+        co_await socket.write_all(std::as_bytes(std::span(held)));
+    }
+};
+
+pace::task<void> handshake_pair(native_tcp& client, native_tcp& server)
+{
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn(client.handshake("localhost"));
+            co_await server.handshake();
+            co_await group.join();
+        }
+    );
+}
+
+// The raw bytes after a detach: first the unread bytes TLS returned, then the transport.
+template <class Transport>
+pace::task<std::string> read_raw(Transport& transport, const buffer& unread, std::size_t size)
+{
+    auto result = text_of(unread);
+    pace::test::require(result.size() <= size, "unread bytes beyond the raw payload");
+    if (result.size() < size)
+    {
+        result += co_await pace::read_exact(transport, size - result.size());
+    }
+    co_return result;
+}
+
+template <class Transport>
+pace::task<void> switch_to_raw(Transport& client_wire, Transport& server_wire, protocol_version version)
+{
+    auto cc = client_config(), sc = server_config();
+    cc.version = sc.version = version;
+    sc.tickets = std::make_shared<ticket_keys>();
+    unsigned tickets = 0;
+    cc.on_ticket = [&](auto) { ++tickets; };
+    constexpr bool same_segment = std::same_as<Transport, plain_tcp>;
+    std::shared_ptr<std::optional<buffer>> corked;
+    if constexpr (same_segment)
+    {
+        corked = client_wire.corked;
+    }
+    native_tcp client(std::move(client_wire), cc, {}, role::client);
+    native_tcp server(std::move(server_wire), sc);
+    co_await handshake_pair(client, server);
+    const std::vector<std::string> upstream{"first", std::string(3000, 'a'), "switch"};
+    const std::vector<std::string> downstream{"hello", std::string(16384, 'b'), "switch"};
+    const std::string client_raw(5000, 'c');
+    const std::string server_raw = "raw bytes after the switch";
+    for (const auto& record : upstream)
+    {
+        if (corked && &record == &upstream.back())
+        {
+            corked->emplace();
+        }
+        co_await pace::write(client, record);
+    }
+    for (const auto& record : downstream)
+    {
+        co_await pace::write(server, record);
+    }
+    // The client switches first and sends raw bytes before the server reads its records.
+    for (const auto& expected : downstream)
+    {
+        auto record = co_await client.read_record();
+        pace::test::require(record && text_of(*record) == expected, "downstream TLS record");
+    }
+    auto client_side = co_await client.detach<Transport>();
+    CHECK_FALSE(client.is_open());
+    CHECK(client_side.unread.empty());
+    co_await pace::write(client_side.transport, client_raw);
+    if constexpr (same_segment)
+    {
+        co_await client_side.transport.uncork();
+    }
+    for (const auto& expected : upstream)
+    {
+        auto record = co_await server.read_record();
+        pace::test::require(record && text_of(*record) == expected, "upstream TLS record");
+    }
+    auto server_side = co_await server.detach<Transport>();
+    if constexpr (same_segment)
+    {
+        // The transport read that returned the last record also returned the raw bytes behind it.
+        CHECK_FALSE(server_side.unread.empty());
+    }
+    const auto upstream_raw = co_await read_raw(server_side.transport, server_side.unread, client_raw.size());
+    CHECK(upstream_raw == client_raw);
+    co_await pace::write(server_side.transport, server_raw);
+    const auto downstream_raw = co_await read_raw(client_side.transport, client_side.unread, server_raw.size());
+    CHECK(downstream_raw == server_raw);
+    if (version != protocol_version::tls12)
+    {
+        CHECK(tickets > 0); // read_record processed the NewSessionTicket ahead of the first record.
+    }
+}
+
+template <class Function>
+pace::task<bool> throws_logic_error(Function operation)
+{
+    try
+    {
+        co_await operation();
+    }
+    catch (const std::logic_error&)
+    {
+        co_return true;
+    }
+    co_return false;
+}
+} // namespace
+
+TEST_CASE("session receive_record processes one record per call and detach returns buffered ciphertext")
+{
+    auto client = session::client(client_config(), "localhost");
+    auto server = session::server(server_config());
+    CHECK_THROWS_AS(server.detach(), std::logic_error);
+    connect_sessions(client, server);
+    REQUIRE(client.connected());
+    REQUIRE(server.connected());
+
+    const auto one = client.write(wire::text("one"));
+    const auto two = client.write(wire::text("two"));
+    const auto three = client.write(wire::text("three"));
+    const auto coalesced = joined({one, two, three});
+    auto output = server.receive_record(coalesced);
+    CHECK(output.consumed == one.size());
+    CHECK(output.application_record);
+    CHECK(text_of(output.application) == "one");
+    auto rest = bytes(coalesced).subspan(output.consumed);
+    output = server.receive_record(rest);
+    CHECK(output.consumed == two.size());
+    CHECK(text_of(output.application) == "two");
+    rest = rest.subspan(output.consumed);
+
+    // Input that does not complete a record, even a partial header, is buffered and reported consumed.
+    output = server.receive_record(rest.first(3));
+    CHECK(output.consumed == 3);
+    CHECK_FALSE(output.application_record);
+    output = server.receive_record(rest.subspan(3, 4));
+    CHECK(output.consumed == 4);
+    CHECK(output.application.empty());
+    const auto four = client.write(wire::text("four"));
+    const auto tail = joined({rest.subspan(7), four});
+    output = server.receive_record(tail);
+    CHECK(output.consumed == rest.size() - 7);
+    CHECK(text_of(output.application) == "three");
+    output = server.receive_record(bytes(tail).subspan(output.consumed));
+    CHECK(output.consumed == four.size());
+    CHECK(text_of(output.application) == "four");
+
+    // receive() still processes every record in its input.
+    const auto both = joined({client.write(wire::text("five")), client.write(wire::text("six"))});
+    output = server.receive(both);
+    CHECK(output.consumed == both.size());
+    CHECK(text_of(output.application) == "fivesix");
+
+    // A KeyUpdate record is processed alone; its requested response is owed until detach.
+    const auto update = client.key_update(true);
+    const auto seven = client.write(wire::text("seven"));
+    const auto more = joined({update, seven});
+    output = server.receive_record(more);
+    CHECK(output.consumed == update.size());
+    CHECK_FALSE(output.application_record);
+    CHECK(output.outbound.empty());
+    output = server.receive_record(bytes(more).subspan(update.size(), 6));
+    CHECK(output.consumed == 6);
+    auto detached = server.detach();
+    CHECK(detached.unread == buffer(seven.begin(), seven.begin() + 6));
+    REQUIRE_FALSE(detached.outbound.empty());
+    output = client.receive(detached.outbound);
+    CHECK(output.consumed == detached.outbound.size());
+    CHECK_FALSE(output.application_record);
+    CHECK_THROWS_AS(server.receive(seven), std::logic_error);
+    CHECK_THROWS_AS(server.receive_record(seven), std::logic_error);
+    CHECK_THROWS_AS(server.write(wire::text("x")), std::logic_error);
+    CHECK_THROWS_AS(server.key_update(false), std::logic_error);
+    CHECK_THROWS_AS(server.close_notify(), std::logic_error);
+    CHECK_THROWS_AS(server.detach(), std::logic_error);
+
+    // Nothing after a close_notify is consumed.
+    auto closing_client = session::client(client_config(), "localhost");
+    auto closing_server = session::server(server_config());
+    connect_sessions(closing_client, closing_server);
+    const auto alert = closing_server.close_notify();
+    const auto closed = joined({alert, wire::text("raw")});
+    output = closing_client.receive_record(closed);
+    CHECK(output.consumed == alert.size());
+    CHECK(closing_client.peer_closed());
+    CHECK(closing_client.receive_record(bytes(closed).subspan(alert.size())).consumed == 0);
+    CHECK(closing_client.detach().unread.empty());
+}
+
+TEST_CASE("TLS streams detach at a record boundary and continue with raw bytes on the same transport")
+{
+    for (auto version : {protocol_version::tls12, protocol_version::automatic})
+    {
+        CAPTURE(static_cast<int>(version));
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                auto connect = [&]() -> pace::task<std::pair<pace::tcp::stream, pace::tcp::stream>>
+                {
+                    auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto accepted = co_await listener.accept();
+                    co_return std::pair{std::move(socket), std::move(accepted)};
+                };
+                auto [socket, accepted] = co_await connect();
+                co_await switch_to_raw(socket, accepted, version);
+                auto [generic, generic_accepted] = co_await connect();
+                plain_tcp generic_client{std::move(generic)}, generic_server{std::move(generic_accepted)};
+                co_await switch_to_raw(generic_client, generic_server, version);
+            }
+        );
+    }
+}
+
+TEST_CASE("TLS detach requires an idle established stream and read_record reports close_notify")
+{
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            auto accepted = co_await listener.accept();
+            native_tcp client(std::move(socket), client_config(), {}, role::client);
+            native_tcp server(std::move(accepted), server_config());
+            CHECK(co_await throws_logic_error([&] { return server.detach(); }));
+            co_await handshake_pair(client, server);
+
+            bool rejected = false;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto record = co_await server.read_record();
+                            pace::test::require(record && text_of(*record) == "go", "record after a rejected detach");
+                        }
+                    );
+                    co_await pace::yield();
+                    co_await pace::yield();
+                    rejected = co_await throws_logic_error([&] { return server.detach(); });
+                    co_await pace::write(client, "go");
+                    co_await group.join();
+                }
+            );
+            CHECK(rejected);
+
+            // Plaintext that read_some decrypted but did not return blocks read_record and detach.
+            co_await pace::write(client, "abcdef");
+            std::array<std::byte, 2> part{};
+            CHECK(co_await server.read_some(part) == 2);
+            CHECK(co_await throws_logic_error([&] { return server.read_record(); }));
+            CHECK(co_await throws_logic_error([&] { return server.detach(); }));
+            CHECK(co_await pace::read_exact(server, 4) == "cdef");
+
+            co_await client.shutdown_write();
+            auto end = co_await server.read_record();
+            CHECK_FALSE(end.has_value());
+            CHECK(co_await throws_logic_error([&] { return server.detach<plain_tcp>(); }));
+            auto detached = co_await server.detach();
+            CHECK(detached.unread.empty());
+            CHECK(detached.transport.is_open());
+            CHECK(co_await throws_logic_error([&] { return server.read_record(); }));
+            CHECK(co_await throws_logic_error([&] { return server.detach(); }));
+        }
+    );
+}
+
+TEST_CASE("TLS detach writes no KeyUpdate response before the raw bytes")
+{
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+            native_tcp server(co_await listener.accept(), server_config());
+            auto client = session::client(client_config(), "localhost");
+            std::array<std::byte, 5 + 16640> input{};
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(server.handshake());
+                    const auto hello = client.start();
+                    co_await socket.write_all(std::as_bytes(std::span(hello)));
+                    while (!client.connected())
+                    {
+                        const auto count = co_await socket.read_some(input);
+                        pace::test::require(count > 0, "EOF during the session handshake");
+                        auto output = client.receive(bytes(reinterpret_cast<const std::uint8_t*>(input.data()), count));
+                        co_await socket.write_all(std::as_bytes(std::span(output.outbound)));
+                    }
+                    co_await group.join();
+                }
+            );
+            const auto flight = joined({client.key_update(true), client.write(wire::text("switch"))});
+            co_await socket.write_all(std::as_bytes(std::span(flight)));
+            auto record = co_await server.read_record();
+            REQUIRE(record);
+            CHECK(text_of(*record) == "switch");
+            auto detached = co_await server.detach();
+            CHECK(detached.unread.empty());
+            const std::string raw = "raw";
+            co_await pace::write(detached.transport, raw);
+
+            // A peer that switched after its last record reads only the raw bytes: detach writes no TLS record.
+            buffer received;
+            while (received.size() < raw.size())
+            {
+                const auto count = co_await socket.read_some(input);
+                pace::test::require(count > 0, "EOF before the raw bytes");
+                const auto* data = reinterpret_cast<const std::uint8_t*>(input.data());
+                received.insert(received.end(), data, data + count);
+            }
+            CHECK(text_of(received) == raw);
+        }
+    );
+}
