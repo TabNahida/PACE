@@ -1,11 +1,11 @@
-<!-- source-hash: 4c81418c36b3 -->
+<!-- source-hash: fcefadc4371b -->
 # 外部协议实现对比
 
 [English](comparisons.md) · [性能](README.zh.md)
 
-2026 年 12 月在同一台 Linux x86-64 主机上测量 PACE、nginx、H2O、ngtcp2、MsQuic 和 OpenSSL。
+2026 年 12 月在同一台 Linux x86-64 主机上测量 PACE、nginx、H2O、ngtcp2、MsQuic、quiche 和 OpenSSL。
 所有测试都走 IPv4 回环，服务端与压测端的 CPU 集互不重叠。QUIC 和 HTTP/3 复测使用 PACE
-`0878871`，基于 TCP 的 HTTP 和 TLS 使用 `239493d`。结果取五轮或九轮轮换测试的中位数和
+`7952b3b`，基于 TCP 的 HTTP 和 TLS 使用 `239493d`。结果取五轮或九轮轮换测试的中位数和
 实测最小–最大范围。完整记录包含构建参数、绑核命令、原始输出和复现脚本。
 [基准记录](../../benchmarks/results/external-2026-12/README.zh.md)
 
@@ -46,21 +46,23 @@ PACE 的 CPU 自身采样显示，HTTP/2 TLS 中一个 AES-GCM 例程占 8.4%。
 
 ## HTTP/3
 
-PACE、nginx、H2O 和 ngtcp2 服务端各占用一个 CPU。主机上的 h2load 缺少 HTTP/3 支持，
-因此共用 PACE 客户端。客户端建立八条连接，每条连接有八个循环发送请求的并发任务。
-ngtcp2 使用 OpenSSL 示例服务端，提供与 nginx 和 H2O 相同的静态文件。
+PACE、nginx、H2O、ngtcp2 和 quiche 服务端各占用一个 CPU。主机上的 h2load 缺少 HTTP/3
+支持，因此共用 PACE 客户端。客户端建立八条连接，每条连接有八个循环发送请求的并发任务。
+ngtcp2 和 quiche 的示例服务端提供与 nginx 和 H2O 相同的静态文件，quiche 会为每个请求将文件读入缓冲区。
 
-4 KiB 正文用例中，PACE 每个请求消耗 43.9 µs 的服务端 CPU 时间，其他三个服务端为 15.2–17.0 µs。
-PACE 的单独采样中，内核的自旋锁释放例程占 9.6% 的自身样本，AES-GCM 和 QUIC 组包也位居前列。
+4 KiB 正文用例中，PACE 每个请求消耗 43.6 µs 的服务端 CPU 时间，其他服务端为 15.2–56.1 µs。
+此前加入 ngtcp2 的复测中，PACE 的单独采样显示，内核的自旋锁释放例程占 9.6% 的自身样本，
+AES-GCM 和 QUIC 组包也位居前列。
 
-下表单位为千请求/秒。
+下表单位为千请求/秒。64 字节用例取复测数据，4 KiB 用例取首次轮测数据。每一行都来自所有服务端
+完成整轮试验的同一次轮测。两次轮测均有就绪检查超时，分别发生在不同用例。
 
-| 正文字节数 | 轮数 | PACE | nginx | H2O | ngtcp2 |
-|--:|--:|--:|--:|--:|--:|
-| 64 | 5 | 69.3 [68.4–70.3] | 80.2 [77.1–81.7] | 139.4 [136.6–142.2] | 112.3 [109.2–116.6] |
-| 4,096 | 9 | 22.7 [21.9–23.0] | 58.1 [55.1–62.4] | 65.5 [62.7–68.8] | 63.4 [58.9–64.2] |
+| 正文字节数 | 轮数 | PACE | nginx | H2O | ngtcp2 | quiche |
+|--:|--:|--:|--:|--:|--:|--:|
+| 64 | 5 | 70.1 [69.2–70.6] | 78.8 [75.4–79.8] | 142.3 [140.0–143.1] | 53.9 [53.2–56.2] | 26.4 [25.7–28.2] |
+| 4,096 | 9 | 22.9 [22.7–23.0] | 58.9 [56.2–61.7] | 65.0 [59.4–68.0] | 40.9 [38.1–42.2] | 17.8 [17.2–18.5] |
 
-[HTTP/3 吞吐量、延迟与 CPU 范围](../../benchmarks/results/external-2026-12/raw/h3-peers/summary.csv) · [HTTP/3 采样](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
+[64 字节轮测汇总](../../benchmarks/results/external-2026-12/raw/h3-quiche-repeat/summary.csv) · [4 KiB 轮测汇总](../../benchmarks/results/external-2026-12/raw/h3-quiche-first/summary.csv) · [HTTP/3 采样](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
 
 ### HTTP/3 与 v0.6.1 的复测
 
@@ -74,25 +76,25 @@ v0.6.1 为 2.241 万，nginx 为 5.935 万。原生父版本和 v0.6.1 的配对
 
 ## QUIC 传输
 
-三个服务端共用 MsQuic 的 SecNetPerf 客户端，测量 64 MiB 下载吞吐，以及在同一条已建立的 QUIC
+四个服务端共用 MsQuic 的 SecNetPerf 客户端，测量 64 MiB 下载吞吐，以及在同一条已建立的 QUIC
 连接上收发 64 字节请求和回复的延迟。服务端使用 CUBIC，初始连接窗口为 4 MiB，流窗口为 256 KiB。
-ngtcp2 的传输测试服务端由 HTTP/0.9 示例改成使用 SecNetPerf 帧格式。quiche `0.30.1` 需要
-Rust 1.88，主机只有 1.85.1，因此本次没有 quiche 的 QUIC 和 HTTP/3 数据。
+ngtcp2 和 quiche 的传输测试服务端由各自的示例程序改成使用 SecNetPerf 帧格式。本次使用 quiche 0.28.0，
+可用主机上的 Rust 1.85.1 构建。从 quiche 0.29.0 起，最低版本升至 Rust 1.88。
+[quiche 0.28.0 清单](https://github.com/cloudflare/quiche/blob/0.28.0/quiche/Cargo.toml) · [quiche 0.29.0 发布说明](https://github.com/cloudflare/quiche/releases/tag/0.29.0)
 
-PACE 批量下载吞吐比 ngtcp2 低 62%，比 MsQuic 低 67%。三个服务端的短请求 p50 延迟中位数为 98 至 105 µs。
-
-PACE 的批量下载自身采样中，一个 AES-GCM 例程占 6.7%，QUIC 组包例程占 4.4%，
-内核将 UDP 数据报加入队列的例程也位居前列。
+四个服务端的短请求 p50 延迟中位数为 89 至 111 µs。此前加入 ngtcp2 的复测中，PACE 的
+批量下载自身采样显示，一个 AES-GCM 例程占 6.7%，QUIC 组包例程占 4.4%，内核将 UDP
+数据报加入队列的例程也位居前列。
 [QUIC 批量下载采样](../../benchmarks/results/external-2026-12/raw/profiles-rerun/quic/bulk/1-pace.perf-report)
 
-| 负载 | 轮数 | PACE | ngtcp2 | MsQuic |
-|:--|--:|--:|--:|--:|
-| 64 MiB 下载（MiB/s） | 9 | 222.5 [176.9–248.8] | 584.3 [557.6–587.8] | 666.3 [583.7–695.7] |
-| 64 字节请求与响应（请求/秒） | 9 | 8,871 [8,527–8,961] | 8,927 [8,172–9,529] | 9,214 [8,805–9,400] |
-| 64 字节请求与响应 p50（µs） | 9 | 105 [103–108] | 98 [94–99] | 101 [100–108] |
-| 64 字节请求与响应 p99（µs） | 9 | 155 [151–163] | 152 [133–177] | 147 [143–153] |
+| 负载 | 轮数 | PACE | ngtcp2 | MsQuic | quiche |
+|:--|--:|--:|--:|--:|--:|
+| 64 MiB 下载（MiB/s） | 5 | 231.8 [194.0–250.2] | 484.6 [465.0–491.5] | 668.4 [617.1–698.9] | 341.7 [319.4–343.5] |
+| 64 字节请求与响应（请求/秒） | 9 | 8,788 [8,656–8,990] | 8,321 [8,012–8,493] | 9,041 [8,810–9,421] | 10,529 [10,405–10,884] |
+| 64 字节请求与响应 p50（µs） | 9 | 106 [104–108] | 111 [109–114] | 103 [100–106] | 89 [86–89] |
+| 64 字节请求与响应 p99（µs） | 9 | 153 [147–157] | 163 [152–167] | 147 [144–155] | 128 [125–135] |
 
-[QUIC 汇总](../../benchmarks/results/external-2026-12/raw/quic-rerun/summary.csv)
+[QUIC 汇总](../../benchmarks/results/external-2026-12/raw/quic-quiche/summary.csv)
 
 ## TLS 握手
 

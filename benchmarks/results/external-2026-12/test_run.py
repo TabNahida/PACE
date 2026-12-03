@@ -100,6 +100,24 @@ class ExternalBenchmarks(unittest.TestCase):
             "127.0.0.1", 38443, key, cert,
         ])
 
+    def test_quiche_transport_uses_secnetperf_and_the_common_initial_windows(self):
+        cert, key = Path("cert.pem"), Path("key.pem")
+        self.assertEqual(run.quic_config("quiche", 38443, "4", cert, key), [
+            run.QUICHE_SERVER, "--listen", "127.0.0.1:38443", "--cert", cert, "--key", key,
+            "--no-retry", "--http-version", "perf", "--cc-algorithm=cubic",
+            "--max-data=4194304", "--max-stream-data=262144",
+        ])
+
+    def test_quiche_h3_serves_the_shared_fixtures(self):
+        scratch = Path("fixtures")
+        cert, key = scratch / "cert.pem", scratch / "key.pem"
+        command, config = run.http_config("quiche", "h3", 1, 38443, scratch, cert, key)
+        self.assertIsNone(config)
+        self.assertEqual(command, [
+            run.QUICHE_SERVER, "--listen", "127.0.0.1:38443", "--cert", cert, "--key", key,
+            "--no-retry", "--http-version", "HTTP/3", "--root", scratch / "www",
+        ])
+
     def test_summary_csv_matches_trial_extrema(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

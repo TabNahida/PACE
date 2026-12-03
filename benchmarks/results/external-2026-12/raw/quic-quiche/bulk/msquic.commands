@@ -1,0 +1,2 @@
+taskset -c 4 peers/msquic/build/bin/Release/secnetperf -bind:127.0.0.1:38443 -cert:$RUN/cert-ecdsa.pem -key:$RUN/key-ecdsa.pem -cpu:4 -cc:cubic -ecn:0 -cipher:1
+taskset -c 8 peers/msquic/build/bin/Release/secnetperf -target:127.0.0.1 -port:38443 -cpu:8 -cc:cubic -ecn:0 -cipher:1 -threads:1 -conns:1 -streams:1 -rconn:0 -up:8 -down:67108864 -iosize:65536 -ptput:1 -pctput:1

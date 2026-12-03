@@ -1,0 +1,17 @@
+case,peer,trials,metric,median,min,max
+bulk,pace,5,mib_per_s,231.7925167234679,194.03582386398088,250.20231202573956
+bulk,msquic,5,mib_per_s,668.4491978609626,617.0577913187682,698.9188598886099
+bulk,ngtcp2,5,mib_per_s,484.55481526347666,465.0047590330807,491.4608674284311
+bulk,quiche,5,mib_per_s,341.73247686631316,319.380402020081,343.4987494498653
+latency,msquic,9,requests_per_s,9041.0,8810.0,9421.0
+latency,msquic,9,p50_us,103.0,100.0,106.0
+latency,msquic,9,p99_us,147.0,144.0,155.0
+latency,ngtcp2,9,requests_per_s,8321.0,8012.0,8493.0
+latency,ngtcp2,9,p50_us,111.0,109.0,114.0
+latency,ngtcp2,9,p99_us,163.0,152.0,167.0
+latency,quiche,9,requests_per_s,10529.0,10405.0,10884.0
+latency,quiche,9,p50_us,89.0,86.0,89.0
+latency,quiche,9,p99_us,128.0,125.0,135.0
+latency,pace,9,requests_per_s,8788.0,8656.0,8990.0
+latency,pace,9,p50_us,106.0,104.0,108.0
+latency,pace,9,p99_us,153.0,147.0,157.0

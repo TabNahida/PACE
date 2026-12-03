@@ -29,6 +29,8 @@ MSQUIC = Path("peers/msquic/build/bin/Release/secnetperf")
 NGTCP2 = Path("peers/ngtcp2/build/examples")
 NGTCP2_H3 = NGTCP2 / "osslserver"
 NGTCP2_PERF = NGTCP2 / "osslperfserver"
+QUICHE_BIN = Path("peers/quiche/target/release")
+QUICHE_SERVER = QUICHE_BIN / "quiche-server"
 CIPHER = "TLS_AES_128_GCM_SHA256"
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 PERCENTILES = (50, 95, 99)
@@ -159,6 +161,8 @@ def http_config(impl, mode, workers, port, scratch, cert, key):
         return [PEER, mode, port, workers, *cert_args], None
     if impl == "ngtcp2":
         return ngtcp2_server(NGTCP2_H3, port, cert, key, "--htdocs", root), None
+    if impl == "quiche":
+        return quiche_server(port, cert, key, "HTTP/3", "--root", root), None
     if impl == "nginx":
         listen = f"127.0.0.1:{port}"
         if mode == "h3":
@@ -370,6 +374,11 @@ def ngtcp2_server(binary, port, cert, key, *options):
             "127.0.0.1", port, key, cert]
 
 
+def quiche_server(port, cert, key, protocol, *options):
+    return [QUICHE_SERVER, "--listen", f"127.0.0.1:{port}", "--cert", cert, "--key", key,
+            "--no-retry", "--http-version", protocol, *options]
+
+
 def quic_config(impl, port, cpu, cert, key):
     if impl == "pace":
         return [PEER, "quic", port, 1, cert, key]
@@ -379,6 +388,9 @@ def quic_config(impl, port, cpu, cert, key):
             "--max-stream-data-bidi-local=262144", "--max-stream-data-bidi-remote=262144",
             "--max-stream-data-uni=262144",
         )
+    if impl == "quiche":
+        return quiche_server(port, cert, key, "perf", "--cc-algorithm=cubic",
+                             "--max-data=4194304", "--max-stream-data=262144")
     return [
         MSQUIC, f"-bind:127.0.0.1:{port}", f"-cert:{cert}", f"-key:{key}",
         f"-cpu:{cpu}", "-cc:cubic", "-ecn:0", "-cipher:1",
@@ -543,7 +555,7 @@ def main():
     parser.add_argument("--case", help="run one case, e.g. h2-tls-4-4096, or 13-P-256-ecdsa-resumed")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument(
-        "--profile", choices=("pace", "h2o", "nginx", "msquic", "ngtcp2", "openssl"),
+        "--profile", choices=("pace", "h2o", "nginx", "msquic", "ngtcp2", "quiche", "openssl"),
         help="profile one server in a separate run",
     )
     args = parser.parse_args()
@@ -564,11 +576,11 @@ def main():
     if args.suite == "http":
         execute, peers, metric = run_http, ("pace", "nginx", "h2o"), "requests_per_s"
     elif args.suite == "h3":
-        execute, peers, metric = run_http, ("pace", "nginx", "h2o", "ngtcp2"), "requests_per_s"
+        execute, peers, metric = run_http, ("pace", "nginx", "h2o", "ngtcp2", "quiche"), "requests_per_s"
     elif args.suite == "tls":
         execute, peers, metric = run_tls, ("pace", "openssl"), "handshakes_per_s"
     else:
-        execute, peers, metric = run_quic, ("pace", "msquic", "ngtcp2"), "requests_per_s"
+        execute, peers, metric = run_quic, ("pace", "msquic", "ngtcp2", "quiche"), "requests_per_s"
     if args.profile:
         if args.profile not in peers or not args.case:
             parser.error("profiling requires one case and a peer in its suite")
@@ -586,7 +598,7 @@ def main():
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=10)
             manifest[command[0]] = (result.stdout + result.stderr).strip()
     manifest["sha256"] = {}
-    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF):
+    for binary in (PEER, TLS_CLIENT, H2O, MSQUIC, NGTCP2_H3, NGTCP2_PERF, QUICHE_SERVER):
         if (ROOT / binary).is_file():
             with (ROOT / binary).open("rb") as executable:
                 manifest["sha256"][str(binary)] = hashlib.file_digest(executable, "sha256").hexdigest()

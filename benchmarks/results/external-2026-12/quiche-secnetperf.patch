@@ -1,0 +1,142 @@
+--- a/apps/src/args.rs
++++ b/apps/src/args.rs
+@@ -91,6 +91,8 @@
+         let http_version = args.get_str("--http-version");
+         let dgram_proto = args.get_str("--dgram-proto");
+         let (alpns, dgrams_enabled) = match (http_version, dgram_proto) {
++            ("perf", "none") => (vec![b"perf".as_slice()], false),
++
+             ("HTTP/0.9", "none") => (alpns::HTTP_09.to_vec(), false),
+ 
+             ("HTTP/0.9", _) => {
+@@ -460,7 +462,7 @@
+   --early-data                Enable receiving early data.
+   --no-retry                  Disable stateless retry.
+   --no-grease                 Don't send GREASE.
+-  --http-version VERSION      HTTP version to use [default: all].
++  --http-version VERSION      Application protocol (all, HTTP/0.9, HTTP/3, perf) [default: all].
+   --dgram-proto PROTO         DATAGRAM application protocol to use [default: none].
+   --dgram-count COUNT         Number of DATAGRAMs to send [default: 0].
+   --dgram-data DATA           Data to send for certain types of DATAGRAM application protocol [default: brrr].
+--- a/apps/src/bin/quiche-server.rs
++++ b/apps/src/bin/quiche-server.rs
+@@ -49,6 +49,9 @@
+ 
+ use quiche_apps::sendto::*;
+ 
++#[path = "quiche-server/secnetperf.rs"]
++mod secnetperf;
++
+ const MAX_BUF_SIZE: usize = 65507;
+ 
+ const MAX_DATAGRAM_SIZE: usize = 1350;
+@@ -452,7 +455,11 @@
+                 let app_proto = client.conn.application_proto();
+ 
+                 #[allow(clippy::box_default)]
+-                if alpns::HTTP_09.contains(&app_proto) {
++                if app_proto == b"perf" {
++                    client.http_conn = Some(Box::<secnetperf::Server>::default());
++
++                    client.app_proto_selected = true;
++                } else if alpns::HTTP_09.contains(&app_proto) {
+                     client.http_conn = Some(Box::<Http09Conn>::default());
+ 
+                     client.app_proto_selected = true;
+--- /dev/null
++++ b/apps/src/bin/quiche-server/secnetperf.rs
+@@ -0,0 +1,94 @@
++use std::collections::HashMap;
++use std::time::Instant;
++
++use quiche::{Connection, Error, Shutdown};
++use quiche_apps::common::{HttpConn, PartialRequest, PartialResponse};
++
++const DOWNLOAD_SIZE: u64 = 64 * 1024 * 1024;
++static PAYLOAD: [u8; 64 * 1024] = [0; 64 * 1024];
++
++#[derive(Default)]
++pub struct Server {
++    requests: HashMap<u64, Request>,
++    replies: HashMap<u64, u64>,
++}
++
++#[derive(Default)]
++struct Request {
++    prefix: [u8; 8],
++    received: usize,
++}
++
++impl HttpConn for Server {
++    fn send_requests(&mut self, _: &mut Connection, _: &Option<String>) {
++        unreachable!("SecNetPerf is a server-only mode");
++    }
++
++    fn handle_responses(&mut self, _: &mut Connection, _: &mut [u8], _: &Instant) {
++        unreachable!("SecNetPerf is a server-only mode");
++    }
++
++    fn report_incomplete(&self, _: &Instant) -> bool {
++        unreachable!("SecNetPerf is a server-only mode");
++    }
++
++    fn handle_requests(
++        &mut self, conn: &mut Connection,
++        _: &mut HashMap<u64, PartialRequest>,
++        responses: &mut HashMap<u64, PartialResponse>, _: &str, _: &str,
++        buf: &mut [u8],
++    ) -> quiche::h3::Result<()> {
++        for stream in conn.readable().filter(|id| id % 4 == 0) {
++            loop {
++                let (read, fin) = match conn.stream_recv(stream, buf) {
++                    Ok(read) => read,
++                    Err(Error::Done) => break,
++                    Err(_) => {
++                        self.requests.remove(&stream);
++                        self.replies.remove(&stream);
++                        break;
++                    },
++                };
++
++                // SecNetPerf sends a big-endian response size, optional padding, and FIN.
++                let request = self.requests.entry(stream).or_default();
++                let count = read.min(request.prefix.len() - request.received);
++                request.prefix[request.received..request.received + count]
++                    .copy_from_slice(&buf[..count]);
++                request.received += count;
++                if !fin {
++                    continue;
++                }
++
++                let request = self.requests.remove(&stream).unwrap();
++                let size = u64::from_be_bytes(request.prefix);
++                if request.received == 8 && matches!(size, 64 | DOWNLOAD_SIZE) {
++                    self.replies.insert(stream, size);
++                    self.handle_writable(conn, responses, stream);
++                } else {
++                    let _ = conn.stream_shutdown(stream, Shutdown::Write, 1);
++                }
++                break;
++            }
++        }
++        Ok(())
++    }
++
++    fn handle_writable(
++        &mut self, conn: &mut Connection,
++        _: &mut HashMap<u64, PartialResponse>, stream: u64,
++    ) {
++        let Some(remaining) = self.replies.get_mut(&stream) else {
++            return;
++        };
++        while *remaining != 0 {
++            let count = (*remaining as usize).min(PAYLOAD.len());
++            match conn.stream_send(stream, &PAYLOAD[..count], count as u64 == *remaining) {
++                Ok(0) | Err(Error::Done) => return,
++                Ok(written) => *remaining -= written as u64,
++                Err(_) => break,
++            }
++        }
++        self.replies.remove(&stream);
++    }
++}

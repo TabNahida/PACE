@@ -24,11 +24,13 @@ all|pace)
     ;;
 peers) ;;
 quiche)
-    clone_tag https://github.com/cloudflare/quiche.git 0.30.1 quiche 7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b
+    clone_tag https://github.com/cloudflare/quiche.git 0.28.0 quiche a9cb314563a5c13791bd7e5a1e32821e53114e75
     git -C peers/quiche submodule update --init --recursive
-    export CARGO_HOME="$PWD/peers/cargo-cache"
+    git -C peers/quiche apply "$PWD/$benchmarks/quiche-secnetperf.patch"
+    cp "$benchmarks/quiche.Cargo.lock" peers/quiche/Cargo.lock
     cd peers/quiche
-    exec cargo build --locked --release -p quiche_apps -j 4
+    unset CARGO_HOME
+    exec cargo build --locked --release -p quiche_apps --no-default-features --bin quiche-server --bin quiche-client -j 4
     ;;
 *) echo "usage: $0 [all|pace|peers|quiche]" >&2; exit 2 ;;
 esac

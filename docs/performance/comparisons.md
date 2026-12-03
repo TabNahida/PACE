@@ -2,9 +2,9 @@
 
 [简体中文](comparisons.zh.md) · [Performance](README.md)
 
-PACE, nginx, H2O, ngtcp2, MsQuic and OpenSSL ran on the same Linux x86-64 host in December 2026.
+PACE, nginx, H2O, ngtcp2, MsQuic, quiche and OpenSSL ran on the same Linux x86-64 host in December 2026.
 All tests used IPv4 loopback with disjoint server and load-generator CPU sets. PACE ran at
-`0878871` for the QUIC and HTTP/3 reruns and at `239493d` for TCP HTTP and TLS. Figures show
+`7952b3b` for the QUIC and HTTP/3 reruns and at `239493d` for TCP HTTP and TLS. Figures show
 medians with observed minimum–maximum ranges from five or nine rotated trials. The complete
 record includes build flags, pinned commands, raw output and replay scripts.
 [Benchmark record](../../benchmarks/results/external-2026-12/README.md)
@@ -48,24 +48,26 @@ Rates are in thousands of requests/s. The CSV summaries include p50, p95, p99 an
 
 ## HTTP/3
 
-PACE, nginx, H2O and ngtcp2 each run on one server CPU. All use the same PACE client because
-the installed h2load lacks HTTP/3 support. The client uses eight connections and runs eight
-request loops on each connection. The ngtcp2 OpenSSL sample serves the same static files as
-nginx and H2O.
+PACE, nginx, H2O, ngtcp2 and quiche each run on one server CPU. All use the same PACE client
+because the installed h2load lacks HTTP/3 support. The client uses eight connections and runs
+eight request loops on each connection. The ngtcp2 and quiche sample servers serve the same
+static files as nginx and H2O. The quiche sample reads the file into a buffer for each request.
 
-For 4 KiB replies, PACE used 43.9 µs of server CPU per request and the other servers used
-15.2–17.0 µs. In a separate PACE profile, a kernel spin unlock routine accounted for
-9.6% of self samples. AES-GCM and QUIC packet construction also appeared among the leading
-symbols.
+For 4 KiB replies, PACE used 43.6 µs of server CPU per request and the other servers used
+15.2–56.1 µs. In a separate PACE profile from the ngtcp2 comparison, a kernel
+spin unlock routine accounted for 9.6% of self samples. AES-GCM and QUIC packet construction
+also appeared among the leading symbols.
 
-Rates are in thousands of requests/s.
+Rates are in thousands of requests/s. The 64-byte row uses the repeat rotation and the 4 KiB row
+uses the first rotation. Every server completed all timed trials in the rotation used for its row.
+Readiness probes timed out in different cases across the two runs.
 
-| Body (bytes) | Trials | PACE | nginx | H2O | ngtcp2 |
-|--:|--:|--:|--:|--:|--:|
-| 64 | 5 | 69.3 [68.4–70.3] | 80.2 [77.1–81.7] | 139.4 [136.6–142.2] | 112.3 [109.2–116.6] |
-| 4,096 | 9 | 22.7 [21.9–23.0] | 58.1 [55.1–62.4] | 65.5 [62.7–68.8] | 63.4 [58.9–64.2] |
+| Body (bytes) | Trials | PACE | nginx | H2O | ngtcp2 | quiche |
+|--:|--:|--:|--:|--:|--:|--:|
+| 64 | 5 | 70.1 [69.2–70.6] | 78.8 [75.4–79.8] | 142.3 [140.0–143.1] | 53.9 [53.2–56.2] | 26.4 [25.7–28.2] |
+| 4,096 | 9 | 22.9 [22.7–23.0] | 58.9 [56.2–61.7] | 65.0 [59.4–68.0] | 40.9 [38.1–42.2] | 17.8 [17.2–18.5] |
 
-[HTTP/3 request rates, latency and CPU ranges](../../benchmarks/results/external-2026-12/raw/h3-peers/summary.csv) · [HTTP/3 profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
+[64-byte rotation summary](../../benchmarks/results/external-2026-12/raw/h3-quiche-repeat/summary.csv) · [4 KiB rotation summary](../../benchmarks/results/external-2026-12/raw/h3-quiche-first/summary.csv) · [HTTP/3 profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/h3/h3-1-4096/1-pace.perf-report)
 
 ### HTTP/3 follow-up against v0.6.1
 
@@ -82,28 +84,27 @@ largest cost in the native profile.
 
 ## QUIC transport
 
-MsQuic's SecNetPerf client drives all three servers. It measures a 64 MiB download and
+MsQuic's SecNetPerf client drives all four servers. It measures a 64 MiB download and
 64-byte request/reply latency on one established QUIC connection. The servers use CUBIC,
-a 4 MiB initial connection window and a 256 KiB initial stream window. The ngtcp2 transport
-server adapts its HTTP/0.9 sample to SecNetPerf framing. quiche `0.30.1` requires Rust 1.88
-and the host has 1.85.1, so quiche has no QUIC or HTTP/3 measurements.
+a 4 MiB initial connection window and a 256 KiB initial stream window. The ngtcp2 and quiche
+transport servers adapt their sample apps to SecNetPerf framing. The comparison uses
+quiche 0.28.0, which builds with the host's Rust 1.85.1. quiche 0.29.0 raised the minimum to 1.88.
+[quiche 0.28.0 manifest](https://github.com/cloudflare/quiche/blob/0.28.0/quiche/Cargo.toml) · [quiche 0.29.0 release notes](https://github.com/cloudflare/quiche/releases/tag/0.29.0)
 
-PACE delivered 62% less bulk throughput than ngtcp2 and 67% less than MsQuic. Median p50
-latencies for short exchanges ranged from 98 to 105 µs across the three peers.
-
-In the PACE bulk profile, an AES-GCM routine accounted for 6.7% of self samples and
-the QUIC packet construction routine accounted for 4.4%. Kernel UDP enqueue was also
-among the leading symbols.
+Median p50 latencies for short exchanges ranged from 89 to 111 µs across the four servers.
+In the separate PACE bulk profile from the ngtcp2 comparison, an AES-GCM routine accounted
+for 6.7% of self samples and the QUIC packet construction routine accounted for 4.4%.
+Kernel UDP enqueue was also among the leading symbols.
 [QUIC bulk profile](../../benchmarks/results/external-2026-12/raw/profiles-rerun/quic/bulk/1-pace.perf-report)
 
-| Workload | Trials | PACE | ngtcp2 | MsQuic |
-|:--|--:|--:|--:|--:|
-| 64 MiB download (MiB/s) | 9 | 222.5 [176.9–248.8] | 584.3 [557.6–587.8] | 666.3 [583.7–695.7] |
-| 64-byte request/reply (req/s) | 9 | 8,871 [8,527–8,961] | 8,927 [8,172–9,529] | 9,214 [8,805–9,400] |
-| 64-byte request/reply p50 (µs) | 9 | 105 [103–108] | 98 [94–99] | 101 [100–108] |
-| 64-byte request/reply p99 (µs) | 9 | 155 [151–163] | 152 [133–177] | 147 [143–153] |
+| Workload | Trials | PACE | ngtcp2 | MsQuic | quiche |
+|:--|--:|--:|--:|--:|--:|
+| 64 MiB download (MiB/s) | 5 | 231.8 [194.0–250.2] | 484.6 [465.0–491.5] | 668.4 [617.1–698.9] | 341.7 [319.4–343.5] |
+| 64-byte request/reply (req/s) | 9 | 8,788 [8,656–8,990] | 8,321 [8,012–8,493] | 9,041 [8,810–9,421] | 10,529 [10,405–10,884] |
+| 64-byte request/reply p50 (µs) | 9 | 106 [104–108] | 111 [109–114] | 103 [100–106] | 89 [86–89] |
+| 64-byte request/reply p99 (µs) | 9 | 153 [147–157] | 163 [152–167] | 147 [144–155] | 128 [125–135] |
 
-[QUIC summary](../../benchmarks/results/external-2026-12/raw/quic-rerun/summary.csv)
+[QUIC summary](../../benchmarks/results/external-2026-12/raw/quic-quiche/summary.csv)
 
 ## TLS handshakes
 

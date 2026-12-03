@@ -1,0 +1,35 @@
+PACE 7952b3b725fe2ee1469d502ad32ba45730e690ad.
+The library source is identical to 087887155d7db246f0877ee25b07927c70e62b9c.
+xmake f -P . -c -m releasedbg --cc=gcc-14 --cxx=g++-14 -o build/external --tls=y --dns=y --quic=y --http2=y --http3=y --proxy=y --uring=y --tests=n --examples=n --protocol_benchmarks=y -y
+xmake -P . -j 6 -y
+PACE crypto package: OpenSSL 3.5.7 (static). The server reported epoll.
+
+CMake and Ninja built the C/C++ peers in Release mode with GCC 14.
+h2o 2.3.0-DEV 18a1f0f0d08eafc648af9373b088a364ed29e61b
+msquic v2.6.3 16ca4d8d785d34fb22285e7c652e477ac16475a5
+nghttp3 v1.18.0 dbfc24286138cb0b6490160e7ca87fe1ce6722a0
+ngtcp2 v1.26.0 6a22a4d7a111f6b52391910e40ad3681a09cfb9c
+
+libev-dev 1:4.33-2.1+b1
+libnghttp3-dev 1.8.0-1
+libssl-dev 3.5.9-1~deb13u1
+nginx 1.26.3-3+deb13u12
+xmake 2.9.9+20250409
+
+The ngtcp2 examples linked the locally built nghttp3 1.18.0 and the system's OpenSSL
+and libev. The QUIC rotation used osslperfserver and the HTTP/3 rotation used osslserver.
+
+quiche 0.28.0 a9cb314563a5c13791bd7e5a1e32821e53114e75
+BoringSSL submodule f1c75347daa2ea81a941e953f2263e0a4d970c8d
+rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)
+cargo 1.85.1 (d73d2caf9 2024-12-31)
+Debian package version for rustc and cargo: 1.85.1+dfsg1-1+deb13u1
+
+The manifest declares rust-version = "1.85"; release 0.29.0 raised it to 1.88.
+The SecNetPerf changes are confined to the sample apps (quiche-secnetperf.patch).
+Cargo first resolved dependencies using CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback.
+The resulting quiche.Cargo.lock has SHA-256
+7c361747bf698769bb0ae102fdebfca26239bab470080989b3115fe38d5ce6b3.
+cargo build --locked --release -p quiche_apps --no-default-features --bin quiche-server --bin quiche-client -j 4
+Both apps built with the bundled BoringSSL. The driver uses the quiche server in perf
+and HTTP/3 modes. The trial manifests record the measured executable hashes.
