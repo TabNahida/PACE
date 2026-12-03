@@ -45,17 +45,14 @@ bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
     return persistent;
 }
 
-bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
+namespace
 {
-    if (n < floor)
-    {
-        return false;
-    }
-    const bool newest = received.empty() || n > received.rbegin()->second;
-    auto after = received.upper_bound(n);
+bool insert_number(std::map<std::uint64_t, std::uint64_t>& ranges, std::uint64_t n)
+{
+    auto after = ranges.upper_bound(n);
     auto begin = n;
     auto end = n;
-    if (after != received.begin())
+    if (after != ranges.begin())
     {
         auto before = std::prev(after);
         if (before->second >= n)
@@ -65,15 +62,31 @@ bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
         if (before->second + 1 == n)
         {
             begin = before->first;
-            received.erase(before);
+            ranges.erase(before);
         }
     }
-    if (after != received.end() && after->first == n + 1)
+    if (after != ranges.end() && after->first == n + 1)
     {
         end = after->second;
-        received.erase(after);
+        after = ranges.erase(after);
     }
-    received.emplace(begin, end);
+    ranges.emplace_hint(after, begin, end);
+    return true;
+}
+} // namespace
+
+void packet_space::skip(std::uint64_t number)
+{
+    insert_number(skipped, number);
+}
+
+bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
+{
+    const bool newest = received.empty() || n > received.rbegin()->second;
+    if (n < floor || !insert_number(received, n))
+    {
+        return false;
+    }
     if (received.size() > 64)
     {
         floor = received.begin()->second + 1;
@@ -150,9 +163,14 @@ void connection_state::discard(kind level)
         log->metrics(*this, 0);
     }
     // 0-RTT and 1-RTT share their packet number space, including across early rejection.
-    const auto next = s.next;
-    s = {};
-    s.next = next;
+    packet_space reset;
+    reset.next = s.next;
+    if (level == kind::early)
+    {
+        reset.awaiting_send = std::move(s.awaiting_send);
+        reset.skipped = std::move(s.skipped);
+    }
+    s = std::move(reset);
     auto& epoch = key(level);
     epoch.rx.reset();
     epoch.tx.reset();
@@ -424,13 +442,44 @@ void connection_state::resolve(const sent_packet& p, loss_history::outcome resul
     }
 }
 
-void connection_state::output_finished(
-    const queued_packet& packet,
-    std::uint32_t id,
-    bool rejected,
-    bool too_large,
-    bool retry
-)
+bool connection_state::output_submitted(const queued_packet& packet, std::uint32_t id)
+{
+    if (packet.generation == send_generation)
+    {
+        auto& awaiting = (id ? application_space(id) : space(packet.level)).awaiting_send;
+        if (!awaiting.empty() && awaiting.front() == packet.number)
+        {
+            awaiting.erase(awaiting.begin());
+            return true;
+        }
+        // A second binding can hand off a later packet on path zero first.
+        auto it = std::ranges::lower_bound(awaiting, packet.number);
+        if (it != awaiting.end() && *it == packet.number)
+        {
+            awaiting.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+void connection_state::output_deferred(const queued_packet& packet, std::uint32_t id)
+{
+    if (packet.generation < send_space_generation)
+    {
+        return;
+    }
+    auto& s = id ? application_space(id) : space(packet.level);
+    if (packet.generation != send_generation)
+    {
+        s.skip(packet.number); // Retry keeps the packet number but invalidates the write.
+        return;
+    }
+    auto& awaiting = s.awaiting_send;
+    awaiting.insert(std::ranges::lower_bound(awaiting, packet.number), packet.number);
+}
+
+void connection_state::output_finished(const queued_packet& packet, std::uint32_t id, output_result result)
 {
     auto& r = recovery_for(id);
     if (packet.paced)
@@ -441,11 +490,19 @@ void connection_state::output_finished(
             schedule();
         }
     }
-    if (!open || packet.generation != send_generation)
+    if (!open || packet.generation < send_space_generation)
     {
         return;
     }
-    if (!rejected)
+    if (packet.generation != send_generation)
+    {
+        if (result == output_result::failed || result == output_result::too_large)
+        {
+            space(packet.level).skip(packet.number);
+        }
+        return;
+    }
+    if (result == output_result::sent)
     {
         if (packet.purpose == packet_probe::mtu && idle_restart)
         {
@@ -460,12 +517,15 @@ void connection_state::output_finished(
         }
         return;
     }
+    const bool was_queued = output_submitted(packet, id);
     const auto now = clock::now();
     auto& s = id ? application_space(id) : space(packet.level);
-    if (!s.sent.empty() && packet.number >= s.sent.begin()->first)
+    // Cancelling a submitted UDP operation can race with a successful native send.
+    if (was_queued || result != output_result::interrupted)
     {
-        s.skipped.insert(packet.number);
+        s.skip(packet.number);
     }
+    const bool too_large = result == output_result::too_large;
     if (auto it = s.sent.find(packet.number); it != s.sent.end())
     {
         const auto& p = it->second;
@@ -491,7 +551,6 @@ void connection_state::output_finished(
         if (s.sent.empty())
         {
             s.loss_at = never;
-            s.skipped.clear();
         }
     }
     if (packet.ack_path)
@@ -514,7 +573,7 @@ void connection_state::output_finished(
     --r.traffic.packets_sent;
     r.traffic.bytes_sent -= packet.size;
     sent_bytes -= packet.size;
-    if (retry && (!too_large || packet.size <= base_mtu))
+    if (result != output_result::invalidated && (!too_large || packet.size <= base_mtu))
     {
         send_retry_at = now + micros(1000);
     }
@@ -535,10 +594,20 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
     for (auto it = s.sent.begin(); it != s.sent.end() && it->first <= *s.largest_ack;)
     {
         auto& p = it->second;
-        const auto skipped =
-            s.skipped.empty() ? 0
-                              : std::distance(s.skipped.upper_bound(it->first), s.skipped.upper_bound(*s.largest_ack));
-        const bool reordered = *s.largest_ack - it->first - static_cast<std::uint64_t>(skipped) >= 3;
+        auto distance = *s.largest_ack - it->first;
+        if (distance >= 3 && !s.skipped.empty())
+        {
+            auto gap = s.skipped.upper_bound(it->first);
+            if (gap != s.skipped.begin() && std::prev(gap)->second > it->first)
+            {
+                --gap;
+            }
+            for (; distance >= 3 && gap != s.skipped.end() && gap->first <= *s.largest_ack; ++gap)
+            {
+                distance -= std::min(gap->second, *s.largest_ack) - std::max(gap->first, it->first + 1) + 1;
+            }
+        }
+        const bool reordered = distance >= 3;
         if (!reordered && p.time + delay > now)
         {
             s.loss_at = std::min(s.loss_at, p.time + delay);
@@ -593,13 +662,6 @@ void connection_state::detect_loss(packet_space& s, stamp now, std::uint32_t id)
         retransmit(id ? spaces[2] : s, p.content);
         it = s.sent.erase(it);
     }
-    if (!s.skipped.empty())
-    {
-        s.skipped.erase(
-            s.skipped.begin(),
-            s.sent.empty() ? s.skipped.end() : s.skipped.lower_bound(s.sent.begin()->first)
-        );
-    }
 }
 
 template <bool tracing>
@@ -610,13 +672,15 @@ void connection_state::ack(kind level, const wire::frame& f, bool on_active_path
     const auto& binding = controller_for(id);
     const auto largest = f.ranges.front().last;
     if (largest >= s.next
-        || (!s.skipped.empty()
+        || ((!s.skipped.empty() || (!s.awaiting_send.empty() && s.awaiting_send.front() <= largest))
             && std::ranges::any_of(
                 f.ranges,
                 [&](const auto& range)
                 {
-                    const auto hole = s.skipped.lower_bound(range.first);
-                    return hole != s.skipped.end() && *hole <= range.last;
+                    const auto pending = std::ranges::lower_bound(s.awaiting_send, range.first);
+                    const auto gap = s.skipped.upper_bound(range.last);
+                    return (pending != s.awaiting_send.end() && *pending <= range.last)
+                           || (gap != s.skipped.begin() && std::prev(gap)->second >= range.first);
                 }
             )))
     {

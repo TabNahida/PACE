@@ -234,13 +234,16 @@ struct packet_space
     std::map<std::uint64_t, std::uint64_t> received;
     std::map<std::uint64_t, sent_packet> sent;
     std::deque<item> pending;
-    std::set<std::uint64_t> skipped;
+    // Enqueue-time recovery accounts for these numbers before the writer can submit them.
+    std::vector<std::uint64_t> awaiting_send;
+    std::map<std::uint64_t, std::uint64_t> skipped;
     std::uint64_t next{}, floor{}, rx_phase_start{}, rx_phase_floor{};
     std::optional<std::uint64_t> largest_ack;
     stamp ack_at = never, largest_time{}, last_sent{}, loss_at = never;
     unsigned eliciting{};
     ecn_counts received_ecn{};
     bool remember(std::uint64_t number, stamp now, unsigned ecn = 0);
+    void skip(std::uint64_t number);
     item outstanding_payload(kind level) const;
     buffer ack_frame(stamp now, std::optional<std::uint32_t> path_id = {}) const;
 
@@ -388,6 +391,15 @@ struct queued_packet
     std::optional<std::uint32_t> ack_path;
     packet_probe purpose{};
     bool paced{}, candidate{}, congestion_limited{};
+};
+
+enum class output_result
+{
+    sent,
+    invalidated,
+    failed,
+    too_large,
+    interrupted
 };
 
 struct outgoing_packet
@@ -662,9 +674,12 @@ struct connection_state
     std::uint64_t total_received{};
     receive_window window{connection_window, connection_window};
     stamp idle_since = clock::now(), expiry = never;
-    std::uint64_t send_generation{};
+    // Retry invalidates writes but only version negotiation restarts packet numbering.
+    std::uint64_t send_generation{}, send_space_generation{};
     stamp send_retry_at = never;
-    void output_finished(const queued_packet&, std::uint32_t id, bool rejected, bool too_large, bool retry = true);
+    bool output_submitted(const queued_packet&, std::uint32_t id);
+    void output_deferred(const queued_packet&, std::uint32_t id);
+    void output_finished(const queued_packet&, std::uint32_t id, output_result);
     std::uint64_t received_bytes{}, sent_bytes{};
     bool open = true, queued{}, address_valid{}, connected{}, confirmed{}, early_sent{}, parameters_set{},
          authenticated_packet{};

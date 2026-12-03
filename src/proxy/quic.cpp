@@ -80,6 +80,21 @@ auto use_proxy_transport(
     co_return co_await work(transport);
 }
 
+task<void> relay_until_stopped(task<void> relay)
+{
+    const auto token = co_await this_task::cancellation();
+    try
+    {
+        co_await std::move(relay);
+    }
+    catch (const http::stream_failure&)
+    {
+        // Cancelling a pending capsule write can reset the HTTP stream and wake the reader first.
+        token.throw_if_cancelled();
+        throw;
+    }
+}
+
 template <class Transport, class Work>
 auto run_proxy_relay(
     task_group& group,
@@ -91,8 +106,8 @@ auto run_proxy_relay(
     task<void> receive
 )
 {
-    (void)group.spawn(std::move(send));
-    (void)group.spawn(std::move(receive));
+    (void)group.spawn(relay_until_stopped(std::move(send)));
+    (void)group.spawn(relay_until_stopped(std::move(receive)));
     return use_proxy_transport(group, transport, peer, name, work);
 }
 } // namespace

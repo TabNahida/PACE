@@ -63,6 +63,9 @@ transport tests, `testing::simulator::send` takes a logical time,
 an owned packet and an optional transit delay. Pass `std::nullopt` to drop a packet and call `receive(now)`
 to collect due packets in delivery order.
 
+An ACK that names a packet still awaiting UDP submission or definitively rejected locally is a connection
+protocol error. A submitted write can be acknowledged while its local completion is pending.
+
 Configure a packet transform per endpoint by passing its value after the client TLS configuration, or after the
 server TLS configuration and CID issuer. For an injected socket pass the transform after the port adapter.
 Each newly bound socket copies the configured value. Store shared state in the policy when several

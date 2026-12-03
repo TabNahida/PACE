@@ -329,12 +329,16 @@ bool connection_state::send_packet(
         closing ? std::nullopt : std::optional(metadata),
         &filtered
     );
+    if (accepted && !closing)
+    {
+        s.awaiting_send.push_back(pn);
+    }
+    if (!accepted)
+    {
+        s.skip(pn);
+    }
     if (!accepted && !filtered)
     {
-        if (!s.sent.empty())
-        {
-            s.skipped.insert(pn);
-        }
         send_retry_at = clock::now() + micros(1000);
         if constexpr (tracing)
         {
@@ -549,6 +553,11 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         for (auto level : {kind::initial, kind::early})
         {
             auto& s = space(level);
+            for (const auto number : s.awaiting_send)
+            {
+                s.skip(number);
+            }
+            s.awaiting_send.clear();
             for (auto it = s.sent.rbegin(); it != s.sent.rend(); ++it)
             {
                 auto& p = it->second;
@@ -615,7 +624,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         owner->routes.erase(source);
         local_ids.clear();
         tls.reset();
-        ++send_generation;
+        send_space_generation = ++send_generation;
         spaces = {};
         for (auto& level : keys)
         {

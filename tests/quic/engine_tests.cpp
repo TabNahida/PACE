@@ -924,6 +924,8 @@ TEST_CASE("QUIC releases flight and requeues reliable data rejected by the write
             CHECK(s.sent.empty());
             REQUIRE(s.pending.size() == 1);
             CHECK(s.pending.front() == content);
+            quic::wire::frame feedback{.type = 2, .ranges = {{0, 0}}};
+            CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
         }
     );
 }
@@ -939,13 +941,63 @@ TEST_CASE("QUIC packet threshold excludes local packet number gaps")
     auto frame = std::make_shared<transmission>();
     s.sent[0] = {.content = frame, .time = now, .size = 1200};
     s.next = 4;
-    s.skipped = {1, 2};
+    s.skip(1);
+    s.skip(2);
     s.largest_ack = 3;
     c.flight = 1200;
     c.detect_loss<false>(s, now);
     CHECK(s.sent.contains(0));
     CHECK(c.flight == 1200);
     CHECK(c.traffic.packets_lost == 0);
+}
+
+TEST_CASE("QUIC only accepts ACKs for packet numbers handed to the writer")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& s = c.space(kind::application);
+            const auto first = test.pending(kind::application, 1400);
+            const auto second = test.pending(kind::application, 1400);
+            test.writer->blocked = true;
+            c.flush<false>();
+            REQUIRE(s.sent.size() == 2);
+
+            quic::wire::frame feedback{.type = 2};
+            feedback.ranges = {{0, 0}};
+            CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
+            CHECK_FALSE(first->done);
+            while (!test.writer->entered)
+            {
+                co_await io.yield();
+            }
+            // Packet 0 reached the policy, but the send has not returned. Packet 1 is still queued.
+            feedback.ranges = {{0, 1}};
+            CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
+            CHECK_FALSE(first->done);
+            CHECK_FALSE(second->done);
+            feedback.ranges = {{0, 0}};
+            CHECK_NOTHROW(c.ack<false>(kind::application, feedback, true));
+            CHECK(first->done);
+
+            test.controller().window = 0;
+            test.writer->blocked = false;
+            test.writer->gate.notify();
+            while (test.owner->port.output->writing)
+            {
+                co_await io.yield();
+            }
+            REQUIRE(s.sent.empty());
+            REQUIRE(s.pending.size() == 1);
+            CHECK(s.pending.front() == second);
+            feedback.ranges = {{1, 1}};
+            CHECK_THROWS_AS(c.ack<false>(kind::application, feedback, true), quic::wire::error);
+            CHECK_FALSE(second->done);
+        }
+    );
 }
 
 TEST_CASE("QUIC checks the protected size of a packet carrying a piggybacked ACK")
@@ -1036,7 +1088,7 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             const auto original = test.owner->port;
             auto& c = *test.state;
             test.writer->blocked = true;
-            REQUIRE(test.owner->send(c.peer, buffer(100)));
+            REQUIRE(c.send_on<false>(0, control({1})));
             REQUIRE(test.owner->send(c.peer, buffer(200)));
             while (!test.writer->entered)
             {
@@ -1058,6 +1110,9 @@ TEST_CASE("a cancelled QUIC write keeps its original socket through rebind")
             CHECK(test.owner->open);
             CHECK(std::ranges::find(replacement.writer->sent, 200) == replacement.writer->sent.end());
             CHECK(test.writer->sent.empty());
+            // The old write was submitted, so its cancellation alone cannot rule out delivery.
+            quic::wire::frame feedback{.type = 2, .ranges = {{0, 0}}};
+            CHECK_NOTHROW(c.ack<false>(kind::application, feedback, false));
             REQUIRE(test.owner->send(c.peer, buffer(300)));
             while (test.owner->port.output->writing)
             {
@@ -2531,6 +2586,10 @@ TEST_CASE("native primary backup delivers in-flight streams after the primary go
             }
             network_log::failed_port = client.local_endpoint().port;
             network_log::socket_error = socket_error;
+            if (!socket_error)
+            {
+                client.send_datagram(pace::as_bytes("lost"));
+            }
             std::string payload(64000, 'x');
             for (std::size_t i = 0; i < payload.size(); ++i)
             {

@@ -23,6 +23,8 @@
   packets when the client discards its keys.
 - Use the protected packet size when arming QUIC send timers and keep deferred retry wakeups.
 - Recheck the QUIC congestion window before UDP submission and requeue reliable frames when it shrinks.
+- Reject QUIC ACKs for packet numbers still awaiting UDP submission or definitively rejected locally.
+- Preserve completed HTTP/3 responses when stopping a CONNECT-UDP relay resets its HTTP/2 tunnel stream.
 - Share an application-owned UDP socket with QUIC using `quic::io::injected::share(socket)`. Both sources wait
   for the same send permit.
 - Enable the QUIC transport benchmark on macOS and run the HTTP gateway benchmark from exported source trees.

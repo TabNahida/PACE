@@ -160,7 +160,12 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
     }
 }
 
-bool outgoing_live(const engine& owner, const outgoing_packet& packet, const socket_binding& socket)
+bool outgoing_live(
+    const engine& owner,
+    const outgoing_packet& packet,
+    const socket_binding& socket,
+    bool submit = false
+)
 {
     if (!owner.open || !owner.holds(socket))
     {
@@ -187,20 +192,27 @@ bool outgoing_live(const engine& owner, const outgoing_packet& packet, const soc
         if (quic.congestion_limited)
         {
             const auto& controller = c->controller_for(id);
-            return c->recovery_for(id).in_flight() <= controller.window(controller.controller);
+            if (c->recovery_for(id).in_flight() > controller.window(controller.controller))
+            {
+                return false;
+            }
+        }
+        if (submit)
+        {
+            c->output_submitted(quic, id);
         }
         return true;
     }
     return !packet.quic;
 }
 
-void finish_output(const outgoing_packet& packet, bool rejected = false, bool too_large = false, bool retry = true)
+void finish_output(const outgoing_packet& packet, output_result result)
 {
     if (packet.quic)
     {
         if (auto c = packet.connection.lock())
         {
-            c->output_finished(*packet.quic, packet.path_id, rejected, too_large, retry);
+            c->output_finished(*packet.quic, packet.path_id, result);
         }
     }
 }
@@ -222,9 +234,20 @@ struct output_submission
             {[](const void* p)
              {
                  const auto& submission = *static_cast<const output_submission*>(p);
-                 return outgoing_live(submission.owner, submission.packet, submission.socket);
+                 return outgoing_live(submission.owner, submission.packet, submission.socket, true);
              },
-             this}
+             this,
+             [](const void* p)
+             {
+                 const auto& outgoing = static_cast<const output_submission*>(p)->packet;
+                 if (outgoing.quic)
+                 {
+                     if (auto c = outgoing.connection.lock())
+                     {
+                         c->output_deferred(*outgoing.quic, outgoing.path_id);
+                     }
+                 }
+             }}
         );
     }
 };
@@ -326,7 +349,8 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                     {
                         if (auto c = connection.lock())
                         {
-                            c->output_finished(*metadata, id, false, false);
+                            c->output_submitted(*metadata, id);
+                            c->output_finished(*metadata, id, output_result::sent);
                         }
                     }
                 }
@@ -348,12 +372,19 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         {
             const output_submission submission{*owner, socket, packet};
             const auto sent = co_await submission.send();
-            finish_output(packet, sent == udp::send_check::rejected, false, false);
+            finish_output(packet, sent == udp::send_check::rejected ? output_result::invalidated : output_result::sent);
         }
         catch (const std::system_error& error)
         {
             const bool too_large = message_too_large(error.code());
-            finish_output(packet, true, too_large);
+            const bool interrupted =
+                error.code() == std::errc::operation_canceled || error.code() == std::errc::timed_out;
+            finish_output(
+                packet,
+                too_large     ? output_result::too_large
+                : interrupted ? output_result::interrupted
+                              : output_result::failed
+            );
             if (too_large || !owner->open || !owner->holds(socket))
             {
                 continue;

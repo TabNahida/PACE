@@ -153,6 +153,9 @@ For SOCKS chains, `associate(target)` and `associate()` both open a UDP ASSOCIAT
 association preserves `send_to`, `receive_from`, and `close`, and `send_to` requires the original target.
 `max_payload_size()` reports the tunnel's limit and oversize sends throw `std::length_error`.
 
+When an HTTP/3 request finishes through a CONNECT-UDP tunnel, cancellation of the relay preserves the response
+even if a pending capsule write resets the tunnel stream.
+
 `connect_udp_template` expands and parses the configured path and query, including comma-separated simple
 expressions such as `{target_host,target_port}`. Decimal ports can have leading zeros.
 

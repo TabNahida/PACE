@@ -1,4 +1,4 @@
-<!-- source-hash: 2cc3f11622ac -->
+<!-- source-hash: b8e61b087730 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -131,6 +131,9 @@ TCP 可同时进行一次读和一次写，经过 TLS 隧道时需要串行操�
 对于 SOCKS 链路，`associate(target)` 和 `associate()` 都建立 UDP ASSOCIATE 链路。CONNECT-UDP
 关联同样支持 `send_to`、`receive_from` 和 `close`，调用 `send_to` 时须指定原目标。
 `max_payload_size()` 返回隧道上限，发送超限时抛出 `std::length_error`。
+
+通过 CONNECT-UDP 隧道发出的 HTTP/3 请求完成后，即使取消中继时尚未完成的胶囊写入导致隧道流重置，
+客户端也会返回已收到的响应。
 
 `connect_udp_template` 展开和解析配置的路径和查询串，支持 `{target_host,target_port}` 等用逗号
 分隔变量的简单表达式。十进制端口号可以有前导零。

@@ -117,6 +117,7 @@ struct send_check
 
     bool (*valid)(const void*) = nullptr;
     const void* state = nullptr;
+    void (*defer)(const void*) = nullptr;
 
     bool allowed() const
     {

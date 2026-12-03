@@ -565,6 +565,10 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         {
             co_return result_access::fail<Report, std::size_t>(completion.error, "UDP sendto");
         }
+        if (check.defer)
+        {
+            check.defer(check.state);
+        }
         if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
         {
             co_return result_access::fail<Report, std::size_t>(reason, "UDP send_to");

@@ -1,4 +1,4 @@
-<!-- source-hash: ce0c23a6679a -->
+<!-- source-hash: ab30d59f8348 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -52,6 +52,9 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 排队。仅含 ACK 的包和 PTO 恢复选中的探测包可以超出窗口。探测包暂时无法入队时，恢复逻辑保留已选中的探测内容，
 并在探测包入队后才增加 PTO 退避次数。可选用 `cc::new_reno`。在确定性的传输测试中，`testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
 `receive(now)` 按到达顺序取出已到期的包。
+
+如果 ACK 确认的包仍在等待提交给 UDP，或已明确被本地拒绝，连接将以协议错误关闭。
+已经提交的包即使尚未收到本地写入完成通知，也可以被对端确认。
 
 客户端可在 TLS 配置后传入包变换对象，服务端可在 TLS 配置和 CID 生成器后传入。使用应用持有的 UDP
 套接字时，在端口适配器后传入。每个新绑定的套接字复制这份配置。多个端口需要共用可变状态时，
