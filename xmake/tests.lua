@@ -64,6 +64,14 @@ if has_config("tests") then
         target("pace_" .. name .. "_tests")
             set_kind("binary")
             add_files(test_file(name))
+            if name == "runtime" then
+                on_config(function (target)
+                    if target:has_cxxflags("-fcoro-aligned-allocation") then
+                        target:add("cxxflags", "-fcoro-aligned-allocation", {force = true})
+                        target:add("defines", "PACE_TEST_ALIGNED_COROUTINES")
+                    end
+                end)
+            end
             if name == "http_services" then
                 add_files(path.join(pace_root, "tests/gateway/edge_tests.cpp"), path.join(pace_root, "tests/gateway/acceptance_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))

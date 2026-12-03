@@ -5,6 +5,9 @@
 - Report cancellation when a pending TCP write resumes after the stream closes.
 - Fix HTTP/1 request handling in GCC builds, including on shared gateway listeners.
 - Restore Windows builds of the OpenSSL and AWS-LC certificate validation code.
+- Preserve extended coroutine frame alignment with compiler support for aligned allocation.
+- Disable the coroutine frame pool under MemorySanitizer and detect sanitizer builds consistently.
+- Preserve QUIC migration credit when packet construction or protection fails.
 - Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit.
 - Scan HTTP/1 headers with NEON or SSE4.2 and parse buffered heads without a temporary copy.
 - Decode HPACK and QPACK Huffman strings a byte at a time.

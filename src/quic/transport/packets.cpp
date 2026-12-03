@@ -142,10 +142,6 @@ bool connection_state::send_packet(
     {
         return false;
     }
-    if (on_candidate)
-    {
-        candidate->sent += size;
-    }
     auto packet = wire::prefix(
         level,
         level == kind::early ? chosen : version,
@@ -217,6 +213,10 @@ bool connection_state::send_packet(
     }
     const bool marking = level == kind::application && content && !on_candidate && (!probe || usable(path_id))
                          && purpose == packet_probe::none && !probe_budget && mark_ecn(path_id);
+    if (on_candidate)
+    {
+        candidate->sent += packet.size();
+    }
     const bool queued_packet = owner->send(
         std::move(target),
         std::move(packet),

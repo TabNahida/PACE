@@ -6,6 +6,7 @@
 #include <coroutine>
 #include <cstddef>
 #include <exception>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -20,7 +21,9 @@ struct task_access;
 struct promise_base
 {
     static void* operator new(std::size_t size);
+    static void* operator new(std::size_t size, std::align_val_t alignment);
     static void operator delete(void* frame, std::size_t size) noexcept;
+    static void operator delete(void* frame, std::size_t size, std::align_val_t alignment) noexcept;
 
     cancellation_token cancellation;
     bool cancellation_bound = false;

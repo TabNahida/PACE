@@ -96,6 +96,9 @@ report `operation_not_supported` for explicit migration, while a NAT port change
 CID can still be validated. An IP address change resets RTT and congestion estimates. A port-only
 change preserves them.
 
+The server charges the candidate path's amplification budget after building and protecting each packet.
+If packet preparation fails, the available credit can still be used to send a connection close.
+
 With qlog enabled, `quic:tuple_assigned` identifies the local and remote endpoints.
 `quic:migration_state_updated` records probing, validation, completion or abandonment on that tuple.
 Match the eight-byte `data` values of PATH_CHALLENGE and PATH_RESPONSE frames to follow a probe.

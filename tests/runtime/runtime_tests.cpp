@@ -1,5 +1,6 @@
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>
+#include "runtime/frame_pool.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/random_bytes.hpp"
@@ -13,8 +14,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -2235,20 +2238,73 @@ TEST_CASE("a context can reuse a task frame allocated before run at a larger siz
 {
     constexpr std::size_t original_size = 129;
     constexpr std::size_t reused_size = 256;
+    constexpr auto alignment = std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__};
     auto* original = pace::promise_base::operator new(original_size);
     pace::io_context io;
     io.post(
         [&]
         {
             pace::promise_base::operator delete(original, original_size);
-            auto* reused = pace::promise_base::operator new(reused_size);
-#if !defined(PACE_SANITIZED) && !defined(__SANITIZE_ADDRESS__)
-            CHECK(reused == original);
-#endif
+            auto* reused = pace::promise_base::operator new(reused_size, alignment);
+            if constexpr (pace::frame_pool_enabled)
+            {
+                CHECK(reused == original);
+            }
             std::fill_n(static_cast<std::byte*>(reused), reused_size, std::byte{0x55});
-            pace::promise_base::operator delete(reused, reused_size);
+            pace::promise_base::operator delete(reused, reused_size, alignment);
             io.stop();
         }
     );
     io.run();
 }
+
+#if defined(PACE_TEST_ALIGNED_COROUTINES)
+namespace
+{
+struct alignas(128) aligned_task_result
+{
+    int value;
+};
+
+bool is_aligned(const void* object)
+{
+    // Observe the actual address even when the compiler assumes the object's alignment.
+    const volatile auto address = reinterpret_cast<std::uintptr_t>(object);
+    return address % alignof(aligned_task_result) == 0;
+}
+
+[[clang::noinline]] pace::task<void> task_with_aligned_local()
+{
+    alignas(128) int local = 42;
+    CHECK(is_aligned(&local));
+    co_await std::suspend_always{};
+    CHECK(is_aligned(&local));
+    CHECK(local == 42);
+}
+
+[[clang::noinline]] pace::task<aligned_task_result> make_aligned_result()
+{
+    co_return aligned_task_result{42};
+}
+} // namespace
+
+TEST_CASE("task frames preserve extended alignment for a suspended local and a stored result")
+{
+    auto local = task_with_aligned_local().operator co_await();
+    CHECK(is_aligned(local.handle.address()));
+    local.handle.resume();
+    REQUIRE_FALSE(local.await_ready());
+    local.handle.resume();
+    REQUIRE(local.await_ready());
+    local.await_resume();
+
+    auto result = make_aligned_result().operator co_await();
+    REQUIRE(is_aligned(result.handle.address()));
+    result.handle.resume();
+    REQUIRE(result.await_ready());
+    const auto& stored = result.handle.promise().value;
+    REQUIRE(stored.has_value());
+    CHECK(is_aligned(&*stored));
+    CHECK(result.await_resume().value == 42);
+}
+#endif

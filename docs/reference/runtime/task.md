@@ -210,7 +210,9 @@ An exception escaping a root task (one given to `io_context::spawn`) is not lost
 see [`io_context`](io-context.md#errors).
 
 A running context can reuse heap-allocated coroutine frames up to 4 KiB. Its run thread retains at most
-128 KiB of frames and releases them when `run()` returns. PACE's sanitizer builds use the standard allocator.
+128 KiB of frames and releases them when `run()` returns. Frames that the compiler requests with
+extended alignment use the standard aligned allocator. The pool is disabled in PACE's sanitizer builds and when
+the compiler reports enabled AddressSanitizer, UndefinedBehaviorSanitizer or MemorySanitizer instrumentation.
 The frame ownership rules apply when tasks are created or destroyed across threads.
 
 ## Threads and concurrency

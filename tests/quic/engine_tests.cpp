@@ -2445,6 +2445,61 @@ TEST_CASE("server sends application data from its original address until preferr
     CHECK(connection.responding_to_migration());
 }
 
+TEST_CASE("native QUIC keeps migration credit for CONNECTION_CLOSE when packet preparation throws")
+{
+    using namespace quic::native;
+    using pace::crypto::direction;
+    pace::io_context io;
+    auto config = std::make_shared<configuration>(pace::tls::config{}, role::server);
+    auto owner = std::make_shared<engine>(
+        io,
+        pace::udp::endpoint{"127.0.0.1", 0},
+        config,
+        quic::engine_access::factory<quic::default_policies>()
+    );
+    owner->writing = true; // Keep queued packets available for inspection.
+    connection_state connection(owner);
+    connection.address_valid = true;
+    connection.candidate = std::make_shared<path_validation>();
+    auto& candidate = *connection.candidate;
+    candidate.socket = owner->port;
+    candidate.peer = {"127.0.0.1", 12345};
+    candidate.migrating = true;
+    candidate.received = 100;
+    auto& cid = connection.peer_ids[candidate.cid].id;
+    auto& tx = connection.key(kind::application).tx;
+    const std::array<std::uint8_t, 8> valid_cid{};
+
+    SUBCASE("packet construction fails")
+    {
+        cid.resize(256);
+        tx.emplace(quic::wire::protection::initial(quic::wire::v1, valid_cid, true, direction::encrypt));
+        CHECK_THROWS_AS(connection.send_on<false>(0, control({1})), std::invalid_argument);
+    }
+
+    SUBCASE("packet sealing fails")
+    {
+        candidate.received = 11; // Three times this leaves exactly enough credit for CONNECTION_CLOSE.
+        cid.assign(valid_cid.begin(), valid_cid.end());
+        tx.emplace(quic::wire::protection::initial(quic::wire::v1, valid_cid, true, direction::decrypt));
+        CHECK_THROWS_AS(connection.send_on<false>(0, control({1})), std::logic_error);
+    }
+
+    CHECK(candidate.sent == 0);
+    CHECK(owner->output.empty());
+
+    cid.assign(valid_cid.begin(), valid_cid.end());
+    tx.emplace(quic::wire::protection::initial(quic::wire::v1, valid_cid, true, direction::encrypt));
+    connection.closing = true;
+    REQUIRE(connection.send_on<false>(0, control({0x1c, 1, 0, 0})));
+    REQUIRE(owner->output.size() == 1);
+    const auto& packet = owner->output.front();
+    CHECK(packet.candidate_path);
+    CHECK(same_endpoint(packet.peer, candidate.peer));
+    CHECK(candidate.sent == packet.data.size());
+    CHECK(connection.close_packet == packet.data);
+}
+
 TEST_CASE("native QUIC validates the advertised server port without moving other connections")
 {
     settings config;

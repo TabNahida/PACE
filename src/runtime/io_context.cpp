@@ -1,14 +1,9 @@
+#include "runtime/frame_pool.hpp"
 #include "runtime/io_context_state.hpp"
 
 #include <array>
 #include <bit>
 #include <new>
-
-#if defined(__has_feature) && !defined(PACE_SANITIZED)
-#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
-#define PACE_SANITIZED
-#endif
-#endif
 
 namespace pace
 {
@@ -56,8 +51,7 @@ constinit thread_local frame_cache* active_frame_cache = nullptr;
 
 void* promise_base::operator new(std::size_t size)
 {
-#if !defined(PACE_SANITIZED) && !defined(__SANITIZE_ADDRESS__)
-    if (size <= largest_frame)
+    if (frame_pool_enabled && size <= largest_frame)
     {
         const auto index = frame_class(size);
         const auto capacity = smallest_frame << index;
@@ -71,14 +65,21 @@ void* promise_base::operator new(std::size_t size)
         // A task can be allocated off-reactor and destroyed by a reactor.
         return ::operator new(capacity);
     }
-#endif
     return ::operator new(size);
+}
+
+void* promise_base::operator new(std::size_t size, std::align_val_t alignment)
+{
+    if (alignment <= std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__})
+    {
+        return operator new(size);
+    }
+    return ::operator new(size, alignment);
 }
 
 void promise_base::operator delete(void* frame, std::size_t size) noexcept
 {
-#if !defined(PACE_SANITIZED) && !defined(__SANITIZE_ADDRESS__)
-    if (auto* cache = active_frame_cache; cache && size <= largest_frame)
+    if (auto* cache = active_frame_cache; frame_pool_enabled && cache && size <= largest_frame)
     {
         const auto index = frame_class(size);
         const auto capacity = smallest_frame << index;
@@ -89,10 +90,19 @@ void promise_base::operator delete(void* frame, std::size_t size) noexcept
             return;
         }
     }
-#else
-    (void)size;
-#endif
     ::operator delete(frame);
+}
+
+void promise_base::operator delete(void* frame, std::size_t size, std::align_val_t alignment) noexcept
+{
+    if (alignment <= std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__})
+    {
+        operator delete(frame, size);
+    }
+    else
+    {
+        ::operator delete(frame, alignment);
+    }
 }
 
 constinit thread_local io_context* active_context = nullptr;

@@ -1,4 +1,4 @@
-<!-- source-hash: e1a1f574915c -->
+<!-- source-hash: a06e3108ecf2 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -81,6 +81,8 @@ auto bound = connection.local_endpoint();
 服务端可在监听前调用 `disable_active_migration()`。此时原生客户端显式迁移会得到
 `operation_not_supported`，使用原 CID 的 NAT 端口变化仍可完成验证。IP 地址改变时会重置 RTT 和
 拥塞控制估计值，仅端口改变时保留这些估计值。
+
+服务端在构建并保护好数据包之后，才扣减候选路径的防放大额度。如果数据包准备失败，剩余额度仍可用于发送连接关闭帧。
 
 启用 qlog 后，`quic:tuple_assigned` 记录本地和远端地址，
 `quic:migration_state_updated` 通过对应的元组 ID 记录探测、验证、完成或放弃。
