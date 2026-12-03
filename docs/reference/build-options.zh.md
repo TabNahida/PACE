@@ -1,4 +1,4 @@
-<!-- source-hash: 65f458cc959d -->
+<!-- source-hash: 37296b54fa4f -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -37,6 +37,7 @@ target("app")
 | `uring` | `false` | Linux io_uring 套接字后端 |
 | `modules` | `false` | C++ 命名模块 |
 | `profiling` | `false` | 侵入式的每线程阶段计时 |
+| `cxxstandard` | `"cxx20"` | `"cxx20"`、`"cxx23"` 或 `"cxxlatest"`；用与应用相同的标准构建 PACE |
 
 `add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块
 安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。

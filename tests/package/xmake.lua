@@ -3,7 +3,6 @@
 -- PACE_PACKAGE_SOURCEDIR builds the checked-out commit; PACE_PACKAGE_CONFIGS selects modules, for
 -- example "tls=true,dns=true,quic=true".
 set_project("pace_package_consumer")
-set_languages("cxx20")
 add_rules("mode.release")
 add_repositories("tab-repo " .. (os.getenv("PACE_PACKAGE_REPO") or "https://github.com/TabNahida/repo-xmake.git"))
 
@@ -16,6 +15,8 @@ for item in (os.getenv("PACE_PACKAGE_CONFIGS") or ""):gmatch("[^,]+") do
         configs[name] = value
     end
 end
+-- Build the consumer with the standard the package was built with.
+set_languages(configs.cxxstandard or "cxx20")
 local version = os.getenv("PACE_PACKAGE_VERSION")
 add_requires(version and ("pace " .. version) or "pace", {configs = configs})
 

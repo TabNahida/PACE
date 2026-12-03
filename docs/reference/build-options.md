@@ -36,6 +36,7 @@ target("app")
 | `uring` | `false` | Linux io_uring socket backend |
 | `modules` | `false` | C++ named modules |
 | `profiling` | `false` | Intrusive per-thread stage timings |
+| `cxxstandard` | `"cxx20"` | `"cxx20"`, `"cxx23"` or `"cxxlatest"`; build PACE with the standard your application uses |
 
 `add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order
 and the system libraries. The package installs one static library per enabled module (`libpace_http1.a` and so

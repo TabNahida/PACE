@@ -18,6 +18,7 @@ jobs:
       matrix:
         include:
           - {id: linux-default, os: ubuntu-24.04, configs: ''}
+          - {id: linux-cxx23, os: ubuntu-24.04, configs: 'cxxstandard=cxx23,tls=true,http2=true'}
           - {id: linux-openssl, os: ubuntu-24.04, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
           - {id: linux-modules, os: ubuntu-24.04, toolchain: clang, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,modules=true'}
           - {id: macos-aws-lc, os: macos-15, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,crypto=aws-lc'}

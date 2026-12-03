@@ -5,6 +5,8 @@
 - Publish the `pace` package recipe for every release in [repo-xmake](https://github.com/TabNahida/repo-xmake) and
   remove the package recipes from this repository. Add `tab-repo https://github.com/TabNahida/repo-xmake.git`
   instead of the PACE repository.
+- Add the package config `cxxstandard` (`cxx20`, `cxx23`, `cxxlatest`) so applications can build PACE with their
+  own C++ standard.
 - Publish same-host HTTP, QUIC and TLS comparisons with pinned CPUs, raw trials and reproduction scripts.
 - Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit. Preserve extended
   alignment with compiler support for aligned allocation, and bypass the pool in sanitizer builds.
