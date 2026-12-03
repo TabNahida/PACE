@@ -1,4 +1,4 @@
-<!-- source-hash: 4f4bddbd0676 -->
+<!-- source-hash: eb7b7437b09a -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -267,7 +267,7 @@ void close() noexcept;
 ```
 
 将流标记为关闭并取消挂起的操作，`is_open()` 变为 `false`。完成式后端在处理完最后一条完成通知后释放底层句柄。
-即使套接字已就绪且挂起的 `write_all()` 已排队等待恢复，该写操作也会报告 `std::errc::operation_canceled`。其他挂起的
+即使就绪通知或套接字完成通知已将挂起的 `write_all()` 排队等待恢复，该写操作也会报告 `std::errc::operation_canceled`。其他挂起的
 操作可能报告 `operation_canceled` 或 `bad_file_descriptor`。在操作结束前，`stream` 对象必须保持存活。可重复调用，
 析构时也会调用 `close()`。
 

@@ -2,26 +2,28 @@
 
 ## Unreleased
 
-- Report cancellation when a pending TCP write resumes after the stream closes.
-- Fix HTTP/1 request handling in GCC builds, including on shared gateway listeners.
-- Restore Windows builds of the OpenSSL and AWS-LC certificate validation code.
-- Preserve extended coroutine frame alignment with compiler support for aligned allocation.
-- Disable the coroutine frame pool under MemorySanitizer and detect sanitizer builds consistently.
-- Preserve QUIC migration credit when packet construction or protection fails.
-- Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit.
+- Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit. Preserve extended
+  alignment with compiler support for aligned allocation, and bypass the pool in sanitizer builds.
 - Scan HTTP/1 headers with NEON or SSE4.2 and parse buffered heads without a temporary copy.
 - Decode HPACK and QPACK Huffman strings a byte at a time.
 - Protect QUIC packets in a single buffer in the normal transport path and reduce TLS key derivation overhead.
+- Preserve QUIC migration credit when packet construction or protection fails.
+
 - Use Linux io_uring socket completions for TCP and UDP, with multishot accepts where supported, operation-level readiness fallback, and epoll when ring setup fails.
 - Use overlapped socket I/O on the Windows IOCP backend. Complete cancellations before releasing socket buffers.
-- Finish in-flight HTTP/2 pool writes before closing the TLS transport.
 - Batch native Linux QUIC datagrams and use UDP segmentation and coalescing when supported.
+- Recheck the path MTU when dequeuing QUIC datagrams and leave oversized packets to loss recovery.
 - Use Linux splice for plain HTTP/1 upgrade tunnels and unthrottled SOCKS5 TCP relays.
+- Preserve ciphertext when a read over a plain SOCKS5 tunnel is cancelled, and switch Linux splice relays to copying at TCP urgent marks.
 - Keep pending socket requests alive through shutdown and report lost io_uring completions. Reject inherited io_uring contexts after `fork()`.
 - Use request-scoped release notifications for experimental `PACE_TCP_ZEROCOPY=uring` sends. Other sockets use ordinary sends.
 - Handle synchronous IOCP success inline, including TCP sockets configured by `pre_connect` hooks. Preserve UDP truncation flags and finish processing dequeued IOCP batches after errors.
-- Preserve ciphertext when a read over a plain SOCKS5 tunnel is cancelled, and switch Linux splice relays to copying at TCP urgent marks.
-- Recheck the path MTU when dequeuing QUIC datagrams and leave oversized packets to loss recovery.
+
+- Report cancellation when a pending TCP write resumes after the stream closes, even if readiness or a socket
+  completion has already queued its resumption.
+- Fix HTTP/1 request handling in GCC builds, including on shared gateway listeners.
+- Restore Windows builds of the OpenSSL and AWS-LC certificate validation code.
+- Finish in-flight HTTP/2 pool writes before closing the TLS transport.
 - Enforce level 2 certificate strength for both peers and OCSP responders on OpenSSL and AWS-LC.
 - Verify received OCSP staples with pins and callbacks, and use the selected virtual host's staple in TLS 1.2.
 - Send `close_notify` before exhausting a TLS 1.2 AES-GCM key and report the limit on further writes.

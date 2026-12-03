@@ -1,4 +1,4 @@
-<!-- source-hash: 3061ad1555da -->
+<!-- source-hash: c03c4a1c7e27 -->
 # 运行时与网络热路径
 
 [English](runtime.md) · [性能](README.zh.md)

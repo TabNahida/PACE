@@ -1,6 +1,7 @@
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
 #include <pace/runtime/run.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "runtime/poller.hpp"
 #include "runtime/socket_io.hpp"
 #include "support/pace_test.hpp"
@@ -192,6 +193,44 @@ TEST_CASE("poller survives queue pressure, cancellation and descriptor reuse")
 }
 
 #if defined(__linux__) && defined(PACE_HAS_IO_URING)
+TEST_CASE("closing TCP before a queued send resumes reports cancellation")
+{
+    using namespace pace;
+    using namespace std::chrono_literals;
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            if (io.backend() != io_backend::io_uring || !socket_completion_access::enabled(io, false))
+            {
+                co_return;
+            }
+            auto listener = tcp::listen(io, {"127.0.0.1", 0});
+            auto writer = co_await tcp::connect(listener.local_endpoint());
+            auto reader = co_await listener.accept();
+            std::error_code write_error;
+            bool finished = false;
+            const auto write = [&]() -> task<void>
+            {
+                auto result = co_await writer.write_all(as_result, as_bytes("x"));
+                write_error = result.error();
+                finished = true;
+            };
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    group.spawn(write());
+                    const auto readable = [&]() -> task<void> { co_await io.wait_readable(reader.native_handle()); };
+                    // Readiness continuations run ahead of socket completions from the same poll.
+                    co_await with_deadline(deadline::after(2s), readable());
+                    CHECK_FALSE(finished);
+                    writer.close();
+                }
+            );
+            CHECK(write_error == std::errc::operation_canceled);
+        }
+    );
+}
+
 TEST_CASE(
     "provided UDP receive buffers preserve order and remain valid during cancellation"
     * doctest::skip(std::getenv("PACE_TEST_URING_MULTISHOT") == nullptr)
