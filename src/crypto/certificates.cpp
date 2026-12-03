@@ -28,6 +28,9 @@
 #ifdef __APPLE__
 #include <Security/Security.h>
 #elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 #include <wincrypt.h>

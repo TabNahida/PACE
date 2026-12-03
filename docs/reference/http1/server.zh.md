@@ -1,4 +1,4 @@
-<!-- source-hash: d98b77fe96a0 -->
+<!-- source-hash: e8559d56d094 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -83,6 +83,9 @@ struct server_options
 
 流式路由通过 `bounds.max_streamed_body_bytes` 为每个方向设置可选总上限。准入结果可以进一步限制
 接收的流式正文。分块数量和分块大小行的限制照常生效。
+
+在[共享网关监听器](../gateway/README.zh.md)上，首个请求头还须在监听器的接入期限内到达。
+同一连接上的后续请求使用各自的请求期限。
 
 **请求截止时间。** 在读取请求头之前开始计时，包括在 keep-alive 连接上等待下一条请求的时间。预算涵盖准入、接收正文和尾字段。流式路由通过 `body_reader` 读取时沿用同一个绝对截止时间，两次读取之间取消计时器。如果处理器超过截止时间才继续读，下一次读取会失败。
 

@@ -25,7 +25,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 ```
 
 - **Trust.** Clients verify the chain and the expected DNS name or IP address. An empty `trust` uses the shared
-  platform roots, loaded on first use. To trust only application roots, initialize `trust` with
+  platform roots, loaded on first use. On Windows, both providers load these roots from the Windows ROOT
+  certificate store. To trust only application roots, initialize `trust` with
   `std::make_shared<pace::crypto::trust_store>(false)`. `load_verify_file(config, path)` and
   `load_verify_pem(config, pem)` extend the configured store, including platform roots when `trust` is empty.
   The PEM input can be released after the call. Empty or mixed-content PEM throws `std::invalid_argument`.

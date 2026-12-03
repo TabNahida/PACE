@@ -770,6 +770,24 @@ task<std::optional<parsed_request>> read_request_head(
     co_return parsed_request{std::move(result), std::move(frame), authority_default_port};
 }
 
+// GCC can lose the task handle when both arms of a conditional expression use co_await.
+template <class Transport>
+task<std::optional<parsed_request>> read_request_head(
+    Transport& stream,
+    std::string& pending,
+    limits bounds,
+    bool& head_request,
+    pace::deadline when
+)
+{
+    auto reading = read_request_head(stream, pending, bounds, head_request);
+    if (when.time() != pace::deadline::clock::time_point::max())
+    {
+        return with_deadline(when, std::move(reading));
+    }
+    return reading;
+}
+
 void validate_output_field(const header_field& field)
 {
     if (!valid_token(field.name) || !valid_value(field.value))
@@ -1746,10 +1764,8 @@ task<void> process_connection(
             {
                 early = !pending.empty() && !stream.read_application;
             }
-            auto reading = read_request_head(stream, pending, bounds, head_request);
-            incoming = count == 0 && first_head.time() != pace::deadline::clock::time_point::max()
-                           ? co_await with_deadline(first_head, std::move(reading))
-                           : co_await std::move(reading);
+            const auto head_deadline = count == 0 ? first_head : pace::deadline{};
+            incoming = co_await read_request_head(stream, pending, bounds, head_request, head_deadline);
             deadline.check();
             if (!incoming)
             {

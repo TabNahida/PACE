@@ -89,6 +89,9 @@ struct server_options
 Streaming routes use `bounds.max_streamed_body_bytes` for their optional total limit in each direction.
 An admission decision can further cap the incoming stream. The chunk-count and chunk-line limits still apply.
 
+On a [shared gateway listener](../gateway/README.md), the first request head also has to arrive within the
+listener's ingress deadline. Later requests on the same connection use the per-request budget.
+
 **Request deadline.** Starts before the request head is read, which includes waiting for the next request on a
 keep-alive connection. It covers admission and reception of the body and trailers. A streaming route uses
 that same absolute deadline whenever it reads through `body_reader`. The timer is disarmed between those reads.

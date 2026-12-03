@@ -642,27 +642,19 @@
           "requires": "PACE_HAS_CRYPTO"
         },
         {
-          "name": "pace::tls::add_server_name",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::load_verify_file",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::load_verify_pem",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::use_certificate_chain",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
           "name": "pace::tls::accept",
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::add_server_name",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::async_exchange",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::client_certificate_request",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -671,26 +663,6 @@
         },
         {
           "name": "pace::tls::client_hello_handoff",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::exchange",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::role",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::sni_policy",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::stream",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::client_certificate_request",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -730,6 +702,10 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::exchange",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::forward_tls_record",
           "requires": "PACE_HAS_TLS"
         },
@@ -750,7 +726,19 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::load_verify_file",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::load_verify_pem",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::protocol_version",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::role",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -770,7 +758,19 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::sni_policy",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::stream",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::ticket_keys",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
+          "name": "pace::tls::use_certificate_chain",
           "requires": "PACE_HAS_TLS"
         }
       ]

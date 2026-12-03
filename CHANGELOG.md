@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix HTTP/1 request handling in GCC builds, including on shared gateway listeners.
+- Restore Windows builds of the OpenSSL and AWS-LC certificate validation code.
 - Enforce level 2 certificate strength for both peers and OCSP responders on OpenSSL and AWS-LC.
 - Verify received OCSP staples with pins and callbacks, and use the selected virtual host's staple in TLS 1.2.
 - Send `close_notify` before exhausting a TLS 1.2 AES-GCM key and report the limit on further writes.

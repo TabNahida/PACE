@@ -1,4 +1,4 @@
-<!-- source-hash: 3c5f75fcc005 -->
+<!-- source-hash: c42971a122e2 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -24,6 +24,7 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 ```
 
 - **信任根。** 客户端验证证书链和预期的 DNS 名称或 IP 地址。`trust` 为空时使用首次访问时加载的共享系统信任根。
+  在 Windows 上，两种密码学提供方均从 Windows ROOT 证书存储区加载这些信任根。
   若只信任应用提供的根证书，将 `trust` 初始化为 `std::make_shared<pace::crypto::trust_store>(false)`。
   `load_verify_file(config, path)` 和 `load_verify_pem(config, pem)` 扩充当前信任库，`trust` 为空时保留系统信任根。
   调用返回后即可释放 PEM 输入。空输入或混有其他内容的 PEM 会抛出 `std::invalid_argument`。
