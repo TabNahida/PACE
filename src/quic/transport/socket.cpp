@@ -280,7 +280,8 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     const auto source_address = [](const outgoing_packet& packet) -> std::string_view
     { return packet.source ? std::string_view(packet.source->local_address) : std::string_view{}; };
     const auto first_source = source_address(first);
-    std::size_t count = 0, segments = 0;
+    std::size_t count = 0;
+    std::size_t segments = 0;
     for (const auto& packet : packets)
     {
         if (count == batch.size() || !outgoing_live(owner, packet, socket))
@@ -321,6 +322,7 @@ std::size_t send_batch(engine& owner, const socket_binding& socket, udp::batch_m
     catch (const std::system_error&)
     {
         // Per-packet send below applies the policy's source, ECN, and error handling.
+        return 0;
     }
     return 0;
 }
