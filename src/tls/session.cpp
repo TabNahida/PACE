@@ -551,7 +551,14 @@ struct session::implementation
                     {
                         reject("TLS application data before Finished", wire::alert_description::unexpected_message);
                     }
-                    append(result.application, payload);
+                    if (result.application.empty())
+                    {
+                        result.application = std::move(decoded);
+                    }
+                    else
+                    {
+                        append(result.application, payload);
+                    }
                 }
                 break;
             default:
@@ -585,10 +592,32 @@ struct session::implementation
         }
     }
 
+    std::size_t record_size(bytes header) const
+    {
+        const auto size = (std::size_t{header[3]} << 8) + header[4];
+        if (size > (protected_input() ? 16640u : 16384u))
+        {
+            reject("TLS record overflow", wire::alert_description::record_overflow);
+        }
+        return size + 5;
+    }
+
     void receive(bytes input, session_output& result)
     {
         while (!input.empty() && !peer_close)
         {
+            if (partial_record.empty() && input.size() >= 5)
+            {
+                const auto size = record_size(input.first(5));
+                if (size <= input.size())
+                {
+                    process(input.first(size), result);
+                    input = input.subspan(size);
+                    continue;
+                }
+                partial_record.assign(input.begin(), input.end());
+                break;
+            }
             if (partial_record.size() < 5)
             {
                 auto part = input.first(std::min(input.size(), 5 - partial_record.size()));
@@ -599,15 +628,11 @@ struct session::implementation
                     break;
                 }
             }
-            const auto size = (std::size_t{partial_record[3]} << 8) + partial_record[4];
-            if (size > (protected_input() ? 16640u : 16384u))
-            {
-                reject("TLS record overflow", wire::alert_description::record_overflow);
-            }
-            auto part = input.first(std::min(input.size(), size + 5 - partial_record.size()));
+            const auto size = record_size(partial_record);
+            auto part = input.first(std::min(input.size(), size - partial_record.size()));
             append(partial_record, part);
             input = input.subspan(part.size());
-            if (partial_record.size() == size + 5)
+            if (partial_record.size() == size)
             {
                 process(partial_record, result);
                 partial_record.clear();
@@ -731,7 +756,15 @@ buffer session::write(bytes plaintext)
                 append(result, impl_->update(false)); // Rekey long before the AES-GCM record limit.
             }
             auto part = plaintext.first(std::min<std::size_t>(impl_->send_limit(), plaintext.size()));
-            append(result, impl_->protect(content_type::application, part));
+            auto record = impl_->protect(content_type::application, part);
+            if (result.empty())
+            {
+                result = std::move(record);
+            }
+            else
+            {
+                append(result, record);
+            }
             plaintext = plaintext.subspan(part.size());
         }
     }
@@ -890,6 +923,16 @@ bool session::peer_closed() const noexcept
 std::string_view session::alpn() const noexcept
 {
     return (impl_->tls12 ? impl_->tls12->alpn() : impl_->tls13().alpn());
+}
+
+std::string_view session::server_name() const noexcept
+{
+    return impl_->tls12 ? impl_->tls12->server_name() : impl_->tls13().server_name();
+}
+
+bool session::peer_verified() const noexcept
+{
+    return impl_->tls12 ? impl_->tls12->peer_verified() : impl_->tls13().peer_verified();
 }
 
 const crypto::certificate_chain& session::peer_certificates() const noexcept

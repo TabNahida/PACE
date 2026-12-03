@@ -12,7 +12,7 @@
 #ifdef PACE_HAS_PROXY
 #include "proxy/server.hpp"
 #endif
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 #include <pace/tls/ech_split.hpp>
 #include "http/host_pattern.hpp"
 #endif
@@ -21,7 +21,7 @@ namespace pace::http
 {
 namespace
 {
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 struct ech_routes
 {
     struct entry
@@ -108,7 +108,7 @@ struct gateway_dispatch
 {
     handler handle;
     gateway_options options;
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
     std::optional<ech_routes> routes;
 #endif
 
@@ -120,15 +120,10 @@ struct gateway_dispatch
         {
             throw std::invalid_argument("gateway accept timeout must be positive");
         }
-#ifdef PACE_HAS_NATIVE_TLS
-        auto tls_modes =
-            static_cast<unsigned>(options.native_tls != nullptr) + static_cast<unsigned>(options.ech.has_value());
 #ifdef PACE_HAS_TLS
-        tls_modes += static_cast<unsigned>(options.tls != nullptr);
-#endif
-        if (tls_modes > 1)
+        if (options.tls && options.ech)
         {
-            throw std::invalid_argument("gateway TLS modes are mutually exclusive");
+            throw std::invalid_argument("gateway TLS termination and ECH forwarding are mutually exclusive");
         }
         if (options.ech)
         {
@@ -137,7 +132,7 @@ struct gateway_dispatch
 #endif
     }
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
     task<relay_result> start_split(
         tcp::stream&& stream,
         std::string_view prefix,
@@ -158,15 +153,6 @@ struct gateway_dispatch
         );
     }
 
-    task<void> start_native(tcp::stream&& stream, std::string_view prefix, deadline expires) const
-    {
-        auto secure = tls::native_stream<tcp::stream>::server(
-            std::move(stream),
-            *options.native_tls,
-            crypto::buffer(prefix.begin(), prefix.end())
-        );
-        return serve_native_http1(std::move(secure), handle, options.http1, expires);
-    }
 #endif
 
 #ifdef PACE_HAS_TLS
@@ -201,19 +187,12 @@ struct gateway_dispatch
 
     task<void> serve_tls(tcp::stream&& stream, const std::string& prefix, deadline expires) const
     {
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
         if (options.ech && routes)
         {
             (void)co_await start_split(std::move(stream), prefix, *options.ech, *routes, expires);
             co_return;
         }
-        if (options.native_tls)
-        {
-            co_await start_native(std::move(stream), prefix, expires);
-            co_return;
-        }
-#endif
-#ifdef PACE_HAS_TLS
         if (options.tls)
         {
             tls::stream secure(std::move(stream), *options.tls, prefix);

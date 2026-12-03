@@ -1,7 +1,8 @@
 #pragma once
 
+#include <pace/net/stream_io.hpp>
 #include <pace/net/tcp.hpp>
-#include <pace/tls/client_hello.hpp>
+#include <pace/tls/session.hpp>
 
 #ifdef PACE_HAS_TLS
 
@@ -37,7 +38,6 @@ public:
     virtual ~tls_transport() = default;
     virtual io_context& context() const noexcept = 0;
     virtual bool is_open() const noexcept = 0;
-    virtual tls::stream* nested_stream() noexcept = 0;
     virtual bool supports_concurrent_io() const noexcept = 0;
     virtual task<std::size_t> read_some(std::span<std::byte>) = 0;
     virtual task<void> write_all(std::span<const std::byte>) = 0;
@@ -77,18 +77,6 @@ public:
             return open_ && transport_.is_open();
         }
         return open_;
-    }
-
-    tls::stream* nested_stream() noexcept override
-    {
-        if constexpr (std::same_as<Transport, tls::stream>)
-        {
-            return &transport_;
-        }
-        else
-        {
-            return nullptr;
-        }
     }
 
     bool supports_concurrent_io() const noexcept override
@@ -172,145 +160,6 @@ enum class role
     client,
     server
 };
-/// Where a client context's initial trust roots come from.
-enum class trust_source
-{
-    system,     ///< OpenSSL's default trust paths, loaded by the constructor.
-    application ///< No roots and no default-path loading; add roots with load_verify_*.
-};
-/// What a server with SNI routing does for a missing or unrecognized name.
-enum class sni_policy
-{
-    use_default, ///< Serve the default certificate.
-    reject       ///< Fail the handshake.
-};
-/// What a verification pin hashes.
-enum class pin_type
-{
-    leaf_certificate,       ///< DER encoding of the leaf certificate.
-    subject_public_key_info ///< DER SubjectPublicKeyInfo of the leaf certificate.
-};
-/// 32 raw SHA-256 bytes.
-using sha256_digest = std::array<std::byte, 32>;
-/// Peer-supplied DER certificates in wire order, leaf first. The view and its
-/// contents are borrowed for the call. Return true to accept the chain.
-using verification_callback = std::function<bool(std::span<const std::string>)>;
-
-class client_hello_action;
-/// Server-side ClientHello inspection; the result decides how the handshake continues.
-using client_hello_callback = std::function<client_hello_action(const client_hello&)>;
-
-/// Configuration freezes on first stream construction, registration as an SNI
-/// target or selection by a ClientHello callback. Subsequent setters throw
-/// logic_error. Streams retain shared ownership of their configuration and
-/// routing targets. Clients default to CA and name verification.
-class context
-{
-public:
-    /// application starts with no trusted roots and never loads default paths. A system client loads OpenSSL's
-    /// default trust paths and throws std::system_error if that fails.
-    explicit context(role mode = role::client, trust_source trust = trust_source::system);
-    ~context();
-    /// A moved-from context throws std::logic_error from its setters and cannot create streams.
-    context(context&&) noexcept;
-    context& operator=(context&&) noexcept;
-    context(const context&) = delete;
-    context& operator=(const context&) = delete;
-
-    /// Adds the trust roots of a PEM file. Throws std::system_error(protocol_error) if OpenSSL cannot load it.
-    void load_verify_file(const std::string& pem_file);
-    /// Copies one or more PEM CERTIFICATE blocks into the owned trust store.
-    /// No filesystem access; the input may be released immediately after return.
-    /// Empty or mixed-content input throws std::invalid_argument; nothing is added on failure.
-    void load_verify_pem(std::string_view certificates);
-    /// Client-only alternatives to CA verification. The pin hashes the DER
-    /// encoding of the selected leaf object. Both modes check any supplied peer name.
-    void set_verify_pin(pin_type type, sha256_digest digest);
-    /// Runs synchronously on the owning reactor. May run concurrently across
-    /// reactors sharing this context. Returning false or throwing rejects the peer.
-    void set_verify_callback(verification_callback verifier);
-    /// Disables certificate and name verification for testing and interoperability.
-    void insecure_skip_verify();
-    /// Whether the TLS configuration checks the peer identity.
-    bool verifies_peer() const noexcept;
-    /// Loads a PEM chain (leaf first) and its unencrypted PEM key, checking that they match before installing
-    /// them. Throws std::system_error(protocol_error) on failure, keeping any earlier pair.
-    void use_certificate_chain(const std::string& certificate_chain_file, const std::string& private_key_file);
-    /// Server preference order; an offered list without overlap fails negotiation.
-    /// An empty list disables ALPN. Clients must check the negotiated protocol.
-    /// Each identifier is 1..255 bytes and the list at most 65535 encoded bytes (std::invalid_argument).
-    void set_alpn_protocols(const std::vector<std::string>& protocols);
-    /// Offer X25519MLKEM768 and X25519 initially. Disable to send only a classical key share.
-    void set_hybrid_key_exchange(bool enabled);
-    /// Receives NSS key log lines without a newline. Invocations may be concurrent.
-    /// An empty callback disables logging. Exceptions from the diagnostic sink are ignored.
-    void set_key_log_callback(std::function<void(std::string_view)> callback);
-    /// Exact ASCII DNS names and wildcard suffixes such as "*.example.com".
-    /// Exact names win, then the longest suffix. Wildcards require at least one more label.
-    /// Registration freezes and retains the server target. Targets cannot contain
-    /// their own SNI mappings. A selected target's failure never uses the default.
-    void add_server_name(std::string name, const context& configuration);
-    /// Missing and unrecognized SNI independently use the default certificate or
-    /// fail this handshake. Both default to use_default. Server contexts only.
-    void set_server_name_policy(sni_policy missing, sni_policy unrecognized);
-    /// Server only. Invoked once for the first ClientHello, before certificate
-    /// selection. The callback runs on the reactor and may run concurrently
-    /// across reactors sharing the context. Throwing aborts the handshake.
-    void set_client_hello_callback(client_hello_callback callback);
-
-private:
-    struct implementation;
-    std::shared_ptr<implementation> impl_;
-    friend class stream;
-    friend class client_hello_action;
-    friend class tls_driver;
-};
-
-/// The decision returned by a client_hello_callback.
-class client_hello_action
-{
-public:
-    /// Continue with this context's ordinary SNI and certificate selection.
-    static client_hello_action proceed() noexcept
-    {
-        return {};
-    }
-
-    /// Select and retain a server context immediately. Its configuration freezes.
-    /// Throws std::invalid_argument for a client context.
-    static client_hello_action select(const context& configuration);
-
-    /// Send a fatal handshake alert.
-    static client_hello_action reject() noexcept
-    {
-        return client_hello_action(kind::reject);
-    }
-
-    /// Pause before writing anything, for handshake_with_handoff().
-    static client_hello_action handoff() noexcept
-    {
-        return client_hello_action(kind::handoff);
-    }
-
-private:
-    enum class kind
-    {
-        proceed,
-        select,
-        reject,
-        handoff
-    };
-
-    explicit client_hello_action(kind value) noexcept
-        : kind_(value)
-    {
-    }
-
-    client_hello_action() = default;
-    kind kind_ = kind::proceed;
-    std::shared_ptr<context::implementation> configuration_;
-    friend class stream;
-};
 
 /// The result of a ClientHello handoff.
 template <class Transport>
@@ -328,13 +177,13 @@ struct client_hello_handoff
 class stream
 {
 public:
-    /// TLS over a new, unconnected TCP socket on `io`; call connect(). Freezes `configuration`.
-    stream(io_context& io, const tls::context& configuration);
-    /// TLS over an accepted or connected TCP stream; call handshake(). Freezes `configuration`.
-    stream(tcp::stream transport, const tls::context& configuration);
+    /// TLS over a new, unconnected TCP socket on `io`; call connect(). Copies `configuration`.
+    stream(io_context& io, const config& configuration);
+    /// TLS over an accepted or connected TCP stream; call handshake(). Copies `configuration`.
+    stream(tcp::stream transport, const config& configuration, role mode = role::server);
     /// Copies TLS bytes already consumed from this TCP stream and replays them
     /// before reading from the socket. The prefix may end anywhere in a record.
-    stream(tcp::stream transport, const tls::context& configuration, std::string_view pre_read);
+    stream(tcp::stream transport, const config& configuration, std::string_view pre_read, role mode = role::server);
 
     /// The transport must already be connected and ready for bidirectional I/O.
     /// Its close/reset must cancel pending operations on its owning reactor.
@@ -342,8 +191,15 @@ public:
     /// I/O can declare supports_concurrent_io() const noexcept returning false.
     template <byte_stream Transport>
     requires(!std::same_as<Transport, tcp::stream>)
-    stream(Transport transport, const tls::context& configuration, std::string_view pre_read = {})
-        : stream(std::make_unique<tls_transport_model<Transport>>(std::move(transport)), configuration, pre_read)
+    stream(Transport transport, const config& configuration, std::string_view pre_read = {}, role mode = role::server)
+        : stream(std::make_unique<tls_transport_model<Transport>>(std::move(transport)), configuration, pre_read, mode)
+    {
+    }
+
+    template <byte_stream Transport>
+    requires(!std::same_as<Transport, tcp::stream>)
+    stream(Transport transport, const config& configuration, role mode)
+        : stream(std::move(transport), configuration, {}, mode)
     {
     }
 
@@ -366,6 +222,12 @@ public:
     task<void> handshake(std::string peer_name = {});
     /// Client handshake sending `server_name` as SNI (none when empty).
     task<void> handshake(std::string peer_name, std::string server_name);
+
+    /// Offer the complete buffer as 0-RTT if a ticket permits it, and report whether the peer accepted it.
+    /// On false the caller can send the buffer after the handshake.
+    task<bool> try_early_handshake(std::string peer_name, crypto::bytes early_data);
+    /// Accepted server-side 0-RTT bytes, removed from the stream.
+    crypto::buffer take_early_data();
 
     /// Server only. Empty on a completed TLS handshake. On handoff this stream
     /// becomes moved-from and the caller owns the original, still-open transport
@@ -404,7 +266,7 @@ public:
     /// Transport EOF without close_notify throws std::system_error(protocol_error).
     task<std::size_t> read_some(std::span<std::byte> buffer);
     /// Encrypts and sends every byte; completes once the ciphertext was handed to the transport.
-    task<void> write_all(std::span<const std::byte> bytes);
+    task<void> write_all(std::span<const std::byte> data);
     /// Sends close_notify and leaves the connection open for reading: the peer reads end of stream, and read_some
     /// keeps returning its data until its own close_notify. Writing afterwards fails. Requires a completed
     /// handshake and an idle write direction; throws std::system_error(protocol_error) on a TLS failure.
@@ -432,11 +294,22 @@ public:
     [[nodiscard]] bool supports_concurrent_io() const noexcept;
     /// The transport's reactor; a moved-from stream still reports the reactor it belonged to.
     [[nodiscard]] io_context& context() const noexcept;
+    /// The authenticated certificate chain in DER, leaf first, after a successful handshake.
+    [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
+    /// Whether the completed handshake authenticated a peer certificate under the configured policy.
+    [[nodiscard]] bool peer_verified() const noexcept;
+    [[nodiscard]] bool resumed() const noexcept;
+    [[nodiscard]] bool ech_accepted() const noexcept;
+    [[nodiscard]] bool early_data_accepted() const noexcept;
+
     /// The negotiated ALPN protocol, or an empty string.
     [[nodiscard]] std::string selected_protocol() const;
 
     /// The TLS Server Name Indication, or an empty string when the client sent none.
     [[nodiscard]] std::string server_name() const;
+    /// Release the original TCP socket and prefix before a handshake or after a ClientHello handoff.
+    client_hello_handoff<tcp::stream> release_tcp();
+
     /// Endpoints and trusted PROXY metadata of the TCP transport.
     [[nodiscard]] tcp::endpoint remote_endpoint() const;
     [[nodiscard]] tcp::endpoint local_endpoint() const;
@@ -444,11 +317,10 @@ public:
 
 private:
     struct implementation;
-    struct record_io;
     std::unique_ptr<implementation> impl_;
     // Kept outside impl_ so that a moved-from stream still answers context() (noexcept, as byte streams require).
     io_context* context_;
-    stream(std::unique_ptr<tls_transport> transport, const tls::context& configuration, std::string_view pre_read);
+    stream(std::unique_ptr<tls_transport> transport, const config& configuration, std::string_view pre_read, role mode);
     friend struct pace::relay_access;
 
     class relay_view
@@ -465,12 +337,11 @@ private:
         io_context& context() const noexcept;
 
     private:
-        std::unique_ptr<record_io> state_;
+        stream& owner_;
     };
 
     friend task<stream> connect(tcp::endpoint, std::string, client_options);
     friend class tls_driver;
-    friend struct tls::context::implementation;
     task<void> connect_impl(
         tcp::endpoint endpoint,
         std::string peer_name,
@@ -478,13 +349,99 @@ private:
         tcp::connect_options transport = {}
     );
     task<void> handshake_impl(std::string peer_name, std::optional<std::string> server_name, bool allow_handoff);
-    task<bool> perform_handshake();
+    task<bool> perform_handshake(
+        std::string peer_name,
+        std::optional<std::string> sni,
+        bool allow_handoff,
+        crypto::bytes early_data
+    );
+    task<std::size_t> read_impl(std::span<std::byte> buffer, bool relayed);
+    task<void> write_impl(std::span<const std::byte> data, bool relayed);
+    task<void> shutdown_write_impl(bool relayed);
+    implementation& state() const;
     bool handoff_requested() const noexcept;
     void require_tcp_handoff() const;
     tls_transport* generic_transport() const noexcept;
-    client_hello_handoff<tcp::stream> release_tcp();
     client_hello_handoff<std::unique_ptr<tls_transport>> release_generic();
 };
+
+// Owns the original record prefix for replay and the reassembled frame for routing.
+// Keep this object alive and unmoved while using the views returned by hello().
+struct inspected_hello
+{
+    crypto::buffer records;
+    std::string message;
+
+    client_hello hello() const
+    {
+        return parse_client_hello(message);
+    }
+};
+
+// Borrow the transport and stop before writing any TLS bytes. Hand off the transport and records
+// to the selected backend, or replay records through a TLS stream on this endpoint.
+template <class Transport>
+requires requires(Transport& stream, std::span<std::byte> bytes) {
+    { stream.read_some(bytes) } -> std::same_as<task<std::size_t>>;
+}
+task<inspected_hello> inspect_client_hello(Transport& transport, crypto::buffer pre_read = {})
+{
+    inspected_hello result{std::move(pre_read), {}};
+    std::size_t pos = 0;
+    auto fill = [&](std::size_t end) -> task<void>
+    {
+        if (result.records.size() < end)
+        {
+            auto offset = result.records.size();
+            result.records.resize(end);
+            auto remaining = std::as_writable_bytes(std::span(result.records).subspan(offset));
+            while (!remaining.empty())
+            {
+                const auto count = co_await transport.read_some(remaining);
+                if (!count || count > remaining.size())
+                {
+                    throw std::system_error(
+                        std::make_error_code(std::errc::protocol_error),
+                        "TLS EOF before ClientHello completed"
+                    );
+                }
+                remaining = remaining.subspan(count);
+            }
+        }
+    };
+    for (;;)
+    {
+        co_await fill(pos + 5);
+        auto& raw = result.records;
+        auto n = (std::size_t{raw[pos + 3]} << 8) | raw[pos + 4];
+        if (raw[pos] != 22 || raw[pos + 1] != 3 || raw[pos + 2] > 3 || !n || n > 16384)
+        {
+            throw std::invalid_argument("invalid ClientHello record");
+        }
+        pos += 5;
+        co_await fill(pos + n);
+        result.message.append(reinterpret_cast<const char*>(raw.data() + pos), n);
+        pos += n;
+        if (result.message.size() < 4)
+        {
+            continue;
+        }
+        const auto* h = reinterpret_cast<const unsigned char*>(result.message.data());
+        const auto length = 4 + (std::size_t{h[1]} << 16) + (std::size_t{h[2]} << 8) + h[3];
+        if (h[0] != 1 || length > 131072 || result.message.size() > length)
+        {
+            throw std::invalid_argument("invalid ClientHello frame");
+        }
+        if (result.message.size() == length)
+        {
+            (void)result.hello();
+            co_return result;
+        }
+    }
+}
+
+/// Connects with an owned configuration. Retries one authenticated ECH reconfiguration.
+task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoint, std::string peer_name);
 
 /// Opens a verified TLS connection. options.tls selects a borrowed configuration; null uses system trust.
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
@@ -505,7 +462,7 @@ std::string exchange(
 );
 
 /// Server handshake over an accepted TCP stream; `configuration` is borrowed through task completion.
-inline task<stream> accept(tcp::stream transport, const context& configuration)
+inline task<stream> accept(tcp::stream transport, const config& configuration)
 {
     stream result(std::move(transport), configuration);
     co_await result.handshake();

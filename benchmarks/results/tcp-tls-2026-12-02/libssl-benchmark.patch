@@ -1,0 +1,66 @@
+--- a/src/tls/protocol_driver.hpp
++++ b/src/tls/protocol_driver.hpp
+@@ -6,6 +6,7 @@
+ 
+ #include <initializer_list>
+ #include <optional>
++#include <openssl/ssl.h>
+ 
+ namespace pace::tls
+ {
+@@ -23,6 +24,11 @@
+ #endif
+     static const tcp::stream* tcp_transport(const tls::stream& stream) noexcept;
+     static void set_client_alpn(tls::stream& stream, std::initializer_list<std::string_view> protocols);
++
++    static void benchmark_tls13(context&, const char*, const char*, bool);
++    static void benchmark_resume(stream&, SSL_SESSION*);
++    static SSL_SESSION* benchmark_ticket(stream&);
++    static bool benchmark_resumed(const stream&);
+ 
+     explicit tls_driver(tls::stream& stream);
+     ~tls_driver();
+--- a/src/tls/tls.cpp
++++ b/src/tls/tls.cpp
+@@ -2748,6 +2748,41 @@
+ 
+ namespace pace::tls
+ {
++void tls_driver::benchmark_tls13(context& configured, const char* group, const char* cipher, bool tickets)
++{
++    auto* handle = configured.impl_->handle.get();
++    if (!SSL_CTX_set_min_proto_version(handle, TLS1_3_VERSION)
++        || !SSL_CTX_set_max_proto_version(handle, TLS1_3_VERSION)
++        || !SSL_CTX_set1_groups_list(handle, group) || !SSL_CTX_set_ciphersuites(handle, cipher)
++        || !SSL_CTX_set_num_tickets(handle, tickets ? 1 : 0))
++    {
++        tls_error("configure TLS benchmark");
++    }
++}
++
++void tls_driver::benchmark_resume(stream& stream, SSL_SESSION* ticket)
++{
++    if (SSL_set_session(stream.impl_->ssl.get(), ticket) != 1)
++    {
++        tls_error("offer TLS benchmark ticket");
++    }
++}
++
++SSL_SESSION* tls_driver::benchmark_ticket(stream& stream)
++{
++    auto* ticket = SSL_get_session(stream.impl_->ssl.get());
++    if (!ticket || !SSL_SESSION_is_resumable(ticket))
++    {
++        tls_error("no resumable TLS benchmark ticket");
++    }
++    return SSL_get1_session(stream.impl_->ssl.get());
++}
++
++bool tls_driver::benchmark_resumed(const stream& stream)
++{
++    return SSL_session_reused(stream.impl_->ssl.get()) == 1;
++}
++
+ void tls_driver::set_client_alpn(tls::stream& stream, std::initializer_list<std::string_view> protocols)
+ {
+     if (!stream.impl_ || stream.impl_->active || stream.impl_->handshaken

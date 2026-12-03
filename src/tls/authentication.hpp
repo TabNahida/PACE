@@ -1,7 +1,7 @@
 #pragma once
 
 #include <pace/tls/handshake.hpp>
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 #include "crypto/provider_access.hpp"
 #include "tls/handshake_fields.hpp"
 
@@ -219,7 +219,19 @@ inline bool uses_trust_store(const config& cfg)
 inline void check_peer_policy(const config& cfg, const crypto::certificate_chain& chain)
 {
     const auto& leaf = chain.front();
-    if ((cfg.verify_peer && !cfg.verify_peer(chain))
+    bool accepted = true;
+    if (cfg.verify_peer)
+    {
+        try
+        {
+            accepted = cfg.verify_peer(chain);
+        }
+        catch (...)
+        {
+            wire::reject("TLS peer verification callback failed", wire::alert_description::bad_certificate);
+        }
+    }
+    if (!accepted
         || (cfg.certificate_pin && !wire::equal(crypto::digest(crypto::hash::sha256, leaf), *cfg.certificate_pin))
         || (cfg.spki_pin && !wire::equal(crypto::public_key_digest(leaf), *cfg.spki_pin)))
     {
@@ -283,7 +295,7 @@ inline void authenticate(
         }
         return;
     }
-    if (!crypto::matches_identity(chain.front(), name))
+    if (!name.empty() && !crypto::matches_identity(chain.front(), name))
     {
         wire::reject("TLS certificate identity mismatch", wire::alert_description::bad_certificate);
     }

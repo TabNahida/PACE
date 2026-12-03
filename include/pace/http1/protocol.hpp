@@ -10,9 +10,6 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/runtime.hpp>
-#ifdef PACE_HAS_NATIVE_TLS
-#include <pace/tls/native_stream.hpp>
-#endif
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
@@ -199,13 +196,8 @@ task<void> serve_connection(tcp::stream stream, server_handler handle, server_op
 /// serve with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 
-#ifdef PACE_HAS_NATIVE_TLS
-/// Handshake and serve one native TLS stream. Unsafe requests received in early data get 425.
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options = {});
-/// Serves buffered and streaming routes after a native TLS handshake.
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds = {});
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, server_options options);
-/// HTTPS exchange with native TLS. Eligible requests may use an explicitly enabled ticket.
+#ifdef PACE_HAS_TLS
+/// HTTPS exchange with an owned configuration. Eligible requests may use an explicitly enabled ticket.
 /// A 425 reply to an early request retries once after a fresh handshake.
 task<response> async_fetch(
     io_context& io,
@@ -469,7 +461,7 @@ extern template class basic_client<tls::stream>;
 /// The URL must be https and still sets the certificate name and Host. `configuration` must outlive the task.
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     limits bounds = {},
@@ -478,7 +470,7 @@ task<response> async_fetch(
 /// URL async_get over https with your TLS configuration.
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     limits bounds = {},
     client_options options = {}
@@ -486,7 +478,7 @@ task<response> async_get(
 
 /// Blocking fetch over https with your TLS configuration, which must outlive the call.
 response fetch(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     blocking_options wait = {},
@@ -496,7 +488,7 @@ response fetch(
 
 /// Blocking GET over https with your TLS configuration, which must outlive the call.
 inline response get(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     blocking_options wait = {},
     limits bounds = {},
@@ -510,16 +502,16 @@ inline response get(
 task<void> serve_connection(tls::stream stream, handler handle, limits bounds = {});
 /// serve over TLS: each accepted connection runs its handshake in its own task before HTTP. `configuration` and
 /// the listener must outlive the task.
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, limits bounds = {});
 /// TLS server with admission, body limits and deadlines for buffered or streaming routes.
 task<void> serve_connection(tls::stream stream, handler handle, server_options options);
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options);
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options);
 /// TLS serve_connection with server_options.
 task<void> serve_connection(tls::stream stream, server_handler handle, server_options options = {});
 /// TLS serve with server_options.
 task<void> serve(
     tcp::listener& listener,
-    const tls::context& configuration,
+    const tls::config& configuration,
     server_handler handle,
     server_options options = {}
 );
@@ -527,7 +519,7 @@ task<void> serve(
 /// Host. `configuration` must outlive the task.
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     request outgoing,
@@ -537,7 +529,7 @@ task<response> async_fetch(
 /// One-shot HTTPS GET of `target`; see the async_fetch overload above.
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     std::string target = "/",

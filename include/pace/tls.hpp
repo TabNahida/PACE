@@ -2,14 +2,10 @@
 
 // TLS streams over TCP or any byte stream.
 #ifdef PACE_HAS_TLS
-#include <pace/tls/stream.hpp>
-#endif
-
-#ifdef PACE_HAS_NATIVE_TLS
 #include <pace/tls/ech_split.hpp>
 #include <pace/tls/handshake.hpp>
-#include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>
+#include <pace/tls/stream.hpp>
 #endif
 
 #ifdef PACE_HAS_PROXY

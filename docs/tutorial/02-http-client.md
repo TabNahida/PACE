@@ -96,12 +96,9 @@ Then the same call reaches a public HTTPS server:
 auto reply = pace::http::get("https://example.com/");
 ```
 
-HTTPS verifies the server's certificate with OpenSSL's default trust store and checks it against the host in the
-URL. If that store is empty, verification fails with `unable to get local issuer certificate`; this happens with the
-OpenSSL that xmake builds on macOS. Point the `SSL_CERT_FILE` environment variable at a CA bundle such as
-`/etc/ssl/cert.pem`, or load the bundle yourself. To trust your own CA, pass a `tls::context` before the URL:
-`pace::http::get(trust, url)`.
-[Chapter 10](10-tls-and-dns.md) builds such a context and a local TLS peer.
+HTTPS checks the server certificate against the platform trust roots and the host in the URL. To add a private CA,
+configure `tls::config` and pass it before the URL, as in `pace::http::get(trust, url)`.
+[Chapter 10](10-tls-and-dns.md) sets up a private CA and a local TLS peer.
 
 ## Send TCP and UDP in one call
 

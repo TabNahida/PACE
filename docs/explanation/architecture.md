@@ -51,8 +51,7 @@ calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http::app`.
 because `http::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1 client.
 
 HTTP/1 and WebSocket are on by default. PACE implements HTTP/2, HTTP/3, and QUIC in optional modules.
-QUIC uses PACE TLS 1.3. HTTP/3 depends on QUIC and the shared HTTP types. TLS over TCP uses the selected
-provider's libssl API. See the [platform matrix](../reference/platform-support.md) and [build options](../reference/build-options.md).
+QUIC uses PACE TLS 1.3. HTTP/3 depends on QUIC and the shared HTTP types. TCP uses the same TLS engine. OpenSSL or AWS-LC supplies cryptography and X.509. See the [platform matrix](../reference/platform-support.md) and [build options](../reference/build-options.md).
 Core networking has no upward protocol dependencies. Buffer ownership stays explicit through spans, views and
 owning message bodies; there is no separate buffer allocator module.
 

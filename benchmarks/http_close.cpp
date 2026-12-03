@@ -234,7 +234,7 @@ pace::task<void> tcp_client(sample& test)
     co_await exchange(std::move(socket), test);
 }
 #ifdef PACE_HAS_TLS
-pace::task<void> tls_server(sample& test, const pace::tls::context& configuration)
+pace::task<void> tls_server(sample& test, const pace::tls::config& configuration)
 {
     pace::tls::stream socket(co_await test.listener.accept(), configuration);
     socket.set_no_delay(test.config.no_delay);
@@ -242,7 +242,7 @@ pace::task<void> tls_server(sample& test, const pace::tls::context& configuratio
     co_await serve(std::move(socket), test);
 }
 
-pace::task<void> tls_client(sample& test, const pace::tls::context& configuration)
+pace::task<void> tls_client(sample& test, const pace::tls::config& configuration)
 {
     pace::tls::stream socket(test.io, configuration);
     socket.set_no_delay(test.config.no_delay);
@@ -258,15 +258,15 @@ double milliseconds(clock_type::time_point end, clock_type::time_point start)
 void run(const options& config)
 {
 #ifdef PACE_HAS_TLS
-    pace::tls::context server(pace::tls::role::server),
-        client(pace::tls::role::client, pace::tls::trust_source::application);
+    pace::tls::config server, client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
     if (config.transport == "tls")
     {
-        server.use_certificate_chain(
+        pace::tls::use_certificate_chain(
+            server,
             (config.certs / "localhost.pem").string(),
             (config.certs / "localhost-key.pem").string()
         );
-        client.load_verify_file((config.certs / "ca.pem").string());
+        pace::tls::load_verify_file(client, (config.certs / "ca.pem").string());
     }
 #else
     if (config.transport == "tls")

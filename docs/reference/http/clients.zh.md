@@ -1,4 +1,4 @@
-<!-- source-hash: b2f3e8c07c53 -->
+<!-- source-hash: ae17958cc593 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -211,7 +211,7 @@ task<response> async_fetch(std::string url, request outgoing, limits bounds = {}
 ### 使用显式信任配置的调用
 
 ```cpp
-// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is tls::config.
+// HTTP/1, HTTP/2 and HTTP/3 use tls::config.
 response get(const Trust& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 response fetch(const Trust& trust, std::string url, request outgoing, blocking_options wait = {}, limits bounds = {});
 task<response> async_get(io_context& context, const Trust& trust, std::string url, limits bounds = {});
@@ -227,9 +227,9 @@ task<response> async_fetch(
 HTTP/1 在这里同样在 `bounds` 之后多一个 `client_options options = {}`。URL 必须是 `https://`。该配置取代默认配置：它决定受信任的根证书或另一种[验证模式](../tls/README.zh.md)，其 ALPN 列表必须提供对应协议（`http/1.1`、`h2`、`h3`）。配置是借用而非复制的，必须存活到调用完成。没有带信任参数的 `post`，也没有不带 context 的 `async_` 形式；要发 POST，请填好 `request`（方法、正文、`Content-Type` 头部）后调用 `fetch`。
 
 ```cpp
-pace::tls::context trust;
-trust.load_verify_file("ca.pem");
-trust.set_alpn_protocols({"http/1.1"});
+pace::tls::config trust;
+pace::tls::load_verify_file(trust, "ca.pem");
+trust.alpn = {"http/1.1"};
 auto reply = pace::http::get(trust, "https://localhost:8443/health");
 ```
 
@@ -251,7 +251,7 @@ URL 中按原样书写的 authority 成为 `Host` 字段（HTTP/2 和 HTTP/3 上
 |:--|:--|:--|:--|
 | `http://` | 基于 TCP 的 HTTP/1.1 | 基于 TCP、prior knowledge 方式的 HTTP/2 | 拒绝 |
 | `https://` | TLS，ALPN `http/1.1`（或无） | TLS，ALPN `h2` | QUIC，ALPN `h3` |
-| 信任类型 | `tls::context` | `tls::context` | `tls::config` |
+| 信任类型 | `tls::config` | `tls::config` | `tls::config` |
 | 主机名连接尝试 | TCP 上的 Happy Eyeballs | TCP 上的 Happy Eyeballs | QUIC 上的 Happy Eyeballs |
 | 额外参数 | `client_options`（关闭策略） | 无 | 无 |
 | 格式错误的响应 | `http::protocol_error` | 见 [HTTP/2](../http2/README.zh.md) | 见 [HTTP/3](../http3/README.zh.md) |

@@ -1,9 +1,6 @@
 #pragma once
 
 #include <pace/http/types.hpp>
-#ifdef PACE_HAS_TLS
-#include "tls/protocol_driver.hpp"
-#endif
 
 namespace pace::http
 {
@@ -31,20 +28,10 @@ std::shared_ptr<const connection_info> describe_connection(const Stream& stream)
             info->peer = describe_endpoint([&] { return transport.remote_endpoint(); });
             info->local = describe_endpoint([&] { return transport.local_endpoint(); });
         };
-#ifdef PACE_HAS_TLS
-        if constexpr (std::same_as<Stream, tls::stream>)
-        {
-            if (const auto* transport = tls::tls_driver::tcp_transport(stream))
-            {
-                describe_addresses(*transport);
-            }
-        }
-        else
-#endif
-            if constexpr (requires {
-                              stream.remote_endpoint();
-                              stream.local_endpoint();
-                          })
+        if constexpr (requires {
+                          stream.remote_endpoint();
+                          stream.local_endpoint();
+                      })
         {
             describe_addresses(stream);
         }
@@ -56,10 +43,6 @@ std::shared_ptr<const connection_info> describe_connection(const Stream& stream)
         {
             info->secure = true;
             info->server_name = stream.server_name();
-        }
-        if constexpr (requires { stream.negotiated_alpn(); })
-        {
-            info->secure = true;
         }
         return info;
     }

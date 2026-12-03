@@ -108,7 +108,7 @@ period has already left the fetch running to refresh the cache.
 ## DNS over TLS
 
 Enable `dns = true` and PACE TLS to build the encrypted transports. Enable PACE TLS directly with
-`native_tls = true` or through `quic = true` or `http3 = true`. Set
+`tls = true` or through `quic = true` or `http3 = true`. Set
 `options.servers` to the upstream's numeric address or comma-separated addresses. Specify the TLS authentication name without a trailing dot, for example
 `resolver.example`. The default DoT port is 853. Custom DoT ports must be distinct from the
 plaintext port and port 53. See [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858).
@@ -155,11 +155,9 @@ of its handshake, subject to the query deadline. Cancellation during setup leave
 If the peer explicitly refuses an unprocessed request, the resolver can resend the same query once on a new
 connection within the attempt budget.
 
-The HTTP/2 TLS adapter honors trust, pins, verification callbacks, client certificates with a private key,
-TLS version selection, hybrid key exchange and key logging. A client identity or TLS 1.2 selects HTTP/2.
-If HTTP/2 is built, constructing a DoH transport rejects ECH, fixed key exchange groups or TLS 1.3 ciphers,
-record size limits, OCSP requests, and custom resumption settings. An HTTP/3-only build accepts ECH and
-requires TLS 1.3 with server authentication.
+The HTTP/2 transport uses `tls::config` directly, including ECH, TLS version and group selection, OCSP,
+client certificates, and ticket settings. HTTP/2 is selected when a client identity or TLS 1.2 is configured.
+An HTTP/3-only build requires TLS 1.3 and server authentication.
 
 Positive and negative cache lifetimes are capped by HTTP `max-age`, when present, and reduced by `Age`.
 `no-store` and `no-cache` prevent reuse.
@@ -167,7 +165,7 @@ Positive and negative cache lifetimes are capped by HTTP `max-age`, when present
 
 ## DNS over QUIC
 
-Enable `dns`, native TLS and `quic = true` (also enabled by HTTP/3).
+Enable `dns` and `quic = true` (also enabled by HTTP/3).
 Set `options.upstream = dns::dns_over_quic("resolver.example", tls_config)` and put numeric bootstrap addresses in
 `options.servers`. An omitted port selects 853. The resolver uses ALPN `doq` and opens a bidirectional stream for
 each query. It sends a zero message ID, EDNS padding and a two-byte length prefix, then finishes its write side.

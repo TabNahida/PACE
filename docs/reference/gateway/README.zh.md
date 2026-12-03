@@ -1,4 +1,4 @@
-<!-- source-hash: 499da51cf859 -->
+<!-- source-hash: f13c0e82e25f -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -352,12 +352,12 @@ TLS，其余按明文 HTTP 解析。SOCKS5 的连接上限适用于整个监听�
 
 ## 分离模式 ECH
 
-启用 `native_tls = true` 后，用 `gateway_options::ech` 设置 ECH 密钥以及 `ech_backend` 条目。
+启用 `tls = true` 后，用 `gateway_options::ech` 设置 ECH 密钥以及 `ech_backend` 条目。
 前端按解密得到的内层 SNI 路由，解密失败时按外层 SNI 路由，有效端口为 443。独立的后端表沿用 HTTP
 虚拟主机的匹配规则，包括名称规范化、后缀通配、精确匹配优先及可选端口。空模式指定默认后端；找不到后端时关闭连接。
 
 每个条目指定数字 TCP 地址和可选的 PROXY 头部版本，地址可指向本进程或远端的 TLS 监听器。若后端为 PACE
-HTTP/1.1 监听器，用 `gateway_options::native_tls` 借用 `tls::config`。接收 ClientHelloInner 的后端设置
+HTTP/1.1 监听器，用 `gateway_options::tls` 借用 `tls::config`。接收 ClientHelloInner 的后端设置
 `ech_backend = true`，且只接受可信前端的连接。请将公开名称指向提供相应证书和重试配置的 TLS 后端。前端
 等待后端首批握手字节受接入截止时间约束，外层名称回退也遵守该限制。收到 HelloRetryRequest 后，
 前置服务在解析第二个 ClientHello 前最多跳过 1 MiB 被拒绝的早期记录。开始转发加密流量后应用中继限制。

@@ -19,8 +19,8 @@ namespace pace
 /// - `shutdown_write()` ends this direction (the peer reads end of stream) while reading stays possible;
 /// - `close()` releases the stream at once; suspended operations resume with std::errc::operation_canceled;
 /// - `context()` is the io_context that runs every operation.
-/// One read and one write may be outstanding at a time unless the type documents a stricter limit (TLS allows one
-/// operation in total). Buffers are borrowed until the operation completes.
+/// One read and one write may be outstanding at a time unless the type documents a stricter limit. Buffers are borrowed
+/// until the operation completes.
 template <class Stream>
 concept byte_stream =
     requires(Stream& stream, const Stream& owner, std::span<std::byte> input, std::span<const std::byte> output) {

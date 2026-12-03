@@ -50,7 +50,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Configure supported protocols and tutorials for the explicit target architecture
-        run: xmake f -c -m release --uring=${{ matrix.uring || 'n' }} -a ${{ matrix.arch }} --toolchain=${{ matrix.toolchain }} -o build/ci --cxxstandard=${{ matrix.standard }} --http1=y --websocket=y --tls=y --native_tls=y --dns=y --proxy=y --http2=y --quic=y --http3=y --benchmarks=${{ matrix.smoke }} --components=${{ matrix.smoke }} --scaling=${{ matrix.smoke }} --profiling=n --sanitizers=n --examples=y --tests=y -y
+        run: xmake f -c -m release --uring=${{ matrix.uring || 'n' }} -a ${{ matrix.arch }} --toolchain=${{ matrix.toolchain }} -o build/ci --cxxstandard=${{ matrix.standard }} --http1=y --websocket=y --tls=y --dns=y --proxy=y --http2=y --quic=y --http3=y --benchmarks=${{ matrix.smoke }} --components=${{ matrix.smoke }} --scaling=${{ matrix.smoke }} --profiling=n --sanitizers=n --examples=y --tests=y -y
       - name: Build
         run: xmake -y
       - name: Verify executable architecture (including 32-bit and ARM Windows)
@@ -148,7 +148,7 @@ jobs:
           package-cache: true
           package-cache-key: sanitizers-ubuntu
       - name: Configure every protocol with sanitizers
-        run: xmake f -c -m debug -o build/ci-sanitizers --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --native_tls=y --dns=y --proxy=y --quic=y --http2=y --http3=y --sanitizers=y --benchmarks=n --components=n --scaling=n --profiling=n --examples=y --tests=y -y
+        run: xmake f -c -m debug -o build/ci-sanitizers --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --dns=y --proxy=y --quic=y --http2=y --http3=y --sanitizers=y --benchmarks=n --components=n --scaling=n --profiling=n --examples=y --tests=y -y
       - name: Build
         run: xmake -y
       - name: Run every protocol test and tutorial with sanitizer failures fatal
@@ -178,8 +178,8 @@ jobs:
       - name: Each module on its own
         run: |
           set -eu
-          off="--http1=n --websocket=n --tls=n --native_tls=n --dns=n --quic=n --http2=n --http3=n"
-          for module in core tls native_tls dns quic http1 http2 http3 websocket proxy; do
+          off="--http1=n --websocket=n --tls=n --dns=n --quic=n --http2=n --http3=n"
+          for module in core tls dns quic http1 http2 http3 websocket proxy; do
             case $module in
               core) on="" ;;
               *) on="--$module=y" ;;
@@ -212,7 +212,7 @@ jobs:
             set -eu
             export XMAKE_ROOT=y
             xmake --version
-            xmake f -c -m release -o build/ci --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --native_tls=y --dns=y --proxy=y --quic=y --http2=y --http3=y --benchmarks=y --components=y --scaling=y --profiling=n --sanitizers=n --examples=y --tests=y -y
+            xmake f -c -m release -o build/ci --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --dns=y --proxy=y --quic=y --http2=y --http3=y --benchmarks=y --components=y --scaling=y --profiling=n --sanitizers=n --examples=y --tests=y -y
             xmake -y
             python3 scripts/ci_portability.py --build-dir build/ci --target x86_64 --mode native --metadata-only --output ci-results/architecture.json
             PACE_HTTP2_TRACE=1 xmake test -v

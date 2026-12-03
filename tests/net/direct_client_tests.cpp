@@ -319,10 +319,14 @@ TEST_CASE("direct HTTP client methods, statuses, deadlines and URL validation")
 TEST_CASE("direct HTTPS client verifies the server certificate")
 {
     const auto certs = pace::test::certificates();
-    pace::tls::context security(pace::tls::role::server), trust;
-    security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-    security.set_alpn_protocols({"http/1.1"});
-    trust.load_verify_file((certs / "ca.pem").string());
+    pace::tls::config security, trust;
+    pace::tls::use_certificate_chain(
+        security,
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
+    security.alpn = {"http/1.1"};
+    pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
     peer<pace::tcp::listener> secure;
     secure.start(pace::http::serve(secure.socket, security, routes()));
     const auto secure_url = "https://127.0.0.1:" + std::to_string(secure.endpoint.port);
@@ -407,10 +411,14 @@ TEST_CASE("TCP client options carry a move-only hook and enforce the reply bound
 TEST_CASE("TLS client options bound a verified binary exchange and a stalled handshake")
 {
     const auto certs = pace::test::certificates();
-    pace::tls::context security(pace::tls::role::server);
-    security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-    pace::tls::context trust(pace::tls::role::client, pace::tls::trust_source::application);
-    trust.load_verify_file((certs / "ca.pem").string());
+    pace::tls::config security;
+    pace::tls::use_certificate_chain(
+        security,
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
+    pace::tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
     const std::string payload("a\0b", 3);
     for (bool async : {false, true})
     {

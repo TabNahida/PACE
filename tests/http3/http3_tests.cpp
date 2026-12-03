@@ -957,7 +957,7 @@ TEST_CASE("HTTP/3 connection teardown cancels and joins a delayed handler")
     delayed_streams(certificates());
 }
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 #include <pace/crypto/certificates.hpp>
 #include <pace/tls/handshake.hpp>
 #include <pace/tls/ticket.hpp>
@@ -1051,7 +1051,7 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
 }
 #endif
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
 {
     using namespace std::chrono_literals;

@@ -44,7 +44,7 @@ public:
     quic::transport_options quic_transport;
 #endif
     /// Borrow until every operation using the chain completes. Null uses verified system trust.
-    const tls::context* trust = nullptr;
+    const tls::config* trust = nullptr;
     handshake_limits limits{};
 
 private:

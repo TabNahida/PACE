@@ -17,7 +17,7 @@ The C++ named module is `pace.quic`. [DNS resolution](../dns/README.md)
 
 ## Native transport
 
-Use [`tls::config`](../tls/README.md#native-tls) for credentials, trust, ALPN, ECH, tickets and early data.
+Use [`tls::config`](../tls/README.md#configuration) for credentials, trust, ALPN, ECH, tickets and early data.
 Both peers must enable early data. Use `connection::connect_early` to send a replay-safe first request and
 `stream::received_early_data()` to check its delivery on the server. Share a client `quic::transport_options`
 across connections to reuse address validation tokens. `transport_options::set_versions({0x6b3343cf, 1})`

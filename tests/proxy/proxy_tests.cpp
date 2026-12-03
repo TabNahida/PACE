@@ -1170,9 +1170,13 @@ TEST_CASE("HTTPS CONNECT over a SOCKS hop verifies proxy identity and preserves 
             auto socks = tcp::listen(io, {"127.0.0.1", 0});
             auto https = tcp::listen(io, {"127.0.0.1", 0});
             auto certs = pace::test::certificates();
-            tls::context security(tls::role::server), trust(tls::role::client, tls::trust_source::application);
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            trust.load_verify_file((certs / "ca.pem").string());
+            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
             chain path(
                 {proxy_url(socks.local_endpoint()),
                  "https://a:b@localhost:" + std::to_string(https.local_endpoint().port)}
@@ -1213,9 +1217,13 @@ TEST_CASE("origin TLS verifies its own identity over HTTP CONNECT")
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             chain route({"http://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             auto certs = pace::test::certificates();
-            tls::context security(tls::role::server), trust(tls::role::client, tls::trust_source::application);
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            trust.load_verify_file((certs / "ca.pem").string());
+            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {

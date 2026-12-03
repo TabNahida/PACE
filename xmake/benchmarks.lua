@@ -15,13 +15,13 @@ if has_config("protocol_benchmarks") then
             add_deps("pace_dns")
         target_end()
     end
-    if has_config("native_tls") then
+    if (has_config("tls") or has_config("quic") or has_config("http3")) then
         target("pace_tls_memory_bench")
             set_kind("binary")
             set_rundir(pace_root)
             add_files(path.join(pace_root, "benchmarks/tls_memory.cpp"))
             add_defines("PACE_BENCH_NATIVE")
-            add_deps("pace_tls_native")
+            add_deps("pace_tls")
         target_end()
         target("pace_tls_provider_bench")
             set_kind("binary")
@@ -30,11 +30,11 @@ if has_config("protocol_benchmarks") then
             add_deps("pace_crypto")
         target_end()
     end
-    if has_config("native_tls") then
+    if (has_config("tls") or has_config("quic") or has_config("http3")) then
         target("pace_tls_bench")
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/tls_handshake.cpp"))
-            add_deps("pace_tls_native")
+            add_deps("pace_tls")
         target_end()
     end
     if is_plat("linux") and (has_config("quic") or has_config("http3")) then

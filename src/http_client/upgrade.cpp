@@ -3,7 +3,6 @@
 
 #include "http/pool.hpp"
 #include "quic/driver.hpp"
-#include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
 #endif
@@ -532,17 +531,11 @@ tls::config quic_trust(const pool_options& options, std::string_view ech)
     {
         settings = *options.http3_tls;
     }
-#ifdef PACE_HAS_TLS
-    else if (options.tls_config && options.version != protocol::http3)
+    else if (options.tls_config)
     {
-        auto inherited = tls::tls_driver::client_settings(*options.tls_config);
-        if (!inherited)
-        {
-            throw std::invalid_argument("TCP TLS policy cannot be used for HTTP/3");
-        }
-        settings = std::move(*inherited);
+        settings = *options.tls_config;
     }
-#endif
+
     settings.alpn = {"h3"};
     if (!ech.empty())
     {
@@ -573,7 +566,7 @@ task<quic::connection> connect_service(
         {
             throw std::system_error(std::make_error_code(std::errc::protocol_error), "HTTP/3 requires ALPN h3");
         }
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
         if (service.require_ech && !connection.ech_accepted())
         {
             throw std::system_error(std::make_error_code(std::errc::protocol_error), "HTTP/3 service requires ECH");

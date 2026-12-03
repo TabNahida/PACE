@@ -83,7 +83,7 @@ task<http::response> send_url(
     limits bounds
 #ifdef PACE_HAS_TLS
     ,
-    const tls::context* trust = nullptr
+    const tls::config* trust = nullptr
 #endif
 )
 {
@@ -96,11 +96,11 @@ task<http::response> send_url(
     }
     if (destination.secure)
     {
-        std::optional<tls::context> defaults;
+        std::optional<tls::config> defaults;
         if (!trust)
         {
             defaults.emplace();
-            defaults->set_alpn_protocols({"h2"});
+            defaults->alpn = {"h2"};
             trust = &*defaults;
         }
 #ifdef PACE_HAS_PROXY
@@ -115,7 +115,7 @@ task<http::response> send_url(
             co_return co_await proxied_once(std::move(stream), destination, std::move(request), bounds, true);
         }
 #endif
-        tls::stream transport(co_await pace::http::http_url::connect_url(io, destination), *trust);
+        tls::stream transport(co_await pace::http::http_url::connect_url(io, destination), *trust, tls::role::client);
         co_await transport.handshake(destination.host);
         co_return co_await request_once(std::move(transport), destination, std::move(request), bounds);
     }
@@ -153,7 +153,7 @@ task<http::response> async_fetch(io_context& io, std::string url, http::request 
 #ifdef PACE_HAS_TLS
 task<http::response> async_fetch(
     io_context& io,
-    const tls::context& trust,
+    const tls::config& trust,
     std::string url,
     http::request request,
     limits bounds
@@ -170,7 +170,7 @@ http::response fetch(std::string url, http::request request, blocking_options wa
 
 #ifdef PACE_HAS_TLS
 http::response fetch(
-    const tls::context& trust,
+    const tls::config& trust,
     std::string url,
     http::request request,
     blocking_options wait,

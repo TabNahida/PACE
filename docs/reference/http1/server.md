@@ -11,7 +11,7 @@ Use `server_handler` to provide a response produced by a `body_source`.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for the `tls::stream` and `tls::context` overloads |
+| `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for the `tls::stream` and `tls::config` overloads |
 
 Buffered handlers run after the whole request arrives. A [streaming route](../http/router.md) runs as soon as the head is available. The message rules and the framing errors are on the [HTTP/1 page](README.md).
 
@@ -290,11 +290,11 @@ task<void> serve(tcp::listener& listener, handler handle, server_options options
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds = {});
 // With PACE_HAS_TLS:
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds = {});
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options);
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options);
 task<void> serve(
     tcp::listener& listener,
-    const tls::context& configuration,
+    const tls::config& configuration,
     server_handler handle,
     server_options options = {}
 );
@@ -348,7 +348,7 @@ on the event loop thread.
 ## Lifetime and ownership
 
 - `serve_connection` owns its stream, handler and options.
-- `serve` copies the handler into every connection. It borrows the listener and, for TLS, the `tls::context`;
+- `serve` copies the handler into every connection. It borrows the listener and, for TLS, the `tls::config`;
   both, and the context that runs the task, must outlive it.
 - A `streaming_response` owns its `body_source` until the body is written or the connection fails.
 - Views in `request_head` live only during the `admit` call.

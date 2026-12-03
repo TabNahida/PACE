@@ -7,7 +7,7 @@
 #ifdef PACE_HAS_CRYPTO
 #include <pace/crypto.hpp>
 #endif
-#if defined(PACE_HAS_TLS) || defined(PACE_HAS_NATIVE_TLS)
+#ifdef PACE_HAS_TLS
 #include <pace/tls.hpp>
 #endif
 #ifdef PACE_HAS_DNS

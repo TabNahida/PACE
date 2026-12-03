@@ -217,7 +217,7 @@ void roundtrip()
     require(done.count == 2, "plain WebSocket roundtrip incomplete");
 }
 #ifdef PACE_HAS_TLS
-pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::context& config, completion& done)
+pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::config& config, completion& done)
 {
     auto transport = co_await pace::tls::accept(co_await listener.accept(), config);
     co_await echo_peer(std::move(transport), done);
@@ -226,7 +226,7 @@ pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::c
 pace::task<void> secure_client(
     pace::io_context& io,
     pace::tcp::endpoint endpoint,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     completion& done
 )
 {
@@ -236,11 +236,15 @@ pace::task<void> secure_client(
 
 void secure_roundtrip(const std::filesystem::path& fixtures)
 {
-    pace::tls::context server(pace::tls::role::server), client;
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    client.load_verify_file((fixtures / "ca.pem").string());
-    server.set_alpn_protocols({"http/1.1"});
-    client.set_alpn_protocols({"http/1.1"});
+    pace::tls::config server, client;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
+    server.alpn = {"http/1.1"};
+    client.alpn = {"http/1.1"};
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
@@ -662,14 +666,22 @@ static_assert(pace::byte_stream<ws::message_stream<pace::tls::stream>>);
 TEST_CASE("secure WebSocket message streams relay binary data in both directions across EOF")
 {
     const auto certs = pace::test::certificates();
-    pace::tls::context server(pace::tls::role::server), trust;
-    server.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-    trust.load_verify_file((certs / "ca.pem").string());
+    pace::tls::config server, trust;
+    pace::tls::use_certificate_chain(
+        server,
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
+    pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
             auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
-            pace::tls::stream client(co_await pace::tcp::connect(listener.local_endpoint()), trust);
+            pace::tls::stream client(
+                co_await pace::tcp::connect(listener.local_endpoint()),
+                trust,
+                pace::tls::role::client
+            );
             pace::tls::stream left(co_await listener.accept(), server);
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>

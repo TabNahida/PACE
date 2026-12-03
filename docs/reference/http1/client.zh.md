@@ -1,4 +1,4 @@
-<!-- source-hash: 9cc09e1c0c69 -->
+<!-- source-hash: a5b4d4871c45 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -9,7 +9,7 @@
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1`（默认开启）；`secure_client`、`https://` 和 `tls::context` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true` |
+| `<pace/http1.hpp>` | `http1`（默认开启）；`secure_client`、`https://` 和 `tls::config` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true` |
 
 响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不走代理、不保存 Cookie、不解压。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。 同时启用 HTTP/1、HTTP/2 和 TLS 时，HTTPS URL 便捷函数会提供两种 ALPN。
 将 `client_options::auto_upgrade_http2` 设为 false 可选择 HTTP/1。基于已连接传输的 HTTP/1 客户端始终使用 HTTP/1。
@@ -140,7 +140,7 @@ task<response> async_get(
 // With PACE_HAS_TLS:
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     request outgoing,
@@ -149,7 +149,7 @@ task<response> async_fetch(
 );
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     std::string target = "/",
@@ -163,8 +163,8 @@ task<response> async_get(
 请求没有 `Host` 时会自动添加：HTTP 使用端点地址，HTTPS 使用 `peer_name`；端口不是 80（HTTP）或 443（HTTPS）时附加端口，IPv6 地址加方括号（`[::1]:8080`）。你自己提供的 `Host` 会被保留。在 TLS 上，`peer_name` 是证书必须匹配的名字和 SNI 名；`endpoint` 只决定连接到哪里。`configuration` 选择信任和[验证模式](../tls/README.zh.md)；为它配置 ALPN `http/1.1`，或不配置 ALPN。
 
 ```cpp
-pace::tls::context trust;
-trust.load_verify_file("ca.pem");
+pace::tls::config trust;
+pace::tls::load_verify_file(trust, "ca.pem");
 auto reply = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443}, "localhost", "/health");
 ```
 
@@ -199,7 +199,7 @@ task<response> async_post(
 // With PACE_HAS_TLS:
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     limits bounds = {},
@@ -207,7 +207,7 @@ task<response> async_fetch(
 );
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     limits bounds = {},
     client_options options = {}
@@ -216,7 +216,7 @@ task<response> async_get(
 
 解析 `url`，主机是名字时进行解析，然后连接、发送一个请求并返回响应。一切都在 task 运行时发生，而不是在创建时。URL 决定目标和 `Host`；请求中不得包含 `Host` 字段。`async_post` 发送 `body`，`Content-Type` 为 `content_type`。不带 `io_context&` 的形式使用运行它们的 context。
 
-`https://` URL 使用默认的 `tls::context`：依据系统根证书验证服务器，并提供 ALPN `http/1.1`。带 `configuration` 的重载改用你的配置；此时 URL 必须是 `https://`，并且 URL 中的主机仍然是证书名和 SNI 名，即使它是数字地址。解析出的地址按顺序尝试，直到某个 TCP 连接成功；此后不再重试任何东西。URL 语法和其余规则见 [URL 客户端页面](../http/clients.zh.md#url-规则)。
+`https://` URL 使用默认的 `tls::config`：依据系统根证书验证服务器，并提供 ALPN `http/1.1`。带 `configuration` 的重载改用你的配置；此时 URL 必须是 `https://`，并且 URL 中的主机仍然是证书名和 SNI 名，即使它是数字地址。解析出的地址按顺序尝试，直到某个 TCP 连接成功；此后不再重试任何东西。URL 语法和其余规则见 [URL 客户端页面](../http/clients.zh.md#url-规则)。
 
 ### 直接调用
 
@@ -239,7 +239,7 @@ inline response post(
 );
 // With PACE_HAS_TLS:
 inline response fetch(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     blocking_options wait = {},
@@ -247,7 +247,7 @@ inline response fetch(
     client_options options = {}
 );
 inline response get(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     blocking_options wait = {},
     limits bounds = {},
@@ -278,7 +278,7 @@ inline response get(
 
 - `basic_client` 拥有它的流。在 `send` 完成之前，客户端、流以及流所属的 context 都必须保持存活且不被移动；销毁客户端会关闭连接。
 - `send` 拥有它的请求。返回的 `response` 拥有自己的数据。
-- 一次性调用和 URL 调用拥有自己的参数；`io_context&` 和 `tls::context&` 是借用的，必须比 task 活得更久。`tls::stream` 一旦构造就会保持其配置存活，但在那之前惰性 task 只是借用它。
+- 一次性调用和 URL 调用拥有自己的参数；`io_context&` 和 `tls::config&` 是借用的，必须比 task 活得更久。`tls::stream` 一旦构造就会保持其配置存活，但在那之前惰性 task 只是借用它。
 - 直接调用拥有它用到的一切，返回或抛出异常后不会留下任何仍在运行的东西。
 
 ## 限制与默认值

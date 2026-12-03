@@ -48,7 +48,7 @@ jobs:
           xmake f -P . -c -m releasedbg --toolchain=clang --cc=clang-21 --cxx=clang++-21 --ld=clang++-21 \
             --http2=${{ startsWith(matrix.target, 'http2_') && 'y' || 'n' }} \
             --http3=${{ (startsWith(matrix.target, 'http3_') || matrix.target == 'http_alt_svc') && 'y' || 'n' }} \
-            --tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --native_tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --quic=${{ matrix.target == 'quic_wire' && 'y' || 'n' }} --dns=y --proxy=${{ startsWith(matrix.target, 'socks_') && 'y' || 'n' }} --fuzz=libfuzzer --tests=n --examples=n -y
+            --tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --quic=${{ matrix.target == 'quic_wire' && 'y' || 'n' }} --dns=y --proxy=${{ startsWith(matrix.target, 'socks_') && 'y' || 'n' }} --fuzz=libfuzzer --tests=n --examples=n -y
           xmake build -P . -y pace_fuzz_${{ matrix.target }}
       - name: Restore the working corpus
         uses: actions/cache@v4
@@ -87,7 +87,7 @@ jobs:
           xmake-version: '3.1.1'
       - name: Build replay drivers
         run: |
-          xmake f -P . -c -m debug -o build/fuzz-replay --http2=y --http3=y --tls=y --native_tls=y --dns=y --proxy=y --fuzz=replay --tests=n --examples=n -y
+          xmake f -P . -c -m debug -o build/fuzz-replay --http2=y --http3=y --tls=y --dns=y --proxy=y --fuzz=replay --tests=n --examples=n -y
           xmake -P . -y
       - name: Replay the seed corpus
         timeout-minutes: 10

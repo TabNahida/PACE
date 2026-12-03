@@ -35,7 +35,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
       - name: Configure every protocol and export compile commands
         run: |
-          xmake f -P . -c -m debug -o build/tidy --tls=y --native_tls=y --dns=y --proxy=y --socks5_gssapi=y --quic=y --http2=y --http3=y --tests=y --examples=y -y
+          xmake f -P . -c -m debug -o build/tidy --tls=y --dns=y --proxy=y --socks5_gssapi=y --quic=y --http2=y --http3=y --tests=y --examples=y -y
           xmake project -P . -k compile_commands build/cdb
       - name: Find the base revision
         id: base

@@ -1,7 +1,7 @@
 #include <pace/dns/encrypted.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/runtime/operation.hpp>
-#include <pace/tls/native_stream.hpp>
+#include <pace/tls/stream.hpp>
 #include "dns/transport.hpp"
 #include "tls/wire.hpp"
 
@@ -20,7 +20,7 @@ namespace pace::dns
 {
 namespace
 {
-using tls_stream = tls::native_stream<tcp::stream>;
+using tls_stream = tls::stream;
 
 task<std::string> framed_exchange(tls_stream& stream, const std::string& question)
 {
@@ -37,12 +37,9 @@ task<std::string> framed_exchange(tls_stream& stream, const std::string& questio
     co_return co_await pace::read_exact(stream, size);
 }
 
-task<tls_stream> handshake(const tcp::endpoint& peer, tls::config config, std::string name)
+task<tls_stream> handshake(const tcp::endpoint& peer, const tls::config& config, std::string name)
 {
-    auto socket = co_await tcp::connect(peer);
-    auto stream = tls_stream::client(std::move(socket), std::move(config), std::move(name));
-    co_await stream.handshake();
-    co_return stream;
+    return tls::connect(this_context(), config, peer, std::move(name));
 }
 
 struct dot_driver
@@ -51,7 +48,7 @@ struct dot_driver
     tls::config config;
     dot_profile profile;
 
-    // Native TLS permits one operation at a time. Each active query borrows a whole connection, and one
+    // Each active query borrows a whole connection, and one
     // idle connection per endpoint can be reused. Map entries remain valid for their timers and exchanges.
     struct connection
     {

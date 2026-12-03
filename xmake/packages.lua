@@ -1,12 +1,12 @@
 local quic = has_config("quic") or has_config("http3")
-local native_tls = has_config("native_tls") or quic
+local tls_enabled = has_config("tls") or quic
 -- Third-party packages, pinned. The runtime and net modules need none of them.
 -- xmake's Darwin OpenSSL recipe supplies CFLAGS, replacing Configure's default -O3.
 local openssl_configs = is_plat("macosx") and {cflags = "-O3"} or {}
-if native_tls and get_config("certificate_compression") == "zlib" then add_requires("zlib v1.3.2") end
-if native_tls and get_config("certificate_compression") == "brotli" then add_requires("brotli v1.2.1") end
+if tls_enabled and get_config("certificate_compression") == "zlib" then add_requires("zlib v1.3.2") end
+if tls_enabled and get_config("certificate_compression") == "brotli" then add_requires("brotli v1.2.1") end
 if has_config("uring") and is_plat("linux") then add_requires("liburing 2.12") end
-if has_config("tls") or native_tls then
+if tls_enabled then
     if get_config("crypto") == "aws-lc" then
         add_requires("aws-lc v5.12.0", {system = false})
     elseif is_plat("windows") and is_arch("arm64") then

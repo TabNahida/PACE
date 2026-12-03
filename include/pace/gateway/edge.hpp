@@ -7,13 +7,14 @@
 #ifdef PACE_HAS_PROXY
 #include <pace/proxy/server.hpp>
 #endif
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
+#include <pace/net/relay.hpp>
 #include <pace/tls/ech.hpp>
 #endif
 
 namespace pace::http
 {
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 /// A TLS backend for a split-mode ECH frontend.
 struct ech_backend
 {
@@ -46,12 +47,8 @@ struct gateway_options
     http2::limits http2{};
 #endif
 #ifdef PACE_HAS_TLS
-    /// Borrowed server context. Offer "h2" and "http/1.1" in ALPN to serve both versions.
-    const tls::context* tls = nullptr;
-#endif
-#ifdef PACE_HAS_NATIVE_TLS
-    /// Native TLS HTTP/1.1 server configuration, including for a trusted ECH backend.
-    const tls::config* native_tls = nullptr;
+    /// Borrowed server configuration. Offer "h2" and "http/1.1" in ALPN to serve both versions.
+    const tls::config* tls = nullptr;
     /// Forward TLS to a split-mode ECH backend. Mutually exclusive with local TLS termination.
     std::optional<ech_frontend_options> ech{};
 #endif

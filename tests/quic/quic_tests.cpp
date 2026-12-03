@@ -947,7 +947,7 @@ TEST_CASE("QUIC relay forwards binary data and FIN between independent UDP conne
     );
 }
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP")
 {
     auto load = [](const char* name)

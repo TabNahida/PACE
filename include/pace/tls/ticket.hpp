@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 #include <pace/crypto/certificates.hpp>
 
 #include <chrono>

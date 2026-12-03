@@ -293,10 +293,14 @@ TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule frami
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             const auto certs = test::certificates();
-            tls::context security(tls::role::server), trust(tls::role::client, tls::trust_source::application);
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            security.set_alpn_protocols({"http/1.1"});
-            trust.load_verify_file((certs / "ca.pem").string());
+            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"http/1.1"};
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
             proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.trust = &trust;
             http::router router;
@@ -331,10 +335,14 @@ TEST_CASE("CONNECT-UDP over HTTP/2 relays UDP, DNS and QUIC with capsule framing
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             const auto certs = test::certificates();
-            tls::context security(tls::role::server), trust(tls::role::client, tls::trust_source::application);
-            security.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-            security.set_alpn_protocols({"h2"});
-            trust.load_verify_file((certs / "ca.pem").string());
+            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::use_certificate_chain(
+                security,
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            security.alpn = {"h2"};
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
             proxy::chain route({"https://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.connect_udp_path = "/udp/{target_port}/{target_host}/";
             route.trust = &trust;

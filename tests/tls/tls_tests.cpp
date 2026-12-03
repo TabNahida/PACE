@@ -15,7 +15,6 @@
 #include <vector>
 
 #include <openssl/pem.h>
-#include <openssl/ssl.h>
 
 using namespace std::chrono_literals;
 
@@ -64,7 +63,7 @@ pace::task<std::string> read_client_hello_prefix(pace::tcp::stream& socket, repl
 
 pace::task<void> echo_server(
     pace::tcp::listener& listener,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     std::size_t size,
     finished& done,
     replay_prefix replay
@@ -104,6 +103,7 @@ pace::task<void> echo_client(
 )
 {
     co_await socket.connect(std::move(endpoint), std::move(name));
+    require(socket.peer_verified() && !socket.peer_certificates().empty(), "TLS peer certificate metadata");
     require(socket.selected_protocol() == "h2", "client ALPN negotiation mismatch");
     std::string message(size, '\0');
     for (std::size_t i = 0; i < size; ++i)
@@ -140,15 +140,19 @@ void verified_roundtrip(
 )
 {
     pace::io_context io;
-    pace::tls::context server(pace::tls::role::server);
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    server.set_alpn_protocols({"h2", "http/1.1"});
+    pace::tls::config server;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    server.alpn = {"h2", "http/1.1"};
     // The stream keeps its configuration alive after the public context dies.
     pace::tls::stream client = [&]
     {
-        pace::tls::context config;
-        config.load_verify_file((fixtures / "ca.pem").string());
-        config.set_alpn_protocols({"http/1.1", "h2"});
+        pace::tls::config config;
+        pace::tls::load_verify_file(config, (fixtures / "ca.pem").string());
+        config.alpn = {"http/1.1", "h2"};
         return pace::tls::stream(io, config);
     }();
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
@@ -171,7 +175,7 @@ pace::task<std::string> read_to_end(pace::tls::stream& socket)
     co_return received;
 }
 
-pace::task<void> half_close_server(pace::tcp::listener& listener, const pace::tls::context& config, finished& done)
+pace::task<void> half_close_server(pace::tcp::listener& listener, const pace::tls::config& config, finished& done)
 {
     pace::tls::stream socket(co_await listener.accept(), config);
     co_await socket.handshake();
@@ -196,10 +200,14 @@ pace::task<void> half_close_client(pace::tls::stream& socket, pace::tcp::endpoin
 void tls_half_close(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
-    pace::tls::context server(pace::tls::role::server);
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    pace::tls::context client_config;
-    client_config.load_verify_file((fixtures / "ca.pem").string());
+    pace::tls::config server;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    pace::tls::config client_config;
+    pace::tls::load_verify_file(client_config, (fixtures / "ca.pem").string());
     pace::tls::stream client(io, client_config);
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     finished done{io};
@@ -211,7 +219,7 @@ void tls_half_close(const std::filesystem::path& fixtures)
 
 pace::task<void> rejecting_server(
     pace::tcp::listener& listener,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     finished& done,
     bool& rejected
 )
@@ -231,7 +239,7 @@ pace::task<void> rejecting_server(
 
 pace::task<void> rejecting_client(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     std::string name,
     finished& done,
@@ -260,19 +268,20 @@ void rejected_handshake(
 )
 {
     pace::io_context io;
-    pace::tls::context server(pace::tls::role::server), client;
-    server.use_certificate_chain(
+    pace::tls::config server, client;
+    pace::tls::use_certificate_chain(
+        server,
         (fixtures / (expired ? "expired.pem" : "localhost.pem")).string(),
         (fixtures / "localhost-key.pem").string()
     );
     if (trust)
     {
-        client.load_verify_file((fixtures / "ca.pem").string());
+        pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
     }
     if (bad_alpn)
     {
-        server.set_alpn_protocols({"h2"});
-        client.set_alpn_protocols({"http/1.1"});
+        server.alpn = {"h2"};
+        client.alpn = {"http/1.1"};
     }
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     finished done{io};
@@ -292,7 +301,7 @@ pace::task<void> silent_server(pace::tcp::listener& listener)
 
 pace::task<void> canceled_handshake(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     bool& canceled
 )
@@ -312,7 +321,7 @@ pace::task<void> canceled_handshake(
 void handshake_cancellation()
 {
     pace::io_context io;
-    pace::tls::context client;
+    pace::tls::config client;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     bool canceled = false;
     io.spawn(silent_server(listener));
@@ -321,7 +330,7 @@ void handshake_cancellation()
     require(canceled, "pending handshake was not canceled");
 }
 
-pace::task<void> truncated_server(pace::tcp::listener& listener, const pace::tls::context& config, finished& done)
+pace::task<void> truncated_server(pace::tcp::listener& listener, const pace::tls::config& config, finished& done)
 {
     pace::tls::stream socket(co_await listener.accept(), config);
     co_await socket.handshake();
@@ -332,7 +341,7 @@ pace::task<void> truncated_server(pace::tcp::listener& listener, const pace::tls
 
 pace::task<void> truncated_client(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     finished& done
 )
@@ -362,9 +371,13 @@ pace::task<void> truncated_client(
 void truncation(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
-    pace::tls::context server(pace::tls::role::server), client;
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    client.load_verify_file((fixtures / "ca.pem").string());
+    pace::tls::config server, client;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     finished done{io};
     io.spawn(truncated_server(listener, server, done));
@@ -388,7 +401,7 @@ pace::task<void> conflicting_reader(pace::tls::stream& socket, bool& rejected)
     socket.context().stop();
 }
 
-pace::task<void> waiting_tls_server(pace::tcp::listener& listener, const pace::tls::context& config, bool& canceled)
+pace::task<void> waiting_tls_server(pace::tcp::listener& listener, const pace::tls::config& config, bool& canceled)
 {
     pace::tls::stream socket(co_await listener.accept(), config);
     try
@@ -406,7 +419,7 @@ pace::task<void> waiting_tls_server(pace::tcp::listener& listener, const pace::t
 
 pace::task<void> waiting_tls_client(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     bool& rejected,
     bool& canceled
@@ -430,9 +443,13 @@ pace::task<void> waiting_tls_client(
 void read_cancellation_and_serialization(const std::filesystem::path& fixtures)
 {
     pace::io_context io;
-    pace::tls::context server(pace::tls::role::server), client;
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    client.load_verify_file((fixtures / "ca.pem").string());
+    pace::tls::config server, client;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     bool server_canceled = false, client_canceled = false, rejected = false;
     io.spawn(waiting_tls_server(listener, server, server_canceled));
@@ -443,7 +460,7 @@ void read_cancellation_and_serialization(const std::filesystem::path& fixtures)
 
 pace::task<void> shutdown_peer(
     pace::tcp::listener& listener,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     bool& client_finished,
     const bool& shutdown_started,
     bool cancel_shutdown
@@ -475,7 +492,7 @@ pace::task<void> shutdown_peer(
 
 pace::task<void> bounded_shutdown_client(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     bool& finished,
     bool& shutdown_started,
@@ -510,9 +527,13 @@ pace::task<void> bounded_shutdown_client(
 void shutdown_bounds(const std::filesystem::path& fixtures, bool cancel_shutdown)
 {
     pace::io_context io;
-    pace::tls::context server(pace::tls::role::server), client;
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    client.load_verify_file((fixtures / "ca.pem").string());
+    pace::tls::config server, client;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     bool finished = false, shutdown_started = false;
     io.spawn(shutdown_peer(listener, server, finished, shutdown_started, cancel_shutdown));
@@ -523,7 +544,7 @@ void shutdown_bounds(const std::filesystem::path& fixtures, bool cancel_shutdown
     require(finished, "TLS bounded shutdown failed to finish");
 }
 
-pace::task<void> missing_peer_name(pace::io_context& io, const pace::tls::context& config)
+pace::task<void> missing_peer_name(pace::io_context& io, const pace::tls::config& config)
 {
     pace::tls::stream socket(io, config);
     bool rejected = false;
@@ -541,21 +562,23 @@ pace::task<void> missing_peer_name(pace::io_context& io, const pace::tls::contex
 
 void configuration_errors(const std::filesystem::path& fixtures)
 {
-    pace::tls::context config;
+    pace::tls::config config;
+    config.alpn = {""};
     bool rejected = false;
     try
     {
-        config.set_alpn_protocols({""});
+        (void)pace::tls::session::client(config, "localhost");
     }
     catch (const std::invalid_argument&)
     {
         rejected = true;
     }
     require(rejected, "empty ALPN identifier must reject");
+    config.alpn.clear();
     rejected = false;
     try
     {
-        config.load_verify_file((fixtures / "missing-ca.pem").string());
+        pace::tls::load_verify_file(config, (fixtures / "missing-ca.pem").string());
     }
     catch (const std::system_error&)
     {
@@ -577,48 +600,54 @@ std::string read_file(const std::filesystem::path& path)
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-pace::tls::context sni_configuration(
+pace::tls::config sni_configuration(
     const std::filesystem::path& fixtures,
     pace::tls::sni_policy missing = pace::tls::sni_policy::use_default,
     pace::tls::sni_policy unknown = pace::tls::sni_policy::use_default,
     bool broken_localhost = false
 )
 {
-    pace::tls::context server(pace::tls::role::server);
-    server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-    server.set_alpn_protocols({"default"});
+    pace::tls::config server;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
+    server.alpn = {"default"};
     for (const auto* name : {"a.example", "b.example"})
     {
-        pace::tls::context selected(pace::tls::role::server);
-        selected.use_certificate_chain(
+        pace::tls::config selected;
+        pace::tls::use_certificate_chain(
+            selected,
             (fixtures / (std::string(name) + ".pem")).string(),
             (fixtures / (std::string(name) + "-key.pem")).string()
         );
-        selected.set_alpn_protocols({name});
-        server.add_server_name(name, selected);
+        selected.alpn = {name};
+        pace::tls::add_server_name(server, name, selected);
         if (std::string_view(name) == "a.example")
         {
-            server.add_server_name("route.example", selected);
+            pace::tls::add_server_name(server, "route.example", selected);
         }
         // selected's public object dies here; routing owns its immutable state.
     }
     if (broken_localhost)
     {
-        pace::tls::context without_certificate(pace::tls::role::server);
-        server.add_server_name("localhost", without_certificate);
+        pace::tls::config without_certificate;
+        pace::tls::add_server_name(server, "localhost", without_certificate);
     }
-    server.set_server_name_policy(missing, unknown);
+    server.missing_sni = missing;
+    server.unknown_sni = unknown;
     return server;
 }
 
-pace::tls::context application_trust(const std::filesystem::path& fixtures)
+pace::tls::config application_trust(const std::filesystem::path& fixtures)
 {
-    pace::tls::context client(pace::tls::role::client, pace::tls::trust_source::application);
+    pace::tls::config client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
     // Both roots come from owned memory, never OpenSSL's defaults or a temp file.
     auto pem = read_file(fixtures / "sni-ca.pem") + read_file(fixtures / "ca.pem");
-    client.load_verify_pem(pem);
-    client.load_verify_pem(pem); // Adding existing roots is harmless.
-    client.set_alpn_protocols({"a.example", "b.example", "default"});
+    pace::tls::load_verify_pem(client, pem);
+    pace::tls::load_verify_pem(client, pem); // Adding existing roots is harmless.
+    client.alpn = {"a.example", "b.example", "default"};
     return client;
 }
 
@@ -649,7 +678,7 @@ struct client_case
 
 pace::task<void> selected_server(
     pace::tcp::stream transport,
-    const pace::tls::context& configuration,
+    const pace::tls::config& configuration,
     bool starttls,
     group_finished& done,
     bool own_configuration = false,
@@ -704,7 +733,7 @@ pace::task<void> selected_server(
 
 pace::task<void> selected_acceptor(
     pace::tcp::listener& listener,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     unsigned count,
     bool starttls,
     group_finished& done,
@@ -722,7 +751,7 @@ pace::task<void> selected_acceptor(
 
 pace::task<void> selected_client(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     client_case test,
     bool starttls,
@@ -738,7 +767,7 @@ pace::task<void> selected_client(
         co_await pace::read_exact(transport, pace::as_writable_bytes(ready));
         require(std::string_view(ready.data(), ready.size()) == "220 ready\r\n", "STARTTLS reply mismatch");
     }
-    pace::tls::stream socket(std::move(transport), config);
+    pace::tls::stream socket(std::move(transport), config, pace::tls::role::client);
     bool accepted = false;
     try
     {
@@ -787,8 +816,8 @@ pace::task<void> selected_client(
 }
 
 void handshake_group(
-    const pace::tls::context& server,
-    const pace::tls::context& client,
+    const pace::tls::config& server,
+    const pace::tls::config& client,
     std::vector<client_case> cases,
     bool starttls,
     bool own_configuration = false,
@@ -862,59 +891,39 @@ void sni_and_application_trust(const std::filesystem::path& fixtures, bool start
         starttls
     );
 
-    pace::tls::context untrusted(pace::tls::role::client, pace::tls::trust_source::application);
+    pace::tls::config untrusted{.trust = std::make_shared<pace::crypto::trust_store>(false)};
     handshake_group(server, untrusted, {{"a.example", "", false}}, starttls);
-    untrusted = pace::tls::context(pace::tls::role::client, pace::tls::trust_source::application);
-    untrusted.load_verify_pem(read_file(fixtures / "ca.pem")); // Trust an unrelated CA only.
+    untrusted = pace::tls::config{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::load_verify_pem(untrusted, read_file(fixtures / "ca.pem")); // Trust an unrelated CA only.
     handshake_group(server, untrusted, {{"a.example", "", false}}, starttls);
     handshake_group(server, client, {{"wrong.example", "", false}}, starttls);
 }
 
-template <class Function>
-void rejects_frozen(Function operation)
+void configuration_snapshot_and_atomicity(const std::filesystem::path& fixtures)
 {
+    pace::tls::config server, target;
+    pace::tls::use_certificate_chain(
+        target,
+        (fixtures / "a.example.pem").string(),
+        (fixtures / "a.example-key.pem").string()
+    );
+    target.alpn = {"a.example"};
     bool rejected = false;
     try
     {
-        operation();
-    }
-    catch (const std::logic_error&)
-    {
-        rejected = true;
-    }
-    require(rejected, "frozen TLS configuration accepted a setter");
-}
-
-void configuration_freeze_and_atomicity(const std::filesystem::path& fixtures)
-{
-    pace::tls::context server(pace::tls::role::server), target(pace::tls::role::server);
-    target.use_certificate_chain((fixtures / "a.example.pem").string(), (fixtures / "a.example-key.pem").string());
-    target.set_alpn_protocols({"a.example"});
-    bool rejected = false;
-    try
-    {
-        target.use_certificate_chain((fixtures / "b.example.pem").string(), (fixtures / "a.example-key.pem").string());
+        pace::tls::use_certificate_chain(
+            target,
+            (fixtures / "b.example.pem").string(),
+            (fixtures / "a.example-key.pem").string()
+        );
     }
     catch (const std::system_error&)
     {
         rejected = true;
     }
     require(rejected, "mismatched certificate/key was accepted");
-    server.add_server_name("a.example", target);
-    rejects_frozen([&] { target.set_alpn_protocols({"changed"}); });
-    rejects_frozen([&] { target.load_verify_file((fixtures / "ca.pem").string()); });
-    rejects_frozen([&] { target.load_verify_pem(read_file(fixtures / "ca.pem")); });
-    rejects_frozen(
-        [&]
-        {
-            target.use_certificate_chain(
-                (fixtures / "localhost.pem").string(),
-                (fixtures / "localhost-key.pem").string()
-            );
-        }
-    );
-    rejects_frozen([&]
-                   { target.set_server_name_policy(pace::tls::sni_policy::reject, pace::tls::sni_policy::reject); });
+    pace::tls::add_server_name(server, "a.example", target);
+    target.alpn = {"changed"};
 
     for (const auto& name :
          {"a.example", "A.EXAMPLE", "a.*.example", "127.0.0.1", "-a.example", "a..example", "a.example."})
@@ -922,7 +931,7 @@ void configuration_freeze_and_atomicity(const std::filesystem::path& fixtures)
         rejected = false;
         try
         {
-            server.add_server_name(name, target);
+            pace::tls::add_server_name(server, name, target);
         }
         catch (const std::invalid_argument&)
         {
@@ -933,18 +942,18 @@ void configuration_freeze_and_atomicity(const std::filesystem::path& fixtures)
     rejected = false;
     try
     {
-        server.add_server_name("self.example", server);
+        pace::tls::add_server_name(server, "self.example", server);
     }
     catch (const std::invalid_argument&)
     {
         rejected = true;
     }
     require(rejected, "self-referential SNI context was accepted");
-    pace::tls::context outer(pace::tls::role::server);
+    pace::tls::config outer;
     rejected = false;
     try
     {
-        outer.add_server_name("nested.example", server);
+        pace::tls::add_server_name(outer, "nested.example", server);
     }
     catch (const std::invalid_argument&)
     {
@@ -955,10 +964,8 @@ void configuration_freeze_and_atomicity(const std::filesystem::path& fixtures)
     auto client = application_trust(fixtures);
     // Valid A certificate survives the failed B/key change.
     handshake_group(server, client, {{"a.example", "a.example"}}, false);
-    rejects_frozen([&] { server.add_server_name("b.example", target); });
-    rejects_frozen([&] { client.load_verify_pem(read_file(fixtures / "ca.pem")); });
 
-    pace::tls::context empty(pace::tls::role::client, pace::tls::trust_source::application);
+    pace::tls::config empty{.trust = std::make_shared<pace::crypto::trust_store>(false)};
     for (const auto& pem :
          {std::string{},
           std::string(" "),
@@ -968,7 +975,7 @@ void configuration_freeze_and_atomicity(const std::filesystem::path& fixtures)
         rejected = false;
         try
         {
-            empty.load_verify_pem(pem);
+            pace::tls::load_verify_pem(empty, pem);
         }
         catch (const std::invalid_argument&)
         {
@@ -1025,9 +1032,13 @@ void shared_sni_threads(const std::filesystem::path& fixtures)
 
 void ipv6_application_trust(const std::filesystem::path& fixtures, bool starttls)
 {
-    pace::tls::context server(pace::tls::role::server);
-    server.use_certificate_chain((fixtures / "a.example.pem").string(), (fixtures / "a.example-key.pem").string());
-    server.set_alpn_protocols({"a.example"});
+    pace::tls::config server;
+    pace::tls::use_certificate_chain(
+        server,
+        (fixtures / "a.example.pem").string(),
+        (fixtures / "a.example-key.pem").string()
+    );
+    server.alpn = {"a.example"};
     auto client = application_trust(fixtures);
     // ::1 is an IP SAN, not a DNS name/SNI. The client transport starts as IPv4
     // and connect switches its native descriptor before the socket BIO is used.
@@ -1059,9 +1070,9 @@ void independent_client_sni(const std::filesystem::path& fixtures, bool starttls
     );
 }
 
-pace::tls::sha256_digest decode_pin(std::string_view hex)
+std::array<std::uint8_t, 32> decode_pin(std::string_view hex)
 {
-    pace::tls::sha256_digest pin{};
+    std::array<std::uint8_t, 32> pin{};
     require(hex.size() == 2 * pin.size(), "invalid test pin length");
     for (auto& byte : pin)
     {
@@ -1069,13 +1080,13 @@ pace::tls::sha256_digest decode_pin(std::string_view hex)
         const auto end = hex.data() + 2;
         const auto result = std::from_chars(hex.data(), end, value, 16);
         require(result.ec == std::errc{} && result.ptr == end, "invalid test pin hex");
-        byte = static_cast<std::byte>(value);
+        byte = static_cast<std::uint8_t>(value);
         hex.remove_prefix(2);
     }
     return pin;
 }
 
-std::string fixture_der(const std::filesystem::path& path)
+pace::crypto::buffer fixture_der(const std::filesystem::path& path)
 {
     const auto pem = read_file(path);
     std::unique_ptr<BIO, decltype(&BIO_free)> input(
@@ -1093,37 +1104,35 @@ std::string fixture_der(const std::filesystem::path& path)
     std::string der(static_cast<std::size_t>(size), '\0');
     auto* output = reinterpret_cast<unsigned char*>(der.data());
     require(i2d_X509(certificate.get(), &output) == size, "encode test DER certificate");
-    return der;
+    return {der.begin(), der.end()};
 }
 
 void client_verification_modes(const std::filesystem::path& fixtures)
 {
     using namespace pace::tls;
-    context server(role::server);
-    server.use_certificate_chain(
+    config server;
+    pace::tls::use_certificate_chain(
+        server,
         (fixtures / "localhost-chain.pem").string(),
         (fixtures / "localhost-key.pem").string()
     );
-    server.set_alpn_protocols({"h2"});
+    server.alpn = {"h2"};
     auto make_client = []
     {
-        context client(role::client, trust_source::application);
-        client.set_alpn_protocols({"h2"});
+        config client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        client.alpn = {"h2"};
         return client;
     };
 
     // Independently computed from the certificate and SPKI DER with openssl dgst.
-    for (const auto& [type, hex] : std::array{
-             std::pair{pin_type::leaf_certificate, "c3684a2f2b7036538c5984641852cbbacd67923d0ced6d36e1cb360b1935d2dd"},
-             std::pair{
-                 pin_type::subject_public_key_info,
-                 "94ceb5d2a0b41214783f4425e3b3afe36c195c272a7f93b0b0db54ba8314aefa"
-             }
+    for (const auto& [spki, hex] : std::array{
+             std::pair{false, "c3684a2f2b7036538c5984641852cbbacd67923d0ced6d36e1cb360b1935d2dd"},
+             std::pair{true, "94ceb5d2a0b41214783f4425e3b3afe36c195c272a7f93b0b0db54ba8314aefa"}
          })
     {
         auto client = make_client();
         auto pin = decode_pin(hex);
-        client.set_verify_pin(type, pin);
+        (spki ? client.spki_pin : client.certificate_pin) = pin;
         handshake_group(
             server,
             client,
@@ -1136,42 +1145,35 @@ void client_verification_modes(const std::filesystem::path& fixtures)
         );
 
         auto bad_pin = make_client();
-        bad_pin.load_verify_file((fixtures / "ca.pem").string());
-        pin.front() ^= std::byte{1};
-        bad_pin.set_verify_pin(type, pin);
+        pace::tls::load_verify_file(bad_pin, (fixtures / "ca.pem").string());
+        pin.front() ^= 1;
+        (spki ? bad_pin.spki_pin : bad_pin.certificate_pin) = pin;
         handshake_group(server, bad_pin, {{"localhost", "", false}}, false);
     }
 
     const std::array expected_chain{fixture_der(fixtures / "localhost.pem"), fixture_der(fixtures / "ca.pem")};
     unsigned calls = 0;
     auto callback_client = make_client();
-    callback_client.set_verify_callback(
-        [&](std::span<const std::string> chain)
-        {
-            ++calls;
-            return std::ranges::equal(chain, expected_chain);
-        }
-    );
+    callback_client.verify_peer = [&](const pace::crypto::certificate_chain& chain)
+    {
+        ++calls;
+        return std::ranges::equal(chain, expected_chain);
+    };
     handshake_group(server, callback_client, {{"localhost", "h2"}, {"wrong.example", "", false}}, false);
     require(calls == 1, "verification callback ran before the peer identity check");
 
     auto rejecting_client = make_client();
-    rejecting_client.load_verify_file((fixtures / "ca.pem").string());
-    rejecting_client.set_verify_callback([](std::span<const std::string>) { return false; });
+    pace::tls::load_verify_file(rejecting_client, (fixtures / "ca.pem").string());
+    rejecting_client.verify_peer = [](const pace::crypto::certificate_chain&) { return false; };
     handshake_group(server, rejecting_client, {{"localhost", "", false}}, false);
     auto throwing_client = make_client();
-    throwing_client.set_verify_callback(
-        [](std::span<const std::string>) -> bool { throw std::runtime_error("verifier failure"); }
-    );
+    throwing_client.verify_peer = [](const pace::crypto::certificate_chain&) -> bool
+    { throw std::runtime_error("verifier failure"); };
     handshake_group(server, throwing_client, {{"localhost", "", false}}, false);
 
     auto insecure_client = make_client();
-    insecure_client.insecure_skip_verify();
+    insecure_client.insecure_skip_verify = true;
     handshake_group(server, insecure_client, {{"", "h2"}, {"wrong.example", "h2"}}, true);
-
-    rejects_frozen([&] { callback_client.set_verify_pin(pin_type::leaf_certificate, {}); });
-    rejects_frozen([&] { callback_client.set_verify_callback([](std::span<const std::string>) { return true; }); });
-    rejects_frozen([&] { insecure_client.insecure_skip_verify(); });
 }
 
 void client_hello_routing(const std::filesystem::path& fixtures)
@@ -1180,35 +1182,34 @@ void client_hello_routing(const std::filesystem::path& fixtures)
     auto server = sni_configuration(fixtures, sni_policy::use_default, sni_policy::reject);
     auto client = application_trust(fixtures);
     unsigned calls = 0;
-    server.set_client_hello_callback(
-        [&](const client_hello& hello)
+    server.on_client_hello = [&](const client_hello& hello)
+    {
+        ++calls;
+        if (hello.server_name == "select.example")
         {
-            ++calls;
-            if (hello.server_name == "select.example")
-            {
-                context target(role::server);
-                target.use_certificate_chain(
-                    (fixtures / "b.example.pem").string(),
-                    (fixtures / "b.example-key.pem").string()
-                );
-                target.set_alpn_protocols({"b.example"});
-                return client_hello_action::select(target);
-            }
-            if (hello.server_name == "reject.example")
-            {
-                return client_hello_action::reject();
-            }
-            if (hello.server_name == "throw.example")
-            {
-                throw std::runtime_error("inspection failed");
-            }
-            if (hello.server_name == "handoff.example")
-            {
-                return client_hello_action::handoff();
-            }
-            return client_hello_action::proceed();
+            config target;
+            pace::tls::use_certificate_chain(
+                target,
+                (fixtures / "b.example.pem").string(),
+                (fixtures / "b.example-key.pem").string()
+            );
+            target.alpn = {"b.example"};
+            return client_hello_action::select(target);
         }
-    );
+        if (hello.server_name == "reject.example")
+        {
+            return client_hello_action::reject();
+        }
+        if (hello.server_name == "throw.example")
+        {
+            throw std::runtime_error("inspection failed");
+        }
+        if (hello.server_name == "handoff.example")
+        {
+            return client_hello_action::handoff();
+        }
+        return client_hello_action::proceed();
+    };
     handshake_group(
         server,
         client,
@@ -1222,9 +1223,6 @@ void client_hello_routing(const std::filesystem::path& fixtures)
         false
     );
     require(calls == 7, "ClientHello inspection did not run exactly once per connection");
-    rejects_frozen(
-        [&] { server.set_client_hello_callback([](const client_hello&) { return client_hello_action::proceed(); }); }
-    );
 }
 
 struct client_hello_fixture
@@ -1235,38 +1233,18 @@ struct client_hello_fixture
 
 client_hello_fixture fragmented_client_hello()
 {
-    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> configuration(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
-    require(bool(configuration), "could not create TLS test context");
-    std::unique_ptr<SSL, decltype(&SSL_free)> client(SSL_new(configuration.get()), SSL_free);
-    std::unique_ptr<BIO, decltype(&BIO_free)> input(BIO_new(BIO_s_mem()), BIO_free);
-    std::unique_ptr<BIO, decltype(&BIO_free)> wire(BIO_new(BIO_s_mem()), BIO_free);
-    require(
-        client && input && wire && SSL_set_tlsext_host_name(client.get(), "Route.example") == 1
-            && SSL_set1_groups_list(client.get(), "X25519") == 1,
-        "could not configure TLS test ClientHello"
-    );
-    constexpr unsigned char alpn[]{2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
-    require(SSL_set_alpn_protos(client.get(), alpn, sizeof(alpn)) == 0, "could not set test ALPN");
-    BIO_set_mem_eof_return(input.get(), -1);
-    SSL_set_bio(client.get(), input.release(), wire.get());
-    auto* output = wire.release();
-    SSL_set_connect_state(client.get());
-    const auto result_code = SSL_do_handshake(client.get());
-    require(
-        result_code < 0 && SSL_get_error(client.get(), result_code) == SSL_ERROR_WANT_READ,
-        "test handshake did not wait for its peer"
-    );
-    char* data = nullptr;
-    const auto size = BIO_get_mem_data(output, &data);
-    require(
-        size > 48 && data[0] == SSL3_RT_HANDSHAKE && data[5] == SSL3_MT_CLIENT_HELLO
-            && ((static_cast<unsigned char>(data[3]) << 8) | static_cast<unsigned char>(data[4])) == size - 5,
-        "test client did not produce one ClientHello record"
-    );
-    client_hello_fixture result{std::string(data + 5, static_cast<std::size_t>(size - 5)), {}};
+    pace::tls::config configuration;
+    configuration.insecure_skip_verify = true;
+    configuration.hybrid = false;
+    configuration.key_exchange_group = pace::crypto::group::x25519;
+    configuration.alpn = {"h2", "http/1.1"};
+    auto client = pace::tls::session::client(configuration, "Route.example");
+    const auto record = client.start();
+    require(record.size() > 48 && record[0] == 22 && record[5] == 1, "expected one ClientHello");
+    client_hello_fixture result{std::string(record.begin() + 5, record.end()), {}};
     auto add_record = [&](std::string_view payload)
     {
-        result.wire.append(data, 3);
+        result.wire.append(record.begin(), record.begin() + 3);
         result.wire.push_back(static_cast<char>(payload.size() >> 8));
         result.wire.push_back(static_cast<char>(payload.size() & 0xff));
         result.wire.append(payload);
@@ -1396,7 +1374,7 @@ private:
 template <class Transport>
 pace::task<void> check_handoff(
     Transport transport,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     std::string_view wire,
     std::size_t prefix_size,
     std::size_t expected_captured,
@@ -1433,25 +1411,25 @@ void client_hello_handoffs()
     using namespace pace::tls;
     const auto fixture = fragmented_client_hello();
     const auto wire = fixture.wire + "after ClientHello";
-    context config(role::server);
+    config config;
     unsigned calls = 0;
     bool fields_match = false;
-    config.set_client_hello_callback(
-        [&](const client_hello& hello)
-        {
-            ++calls;
-            const std::array<std::string_view, 2> protocols{"h2", "http/1.1"};
-            const auto sid_size = static_cast<unsigned char>(fixture.message[38]);
-            fields_match = hello.raw_message == fixture.message && hello.server_name == "Route.example"
-                           && std::ranges::equal(hello.alpn_protocols, protocols) && hello.legacy_version == 0x0303
-                           && std::ranges::find(hello.supported_versions, 0x0304) != hello.supported_versions.end()
-                           && std::ranges::find(hello.cipher_suites, 0x1301) != hello.cipher_suites.end()
-                           && hello.key_shares.size() == 1 && hello.key_shares.front().group == 0x001d
-                           && hello.key_shares.front().key_exchange.size() == 32
-                           && hello.session_id == std::string_view(fixture.message).substr(39, sid_size);
-            return client_hello_action::handoff();
-        }
-    );
+    config.on_client_hello = [&](const client_hello& hello)
+    {
+        ++calls;
+        const std::array<std::string_view, 2> protocols{"h2", "http/1.1"};
+        const auto sid_size = static_cast<unsigned char>(fixture.message[38]);
+        fields_match = hello.raw_message == fixture.message && hello.server_name == "Route.example"
+                       && std::ranges::equal(hello.alpn_protocols, protocols) && hello.legacy_version == 0x0303
+                       && std::ranges::find(hello.supported_versions, 0x0304) != hello.supported_versions.end()
+                       && std::ranges::find(hello.cipher_suites, 0x1301) != hello.cipher_suites.end()
+                       && std::ranges::any_of(
+                           hello.key_shares,
+                           [](const auto& key) { return key.group == 0x001d && key.key_exchange.size() == 32; }
+                       )
+                       && hello.session_id == std::string_view(fixture.message).substr(39, sid_size);
+        return client_hello_action::handoff();
+    };
     // Exercise TCP with no prefix, a prefix ending mid-record, and a prefix
     // that already includes bytes beyond the final ClientHello record.
     for (const auto prefix_size : {std::size_t{0}, std::size_t{3}, fixture.wire.size() + 2})
@@ -1484,7 +1462,7 @@ void client_hello_handoffs()
     pace::io_context io;
     auto pipe = std::make_shared<pipe_state>(io, wire.size());
     finished done{io};
-    io.spawn(check_handoff(pipe_stream(pipe, 0), config, wire, fixture.wire.size() - 2, wire.size(), done));
+    io.spawn(check_handoff(pipe_stream(pipe, 0), config, wire, fixture.wire.size() - 2, fixture.wire.size(), done));
     io.spawn(handoff_peer(pipe_stream(pipe, 1), wire, done));
     io.run();
     require(done.count == 2 && fields_match && calls == 4, "generic ClientHello inspection or handoff failed");
@@ -1492,15 +1470,19 @@ void client_hello_handoffs()
 
 struct transport_contexts
 {
-    pace::tls::context server{pace::tls::role::server};
-    pace::tls::context client{pace::tls::role::client, pace::tls::trust_source::application};
+    pace::tls::config server;
+    pace::tls::config client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
 
     explicit transport_contexts(const std::filesystem::path& fixtures)
     {
-        server.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
-        server.set_alpn_protocols({"test-echo"});
-        client.load_verify_file((fixtures / "ca.pem").string());
-        client.set_alpn_protocols({"test-echo"});
+        pace::tls::use_certificate_chain(
+            server,
+            (fixtures / "localhost.pem").string(),
+            (fixtures / "localhost-key.pem").string()
+        );
+        server.alpn = {"test-echo"};
+        pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
+        client.alpn = {"test-echo"};
     }
 };
 
@@ -1546,11 +1528,10 @@ pace::task<void> transport_echo_client(pace::tls::stream stream, finished& done)
 void client_hello_handoff_roundtrip(const transport_contexts& contexts)
 {
     using namespace pace::tls;
-    context router(role::server);
-    router.set_client_hello_callback([](const client_hello&) { return client_hello_action::handoff(); });
-    context termination(role::server);
-    termination.set_client_hello_callback([&](const client_hello&)
-                                          { return client_hello_action::select(contexts.server); });
+    config router;
+    router.on_client_hello = [](const client_hello&) { return client_hello_action::handoff(); };
+    config termination;
+    termination.on_client_hello = [&](const client_hello&) { return client_hello_action::select(contexts.server); };
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     finished done{io};
@@ -1569,7 +1550,7 @@ void client_hello_handoff_roundtrip(const transport_contexts& contexts)
     {
         pace::tcp::stream socket(io);
         co_await socket.connect(listener.local_endpoint());
-        co_await transport_echo_client(stream(std::move(socket), contexts.client), done);
+        co_await transport_echo_client(stream(std::move(socket), contexts.client, role::client), done);
     };
     io.spawn(server());
     io.spawn(client());
@@ -1578,7 +1559,7 @@ void client_hello_handoff_roundtrip(const transport_contexts& contexts)
 }
 
 template <bool HasShutdown>
-pace::task<void> pipe_echo_server(pipe_stream<HasShutdown> transport, const pace::tls::context& config, finished& done)
+pace::task<void> pipe_echo_server(pipe_stream<HasShutdown> transport, const pace::tls::config& config, finished& done)
 {
     // Read a record header and part of its body before wrapping the byte stream.
     std::array<char, 7> prefix{};
@@ -1597,7 +1578,10 @@ void memory_transport(const transport_contexts& contexts, std::size_t capacity)
     finished done{io};
     const auto deadline = io.call_after(5s, [] { throw std::runtime_error("in-memory TLS roundtrip stalled"); });
     io.spawn(pipe_echo_server(pipe_stream<HasShutdown>(pipe, 0), contexts.server, done));
-    io.spawn(transport_echo_client(pace::tls::stream(pipe_stream<HasShutdown>(pipe, 1), contexts.client), done));
+    io.spawn(transport_echo_client(
+        pace::tls::stream(pipe_stream<HasShutdown>(pipe, 1), contexts.client, pace::tls::role::client),
+        done
+    ));
     io.run();
     require(done.count == 2, "in-memory TLS roundtrip incomplete");
     constexpr unsigned expected = HasShutdown ? 1u : 0u;
@@ -1635,7 +1619,10 @@ void memory_shutdown_timeout(const transport_contexts& contexts)
     auto pipe = std::make_shared<pipe_state>(io);
     bool finished = false;
     io.spawn(withhold_transport_shutdown(pace::tls::stream(pipe_stream(pipe, 0), contexts.server)));
-    io.spawn(shutdown_memory_client(pace::tls::stream(pipe_stream(pipe, 1), contexts.client), finished));
+    io.spawn(shutdown_memory_client(
+        pace::tls::stream(pipe_stream(pipe, 1), contexts.client, pace::tls::role::client),
+        finished
+    ));
     io.run();
     require(finished && pipe->closed[1], "in-memory shutdown timeout did not unwind");
 }
@@ -1647,13 +1634,14 @@ void simultaneous_memory_shutdown(const transport_contexts& contexts, unsigned l
     auto pipe = std::make_shared<pipe_state>(io, 16);
     finished done{io};
     unsigned handshakes = 0;
-    const auto peer = [&](std::size_t side, const pace::tls::context& config, std::string peer_name) -> pace::task<void>
+    const auto peer = [&](std::size_t side, const pace::tls::config& config, std::string peer_name) -> pace::task<void>
     {
-        pace::tls::stream stream(pipe_stream<true>(pipe, side), config);
+        const auto mode = peer_name.empty() ? pace::tls::role::server : pace::tls::role::client;
+        pace::tls::stream stream(pipe_stream<true>(pipe, side), config, {}, mode);
         co_await stream.handshake(peer_name);
         for (unsigned layer = 1; layer < layers; ++layer)
         {
-            stream = pace::tls::stream(std::move(stream), config);
+            stream = pace::tls::stream(std::move(stream), config, {}, mode);
             co_await stream.handshake(peer_name);
         }
         if (++handshakes == 2)
@@ -1689,7 +1677,7 @@ void memory_transport_truncation(const transport_contexts& contexts)
     };
     const auto client = [&]() -> pace::task<void>
     {
-        pace::tls::stream stream(pipe_stream(pipe, 1), contexts.client);
+        pace::tls::stream stream(pipe_stream(pipe, 1), contexts.client, {}, pace::tls::role::client);
         co_await stream.handshake("localhost");
         require((co_await pace::read_exact(stream, 6)) == "record", "in-memory TLS lost an authenticated record");
         std::array<char, 1> byte{};
@@ -1720,7 +1708,7 @@ pace::task<void> nested_tls_server(pace::tcp::listener& listener, const transpor
 pace::task<void> nested_tls_client(pace::tcp::listener& listener, const transport_contexts& contexts, finished& done)
 {
     auto outer = co_await pace::tls::connect(listener.local_endpoint(), "localhost", {.tls = &contexts.client});
-    co_await transport_echo_client(pace::tls::stream(std::move(outer), contexts.client), done);
+    co_await transport_echo_client(pace::tls::stream(std::move(outer), contexts.client, pace::tls::role::client), done);
 }
 
 void nested_tls_transport(const transport_contexts& contexts)
@@ -1738,7 +1726,7 @@ void nested_tls_transport(const transport_contexts& contexts)
 pace::task<void> quic_tls_server(
     pace::quic::listener& listener,
     std::optional<pace::quic::connection>& connection,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     finished& done
 )
 {
@@ -1749,12 +1737,15 @@ pace::task<void> quic_tls_server(
 pace::task<void> quic_tls_client(
     pace::quic::connection& connection,
     pace::udp::endpoint peer,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     finished& done
 )
 {
     co_await connection.connect(std::move(peer), "localhost");
-    co_await transport_echo_client(pace::tls::stream(co_await connection.open_stream(), config), done);
+    co_await transport_echo_client(
+        pace::tls::stream(co_await connection.open_stream(), config, pace::tls::role::client),
+        done
+    );
 }
 
 void quic_transport(const std::filesystem::path& fixtures, const transport_contexts& contexts)
@@ -1859,9 +1850,9 @@ TEST_CASE("SNI routing and application trust")
     }
 }
 
-TEST_CASE("frozen TLS configuration rejects setters and failed changes are atomic")
+TEST_CASE("TLS virtual hosts retain configuration snapshots and failed changes are atomic")
 {
-    configuration_freeze_and_atomicity(certs());
+    configuration_snapshot_and_atomicity(certs());
 }
 
 TEST_CASE("SNI configuration is shared by handshakes on several threads")
@@ -1919,11 +1910,12 @@ TEST_CASE("TLS relay forwards records and close_notify over TCP and a bounded tr
                 auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
                 pace::tls::stream client(
                     co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io}),
-                    contexts.client
+                    contexts.client,
+                    pace::tls::role::client
                 );
                 pace::tls::stream left(co_await listener.accept(), contexts.server);
                 auto pipe = std::make_shared<pipe_state>(io, 1024);
-                pace::tls::stream right(pipe_stream(pipe, 0), contexts.client);
+                pace::tls::stream right(pipe_stream(pipe, 0), contexts.client, {}, pace::tls::role::client);
                 pace::tls::stream server(pipe_stream(pipe, 1), contexts.server);
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
@@ -1937,7 +1929,7 @@ TEST_CASE("TLS relay forwards records and close_notify over TCP and a bounded tr
                 );
                 if (nested)
                 {
-                    client = pace::tls::stream(std::move(client), contexts.client);
+                    client = pace::tls::stream(std::move(client), contexts.client, pace::tls::role::client);
                     left = pace::tls::stream(std::move(left), contexts.server);
                     co_await pace::with_task_group(
                         [&](pace::task_group& group) -> pace::task<void>
@@ -1963,7 +1955,7 @@ TEST_CASE("TLS relay owns the session and closes both endpoints on truncation or
             [&](pace::io_context& io) -> pace::task<void>
             {
                 auto pipe = std::make_shared<pipe_state>(io);
-                pace::tls::stream client(pipe_stream(pipe, 0), contexts.client);
+                pace::tls::stream client(pipe_stream(pipe, 0), contexts.client, {}, pace::tls::role::client);
                 pace::tls::stream left(pipe_stream(pipe, 1), contexts.server);
                 auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
                 auto right = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
@@ -2072,7 +2064,7 @@ TEST_CASE("TLS streams read and write concurrently through close_notify")
         {
             pace::tcp::listener listener(io, {"127.0.0.1", 0});
             auto socket = co_await pace::tcp::connect(listener.local_endpoint());
-            pace::tls::stream client(std::move(socket), contexts.client);
+            pace::tls::stream client(std::move(socket), contexts.client, pace::tls::role::client);
             pace::tls::stream server(co_await listener.accept(), contexts.server);
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>

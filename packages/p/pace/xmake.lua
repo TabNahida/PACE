@@ -4,6 +4,15 @@ local function legacy_version(package)
     return not os.getenv("PACE_PACKAGE_SOURCEDIR") and package:version() and package:version():le("1.0.0-beta.1")
 end
 
+local function provider_name(package)
+    if package:config("crypto") == "aws-lc" then
+        return "aws-lc"
+    elseif package:is_plat("windows") and package:is_arch("arm64") then
+        return "pace-openssl3-arm64"
+    end
+    return "openssl3"
+end
+
 -- PACE 1.0 recipe. This repository doubles as an xmake package repository:
 --   add_repositories("pace https://github.com/TabNahida/PACE.git main")
 --   add_requires("pace", {configs = {http2 = true}})
@@ -30,7 +39,7 @@ package("pace")
     add_configs("http1", {description = "HTTP/1.0 and HTTP/1.1, including the gateway services.", default = true, type = "boolean"})
     add_configs("websocket", {description = "WebSocket.", default = true, type = "boolean"})
     add_configs("tls", {description = "TLS streams over the selected crypto provider.", default = false, type = "boolean"})
-    add_configs("native_tls", {description = "PACE's own TLS 1.2/1.3 engine, ECH and encrypted DNS.", default = false, type = "boolean"})
+    add_configs("native_tls", {description = "Historical TLS option (through beta.1). Use tls with current PACE.", default = ""})
     add_configs("dns", {description = "Native asynchronous DNS resolver.", default = false, type = "boolean"})
     add_configs("proxy", {description = "SOCKS5 and outbound proxy chains.", default = false, type = "boolean"})
     add_configs("socks5_gssapi", {description = "SOCKS5 GSS-API.", default = false, type = "boolean"})
@@ -53,6 +62,8 @@ package("pace")
         local alpha6 = legacy and package:version():le("1.0.0-alpha.6")
         local quic_backend = package:config("quic_backend")
         if not legacy then
+            assert(package:config("native_tls") == "",
+                   "package(pace): native_tls was removed; enable tls and omit native_tls")
             for _, protocol in ipairs({"quic", "http2", "http3"}) do
                 assert(package:config(protocol .. "_backend") == "",
                        "package(pace): " .. protocol .. "_backend was removed; enable " .. protocol .. " instead")
@@ -60,8 +71,9 @@ package("pace")
         end
         if quic_backend == "" then quic_backend = "ngtcp2" end
         local native_quic = quic and (not legacy or quic_backend == "native")
-        local native_tls = package:config("native_tls") or native_quic
-        local crypto = package:config("tls") or native_tls
+        local native_tls = legacy and (package:config("native_tls") == true or native_quic)
+        local tls = package:config("tls") or (not legacy and quic)
+        local crypto = tls or native_tls
         if quic and not native_quic then
             if package:is_plat("windows", "mingw") then
                 raise("package(pace): ngtcp2 and OpenSSL QUIC need a POSIX platform; set quic_backend = \"native\"")
@@ -72,13 +84,11 @@ package("pace")
         end
 
         if crypto or quic then
-            if package:config("crypto") == "aws-lc" then
-                package:add("deps", "aws-lc v5.12.0", {system = false})
-            elseif package:is_plat("windows") and package:is_arch("arm64") then
-                package:add("deps", "pace-openssl3-arm64 3.5.7", {system = false})
-            else
-                package:add("deps", "openssl3 3.5.7")
-            end
+            local provider = provider_name(package)
+            local settings = {private = not legacy}
+            if provider ~= "openssl3" then settings.system = false end
+            local version = provider == "aws-lc" and " v5.12.0" or " 3.5.7"
+            package:add("deps", provider .. version, settings)
         end
         if quic and not native_quic and (quic_backend == "ngtcp2" or native_tls) then
             if package:is_plat("bsd") then
@@ -99,9 +109,9 @@ package("pace")
             package:add("defines", "PACE_HAS_IO_URING")
         end
         local codec = package:config("certificate_compression")
-        if native_tls and codec == "zlib" then
+        if (native_tls or (not legacy and tls)) and codec == "zlib" then
             package:add("deps", "zlib v1.3.2")
-        elseif native_tls and codec == "brotli" then
+        elseif (native_tls or (not legacy and tls)) and codec == "brotli" then
             package:add("deps", "brotli v1.2.1")
         end
 
@@ -115,10 +125,10 @@ package("pace")
             http1 = package:config("http1"),
             websocket = package:config("websocket"),
             quic = quic,
-            dns_encrypted = package:config("dns") and native_tls,
+            dns_encrypted = package:config("dns") and (native_tls or (not legacy and tls)),
             proxy = proxy,
             dns = package:config("dns") or proxy,
-            tls = package:config("tls"),
+            tls = tls,
             tls_native = native_tls,
             crypto = crypto,
         }
@@ -180,6 +190,30 @@ package("pace")
         end
     end)
 
+    -- Export only the crypto portion of the private provider dependency. Keep its own link directories and
+    -- platform libraries, and filter full archive paths for consumers using add_packages(..., {linkpath = true}).
+    on_fetch(function (package, opt)
+        if legacy_version(package) or opt.system then return end
+        local info = package:find_package("xmake::pace", opt)
+        if not info then return end
+        local provider = package:dep(provider_name(package))
+        if not provider then return info end
+        local crypto = provider:fetch()
+        if not crypto then return end
+        for _, field in ipairs({"linkdirs", "syslinks", "frameworks"}) do
+            info[field] = table.join(info[field], crypto[field])
+        end
+        for _, field in ipairs({"links", "libfiles"}) do
+            for _, item in ipairs(table.wrap(crypto[field])) do
+                local name = path.filename(item):lower():gsub("^lib", "")
+                if name == "crypto" or name:match("^crypto[.%-_]") then
+                    info[field] = table.join(info[field], {item})
+                end
+            end
+        end
+        return info
+    end)
+
     on_install("linux", "macosx", "bsd", "windows", "mingw", function (package)
         local configs = {
             cxxstandard = "cxx20",
@@ -189,7 +223,7 @@ package("pace")
             components = false,
             scaling = false,
         }
-        for _, name in ipairs({"http1", "websocket", "tls", "native_tls", "dns", "quic", "http2", "http3", "crypto",
+        for _, name in ipairs({"http1", "websocket", "tls", "dns", "quic", "http2", "http3", "crypto",
                                "certificate_compression", "uring", "modules", "profiling"}) do
             configs[name] = package:config(name)
         end
@@ -200,6 +234,7 @@ package("pace")
             configs.socks5_gssapi = package:config("socks5_gssapi")
         end
         if legacy then
+            configs.native_tls = package:config("native_tls") == true
             for _, protocol in ipairs({"quic", "http2", "http3"}) do
                 local name = protocol .. "_backend"
                 local value = package:config(name)

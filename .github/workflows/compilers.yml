@@ -23,19 +23,19 @@ jobs:
           - name: GCC 13 / Linux
             os: ubuntu-24.04
             compiler: gcc-13
-            protocols: --tls=y --native_tls=y --dns=y --quic=y --http2=y --http3=y
+            protocols: --tls=y --dns=y --quic=y --http2=y --http3=y
           - name: Clang 16 / Linux
             os: ubuntu-24.04
             compiler: clang-16
-            protocols: --tls=y --native_tls=y --dns=y --quic=y --http2=y --http3=y
+            protocols: --tls=y --dns=y --quic=y --http2=y --http3=y
           - name: Apple Clang 16 / macOS
             os: macos-15
             compiler: apple-clang-16
-            protocols: --tls=y --native_tls=y --dns=y --quic=y --http2=y --http3=y
+            protocols: --tls=y --dns=y --quic=y --http2=y --http3=y
           - name: MSVC 19.38 / Windows
             os: windows-2022
             compiler: msvc-19.38
-            protocols: --tls=y --native_tls=y --dns=y --http2=y
+            protocols: --tls=y --dns=y --http2=y
     steps:
       - uses: actions/checkout@v4
       - name: Install GCC 13

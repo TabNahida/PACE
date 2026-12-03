@@ -2,7 +2,7 @@
 
 #include <pace/tls/handshake.hpp>
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 namespace pace::tls
 {
 // Forward outbound handshake records and alerts in wire order. Input may end anywhere in a record.
@@ -41,6 +41,8 @@ public:
     bool connected() const noexcept;
     bool peer_closed() const noexcept;
     std::string_view alpn() const noexcept;
+    std::string_view server_name() const noexcept;
+    bool peer_verified() const noexcept;
     const crypto::certificate_chain& peer_certificates() const noexcept;
 
 private:

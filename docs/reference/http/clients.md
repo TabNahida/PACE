@@ -242,7 +242,7 @@ and the authority.
 ### Calls with an explicit trust configuration
 
 ```cpp
-// HTTP/1 and HTTP/2, with tls = true: Trust is tls::context. HTTP/3: Trust is tls::config.
+// HTTP/1, HTTP/2 and HTTP/3 use tls::config.
 response get(const Trust& trust, std::string url, blocking_options wait = {}, limits bounds = {});
 response fetch(const Trust& trust, std::string url, request outgoing, blocking_options wait = {}, limits bounds = {});
 task<response> async_get(io_context& context, const Trust& trust, std::string url, limits bounds = {});
@@ -262,9 +262,9 @@ borrowed, not copied, and must stay alive until the call completes. There is no 
 form with a trust argument; for a POST, fill `request` (method, body, `Content-Type` header) and call `fetch`.
 
 ```cpp
-pace::tls::context trust;
-trust.load_verify_file("ca.pem");
-trust.set_alpn_protocols({"http/1.1"});
+pace::tls::config trust;
+pace::tls::load_verify_file(trust, "ca.pem");
+trust.alpn = {"http/1.1"};
 auto reply = pace::http::get(trust, "https://localhost:8443/health");
 ```
 
@@ -292,7 +292,7 @@ host part is also the name the server certificate must match and the SNI name. T
 |:--|:--|:--|:--|
 | `http://` | HTTP/1.1 over TCP | HTTP/2 over TCP with prior knowledge | Rejected |
 | `https://` | TLS, ALPN `http/1.1` (or none) | TLS, ALPN `h2` | QUIC, ALPN `h3` |
-| Trust type | `tls::context` | `tls::context` | `tls::config` |
+| Trust type | `tls::config` | `tls::config` | `tls::config` |
 | Hostname connection attempts | Happy Eyeballs over TCP | Happy Eyeballs over TCP | Happy Eyeballs over QUIC |
 | Extra parameter | `client_options` (close policy) | none | none |
 | Malformed response | `http::protocol_error` | See [HTTP/2](../http2/README.md) | See [HTTP/3](../http3/README.md) |

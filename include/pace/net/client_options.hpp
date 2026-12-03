@@ -15,7 +15,7 @@ class io_context;
 
 namespace tls
 {
-class context;
+struct config;
 } // namespace tls
 
 namespace tcp
@@ -42,7 +42,7 @@ struct client_options
     /// Exchange limit: defaults to 1 MiB for TCP/TLS and 65536 bytes for UDP.
     std::optional<std::size_t> max_reply_size{};
     /// Borrowed until TLS connect/exchange finishes. Null selects verified system trust.
-    const tls::context* tls = nullptr;
+    const tls::config* tls = nullptr;
     /// Native connect settings for TCP and TLS.
     tcp::connect_options transport{};
 };

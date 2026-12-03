@@ -1,4 +1,4 @@
-<!-- source-hash: fd5d93c81b56 -->
+<!-- source-hash: d98b77fe96a0 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -9,7 +9,7 @@
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1`（默认开启）；`tls::stream` 与 `tls::context` 重载需要 `tls = true` |
+| `<pace/http1.hpp>` | `http1`（默认开启）；`tls::stream` 与 `tls::config` 重载需要 `tls = true` |
 
 缓冲式处理器会在收齐整个请求后运行。[流式路由](../http/router.zh.md)则可以在收到请求头时开始处理。消息规则和分帧错误见 [HTTP/1 页面](README.zh.md)。
 
@@ -246,11 +246,11 @@ task<void> serve(tcp::listener& listener, handler handle, server_options options
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds = {});
 // With PACE_HAS_TLS:
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds = {});
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options);
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options);
 task<void> serve(
     tcp::listener& listener,
-    const tls::context& configuration,
+    const tls::config& configuration,
     server_handler handle,
     server_options options = {}
 );
@@ -289,7 +289,7 @@ task<void> serve(
 ## 生命周期与所有权
 
 - `serve_connection` 拥有它的流、处理器和选项。
-- `serve` 把处理器复制到每条连接中。它借用监听器，TLS 重载还借用 `tls::context`；二者以及运行 task 的 context 都必须比它活得更久。
+- `serve` 把处理器复制到每条连接中。它借用监听器，TLS 重载还借用 `tls::config`；二者以及运行 task 的 context 都必须比它活得更久。
 - `streaming_response` 拥有它的 `body_source`，直到正文写完或连接失败。
 - `request_head` 中的视图只在 `admit` 调用期间有效。
 

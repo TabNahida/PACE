@@ -22,6 +22,10 @@ target("consumer")
     set_kind("binary")
     add_files("main.cpp")
     add_packages("pace")
+    if version and (version:match("^1%.0%.0%-alpha") or version == "1.0.0-beta.1")
+        and not os.getenv("PACE_PACKAGE_SOURCEDIR") then
+        add_defines("PACE_PACKAGE_LEGACY_TLS")
+    end
     if is_plat("windows") then add_cxxflags("/utf-8") end
 
 if configs.modules then

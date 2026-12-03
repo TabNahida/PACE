@@ -1,4 +1,4 @@
-<!-- source-hash: c0741e1a330d -->
+<!-- source-hash: 7da2cd8bf51b -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -142,7 +142,7 @@ HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。�
 对于 HTTP/1 的绝对形式请求目标，路由器用 URI 的 authority 和 scheme 的默认端口选择虚拟主机，
 用路径匹配路由，并将路径和查询串传给处理器。
 
-在 TCP TLS 监听器上，用 `tls::context::add_server_name` 按相同的域名模式配置证书 context。SNI 只包含域名，
+在 TCP TLS 监听器上，用 `tls::add_server_name` 按相同的域名模式配置证书配置。SNI 只包含域名，
 不携带端口。请求 authority 与 TLS 名称选中不同虚拟主机时，路由器返回 421。HTTP/1 和 HTTP/2 的请求头通过
 `request.connection` 提供连接信息。[TLS SNI 路由](../tls/README.zh.md)
 

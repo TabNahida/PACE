@@ -14,8 +14,6 @@
 #include "http3/pool.hpp"
 #include "quic/driver.hpp"
 #endif
-#include "tls/authentication.hpp"
-#include "tls/protocol_driver.hpp"
 
 #include <limits>
 #include <map>
@@ -244,47 +242,11 @@ void apply_http_freshness(wire::message& message, const http::header_map& header
 #ifdef PACE_DOH_HTTP2
 using h2_transport = tls::stream;
 
-tls::context h2_trust(const doh_endpoint& endpoint, const tls::config& settings)
-{
-    tls::context trust(tls::role::client, tls::trust_source::application);
-    tls::tls_driver::configure_client(trust, settings);
-    trust.set_alpn_protocols({"h2"});
-    trust.set_hybrid_key_exchange(settings.hybrid);
-    if (settings.key_log)
-    {
-        trust.set_key_log_callback(settings.key_log);
-    }
-    if (settings.insecure_skip_verify)
-    {
-        trust.insecure_skip_verify();
-    }
-    else
-    {
-        auto config = settings;
-        tls::prepare_verification(config);
-        trust.set_verify_callback(
-            [config = std::move(config), name = endpoint.uri.host](auto certificates)
-            {
-                crypto::certificate_chain chain;
-                chain.reserve(certificates.size());
-                for (const auto& certificate : certificates)
-                {
-                    chain.emplace_back(certificate.begin(), certificate.end());
-                }
-                tls::authenticate(config, chain, name);
-                return true;
-            }
-        );
-    }
-    return trust;
-}
-
 task<h2_transport> connect_h2(const tcp::endpoint& peer, const doh_endpoint& endpoint, const tls::config& settings)
 {
-    auto trust = h2_trust(endpoint, settings);
-    auto socket = co_await tcp::connect(peer);
-    tls::stream stream(std::move(socket), trust);
-    co_await stream.handshake(endpoint.uri.host);
+    auto trust = settings;
+    trust.alpn = {"h2"};
+    auto stream = co_await tls::connect(this_context(), trust, peer, endpoint.uri.host);
     if (stream.selected_protocol() != "h2")
     {
         throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoH requires ALPN h2");
@@ -628,19 +590,7 @@ std::shared_ptr<const transport> dns_over_https(
     {
         throw std::invalid_argument("invalid DoH TLS version");
     }
-#ifdef PACE_DOH_HTTP2
-    if (!configuration.ech_configs.empty() || configuration.key_exchange_group || configuration.tls13_cipher
-        || configuration.record_size_limit || configuration.request_ocsp || configuration.resume
-        || configuration.on_ticket)
-    {
-        throw std::invalid_argument("TLS setting is unsupported by the DoH HTTP/2 adapter");
-    }
-    if (configuration.identity)
-    {
-        tls::context trust(tls::role::client, tls::trust_source::application);
-        tls::tls_driver::configure_client(trust, configuration);
-    }
-#else
+#ifndef PACE_DOH_HTTP2
     if (configuration.identity || configuration.version == tls::protocol_version::tls12)
     {
         throw std::invalid_argument("DoH HTTP/3 requires TLS 1.3 and does not support client certificates");

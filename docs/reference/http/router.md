@@ -172,7 +172,7 @@ For HTTP/1 absolute-form request targets, the router uses the URI authority and 
 virtual-host selection. It matches routes using the path and passes the path and query to the handler.
 
 On a TCP TLS listener, configure the certificate contexts with the same DNS suffixes in
-`tls::context::add_server_name`. SNI contains a DNS name without a port. When the request authority and the
+`tls::add_server_name`. SNI contains a DNS name without a port. When the request authority and the
 TLS name identify different virtual hosts, the router answers 421. HTTP/1 and HTTP/2 request heads expose their
 connection metadata through `request.connection`. [TLS SNI routing](../tls/README.md#server-name-routing-sni)
 

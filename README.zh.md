@@ -1,4 +1,4 @@
-<!-- source-hash: 23dd67115fcd -->
+<!-- source-hash: e19093aabcf6 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -91,7 +91,7 @@ int main()
 |:--|:--|:--|:--|:--|
 | [运行时](docs/reference/runtime/README.zh.md) | `<pace/runtime.hpp>` | — | 始终 | PACE：任务、定时器、epoll / kqueue / IOCP / io_uring 反应器 |
 | [网络](docs/reference/net/README.zh.md) | `<pace/net.hpp>` | runtime | 始终 | PACE：TCP、UDP |
-| [TLS](docs/reference/tls/README.zh.md) | `<pace/tls.hpp>` | net | `tls = true` | OpenSSL 3 |
+| [TLS](docs/reference/tls/README.zh.md) | `<pace/tls.hpp>` | net | `tls = true` | PACE、OpenSSL 或 AWS-LC 的 libcrypto |
 | [DNS](docs/reference/dns/README.zh.md) | `<pace/dns.hpp>` | net | `dns = true` | PACE |
 | [QUIC](docs/reference/quic/README.zh.md) | `<pace/quic.hpp>` | net、PACE TLS | `quic = true` | PACE 自研 |
 | [HTTP](docs/reference/http/README.zh.md) | `<pace/http.hpp>` | runtime | 启用任一 HTTP 时 | PACE：消息、路由 |
@@ -101,8 +101,8 @@ int main()
 | [WebSocket](docs/reference/websocket/README.zh.md) | `<pace/websocket.hpp>` | net | `websocket`，默认开启 | PACE |
 | [网关](docs/reference/gateway/README.zh.md) | `<pace/gateway.hpp>` | http1 | 随 HTTP/1.1 | PACE：静态文件、反向代理、缓存、负载均衡 |
 
-**迈向 1.0：** TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 正在 PACE 内部重新实现，只从 OpenSSL 或 AWS-LC 取用
-密码学原语。各模块的 API 按当前状态记录，每完成一项重写就同步更新。Windows 上的 QUIC 与 HTTP/3 请选用自研 QUIC 后端，详见
+**迈向 1.0：** TLS 1.2/1.3、QUIC、HTTP/2、HTTP/3 和 DNS 已由 PACE 实现。TLS 使用 OpenSSL 或 AWS-LC 提供的密码学原语和 X.509。
+TCP 和 QUIC 共用 `tls::config`。各模块的 API 按当前状态记录，每完成一项重写就同步更新。Windows 上的 QUIC 与 HTTP/3 请选用自研 QUIC 后端，详见
 [平台支持](docs/reference/platform-support.zh.md)。
 
 ## 安装

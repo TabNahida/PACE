@@ -92,7 +92,7 @@ way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 |:--|:--|:--|:--|:--|
 | [Runtime](docs/reference/runtime/README.md) | `<pace/runtime.hpp>` | — | always | PACE: tasks, timers, epoll / kqueue / IOCP / io_uring reactors |
 | [Networking](docs/reference/net/README.md) | `<pace/net.hpp>` | runtime | always | PACE: TCP, UDP |
-| [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | net | `tls = true` | OpenSSL 3 |
+| [TLS](docs/reference/tls/README.md) | `<pace/tls.hpp>` | net | `tls = true` | PACE, OpenSSL or AWS-LC libcrypto |
 | [DNS](docs/reference/dns/README.md) | `<pace/dns.hpp>` | net | `dns = true` | PACE |
 | [QUIC](docs/reference/quic/README.md) | `<pace/quic.hpp>` | net, PACE TLS | `quic = true` | PACE |
 | [HTTP](docs/reference/http/README.md) | `<pace/http.hpp>` | runtime | with any HTTP | PACE: messages, routing |
@@ -102,8 +102,8 @@ way Boost's libraries are; `<pace/pace.hpp>` brings in every enabled module.
 | [WebSocket](docs/reference/websocket/README.md) | `<pace/websocket.hpp>` | net | `websocket`, default on | PACE |
 | [Gateway](docs/reference/gateway/README.md) | `<pace/gateway.hpp>` | http1 | with HTTP/1.1 | PACE: static files, reverse proxy, cache, balancing |
 
-**On the way to 1.0:** TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are being reimplemented inside PACE, with only
-cryptographic primitives taken from OpenSSL or AWS-LC. The API of each module is documented as it is today and
+**On the way to 1.0:** TLS 1.2/1.3, QUIC, HTTP/2, HTTP/3 and DNS are implemented in PACE. TLS uses OpenSSL or AWS-LC for
+cryptographic primitives and X.509. TCP and QUIC share `tls::config`. The API of each module is documented as it is today and
 updated as each rewrite lands. For QUIC and HTTP/3 on Windows, select the native QUIC backend. See
 [platform support](docs/reference/platform-support.md).
 

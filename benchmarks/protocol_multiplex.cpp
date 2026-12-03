@@ -356,7 +356,7 @@ pace::task<void> tls_serve(pace::tls::stream stream, run_state& state)
     co_await h2_serve(std::move(stream), state);
 }
 
-pace::task<void> tls_accept(pace::tcp::listener& listener, const pace::tls::context& config, run_state& state)
+pace::task<void> tls_accept(pace::tcp::listener& listener, const pace::tls::config& config, run_state& state)
 {
     try
     {
@@ -376,7 +376,7 @@ pace::task<void> tls_accept(pace::tcp::listener& listener, const pace::tls::cont
     }
 }
 
-pace::task<void> tls_client(pace::tcp::endpoint endpoint, const pace::tls::context& config, run_state& state)
+pace::task<void> tls_client(pace::tcp::endpoint endpoint, const pace::tls::config& config, run_state& state)
 {
     for (unsigned trial = 0; trial < state.config.batches; ++trial)
     {
@@ -460,15 +460,15 @@ void run(const options& config)
 #ifdef PACE_HAS_TLS
     else if (config.protocol == "h2tls")
     {
-        pace::tls::context server(pace::tls::role::server),
-            client(pace::tls::role::client, pace::tls::trust_source::application);
-        server.use_certificate_chain(
+        pace::tls::config server, client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        pace::tls::use_certificate_chain(
+            server,
             (config.certs / "localhost.pem").string(),
             (config.certs / "localhost-key.pem").string()
         );
-        client.load_verify_file((config.certs / "ca.pem").string());
-        server.set_alpn_protocols({"h2"});
-        client.set_alpn_protocols({"h2"});
+        pace::tls::load_verify_file(client, (config.certs / "ca.pem").string());
+        server.alpn = {"h2"};
+        client.alpn = {"h2"};
         pace::tcp::listener listener(state.io, {"127.0.0.1", 0});
         state.io.spawn(tls_accept(listener, server, state));
         state.io.spawn(tls_client(listener.local_endpoint(), client, state));

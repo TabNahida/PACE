@@ -1,12 +1,14 @@
 #pragma once
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 #include <pace/crypto/certificates.hpp>
 #include <pace/crypto/key_exchange.hpp>
+#include <pace/tls/client_hello.hpp>
 #include <pace/tls/ech.hpp>
 #include <pace/tls/ticket.hpp>
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -47,6 +49,37 @@ struct client_certificate_request
     crypto::bytes certificate_types; // TLS 1.2 ClientCertificateType values.
 };
 
+struct config;
+
+enum class sni_policy
+{
+    use_default,
+    reject
+};
+
+/// The decision returned by a TCP server's ClientHello callback.
+class client_hello_action
+{
+public:
+    static client_hello_action proceed() noexcept;
+    static client_hello_action select(const config& configuration);
+    static client_hello_action reject() noexcept;
+    static client_hello_action handoff() noexcept;
+
+private:
+    enum class kind
+    {
+        proceed,
+        select,
+        reject,
+        handoff
+    };
+
+    kind kind_ = kind::proceed;
+    std::shared_ptr<const config> configuration_;
+    friend class stream;
+};
+
 struct config
 {
     std::shared_ptr<const crypto::credentials> identity;
@@ -55,7 +88,7 @@ struct config
     // When provided, called on the authenticated ECH inner hello or on the ordinary ClientHello.
     // A null result rejects the handshake. The raw message is borrowed for the callback.
     std::function<std::shared_ptr<const crypto::credentials>(std::string_view, crypto::bytes)> select_identity;
-    // As with tls::context, a pin or verification callback replaces CA chain verification.
+    // A pin or verification callback replaces CA chain verification.
     // Clients still verify the server's name/IP. A callback receives the peer-supplied DER chain, leaf first.
     std::optional<std::array<std::uint8_t, 32>> certificate_pin, spki_pin;
     std::function<bool(const crypto::certificate_chain&)> verify_peer;
@@ -89,9 +122,24 @@ struct config
     std::function<std::shared_ptr<const crypto::credentials>(const client_certificate_request&)> select_client_identity;
     // On the server, require a fresh client certificate and apply the configured verification policy.
     bool require_client_certificate = false;
+    // Override the client SNI independently of peer verification. An empty string suppresses SNI.
+    std::optional<std::string> server_name;
+    std::map<std::string, std::shared_ptr<const config>, std::less<>> server_names;
+    sni_policy missing_sni = sni_policy::use_default;
+    sni_policy unknown_sni = sni_policy::use_default;
+    // TCP only. Called once with the first wire ClientHello, before the handshake writes any bytes.
+    std::function<client_hello_action(const client_hello&)> on_client_hello;
 };
 
-// Experimental TLS 1.3 certificate handshake. Each input and output is a complete handshake
+/// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
+void add_server_name(config& configuration, std::string_view name, const config& selected);
+/// Extend the configured trust store. A null store uses platform roots.
+void load_verify_file(config& configuration, const std::string& path);
+void load_verify_pem(config& configuration, std::string_view pem);
+/// Load a PEM chain and matching private key.
+void use_certificate_chain(config& configuration, const std::string& chain, const std::string& key);
+
+// TLS 1.3 certificate handshake. Each input and output is a complete handshake
 // message with its four-byte header. TCP adapters add records; QUIC adapters use CRYPTO frames.
 class handshake13
 {
@@ -130,7 +178,8 @@ public:
 private:
     friend class session;
     friend struct quic::quic_driver;
-    std::string_view received_server_name() const noexcept;
+    std::string_view server_name() const noexcept;
+    bool peer_verified() const noexcept;
     std::uint16_t peer_record_limit() const noexcept;
     void offer_tls12_fallback();
     struct implementation;

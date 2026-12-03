@@ -61,11 +61,14 @@ def main():
                     content = replace_once(content, end, "}\n    " + end)
                 (stage / name).write_text(content)
                 sources.append(stage / name)
+        unified = (root / "src/tls/config.cpp").is_file()
+        if unified:
+            sources.append(root / "src/tls/config.cpp")
         sources.extend(root / "src/tls" / (name + ".cpp") for name in
                        ("client_hello", "handshake12", "record", "session", "ticket"))
         syslibs = ["-framework", "Security", "-framework", "CoreFoundation"] if sys.platform == "darwin" else ["-ldl"]
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-O3", "-g1", "-DNDEBUG",
-                        "-DPACE_HAS_CRYPTO", "-DPACE_HAS_NATIVE_TLS", "-I", root / "include", "-I", root / "src",
+                        "-DPACE_HAS_CRYPTO", "-DPACE_HAS_TLS" if unified else "-DPACE_HAS_NATIVE_TLS", "-I", root / "include", "-I", root / "src",
                         "-I", args.aws_lc_include, *flags, HERE / "pace.cpp", *sources, stage / "ech.cpp",
                         stage / "handshake.cpp", *objects, args.libcrypto, *syslibs, "-pthread", "-o", args.output], check=True)
 

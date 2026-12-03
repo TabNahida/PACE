@@ -1,5 +1,5 @@
 local quic = has_config("quic") or has_config("http3")
-local native_tls = has_config("native_tls") or quic
+local tls_enabled = has_config("tls") or quic
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
 
@@ -71,33 +71,23 @@ end
 
 module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 module("http", {files = "src/http/*.cpp", deps = {"net"}})
-local crypto_package = get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3"
-if native_tls or has_config("tls") then
-    module("crypto", {files = {"src/crypto/*.cpp","src/tls/client_hello.cpp"}, packages = {crypto_package}, feature = "CRYPTO",
+if tls_enabled then
+    local aws = get_config("crypto") == "aws-lc"
+    local provider = aws and "aws-lc" or "openssl3"
+    module("crypto", {files = "src/crypto/*.cpp", feature = "CRYPTO",
                       frameworks = when(is_plat("macosx"), "Security", "CoreFoundation"),
                       syslinks = when(is_plat("windows", "mingw"), "crypt32")})
-end
-if native_tls then
-    target("pace_tls_native")
-        set_kind("static")
-        for _, file in ipairs({"record", "handshake", "handshake12", "session", "ech", "ticket"}) do
-            add_files(path.join(pace_root, "src/tls/" .. file .. ".cpp"))
-        end
-        local codec = get_config("certificate_compression")
-        if codec and codec ~= "none" then
-            add_defines("PACE_TLS_" .. codec:upper())
-            add_packages(codec)
-        end
-        if is_plat("windows") then add_cxxflags("/utf-8") end
-        add_defines("PACE_HAS_NATIVE_TLS", {public = true})
-        module_headers("tls")
-        add_deps("pace_crypto", "pace_net", {public = true})
+    target("pace_crypto")
+        add_packages(provider, {public = true, links = is_plat("windows") and not aws and "libcrypto" or "crypto"})
     target_end()
-    table.insert(modules, "pace_tls_native")
-end
-if has_config("tls") then
-    module("tls", {files = "src/tls/tls.cpp", deps = {"net", "crypto"},
-                   private_defines = when(native_tls, "PACE_HAS_NATIVE_TLS"), feature = "TLS"})
+    module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})
+    local codec = get_config("certificate_compression")
+    if codec and codec ~= "none" then
+        target("pace_tls")
+            add_defines("PACE_TLS_" .. codec:upper())
+            add_packages(codec, {public = true})
+        target_end()
+    end
 end
 local proxy = has_config("proxy") or has_config("socks5_gssapi")
 if has_config("dns") or proxy then
@@ -108,12 +98,12 @@ end
 if quic then
     module("quic", {
         files = {"src/quic/native_engine.cpp", "src/quic/transport/*.cpp", "src/quic/native/*.cpp"},
-        deps = {"net", "tls_native"},
+        deps = {"net", "tls"},
         feature = "QUIC",
     })
 end
 local outbound = when(proxy, "proxy")
-local tls = when(has_config("tls"), "tls")
+local tls = when(tls_enabled, "tls")
 local dns = when(has_config("dns"), "dns")
 if has_config("http2") then
     module("http2", {
@@ -141,7 +131,7 @@ if has_config("http1") then
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},
         headers = {"gateway"},
-        deps = join({"net", "http"}, outbound, tls, dns, when(native_tls, "tls_native"),
+        deps = join({"net", "http"}, outbound, tls, dns,
                     when(has_config("http2"), "http2"), when(has_config("http3"), "http3")),
         feature = "HTTP1",
     })
@@ -159,14 +149,14 @@ if has_config("http_client") and (has_config("http1") or has_config("http2") or 
         deps = join({"http", "net"}, when(has_config("http1"), "http1"), when(has_config("http2"), "http2"),
                     when(has_config("http3"), "http3"), dns, tls, outbound), feature = "HTTP_CLIENT"})
 end
-if has_config("dns") and native_tls then
-    local doh_h2 = has_config("http2") and has_config("tls")
+if has_config("dns") and tls_enabled then
+    local doh_h2 = has_config("http2") and tls_enabled
     local doh_h3 = has_config("http3")
     local doq = has_config("quic") or doh_h3
     module("dns_encrypted", {
         files = join({"src/dns_encrypted/dot.cpp"},
                      when(doh_h2 or doh_h3, "src/dns_encrypted/doh.cpp"), when(doq, "src/dns_encrypted/doq.cpp")),
-        deps = join({"dns", "tls_native"}, when(doh_h2, "http2"), when(doh_h3, "http3"), when(doq, "quic")),
+        deps = join({"dns", "tls"}, when(doh_h2, "http2"), when(doh_h3, "http3"), when(doq, "quic")),
         defines = join(when(doh_h2 or doh_h3, "PACE_HAS_DOH"), when(doq, "PACE_HAS_DOQ")),
         private_defines = when(doh_h2, "PACE_DOH_HTTP2"),
         feature = "DNS_ENCRYPTED",

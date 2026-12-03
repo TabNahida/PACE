@@ -98,19 +98,12 @@ bool peer_input(tcp::stream& stream)
     }
 }
 
-task<void> wait_idle(pool_connection& pool, native_socket_type socket, bool writing)
+task<void> wait_idle(pool_connection& pool, native_socket_type socket)
 {
     pool.wake = [&io = pool.io, socket] { io.cancel(socket); };
     try
     {
-        if (writing)
-        {
-            co_await pool.io.wait_ready(socket);
-        }
-        else
-        {
-            co_await pool.io.wait_readable(socket);
-        }
+        co_await pool.io.wait_readable(socket);
     }
     catch (const std::system_error& error)
     {
@@ -131,38 +124,10 @@ task<bool> wait_for_job(pool_connection& pool, tcp::stream& stream)
         {
             co_return true;
         }
-        co_await wait_idle(pool, stream.native_handle(), false);
+        co_await wait_idle(pool, stream.native_handle());
     }
     co_return false;
 }
-
-#ifdef PACE_HAS_TLS
-task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
-{
-    tls::tls_driver driver(stream);
-    std::array<char, 1> byte{};
-    for (;;)
-    {
-        try
-        {
-            driver.progress();
-            if (driver.read(byte))
-            {
-                co_return false;
-            }
-        }
-        catch (const std::system_error&)
-        {
-            co_return false;
-        }
-        if (pool.closing || (!pool.jobs.empty() && driver.drained()))
-        {
-            co_return true;
-        }
-        co_await wait_idle(pool, driver.native_handle(), driver.write_wait());
-    }
-}
-#endif
 
 template <class Transport>
 task<bool> wait_for_tunnel_job(pool_connection& pool, Transport& stream)
@@ -189,6 +154,13 @@ task<bool> wait_for_tunnel_job(pool_connection& pool, Transport& stream)
     }
     co_return false;
 }
+
+#ifdef PACE_HAS_TLS
+task<bool> wait_for_job(pool_connection& pool, tls::stream& stream)
+{
+    return wait_for_tunnel_job(pool, stream);
+}
+#endif
 
 #ifdef PACE_HAS_PROXY
 task<bool> wait_for_job(pool_connection& pool, proxy::stream& stream)
@@ -349,7 +321,7 @@ task<tls::stream> connect_secure(
 #endif
 )
 {
-    std::optional<tls::context> defaults;
+    std::optional<tls::config> defaults;
     if (!options.tls_config)
     {
         defaults.emplace();
@@ -360,7 +332,7 @@ task<tls::stream> connect_secure(
     if (route)
     {
         auto tunnel = co_await route->connect({url.host, url.port});
-        secure.emplace(std::move(tunnel), trust);
+        secure.emplace(std::move(tunnel), trust, std::string_view{}, tls::role::client);
     }
     else
 #endif
@@ -370,13 +342,13 @@ task<tls::stream> connect_secure(
         {
             const tcp::endpoint peer{std::string(address), service->endpoint.port};
             auto socket = co_await tcp::connect(peer, {.context = &io});
-            secure.emplace(std::move(socket), trust);
+            secure.emplace(std::move(socket), trust, tls::role::client);
         }
         else
 #endif
         {
             auto socket = co_await connect_origin(io, url, options);
-            secure.emplace(std::move(socket), trust);
+            secure.emplace(std::move(socket), trust, tls::role::client);
         }
     }
 #ifdef PACE_HAS_HTTP3
@@ -1050,7 +1022,8 @@ task<response> client::fetch(std::string url, request outgoing)
                 if (
                     state_->can_upgrade(target, route)
 #ifdef PACE_HAS_TLS
-                    && (pool->http3 || !state_->options->tls_config || state_->options->tls_config->verifies_peer())
+                    && (pool->http3 || !state_->options->tls_config
+                        || !state_->options->tls_config->insecure_skip_verify)
 #endif
                 )
                 {

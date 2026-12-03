@@ -1,10 +1,10 @@
 #pragma once
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 #include <pace/net/relay.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/tls/ech.hpp>
-#include <pace/tls/native_stream.hpp>
+#include <pace/tls/stream.hpp>
 
 #include <algorithm>
 #include <array>
@@ -156,7 +156,7 @@ task<relay_result> ech_split_access::serve(
     {
         // Skip rejected early data up to a fixed ciphertext budget (RFC 8446 section 4.2.10).
         // A single compatibility ChangeCipherSpec can also precede the second ClientHello.
-        std::size_t budget = 1024 * 1024;
+        std::size_t budget = std::size_t{1024} * 1024;
         bool changed_cipher = false;
         crypto::buffer pending(5);
         for (;;)

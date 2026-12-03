@@ -35,7 +35,7 @@ use port zero and `local_endpoint()` in tests. Tune the backlog explicitly throu
 
 Reuse a `dns::resolver` on its context for concurrent lookups and cancel the outstanding queries with `cancel()`. The default cache belongs to the runtime or standalone context. Use `dns::options` to select servers, retries, the total deadline and the TTL cap. [DNS reference](../reference/dns/README.md).
 
-Reuse a configured `tls::context` across connections rather than loading trust
+Reuse a configured `tls::config` across connections rather than loading trust
 roots for every default `tls::connect`. Configuration freezes on first stream
 construction, on registration as an SNI target or on selection by a ClientHello
 callback. Streams retain shared state, but lazy helpers borrow a custom configuration

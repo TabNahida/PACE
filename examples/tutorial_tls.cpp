@@ -22,7 +22,7 @@ struct completion
     }
 };
 
-pace::task<void> server(pace::tcp::listener& listener, const pace::tls::context& config, completion& done)
+pace::task<void> server(pace::tcp::listener& listener, const pace::tls::config& config, completion& done)
 {
     auto connection = co_await pace::tls::accept(co_await listener.accept(), config);
     co_await pace::write(connection, "Hello over verified TLS!\n");
@@ -32,7 +32,7 @@ pace::task<void> server(pace::tcp::listener& listener, const pace::tls::context&
 
 pace::task<void> client(
     pace::io_context& io,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
     completion& done
 )
@@ -76,16 +76,17 @@ int main(int argc, char** argv)
         const auto fixtures = argc == 2
                                   ? std::filesystem::path(argv[1])
                                   : std::filesystem::path(__FILE__).parent_path().parent_path() / "tests" / "certs";
-        pace::tls::context server_config(pace::tls::role::server), client_config;
+        pace::tls::config server_config, client_config;
         // These checked-in credentials are exclusively for this loopback tutorial.
         // Real servers must provide their own chain/key and real client trust.
-        server_config.use_certificate_chain(
+        pace::tls::use_certificate_chain(
+            server_config,
             (fixtures / "localhost.pem").string(),
             (fixtures / "localhost-key.pem").string()
         );
-        client_config.load_verify_file((fixtures / "ca.pem").string());
-        server_config.set_alpn_protocols({"pace-demo"});
-        client_config.set_alpn_protocols({"pace-demo"});
+        pace::tls::load_verify_file(client_config, (fixtures / "ca.pem").string());
+        server_config.alpn = {"pace-demo"};
+        client_config.alpn = {"pace-demo"};
         pace::io_context io;
         pace::tcp::listener listener(io, {"127.0.0.1", 0});
         completion done{io};

@@ -1,138 +1,169 @@
-// Compile this same source against v0.6.1 without PACE_HAS_NATIVE_TLS for the baseline.
+#include <pace/runtime/run.hpp>
+#include <pace/runtime/task_group.hpp>
 #include <pace/tls.hpp>
+
+#if defined(PACE_BENCH_LIBSSL)
+#include "tls/protocol_driver.hpp"
+#endif
 
 #include <array>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 
 namespace
 {
 using namespace pace;
 using clock_type = std::chrono::steady_clock;
-#ifdef PACE_HAS_NATIVE_TLS
-using config = tls::config;
-#else
-using config = tls::context;
-#endif
 constexpr unsigned iterations = 200;
-constexpr std::size_t bulk = 32u << 20;
+constexpr unsigned bulk_size = 32U * 1024 * 1024;
+constexpr unsigned record_size = 16U * 1024;
 
-struct counted
+enum class operation
 {
-    tcp::stream socket;
-    std::size_t* writes;
+    full,
+    resumed,
+    bulk
+};
 
-    io_context& context() const noexcept
-    {
-        return socket.context();
-    }
+struct parameters
+{
+    const char* certificate;
+    const char* group;
+    const char* cipher;
+    operation mode;
+};
 
-    void close() noexcept
-    {
-        socket.close();
-    }
-#ifdef PACE_HAS_NATIVE_TLS
-    task<std::size_t> read_some(std::span<std::byte> out)
-    {
-        return socket.read_some(out);
-    }
-
-    task<void> write_all(std::span<const std::byte> data)
-    {
-        *writes += data.size();
-        return socket.write_all(data);
-    }
-
-    task<void> shutdown_write()
-    {
-        return socket.shutdown_write();
-    }
+struct settings
+{
+#if defined(PACE_BENCH_LIBSSL)
+    tls::context client{tls::role::client, tls::trust_source::application};
+    tls::context server{tls::role::server};
+    std::unique_ptr<SSL_SESSION, decltype(&SSL_SESSION_free)> ticket{nullptr, SSL_SESSION_free};
 #else
-    task<std::size_t> read_some(std::span<char> out)
-    {
-        return socket.read_some(out);
-    }
-
-    task<void> write_all(std::string_view data)
-    {
-        *writes += data.size();
-        return socket.write_all(data);
-    }
+    tls::config client{.trust = std::make_shared<crypto::trust_store>(false)};
+    tls::config server;
+    std::shared_ptr<const tls::session_ticket> ticket;
 #endif
-};
 
-struct stats
-{
-    std::size_t handshake_bytes = 0;
-    double rate = 0, throughput = 0;
-};
-
-task<void> server(tcp::listener& listener, const config& sc, stats& result)
-{
-    for (unsigned i = 0; i <= iterations; ++i)
+    settings(const std::filesystem::path& directory, const parameters& test)
     {
-        std::size_t sent = 0;
+        const auto chain = (directory / (std::string(test.certificate) + ".pem")).string();
+        const auto key = (directory / (std::string(test.certificate) + "-key.pem")).string();
+        const auto roots = (directory / "ca.pem").string();
+#if defined(PACE_BENCH_LIBSSL)
+        const bool resumption = test.mode == operation::resumed;
+        client.load_verify_file(roots);
+        server.use_certificate_chain(chain, key);
+        tls::tls_driver::benchmark_tls13(client, test.group, test.cipher, resumption);
+        tls::tls_driver::benchmark_tls13(server, test.group, test.cipher, resumption);
+#else
+        tls::load_verify_file(client, roots);
+        tls::use_certificate_chain(server, chain, key);
+        const bool hybrid = std::string_view(test.group) == "X25519MLKEM768";
+        client.version = server.version = tls::protocol_version::tls13;
+        client.hybrid = server.hybrid = hybrid;
+        client.key_exchange_group = server.key_exchange_group =
+            hybrid ? crypto::group::x25519_mlkem768 : crypto::group::x25519;
+        client.tls13_cipher = server.tls13_cipher = std::string_view(test.cipher) == "TLS_AES_128_GCM_SHA256"
+                                                        ? crypto::cipher::aes_128_gcm
+                                                        : crypto::cipher::chacha20_poly1305;
+        if (test.mode == operation::resumed)
+        {
+            server.tickets = std::make_shared<tls::ticket_keys>();
+            client.on_ticket = [this](auto value) { ticket = std::move(value); };
+        }
+#endif
+    }
+
+    tls::stream connect_on(io_context& io)
+    {
+#if !defined(PACE_BENCH_LIBSSL)
+        client.resume = ticket;
+#endif
+        tls::stream result(io, client);
+        result.set_no_delay();
+#if defined(PACE_BENCH_LIBSSL)
+        if (ticket)
+        {
+            tls::tls_driver::benchmark_resume(result, ticket.get());
+        }
+#endif
+        return result;
+    }
+
+    void consume_ticket([[maybe_unused]] tls::stream& stream)
+    {
+#if defined(PACE_BENCH_LIBSSL)
+        ticket.reset(tls::tls_driver::benchmark_ticket(stream));
+#endif
+        if (!ticket)
+        {
+            throw std::runtime_error("TLS peer did not provide a resumable session");
+        }
+    }
+};
+
+bool resumed(const tls::stream& stream)
+{
+#if defined(PACE_BENCH_LIBSSL)
+    return tls::tls_driver::benchmark_resumed(stream);
+#else
+    return stream.resumed();
+#endif
+}
+
+task<void> server(tcp::listener& listener, const settings& config, operation mode)
+{
+    const auto connections = mode == operation::bulk ? 1U : iterations + 1;
+    for (unsigned i = 0; i < connections; ++i)
+    {
         auto socket = co_await listener.accept();
         socket.set_no_delay();
-        counted wire{std::move(socket), &sent};
-#ifdef PACE_HAS_NATIVE_TLS
-        auto stream = tls::native_stream<counted>::server(std::move(wire), sc);
-#else
-        tls::stream stream(std::move(wire), sc);
-#endif
+        tls::stream stream(std::move(socket), config.server);
         co_await stream.handshake();
-        if (i != iterations)
+        if (resumed(stream) != (i != 0 && mode == operation::resumed))
         {
-            result.handshake_bytes += sent;
+            throw std::runtime_error("unexpected server resumption state");
         }
-        else
+        if (mode == operation::bulk)
         {
-            std::array<std::byte, 16384> input;
+            std::array<std::byte, record_size> input{};
             std::size_t total = 0;
-            while (total < bulk)
+            while (total < bulk_size)
             {
                 auto n = co_await stream.read_some(input);
                 if (!n)
                 {
-                    throw std::runtime_error("unexpected benchmark EOF");
+                    throw std::runtime_error("unexpected bulk EOF");
                 }
                 total += n;
             }
         }
-        std::array<std::byte, 1> ack{std::byte{1}};
+        const std::array ack{std::byte{1}};
         co_await stream.write_all(ack);
+        co_await stream.shutdown(std::chrono::seconds(2));
     }
 }
 
-task<void> client(io_context& io, tcp::endpoint endpoint, const config& cc, stats& result)
+task<double> client(io_context& io, tcp::endpoint endpoint, settings& config, operation mode)
 {
-    auto started = clock_type::now();
-    for (unsigned i = 0; i <= iterations; ++i)
+    const auto connections = mode == operation::bulk ? 1U : iterations + 1;
+    clock_type::duration elapsed{};
+    for (unsigned i = 0; i < connections; ++i)
     {
-        std::size_t sent = 0;
-        tcp::stream socket(io);
-        co_await socket.connect(endpoint);
-        socket.set_no_delay();
-        counted wire{std::move(socket), &sent};
-#ifdef PACE_HAS_NATIVE_TLS
-        auto stream = tls::native_stream<counted>::client(std::move(wire), cc, "localhost");
-        co_await stream.handshake();
-#else
-        tls::stream stream(std::move(wire), cc);
-        co_await stream.handshake("localhost");
-#endif
-        if (i != iterations)
+        auto started = clock_type::now();
+        auto stream = config.connect_on(io);
+        co_await stream.connect(endpoint, "localhost");
+        if (resumed(stream) != (i != 0 && mode == operation::resumed))
         {
-            result.handshake_bytes += sent;
+            throw std::runtime_error("unexpected client resumption state");
         }
-        else
+        if (mode == operation::bulk)
         {
             started = clock_type::now();
-            std::array<std::byte, 16384> payload{};
-            for (std::size_t n = 0; n < bulk; n += payload.size())
+            const std::array<std::byte, record_size> payload{};
+            for (unsigned n = 0; n < bulk_size; n += payload.size())
             {
                 co_await stream.write_all(payload);
             }
@@ -140,19 +171,41 @@ task<void> client(io_context& io, tcp::endpoint endpoint, const config& cc, stat
         std::array<std::byte, 1> ack{};
         if (co_await stream.read_some(ack) != 1 || ack[0] != std::byte{1})
         {
-            throw std::runtime_error("benchmark ack");
+            throw std::runtime_error("missing TLS benchmark acknowledgement");
         }
-        auto seconds = std::chrono::duration<double>(clock_type::now() - started).count();
-        if (i + 1 == iterations)
+        if (mode == operation::resumed)
         {
-            result.rate = iterations / seconds;
+            config.consume_ticket(stream);
         }
-        if (i == iterations)
+        if (mode == operation::bulk || i != 0)
         {
-            result.throughput = (bulk / 1048576.) / seconds;
+            elapsed += clock_type::now() - started;
         }
+        co_await stream.shutdown(std::chrono::seconds(2));
     }
-    io.stop();
+    co_return (mode == operation::bulk ? bulk_size / 1048576. : iterations)
+        / std::chrono::duration<double>(elapsed).count();
+}
+
+void measure(const std::filesystem::path& directory, const parameters& test)
+{
+    settings config(directory, test);
+    const double value = pace::run(
+        [&](io_context& io) -> task<double>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            co_return co_await with_task_group(
+                [&](task_group& group) -> task<double>
+                {
+                    (void)group.spawn(server(listener, config, test.mode));
+                    co_return co_await client(io, listener.local_endpoint(), config, test.mode);
+                },
+                {.deadline = deadline::after(std::chrono::seconds(30))}
+            );
+        }
+    );
+    const auto mode = test.mode == operation::bulk ? "bulk" : test.mode == operation::resumed ? "resumed" : "full";
+    std::cout << test.certificate << ',' << test.group << ',' << test.cipher << ',' << mode << ',' << value << '\n';
 }
 } // namespace
 
@@ -165,50 +218,27 @@ int main(int argc, char** argv)
     }
     try
     {
-        std::filesystem::path dir(argv[1]);
-        auto run_case = [&](std::string_view name, const config& cc, const config& sc)
+        constexpr auto aes = "TLS_AES_128_GCM_SHA256";
+        constexpr auto chacha = "TLS_CHACHA20_POLY1305_SHA256";
+        std::cout << "certificate,group,cipher,operation,connections_per_second_or_MiB_per_second\n";
+        for (const auto* certificate : {"localhost", "rsa"})
         {
-            io_context io;
-            tcp::listener listener(io, {"127.0.0.1", 0});
-            stats result;
-            io.spawn(server(listener, sc, result));
-            io.spawn(client(io, listener.local_endpoint(), cc, result));
-            io.run();
-            std::cout << name << "," << result.rate << "," << double(result.handshake_bytes) / iterations << ","
-                      << result.throughput << '\n';
-        };
-        std::cout << "mode,connections_per_second,mean_handshake_wire_bytes,bulk_MiB_per_second\n";
-#ifdef PACE_HAS_NATIVE_TLS
-        auto read = [&](const char* name)
+            for (const auto* group : {"X25519", "X25519MLKEM768"})
+            {
+                for (auto mode : {operation::full, operation::resumed})
+                {
+                    measure(argv[1], {certificate, group, aes, mode});
+                }
+            }
+        }
+        for (const auto* cipher : {aes, chacha})
         {
-            std::ifstream in(dir / name, std::ios::binary);
-            return std::string(std::istreambuf_iterator<char>(in), {});
-        };
-        config cc, sc;
-        auto key = read("localhost-key.pem");
-        sc.identity = std::make_shared<crypto::credentials>(
-            crypto::certificates_from_pem(read("localhost.pem")),
-            crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
-        );
-        auto trust = std::make_shared<crypto::trust_store>(false);
-        trust->add_root(crypto::certificates_from_pem(read("ca.pem")).front());
-        cc.trust = trust;
-        cc.version = sc.version = tls::protocol_version::tls13;
-        cc.hybrid = sc.hybrid = false;
-        run_case("native-x25519", cc, sc);
-        cc.hybrid = sc.hybrid = true;
-        run_case("native-x25519mlkem768", cc, sc);
-#else
-        config cc(tls::role::client, tls::trust_source::application), sc(tls::role::server);
-        cc.load_verify_file((dir / "ca.pem").string());
-        sc.use_certificate_chain((dir / "localhost.pem").string(), (dir / "localhost-key.pem").string());
-        run_case("v0.6.1-default", cc, sc);
-#endif
-        return 0;
+            measure(argv[1], {"localhost", "X25519", cipher, operation::bulk});
+        }
     }
-    catch (const std::exception& e)
+    catch (const std::exception& error)
     {
-        std::cerr << e.what() << '\n';
+        std::cerr << error.what() << '\n';
         return 1;
     }
 }

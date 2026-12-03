@@ -730,13 +730,13 @@ task<stream> connect(tcp::endpoint target, std::string peer_name, proxy::connect
             {std::move(target.address), target.port},
             std::move(options.client.transport)
         );
-        std::optional<context> trust;
+        std::optional<tls::config> trust;
         const auto* config = options.client.tls;
         if (!config)
         {
             config = &trust.emplace();
         }
-        stream secure(std::move(tunnel), *config);
+        stream secure(std::move(tunnel), *config, role::client);
         co_await secure.handshake(std::move(peer_name));
         co_return secure;
     };

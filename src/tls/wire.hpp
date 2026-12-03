@@ -29,6 +29,7 @@ enum class alert_description : std::uint8_t
     internal_error = 80,
     missing_extension = 109,
     unsupported_extension = 110,
+    unrecognized_name = 112,
     certificate_required = 116,
     no_application_protocol = 120,
     ech_required = 121

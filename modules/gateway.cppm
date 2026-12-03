@@ -20,7 +20,7 @@ using ::pace::http::cache_statistics;
 } // namespace pace::http
 #endif
 
-#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_NATIVE_TLS)
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
 export namespace pace::http
 {
 using ::pace::http::ech_backend;

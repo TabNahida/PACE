@@ -1300,7 +1300,7 @@ struct reverse_proxy::implementation
         std::vector<upstream_state> upstreams;
         std::size_t cursor = 0;
 #ifdef PACE_HAS_TLS
-        std::optional<tls::context> tls_http1, tls_http2;
+        std::optional<tls::config> tls_http1, tls_http2;
 #endif
 #ifdef PACE_HAS_HTTP3
         std::optional<tls::config> tls_http3;
@@ -1362,16 +1362,16 @@ struct reverse_proxy::implementation
     }
 
 #ifdef PACE_HAS_TLS
-    const tls::context& trust(worker_state& worker, bool h2) const
+    const tls::config& trust(worker_state& worker, bool h2) const
     {
         auto& settings = h2 ? worker.tls_http2 : worker.tls_http1;
         if (!settings)
         {
-            tls::context configured;
-            configured.set_alpn_protocols({h2 ? "h2" : "http/1.1"});
+            tls::config configured;
+            configured.alpn = {h2 ? "h2" : "http/1.1"};
             if (!options.upstream_ca_file.empty())
             {
-                configured.load_verify_file(options.upstream_ca_file);
+                tls::load_verify_file(configured, options.upstream_ca_file);
             }
             settings.emplace(std::move(configured));
         }
@@ -1430,7 +1430,7 @@ struct reverse_proxy::implementation
 #ifdef PACE_HAS_TLS
             if (dest.secure)
             {
-                tls::stream secure(std::move(stream), trust(worker, false));
+                tls::stream secure(std::move(stream), trust(worker, false), tls::role::client);
                 co_await secure.handshake(dest.host);
                 transport->secure = std::make_unique<secure_client>(std::move(secure), bounds);
             }
@@ -1566,7 +1566,7 @@ struct reverse_proxy::implementation
 #ifdef PACE_HAS_TLS
         if (dest.secure)
         {
-            tls::stream secure(std::move(stream), trust(worker, false));
+            tls::stream secure(std::move(stream), trust(worker, false), tls::role::client);
             co_await secure.handshake(dest.host);
             co_return co_await request_switch(std::move(secure), req, change, bounds, informational);
         }
@@ -1623,7 +1623,7 @@ struct reverse_proxy::implementation
 #ifdef PACE_HAS_TLS
             if (dest.secure)
             {
-                tls::stream secure(std::move(stream), trust(worker, true));
+                tls::stream secure(std::move(stream), trust(worker, true), tls::role::client);
                 co_await secure.handshake(dest.host);
                 if (secure.selected_protocol() != "h2")
                 {

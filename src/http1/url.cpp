@@ -29,7 +29,7 @@ task<response> send_url(
     client_options options
 #ifdef PACE_HAS_TLS
     ,
-    const tls::context* configuration = nullptr
+    const tls::config* configuration = nullptr
 #endif
 )
 {
@@ -54,11 +54,11 @@ task<response> send_url(
     }
     if (destination.secure)
     {
-        std::optional<tls::context> defaults;
+        std::optional<tls::config> defaults;
         if (!configuration)
         {
             defaults.emplace();
-            defaults->set_alpn_protocols({"http/1.1"});
+            defaults->alpn = {"http/1.1"};
             configuration = &*defaults;
         }
 #ifdef PACE_HAS_PROXY
@@ -74,7 +74,7 @@ task<response> send_url(
             co_return co_await connection.send(std::move(outgoing));
         }
 #endif
-        tls::stream transport(co_await connect_url(io, destination), *configuration);
+        tls::stream transport(co_await connect_url(io, destination), *configuration, tls::role::client);
 #ifdef PACE_HAS_HTTP2
         if (options.auto_upgrade_http2)
         {
@@ -193,7 +193,7 @@ task<response> async_post(std::string url, std::string body, std::string type, l
 #ifdef PACE_HAS_TLS
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     limits bounds,
@@ -205,7 +205,7 @@ task<response> async_fetch(
 
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     limits bounds,
     client_options options
@@ -222,7 +222,7 @@ response fetch(std::string url, request outgoing, blocking_options wait, limits 
 
 #ifdef PACE_HAS_TLS
 response fetch(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     blocking_options wait,

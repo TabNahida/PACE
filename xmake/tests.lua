@@ -1,5 +1,5 @@
 local quic = has_config("quic") or has_config("http3")
-local native_tls = has_config("native_tls") or quic
+local tls_enabled = has_config("tls") or quic
 option("tests", {default = true, showmenu = true, description = "Build correctness tests"})
 
 -- Paths stay anchored to PACE when included by another project.
@@ -49,11 +49,11 @@ if has_config("tests") then
         table.insert(test_names, "http_services")
     end
     if has_config("websocket") then table.insert(test_names, "websocket") end
-    if native_tls then
+    if tls_enabled then
         table.insert(test_names, "crypto")
         table.insert(test_names, "native")
     end
-    if has_config("tls") then table.insert(test_names, "tls") end
+    if tls_enabled then table.insert(test_names, "tls") end
     if has_config("http2") then table.insert(test_names, "http2") end
     if has_config("dns") then table.insert(test_names, "dns") end
     if has_config("quic") or has_config("http3") then table.insert(test_names, "quic") end
@@ -79,6 +79,9 @@ if has_config("tests") then
             if name == "proxy" then
                 add_files(path.join(pace_root, "tests/proxy/connect_udp_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))
+            end
+            if name == "native" then
+                add_packages(get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3")
             end
             use_doctest()
             add_deps("pace")
@@ -131,19 +134,19 @@ if has_config("tests") then
         target("pace_dns_client")
             set_kind("binary")
             add_files(path.join(pace_root, "tests/interop/dns_client.cpp"))
-            add_deps(native_tls and "pace_dns_encrypted" or "pace_dns")
+            add_deps(tls_enabled and "pace_dns_encrypted" or "pace_dns")
         target_end()
     end
-    if native_tls then
+    if tls_enabled then
         target("pace_native_tls_client")
             set_kind("binary")
             add_files(path.join(pace_root, "tests/interop/native_tls_client.cpp"))
-            add_deps("pace_tls_native")
+            add_deps("pace_tls")
         target_end()
         target("pace_bogo_shim")
             set_kind("binary")
             add_files(path.join(pace_root, "tests/interop/bogo_shim.cpp"))
-            add_deps("pace_tls_native")
+            add_deps("pace_tls")
         target_end()
     end
     if has_config("http2") then

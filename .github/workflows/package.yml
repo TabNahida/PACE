@@ -18,10 +18,10 @@ jobs:
       matrix:
         include:
           - {id: linux-default, os: ubuntu-24.04, configs: ''}
-          - {id: linux-openssl, os: ubuntu-24.04, configs: 'proxy=true,tls=true,native_tls=true,dns=true,http2=true,http3=true'}
+          - {id: linux-openssl, os: ubuntu-24.04, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
           - {id: linux-modules, os: ubuntu-24.04, toolchain: clang, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,modules=true'}
           - {id: macos-aws-lc, os: macos-15, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true,crypto=aws-lc'}
-          - {id: windows-openssl, os: windows-2025, configs: 'proxy=true,tls=true,native_tls=true,dns=true,http2=true,http3=true'}
+          - {id: windows-openssl, os: windows-2025, configs: 'proxy=true,tls=true,dns=true,http2=true,http3=true'}
     env:
       PACE_PACKAGE_SOURCEDIR: ${{ github.workspace }}
       PACE_PACKAGE_CONFIGS: ${{ matrix.configs }}

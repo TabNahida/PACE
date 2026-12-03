@@ -515,7 +515,7 @@ std::string cert(const char* name)
 
 pace::task<void> secure_server(
     std::shared_ptr<pace::tcp::listener> listener,
-    std::shared_ptr<pace::tls::context> configuration
+    std::shared_ptr<pace::tls::config> configuration
 )
 {
     co_await pace::http::serve(*listener, *configuration, route);
@@ -523,14 +523,14 @@ pace::task<void> secure_server(
 
 pace::task<void> https_exchange(pace::io_context& io)
 {
-    auto configuration = std::make_shared<pace::tls::context>(pace::tls::role::server);
-    configuration->use_certificate_chain(cert("localhost.pem"), cert("localhost-key.pem"));
-    configuration->set_alpn_protocols({"http/1.1"});
+    auto configuration = std::make_shared<pace::tls::config>();
+    pace::tls::use_certificate_chain(*configuration, cert("localhost.pem"), cert("localhost-key.pem"));
+    configuration->alpn = {"http/1.1"};
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
     io.spawn(secure_server(listener, configuration));
-    pace::tls::context trusted;
-    trusted.load_verify_file(cert("ca.pem"));
-    trusted.set_alpn_protocols({"http/1.1"});
+    pace::tls::config trusted;
+    pace::tls::load_verify_file(trusted, cert("ca.pem"));
+    trusted.alpn = {"http/1.1"};
     const auto result = co_await pace::http::async_get(io, trusted, listener->local_endpoint(), "localhost", "/chunks");
     require(
         result.body == "chunk response" && result.chunked && result.trailers.size() == 1,
@@ -562,14 +562,14 @@ pace::task<void> https_exchange(pace::io_context& io)
     const auto again = co_await pace::http::async_get(io, trusted, listener->local_endpoint(), "localhost", "/again");
     require(again.body == "/again", "HTTPS handshake failure killed serving");
 
-    auto h2_configuration = std::make_shared<pace::tls::context>(pace::tls::role::server);
-    h2_configuration->use_certificate_chain(cert("localhost.pem"), cert("localhost-key.pem"));
-    h2_configuration->set_alpn_protocols({"h2"});
+    auto h2_configuration = std::make_shared<pace::tls::config>();
+    pace::tls::use_certificate_chain(*h2_configuration, cert("localhost.pem"), cert("localhost-key.pem"));
+    h2_configuration->alpn = {"h2"};
     auto h2_listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
     io.spawn(secure_server(h2_listener, h2_configuration));
-    pace::tls::context wrong_protocol;
-    wrong_protocol.load_verify_file(cert("ca.pem"));
-    wrong_protocol.set_alpn_protocols({"h2"});
+    pace::tls::config wrong_protocol;
+    pace::tls::load_verify_file(wrong_protocol, cert("ca.pem"));
+    wrong_protocol.alpn = {"h2"};
     rejected = false;
     try
     {
@@ -741,8 +741,8 @@ struct http_fixture
     std::shared_ptr<pace::tcp::listener> listener;
     std::shared_ptr<producer_state> state = std::make_shared<producer_state>();
 #ifdef PACE_HAS_TLS
-    std::shared_ptr<pace::tls::context> configuration;
-    std::shared_ptr<pace::tls::context> trust;
+    std::shared_ptr<pace::tls::config> configuration;
+    std::shared_ptr<pace::tls::config> trust;
 #endif
 };
 
@@ -778,12 +778,12 @@ http_fixture start_admitted_server(
 #ifdef PACE_HAS_TLS
     if constexpr (std::is_same_v<Transport, pace::tls::stream>)
     {
-        result.configuration = std::make_shared<pace::tls::context>(pace::tls::role::server);
-        result.configuration->use_certificate_chain(cert("localhost.pem"), cert("localhost-key.pem"));
-        result.configuration->set_alpn_protocols({"http/1.1"});
-        result.trust = std::make_shared<pace::tls::context>();
-        result.trust->load_verify_file(cert("ca.pem"));
-        result.trust->set_alpn_protocols({"http/1.1"});
+        result.configuration = std::make_shared<pace::tls::config>();
+        pace::tls::use_certificate_chain(*result.configuration, cert("localhost.pem"), cert("localhost-key.pem"));
+        result.configuration->alpn = {"http/1.1"};
+        result.trust = std::make_shared<pace::tls::config>();
+        pace::tls::load_verify_file(*result.trust, cert("ca.pem"));
+        result.trust->alpn = {"http/1.1"};
     }
 #endif
     pace::http::server_options options;
@@ -857,11 +857,12 @@ http_fixture close_fixture(pace::io_context& io)
 #ifdef PACE_HAS_TLS
     if constexpr (std::is_same_v<Transport, pace::tls::stream>)
     {
-        result.configuration = std::make_shared<pace::tls::context>(pace::tls::role::server);
-        result.configuration->use_certificate_chain(cert("localhost.pem"), cert("localhost-key.pem"));
-        result.trust =
-            std::make_shared<pace::tls::context>(pace::tls::role::client, pace::tls::trust_source::application);
-        result.trust->load_verify_file(cert("ca.pem"));
+        result.configuration = std::make_shared<pace::tls::config>();
+        pace::tls::use_certificate_chain(*result.configuration, cert("localhost.pem"), cert("localhost-key.pem"));
+        result.trust = std::make_shared<pace::tls::config>(
+            pace::tls::config{.trust = std::make_shared<pace::crypto::trust_store>(false)}
+        );
+        pace::tls::load_verify_file(*result.trust, cert("ca.pem"));
     }
 #endif
     return result;

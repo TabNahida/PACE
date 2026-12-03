@@ -394,7 +394,7 @@ Configure `gateway_options::tls` with a borrowed server context offering `h2` an
 Cleartext HTTP/2 uses the prior-knowledge preface. The gateway passes all classified bytes to the protocol
 engine. The absolute `accept_timeout` covers PROXY parsing, classification, the TLS handshake and the first
 HTTP request head. A shorter PROXY deadline takes precedence. Later HTTP/1 requests use the configured
-HTTP/1 timeouts. The TLS context and listener must outlive the serve task.
+HTTP/1 timeouts. The TLS configuration and listener must outlive the serve task.
 
 With `proxy = true`, pass `proxy::server_options` as a fourth argument and optionally pass an authentication
 policy such as `proxy::authentication<proxy::gss_method>`. A first byte of `0x05` selects SOCKS5 and `0x16`
@@ -404,14 +404,14 @@ whole shared listener. Non-loopback listeners require authentication, an access 
 
 ## Split-mode ECH
 
-With `native_tls = true`, configure `gateway_options::ech` with ECH keys and `ech_backend` entries. The
+With `tls = true`, configure `gateway_options::ech` with ECH keys and `ech_backend` entries. The
 frontend matches the decrypted inner SNI, or the outer SNI if decryption fails, at effective port 443.
 The separate backend table shares HTTP virtual-host matching rules, including case normalization, wildcard
 suffixes, exact-match precedence and optional port matching. An empty pattern supplies a default backend.
 Connections with no matching backend are closed.
 
 Each entry supplies a numeric TCP endpoint and optionally a PROXY header version. Use the endpoint of a
-local or remote TLS listener. For a PACE HTTP/1.1 backend, configure `gateway_options::native_tls` with a
+local or remote TLS listener. For a PACE HTTP/1.1 backend, configure `gateway_options::tls` with a
 borrowed `tls::config`. A backend receiving ClientHelloInner uses `ech_backend = true` and accepts
 connections only from the trusted frontend. Route the public name to a TLS backend that serves its
 certificate and publishes retry configs. The accept deadline bounds the backend's first handshake bytes,

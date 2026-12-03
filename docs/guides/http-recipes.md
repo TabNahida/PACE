@@ -62,8 +62,8 @@ Enable `tls = true`. The shape of the HTTP call is the same; add a TLS
 configuration and the peer name to verify:
 
 ```cpp
-pace::tls::context trust; // OpenSSL default trust paths and peer verification.
-trust.load_verify_file("my-ca.pem"); // Optional private CA or explicit CA bundle.
+pace::tls::config trust; // Platform trust roots and peer verification.
+pace::tls::load_verify_file(trust, "my-ca.pem"); // Optional private CA or explicit CA bundle.
 auto response = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443},
                                        "localhost", "/health");
 ```
@@ -77,9 +77,9 @@ needs an explicit CA file.
 For an HTTPS server, configure a certificate chain and private key before accepting:
 
 ```cpp
-pace::tls::context security(pace::tls::role::server);
-security.use_certificate_chain("server-chain.pem", "server-key.pem");
-security.set_alpn_protocols({"http/1.1"});
+pace::tls::config security;
+pace::tls::use_certificate_chain(security, "server-chain.pem", "server-key.pem");
+security.alpn = {"http/1.1"};
 pace::tcp::listener listener(io, {"127.0.0.1", 8443});
 io.spawn(pace::http::serve(listener, security, route));
 io.run();

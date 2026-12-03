@@ -1,4 +1,4 @@
-<!-- source-hash: 43ae19068989 -->
+<!-- source-hash: 0317e517f348 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -25,8 +25,7 @@ target("app")
 | `http_client` | `true` | 启用任一 HTTP 协议时提供统一的 URL API 和按源复用的客户端 |
 | `http1` | `true` | HTTP/1.0 与 HTTP/1.1、`http::app` 和网关服务 |
 | `websocket` | `true` | WebSocket |
-| `tls` | `false` | TLS 流；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
-| `native_tls` | `false` | PACE 自研 TLS 1.2/1.3 与 ECH；同时启用 `dns` 时提供 DNS over TLS |
+| `tls` | `false` | PACE TLS 1.2/1.3 和 ECH；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `dns` | `false` | 自研异步 DNS；URL 客户端随之支持主机名解析 |
 | `proxy` | `false` | SOCKS5 服务端与出站代理链，自动启用 DNS |
 | `socks5_gssapi` | `false` | 启用代理及系统 Kerberos GSS-API / SSPI |
@@ -47,10 +46,10 @@ target("app")
 
 本页其余部分介绍从源码检出构建 PACE：开发 PACE 本身，以及它的测试、示例和基准测试。
 
-加密 DNS 需要 `dns = true` 和自研 TLS，后者可由 `native_tls = true` 或 QUIC 启用。
+加密 DNS 需要 `dns = true` 和自研 TLS，后者可由 `tls = true` 或 QUIC 启用。
 DoH 还需要 `http2 = true, tls = true` 或 `http3 = true`（`PACE_HAS_DOH`），DoQ 还需要 QUIC（`PACE_HAS_DOQ`）。
 同时编译 HTTP/3 和 TCP TLS 时，统一客户端支持 HTTP/3 发现。启用 `dns = true` 可通过 HTTPS 记录发现
-HTTP/3 和 TCP 路径。原生 QUIC TLS 可以继承受支持的 TCP TLS 策略，并应用 DNS 提供的 ECH。
+HTTP/3 和 TCP 路径。TCP TLS 与 QUIC 共用 `tls::config`。HTTP/3 可以应用 DNS 提供的 ECH 配置。
 所有可用绑定都提供 ECH 时，连接需使用兼容的传输。若同时编译 HTTP/3 和 HTTP/2，DoH 可让 HTTP/3
 与基于 TLS 的 HTTP/2 竞速。DoH 使用客户端证书时需要 HTTP/2。参见 [DNS](dns/README.zh.md) 和
 [客户端](http/clients.zh.md)参考。
@@ -88,8 +87,7 @@ xmake test -v
 | `--http_client=y/n` | `y` | 构建统一 HTTP 客户端 |
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
-| `--tls=y/n` | `n` | 基于 OpenSSL 的 TLS 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
-| `--native_tls=y/n` | `n` | 原生 TLS 1.2/1.3（`pace_tls_native`）；与 `--dns=y` 同时启用时提供 DNS over TLS |
+| `--tls=y/n` | `n` | PACE TLS 1.2/1.3、ECH 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
 | `--quic=y/n` | `n` | QUIC（`pace_quic`），启用 PACE TLS |
 | `--http2=y/n` | `n` | HTTP/2（`pace_http2`）；HTTPS 还需要 `--tls=y` |
@@ -103,7 +101,7 @@ xmake test -v
 | `--header_check=y/n` | `n` | 单独编译每个公共头文件 |
 
 每个启用的模块会为依赖它的目标定义 `PACE_HAS_<MODULE>`，如 `PACE_HAS_QUIC`、`PACE_HAS_HTTP2` 和
-`PACE_HAS_HTTP3`。`--quic=y` 或 `--http3=y` 会启用 PACE TLS 1.3，使用 `--crypto` 指定的 OpenSSL 或
+`PACE_HAS_HTTP3`。`--quic=y` 或 `--http3=y` 会启用 PACE TLS，使用 `--crypto` 指定的 OpenSSL 或
 AWS-LC。启用 DNS 和 PACE TLS 时会提供 `PACE_HAS_DNS_ENCRYPTED`。
 参见[平台支持](platform-support.zh.md)和 [DNS over TLS 参考](dns/README.zh.md#dns-over-tls)。
 
@@ -125,7 +123,7 @@ xmake f -c -m release --tls=y --dns=y --quic=y --http2=y --http3=y -y
 
 | 包 | 版本 | 使用者 |
 |:--|:--|:--|
-| OpenSSL、AWS-LC | 3.5.7、5.12.0 | `tls` 和 PACE TLS 的密码学提供方，由 `crypto` 选择 |
+| OpenSSL、AWS-LC | 3.5.7、5.12.0 | 提供 PACE TLS 的密码学原语和 X.509，由 `crypto` 选择 |
 | liburing | 2.12 | Linux 上的 `--uring` |
 | doctest | 2.5.3 | `--tests`（仅测试程序） |
 | Asio、libuv | 1.34.2、1.52.1 | `--benchmarks`（仅对比基准测试） |
@@ -141,10 +139,11 @@ Windows ARM64 使用仓库内的 OpenSSL 包定义。参见 [Windows ARM64 OpenS
 | `pace_runtime` | static | 任务、`io_context`、定时器、取消、结构化并发、工作线程 | — | `--uring` 时为 liburing |
 | `pace_net` | static | TCP、UDP、地址、流辅助函数 | `pace_runtime` | — |
 | `pace_http` | header-only | HTTP 消息与路由器 | `pace_runtime` | — |
-| `pace_tls` | static | TLS 流 | `pace_net` | OpenSSL |
+| `pace_crypto` | static | 密码学原语与 X.509 | — | OpenSSL 或 AWS-LC 的 libcrypto |
+| `pace_tls` | static | TLS 记录层、握手和流 | `pace_net`、`pace_crypto` | — |
 | `pace_dns` | static | DNS 解析器 | `pace_net` | — |
-| `pace_dns_encrypted` | static | DoT、DoH 和 DoQ 客户端 | `pace_dns`、`pace_tls_native`，以及已启用的 HTTP/2 + TLS、HTTP/3 或 QUIC 传输 | — |
-| `pace_quic` | static | QUIC | `pace_net`、`pace_tls_native` | — |
+| `pace_dns_encrypted` | static | DoT、DoH 和 DoQ 客户端 | `pace_dns`、`pace_tls`，以及已启用的 HTTP/2 + TLS、HTTP/3 或 QUIC 传输 | — |
+| `pace_quic` | static | QUIC | `pace_net`、`pace_tls` | — |
 | `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | — |

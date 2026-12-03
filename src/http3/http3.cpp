@@ -1755,7 +1755,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 auto request = std::move(found->second.request);
                 found->second.request.method = request.method;
                 progress = true;
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
                 // RFC 8470: 0-RTT can be replayed, so only safe methods may act on it. Handlers and
                 // gateways see early requests through request.early_data, as on HTTP/1.
                 if (auto transport = state.transports.find(id); transport != state.transports.end())

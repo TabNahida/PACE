@@ -1,4 +1,4 @@
-<!-- source-hash: 95af63abdacf -->
+<!-- source-hash: 1fde280427ea -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -74,7 +74,7 @@ Unix 从 `/etc/resolv.conf` 读取 `nameserver`、`search`/`domain`，以及 `nd
 
 ## DNS over TLS
 
-启用 `dns = true` 和 PACE TLS 即可构建加密传输。可通过 `native_tls = true`、`quic = true` 或
+启用 `dns = true` 和 PACE TLS 即可构建加密传输。可通过 `tls = true`、`quic = true` 或
 `http3 = true` 启用 PACE TLS。在 `options.servers` 中填写上游的数字地址，
 多个地址用逗号分隔。TLS 认证名省略末尾的点，例如 `resolver.example`。DoT 默认端口为 853。自定义 DoT 端口须与明文端口和 53 端口分开。
 见 [RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)。
@@ -112,10 +112,8 @@ HTTP/3 建连与 HTTP/2 TLS 握手在同一次尝试的预算内竞速。HTTP/3 
 并受查询截止时间约束。建连时取消查询，连接池不会保留尚未就绪的连接。
 如果对端明确拒绝尚未处理的请求，解析器可在本次尝试的时限内通过新连接重发一次同一查询。
 
-HTTP/2 的 TLS 适配器支持信任库、证书固定、验证回调、带私钥的客户端证书、TLS 版本选择、混合密钥交换和密钥日志。
-配置客户端身份或 TLS 1.2 时使用 HTTP/2。若编译了 HTTP/2，构造 DoH 传输时会拒绝 ECH、固定密钥交换组或
-TLS 1.3 加密套件、记录大小限制、OCSP 请求及自定义会话恢复设置。仅编译 HTTP/3 时支持 ECH，
-并要求使用 TLS 1.3 进行服务端认证。
+HTTP/2 传输直接使用 `tls::config`，支持 ECH、TLS 版本与组选择、OCSP、客户端证书和票据设置。
+配置客户端身份或 TLS 1.2 时使用 HTTP/2。仅编译 HTTP/3 时需要 TLS 1.3 和服务端认证。
 
 正负缓存的寿命受 HTTP `max-age`（若有）限制，并扣除 `Age`。`no-store` 和 `no-cache` 禁止复用。
 [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484)、[RFC 8467](https://www.rfc-editor.org/rfc/rfc8467)

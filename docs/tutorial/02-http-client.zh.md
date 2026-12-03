@@ -1,4 +1,4 @@
-<!-- source-hash: 67178fd5d3c5 -->
+<!-- source-hash: 684730422883 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -87,7 +87,9 @@ add_requires("pace", {configs = {dns = true, tls = true}})
 auto reply = pace::http::get("https://example.com/");
 ```
 
-HTTPS 用 OpenSSL 的默认信任库校验服务器证书，并检查证书是否与 URL 中的主机匹配。如果这个信任库为空，校验会以 `unable to get local issuer certificate` 失败；在 macOS 上使用 xmake 构建的 OpenSSL 时就是这种情况。此时可以把环境变量 `SSL_CERT_FILE` 指向一个 CA 证书包（例如 `/etc/ssl/cert.pem`），或者自己加载证书包。要信任你自己的 CA，在 URL 之前传入一个 `tls::context`：`pace::http::get(trust, url)`。[第 10 章](10-tls-and-dns.zh.md)会构造这样的 context 和一个本地 TLS 对端。
+HTTPS 使用系统信任根验证服务器证书，并核对 URL 中的主机名。若要添加私有 CA，请设置
+`tls::config` 并在 URL 之前传入，例如 `pace::http::get(trust, url)`。
+[第 10 章](10-tls-and-dns.zh.md)介绍如何配置私有 CA 和本地 TLS 对端。
 
 ## 一次调用完成 TCP 和 UDP
 

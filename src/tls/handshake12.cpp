@@ -2,6 +2,7 @@
 
 #include "crypto/cleanse.hpp"
 #include "crypto/provider_access.hpp"
+#include "tls/configuration.hpp"
 #include "tls/resumption.hpp"
 
 #include <utility>
@@ -74,7 +75,7 @@ struct handshake12::implementation
 {
     config configuration;
     bool client;
-    std::string peer_name, selected_alpn;
+    std::string peer_name, selected_alpn, sni;
     step state;
     std::array<std::uint8_t, 32> client_random{}, server_random{};
     const suite12* suite{};
@@ -108,13 +109,15 @@ struct handshake12::implementation
         }
         if (client)
         {
-            if (peer_name.empty() || peer_name.size() > 253 || peer_name.find('\0') != std::string::npos)
+            if ((peer_name.empty() && peer_name_required(configuration)) || peer_name.size() > 253
+                || peer_name.find('\0') != std::string::npos)
             {
                 throw std::invalid_argument("TLS client requires a peer identity");
             }
+            sni = client_sni(configuration, peer_name);
             prepare_verification(configuration);
         }
-        else if (!configuration.identity && !configuration.select_identity)
+        else if (!configuration.identity && !configuration.select_identity && configuration.server_names.empty())
         {
             throw std::invalid_argument("TLS server requires credentials");
         }
@@ -309,11 +312,11 @@ struct handshake12::implementation
         }
         offer_record_limit(ext, std::min<std::uint16_t>(16384, configuration.record_size_limit));
         extension(ext, 11, buffer{1, 0});
-        if (!ip_address(peer_name))
+        if (!sni.empty())
         {
             buffer name{0};
             buffer names;
-            vector(name, 2, text(peer_name));
+            vector(name, 2, text(sni));
             vector(names, 2, name);
             extension(ext, 0, names);
         }
@@ -351,7 +354,6 @@ struct handshake12::implementation
             reject("TLS compression unsupported");
         }
         bytes offered_ticket;
-        std::string sni;
         bool ems = false;
         bool secure_renegotiation = contains(suites, 0x00ff);
         bool point_formats = false;
@@ -382,7 +384,7 @@ struct handshake12::implementation
                         offered_ticket = v;
                         return;
                     case 0:
-                        sni = server_name(v);
+                        sni = tls::server_name(v);
                         return;
                     case 23:
                         ems = true;
@@ -422,6 +424,21 @@ struct handshake12::implementation
                 ext.end();
             }
         );
+        if (const auto* selected = select_server_name(configuration, sni))
+        {
+            auto next = *selected;
+            if (next.version == protocol_version::tls13)
+            {
+                reject("TLS virtual host requires TLS 1.3", wire::alert_description::protocol_version);
+            }
+            next.record_size_limit = configuration.record_size_limit;
+            if (next.require_client_certificate)
+            {
+                prepare_verification(next);
+                next.tickets.reset();
+            }
+            configuration = std::move(next);
+        }
         if (!ems || !secure_renegotiation)
         {
             reject("TLS 1.2 requires EMS and secure renegotiation indication");
@@ -447,6 +464,10 @@ struct handshake12::implementation
             {
                 reject("TLS identity selection rejected ClientHello");
             }
+        }
+        if (!configuration.identity)
+        {
+            reject("TLS server has no credentials for this name", wire::alert_description::handshake_failure);
         }
         for (const auto& candidate : suites12)
         {
@@ -646,7 +667,7 @@ struct handshake12::implementation
                         ticket_promised = true;
                         break;
                     case 0:
-                        if (ip_address(peer_name))
+                        if (sni.empty())
                         {
                             reject("unsolicited TLS SNI", wire::alert_description::unsupported_extension);
                         }
@@ -1013,6 +1034,16 @@ buffer handshake12::encode(content_type type, bytes payload)
 std::string_view handshake12::alpn() const noexcept
 {
     return impl_->selected_alpn;
+}
+
+std::string_view handshake12::server_name() const noexcept
+{
+    return impl_->sni;
+}
+
+bool handshake12::peer_verified() const noexcept
+{
+    return connected() && !impl_->configuration.insecure_skip_verify && !peer_certificates().empty();
 }
 
 const crypto::certificate_chain& handshake12::peer_certificates() const noexcept

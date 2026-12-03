@@ -1,0 +1,181 @@
+#include "tls/configuration.hpp"
+#include "tls/handshake_fields.hpp"
+
+namespace pace::tls
+{
+namespace
+{
+std::string dns_name(std::string_view value)
+{
+    if (value.ends_with('.'))
+    {
+        value.remove_suffix(1);
+    }
+    if (value.empty() || value.size() > 253)
+    {
+        throw std::invalid_argument("TLS SNI requires an ASCII DNS name");
+    }
+    std::string result(value);
+    std::size_t label = 0;
+    char previous = '\0';
+    for (auto& c : result)
+    {
+        if (c >= 'A' && c <= 'Z')
+        {
+            c = static_cast<char>(c + ('a' - 'A'));
+        }
+        if (c == '.')
+        {
+            if (label == 0 || label > 63 || previous == '-')
+            {
+                throw std::invalid_argument("invalid TLS SNI DNS label");
+            }
+            label = 0;
+        }
+        else
+        {
+            if (((c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-') || (label == 0 && c == '-'))
+            {
+                throw std::invalid_argument("invalid TLS SNI DNS name");
+            }
+            ++label;
+        }
+        previous = c;
+    }
+    if (label == 0 || label > 63 || result.back() == '-' || wire::ip_address(result))
+    {
+        throw std::invalid_argument("TLS SNI requires a DNS name, not an IP address");
+    }
+    return result;
+}
+
+const crypto::trust_store& roots(const config& configuration)
+{
+    return configuration.trust ? *configuration.trust : *crypto::trust_store::system_default();
+}
+} // namespace
+
+void add_server_name(config& configuration, std::string_view name, const config& selected)
+{
+    const bool wildcard = name.starts_with("*.");
+    std::string key = dns_name(wildcard ? name.substr(2) : name);
+    if (wildcard)
+    {
+        key.insert(0, "*.");
+    }
+    if (&configuration == &selected || !selected.server_names.empty())
+    {
+        throw std::invalid_argument("TLS virtual hosts must not contain SNI mappings");
+    }
+    if (!configuration.server_names.try_emplace(std::move(key), std::make_shared<const config>(selected)).second)
+    {
+        throw std::invalid_argument("duplicate TLS server name");
+    }
+}
+
+const config* select_server_name(const config& configuration, std::string_view name)
+{
+    if (!name.empty() && !configuration.server_names.empty())
+    {
+        std::string normalized;
+        try
+        {
+            normalized = dns_name(name);
+        }
+        catch (const std::invalid_argument&)
+        {
+            wire::reject("invalid TLS SNI name", wire::alert_description::unrecognized_name);
+        }
+        const auto& hosts = configuration.server_names;
+        auto selected = hosts.find(normalized);
+        for (auto dot = normalized.find('.'); selected == hosts.end() && dot != std::string::npos;
+             dot = normalized.find('.', dot + 1))
+        {
+            selected = hosts.find("*" + normalized.substr(dot));
+        }
+        if (selected != hosts.end())
+        {
+            return selected->second.get();
+        }
+    }
+    if ((name.empty() ? configuration.missing_sni : configuration.unknown_sni) == sni_policy::reject)
+    {
+        wire::reject("unrecognized TLS SNI name", wire::alert_description::unrecognized_name);
+    }
+    return nullptr;
+}
+
+std::string_view client_sni(const config& configuration, const std::string& peer_name)
+{
+    if (configuration.server_name)
+    {
+        if (!configuration.server_name->empty())
+        {
+            (void)dns_name(*configuration.server_name);
+        }
+        return *configuration.server_name;
+    }
+    return !peer_name.empty() && wire::ip_address(peer_name) ? std::string_view{} : peer_name;
+}
+
+bool peer_name_required(const config& configuration) noexcept
+{
+    return !configuration.insecure_skip_verify && !configuration.verify_peer && !configuration.certificate_pin
+           && !configuration.spki_pin;
+}
+
+void load_verify_file(config& configuration, const std::string& path)
+{
+    if (path.empty() || path.find('\0') != std::string::npos)
+    {
+        throw std::invalid_argument("TLS PEM path must be nonempty without NUL bytes");
+    }
+    configuration.trust = roots(configuration).with_roots_from_pem_file(path);
+}
+
+void load_verify_pem(config& configuration, std::string_view pem)
+{
+    crypto::certificate_chain certificates;
+    try
+    {
+        certificates = crypto::certificates_from_pem(pem);
+    }
+    catch (const std::runtime_error& error)
+    {
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), error.what());
+    }
+    configuration.trust = roots(configuration).with_roots(certificates);
+}
+
+void use_certificate_chain(config& configuration, const std::string& chain, const std::string& key)
+{
+    configuration.identity = crypto::credentials::from_pem_files(chain, key);
+}
+
+client_hello_action client_hello_action::proceed() noexcept
+{
+    return {};
+}
+
+client_hello_action client_hello_action::select(const config& configuration)
+{
+    client_hello_action result;
+    result.kind_ = kind::select;
+    result.configuration_ = std::make_shared<const config>(configuration);
+    return result;
+}
+
+client_hello_action client_hello_action::reject() noexcept
+{
+    client_hello_action result;
+    result.kind_ = kind::reject;
+    return result;
+}
+
+client_hello_action client_hello_action::handoff() noexcept
+{
+    client_hello_action result;
+    result.kind_ = kind::handoff;
+    return result;
+}
+} // namespace pace::tls

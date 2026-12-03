@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Use PACE TLS 1.2 and 1.3 for TCP and QUIC. Configure both with `tls::config` and use `tls::stream`
+  on TCP and other byte streams. Remove `tls::context`, `tls::native_stream`, `native_tls` and libssl
+  linkage from PACE libraries and packages.
+- Use `gateway_options::tls` for local TLS termination, including shared-mode ECH and split-mode ECH backends.
+- Apply DoH TLS settings directly to the shared TLS configuration, including client certificates.
+
 - Build QUIC, HTTP/2 and HTTP/3 with PACE's own engines. Remove the backend selection options and the ngtcp2,
   OpenSSL QUIC, nghttp2 and nghttp3 engines. QUIC and HTTP/3 enable PACE TLS 1.3 automatically.
 - Configure QUIC credentials, trust and ALPN with `tls::config` and tune the transport with
@@ -15,7 +21,7 @@
 - Keep the original engine configuration when installing published alpha and beta.1 packages.
 - Reject removed backend options before installing packages.
 - Report malformed PEM and mismatched file credentials as `std::system_error` with `protocol_error`.
-- Allow concurrent TLS reads and writes over full-duplex transports in both TLS implementations.
+- Allow concurrent TLS reads and writes over full-duplex transports.
 - Use HTTP/2 over TLS or cleartext and HTTP/3 upstreams in the reverse proxy, with stream-aware pooling,
   GOAWAY retries, duplex bodies and trailers.
 - Apply independent inactivity and lifetime limits to gateway streams after the response head.
@@ -239,10 +245,10 @@ a shared cache, search-list handling, Happy Eyeballs connects and DNS over TLS. 
 
 Third pre-release: the crypto provider and the native TLS 1.2/1.3 engine with ECH (P4). Everything is opt-in;
 the libssl `tls::stream` is unchanged apart from how it finds platform roots. See the
-[TLS reference](docs/reference/tls/README.md#native-tls).
+[TLS reference](docs/reference/tls/README.md#configuration).
 
 - P4 adds an opt-in native TLS 1.2/1.3 engine (`--native_tls=y`) with build-time OpenSSL and AWS-LC providers
-  (`--crypto=openssl|aws-lc`). The [TLS reference](docs/reference/tls/README.md#native-tls) covers configuration
+  (`--crypto=openssl|aws-lc`). The [TLS reference](docs/reference/tls/README.md#configuration) covers configuration
   and the transport interfaces.
   - X25519MLKEM768 plus X25519 key shares by default, HelloRetryRequest with a retry cookie, KeyUpdate (TLS 1.3
     AES-GCM writers rekey automatically before the record limit), RFC 8701 GREASE in every ClientHello list and

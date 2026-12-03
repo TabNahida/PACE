@@ -10,7 +10,7 @@ after another on a connection you opened; one-shot calls to a numeric endpoint; 
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for `secure_client`, `https://` and the `tls::context` overloads; `dns = true` for host names in URLs |
+| `<pace/http1.hpp>` | `http1` (on by default); `tls = true` for `secure_client`, `https://` and the `tls::config` overloads; `dns = true` for host names in URLs |
 
 Responses are buffered within the [limits](README.md#limits); a 4xx or 5xx status is a normal response. No call
 follows redirects, retries, uses a proxy, stores cookies or decompresses. The URL calls follow the
@@ -152,7 +152,7 @@ task<response> async_get(
 // With PACE_HAS_TLS:
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     request outgoing,
@@ -161,7 +161,7 @@ task<response> async_fetch(
 );
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     std::string target = "/",
@@ -181,8 +181,8 @@ says where to connect. `configuration` chooses the trust and [verification mode]
 `http/1.1`, or no ALPN.
 
 ```cpp
-pace::tls::context trust;
-trust.load_verify_file("ca.pem");
+pace::tls::config trust;
+pace::tls::load_verify_file(trust, "ca.pem");
 auto reply = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443}, "localhost", "/health");
 ```
 
@@ -217,7 +217,7 @@ task<response> async_post(
 // With PACE_HAS_TLS:
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     limits bounds = {},
@@ -225,7 +225,7 @@ task<response> async_fetch(
 );
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     limits bounds = {},
     client_options options = {}
@@ -237,7 +237,7 @@ happens when the task runs, not when it is created. The URL decides the target a
 not contain a `Host` field. `async_post` sends `body` with a `Content-Type` of `content_type`. The forms without
 `io_context&` use the context that runs them.
 
-`https://` URLs use a default `tls::context` that verifies the server against the system roots and offers ALPN
+`https://` URLs use a default `tls::config` that verifies the server against the system roots and offers ALPN
 `http/1.1`. The `configuration` overloads use yours instead; the URL must then be `https://`, and the URL host is
 still the certificate name and the SNI name, even when it is a numeric address. Resolved addresses are tried in
 order until one TCP connection succeeds; after that, nothing is retried. URL syntax and the remaining rules are on
@@ -264,7 +264,7 @@ inline response post(
 );
 // With PACE_HAS_TLS:
 inline response fetch(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     request outgoing,
     blocking_options wait = {},
@@ -272,7 +272,7 @@ inline response fetch(
     client_options options = {}
 );
 inline response get(
-    const tls::context& configuration,
+    const tls::config& configuration,
     std::string url,
     blocking_options wait = {},
     limits bounds = {},
@@ -311,7 +311,7 @@ PACE context thread.
 - `basic_client` owns its stream. The client, its stream's context and the stream must stay alive and unmoved
   until `send` completes; destroying the client closes the connection.
 - `send` owns its request. The returned `response` owns its data.
-- The one-shot and URL calls own their arguments; the `io_context&` and a `tls::context&` are borrowed and must
+- The one-shot and URL calls own their arguments; the `io_context&` and a `tls::config&` are borrowed and must
   outlive the task. A `tls::stream` keeps its configuration alive once constructed, but the lazy task borrows it
   until then.
 - A direct call owns everything it uses and leaves nothing running when it returns or throws.

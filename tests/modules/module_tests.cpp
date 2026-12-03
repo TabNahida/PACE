@@ -1,6 +1,7 @@
 // Standard-library headers precede the import; no PACE headers in this TU.
 #include <chrono>
 #include <coroutine>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -65,7 +66,7 @@ int main()
             pace::websocket::stream websocket(std::move(accepted), pace::websocket::role::server);
 #endif
 #ifdef PACE_HAS_TLS
-            pace::tls::context tls(pace::tls::role::client, pace::tls::trust_source::application);
+            pace::tls::config tls{.trust = std::make_shared<pace::crypto::trust_store>(false)};
 #endif
 #ifdef PACE_HAS_DNS
             pace::dns::resolver dns(io);

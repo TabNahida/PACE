@@ -55,7 +55,7 @@ struct pool_options
     quic::transport_options http3_transport{};
 #endif
 #ifdef PACE_HAS_TLS
-    std::optional<tls::context> tls_config{};
+    std::optional<tls::config> tls_config{};
 #endif
     /// Retire a connection after this much continuous idle time. Zero disables the timer.
     std::chrono::milliseconds idle_timeout{30000};

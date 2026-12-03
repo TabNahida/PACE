@@ -161,7 +161,7 @@ task<void> serve_connection(tls::stream transport, http::handler handle, limits 
 /// Accepts TCP connections, performs each TLS handshake and serves the connection. Configure certificates and
 /// ALPN {"h2"} before the call; `configuration` and `listener` must outlive it. A failed handshake ends only
 /// that connection.
-task<void> serve(tcp::listener& listener, const tls::context& configuration, http::handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle, limits bounds = {});
 #endif
 /// One GET of `target` over an owned TCP or TLS connection; a batch of one for async_exchange().
 template <class Transport>
@@ -261,17 +261,17 @@ inline http::response post(
 #ifdef PACE_HAS_TLS
 /// async_fetch() with the caller's TLS configuration, which must set ALPN {"h2"} and must outlive the call.
 /// Requires an `https://` URL; throws std::invalid_argument otherwise.
-task<http::response> async_fetch(io_context&, const tls::context&, std::string url, http::request, limits bounds = {});
+task<http::response> async_fetch(io_context&, const tls::config&, std::string url, http::request, limits bounds = {});
 
-/// GET with the caller's TLS configuration; see async_fetch(io_context&, const tls::context&, ...).
-inline task<http::response> async_get(io_context& io, const tls::context& trust, std::string url, limits bounds = {})
+/// GET with the caller's TLS configuration; see async_fetch(io_context&, const tls::config&, ...).
+inline task<http::response> async_get(io_context& io, const tls::config& trust, std::string url, limits bounds = {})
 {
     return async_fetch(io, trust, std::move(url), http::url_calls::get_request(), bounds);
 }
 
 /// Blocking fetch with the caller's TLS configuration.
 http::response fetch(
-    const tls::context& trust,
+    const tls::config& trust,
     std::string url,
     http::request request,
     blocking_options wait = {},
@@ -279,7 +279,7 @@ http::response fetch(
 );
 
 /// Blocking GET with the caller's TLS configuration.
-inline http::response get(const tls::context& trust, std::string url, blocking_options wait = {}, limits bounds = {})
+inline http::response get(const tls::config& trust, std::string url, blocking_options wait = {}, limits bounds = {})
 {
     return http2::fetch(trust, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
 }

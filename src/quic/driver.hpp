@@ -84,7 +84,7 @@ struct quic_driver
 
     static std::string_view server_name(const tls::handshake13& handshake)
     {
-        return handshake.received_server_name();
+        return handshake.server_name();
     }
 
     static auto try_open_stream(native::connection& c, stream_type type = stream_type::bidirectional)

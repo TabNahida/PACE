@@ -4,12 +4,12 @@
 #endif
 #include <pace/http2/protocol.hpp>
 #include <pace/http_client/client.hpp>
+#include <pace/net/relay.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http2_diagnostics.hpp"
 #include "support/pace_test.hpp"
-#include "tls/protocol_driver.hpp"
 
 #include <algorithm>
 #include <array>
@@ -936,7 +936,7 @@ void half_close()
     }
 }
 #ifdef PACE_HAS_TLS
-pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::context& config, completion& done)
+pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::config& config, completion& done)
 {
     pace::tls::stream stream(co_await listener.accept(), config);
     co_await stream.handshake();
@@ -947,7 +947,7 @@ pace::task<void> secure_server(pace::tcp::listener& listener, const pace::tls::c
 pace::task<void> secure_client(
     pace::io_context& io,
     pace::tcp::endpoint endpoint,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     completion& done
 )
 {
@@ -959,7 +959,7 @@ pace::task<void> secure_client(
 
 pace::task<void> concurrent_tls_server(
     pace::tcp::listener& listener,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     concurrent_handlers& handler,
     completion& done,
     bool small_receive
@@ -995,7 +995,7 @@ pace::task<void> concurrent_tls_server(
 pace::task<void> concurrent_tls_client(
     pace::io_context& io,
     pace::tcp::endpoint endpoint,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     completion& done,
     bool small_receive,
     concurrent_handlers& handler
@@ -1024,7 +1024,7 @@ pace::task<void> concurrent_tls_client(
     }
     co_await tcp.connect(endpoint);
     handler.client_fd = tcp.native_handle();
-    pace::tls::stream stream(std::move(tcp), config);
+    pace::tls::stream stream(std::move(tcp), config, pace::tls::role::client);
     co_await stream.handshake("localhost");
     concurrent_results(co_await pace::http2::async_exchange(std::move(stream), "localhost", concurrent_requests()));
     done.arrive();
@@ -1032,7 +1032,7 @@ pace::task<void> concurrent_tls_client(
 
 pace::task<void> tls_driver_server(
     pace::tcp::listener& listener,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     completion& done,
     pace::channel<bool>& staged,
     bool withhold_close
@@ -1086,7 +1086,7 @@ pace::task<void> tls_driver_server(
 pace::task<void> tls_driver_client(
     pace::io_context& io,
     pace::tcp::endpoint endpoint,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     completion& done,
     pace::channel<bool>& staged,
     bool withhold_close
@@ -1101,89 +1101,40 @@ pace::task<void> tls_driver_client(
         "TLS driver small send buffer"
     );
     co_await tcp.connect(endpoint);
-    pace::tls::stream stream(std::move(tcp), config);
+    pace::tls::stream stream(std::move(tcp), config, pace::tls::role::client);
     co_await stream.handshake("localhost");
     {
-        pace::tls::tls_driver driver(stream);
-        std::array<char, 16> input{};
-        require(!driver.read(input), "TLS nonblocking read should want input");
+        auto relay = pace::relay_access::endpoint(stream);
+        std::array<std::byte, 1> input{};
         bool guarded = false;
         try
         {
-            (void)co_await stream.read_some(pace::as_writable_bytes(input));
+            (void)co_await stream.read_some(input);
         }
         catch (const std::logic_error&)
         {
             guarded = true;
         }
-        require(guarded, "TLS protocol driver did not retain single-operation guard");
+        require(guarded, "TLS relay did not reserve the stream");
         const std::string payload(1024 * 1024, 'x');
-        std::size_t offset = 0;
-        bool blocked = false;
-        while (offset < payload.size() || !driver.drained())
-        {
-            bool progress = driver.progress();
-            if (offset < payload.size() && driver.write_allowed())
+        bool finished = false;
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
             {
-                const auto count = driver.write(std::string_view(payload).substr(offset));
-                offset += count;
-                progress = progress || count != 0;
+                (void)group.spawn(
+                    [&]() -> pace::task<void>
+                    {
+                        co_await relay.write_all(pace::as_bytes(payload));
+                        finished = true;
+                    }
+                );
+                co_await io.sleep_for(2ms);
+                require(!finished, "TLS write did not block under backpressure");
+                require(staged.try_send(true) == pace::send_status::sent, "release TLS peer to read");
+                require(co_await pace::read_exact(relay, 2) == "ok", "TLS backpressure response");
+                co_await group.join();
             }
-            if (!driver.drained())
-            {
-                // Backpressure now lives below SSL_write: completing one
-                // bounded record leaves application reads free to make progress.
-                require(driver.read_allowed(), "queued ciphertext blocked application reads");
-                require(!driver.write_allowed(), "queued ciphertext allowed unbounded writes");
-                if (!blocked)
-                {
-                    blocked = true;
-                    require(staged.try_send(true) == pace::send_status::sent, "release TLS driver peer to read");
-                }
-            }
-            progress = driver.progress() || progress;
-            if (offset == payload.size() && driver.drained())
-            {
-                break;
-            }
-            if (progress)
-            {
-                co_await io.yield();
-                continue;
-            }
-            if (driver.either_wait())
-            {
-                co_await io.wait_ready(driver.native_handle());
-            }
-            else if (driver.write_wait())
-            {
-                co_await io.wait_writable(driver.native_handle());
-            }
-            else
-            {
-                co_await io.wait_readable(driver.native_handle());
-            }
-        }
-        require(blocked, "TLS backpressure did not exercise bounded ciphertext staging");
-        std::string response;
-        while (response.size() < 2)
-        {
-            const auto count = driver.read(input);
-            if (count)
-            {
-                require(*count != 0, "TLS response early EOF");
-                response.append(input.data(), *count);
-            }
-            else if (driver.write_wait())
-            {
-                co_await io.wait_writable(driver.native_handle());
-            }
-            else
-            {
-                co_await io.wait_readable(driver.native_handle());
-            }
-        }
-        require(response == "ok", "TLS retry response");
+        );
     }
     require(stream.is_open(), "TLS driver closed a successfully drained transport");
     // The regular backpressure case verifies clean TLS shutdown, not a 100 ms
@@ -1193,7 +1144,7 @@ pace::task<void> tls_driver_client(
     done.arrive();
 }
 
-pace::task<void> tls_abort_server(pace::tcp::listener& listener, const pace::tls::context& config, completion& done)
+pace::task<void> tls_abort_server(pace::tcp::listener& listener, const pace::tls::config& config, completion& done)
 {
     pace::tls::stream stream(co_await listener.accept(), config);
     co_await stream.handshake();
@@ -1221,7 +1172,7 @@ pace::task<void> tls_abort_server(pace::tcp::listener& listener, const pace::tls
 pace::task<void> tls_abort_client(
     pace::io_context& io,
     pace::tcp::endpoint endpoint,
-    const pace::tls::context& config,
+    const pace::tls::config& config,
     completion& done
 )
 {
@@ -1234,7 +1185,7 @@ pace::task<void> tls_abort_client(
         "TLS abort small send buffer"
     );
     co_await tcp.connect(endpoint);
-    pace::tls::stream stream(std::move(tcp), config);
+    pace::tls::stream stream(std::move(tcp), config, pace::tls::role::client);
     co_await stream.handshake("localhost");
     std::array<char, 5> ready{};
     std::size_t received = 0;
@@ -1246,39 +1197,47 @@ pace::task<void> tls_abort_client(
     }
     require(std::string_view(ready.data(), ready.size()) == "ready", "TLS abort handshake barrier");
 
-    struct abandon
-    {
-    };
-
-    try
-    {
-        pace::tls::tls_driver driver(stream);
-        const std::string bytes(16384, 'x');
-        unsigned count = 0;
-        while (driver.drained() && count++ < 1024)
+    const std::string data(1024 * 1024, 'x');
+    bool cancelled = false;
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
         {
-            require(driver.write(bytes) != 0, "TLS abort staging made no progress");
+            (void)group.spawn(
+                [&]() -> pace::task<void>
+                {
+                    try
+                    {
+                        co_await stream.write_all(pace::as_bytes(data));
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        cancelled = error.code() == std::errc::operation_canceled;
+                    }
+                }
+            );
+            co_await io.sleep_for(2ms);
+            stream.close();
+            co_await group.join();
         }
-        require(!driver.drained(), "TLS abort did not queue ciphertext");
-        throw abandon{};
-    }
-    catch (const abandon&)
-    {
-    }
-    require(!stream.is_open(), "TLS driver exception retained unsent ciphertext on an open stream");
+    );
+    require(cancelled && !stream.is_open(), "abandoning a pending TLS write did not close the stream");
     done.arrive();
 }
 
 struct tls_configs
 {
-    pace::tls::context server_config{pace::tls::role::server}, client_config;
+    pace::tls::config server_config, client_config;
 
     explicit tls_configs(const std::filesystem::path& certs)
     {
-        server_config.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-        client_config.load_verify_file((certs / "ca.pem").string());
-        server_config.set_alpn_protocols({"h2"});
-        client_config.set_alpn_protocols({"h2"});
+        pace::tls::use_certificate_chain(
+            server_config,
+            (certs / "localhost.pem").string(),
+            (certs / "localhost-key.pem").string()
+        );
+        pace::tls::load_verify_file(client_config, (certs / "ca.pem").string());
+        server_config.alpn = {"h2"};
+        client_config.alpn = {"h2"};
     }
 };
 
@@ -1462,12 +1421,12 @@ TEST_CASE("HTTP/2 over TLS bounds concurrent duplex handlers under backpressure"
     secure_concurrency(tls_configs(certificates()));
 }
 
-TEST_CASE("TLS protocol driver stages ciphertext under backpressure and honors the close deadline")
+TEST_CASE("TLS relay writes under backpressure and the stream honors the close deadline")
 {
     tls_driver_backpressure(tls_configs(certificates()));
 }
 
-TEST_CASE("TLS protocol driver closes the stream when it abandons queued ciphertext")
+TEST_CASE("closing TLS cancels a pending write and the peer observes truncation")
 {
     tls_driver_abandonment(tls_configs(certificates()));
 }
@@ -2595,14 +2554,15 @@ TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful
         []() -> pace::task<void>
         {
             const auto certs = pace::test::certificates();
-            pace::tls::context server_config(pace::tls::role::server), trust;
-            server_config.use_certificate_chain(
+            pace::tls::config server_config, trust;
+            pace::tls::use_certificate_chain(
+                server_config,
                 (certs / "localhost.pem").string(),
                 (certs / "localhost-key.pem").string()
             );
-            server_config.set_alpn_protocols({"h2"});
-            trust.load_verify_file((certs / "ca.pem").string());
-            trust.set_alpn_protocols({"h2"});
+            server_config.alpn = {"h2"};
+            pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
+            trust.alpn = {"h2"};
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
@@ -2617,7 +2577,7 @@ TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful
                     );
                     auto tcp = co_await pace::tcp::connect(listener.local_endpoint());
                     const auto handle = tcp.native_handle();
-                    pace::tls::stream secure(std::move(tcp), trust);
+                    pace::tls::stream secure(std::move(tcp), trust, pace::tls::role::client);
                     co_await secure.handshake("localhost");
                     const auto request =
                         std::string(preface) + frame(4, 0, 0)
@@ -2701,7 +2661,10 @@ TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
                         {
                             pace::http::pool_options options;
                             options.tls_config.emplace();
-                            options.tls_config->load_verify_file((pace::test::certificates() / "ca.pem").string());
+                            pace::tls::load_verify_file(
+                                *options.tls_config,
+                                (pace::test::certificates() / "ca.pem").string()
+                            );
                             options.h2.max_body_bytes = 32 * mib;
                             return pace::http::client(pace::this_context(), std::move(options));
                         };
@@ -2734,10 +2697,14 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
             [mode]() -> pace::task<void>
             {
                 const auto certs = pace::test::certificates();
-                pace::tls::context tls(pace::tls::role::server), trust;
-                tls.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
-                tls.set_alpn_protocols({"h2"});
-                trust.load_verify_file((certs / "ca.pem").string());
+                pace::tls::config tls, trust;
+                pace::tls::use_certificate_chain(
+                    tls,
+                    (certs / "localhost.pem").string(),
+                    (certs / "localhost-key.pem").string()
+                );
+                tls.alpn = {"h2"};
+                pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
                 auto listener = pace::tcp::listen({"127.0.0.1", 0});
                 const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
                 pace::channel<bool> finished(pace::this_context(), 1);

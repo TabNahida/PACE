@@ -30,7 +30,7 @@ public:
     tcp::endpoint peer_endpoint() const;
     tcp::endpoint local_endpoint() const;
     /// TLS handshake on the current tunnel, including certificate and hostname verification.
-    task<void> start_tls(std::string peer, const tls::context* trust = nullptr);
+    task<void> start_tls(std::string peer, const tls::config* trust = nullptr);
     /// RFC 1961 protection for datagrams attached to this control stream.
     std::size_t packet_capacity(std::size_t mtu) const;
     std::string protect_packet(std::string_view plain);
@@ -45,7 +45,7 @@ private:
     stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer);
     task<void> start_proxy_tls(
         std::string peer,
-        const tls::context* trust,
+        const tls::config* trust,
         bool negotiate_http2,
         bool http1_only = false
     );

@@ -8,8 +8,6 @@
 #include <filesystem>
 #include <fstream>
 
-#include <openssl/ssl.h>
-
 namespace
 {
 // Before any context loads the shared platform roots.
@@ -44,7 +42,7 @@ pace::task<void> read_exact(Stream& stream, std::span<char> bytes)
 
 pace::task<void> server(
     pace::tcp::listener& listener,
-    const pace::tls::context& configuration,
+    const pace::tls::config& configuration,
     bool starttls,
     bool should_accept,
     finished& done
@@ -100,15 +98,15 @@ pace::task<void> client(
     }
     auto stream = [&]
     {
-        pace::tls::context config(pace::tls::role::client, pace::tls::trust_source::application);
+        pace::tls::config config{.trust = std::make_shared<pace::crypto::trust_store>(false)};
         if (!ca.empty())
         {
             std::ifstream input(fixtures / ca, std::ios::binary);
             require(static_cast<bool>(input), "missing trust regression fixture");
             const std::string pem{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-            config.load_verify_pem(pem);
+            pace::tls::load_verify_pem(config, pem);
         }
-        return pace::tls::stream(std::move(transport), config);
+        return pace::tls::stream(std::move(transport), config, pace::tls::role::client);
     }(); // Config and PEM have both been destroyed before the handshake.
     bool accepted = false;
     try
@@ -150,8 +148,12 @@ void run_case(
     CAPTURE(name);
     CAPTURE(should_accept);
     pace::io_context io;
-    pace::tls::context config(pace::tls::role::server);
-    config.use_certificate_chain((fixtures / "localhost.pem").string(), (fixtures / "localhost-key.pem").string());
+    pace::tls::config config;
+    pace::tls::use_certificate_chain(
+        config,
+        (fixtures / "localhost.pem").string(),
+        (fixtures / "localhost-key.pem").string()
+    );
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     finished done{io};
     io.spawn(server(listener, config, starttls, should_accept, done));
@@ -172,13 +174,13 @@ TEST_CASE("system trust fails when the platform has no trust roots")
     bool failed = false;
     try
     {
-        pace::tls::context system;
+        (void)pace::crypto::trust_store::system_default();
     }
     catch (const std::system_error&)
     {
         failed = true;
     }
-    require(failed, "a system-trust context loaded roots from a missing bundle");
+    require(failed, "system trust loaded roots from a missing bundle");
 }
 
 TEST_CASE("application trust still verifies chain and host name without platform roots")

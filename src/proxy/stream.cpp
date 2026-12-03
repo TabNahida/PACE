@@ -313,22 +313,22 @@ task<void> stream::write_all(std::span<const std::byte> bytes)
     }
 }
 
-task<void> stream::start_tls(std::string peer, const tls::context* trust)
+task<void> stream::start_tls(std::string peer, const tls::config* trust)
 {
     return start_proxy_tls(std::move(peer), trust, false);
 }
 
-task<void> stream::start_proxy_tls(std::string peer, const tls::context* trust, bool negotiate_http2, bool http1_only)
+task<void> stream::start_proxy_tls(std::string peer, const tls::config* trust, bool negotiate_http2, bool http1_only)
 {
 #ifdef PACE_HAS_TLS
     auto local = impl_->local;
     auto remote = impl_->peer;
-    std::optional<tls::context> system;
+    std::optional<tls::config> system;
     if (!trust)
     {
         trust = &system.emplace();
     }
-    tls::stream secure(std::move(*this), *trust);
+    tls::stream secure(std::move(*this), *trust, {}, tls::role::client);
     if (negotiate_http2)
     {
         tls::tls_driver::set_client_alpn(secure, {"h2", "http/1.1"});

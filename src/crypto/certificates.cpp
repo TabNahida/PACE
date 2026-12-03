@@ -472,7 +472,7 @@ certificate_chain read_certificates(const std::string& path)
     {
         return certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
     }
-    catch (const std::runtime_error& error)
+    catch (const std::exception& error)
     {
         throw std::system_error(
             std::make_error_code(std::errc::protocol_error),
@@ -496,14 +496,20 @@ certificate_chain certificates_from_pem(std::string_view pem)
         }
         pem.remove_prefix(first);
         auto last = pem.find(end);
-        check(pem.starts_with(begin) && last != std::string_view::npos && last + end.size() <= INT_MAX);
+        if (!pem.starts_with(begin) || last == std::string_view::npos || last + end.size() > INT_MAX)
+        {
+            throw std::invalid_argument("TLS PEM must contain only complete CERTIFICATE blocks");
+        }
         auto block = pem.substr(0, last + end.size());
         auto bio = own<BIO_free>(BIO_new_mem_buf(block.data(), static_cast<int>(block.size())));
         auto certificate = own<X509_free>(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
         result.push_back(der(certificate.get()));
         pem.remove_prefix(block.size());
     }
-    check(!result.empty());
+    if (result.empty())
+    {
+        throw std::invalid_argument("TLS PEM contains no certificates");
+    }
     return result;
 }
 

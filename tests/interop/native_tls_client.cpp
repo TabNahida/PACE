@@ -1,6 +1,6 @@
 // Verified HTTP/1 test client for external TLS and ECH peers. Input address must be numeric.
 #include <pace/runtime/run.hpp>
-#include <pace/tls/native_stream.hpp>
+#include <pace/tls/stream.hpp>
 
 #include <fstream>
 #include <iostream>

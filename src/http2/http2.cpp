@@ -8,7 +8,6 @@
 #include "http2/pool.hpp"
 #include "http2/serve.hpp"
 #include "net/proxy_protocol.hpp"
-#include "tls/protocol_driver.hpp"
 #ifdef PACE_HAS_HTTP2
 #include "http2/native.hpp"
 
@@ -188,12 +187,6 @@ tcp_driver driver_for(tcp::stream& stream)
 {
     return tcp_driver(stream);
 }
-#ifdef PACE_HAS_TLS
-pace::tls::tls_driver driver_for(tls::stream& stream)
-{
-    return pace::tls::tls_driver(stream);
-}
-#endif
 
 class tunnel_driver
 {
@@ -308,6 +301,32 @@ private:
         notify();
     }
 };
+
+template <class Stream, class Run>
+task<void> drive_transport(Stream& transport, Run run)
+{
+#ifdef PACE_HAS_TLS
+    if constexpr (std::same_as<Stream, tls::stream>)
+    {
+        auto duplex = relay_access::endpoint(transport);
+        http::tunnel tunnel(duplex);
+        tunnel_driver driver(tunnel);
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                driver.group = &group;
+                co_await run(driver);
+                group.cancel();
+            }
+        );
+    }
+    else
+#endif
+    {
+        auto driver = driver_for(transport);
+        co_await run(driver);
+    }
+}
 
 template <class Driver>
 void wake_driver(io_context& io, Driver& driver)
@@ -1317,8 +1336,7 @@ struct session
     }
 };
 
-// The driver alone touches the engine and the transport. Its stable input and
-// pending-output buffers also satisfy OpenSSL's WANT_* retry requirements.
+// The pump alone touches the HTTP/2 engine. The driver backpressures its output.
 template <class Driver>
 struct pump
 {
@@ -1357,7 +1375,6 @@ struct pump
     bool step(bool receive = true)
     {
         bool progress = driver.progress();
-        // A TLS read that needs a write must be retried before new SSL writes.
         if (!eof && receive && driver.read_allowed() && wire::want_read(state.native))
         {
             for (unsigned attempt = 0; attempt < 4; ++attempt)
@@ -1527,45 +1544,48 @@ task<std::vector<http::response>> exchange_impl(
     state.submit_batch(authority, requests, scheme);
     try
     {
-        {
-            auto driver = driver_for(transport);
-            pump pending{state, driver, transport.context()};
-            bool terminating = false;
-            for (;;)
+        co_await drive_transport(
+            transport,
+            [&](auto& driver) -> task<void>
             {
-                const bool progress = pending.step();
-                if (state.protocol_failure() != wire::no_error && pending.drained())
+                pump pending{state, driver, transport.context()};
+                bool terminating = false;
+                for (;;)
                 {
-                    break;
-                }
-                if (state.completed == state.responses.size() && !terminating)
-                {
-                    check(wire::terminate_session(state.native, wire::no_error));
-                    terminating = true;
-                    continue;
-                }
-                if (terminating && pending.drained())
-                {
-                    break;
-                }
-                if (pending.eof)
-                {
-                    throw std::runtime_error("HTTP/2 truncated response");
-                }
-                if (!terminating && !wire::want_read(state.native) && pending.drained())
-                {
-                    throw std::runtime_error("HTTP/2 peer ended session before responses completed");
-                }
-                if (progress || (terminating && pending.drained()))
-                {
-                    co_await transport.context().yield();
-                }
-                else
-                {
-                    co_await wait_driver(transport.context(), driver, nullptr, false, &pending.timeout);
+                    const bool progress = pending.step();
+                    if (state.protocol_failure() != wire::no_error && pending.drained())
+                    {
+                        break;
+                    }
+                    if (state.completed == state.responses.size() && !terminating)
+                    {
+                        check(wire::terminate_session(state.native, wire::no_error));
+                        terminating = true;
+                        continue;
+                    }
+                    if (terminating && pending.drained())
+                    {
+                        break;
+                    }
+                    if (pending.eof)
+                    {
+                        throw std::runtime_error("HTTP/2 truncated response");
+                    }
+                    if (!terminating && !wire::want_read(state.native) && pending.drained())
+                    {
+                        throw std::runtime_error("HTTP/2 peer ended session before responses completed");
+                    }
+                    if (progress || (terminating && pending.drained()))
+                    {
+                        co_await transport.context().yield();
+                    }
+                    else
+                    {
+                        co_await wait_driver(transport.context(), driver, nullptr, false, &pending.timeout);
+                    }
                 }
             }
-        }
+        );
         co_await finish_transport(transport, state);
     }
     catch (...)
@@ -1724,10 +1744,7 @@ template <class Stream>
 task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, std::string scheme)
 {
     session state(false, bounds);
-    {
-        auto driver = driver_for(transport);
-        co_await pooled_impl(pool, state, driver, bounds, scheme);
-    }
+    co_await drive_transport(transport, [&](auto& driver) { return pooled_impl(pool, state, driver, bounds, scheme); });
     co_await finish_transport(transport, state, pool.close_timeout);
 }
 
@@ -1972,23 +1989,6 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
     }
 }
 
-#ifdef PACE_HAS_TLS
-task<void> serve_tunneled_tls(session& state, http::http_dispatch& dispatch, tls::stream& transport, limits bounds)
-{
-    auto duplex = relay_access::endpoint(transport);
-    http::tunnel tunnel(duplex);
-    tunnel_driver driver(tunnel);
-    co_await with_task_group(
-        [&](task_group& group) -> task<void>
-        {
-            driver.group = &group;
-            co_await drive_server(state, dispatch, driver, bounds);
-            group.cancel();
-        }
-    );
-}
-#endif
-
 template <class Stream>
 task<void> serve_impl(
     Stream transport,
@@ -2025,22 +2025,10 @@ task<void> serve_impl(
         {
             state.receive(pre_read);
         }
-        auto drive = [&]() -> task<void>
-        {
-#ifdef PACE_HAS_TLS
-            if constexpr (std::same_as<Stream, tls::stream>)
-            {
-                if (!tls::tls_driver::tcp_transport(transport))
-                {
-                    co_await serve_tunneled_tls(state, *dispatch, transport, bounds);
-                    co_return;
-                }
-            }
-#endif
-            auto driver = driver_for(transport);
-            co_await drive_server(state, *dispatch, driver, bounds);
-        };
-        co_await drive();
+        co_await drive_transport(
+            transport,
+            [&](auto& driver) { return drive_server(state, *dispatch, driver, bounds); }
+        );
         co_await finish_transport(transport, state);
     }
     catch (...)
@@ -2697,7 +2685,7 @@ task<void> secure_connection(tls::stream transport, http::handler handle, limits
 }
 } // namespace
 
-task<void> serve(tcp::listener& listener, const tls::context& configuration, http::handler handle, limits bounds)
+task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle, limits bounds)
 {
     co_await pace::http::serve_group(
         [&](task_group& group) -> task<void>

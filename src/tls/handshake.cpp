@@ -1,6 +1,7 @@
 #include <pace/tls/handshake.hpp>
 #include "crypto/cleanse.hpp"
 #include "tls/certificate_compression.hpp"
+#include "tls/configuration.hpp"
 #include "tls/ech_client.hpp"
 #include "tls/record.hpp"
 #include "tls/resumption.hpp"
@@ -96,7 +97,7 @@ struct handshake13::implementation
     std::map<group, std::unique_ptr<key_exchange>> shares;
     std::optional<cipher> suite;
     signature selected_signature = signature::ecdsa_p256_sha256; // Chosen during negotiation.
-    std::string selected_alpn, received_sni;
+    std::string selected_alpn, received_sni, offered_sni;
     std::optional<buffer> remote_parameters;
     bool offer_tls12 = false;
     bool rejected_early_before_retry = false;
@@ -144,32 +145,15 @@ struct handshake13::implementation
         {
             throw std::invalid_argument("TLS 1.3 engine requires TLS 1.3 configuration");
         }
-        if (client && (peer_name.empty() || peer_name.size() > 253 || peer_name.find('\0') != std::string::npos))
+        if (client
+            && ((peer_name.empty() && peer_name_required(configuration)) || peer_name.size() > 253
+                || peer_name.find('\0') != std::string::npos))
         {
             throw std::invalid_argument("TLS client requires a peer identity");
         }
-        if (client || configuration.require_client_certificate)
+        if (client)
         {
-            prepare_verification(configuration);
-        }
-        if (!client && configuration.require_client_certificate)
-        {
-            configuration.tickets.reset();
-        }
-        if (!client && !configuration.identity && !configuration.select_identity)
-        {
-            throw std::invalid_argument("TLS server requires credentials");
-        }
-        for (const auto& protocol : configuration.alpn)
-        {
-            if (protocol.empty() || protocol.size() > 255)
-            {
-                throw std::invalid_argument("invalid ALPN name");
-            }
-        }
-        if (configuration.quic_parameters && configuration.alpn.empty())
-        {
-            throw std::invalid_argument("QUIC requires ALPN");
+            offered_sni = client_sni(configuration, peer_name);
         }
         if (client && !configuration.ech_configs.empty())
         {
@@ -183,6 +167,37 @@ struct handshake13::implementation
         if (!client && !configuration.decryption_keys.empty())
         {
             frontend.emplace(configuration.decryption_keys);
+        }
+        configure();
+    }
+
+    void configure()
+    {
+        if (client_side || configuration.require_client_certificate)
+        {
+            prepare_verification(configuration);
+        }
+        if (!client_side && configuration.require_client_certificate)
+        {
+            configuration.tickets.reset();
+        }
+        if (!client_side && !configuration.identity && !configuration.select_identity
+            && configuration.server_names.empty())
+        {
+            throw std::invalid_argument("TLS server requires credentials");
+        }
+        std::size_t alpn_size = 0;
+        for (const auto& protocol : configuration.alpn)
+        {
+            alpn_size += 1 + protocol.size();
+            if (protocol.empty() || protocol.size() > 255 || alpn_size > 65535)
+            {
+                throw std::invalid_argument("invalid ALPN name");
+            }
+        }
+        if (configuration.quic_parameters && configuration.alpn.empty())
+        {
+            throw std::invalid_argument("QUIC requires ALPN");
         }
         groups = {group::x25519, group::p256, group::p384};
         if (configuration.hybrid)
@@ -770,10 +785,10 @@ struct handshake13::implementation
             vector(value, 2, cookie);
             extension(extensions, 44, value);
         }
-        if (!ip_address(peer_name))
+        if (!offered_sni.empty())
         {
             buffer hostname{0};
-            vector(hostname, 2, text(peer_name));
+            vector(hostname, 2, text(offered_sni));
             buffer names;
             vector(names, 2, hostname);
             extension(extensions, 0, names);
@@ -789,7 +804,7 @@ struct handshake13::implementation
             extension(extensions, 0xfe0d, buffer{1});
             auto& sealer = *ech;
             auto inner = finish_offer(std::move(body), std::move(extensions), false);
-            outer_hello = framed(1, sealer.seal(bytes(inner).subspan(4), ip_address(peer_name) ? 0 : peer_name.size()));
+            outer_hello = framed(1, sealer.seal(bytes(inner).subspan(4), offered_sni.size()));
             return {encryption_level::initial, outer_hello};
         }
         if (!retried)
@@ -802,6 +817,38 @@ struct handshake13::implementation
 
     flight accept_hello(reader& hello, bytes message)
     {
+        if (!retried
+            && (!configuration.server_names.empty() || configuration.missing_sni == sni_policy::reject
+                || configuration.unknown_sni == sni_policy::reject))
+        {
+            client_hello parsed;
+            try
+            {
+                parsed = parse_client_hello({reinterpret_cast<const char*>(message.data()), message.size()});
+            }
+            catch (const std::invalid_argument& error)
+            {
+                reject(error.what());
+            }
+            if (const auto* selected = select_server_name(configuration, parsed.server_name))
+            {
+                auto next = *selected;
+                if (next.version == protocol_version::tls12)
+                {
+                    reject("TLS virtual host requires TLS 1.2", wire::alert_description::protocol_version);
+                }
+                if (!next.identity && !next.select_identity)
+                {
+                    reject("TLS virtual host has no credentials", wire::alert_description::handshake_failure);
+                }
+                next.quic_parameters = configuration.quic_parameters;
+                next.decryption_keys = configuration.decryption_keys;
+                next.ech_backend = configuration.ech_backend;
+                next.record_size_limit = configuration.record_size_limit;
+                configuration = std::move(next);
+                configure();
+            }
+        }
         if (hello.integer(2) != 0x0303)
         {
             reject("invalid TLS 1.3 legacy version");
@@ -863,7 +910,7 @@ struct handshake13::implementation
                 switch (type)
                 {
                     case 0:
-                        sni = server_name(value);
+                        sni = tls::server_name(value);
                         return;
                     case 28:
                         if (configuration.quic_parameters)
@@ -1064,6 +1111,10 @@ struct handshake13::implementation
             {
                 reject("TLS identity selection rejected ClientHello");
             }
+        }
+        if (!configuration.identity)
+        {
+            reject("TLS server has no credentials for this name", wire::alert_description::handshake_failure);
         }
         // An iterator: MSVC's array iterators are not pointers.
         // NOLINTNEXTLINE(readability-qualified-auto)
@@ -1370,7 +1421,7 @@ struct handshake13::implementation
                     case 20:
                         reject("unsolicited server certificate type", wire::alert_description::unsupported_extension);
                     case 0:
-                        if (ip_address(peer_name) || !value.empty())
+                        if (offered_sni.empty() || !value.empty())
                         {
                             reject("invalid SNI acknowledgement");
                         }
@@ -1778,14 +1829,19 @@ crypto::bytes handshake13::traffic_secret(encryption_level level, crypto::direct
     return secret;
 }
 
-std::string_view handshake13::received_server_name() const noexcept
+std::string_view handshake13::server_name() const noexcept
 {
-    return impl_->received_sni;
+    return impl_->client_side ? impl_->offered_sni : impl_->received_sni;
 }
 
 std::string_view handshake13::alpn() const noexcept
 {
     return impl_->selected_alpn;
+}
+
+bool handshake13::peer_verified() const noexcept
+{
+    return connected() && !impl_->configuration.insecure_skip_verify && !impl_->peer_chain.empty();
 }
 
 const crypto::certificate_chain& handshake13::peer_certificates() const noexcept

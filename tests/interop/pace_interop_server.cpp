@@ -33,8 +33,8 @@
 #include <pace/websocket/stream.hpp>
 #endif
 
-#ifdef PACE_HAS_NATIVE_TLS
-#include <pace/tls/native_stream.hpp>
+#ifdef PACE_HAS_TLS
+#include <pace/tls/stream.hpp>
 
 #include <fstream>
 #include <iterator>
@@ -85,7 +85,7 @@ pace::task<pace::http::response> respond(pace::http::request request)
 }
 #endif
 
-#if defined(PACE_HAS_NATIVE_TLS) && defined(PACE_HAS_HTTP1)
+#if defined(PACE_HAS_TLS) && defined(PACE_HAS_HTTP1)
 pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config cfg)
 {
     for (;;)
@@ -96,8 +96,8 @@ pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config c
             {
                 try
                 {
-                    auto stream =
-                        pace::tls::native_stream<pace::tcp::stream>::server(std::move(socket), std::move(cfg));
+                    pace::tls::stream stream(std::move(socket), cfg);
+                    co_await stream.handshake();
                     co_await pace::http::serve_connection(
                         std::move(stream),
                         [](pace::http::request req) -> pace::task<pace::http::server_response>
@@ -116,12 +116,12 @@ pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config c
 
 #ifdef PACE_HAS_TLS
 // Raw TLS echo: one handshake, then echo bytes until the peer closes.
-pace::task<void> tls_echo(pace::tcp::listener& listener, const pace::tls::context& configuration)
+pace::task<void> tls_echo(pace::tcp::listener& listener, const pace::tls::config& configuration)
 {
     while (true)
     {
         auto transport = co_await listener.accept();
-        auto session = [](pace::tcp::stream transport, const pace::tls::context& configuration) -> pace::task<void>
+        auto session = [](pace::tcp::stream transport, const pace::tls::config& configuration) -> pace::task<void>
         {
             try
             {
@@ -192,7 +192,7 @@ int main(int argc, char** argv)
 
 #ifdef PACE_HAS_HTTP1
         io.spawn(pace::http::serve(listen("http1"), respond));
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
         auto load = [](const std::string& path)
         {
             std::ifstream in(path, std::ios::binary);
@@ -247,14 +247,14 @@ int main(int argc, char** argv)
 #endif
 #endif
 #ifdef PACE_HAS_TLS
-        std::vector<std::unique_ptr<pace::tls::context>> contexts;
+        std::vector<std::unique_ptr<pace::tls::config>> contexts;
         auto server_context = [&](std::vector<std::string> alpn)
         {
-            contexts.push_back(std::make_unique<pace::tls::context>(pace::tls::role::server));
-            contexts.back()->use_certificate_chain(certificate, key);
+            contexts.push_back(std::make_unique<pace::tls::config>());
+            pace::tls::use_certificate_chain(*contexts.back(), certificate, key);
             if (!alpn.empty())
             {
-                contexts.back()->set_alpn_protocols(alpn);
+                contexts.back()->alpn = alpn;
             }
             return std::cref(*contexts.back());
         };

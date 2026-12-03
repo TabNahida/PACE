@@ -1,5 +1,5 @@
 local quic = has_config("quic") or has_config("http3")
-local native_tls = has_config("native_tls") or quic
+local tls_enabled = has_config("tls") or quic
 -- Fuzz targets. `--fuzz=libfuzzer` (Clang with libFuzzer) instruments PACE and links libFuzzer
 -- with AddressSanitizer and UndefinedBehaviorSanitizer; `--fuzz=replay` builds the same targets with
 -- a small driver that replays files, so any toolchain can run the corpus as a regression test.
@@ -43,13 +43,13 @@ if mode == "libfuzzer" or mode == "replay" then
     if has_config("websocket") then
         fuzzers.websocket_server = "pace_websocket"
     end
-    if has_config("tls") or native_tls then fuzzers.tls_client_hello = "pace_crypto" end
-    if native_tls then
+    if tls_enabled then fuzzers.tls_client_hello = "pace_tls" end
+    if tls_enabled then
         if quic then fuzzers.quic_wire = "pace_quic" end
-        fuzzers.tls_record = "pace_tls_native"
-        fuzzers.tls_ech = "pace_tls_native"
-        fuzzers.tls_certificate = "pace_tls_native"
-        fuzzers.tls_certificate_request = "pace_tls_native"
+        fuzzers.tls_record = "pace_tls"
+        fuzzers.tls_ech = "pace_tls"
+        fuzzers.tls_certificate = "pace_tls"
+        fuzzers.tls_certificate_request = "pace_tls"
     end
     for name, dependency in pairs(fuzzers) do
         target("pace_fuzz_" .. name)

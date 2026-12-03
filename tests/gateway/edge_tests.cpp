@@ -52,21 +52,22 @@ task<std::string> read_head(Stream& socket)
 }
 
 #ifdef PACE_HAS_TLS
-tls::context server_config(std::string_view certificate = "localhost")
+tls::config server_config(std::string_view certificate = "localhost")
 {
     const auto root = test::certificates();
-    tls::context server(tls::role::server);
-    server.use_certificate_chain(
+    tls::config server;
+    pace::tls::use_certificate_chain(
+        server,
         (root / (std::string(certificate) + ".pem")).string(),
         (root / (std::string(certificate) + "-key.pem")).string()
     );
     return server;
 }
 
-tls::context client_config(std::string_view ca = "ca.pem")
+tls::config client_config(std::string_view ca = "ca.pem")
 {
-    tls::context trust(tls::role::client, tls::trust_source::application);
-    trust.load_verify_file((test::certificates() / ca).string());
+    tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::load_verify_file(trust, (test::certificates() / ca).string());
     return trust;
 }
 #endif
@@ -157,13 +158,13 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
         {
             tcp::listener edge(io, {"127.0.0.1", 0});
             auto base = server_config("a.example");
-            base.set_alpn_protocols({"h2", "http/1.1"});
+            base.alpn = {"h2", "http/1.1"};
             auto selected = server_config("b.example");
-            selected.set_alpn_protocols({"h2", "http/1.1"});
-            base.add_server_name("*.example", selected);
+            selected.alpn = {"h2", "http/1.1"};
+            pace::tls::add_server_name(base, "*.example", selected);
             auto exact = server_config("a.example");
-            exact.set_alpn_protocols({"h2", "http/1.1"});
-            base.add_server_name("A.EXAMPLE.", exact);
+            exact.alpn = {"h2", "http/1.1"};
+            pace::tls::add_server_name(base, "A.EXAMPLE.", exact);
             h::router routes;
             routes.host("a.example", reply_with("a")).host("*.example", reply_with("wild"));
             auto serve_accepted = [&](tcp::stream accepted) -> task<void>
@@ -198,7 +199,7 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
                     (void)group.spawn(accept());
                     {
                         auto trust = client_config("sni-ca.pem");
-                        trust.set_alpn_protocols({"http/1.1"});
+                        trust.alpn = {"http/1.1"};
                         auto transport = co_await tls::connect(edge.local_endpoint(), "a.example", {.tls = &trust});
                         h::secure_client client(std::move(transport));
                         require((co_await client.send(get("a.example"))).body == "a", "exact TLS context");
@@ -207,7 +208,7 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
                     }
                     {
                         auto trust = client_config("sni-ca.pem");
-                        trust.set_alpn_protocols({"http/1.1"});
+                        trust.alpn = {"http/1.1"};
                         auto transport = co_await tls::connect(edge.local_endpoint(), "b.example", {.tls = &trust});
                         h::secure_client client(std::move(transport));
                         require(
@@ -218,7 +219,7 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
                     }
                     {
                         auto trust = client_config("sni-ca.pem");
-                        trust.set_alpn_protocols({"h2"});
+                        trust.alpn = {"h2"};
                         auto transport = co_await tls::connect(edge.local_endpoint(), "a.example", {.tls = &trust});
                         http2::connection client(std::move(transport), "b.example");
                         require((co_await client.request(get())).status == 421, "HTTP/2 SNI mismatch");
@@ -418,7 +419,7 @@ TEST_CASE("CONNECT routes carry origin TLS end to end over HTTP/1 and HTTP/2")
 #ifdef PACE_HAS_PROXY
             tcp::listener h2tls(io, {"127.0.0.1", 0});
             auto proxy_tls = server_config();
-            proxy_tls.set_alpn_protocols({"h2"});
+            proxy_tls.alpn = {"h2"};
 #endif
             const auto peer = origin.local_endpoint();
             const auto authority = peer.address + ":" + std::to_string(peer.port);
@@ -442,7 +443,7 @@ TEST_CASE("CONNECT routes carry origin TLS end to end over HTTP/1 and HTTP/2")
             );
             auto get_origin = [&](auto transport) -> task<void>
             {
-                tls::stream secure(std::move(transport), trust);
+                tls::stream secure(std::move(transport), trust, pace::tls::role::client);
                 co_await secure.handshake("localhost");
                 h::secure_client client(std::move(secure));
                 auto request = get("localhost");
@@ -890,7 +891,7 @@ TEST_CASE("pooled HTTP/1 and HTTP/2 reuse SOCKS5 and HTTP CONNECT connections")
             tcp::listener tls_origin(io, {"127.0.0.1", 0});
             auto server = server_config();
 #ifdef PACE_HAS_HTTP2
-            server.set_alpn_protocols({"h2"});
+            server.alpn = {"h2"};
 #endif
 #endif
 #ifdef PACE_HAS_HTTP2
@@ -1313,7 +1314,7 @@ TEST_CASE("classic CONNECT uses the default virtual host or TLS SNI on HTTP/1 an
             tcp::listener plain1(io, {"127.0.0.1", 0}), plain2(io, {"127.0.0.1", 0});
             tcp::listener tls1(io, {"127.0.0.1", 0}), tls2(io, {"127.0.0.1", 0});
             auto server = server_config("a.example");
-            server.set_alpn_protocols({"h2", "http/1.1"});
+            server.alpn = {"h2", "http/1.1"};
             constexpr std::string_view authority = "target.example:8443";
             const auto connect_route = [](std::string name)
             {
@@ -1361,11 +1362,11 @@ TEST_CASE("classic CONNECT uses the default virtual host or TLS SNI on HTTP/1 an
                     http2::connection clear2(co_await tcp::connect(plain2.local_endpoint()), std::string(authority));
                     co_await http2_connect(clear2, "default");
                     auto trust = client_config("sni-ca.pem");
-                    trust.set_alpn_protocols({"http/1.1"});
+                    trust.alpn = {"http/1.1"};
                     auto secure1 = co_await tls::connect(tls1.local_endpoint(), "a.example", {.tls = &trust});
                     co_await http1(secure1, "via-sni");
                     auto trust2 = client_config("sni-ca.pem");
-                    trust2.set_alpn_protocols({"h2"});
+                    trust2.alpn = {"h2"};
                     auto secure2 = co_await tls::connect(tls2.local_endpoint(), "a.example", {.tls = &trust2});
                     http2::connection client(std::move(secure2), std::string(authority));
                     co_await http2_connect(client, "via-sni");
@@ -1383,7 +1384,7 @@ TEST_CASE("HTTP/1 and HTTP/2 serve TLS over a CONNECT tunnel without TCP endpoin
         {
             tcp::listener listener(io, {"127.0.0.1", 0});
             auto server = server_config();
-            server.set_alpn_protocols({"h2", "http/1.1"});
+            server.alpn = {"h2", "http/1.1"};
             h::router origin;
             origin.get(
                 "/",
@@ -1425,8 +1426,8 @@ TEST_CASE("HTTP/1 and HTTP/2 serve TLS over a CONNECT tunnel without TCP endpoin
                     {
                         auto tunnel = co_await outer.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
                         auto trust = client_config();
-                        trust.set_alpn_protocols({h2 ? "h2" : "http/1.1"});
-                        tls::stream secure(std::move(tunnel), trust);
+                        trust.alpn = {h2 ? "h2" : "http/1.1"};
+                        tls::stream secure(std::move(tunnel), trust, pace::tls::role::client);
                         co_await secure.handshake("localhost");
                         if (h2)
                         {
@@ -1570,7 +1571,7 @@ TEST_CASE("proxied HTTP/1 retires idle EOF and retries an idempotent exchange on
                 tcp::listener socks(io, {"127.0.0.1", 0}), origin(io, {"127.0.0.1", 0});
 #ifdef PACE_HAS_TLS
                 auto config = server_config();
-                config.set_alpn_protocols({"http/1.1"});
+                config.alpn = {"http/1.1"};
 #endif
                 const auto serve_origin = [&](auto& stream, int accepted) -> task<void>
                 {

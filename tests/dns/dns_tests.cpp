@@ -9,7 +9,7 @@
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
 #ifdef PACE_HAS_DNS_ENCRYPTED
-#include <pace/tls/native_stream.hpp>
+#include <pace/tls/stream.hpp>
 #include "dns_encrypted/profiles.hpp"
 #endif
 #ifdef PACE_HAS_DOH
@@ -21,7 +21,6 @@
 #include "http3/native.hpp"
 #endif
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
-#include "tls/protocol_driver.hpp"
 #endif
 #endif
 #ifdef PACE_HAS_DOQ
@@ -2725,7 +2724,7 @@ TEST_CASE("TCP-only resolver uses TCP and scopes its results separately from UDP
 #ifdef PACE_HAS_DNS_ENCRYPTED
 namespace
 {
-using dot_stream = pace::tls::native_stream<pace::tcp::stream>;
+using dot_stream = pace::tls::stream;
 
 std::string dot_fixture(const char* name)
 {
@@ -2812,7 +2811,7 @@ TEST_CASE("DoT reuses a TLS connection, honors keepalive expiry and recovers fro
     auto peer = [&]() -> pace::task<void>
     {
         {
-            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            dot_stream stream(co_await listener.accept(), dot_identity());
             co_await stream.handshake();
             co_await dot_reply(stream);
             co_await dot_reply(stream, 1);
@@ -2829,7 +2828,7 @@ TEST_CASE("DoT reuses a TLS connection, honors keepalive expiry and recovers fro
         }
         for (auto timeout : {std::optional<unsigned>{0}, std::optional<unsigned>{}, std::optional<unsigned>{}})
         {
-            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            dot_stream stream(co_await listener.accept(), dot_identity());
             co_await stream.handshake();
             co_await dot_reply(stream, timeout);
             if (timeout == 0)
@@ -2891,7 +2890,7 @@ TEST_CASE("DoT authenticates when configured and only the opportunistic profile 
     {
         if (!unnamed)
         {
-            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            dot_stream stream(co_await listener.accept(), dot_identity());
             try
             {
                 co_await stream.handshake();
@@ -2906,7 +2905,7 @@ TEST_CASE("DoT authenticates when configured and only the opportunistic profile 
         }
         if (opportunistic)
         {
-            auto stream = dot_stream::server(co_await listener.accept(), dot_identity());
+            dot_stream stream(co_await listener.accept(), dot_identity());
             co_await stream.handshake();
             co_await dot_reply(stream);
         }
@@ -2971,7 +2970,7 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
         auto socket = co_await listener.accept();
         if (expected == outcome::malformed)
         {
-            auto stream = dot_stream::server(std::move(socket), dot_identity());
+            dot_stream stream(std::move(socket), dot_identity());
             co_await stream.handshake();
             co_await dot_reply(stream, {}, true);
         }
@@ -3154,13 +3153,14 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
         pace::run(
             [method]() -> pace::task<void>
             {
-                pace::tls::context security(pace::tls::role::server);
+                pace::tls::config security;
                 const auto certs = pace::test::certificates();
-                security.use_certificate_chain(
+                pace::tls::use_certificate_chain(
+                    security,
                     (certs / "localhost.pem").string(),
                     (certs / "localhost-key.pem").string()
                 );
-                security.set_alpn_protocols({"h2"});
+                security.alpn = {"h2"};
                 auto ipv4 = pace::tcp::listen({"127.0.0.1", 0});
                 const auto port = ipv4.local_endpoint().port;
                 // System bootstrap can return either loopback address first.
@@ -3275,19 +3275,25 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                 const bool opportunistic = mode == 1;
                 const bool mutual_tls = mode == 2;
                 const auto certs = pace::test::certificates();
-                pace::tls::context security(pace::tls::role::server);
-                security.use_certificate_chain(
+                pace::tls::config security;
+                pace::tls::use_certificate_chain(
+                    security,
                     (certs / "localhost.pem").string(),
                     (certs / "localhost-key.pem").string()
                 );
-                security.set_alpn_protocols({"h2"});
+                security.alpn = {"h2"};
                 auto trust = dot_trust();
                 bool tls12 = false;
                 if (mutual_tls)
                 {
-                    security.load_verify_file((certs / "ca.pem").string());
-                    pace::tls::tls_driver::require_client_certificate_for_testing(security);
-                    trust.identity = dot_identity().identity;
+                    security.trust = std::make_shared<pace::crypto::trust_store>(false);
+                    pace::tls::load_verify_file(security, (certs / "client-ca.pem").string());
+                    security.require_client_certificate = true;
+                    pace::tls::use_certificate_chain(
+                        trust,
+                        (certs / "client-ecdsa.pem").string(),
+                        (certs / "client-ecdsa-key.pem").string()
+                    );
                     trust.version = pace::tls::protocol_version::tls12;
                     trust.key_log = [&](std::string_view line) { tls12 |= line.starts_with("CLIENT_RANDOM "); };
                 }

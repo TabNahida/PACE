@@ -307,7 +307,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/coredns.tgz" -C "$RUNNER_TEMP" coredns
       - name: Verify plaintext and authenticated encrypted DNS
         run: |
-          xmake f -P . -c -m debug --dns=y --tls=y --native_tls=y --http2=y --http3=y --tests=y --examples=n -o build/dns-interop -y
+          xmake f -P . -c -m debug --dns=y --tls=y --http2=y --http3=y --tests=y --examples=n -o build/dns-interop -y
           xmake build -P . -y pace_dns_client
           # Ubuntu's Unbound AppArmor profile permits fixtures under /var/lib/unbound.
           dns_tmp=$(sudo mktemp -d /var/lib/unbound/pace-interop.XXXXXX)
@@ -335,7 +335,7 @@ jobs:
           package-cache-key: native-tls-${{ matrix.crypto }}
       - name: Build and test the native engines and stream compatibility
         run: |
-          xmake f -c -m debug --tls=y --native_tls=y --crypto=${{ matrix.crypto }} --certificate_compression=${{ matrix.codec }} --tests=y --examples=n -y
+          xmake f -c -m debug --tls=y --crypto=${{ matrix.crypto }} --certificate_compression=${{ matrix.codec }} --tests=y --examples=n -y
           xmake -y
           xmake test -v
       - uses: actions/setup-go@v5
@@ -386,7 +386,7 @@ jobs:
       - run: brew install nss rustls-ffi
       - name: Build PACE and the matching upstream rustls example peers
         run: |
-          xmake f -m release --crypto=${{ matrix.crypto }} --tls=y --native_tls=y --tests=y --examples=n -y
+          xmake f -m release --crypto=${{ matrix.crypto }} --tls=y --tests=y --examples=n -y
           xmake build -y pace_interop_server
           xmake build -y pace_native_tls_client
           version=$(brew list --versions rustls-ffi | awk '{print $2}' | cut -d_ -f1)

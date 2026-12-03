@@ -1,4 +1,4 @@
-<!-- source-hash: cd12effae058 -->
+<!-- source-hash: 7da7e9ffd3ee -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -56,8 +56,8 @@ router（`<pace/http/router.hpp>`，包含在 `<pace/http.hpp>` 中）同时也�
 启用 `tls = true`。HTTP 调用的形式不变，只需加上 TLS 配置和要验证的对端名称：
 
 ```cpp
-pace::tls::context trust; // OpenSSL 默认信任路径，验证对端。
-trust.load_verify_file("my-ca.pem"); // 可选：私有 CA 或显式 CA 文件。
+pace::tls::config trust; // 使用系统信任根验证对端。
+pace::tls::load_verify_file(trust, "my-ca.pem"); // 可选：私有 CA 或显式 CA 文件。
 auto response = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443},
                                        "localhost", "/health");
 ```
@@ -69,9 +69,9 @@ auto response = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443},
 HTTPS 服务端在接收连接之前配置证书链和私钥：
 
 ```cpp
-pace::tls::context security(pace::tls::role::server);
-security.use_certificate_chain("server-chain.pem", "server-key.pem");
-security.set_alpn_protocols({"http/1.1"});
+pace::tls::config security;
+pace::tls::use_certificate_chain(security, "server-chain.pem", "server-key.pem");
+security.alpn = {"http/1.1"};
 pace::tcp::listener listener(io, {"127.0.0.1", 8443});
 io.spawn(pace::http::serve(listener, security, route));
 io.run();

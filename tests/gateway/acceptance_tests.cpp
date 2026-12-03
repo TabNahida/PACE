@@ -52,11 +52,15 @@ std::string origin_url(std::string_view scheme, std::uint16_t port)
 }
 
 #ifdef PACE_HAS_TLS
-tls::context edge_tls()
+tls::config edge_tls()
 {
-    tls::context result(tls::role::server);
+    tls::config result;
     const auto certs = test::certificates();
-    result.use_certificate_chain((certs / "localhost.pem").string(), (certs / "localhost-key.pem").string());
+    pace::tls::use_certificate_chain(
+        result,
+        (certs / "localhost.pem").string(),
+        (certs / "localhost-key.pem").string()
+    );
     return result;
 }
 #endif
@@ -125,7 +129,7 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
 #ifdef PACE_HAS_TLS
             tcp::listener h2_tls(io, {"127.0.0.1", 0});
             auto tls = edge_tls();
-            tls.set_alpn_protocols({"http/1.1", "h2"});
+            tls.alpn = {"http/1.1", "h2"};
 #endif
 #endif
 #ifdef PACE_HAS_HTTP3
@@ -485,11 +489,11 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
             h::gateway_options gateway{.accept_timeout = 120ms};
 #ifdef PACE_HAS_TLS
             auto secure = edge_tls();
-            secure.set_alpn_protocols({"h2", "http/1.1"});
+            secure.alpn = {"h2", "http/1.1"};
             gateway.tls = &secure;
-            tls::context trust(tls::role::client, tls::trust_source::application);
-            trust.load_verify_file(ca_file());
-            trust.set_alpn_protocols({"http/1.1"});
+            tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::load_verify_file(trust, ca_file());
+            trust.alpn = {"http/1.1"};
 #endif
             std::array<bool, 4> seen{};
             proxy::server_options socks{.upstream_proxy_protocol = proxy_protocol::version::v2};
@@ -551,7 +555,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
 #endif
 #ifdef PACE_HAS_TLS
                         stage = "HTTPS";
-                        tls::stream stream(co_await proxy_prefixed(edge), trust);
+                        tls::stream stream(co_await proxy_prefixed(edge), trust, tls::role::client);
                         co_await stream.handshake("localhost");
                         h::secure_client https(std::move(stream));
                         require(
@@ -717,7 +721,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
 }
 #endif
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 namespace
 {
 std::string fixture(const std::string& name)
@@ -747,8 +751,8 @@ task<void> ech_request(
 )
 {
     auto socket = co_await tcp::connect(endpoint);
-    auto secure = tls::native_stream<tcp::stream>::client(std::move(socket), config, name);
-    co_await secure.handshake();
+    tls::stream secure(std::move(socket), config, tls::role::client);
+    co_await secure.handshake(name);
     require(secure.ech_accepted(), "client failed to authenticate ECH");
     const auto request = "GET / HTTP/1.1\r\nHost: " + name + "\r\nConnection: close\r\n\r\n";
     co_await pace::write(secure, request);
@@ -812,9 +816,9 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
                 [&](task_group& group) -> task<void>
                 {
                     start(group, [&] { return h::serve_gateway(edge, local_handler, front); });
-                    start(group, [&] { return h::serve_gateway(first, local_handler, {.native_tls = &local}); });
-                    start(group, [&] { return h::serve_gateway(second, remote_handler, {.native_tls = &remote}); });
-                    start(group, [&] { return h::serve_gateway(outer, local_handler, {.native_tls = &fallback}); });
+                    start(group, [&] { return h::serve_gateway(first, local_handler, {.tls = &local}); });
+                    start(group, [&] { return h::serve_gateway(second, remote_handler, {.tls = &remote}); });
+                    start(group, [&] { return h::serve_gateway(outer, local_handler, {.tls = &fallback}); });
                     const auto endpoint = edge.local_endpoint();
                     co_await ech_request(endpoint, client, "localhost", "local backend");
                     co_await ech_request(endpoint, client, "b.example", "remote backend");
@@ -992,12 +996,12 @@ TEST_CASE("Gateway acceptance carries DNS and inner QUIC through CONNECT-UDP")
             quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
             auto tls = edge_tls();
 #ifdef PACE_HAS_HTTP2
-            tls.set_alpn_protocols({"h2", "http/1.1"});
+            tls.alpn = {"h2", "http/1.1"};
 #else
-            tls.set_alpn_protocols({"http/1.1"});
+            tls.alpn = {"http/1.1"};
 #endif
-            tls::context trust(tls::role::client, tls::trust_source::application);
-            trust.load_verify_file(ca_file());
+            tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::load_verify_file(trust, ca_file());
             h::router routes;
             routes.mount("/udp", proxy::connect_udp(fixture::loopback_policy()));
             proxy::chain capsule({"https://u:p@" + authority(tcp_edge.local_endpoint().port)});
@@ -1208,8 +1212,8 @@ TEST_CASE("Gateway completes a 413 after HTTP/2 NO_ERROR stops an HTTPS upload")
 #ifdef PACE_HAS_TLS
             const auto secure = edge_tls();
             options.tls = &secure;
-            tls::context trust;
-            trust.load_verify_file(ca_file());
+            tls::config trust;
+            pace::tls::load_verify_file(trust, ca_file());
 #endif
             const auto gateway = h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}).as_handler();
             co_await with_task_group(
@@ -1252,7 +1256,7 @@ TEST_CASE("Gateway completes a 413 after HTTP/2 NO_ERROR stops an HTTPS upload")
                     );
                     auto socket = co_await tcp::connect(edge.local_endpoint());
 #ifdef PACE_HAS_TLS
-                    tls::stream downstream(std::move(socket), trust);
+                    tls::stream downstream(std::move(socket), trust, pace::tls::role::client);
                     co_await downstream.handshake("localhost");
 #else
                     auto& downstream = socket;
@@ -1711,7 +1715,7 @@ TEST_CASE("Gateway response limit does not cap buffered uploads")
 }
 #endif
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 TEST_CASE("Gateway times out a silent outer-name ECH backend")
 {
     pace::run(
@@ -1745,11 +1749,11 @@ TEST_CASE("Gateway times out a silent outer-name ECH backend")
                         }
                     );
                     auto socket = co_await tcp::connect(edge.local_endpoint());
-                    auto client = tls::native_stream<tcp::stream>::client(std::move(socket), {}, "localhost");
+                    tls::stream client(std::move(socket), {}, tls::role::client);
                     bool closed = false;
                     try
                     {
-                        co_await with_deadline(deadline::after(2s), client.handshake());
+                        co_await with_deadline(deadline::after(2s), client.handshake("localhost"));
                     }
                     catch (const std::system_error& error)
                     {

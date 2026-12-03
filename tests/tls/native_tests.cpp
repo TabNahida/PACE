@@ -1,7 +1,7 @@
 #include <pace/net/tcp.hpp>
 #include <pace/tls/ech_split.hpp>
-#include <pace/tls/native_stream.hpp>
 #include <pace/tls/session.hpp>
+#include <pace/tls/stream.hpp>
 #include "support/pace_test.hpp"
 #include "support/tls_duplex.hpp"
 #include "tls/authentication.hpp"
@@ -584,6 +584,32 @@ TEST_CASE("an ECH-enabled automatic server accepts both plain versions and authe
     }
 }
 
+TEST_CASE("TLS virtual hosts select the inner name even when ECH retries the key share")
+{
+    auto router = server_config();
+    router.unknown_sni = sni_policy::reject;
+    std::array<std::uint8_t, 32> secret{};
+    random_bytes(secret);
+    router.decryption_keys = {std::make_shared<ech_key>(42, "public.example", 64, secret)};
+    auto selected = server_config();
+    selected.alpn = {"tenant"};
+    selected.key_exchange_group = group::p256;
+    add_server_name(router, "localhost", selected);
+    selected.alpn.clear();
+    auto settings = client_config();
+    settings.alpn = {"tenant"};
+    settings.ech_configs = ech_config_list(router.decryption_keys);
+    auto client = session::client(settings, "localhost");
+    auto server = session::server(router);
+    connect_sessions(client, server);
+    REQUIRE(server.connected());
+    CHECK(server.ech_accepted());
+    CHECK(server.hello_retried());
+    CHECK(server.server_name() == "localhost");
+    CHECK(client.alpn() == "tenant");
+    CHECK(client.peer_verified());
+}
+
 TEST_CASE("ECH authenticates the inner handshake in shared and split deployments")
 {
     std::array<std::uint8_t, 32> sk{};
@@ -660,7 +686,7 @@ TEST_CASE("ECH retry configurations reach the client only after authenticating t
 
 namespace
 {
-using native_tcp = native_stream<pace::tcp::stream>;
+using native_tcp = pace::tls::stream;
 static_assert(pace::byte_stream<native_tcp>);
 
 pace::task<void> native_server(pace::tcp::listener& listener, config sc, const std::string& message)
@@ -669,7 +695,7 @@ pace::task<void> native_server(pace::tcp::listener& listener, config sc, const s
     auto bytes = co_await tcp.read_exact(3);
     auto hello = co_await inspect_client_hello(tcp, buffer(bytes.begin(), bytes.end()));
     pace::test::require(hello.hello().server_name == "localhost", "native handoff SNI");
-    auto secure = native_tcp::server(std::move(tcp), std::move(sc), std::move(hello.records));
+    native_tcp secure(std::move(tcp), std::move(sc), std::string(hello.records.begin(), hello.records.end()));
     co_await secure.handshake();
     auto received = co_await pace::read_exact(secure, message.size());
     pace::test::require(received == message, "native TLS application payload");
@@ -685,8 +711,8 @@ pace::task<void> native_client(
 )
 {
     auto tcp = co_await pace::tcp::connect(std::move(endpoint), {.context = &io});
-    auto secure = native_tcp::client(std::move(tcp), std::move(cc), "localhost");
-    co_await secure.handshake();
+    native_tcp secure(std::move(tcp), std::move(cc), {}, role::client);
+    co_await secure.handshake("localhost");
     co_await pace::write(secure, message);
     auto echoed = co_await pace::read_exact(secure, message.size());
     pace::test::require(echoed == message, "native TLS echo");
@@ -699,15 +725,14 @@ TEST_CASE("a native TLS 1.3 stream carries an independent TLS 1.2 session")
 {
     pace::io_context io;
     auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
-    using nested = native_stream<native_tcp>;
     auto server = [&]() -> pace::task<void>
     {
         auto sc = server_config();
         sc.version = protocol_version::tls13;
-        auto outer = native_tcp::server(co_await listener.accept(), sc);
+        native_tcp outer(co_await listener.accept(), sc);
         co_await outer.handshake();
         sc.version = protocol_version::tls12;
-        auto inner = nested::server(std::move(outer), sc);
+        native_tcp inner(std::move(outer), sc);
         co_await inner.handshake();
         auto data = co_await pace::read_exact(inner, 4);
         co_await pace::write(inner, data);
@@ -718,11 +743,11 @@ TEST_CASE("a native TLS 1.3 stream carries an independent TLS 1.2 session")
         auto cc = client_config();
         cc.version = protocol_version::tls13;
         auto tcp = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
-        auto outer = native_tcp::client(std::move(tcp), cc, "localhost");
-        co_await outer.handshake();
+        native_tcp outer(std::move(tcp), cc, {}, role::client);
+        co_await outer.handshake("localhost");
         cc.version = protocol_version::tls12;
-        auto inner = nested::client(std::move(outer), cc, "localhost");
-        co_await inner.handshake();
+        native_tcp inner(std::move(outer), cc, {}, role::client);
+        co_await inner.handshake("localhost");
         co_await pace::write(inner, "ping");
         pace::test::require(co_await pace::read_exact(inner, 4) == "ping", "nested TLS response");
         std::array<std::byte, 1> last{};
@@ -793,7 +818,7 @@ TEST_CASE("a split-mode ECH frontend routes by the inner name and relays an auth
             };
             auto backend = [&]() -> pace::task<void>
             {
-                auto secure = native_tcp::server(co_await back.accept(), sc);
+                native_tcp secure(co_await back.accept(), sc);
                 co_await secure.handshake();
                 auto received = co_await pace::read_exact(secure, message.size());
                 pace::test::require(received == message, "split ECH request");
@@ -802,12 +827,9 @@ TEST_CASE("a split-mode ECH frontend routes by the inner name and relays an auth
             };
             auto client = [&]() -> pace::task<void>
             {
-                auto secure = native_tcp::client(
-                    co_await pace::tcp::connect(front.local_endpoint(), {.context = &io}),
-                    cc,
-                    "localhost"
-                );
-                co_await secure.handshake();
+                native_tcp
+                    secure(co_await pace::tcp::connect(front.local_endpoint(), {.context = &io}), cc, {}, role::client);
+                co_await secure.handshake("localhost");
                 accepted = secure.ech_accepted();
                 co_await pace::write(secure, message);
                 pace::test::require(co_await pace::read_exact(secure, message.size()) == message, "split ECH reply");
@@ -1164,7 +1186,8 @@ pace::task<void> http_early_server(pace::tcp::listener& listener, config sc, std
 {
     for (int i = 0; i < 6; ++i)
     {
-        auto connection = native_tcp::server(co_await listener.accept(), sc);
+        native_tcp connection(co_await listener.accept(), sc);
+        co_await connection.handshake();
         if (i == 0)
         {
             pace::http::router routes;
@@ -1208,11 +1231,11 @@ pace::task<void> http_early_client(pace::io_context& io, pace::tcp::endpoint end
     cc.alpn = {"http/1.1"};
     pace::tcp::stream socket(io);
     co_await socket.connect(endpoint);
-    auto stream = native_tcp::client(std::move(socket), cc, "localhost");
+    native_tcp stream(std::move(socket), cc, {}, role::client);
     constexpr std::string_view post =
         "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const auto raw = bytes(reinterpret_cast<const std::uint8_t*>(post.data()), post.size());
-    pace::test::require(co_await stream.try_early_handshake(raw), "server accepted early records");
+    pace::test::require(co_await stream.try_early_handshake("localhost", raw), "server accepted early records");
     std::array<std::byte, 13> status{};
     std::size_t offset = 0;
     while (offset < status.size())
@@ -1312,12 +1335,12 @@ TEST_CASE("PACE TLS streams read and write concurrently through close_notify")
                 pace::tcp::listener listener(io, {"127.0.0.1", 0});
                 auto socket = co_await pace::tcp::connect(listener.local_endpoint());
                 auto accepted = co_await listener.accept();
-                auto client = native_tcp::client(std::move(socket), cc, "localhost");
-                auto server = native_tcp::server(std::move(accepted), sc);
+                native_tcp client(std::move(socket), cc, {}, role::client);
+                native_tcp server(std::move(accepted), sc);
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
-                        (void)group.spawn(client.handshake());
+                        (void)group.spawn(client.handshake("localhost"));
                         co_await server.handshake();
                         co_await group.join();
                     }
@@ -1369,7 +1392,7 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
             auto backend = [&]() -> pace::task<void>
             {
                 auto accepted = co_await back.accept();
-                auto server = native_tcp::server(std::move(accepted), sc);
+                native_tcp server(std::move(accepted), sc);
                 co_await server.handshake();
                 pace::test::require(server.take_early_data().empty(), "HRR accepted early data");
                 co_await pace::write(server, "ok");
@@ -1383,9 +1406,9 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
                     (void)tasks.spawn(frontend());
                     (void)tasks.spawn(backend());
                     auto socket = co_await pace::tcp::connect(front.local_endpoint());
-                    auto client = native_tcp::client(std::move(socket), cc, "localhost");
+                    native_tcp client(std::move(socket), cc, {}, role::client);
                     const buffer early(768, 0x41);
-                    co_await client.handshake(early);
+                    (void)co_await client.try_early_handshake("localhost", early);
                     pace::test::require(client.ech_accepted() && !client.early_data_accepted(), "ECH HRR negotiation");
                     pace::test::require(co_await pace::read_exact(client, 2) == "ok", "ECH HRR application data");
                     co_await client.shutdown_write();

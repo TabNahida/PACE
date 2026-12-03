@@ -25,26 +25,18 @@ using ::pace::tls::parse_client_hello;
 #if defined(PACE_HAS_TLS)
 export namespace pace::tls
 {
+using ::pace::tls::add_server_name;
+using ::pace::tls::load_verify_file;
+using ::pace::tls::load_verify_pem;
+using ::pace::tls::use_certificate_chain;
 using ::pace::tls::accept;
 using ::pace::tls::async_exchange;
 using ::pace::tls::client_hello_action;
-using ::pace::tls::client_hello_callback;
 using ::pace::tls::client_hello_handoff;
-using ::pace::tls::context;
 using ::pace::tls::exchange;
-using ::pace::tls::pin_type;
 using ::pace::tls::role;
-using ::pace::tls::sha256_digest;
 using ::pace::tls::sni_policy;
 using ::pace::tls::stream;
-using ::pace::tls::trust_source;
-using ::pace::tls::verification_callback;
-} // namespace pace::tls
-#endif
-
-#if defined(PACE_HAS_NATIVE_TLS)
-export namespace pace::tls
-{
 using ::pace::tls::client_certificate_request;
 using ::pace::tls::config;
 using ::pace::tls::ech_config_list;
@@ -60,7 +52,6 @@ using ::pace::tls::handshake13;
 using ::pace::tls::handshake_message;
 using ::pace::tls::inspect_client_hello;
 using ::pace::tls::inspected_hello;
-using ::pace::tls::native_stream;
 using ::pace::tls::protocol_version;
 using ::pace::tls::serve_ech_frontend;
 using ::pace::tls::session;

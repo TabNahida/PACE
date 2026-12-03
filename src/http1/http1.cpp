@@ -6,6 +6,7 @@
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
 #include "http1/upgrade.hpp"
+#include "tls/protocol_driver.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1294,13 +1295,13 @@ bool early_method(std::string_view method) noexcept
     return method == "GET" || method == "HEAD" || method == "OPTIONS";
 }
 
-#ifdef PACE_HAS_NATIVE_TLS
+#ifdef PACE_HAS_TLS
 // All early bytes seed the parser before its first transport read. Once it needs more bytes,
 // any subsequent request in the pending buffer starts in authenticated application data.
-struct native_http_server : tls::native_stream<tcp::stream>
+struct http1_tls_stream : tls::stream
 {
-    explicit native_http_server(tls::native_stream<tcp::stream> stream)
-        : native_stream(std::move(stream))
+    explicit http1_tls_stream(tls::stream transport)
+        : stream(std::move(transport))
     {
     }
 
@@ -1311,12 +1312,7 @@ struct native_http_server : tls::native_stream<tcp::stream>
     task<std::size_t> read_some(std::span<std::byte> destination)
     {
         read_application = true;
-        co_return co_await native_stream::read_some(destination);
-    }
-
-    task<void> close_gracefully()
-    {
-        co_await shutdown_write();
+        co_return co_await stream::read_some(destination);
     }
 };
 #endif
@@ -2260,55 +2256,7 @@ template class basic_client<tcp::stream>;
 template class basic_client<proxy::stream>;
 #endif
 
-#ifdef PACE_HAS_NATIVE_TLS
-namespace
-{
-template <class Handler>
-task<void> serve_native(
-    tls::native_stream<tcp::stream> stream,
-    Handler handle,
-    server_options options,
-    deadline expires
-)
-{
-    validate_options(options);
-    native_http_server server(std::move(stream));
-    co_await with_deadline(expires, server.handshake());
-    auto protocol = server.negotiated_alpn();
-    if (!protocol.empty() && protocol != "http/1.1")
-    {
-        throw protocol_error("expected HTTP/1.1 ALPN");
-    }
-    co_await process_connection(server, handle, options, {}, expires);
-}
-
-} // namespace
-
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, limits bounds)
-{
-    return serve_native(std::move(stream), std::move(handle), server_options{.bounds = bounds}, {});
-}
-
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, handler handle, server_options options)
-{
-    return serve_native(std::move(stream), std::move(handle), std::move(options), {});
-}
-
-task<void> serve_connection(tls::native_stream<tcp::stream> stream, server_handler handle, server_options options)
-{
-    return serve_native(std::move(stream), std::move(handle), std::move(options), {});
-}
-
-task<void> serve_native_http1(
-    tls::native_stream<tcp::stream> stream,
-    handler handle,
-    server_options options,
-    deadline expires
-)
-{
-    return serve_native(std::move(stream), std::move(handle), std::move(options), expires);
-}
-
+#ifdef PACE_HAS_TLS
 task<response> async_fetch(
     io_context& io,
     tcp::endpoint endpoint,
@@ -2334,12 +2282,13 @@ task<response> async_fetch(
         {
             configuration.max_early_data = 0;
         }
-        auto stream = tls::native_stream<tcp::stream>::client(std::move(socket), configuration, peer_name);
+        tls::stream stream(std::move(socket), configuration, tls::role::client);
         auto early = crypto::bytes(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size());
         bool accepted;
         try
         {
-            accepted = co_await stream.try_early_handshake(configuration.max_early_data ? early : crypto::bytes{});
+            accepted =
+                co_await stream.try_early_handshake(peer_name, configuration.max_early_data ? early : crypto::bytes{});
         }
         catch (const tls::ech_retry& retry)
         {
@@ -2549,7 +2498,8 @@ task<void> serve_tls_connection(tls::stream stream, Handler handle, server_optio
         {
             stream.set_no_delay();
         }
-        co_await process_connection(stream, handle, options, {}, first_head);
+        http1_tls_stream secured(std::move(stream));
+        co_await process_connection(secured, handle, options, {}, first_head);
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection TLS/transport error
     {
@@ -2572,7 +2522,7 @@ task<void> handshake_and_serve(tls::stream stream, Handler handle, server_option
 }
 
 template <class Handler>
-task<void> serve_tls(tcp::listener& listener, const tls::context& configuration, Handler handle, server_options options)
+task<void> serve_tls(tcp::listener& listener, const tls::config& configuration, Handler handle, server_options options)
 {
     co_await serve_group(
         [&](task_group& group) -> task<void>
@@ -2620,19 +2570,19 @@ task<void> serve_connection(tls::stream stream, server_handler handle, server_op
     return serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
 }
 
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, limits bounds)
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, limits bounds)
 {
     return serve_tls(listener, configuration, std::move(handle), server_options{.bounds = bounds});
 }
 
-task<void> serve(tcp::listener& listener, const tls::context& configuration, handler handle, server_options options)
+task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options)
 {
     return serve_tls(listener, configuration, std::move(handle), std::move(options));
 }
 
 task<void> serve(
     tcp::listener& listener,
-    const tls::context& configuration,
+    const tls::config& configuration,
     server_handler handle,
     server_options options
 )
@@ -2642,7 +2592,7 @@ task<void> serve(
 
 task<response> async_fetch(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     request outgoing,
@@ -2673,7 +2623,7 @@ task<response> async_fetch(
 
 task<response> async_get(
     io_context& context,
-    const tls::context& configuration,
+    const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
     std::string target,

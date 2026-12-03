@@ -44,8 +44,15 @@ int main()
     steps += !route.empty();
 #endif
 #ifdef PACE_HAS_TLS
-    pace::tls::context tls_context;
+#ifdef PACE_PACKAGE_LEGACY_TLS
+    pace::tls::context tls_settings;
     ++steps;
+#else
+    pace::io_context tls_io;
+    pace::tls::config tls_settings;
+    pace::tls::stream tls_stream(tls_io, tls_settings);
+    steps += &tls_stream.context() == &tls_io;
+#endif
 #endif
 #ifdef PACE_HAS_DNS
     pace::io_context io;

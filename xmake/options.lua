@@ -11,7 +11,6 @@ option("http1", {default = true, showmenu = true, description = "Enable the HTTP
 option("websocket", {default = true, showmenu = true, description = "Enable the WebSocket application module"})
 option("crypto", {default = "openssl", values = {"openssl", "aws-lc"}, showmenu = true, description = "Compile-time cryptographic provider"})
 option("certificate_compression", {default = "none", values = {"none", "zlib", "brotli"}, showmenu = true, description = "Optional native TLS 1.3 certificate compression codec"})
-option("native_tls", {default = false, showmenu = true, description = "Build experimental PACE TLS 1.2/1.3 sessions, ECH and native byte streams"})
 option("tls", {default = false, showmenu = true, description = "Enable TLS/HTTPS streams"})
 option("dns", {default = false, showmenu = true, description = "Enable the native asynchronous DNS resolver"})
 option("quic", {default = false, showmenu = true, description = "Enable QUIC (also enabled by http3)"})
@@ -37,3 +36,16 @@ for _, protocol in ipairs({"quic", "http2", "http3"}) do
         end)
     option_end()
 end
+
+option("native_tls")
+    set_default("")
+    set_showmenu(true)
+    set_description("Removed. Use --tls=y.")
+    before_check(function ()
+        import("core.base.option")
+        import("core.project.config")
+        if option.options().native_tls ~= nil or (config.get("native_tls") or "") ~= "" then
+            raise("--native_tls was removed; enable PACE TLS with --tls=y and omit --native_tls")
+        end
+    end)
+option_end()

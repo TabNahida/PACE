@@ -59,18 +59,18 @@ The `tls` config brings TLS, and HTTPS in the HTTP/1 clients and servers. For lo
 CA and localhost certificate in a PACE checkout, such as the one from chapter 1:
 
 ```cpp
-pace::tls::context server_config(pace::tls::role::server), client_config;
-server_config.use_certificate_chain("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
-client_config.load_verify_file("tests/certs/ca.pem");
-server_config.set_alpn_protocols({"pace-demo"});
-client_config.set_alpn_protocols({"pace-demo"});
+pace::tls::config server_config, client_config;
+pace::tls::use_certificate_chain(server_config, "tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+pace::tls::load_verify_file(client_config, "tests/certs/ca.pem");
+server_config.alpn = {"pace-demo"};
+client_config.alpn = {"pace-demo"};
 ```
 
 These paths are relative to the PACE checkout. `xmake run` starts a program in its build directory, so run it with
 `xmake run -w <PACE checkout> <target>` from the `hello` directory, or use absolute paths. In
 deployment, use your own certificate chain, key and trust roots. Do not turn verification off to make the example
-connect. Configure a context completely before its first use: after a stream has used it, its setters throw. Keep a
-context alive until the operation that borrows it completes; the streams themselves share ownership of its state.
+connect. Configure the settings before constructing the stream. The stream copies them. If an asynchronous call borrows
+the configuration, keep it alive until the call completes.
 
 ## Upgrade the TCP connection task
 
@@ -114,12 +114,12 @@ notification follows it, and waits for both peers to shut down before stopping. 
 handshake fails. Do not turn verification off to hide that failure.
 
 For a service with a publicly trusted certificate and no custom ALPN, the client needs no configuration:
-`co_await pace::tls::connect(endpoint, hostname)` verifies with OpenSSL's default trust store (see
+`co_await pace::tls::connect(endpoint, hostname)` verifies with the platform trust roots (see
 [chapter 2](02-http-client.md) if that store is empty). Keep the original DNS
 hostname as the name to verify. For a single lookup outside a running context, use
 `auto result = pace::run(pace::dns::resolve("127.0.0.1"));`.
 
-For HTTP, give the HTTPS overloads a client context that loads your CA, for example `pace::http::get(trust, url)`
+For HTTP, give the HTTPS overloads a client configuration that loads your CA, for example `pace::http::get(trust, url)`
 from [chapter 2](02-http-client.md); leave out the `pace-demo` ALPN, which only these two peers agree on. The HTTPS
 server is in
 [HTTP recipes](../guides/http-recipes.md). The [DNS reference](../reference/dns/README.md) and the
@@ -128,7 +128,7 @@ server is in
 
 ## Send DNS queries over TLS
 
-Enable `{dns = true, native_tls = true}` in `add_requires`; the package then includes the encrypted DNS
+Enable `{dns = true, tls = true}` in `add_requires`; the package then includes the encrypted DNS
 transports. In a task running
 on an `io_context`, construct and reuse a resolver. Replace the example address and name with those provided by
 your DNS operator.
