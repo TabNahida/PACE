@@ -1,0 +1,938 @@
+{
+  "command": "xmake test -P . -j 1 -v",
+  "macos_arm64_openssl": {
+    "xmake_test_passed": 37,
+    "repeat_trials": [
+      {
+        "trial": 1,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 1,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "http3",
+        "status": "passed"
+      }
+    ]
+  },
+  "macos_arm64_aws_lc": {
+    "xmake_test_passed": 36,
+    "repeat_trials": [
+      {
+        "trial": 1,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 1,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "http3",
+        "status": "passed"
+      }
+    ]
+  },
+  "linux_epoll": {
+    "xmake_test_passed": 38,
+    "repeat_trials": [
+      {
+        "trial": 1,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 1,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "http3",
+        "status": "passed"
+      }
+    ]
+  },
+  "linux_io_uring": {
+    "xmake_test_passed": 38,
+    "repeat_trials": [
+      {
+        "trial": 1,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 1,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 2,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 3,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 4,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 5,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 6,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 7,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 8,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 9,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 10,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 11,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 12,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 13,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 14,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 15,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 16,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 17,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 18,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 19,
+        "suite": "http3",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "quic",
+        "status": "passed"
+      },
+      {
+        "trial": 20,
+        "suite": "http3",
+        "status": "passed"
+      }
+    ]
+  },
+  "mingw_i386": "built and linked",
+  "mingw_x86_64": "built and linked",
+  "linux_interop": {
+    "curl-http1": {
+      "status": "passed",
+      "details": {
+        "http_version": "1.1"
+      },
+      "seconds": 0.03
+    },
+    "curl-https1": {
+      "status": "passed",
+      "details": {
+        "http_version": "1.1"
+      },
+      "seconds": 0.04
+    },
+    "curl-h2c": {
+      "status": "passed",
+      "details": {
+        "http_version": "2"
+      },
+      "seconds": 0.04
+    },
+    "curl-h2": {
+      "status": "passed",
+      "details": {
+        "http_version": "2"
+      },
+      "seconds": 0.18
+    },
+    "curl-h3": {
+      "status": "passed",
+      "details": {
+        "http_version": "3"
+      },
+      "seconds": 0.1
+    },
+    "openssl-tls": {
+      "status": "passed",
+      "details": {
+        "tls1_2": "ok",
+        "tls1_3": "ok"
+      },
+      "seconds": 20.02
+    },
+    "h2spec": {
+      "status": "skipped",
+      "reason": "h2spec is not installed",
+      "seconds": 0.0
+    },
+    "h3spec": {
+      "status": "skipped",
+      "reason": "h3spec is not installed",
+      "seconds": 0.0
+    }
+  },
+  "macos_interop": {
+    "curl-http1": {
+      "status": "passed",
+      "details": {
+        "http_version": "1.1"
+      },
+      "seconds": 0.02
+    },
+    "curl-https1": {
+      "status": "passed",
+      "details": {
+        "http_version": "1.1"
+      },
+      "seconds": 0.02
+    },
+    "curl-h2c": {
+      "status": "passed",
+      "details": {
+        "http_version": "2"
+      },
+      "seconds": 0.02
+    },
+    "curl-h2": {
+      "status": "passed",
+      "details": {
+        "http_version": "2"
+      },
+      "seconds": 0.02
+    },
+    "curl-h3": {
+      "status": "skipped",
+      "reason": "curl was built without HTTP/3",
+      "seconds": 0.0
+    },
+    "openssl-tls": {
+      "status": "passed",
+      "details": {
+        "tls1_2": "ok",
+        "tls1_3": "ok"
+      },
+      "seconds": 20.05
+    },
+    "h2spec": {
+      "status": "skipped",
+      "reason": "h2spec is not installed",
+      "seconds": 0.0
+    },
+    "h3spec": {
+      "status": "skipped",
+      "reason": "h3spec is not installed",
+      "seconds": 0.0
+    }
+  },
+  "ngtcp2_interop": [
+    "ngtcp2 client / native server: passed",
+    "native client / ngtcp2 server: passed"
+  ],
+  "python_unit_tests": 52
+}

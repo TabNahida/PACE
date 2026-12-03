@@ -1,4 +1,4 @@
-// Linux loopback benchmark. Both peers share one reactor and one process.
+// Loopback benchmark. Both peers share one reactor and one process.
 #include <pace/quic/connection.hpp>
 #include <pace/runtime.hpp>
 
@@ -9,6 +9,10 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+
+#ifdef __APPLE__
+#include <sys/resource.h>
+#endif
 
 using namespace pace;
 using Clock = std::chrono::steady_clock;
@@ -111,6 +115,15 @@ int main(int argc, char** argv)
     io.spawn(server(listener, latency));
     io.spawn(client(connection, listener.local_endpoint(), latency));
     io.run();
+#ifdef __APPLE__
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) != 0)
+    {
+        return 1;
+    }
+    std::cout << ',' << usage.ru_maxrss / 1024 << '\n';
+    return 0;
+#else
     // VmHWM starts with this executable's address space (ru_maxrss can
     // include the launcher's pre-exec high-water mark on Linux).
     std::ifstream status("/proc/self/status");
@@ -129,4 +142,5 @@ int main(int argc, char** argv)
         std::getline(status, field);
     }
     return 1;
+#endif
 }

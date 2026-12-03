@@ -1,4 +1,4 @@
-<!-- source-hash: 481675b2babe -->
+<!-- source-hash: 206a91cc0780 -->
 # 性能
 
 [English](README.md) · [文档](../README.zh.md)
@@ -12,7 +12,7 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 | [运行时与网络热路径](runtime.zh.md) | 任务、yield、post、定时器、取消和就绪通知的开销；路由；工作线程扩展 | PACE 0.6.1，macOS arm64 |
 | [TCP 回显](tcp.zh.md) | PACE、Asio 和 libuv 处理同一回显负载 | PACE 0.6.1，macOS arm64；PACE 0.5.0，Linux x86_64 |
 | [HTTP 网关](http-gateway.zh.md) | 静态文件、缓存和反向代理，与 nginx 对比 | Linux x86_64 |
-| [协议](protocols.zh.md) | HTTP/1 响应完成、WebSocket 分帧、HTTP/2 与 HTTP/3 处理函数的并发 | Linux x86_64 |
+| [协议](protocols.zh.md) | HTTP/1 响应完成、WebSocket 分帧、HTTP/2 与 HTTP/3 处理函数的并发、QUIC 吞吐量 | Linux x86_64 和 macOS arm64 |
 | [历史](history/README.zh.md) | 早期的研究以及由此带来的优化 | |
 
 [12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)在 macOS arm64 和 Linux x86_64 上将
@@ -32,7 +32,10 @@ PACE 公布的每一个数字，连同得出它的方法和背后的原始数据
 | WebSocket | 64 字节消息每秒 98,532 次往返，p50 9.2 µs | [记录](../../benchmarks/results/baseline-0.6.1-macos-arm64/README.md) |
 | HTTP/2 与 HTTP/3 | 16 个请求，每个处理函数等待 10 ms：8 个处理函数并发时 24.6 ms（h2）和 25.6 ms（h3），1 个时 188 ms | [记录](../../benchmarks/results/baseline-0.6.1-macos-arm64/README.md) |
 
-需要 Linux 的测试套件（QUIC 传输对比和 nginx 网关对比）在这台主机上跳过了。Linux 基线尚待测量。
+最初的 macOS 测量跳过了 QUIC 传输和 nginx 网关套件。
+[Linux 0.6.1 基线](../../benchmarks/results/baseline-0.6.1-linux-x86_64/README.md)包含这两项。
+[12 月传输测量](../../benchmarks/results/quic-throughput-2026-12/README.zh.md)重新构建 0.6.1，在两台主机上
+对比 QUIC，并复测了 Linux 网关矩阵。
 
 ## 数字是怎样得出的
 

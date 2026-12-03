@@ -50,7 +50,7 @@ if has_config("protocol_benchmarks") then
             if has_config("http1") then add_deps("pace_http1") end
         target_end()
     end
-    if is_plat("linux") and (has_config("quic") or has_config("http3")) then
+    if is_plat("linux", "macosx") and (has_config("quic") or has_config("http3")) then
         target("pace_quic_transport")
             set_kind("binary")
             add_files(path.join(pace_root, "benchmarks/quic_transport.cpp"))

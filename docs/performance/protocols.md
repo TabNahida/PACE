@@ -13,6 +13,16 @@ header field parsing, the Huffman decoder shared by HPACK and QPACK, and TLS and
 report compares full and resumed TLS handshakes and bulk throughput with the parent and the historical
 libssl probe.
 
+## Native QUIC bulk transport
+
+The December comparison transfers 32 MiB over one stream in 16 KiB writes after a 1 MiB warmup.
+The two loopback peers share one reactor. It also times 1,024 round trips with 64-byte requests.
+The native sender budgets each queued burst using a common pacing timestamp. On Linux epoll with
+UDP offload, median goodput rose from 68.1 to 125.0 MiB/s, compared with 120.4 MiB/s for 0.6.1
+with ngtcp2. Per-datagram goodput rose from 64.0 to 100.9 MiB/s. On macOS arm64, native goodput
+rose from 131.8 to 237.0 MiB/s, compared with 217.9 MiB/s for 0.6.1.
+[Raw trials, latency and Linux profiles](../../benchmarks/results/quic-throughput-2026-12/README.md).
+
 ## HTTP/1 response completion
 
 [Issue #15](https://github.com/TabNahida/PACE/issues/15) identified an avoidable

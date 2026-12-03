@@ -1,0 +1,2 @@
+[ perf record: Woken up 11 times to write data ]
+[ perf record: Captured and wrote 2.714 MB $PROBE/final-symbols/candidate-offload.data (650 samples) ]

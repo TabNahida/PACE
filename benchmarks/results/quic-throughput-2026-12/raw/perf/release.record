@@ -1,0 +1,2 @@
+[ perf record: Woken up 12 times to write data ]
+[ perf record: Captured and wrote 2.977 MB $PROBE/symbols/release.data (710 samples) ]

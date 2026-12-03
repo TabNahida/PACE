@@ -661,6 +661,22 @@ TEST_CASE("native congestion controllers consume RTT, delivery and congestion fe
     CHECK(bbr.congestion_window() >= 12000);
 }
 
+TEST_CASE("native pacing bounds idle credit and charges each packet")
+{
+    using namespace quic::native;
+    const stamp now{1s};
+    constexpr std::uint64_t rate = 120'000'000;
+    auto next = now - 1ms;
+    for (int i = 0; i < 10; ++i)
+    {
+        REQUIRE(next <= now);
+        next = pace_packet(next, now, base_mtu, rate);
+    }
+    CHECK(next == now + 10us);
+    CHECK(pace_packet(next, now + 10us, base_mtu, rate) == now + 20us);
+    CHECK(pace_packet(now, now, base_mtu, 20 * rate) == now + 500ns);
+}
+
 TEST_CASE("native QUIC applies a custom post-authentication pacing rate when packets are lost")
 {
     settings config;

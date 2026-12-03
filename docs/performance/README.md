@@ -11,7 +11,7 @@ Every number PACE publishes, with the method that produced it and the raw data b
 | [Runtime and networking hot paths](runtime.md) | Task, yield, post, timer, cancellation and readiness costs; routing; worker scaling | PACE 0.6.1, macOS arm64 |
 | [TCP echo](tcp.md) | PACE, Asio and libuv serving the same echo workload | PACE 0.6.1, macOS arm64; PACE 0.5.0, Linux x86_64 |
 | [HTTP gateway](http-gateway.md) | Static files, caching and reverse proxying against nginx | Linux x86_64 |
-| [Protocols](protocols.md) | HTTP/1 response completion, WebSocket framing, HTTP/2 and HTTP/3 handler concurrency | Linux x86_64 |
+| [Protocols](protocols.md) | HTTP/1 response completion, WebSocket framing, HTTP/2 and HTTP/3 handler concurrency, QUIC throughput | Linux x86_64 and macOS arm64 |
 | [History](history/README.md) | Earlier studies and the optimizations they led to | |
 
 The [December CPU path measurements](../../benchmarks/results/cpu-paths-2026-12/README.md) compare the task
@@ -32,8 +32,10 @@ the runtime is compared with it on the same machine. The complete record, with e
 | WebSocket | 98,532 round trips/s with 64-byte messages, p50 9.2 µs | [record](../../benchmarks/results/baseline-0.6.1-macos-arm64/README.md) |
 | HTTP/2 and HTTP/3 | 16 requests whose handlers each wait 10 ms: 24.6 ms (h2) and 25.6 ms (h3) with 8 handlers running concurrently, 188 ms with 1 | [record](../../benchmarks/results/baseline-0.6.1-macos-arm64/README.md) |
 
-The suites that need Linux (the QUIC transport comparison and the nginx gateway comparison) were skipped on this
-host. A Linux baseline is still to be recorded.
+The original macOS run skipped the QUIC transport and nginx gateway suites. The
+[Linux 0.6.1 baseline](../../benchmarks/results/baseline-0.6.1-linux-x86_64/README.md) includes both.
+The [December transport study](../../benchmarks/results/quic-throughput-2026-12/README.md) rebuilds
+0.6.1 for QUIC comparisons on both hosts and reruns the Linux gateway matrix.
 
 ## How numbers are made
 

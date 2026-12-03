@@ -62,6 +62,14 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def source_revision():
+    try:
+        result = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
 def nginx_config(directory, listen, workers, scenario, upstreams):
     cache = scenario.endswith("cached")
     proxy = scenario.startswith("proxy")
@@ -215,7 +223,7 @@ def main():
         setattr(args, name, str(Path(getattr(args, name)).resolve(strict=True)))
     result = {"schema": 1, "environment": {"platform": platform.platform(), "cpu": platform.processor(),
                "cpuinfo": Path("/proc/cpuinfo").read_text(), "nginx": subprocess.check_output([args.nginx, "-V"], stderr=subprocess.STDOUT, text=True),
-               "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+               "source_commit": source_revision(),
                "compiler": subprocess.check_output(["c++", "--version"], text=True),
                "source_sha256": {str(p): digest(p) for root in ("src", "include", "benchmarks", "xmake") for p in sorted(Path(root).rglob("*")) if p.suffix in (".cpp", ".hpp", ".lua")},
                "runner_sha256": digest(__file__),

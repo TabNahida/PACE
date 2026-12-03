@@ -1,0 +1,43 @@
+profile,stage,sampled_cycles,percent
+candidate-offload,Crypto,270377301,30.75
+candidate-offload,UDP syscalls,185022916,21.04
+candidate-offload,Packet build / parse,119717453,13.61
+candidate-offload,Other kernel,91606154,10.42
+candidate-offload,UDP userspace,69791299,7.94
+candidate-offload,Harness / setup,57742501,6.57
+candidate-offload,Timers / reactor,36855749,4.19
+candidate-offload,Stream / flow control,29922867,3.40
+candidate-offload,ACK / loss,13460962,1.53
+candidate-offload,Congestion / pacing,2695584,0.31
+candidate-offload,Other userspace,2137015,0.24
+candidate-single,UDP syscalls,278881266,26.39
+candidate-single,Crypto,274385467,25.96
+candidate-single,Other kernel,146816285,13.89
+candidate-single,Packet build / parse,104471886,9.88
+candidate-single,UDP userspace,100124730,9.47
+candidate-single,Harness / setup,52639584,4.98
+candidate-single,Timers / reactor,41311944,3.91
+candidate-single,Stream / flow control,27861492,2.64
+candidate-single,ACK / loss,23441773,2.22
+candidate-single,Other userspace,6949791,0.66
+parent,UDP syscalls,416435195,25.65
+parent,Crypto,394874731,24.32
+parent,Other kernel,224406322,13.82
+parent,Packet build / parse,188632397,11.62
+parent,UDP userspace,169454647,10.44
+parent,Timers / reactor,96511811,5.94
+parent,Stream / flow control,52382219,3.23
+parent,Harness / setup,42253411,2.60
+parent,ACK / loss,31740974,1.95
+parent,Other userspace,4282500,0.26
+parent,Congestion / pacing,2766661,0.17
+release,UDP syscalls,331209532,34.54
+release,Crypto,219257391,22.87
+release,Packet build / parse,123457081,12.88
+release,Other kernel,108527810,11.32
+release,ACK / loss,46028972,4.80
+release,Other userspace,39540793,4.12
+release,Stream / flow control,38558834,4.02
+release,Harness / setup,28838312,3.01
+release,Timers / reactor,19217167,2.00
+release,UDP userspace,4176298,0.44

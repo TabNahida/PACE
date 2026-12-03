@@ -1,0 +1,72 @@
+{"trial": 1, "variant": "release", "workload": "bulk", "goodput_mib_s": 214.015, "peak_rss_kib": 8592}
+{"trial": 1, "variant": "release", "workload": "latency", "rtt_p50_us": 53.833, "rtt_p99_us": 77.5, "peak_rss_kib": 7728}
+{"trial": 1, "variant": "parent", "workload": "bulk", "goodput_mib_s": 134.513, "peak_rss_kib": 16992}
+{"trial": 1, "variant": "parent", "workload": "latency", "rtt_p50_us": 62.667, "rtt_p99_us": 79.458, "peak_rss_kib": 16368}
+{"trial": 1, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 153.779, "peak_rss_kib": 17056}
+{"trial": 1, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.292, "rtt_p99_us": 70.667, "peak_rss_kib": 16400}
+{"trial": 1, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 234.757, "peak_rss_kib": 17504}
+{"trial": 1, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.292, "rtt_p99_us": 71.958, "peak_rss_kib": 16464}
+{"trial": 2, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 236.768, "peak_rss_kib": 17152}
+{"trial": 2, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.292, "rtt_p99_us": 71.333, "peak_rss_kib": 16496}
+{"trial": 2, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 154.681, "peak_rss_kib": 17168}
+{"trial": 2, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 70.667, "peak_rss_kib": 16448}
+{"trial": 2, "variant": "parent", "workload": "bulk", "goodput_mib_s": 136.363, "peak_rss_kib": 17040}
+{"trial": 2, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 73.542, "peak_rss_kib": 16544}
+{"trial": 2, "variant": "release", "workload": "bulk", "goodput_mib_s": 218.502, "peak_rss_kib": 8560}
+{"trial": 2, "variant": "release", "workload": "latency", "rtt_p50_us": 51.958, "rtt_p99_us": 74.542, "peak_rss_kib": 7744}
+{"trial": 3, "variant": "release", "workload": "bulk", "goodput_mib_s": 216.096, "peak_rss_kib": 8592}
+{"trial": 3, "variant": "release", "workload": "latency", "rtt_p50_us": 54.709, "rtt_p99_us": 82.0, "peak_rss_kib": 7728}
+{"trial": 3, "variant": "parent", "workload": "bulk", "goodput_mib_s": 134.473, "peak_rss_kib": 17088}
+{"trial": 3, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 74.583, "peak_rss_kib": 16480}
+{"trial": 3, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 154.744, "peak_rss_kib": 17216}
+{"trial": 3, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 63.834, "rtt_p99_us": 99.792, "peak_rss_kib": 16320}
+{"trial": 3, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 227.077, "peak_rss_kib": 17136}
+{"trial": 3, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 73.292, "peak_rss_kib": 16528}
+{"trial": 4, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 239.068, "peak_rss_kib": 17392}
+{"trial": 4, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 72.166, "peak_rss_kib": 16384}
+{"trial": 4, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 153.173, "peak_rss_kib": 17024}
+{"trial": 4, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 72.833, "peak_rss_kib": 16368}
+{"trial": 4, "variant": "parent", "workload": "bulk", "goodput_mib_s": 133.054, "peak_rss_kib": 17136}
+{"trial": 4, "variant": "parent", "workload": "latency", "rtt_p50_us": 62.125, "rtt_p99_us": 73.333, "peak_rss_kib": 16560}
+{"trial": 4, "variant": "release", "workload": "bulk", "goodput_mib_s": 218.105, "peak_rss_kib": 8544}
+{"trial": 4, "variant": "release", "workload": "latency", "rtt_p50_us": 52.416, "rtt_p99_us": 76.875, "peak_rss_kib": 7728}
+{"trial": 5, "variant": "release", "workload": "bulk", "goodput_mib_s": 215.737, "peak_rss_kib": 8576}
+{"trial": 5, "variant": "release", "workload": "latency", "rtt_p50_us": 55.375, "rtt_p99_us": 78.792, "peak_rss_kib": 7728}
+{"trial": 5, "variant": "parent", "workload": "bulk", "goodput_mib_s": 137.141, "peak_rss_kib": 17200}
+{"trial": 5, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.375, "rtt_p99_us": 74.292, "peak_rss_kib": 16544}
+{"trial": 5, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 161.761, "peak_rss_kib": 17008}
+{"trial": 5, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.292, "rtt_p99_us": 73.583, "peak_rss_kib": 16464}
+{"trial": 5, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 238.984, "peak_rss_kib": 17216}
+{"trial": 5, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 70.625, "peak_rss_kib": 16384}
+{"trial": 6, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 237.586, "peak_rss_kib": 17136}
+{"trial": 6, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 72.0, "peak_rss_kib": 16560}
+{"trial": 6, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 152.409, "peak_rss_kib": 17184}
+{"trial": 6, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.292, "rtt_p99_us": 72.583, "peak_rss_kib": 16416}
+{"trial": 6, "variant": "parent", "workload": "bulk", "goodput_mib_s": 133.431, "peak_rss_kib": 17136}
+{"trial": 6, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 74.709, "peak_rss_kib": 16496}
+{"trial": 6, "variant": "release", "workload": "bulk", "goodput_mib_s": 217.053, "peak_rss_kib": 8560}
+{"trial": 6, "variant": "release", "workload": "latency", "rtt_p50_us": 52.334, "rtt_p99_us": 74.834, "peak_rss_kib": 7728}
+{"trial": 7, "variant": "release", "workload": "bulk", "goodput_mib_s": 196.376, "peak_rss_kib": 8560}
+{"trial": 7, "variant": "release", "workload": "latency", "rtt_p50_us": 53.292, "rtt_p99_us": 75.917, "peak_rss_kib": 7728}
+{"trial": 7, "variant": "parent", "workload": "bulk", "goodput_mib_s": 134.912, "peak_rss_kib": 16976}
+{"trial": 7, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 70.917, "peak_rss_kib": 16512}
+{"trial": 7, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 145.498, "peak_rss_kib": 17152}
+{"trial": 7, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 72.0, "peak_rss_kib": 16336}
+{"trial": 7, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 235.858, "peak_rss_kib": 17104}
+{"trial": 7, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 70.667, "peak_rss_kib": 16528}
+{"trial": 8, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 239.101, "peak_rss_kib": 17072}
+{"trial": 8, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 72.875, "peak_rss_kib": 16560}
+{"trial": 8, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 148.607, "peak_rss_kib": 17152}
+{"trial": 8, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.292, "rtt_p99_us": 71.958, "peak_rss_kib": 16384}
+{"trial": 8, "variant": "parent", "workload": "bulk", "goodput_mib_s": 136.188, "peak_rss_kib": 16976}
+{"trial": 8, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 73.416, "peak_rss_kib": 16608}
+{"trial": 8, "variant": "release", "workload": "bulk", "goodput_mib_s": 217.039, "peak_rss_kib": 8560}
+{"trial": 8, "variant": "release", "workload": "latency", "rtt_p50_us": 52.5, "rtt_p99_us": 81.625, "peak_rss_kib": 7744}
+{"trial": 9, "variant": "release", "workload": "bulk", "goodput_mib_s": 218.133, "peak_rss_kib": 8512}
+{"trial": 9, "variant": "release", "workload": "latency", "rtt_p50_us": 53.834, "rtt_p99_us": 76.875, "peak_rss_kib": 7728}
+{"trial": 9, "variant": "parent", "workload": "bulk", "goodput_mib_s": 134.872, "peak_rss_kib": 16992}
+{"trial": 9, "variant": "parent", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 73.333, "peak_rss_kib": 16416}
+{"trial": 9, "variant": "pacing-credit", "workload": "bulk", "goodput_mib_s": 148.5, "peak_rss_kib": 17072}
+{"trial": 9, "variant": "pacing-credit", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 71.958, "peak_rss_kib": 16416}
+{"trial": 9, "variant": "candidate", "workload": "bulk", "goodput_mib_s": 224.646, "peak_rss_kib": 17168}
+{"trial": 9, "variant": "candidate", "workload": "latency", "rtt_p50_us": 61.333, "rtt_p99_us": 72.291, "peak_rss_kib": 16528}

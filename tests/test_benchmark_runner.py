@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -21,6 +22,25 @@ PROFILE_SPEC = importlib.util.spec_from_file_location("pace_profile_runner", RUN
 PROFILE = importlib.util.module_from_spec(PROFILE_SPEC)
 with mock.patch.dict(sys.modules, {"run_benchmarks": RUNNER}):
     PROFILE_SPEC.loader.exec_module(PROFILE)
+GATEWAY_SPEC = importlib.util.spec_from_file_location("pace_gateway_runner", RUNNER_PATH.with_name("run_gateway_benchmarks.py"))
+GATEWAY = importlib.util.module_from_spec(GATEWAY_SPEC)
+GATEWAY_SPEC.loader.exec_module(GATEWAY)
+
+
+class GatewaySourceRevisionTests(unittest.TestCase):
+    def test_records_the_commit_in_a_checkout(self):
+        command = ["git", "rev-parse", "HEAD"]
+        with mock.patch.object(GATEWAY.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, "abcd\n")):
+            self.assertEqual(GATEWAY.source_revision(), "abcd")
+
+    def test_accepts_an_exported_tree(self):
+        command = ["git", "rev-parse", "HEAD"]
+        with mock.patch.object(GATEWAY.subprocess, "run", return_value=subprocess.CompletedProcess(command, 128, "")):
+            self.assertIsNone(GATEWAY.source_revision())
+
+    def test_accepts_an_archive_without_git_installed(self):
+        with mock.patch.object(GATEWAY.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(GATEWAY.source_revision())
 
 
 class BenchmarkRecordValidationTests(unittest.TestCase):

@@ -38,7 +38,8 @@ bool connection_state::send_packet(
     item content,
     const path_view* probe,
     bytes probe_cid,
-    packet_probe purpose
+    packet_probe purpose,
+    stamp pacing_time
 )
 {
     std::optional<path_view> surviving;
@@ -310,10 +311,16 @@ bool connection_state::send_packet(
                 log->metrics(*this, path_id);
             }
         }
-        // Permit a small initial burst and pace subsequent congestion-controlled traffic.
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
-        r.next_send = std::max(r.next_send, now - std::chrono::microseconds(2 * base_mtu * 1000000 / rate))
-                      + micros(size * 1000000 / rate);
+        if (pacing_time != never)
+        {
+            r.next_send = pace_packet(r.next_send, pacing_time, size, rate);
+        }
+        else
+        {
+            r.next_send =
+                std::max(r.next_send, now - micros(2 * base_mtu * 1000000 / rate)) + micros(size * 1000000 / rate);
+        }
     }
     return true;
 }
@@ -1132,8 +1139,8 @@ void connection_state::rotate()
     destination = it->second.id;
 }
 
-template bool connection_state::send_packet<false>(kind, bytes, item, const path_view*, bytes, packet_probe);
-template bool connection_state::send_packet<true>(kind, bytes, item, const path_view*, bytes, packet_probe);
+template bool connection_state::send_packet<false>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp);
+template bool connection_state::send_packet<true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp);
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
 } // namespace pace::quic::native

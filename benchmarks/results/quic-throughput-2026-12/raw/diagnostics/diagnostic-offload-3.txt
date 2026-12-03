@@ -1,0 +1,1 @@
+congestion_stops=0 pacer_stops=25310 stream_credit_stops=248 connection_credit_stops=0 stream_buffer_stops=12393 connection_buffer_stops=0 max_window=35654177 max_flight=16876 app_ack_only_packets=6488 delayed_ack_only_packets=0 max_stream_credit=262144 max_connection_credit=3932160

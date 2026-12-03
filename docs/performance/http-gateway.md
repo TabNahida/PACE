@@ -7,6 +7,19 @@ the same HTTP workloads, measured on the PACE 0.5.0 release source on local Linu
 Plus, GCC 13.3.0) on 3 November 2026. nginx is compared on HTTP only; the transport-level comparison with Asio and
 libuv is [TCP echo](tcp.md).
 
+## December 2026 reverse proxy rerun
+
+The PACE 1.0 development build and nginx 1.26.3 completed all 120 trials in the baseline runner's
+matrix on the Debian 13 Linux host. The load generator validated 19.2 million timed responses
+over 32 persistent connections with 4 KiB bodies. All proxy variants used the same PACE origins.
+
+| Uncached proxy | PACE epoll | PACE io_uring | nginx |
+|:--|--:|--:|--:|
+| 1 worker, median requests/s | 15,059 | 22,718 | 31,757 |
+| 4 workers, median requests/s | 49,336 | 53,675 | 91,477 |
+
+[December method, ranges, and every trial](../../benchmarks/results/quic-throughput-2026-12/README.md#http-gateway).
+
 ## Results
 
 

@@ -11,6 +11,8 @@
 - Decode HPACK and QPACK Huffman strings a byte at a time.
 - Protect QUIC packets in a single buffer in the normal transport path and reduce TLS key derivation overhead.
 - Preserve QUIC migration credit when packet construction or protection fails.
+- Allow QUIC's pacer to accumulate up to one initial congestion window of send credit, reducing scheduling overhead on bulk streams.
+- Enable the QUIC transport benchmark on macOS and run the HTTP gateway benchmark from exported source trees.
 
 - Use Linux io_uring socket completions for TCP and UDP, with multishot accepts where supported, operation-level readiness fallback, and epoll when ring setup fails.
 - Use overlapped socket I/O on the Windows IOCP backend. Complete cancellations before releasing socket buffers.

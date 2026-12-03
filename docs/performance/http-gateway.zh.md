@@ -1,4 +1,4 @@
-<!-- source-hash: 0c2f60af253d -->
+<!-- source-hash: d1202f504dc0 -->
 # HTTP 网关：PACE 与 nginx
 
 [English](http-gateway.md) · [性能](README.zh.md)
@@ -6,6 +6,18 @@
 PACE 的[网关](../reference/gateway/README.zh.md)（静态文件、反向代理、缓存、负载均衡）在相同的 HTTP 负载下与 nginx
 对比，基于 PACE 0.5.0 发布版源码，于 2026 年 11 月 3 日在本地 Linux（WSL2，Intel Core Ultra 7 270K Plus，GCC 13.3.0）
 上测得。与 nginx 只比较 HTTP；与 Asio 和 libuv 的传输层对比见 [TCP 回显](tcp.zh.md)。
+
+## 2026 年 12 月反向代理复测
+
+PACE 1.0 开发版和 nginx 1.26.3 在 Debian 13 Linux 主机上完成了基准矩阵的全部 120 次试验。
+负载生成器使用 32 条持久连接和 4 KiB 响应体，校验了 1,920 万个计时响应。各代理试次使用同样的 PACE 源站。
+
+| 无缓存反向代理 | PACE epoll | PACE io_uring | nginx |
+|:--|--:|--:|--:|
+| 1 个工作线程，请求/秒中位数 | 15,059 | 22,718 | 31,757 |
+| 4 个工作线程，请求/秒中位数 | 49,336 | 53,675 | 91,477 |
+
+[12 月测量方法、范围和全部试次](../../benchmarks/results/quic-throughput-2026-12/README.zh.md#http-网关)。
 
 ## 结果
 

@@ -202,8 +202,8 @@ class Baseline:
                            ("request_ms", "after_response_written_ms"), parse=parse_csv)
 
     def quic_transport(self):
-        if not LINUX:
-            raise Skip("pace_quic_transport is built only on Linux")
+        if not (LINUX or sys.platform == "darwin"):
+            raise Skip("pace_quic_transport is built only on Linux and macOS")
         binary = self.binary("pace_quic_transport")
 
         # The probe prints one CSV row: "p50_us,p99_us,peak_rss_kib" for latency, "mib_per_s,peak_rss_kib" for bulk.

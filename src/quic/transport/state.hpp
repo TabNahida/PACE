@@ -38,6 +38,19 @@ constexpr std::uint32_t max_additional_paths = 8;
 constexpr std::size_t base_mtu = 1200, segment = 960, stream_window = std::size_t{256} * 1024,
                       connection_window = std::size_t{4} * 1024 * 1024;
 
+// Cap idle pacing credit at the initial congestion window. The congestion
+// controller separately limits total bytes in flight, including after a loss.
+inline stamp pace_packet(stamp next, stamp now, std::size_t size, std::uint64_t rate)
+{
+    constexpr std::uint64_t burst = 10 * base_mtu;
+    constexpr std::uint64_t nanos_per_second = 1'000'000'000;
+    rate = std::max<std::uint64_t>(1, rate);
+    const auto credit =
+        std::chrono::nanoseconds((burst - std::min<std::uint64_t>(size, burst)) * nanos_per_second / rate);
+    const auto interval = std::chrono::nanoseconds(std::max<std::uint64_t>(1, size * nanos_per_second / rate));
+    return std::max(next, now - credit) + interval;
+}
+
 enum class packet_probe
 {
     none,
@@ -666,7 +679,8 @@ struct connection_state
         item = {},
         const path_view* probe = nullptr,
         bytes probe_cid = {},
-        packet_probe purpose = packet_probe::none
+        packet_probe purpose = packet_probe::none,
+        stamp pacing_time = never
     );
     item enqueue(
         kind,

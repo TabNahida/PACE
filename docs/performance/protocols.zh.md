@@ -1,4 +1,4 @@
-<!-- source-hash: 3f7a22b77a6c -->
+<!-- source-hash: 5668a3c5967c -->
 # HTTP 与 WebSocket 性能调查
 
 [English](protocols.md) · [性能](README.zh.md) · [CI 架构覆盖](../contributing/ci.zh.md)
@@ -10,6 +10,14 @@ HTTP/2 和 HTTP/3 实验则是在同一个更新后的二进制中比较不同�
 [12 月 CPU 路径测量](../../benchmarks/results/cpu-paths-2026-12/README.zh.md)单独测量 HTTP/1 头部字段解析、
 HPACK 与 QPACK 共用的 Huffman 解码器以及 TLS、QUIC 保护。报告也将 TLS 完整握手、恢复握手和大块传输与父版本
 及历史 libssl 探测程序对比。
+
+## 原生 QUIC 大块传输
+
+12 月的对比先用 1 MiB 预热，再在单条流上以 16 KiB 为单位写入 32 MiB。两个回环对端共享一个反应器。
+测试另计时 1,024 次 64 字节请求的往返。原生发送端用同一个时间点计算一批排队数据包的发送额度。
+在 Linux epoll 上启用 UDP 卸载时，吞吐量中位数从 68.1 提高到 125.0 MiB/s，使用 ngtcp2 的 0.6.1 为 120.4 MiB/s。
+逐数据报收发从 64.0 提高到 100.9 MiB/s。在 macOS arm64 上，原生 QUIC 从 131.8 提高到 237.0 MiB/s，
+0.6.1 为 217.9 MiB/s。[原始试次、延迟和 Linux 性能剖析](../../benchmarks/results/quic-throughput-2026-12/README.zh.md)。
 
 ## HTTP/1 响应完成
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 84edaf2a15be -->
+<!-- source-hash: 124e2465ec58 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -45,7 +45,8 @@ void authenticated(pace::quic::basic_connection<policies>& connection)
 
 默认策略为 CUBIC、恒等包变换、PACE UDP 套接字、随机定长 CID、地址验证与最小 RTT 多路径调度，并关闭跟踪。
 自定义拥塞控制器满足 `cc::controller`。回调的 `cc::sample` 包含字节数、发送与反馈时间、RTT、以字节每秒计的交付速率、ECN 计数和应用受限标志。
-`congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。NewReno 对应 `cc::new_reno`。
+`congestion_window()` 返回字节数，`pacing_rate()` 返回字节每秒。主路径有多个 1-RTT 帧排队时，
+发送节奏控制最多可累积一个初始拥塞窗口的额度。每次受节奏控制的发送还必须受当前拥塞窗口限制。NewReno 对应 `cc::new_reno`。
 在确定性测试中，向 `testing::simulator::send` 传入逻辑时间、拥有所有权的包及可选传输延迟。传入 `std::nullopt` 会丢包；
 `receive(now)` 按到达顺序取出已到期的包。
 

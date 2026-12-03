@@ -1,0 +1,20 @@
+{"trial": 1, "variant": "parent", "workload": "bulk", "goodput_mib_s": 105.557, "peak_rss_kib": 17312}
+{"trial": 1, "variant": "parent", "workload": "latency", "rtt_p50_us": 65.334, "rtt_p99_us": 128.958, "peak_rss_kib": 16432}
+{"trial": 1, "variant": "pacer", "workload": "bulk", "goodput_mib_s": 117.224, "peak_rss_kib": 17120}
+{"trial": 1, "variant": "pacer", "workload": "latency", "rtt_p50_us": 62.166, "rtt_p99_us": 75.084, "peak_rss_kib": 16496}
+{"trial": 2, "variant": "pacer", "workload": "bulk", "goodput_mib_s": 126.833, "peak_rss_kib": 17168}
+{"trial": 2, "variant": "pacer", "workload": "latency", "rtt_p50_us": 64.292, "rtt_p99_us": 125.292, "peak_rss_kib": 16496}
+{"trial": 2, "variant": "parent", "workload": "bulk", "goodput_mib_s": 112.479, "peak_rss_kib": 16912}
+{"trial": 2, "variant": "parent", "workload": "latency", "rtt_p50_us": 65.334, "rtt_p99_us": 113.458, "peak_rss_kib": 16416}
+{"trial": 3, "variant": "parent", "workload": "bulk", "goodput_mib_s": 123.526, "peak_rss_kib": 17232}
+{"trial": 3, "variant": "parent", "workload": "latency", "rtt_p50_us": 62.667, "rtt_p99_us": 78.417, "peak_rss_kib": 16560}
+{"trial": 3, "variant": "pacer", "workload": "bulk", "goodput_mib_s": 119.528, "peak_rss_kib": 17024}
+{"trial": 3, "variant": "pacer", "workload": "latency", "rtt_p50_us": 61.334, "rtt_p99_us": 105.333, "peak_rss_kib": 16528}
+{"trial": 4, "variant": "pacer", "workload": "bulk", "goodput_mib_s": 111.638, "peak_rss_kib": 17152}
+{"trial": 4, "variant": "pacer", "workload": "latency", "rtt_p50_us": 63.958, "rtt_p99_us": 113.583, "peak_rss_kib": 16528}
+{"trial": 4, "variant": "parent", "workload": "bulk", "goodput_mib_s": 128.176, "peak_rss_kib": 17056}
+{"trial": 4, "variant": "parent", "workload": "latency", "rtt_p50_us": 62.667, "rtt_p99_us": 118.25, "peak_rss_kib": 16624}
+{"trial": 5, "variant": "parent", "workload": "bulk", "goodput_mib_s": 109.601, "peak_rss_kib": 17200}
+{"trial": 5, "variant": "parent", "workload": "latency", "rtt_p50_us": 65.292, "rtt_p99_us": 127.583, "peak_rss_kib": 16480}
+{"trial": 5, "variant": "pacer", "workload": "bulk", "goodput_mib_s": 117.893, "peak_rss_kib": 17136}
+{"trial": 5, "variant": "pacer", "workload": "latency", "rtt_p50_us": 62.583, "rtt_p99_us": 127.0, "peak_rss_kib": 16560}

@@ -618,6 +618,7 @@ void connection_state::flush()
         {
             send_due_ack();
         }
+        const auto pacing_time = tx_level == kind::application && s.pending.size() > 1 ? now : never;
         while (!s.pending.empty())
         {
             auto content = s.pending.front();
@@ -678,7 +679,10 @@ void connection_state::flush()
                 {
                     break;
                 }
-                if (!send_packet<tracing>(tx_level, sending->data, sending))
+                // The writer sends this burst after flush. Use the eligibility timestamp for
+                // pacing, so the time spent building earlier packets cannot shrink its credit.
+                if (!send_packet<
+                        tracing>(tx_level, sending->data, sending, nullptr, {}, packet_probe::none, pacing_time))
                 {
                     break;
                 }

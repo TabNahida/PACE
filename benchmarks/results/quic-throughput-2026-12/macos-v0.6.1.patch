@@ -1,0 +1,52 @@
+--- a/benchmarks/quic_transport.cpp
++++ b/benchmarks/quic_transport.cpp
+@@ -1,4 +1,4 @@
+-// Linux loopback benchmark. Both peers share one reactor and one process.
++// Loopback benchmark. Both peers share one reactor and one process.
+ #include <pace/quic.hpp>
+ #include <fstream>
+ #include <algorithm>
+@@ -7,6 +7,10 @@
+ #include <cstring>
+ #include <iostream>
+ #include <stdexcept>
++
++#ifdef __APPLE__
++#include <sys/resource.h>
++#endif
+ 
+ using namespace pace;
+ using Clock = std::chrono::steady_clock;
+@@ -79,6 +83,15 @@
+     io.spawn(server(listener,latency));
+     io.spawn(client(connection,listener.local_endpoint(),latency));
+     io.run();
++#ifdef __APPLE__
++    rusage usage{};
++    if (getrusage(RUSAGE_SELF, &usage) != 0)
++    {
++        return 1;
++    }
++    std::cout << ',' << usage.ru_maxrss / 1024 << '\n';
++    return 0;
++#else
+     // VmHWM starts with this executable's address space (ru_maxrss can
+     // include the launcher's pre-exec high-water mark on Linux).
+     std::ifstream status("/proc/self/status");
+@@ -92,4 +105,5 @@
+         std::getline(status, field);
+     }
+     return 1;
++#endif
+ }
+--- a/xmake/benchmarks.lua
++++ b/xmake/benchmarks.lua
+@@ -8,7 +8,7 @@
+ -- Paths stay anchored to PACE when included by another project.
+ local pace_root = path.directory(os.scriptdir())
+ if has_config("protocol_benchmarks") then
+-    if is_plat("linux") and (has_config("quic") or has_config("http3")) then
++    if is_plat("linux", "macosx") and (has_config("quic") or has_config("http3")) then
+         target("pace_quic_transport")
+             set_kind("binary")
+             add_files(path.join(pace_root, "benchmarks/quic_transport.cpp"))
