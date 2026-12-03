@@ -41,6 +41,28 @@ The record path processes complete ciphertext records directly from the input sp
 plaintext buffer to the caller's pending data, and creates an output gate only when writing is contended. Bulk
 throughput is within 5% of libssl for both ciphers, with higher medians in these runs.
 
+## Review rerun, 2026-12-03
+
+The review build uses a cached certificate verification result bound to the ticket and the current
+verification policy. It also reuses the PSK early secret for the binder and handshake key schedule.
+Both programs ran three more times under the same conditions and in the same order as above.
+[Raw review runs](review-runs.csv)
+
+| Resumed handshakes/s | Group | libssl | PACE TLS | Change |
+|:--|:--|--:|--:|--:|
+| ECDSA P-256 | X25519 | 5,812 | 5,525 | −4.9% |
+| ECDSA P-256 | X25519MLKEM768 | 4,633 | 4,374 | −5.6% |
+| RSA 2048 | X25519 | 5,836 | 5,520 | −5.4% |
+| RSA 2048 | X25519MLKEM768 | 4,632 | 4,346 | −6.2% |
+
+Full handshake medians ranged from 0.6% slower to 4.0% faster. Bulk throughput rose 4.0% for
+AES-128-GCM and 3.1% for ChaCha20-Poly1305. The remaining resumption difference is about 9–14 µs
+per connection. The cache skips DER parsing and X.509 path validation on a hit. Each renewed ticket
+still copies the authenticated chain and verification inputs for the next connection. With libssl,
+the benchmark retains the authenticated `SSL_SESSION` directly. The loopback measurement also
+includes both engines' PSK processing, key agreement and record setup, so it does not isolate the
+cost of those differences.
+
 ## Reproduce
 
 Build the current probe, then archive the baseline into a separate build directory and apply the benchmark patch.

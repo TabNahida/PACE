@@ -395,6 +395,9 @@ Cleartext HTTP/2 uses the prior-knowledge preface. The gateway passes all classi
 engine. The absolute `accept_timeout` covers PROXY parsing, classification, the TLS handshake and the first
 HTTP request head. A shorter PROXY deadline takes precedence. Later HTTP/1 requests use the configured
 HTTP/1 timeouts. The TLS configuration and listener must outlive the serve task.
+TLS early data can be enabled for connections that negotiate `http/1.1`. The TLS handshake rejects
+early data on `h2` resumptions, and HTTP/2 starts on the established connection.
+The selected SNI virtual host supplies its TLS version policy, credentials and OCSP staple.
 
 With `proxy = true`, pass `proxy::server_options` as a fourth argument and optionally pass an authentication
 policy such as `proxy::authentication<proxy::gss_method>`. A first byte of `0x05` selects SOCKS5 and `0x16`

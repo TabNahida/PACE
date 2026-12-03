@@ -242,11 +242,16 @@ void apply_http_freshness(wire::message& message, const http::header_map& header
 #ifdef PACE_DOH_HTTP2
 using h2_transport = tls::stream;
 
-task<h2_transport> connect_h2(const tcp::endpoint& peer, const doh_endpoint& endpoint, const tls::config& settings)
+task<h2_transport> start_h2(const tcp::endpoint& peer, const doh_endpoint& endpoint, const tls::config& settings)
 {
     auto trust = settings;
     trust.alpn = {"h2"};
-    auto stream = co_await tls::connect(this_context(), trust, peer, endpoint.uri.host);
+    return tls::connect(this_context(), trust, peer, endpoint.uri.host);
+}
+
+task<h2_transport> connect_h2(const tcp::endpoint& peer, const doh_endpoint& endpoint, const tls::config& settings)
+{
+    auto stream = co_await start_h2(peer, endpoint, settings);
     if (stream.selected_protocol() != "h2")
     {
         throw std::system_error(std::make_error_code(std::errc::protocol_error), "DoH requires ALPN h2");
@@ -336,10 +341,14 @@ task<doh_session> dial(
             }
             changed.try_send(true);
         };
-        auto race = [&](task_group& group) -> task<void>
+        auto start_race = [&](task_group& group)
         {
             (void)group.spawn(contend(connect_h3(peer, endpoint, config), session.h3, 0));
             (void)group.spawn(contend(connect_h2(peer, endpoint, config), session.h2, 1));
+        };
+        auto race = [&](task_group& group) -> task<void>
+        {
+            start_race(group);
             (void)co_await changed.receive();
             if (!session.h3 && !session.h2)
             {
@@ -411,6 +420,11 @@ task<void> run_http(std::shared_ptr<http::pool_connection> pool, doh_session ses
     pool->jobs.clear();
 }
 
+void start_http(const std::shared_ptr<http::pool_connection>& pool, doh_session&& session)
+{
+    pool->io.spawn(run_http(pool, std::move(session)));
+}
+
 struct doh_slot
 {
     explicit doh_slot(io_context& io)
@@ -454,12 +468,16 @@ struct doh_driver
         if (!slot.pool || slot.pool->retired)
         {
             auto retry = [&] { return dial(peer, endpoint, without_authentication(config), options.prefer_http3); };
-            auto session = co_await establish(
-                dial(peer, endpoint, config, options.prefer_http3),
-                retry,
-                !config.insecure_skip_verify,
-                fallback_deadline
-            );
+            auto start = [&]
+            {
+                return establish(
+                    dial(peer, endpoint, config, options.prefer_http3),
+                    retry,
+                    !config.insecure_skip_verify,
+                    fallback_deadline
+                );
+            };
+            auto session = co_await start();
             if (!session)
             {
                 co_return nullptr;
@@ -478,7 +496,7 @@ struct doh_driver
                     idle.idle_timer = idle.io.call_after(idle_timeout, [&idle] { idle.close(); });
                 }
             };
-            io.spawn(run_http(pool, std::move(*session)));
+            start_http(pool, std::move(*session));
             slot.pool = std::move(pool);
         }
         co_return slot.pool;

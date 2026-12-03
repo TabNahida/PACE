@@ -34,6 +34,12 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `verify_peer` receives the peer-supplied DER chain, leaf first. Returning false or throwing rejects the peer.
   Pins and callbacks still check any supplied DNS name or IP address. To rely on one of these policies alone,
   pass an empty peer name. `insecure_skip_verify = true` disables certificate and name checks.
+  Both providers require certificate signatures with at least 112 bits of security and keys of at least
+  2048 bits for RSA, DSA and DH, or 224 bits for EC. The signature policy exempts trust anchor self-signatures
+  and applies to server, client and OCSP responder chains.
+- **OCSP.** Set `request_ocsp` to ask the server for a staple and validate it when received. With a pin
+  or callback the server must send the leaf issuer with the chain if it staples a response. A revoked,
+  stale or unauthenticated staple fails the handshake. OCSP requires peer verification.
 - **Identity.** `use_certificate_chain(config, chain, key)` installs a leaf-first PEM chain and matching
   unencrypted private key. Unreadable files, invalid PEM blocks and mismatched keys report
   `std::system_error` with `std::errc::protocol_error`. A failed load leaves the previous identity in place.
@@ -56,11 +62,12 @@ The callback receives the server's DER CA distinguished names and wire signature
 certificate signature schemes, and TLS 1.2 certificate types. The views are valid during the call.
 When no compatible identity is chosen, the client sends an empty Certificate.
 
-A server sets `require_client_certificate = true` and configures `trust`, a pin or `verify_peer`.
-PACE verifies the client's chain or policy and the client's proof of private-key possession. A server
-requiring client certificates performs a full handshake on every connection. TLS 1.3 client
-authentication happens in the initial handshake. The peer chain is available through
-`peer_certificates()` on `stream`, `session` and `handshake13`.
+A server sets `request_client_certificate = true` to request a certificate and allow an empty Certificate.
+Set `require_client_certificate = true` to require the client to present a certificate. Configure `trust`, a pin
+or `verify_peer` to authenticate the chain. PACE also verifies the client's proof of private-key possession.
+Both modes disable resumption tickets and perform client authentication in the initial handshake.
+After the handshake, `peer_verified()` reports whether the client authenticated, and
+`peer_certificates()` returns its chain on `stream`, `session` and `handshake13`.
 
 ### Server name routing (SNI)
 
@@ -78,7 +85,9 @@ The longest matching suffix wins. Matching ignores ASCII case and one trailing d
 IP addresses, duplicates, self-registration and targets with their own SNI table throw
 `std::invalid_argument`. Missing and unknown names independently use `missing_sni` and `unknown_sni`.
 Both default to `use_default`; `reject` fails the handshake. A matched virtual host supplies its own
-credentials, ALPN and authentication policy. On a shared-mode ECH listener SNI routing uses the decrypted inner name.
+credentials, ALPN and authentication policy. A TCP server selects the virtual host before negotiating its
+TLS version. TLS 1.2 stapling uses the selected host's OCSP response. On a shared-mode ECH listener SNI routing
+uses the decrypted inner name.
 The listener sets the wire parameters required before choosing a host, including the record size limit.
 
 ### ClientHello callback
@@ -161,12 +170,24 @@ list or an empty peer name with CA verification throw `std::invalid_argument`. A
 transport throws `std::errc::bad_file_descriptor` in a `std::system_error`.
 [Deadlines and cancellation](../runtime/structured-concurrency.md)
 
+TLS 1.2 AES-GCM send keys allow at most ⌊2^24.5⌋ records, including the final `close_notify`.
+At the limit, a stream sends the alert and fails application writes with
+`std::system_error(std::errc::value_too_large)`. A caller using `session` directly sends the alert returned
+by `take_pending_alert()`. TLS 1.3 sends a KeyUpdate before its AES-GCM key limit.
+[RFC 9325 §4.4](https://www.rfc-editor.org/rfc/rfc9325.html#section-4.4)
+
 ## Resumption, early data and ECH
 
 Share a `ticket_keys` instance across server connections in one resumption domain. Cache immutable client
 tickets with `on_ticket` and pass the applicable ticket through `resume`. Both endpoints set
-`max_early_data` for 0-RTT. The server enforces ticket scope, age and single use, and may use
-`accept_early_data` to atomically check a shared replay cache.
+`max_early_data` for 0-RTT. A TLS server on a byte stream advertises and accepts early data only for
+`http/1.1`. A stream transport with serialized I/O disables early data. QUIC applies its own application
+policy. The server enforces ticket scope, age and single use, and may use `accept_early_data` to atomically
+check a shared replay cache.
+
+Resumption reuses an authenticated chain while the ticket, chain validity and OCSP freshness remain current
+under the same name and verification policy. PACE reruns `verify_peer` on each connection. If the cached
+certificate fails verification, the client drops the PSK and proceeds with a full handshake.
 
 On a client, `try_early_handshake(peer_name, bytes)` reports whether it sent the entire buffer and the
 server accepted it. The server gets accepted bytes separately with `take_early_data()`.

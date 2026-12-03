@@ -104,14 +104,11 @@ record_protection::record_protection(
     , direction_(direction)
     , aead_(algorithm, direction, key)
     , explicit_nonce_(version == record_version::tls12 && algorithm != crypto::cipher::chacha20_poly1305)
-    // RFC 8446 section 5.5 limits AES-GCM to 2^24.5 full records per key. It binds the sender, which rekeys
-    // with KeyUpdate; a receiver cannot rekey a peer and TLS 1.2 cannot rekey at all, so both only stop at
-    // sequence exhaustion. ChaCha20-Poly1305 needs no lower limit.
+    // Only the writer enforces the confidentiality limit. TLS 1.3 rekeys before reaching it.
     , limit_(
-          version == record_version::tls13 && direction == crypto::direction::encrypt
-                  && algorithm != crypto::cipher::chacha20_poly1305
-              ? std::uint64_t{1} << 24
-              : ~std::uint64_t{0}
+          direction == crypto::direction::decrypt || algorithm == crypto::cipher::chacha20_poly1305
+              ? ~std::uint64_t{0}
+              : (version == record_version::tls12 ? tls12_aes_gcm_record_limit : std::uint64_t{1} << 24)
       )
 {
     if (iv.size() != (explicit_nonce_ ? 4 : 12))
@@ -160,12 +157,21 @@ void record_protection::check_epoch(crypto::direction direction) const
 
 bool record_protection::needs_rekey() const noexcept
 {
-    return limit_ != ~std::uint64_t{0} && sequence_ >= limit_ / 2;
+    return version_ == record_version::tls13 && limit_ != ~std::uint64_t{0} && sequence_ >= limit_ / 2;
+}
+
+bool record_protection::can_write_before_close(std::size_t records) const noexcept
+{
+    return limit_ == ~std::uint64_t{0} || (sequence_ < limit_ && records < limit_ - sequence_);
 }
 
 crypto::buffer record_protection::seal(content_type type, crypto::bytes plaintext, std::size_t padding)
 {
     check_epoch(crypto::direction::encrypt);
+    if (version_ == record_version::tls12 && type == content_type::application && !can_write_before_close(1))
+    {
+        throw record_key_exhausted();
+    }
     if (!valid_type(type, version_) || plaintext.size() > max_plaintext || padding > max_plaintext - plaintext.size()
         || (padding && version_ == record_version::tls12) || (plaintext.empty() && type != content_type::application))
     {

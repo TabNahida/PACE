@@ -35,3 +35,13 @@ AES-256-CBC, HMAC-SHA256) with the published password `pace-test-password`.
 `client-ed25519.pem` for mutual TLS tests. The corresponding `-key.pem` files
 are public test keys. Each leaf has the clientAuth extended usage and is valid
 from 2020 to 2045. The CA private key is absent.
+
+The `policy-*.pem` fixtures exercise the level 2 chain policy. The P-256
+`policy-ca.pem` trust anchor has a SHA-1 self-signature. It signs a strong
+leaf, a SHA-1 leaf, a SHA-1 intermediate and an RSA-1024 intermediate.
+The two intermediate fixtures also contain their SHA-256-signed leaf.
+The leaves use `localhost-key.pem` and allow both server and client
+authentication. The issuing private keys are absent.
+The `policy-ocsp-*.der` staples answer for the strong leaf. They embed a
+delegated OCSP responder certificate signed with either SHA-256 or SHA-1.
+Both responses are signed with SHA-256.

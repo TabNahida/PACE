@@ -1,3 +1,4 @@
+#include <pace/tls/client_hello.hpp>
 #include "tls/configuration.hpp"
 #include "tls/handshake_fields.hpp"
 
@@ -103,6 +104,35 @@ const config* select_server_name(const config& configuration, std::string_view n
         wire::reject("unrecognized TLS SNI name", wire::alert_description::unrecognized_name);
     }
     return nullptr;
+}
+
+const config* select_hello_host(const config& configuration, crypto::bytes message)
+{
+    if (configuration.server_names.empty() && configuration.missing_sni == sni_policy::use_default
+        && configuration.unknown_sni == sni_policy::use_default)
+    {
+        return nullptr;
+    }
+    try
+    {
+        auto hello = parse_client_hello({reinterpret_cast<const char*>(message.data()), message.size()});
+        return select_server_name(configuration, hello.server_name);
+    }
+    catch (const std::invalid_argument& error)
+    {
+        wire::reject(error.what());
+    }
+}
+
+config server_host_settings(const config& listener, const config& host)
+{
+    auto selected = host;
+    selected.quic_parameters = listener.quic_parameters;
+    selected.decryption_keys = listener.decryption_keys;
+    selected.ech_backend = listener.ech_backend;
+    selected.record_size_limit = listener.record_size_limit;
+    selected.missing_sni = selected.unknown_sni = sni_policy::use_default;
+    return selected;
 }
 
 std::string_view client_sni(const config& configuration, const std::string& peer_name)

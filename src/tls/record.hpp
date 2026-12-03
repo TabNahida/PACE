@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <string>
+#include <system_error>
 
 namespace pace::tls
 {
@@ -11,6 +12,22 @@ enum class record_version
 {
     tls12,
     tls13
+};
+
+// floor(2^24.5), including Finished and the final alert (RFC 9325 section 4.4).
+#ifndef PACE_TLS12_AES_GCM_RECORD_LIMIT
+#define PACE_TLS12_AES_GCM_RECORD_LIMIT 23726566
+#endif
+inline constexpr std::uint64_t tls12_aes_gcm_record_limit = PACE_TLS12_AES_GCM_RECORD_LIMIT;
+static_assert(tls12_aes_gcm_record_limit >= 2 && tls12_aes_gcm_record_limit <= 23726566);
+
+class record_key_exhausted : public std::system_error
+{
+public:
+    record_key_exhausted()
+        : std::system_error(std::make_error_code(std::errc::value_too_large), "TLS 1.2 AES-GCM key usage limit reached")
+    {
+    }
 };
 
 enum class content_type : std::uint8_t
@@ -54,6 +71,7 @@ public:
     plaintext_record open(crypto::bytes record);
     /// True once a TLS 1.3 AES-GCM write epoch is halfway to its confidentiality limit: send KeyUpdate.
     [[nodiscard]] bool needs_rekey() const noexcept;
+    [[nodiscard]] bool can_write_before_close(std::size_t records) const noexcept;
 
 private:
     record_protection(

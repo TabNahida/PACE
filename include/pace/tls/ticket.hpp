@@ -33,6 +33,10 @@ struct session_ticket
     {
         crypto::erase(secret);
     }
+
+private:
+    friend struct ticket_verification;
+    std::shared_ptr<const struct ticket_verification> verification_;
 };
 
 // Share one ring across connections in the same resumption domain. Rotation retains one previous

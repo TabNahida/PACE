@@ -1,4 +1,4 @@
-<!-- source-hash: 2e300ad4274f -->
+<!-- source-hash: 3c5f75fcc005 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -32,6 +32,11 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `verify_peer` 接收对端提供的 DER 证书链，叶证书在前。回调返回 false 或抛出异常时拒绝握手。
   提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称。只依赖 pin 或回调时，可传入空的对端名称。
   `insecure_skip_verify = true` 关闭证书和名称验证。
+  两种密码学提供方均要求证书签名至少达到 112 位安全强度，RSA、DSA 和 DH 密钥至少为 2048 位，
+  EC 密钥至少为 224 位。签名强度要求豁免信任锚的自签名，适用于服务端、客户端和 OCSP 响应签名者的证书链。
+- **OCSP。** 设置 `request_ocsp` 后，客户端请求服务端附带 OCSP 响应，并在收到时验证。
+  使用 pin 或回调验证时，服务端如附带响应，须在证书链中提供叶证书的签发者。
+  响应显示证书已吊销、响应已过期或响应认证失败时，握手失败。OCSP 要求启用对端验证。
 - **身份凭据。** `use_certificate_chain(config, chain, key)` 加载叶证书在前的 PEM 证书链及匹配的未加密私钥。
   文件不可读、PEM 块无效或密钥不匹配时抛出 `std::system_error`，错误码为 `std::errc::protocol_error`，
   并保留原有凭据。也可直接设置 `identity`，其中可以包含外部密钥签名回调。
@@ -49,10 +54,11 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 可分辨名称、签名方案编号、单独的证书签名方案列表，以及 TLS 1.2 证书类型。视图仅在回调期间有效。
 没有选中兼容凭据时，客户端发送空的 Certificate。
 
-服务端可设置 `require_client_certificate = true`，并配置 `trust`、pin 或 `verify_peer`。
-PACE 按配置验证客户端证书，并核验客户端对私钥的持有证明。要求客户端证书的服务端每次都执行完整握手。
-TLS 1.3 的客户端认证在初始握手中完成。`stream`、`session` 和 `handshake13` 的
-`peer_certificates()` 都可读取对端证书链。
+服务端设置 `request_client_certificate = true` 时会请求客户端证书，并接受空的 Certificate。
+设置 `require_client_certificate = true` 则要求客户端提供证书。用 `trust`、pin 或 `verify_peer`
+认证证书链，PACE 同时核验客户端对私钥的持有证明。两种模式都禁用会话恢复票据，并在初始握手中完成客户端认证。
+握手后，`stream`、`session` 和 `handshake13` 的 `peer_verified()` 报告客户端是否已认证，
+`peer_certificates()` 返回其证书链。
 
 ### 服务端名称路由（SNI）
 
@@ -69,6 +75,7 @@ server.unknown_sni = pace::tls::sni_policy::reject;
 匹配时忽略 ASCII 大小写以及末尾的一个点。无效名称、IP 地址、重复名称、自引用和带有自己 SNI 表的目标
 都会抛出 `std::invalid_argument`。`missing_sni` 和 `unknown_sni` 分别处理缺失和未知的名称。
 两者默认使用 `use_default`，设为 `reject` 则拒绝握手。匹配的虚拟主机提供自己的凭据、ALPN 和认证策略。
+TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TLS 1.2 使用所选主机的 OCSP 响应。
 共享模式 ECH 监听器按解密后的内层名称路由。选择虚拟主机之前已用到的协议参数（包括记录大小限制）
 由监听器配置。
 
@@ -146,11 +153,21 @@ CA 验证时未指定对端名称等参数错误会抛出 `std::invalid_argument
 `std::system_error`，错误码为 `std::errc::bad_file_descriptor`。
 [截止时间与取消](../runtime/structured-concurrency.zh.md)
 
+TLS 1.2 AES-GCM 每个发送密钥最多保护 ⌊2^24.5⌋ 条记录，包括最后的 `close_notify`。
+达到上限前，流会发送该警报，并以 `std::system_error(std::errc::value_too_large)` 拒绝应用写入。
+直接使用 `session` 时，由调用方发送 `take_pending_alert()` 返回的警报。TLS 1.3 则在达到 AES-GCM
+密钥用量上限前发送 KeyUpdate。
+[RFC 9325 §4.4](https://www.rfc-editor.org/rfc/rfc9325.html#section-4.4)
+
 ## 会话恢复、早期数据与 ECH
 
 同一会话恢复域的服务端连接共享一个 `ticket_keys` 实例。客户端通过 `on_ticket` 缓存不可变票据，
-再通过 `resume` 传入适用的票据。双方都设置 `max_early_data` 才能使用 0-RTT。服务端检查票据
-作用域、有效期和单次使用，也可通过 `accept_early_data` 原子地查询共享的防重放缓存。
+再通过 `resume` 传入适用的票据。双方都设置 `max_early_data` 才能使用 0-RTT。字节流上的 TLS
+服务端只为 `http/1.1` 通告和接受早期数据。串行读写的流传输禁用早期数据。QUIC 使用自己的应用策略。
+服务端检查票据作用域、有效期和单次使用，也可通过 `accept_early_data` 原子地查询共享的防重放缓存。
+
+同一对端名称和验证策略下，票据、证书链和 OCSP 响应均有效期间可复用已认证的证书链。
+PACE 每条连接都会重新执行 `verify_peer`。缓存证书验证失败时，客户端会放弃 PSK，继续完整握手。
 
 客户端调用 `try_early_handshake(peer_name, bytes)`，返回是否已发送全部字节且对端接受了早期数据。
 服务端通过 `take_early_data()` 单独取出已接受的数据。HTTP/1 客户端重载

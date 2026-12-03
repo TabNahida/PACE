@@ -1,4 +1,4 @@
-<!-- source-hash: 1fde280427ea -->
+<!-- source-hash: bbaa711eb4cb -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -133,7 +133,7 @@ HTTP/2 传输直接使用 `tls::config`，支持 ECH、TLS 版本与组选择、
 参见 [RFC 9250](https://www.rfc-editor.org/rfc/rfc9250)。
 
 两种传输都默认采用 `dot_profile::strict`。将传输选项的 `profile` 设为 `dot_profile::opportunistic`
-可主动启用机会模式。证书认证失败后，解析器可重试不验证证书的加密连接，且这次重试不提供客户端凭据。
+可主动启用机会模式。证书认证失败后，解析器可重试不验证证书的加密连接，这次重试省略客户端凭据和 OCSP 请求。
 若无法建立加密连接，
 可向同一数字地址的独立 `plaintext_port`（默认 53）发送明文 DNS。连接建立阶段使用单次尝试的一半预算。
 已开始的加密查询与 0-RTT 尝试继续按加密传输的错误规则处理。需要加密和认证时请选择严格模式。

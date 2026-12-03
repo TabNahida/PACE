@@ -1,4 +1,4 @@
-<!-- source-hash: 277c7b81412d -->
+<!-- source-hash: ba33d6baa153 -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -81,6 +81,11 @@ co_await connection.shutdown();
 ```
 
 两个调用都只在握手成功后返回。`pace::read_exact` 和 `pace::write` 在 TLS 流上的用法与 TCP 相同；这里的问候语恰好 25 字节。端点可以是 `127.0.0.1`，而证书按 `localhost` 校验。对于真实主机，把你解析时用的主机名保留为对端名。TLS 用经过认证的关闭通知结束一个流：裸的 TCP 流结束并不代表 TLS 消息成功结束。
+
+如需允许持有证书的客户端认证，设置 `server_config.request_client_certificate = true`，并加载签发客户端证书的 CA。
+客户端可设置 `client_config.identity`，也可调用 `use_certificate_chain(client_config, chain, key)`。
+接受 TLS 流后，先检查 `connection.peer_verified()`，再开放需要客户端身份的操作。
+[客户端证书](../reference/tls/README.zh.md#客户端证书)
 
 ## 运行两端，再试一次失败
 

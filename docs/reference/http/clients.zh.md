@@ -1,4 +1,4 @@
-<!-- source-hash: ae17958cc593 -->
+<!-- source-hash: 9a9c8eed0ee8 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -109,9 +109,9 @@ HTTP/1 对端在连接空闲时发送未经请求的数据或关闭连接，连�
 但没有 HTTPS 记录，连接池会使用这些地址、原始源的端口和默认的协议协商方式。
 `dns_config` 提供解析器选项。TLS 和 HTTP 仍使用 URL 中的源身份。
 
-原生 QUIC TLS 引擎继承 `tls_config` 的验证策略，包括信任库、证书固定或验证回调，并保留密钥日志和密钥交换配置。
-QUIC 要求 TLS 1.3。后端无法沿用该策略时，连接池继续使用 TCP，例如需要出示客户端证书时。
-可用 `http3_tls` 单独指定 QUIC 策略，包括双向 TLS 的客户端凭据。通过 `http3_transport` 为直连、自动升级和
+HTTP/3 从 `tls_config` 继承对端验证策略、客户端凭据、密钥日志和密码学策略。
+QUIC 始终使用 TLS 1.3，独立于 TCP 的版本设置。继承时会省略 TCP 的记录大小限制、ClientHello 回调和会话票据。
+可用 `http3_tls` 单独指定 QUIC 策略。通过 `http3_transport` 为直连、自动升级和
 代理转发的源站连接指定 QUIC 版本等传输选项。复制选项会共享地址验证令牌缓存，重连时也可复用令牌。外层 MASQUE
 使用代理链的 `quic_transport`。[客户端证书](../tls/README.zh.md#客户端证书)
 

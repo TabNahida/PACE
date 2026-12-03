@@ -25,7 +25,7 @@ public:
 
     crypto::buffer start();
     session_output receive(crypto::bytes ciphertext);
-    // After receive() throws, drain once and send before closing the transport.
+    // After a TLS alert error, drain once and send in wire order.
     crypto::buffer take_pending_alert() noexcept;
     crypto::buffer write(crypto::bytes plaintext);
     crypto::buffer write_early(crypto::bytes plaintext);
@@ -46,6 +46,8 @@ public:
     const crypto::certificate_chain& peer_certificates() const noexcept;
 
 private:
+    friend class stream;
+    bool early_data_offered() const noexcept;
     struct implementation;
     explicit session(std::unique_ptr<implementation> state);
     std::unique_ptr<implementation> impl_;

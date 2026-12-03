@@ -948,7 +948,9 @@ TEST_CASE("pooled HTTP/3 isolates streaming errors and cancellation and sends th
                 pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
             trust.alpn = {"h3"};
             auto listener = pace::quic::listen({"127.0.0.1", 0}, security);
-            pace::http::pool_options options{.version = pace::http::protocol::http3, .http3_tls = trust};
+            trust.record_size_limit = 1024;
+            trust.version = pace::tls::protocol_version::tls12;
+            pace::http::pool_options options{.version = pace::http::protocol::http3, .tls_config = trust};
             options.h3.max_concurrent_streams = 2;
             co_await test_stream_isolation(
                 listener,
@@ -1236,6 +1238,9 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                     pace::http::client no_upgrades(io, std::move(global));
                     co_await check_protocol(no_upgrades, url + "/", "HTTP/1.1");
                     auto h3_options = upgrade_options();
+                    h3_options.http3_tls.reset();
+                    h3_options.tls_config->record_size_limit = 1024;
+                    h3_options.tls_config->version = pace::tls::protocol_version::tls12;
                     h3_options.http3_transport.set_versions({v2});
                     pace::http::client upgraded(io, std::move(h3_options));
                     upgraded.notify_network_change();

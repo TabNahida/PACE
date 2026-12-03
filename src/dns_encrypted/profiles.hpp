@@ -58,6 +58,7 @@ inline std::optional<std::uint16_t> fallback_port(
 inline tls::config without_authentication(tls::config settings)
 {
     settings.insecure_skip_verify = true;
+    settings.request_ocsp = false;
     settings.verify_peer = {};
     settings.certificate_pin.reset();
     settings.spki_pin.reset();

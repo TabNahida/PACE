@@ -534,6 +534,13 @@ tls::config quic_trust(const pool_options& options, std::string_view ech)
     else if (options.tls_config)
     {
         settings = *options.tls_config;
+        settings.record_size_limit = 0;
+        settings.version = tls::protocol_version::tls13;
+        settings.on_client_hello = {};
+        if (settings.resume && !settings.resume->quic)
+        {
+            settings.resume.reset();
+        }
     }
 
     settings.alpn = {"h3"};

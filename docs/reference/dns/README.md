@@ -182,7 +182,7 @@ on reconnection. Metaqueries never use 0-RTT. See
 
 Both transports default to `dot_profile::strict`. To opt into opportunistic privacy, set `profile` to
 `dot_profile::opportunistic` in the transport's options. The resolver can retry a certificate authentication
-failure without verification. This encrypted retry omits client credentials. If encrypted setup fails, the
+failure without verification. This encrypted retry omits client credentials and OCSP requests. If encrypted setup fails, the
 resolver can try plaintext DNS at the same numeric address
 on the separate `plaintext_port` (default 53). The encrypted setup uses half the attempt budget. Established
 exchanges and 0-RTT attempts keep using the encrypted transport's error path. Choose the strict profile when

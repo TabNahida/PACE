@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Enforce level 2 certificate strength for both peers and OCSP responders on OpenSSL and AWS-LC.
+- Verify received OCSP staples with pins and callbacks, and use the selected virtual host's staple in TLS 1.2.
+- Send `close_notify` before exhausting a TLS 1.2 AES-GCM key and report the limit on further writes.
+- Offer and accept TCP TLS early data only for HTTP/1.1. Drive early flights concurrently on duplex transports.
+- Preserve fatal alerts behind pending TLS writes and report a failed ECH outer authentication as a certificate error.
+- Cache authenticated ticket chains under the current trust policy and use a full handshake if a cached certificate fails.
+- Apply the SNI-selected host's TLS version and support optional client authentication with `request_client_certificate`.
+- Inherit compatible TLS policy for direct and upgraded HTTP/3, including client credentials.
+- Isolate in-process libssl peers and diagnostics behind the `libssl_test_peers` test build option.
+
 - Use PACE TLS 1.2 and 1.3 for TCP and QUIC. Configure both with `tls::config` and use `tls::stream`
   on TCP and other byte streams. Remove `tls::context`, `tls::native_stream`, `native_tls` and libssl
   linkage from PACE libraries and packages.

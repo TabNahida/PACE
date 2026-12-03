@@ -4,6 +4,7 @@
 #include "net/client_operation.hpp"
 #include "net/proxy_protocol.hpp"
 #include "tls/protocol_driver.hpp"
+#include "tls/record.hpp"
 #include "tls/wire.hpp"
 
 #include <algorithm>
@@ -36,7 +37,7 @@ struct stream::implementation
     crypto::buffer prefix, pending, early;
     std::size_t offset = 0;
     bool in_handshake = false, reading = false, writing = false, relayed = false;
-    bool handed_off = false, local_closed = false, output_busy = false;
+    bool handed_off = false, local_closed = false, output_busy = false, fatal_output = false, key_limit = false;
 
     implementation(tcp::stream wire, config settings, std::string_view pre_read, role side)
         : socket(std::move(wire))
@@ -177,7 +178,16 @@ struct stream::implementation
             }
         }
         output_busy = true;
-        co_await write_all(std::as_bytes(std::span(record)));
+        try
+        {
+            co_await write_all(std::as_bytes(std::span(record)));
+        }
+        catch (...)
+        {
+            // A failed transport write may have sent a partial record. Wake any queued alert writer.
+            close();
+            throw;
+        }
         if (output_ready)
         {
             output_ready->try_send(true);
@@ -188,7 +198,16 @@ struct stream::implementation
         }
     }
 
-    task<void> receive(bool* waiting_for_input = nullptr)
+    static auto enqueue(channel<crypto::buffer>& output, crypto::buffer&& data)
+    {
+        return output.send(std::move(data));
+    }
+
+    task<void> receive(
+        bool* waiting_for_input = nullptr,
+        channel<crypto::buffer>* output = nullptr,
+        crypto::buffer* deferred_flight = nullptr
+    )
     {
         std::array<std::byte, 5 + 16640> data; // NOLINT(cppcoreguidelines-pro-type-member-init): filled by read_some
         crypto::bytes input = prefix;
@@ -223,18 +242,59 @@ struct stream::implementation
         prefix.clear();
         if (error)
         {
+            auto alert = session.take_pending_alert();
+            fatal_output = !alert.empty();
             try
             {
-                co_await send(session.take_pending_alert());
+                if (output && fatal_output)
+                {
+                    (void)co_await enqueue(*output, std::move(alert));
+                }
+                else
+                {
+                    co_await send(std::move(alert));
+                }
             }
             catch (...) // NOLINT(bugprone-empty-catch): preserve the original TLS failure
             {
             }
             std::rethrow_exception(error);
         }
-        co_await send(std::move(result.outbound));
+        if (deferred_flight && session.early_data_offered())
+        {
+            *deferred_flight = std::move(result.outbound);
+        }
+        else if (output && !result.outbound.empty())
+        {
+            if (co_await enqueue(*output, std::move(result.outbound)) != send_status::sent)
+            {
+                throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+            }
+        }
+        else
+        {
+            co_await send(std::move(result.outbound));
+        }
         early.insert(early.end(), result.early_data.begin(), result.early_data.end());
         pending = std::move(result.application);
+    }
+
+    void disable_early_on_serial_transport()
+    {
+        if (!duplex())
+        {
+            configuration.max_early_data = 0;
+            for (auto& [name, host] : configuration.server_names)
+            {
+                (void)name;
+                if (host && host->max_early_data)
+                {
+                    auto serial = std::make_shared<config>(*host);
+                    serial->max_early_data = 0;
+                    host = std::move(serial);
+                }
+            }
+        }
     }
 
     void prepare_client(std::string&& peer_name, std::optional<std::string>&& sni)
@@ -243,27 +303,92 @@ struct stream::implementation
         {
             configuration.server_name = std::move(sni);
         }
+        disable_early_on_serial_transport();
         engine.emplace(session::client(std::move(configuration), std::move(peer_name)));
+    }
+
+    task<void> send_flights(channel<crypto::buffer>& output)
+    {
+        while (auto flight = co_await output.receive())
+        {
+            co_await send(std::move(*flight));
+        }
+    }
+
+    void spawn_flight_writer(task_group& group, channel<crypto::buffer>& output)
+    {
+        (void)group.spawn(send_flights(output));
+    }
+
+    void spawn_alert_writer(task_group& group, crypto::buffer& alert)
+    {
+        (void)group.spawn(send(std::move(alert)));
+    }
+
+    task<void> exchange_flights(crypto::buffer&& first)
+    {
+        channel<crypto::buffer> output(context(), 1);
+        output.try_send(std::move(first));
+        std::exception_ptr read_error;
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                spawn_flight_writer(group, output);
+                try
+                {
+                    while (!protocol().connected())
+                    {
+                        co_await receive(nullptr, &output);
+                    }
+                }
+                catch (...)
+                {
+                    read_error = std::current_exception();
+                    if (!fatal_output)
+                    {
+                        group.cancel();
+                    }
+                }
+                // A fatal alert queued behind a handshake flight must be written before teardown.
+                output.close();
+            }
+        );
+        if (read_error)
+        {
+            std::rethrow_exception(read_error);
+        }
+    }
+
+    // The first flight is produced before reading ServerHello, which advances the encryption epoch.
+    task<void> start_early_exchange(crypto::buffer& first, crypto::bytes data)
+    {
+        wire::append(first, protocol().write_early(data));
+        return exchange_flights(std::move(first));
     }
 
     task<bool> complete_handshake(crypto::bytes early_data)
     {
         auto& session = protocol();
-        bool sent_early = false;
         if (mode == role::client)
         {
-            co_await send(session.start());
+            auto hello = session.start();
             if (!early_data.empty() && early_data.size() <= session.early_write_capacity())
             {
-                co_await send(session.write_early(early_data));
-                sent_early = true;
+                co_await start_early_exchange(hello, early_data);
+                co_return session.early_data_accepted();
             }
+            co_await send(std::move(hello));
         }
         while (!session.connected())
         {
-            co_await receive();
+            crypto::buffer first;
+            co_await receive(nullptr, nullptr, mode == role::server && duplex() ? &first : nullptr);
+            if (!first.empty())
+            {
+                co_await exchange_flights(std::move(first));
+            }
         }
-        co_return sent_early&& session.early_data_accepted();
+        co_return false;
     }
 
     task<void> drain_close_notify()
@@ -610,6 +735,7 @@ task<bool> stream::perform_handshake(
                     wire::reject("TLS ClientHello rejected", alert);
                 }
             }
+            current.disable_early_on_serial_transport();
             current.engine.emplace(session::server(std::move(current.configuration)));
         }
         co_return co_await current.complete_handshake(early_data);
@@ -691,23 +817,45 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed)
     auto& current = state();
     implementation::operation op(current, current.writing, relayed);
     current.check(true);
+    if (current.key_limit)
+    {
+        throw record_key_exhausted();
+    }
     if (current.local_closed && !data.empty())
     {
         wire::reject("TLS write after close_notify");
     }
+    std::exception_ptr key_error;
     try
     {
         while (!data.empty())
         {
+            if (current.fatal_output)
+            {
+                wire::reject("TLS session failed during write");
+            }
             const auto part = data.first(std::min<std::size_t>(data.size(), 16384));
             co_await current.send(current.protocol().write(bytes(part)));
             data = data.subspan(part.size());
         }
     }
+    catch (const record_key_exhausted&)
+    {
+        current.key_limit = current.local_closed = true;
+        key_error = std::current_exception();
+    }
     catch (...)
     {
-        close();
+        if (!current.fatal_output)
+        {
+            close();
+        }
         throw;
+    }
+    if (key_error)
+    {
+        co_await current.send(current.protocol().take_pending_alert());
+        std::rethrow_exception(key_error);
     }
 }
 
@@ -763,7 +911,7 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(current.send(std::move(alert)));
+                    current.spawn_alert_writer(group, alert);
                     co_await current.drain_close_notify();
                 }
             );
@@ -865,7 +1013,8 @@ task<stream> connect(tcp::endpoint peer, std::string expected_name, client_optio
             .connect_impl(std::move(peer), std::move(expected_name), std::nullopt, std::move(options.transport));
         co_return std::move(connection);
     };
-    co_return co_await net::client_operation(options, handshake());
+    auto start = [&] { return net::client_operation(options, handshake()); };
+    co_return co_await start();
 }
 
 task<std::string> async_exchange(
@@ -876,18 +1025,22 @@ task<std::string> async_exchange(
     client_options options
 )
 {
-    auto connection = connect(
-        std::move(peer),
-        std::move(expected_name),
-        {.tls = options.tls, .transport = std::move(options.transport)}
-    );
-    auto work = net::exchange_bytes(
-        std::move(connection),
-        std::move(request),
-        reply_size,
-        options.max_reply_size.value_or(std::size_t{1024} * 1024)
-    );
-    co_return co_await net::client_operation(options, std::move(work));
+    auto start = [&]
+    {
+        auto connection = connect(
+            std::move(peer),
+            std::move(expected_name),
+            {.tls = options.tls, .transport = std::move(options.transport)}
+        );
+        auto work = net::exchange_bytes(
+            std::move(connection),
+            std::move(request),
+            reply_size,
+            options.max_reply_size.value_or(std::size_t{1024} * 1024)
+        );
+        return net::client_operation(options, std::move(work));
+    };
+    co_return co_await start();
 }
 
 std::string exchange(
@@ -919,9 +1072,10 @@ task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoin
     for (unsigned attempt = 0;; ++attempt)
     {
         stream result(io, configuration);
+        auto start = [&] { return result.connect(endpoint, peer_name); };
         try
         {
-            co_await result.connect(endpoint, peer_name);
+            co_await start();
             co_return result;
         }
         catch (const ech_retry& retry)

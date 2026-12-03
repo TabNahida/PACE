@@ -152,7 +152,7 @@ struct record_test_access
 
 namespace
 {
-TEST_CASE("only a TLS 1.3 AES-GCM writer is bounded, and it asks for a rekey halfway")
+TEST_CASE("TLS 1.3 AES-GCM writers rekey and TLS 1.2 reserves an alert record")
 {
     using namespace pace::tls;
     constexpr std::uint64_t limit = std::uint64_t{1} << 24;
@@ -176,9 +176,14 @@ TEST_CASE("only a TLS 1.3 AES-GCM writer is bounded, and it asks for a rekey hal
         }
     }
     auto tls12 = record_protection::tls12(cipher::aes_128_gcm, direction::encrypt, buffer(16, 2), buffer(4, 3));
-    record_test_access::advance(tls12, limit);
+    record_test_access::advance(tls12, tls12_aes_gcm_record_limit - 2);
     CHECK_FALSE(tls12.needs_rekey());
+    CHECK(tls12.can_write_before_close(1));
+    CHECK_FALSE(tls12.can_write_before_close(2));
     CHECK_NOTHROW(tls12.seal(content_type::application, buffer{1}));
+    CHECK_THROWS_AS(tls12.seal(content_type::application, buffer{1}), record_key_exhausted);
+    CHECK_NOTHROW(tls12.seal(content_type::alert, buffer{1, 0}));
+    CHECK_THROWS_AS(tls12.seal(content_type::alert, buffer{1, 0}), std::logic_error);
 }
 
 TEST_CASE("TLS 1.2 and 1.3 traffic epochs authenticate record boundaries, content and sequence")

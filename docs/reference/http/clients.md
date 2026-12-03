@@ -126,10 +126,9 @@ for service records unless `no-default-alpn` is present. If an AliasMode target 
 no HTTPS record, the pool uses those addresses with the origin's port and default protocol negotiation.
 `dns_config` supplies the resolver options. The URL origin still supplies the TLS and HTTP identity.
 
-The native QUIC TLS engine inherits verification from `tls_config`, including its trust store, pin or
-verification callback, and preserves key logging and key exchange policy. QUIC requires TLS 1.3. If the
-backend cannot carry that policy, for example when TCP presents a client certificate, the pool stays on
-TCP. Set `http3_tls` to supply a separate QUIC policy, including client credentials for mutual TLS. Set
+HTTP/3 inherits peer verification, client credentials, key logging and cryptographic policy from `tls_config`.
+QUIC uses TLS 1.3 independently of the TCP version setting. Inherited settings omit the TCP record size
+limit, ClientHello callback and TCP tickets. Set `http3_tls` to supply a separate QUIC policy. Set
 `http3_transport` for QUIC version and other transport settings on direct, upgraded and proxied origin
 connections. Copies of the options share the address-validation token cache across reconnects. The outer
 MASQUE hop uses the proxy chain's `quic_transport`. [Client certificates](../tls/README.md#client-certificates)

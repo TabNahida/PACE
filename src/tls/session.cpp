@@ -1,4 +1,5 @@
 #include <pace/tls/session.hpp>
+#include "tls/configuration.hpp"
 #include "tls/handshake12.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
@@ -148,7 +149,7 @@ struct session::implementation
         return *engine;
     }
 
-    std::optional<config> fallback;
+    std::optional<config> fallback, listener;
     std::string fallback_name;
     buffer first_hello;
     traffic_epoch read{direction::decrypt}, write{direction::encrypt};
@@ -182,19 +183,23 @@ struct session::implementation
     buffer partial_record, partial_handshake, pending_alert;
     bool peer_fatal = false;
     bool update_requested = false;
-    bool failed = false, peer_close = false, local_close = false;
+    bool failed = false, peer_close = false, local_close = false, key_limit = false;
 
     implementation(config configuration, bool client, std::string name)
         : local_limit(configuration.record_size_limit)
         , remembered_limit(configuration.resume ? configuration.resume->peer_record_limit : 0)
         , client_side(client)
     {
-        if (configuration.version == protocol_version::automatic && configuration.ech_configs.empty()
-            && !configuration.ech_backend && (!client || configuration.decryption_keys.empty()))
+        validate_record_limit(configuration.record_size_limit);
+        if (!client && (configuration.version == protocol_version::automatic || !configuration.server_names.empty()))
+        {
+            listener.emplace(std::move(configuration));
+            return;
+        }
+        if (client && configuration.version == protocol_version::automatic && configuration.ech_configs.empty()
+            && !configuration.ech_backend && configuration.decryption_keys.empty())
         {
             fallback = configuration;
-            // A listener's ECH keys apply to TLS 1.3 handshakes. A legacy ClientHello
-            // can negotiate TLS 1.2 on the same port without using those keys.
             fallback_name = name;
         }
         if (configuration.version == protocol_version::tls12)
@@ -213,7 +218,7 @@ struct session::implementation
 
     bool connected() const noexcept
     {
-        return tls12 ? tls12->connected() : tls13().connected();
+        return tls12 ? tls12->connected() : engine && tls13().connected();
     }
 
     bool protected_input() const noexcept
@@ -270,6 +275,37 @@ struct session::implementation
         return result;
     }
 
+    void negotiate_server(config&& settings, bytes hello)
+    {
+        bool offers_ech = false;
+        const bool offers_tls13 = negotiates_tls13(false, hello, offers_ech);
+        const bool inner = settings.ech_backend
+                           || (offers_ech && !settings.decryption_keys.empty()
+                               && ech_frontend(settings.decryption_keys).open(hello).has_value());
+        // The TLS 1.3 engine routes the authenticated inner hello and retains the HPKE context for HRR.
+        if (!inner)
+        {
+            if (const auto* host = select_hello_host(settings, hello))
+            {
+                if (!host->identity && !host->select_identity)
+                {
+                    reject("TLS virtual host has no credentials", alert_description::handshake_failure);
+                }
+                settings = server_host_settings(settings, *host);
+            }
+        }
+        if (!inner && settings.ech_configs.empty() && settings.version != protocol_version::tls13
+            && (!offers_tls13 || settings.version == protocol_version::tls12))
+        {
+            settings.decryption_keys.clear();
+            tls12 = std::make_unique<handshake12>(std::move(settings), false, std::string{});
+        }
+        else
+        {
+            engine.emplace(handshake13::server(std::move(settings)));
+        }
+    }
+
     void handshake(bytes payload, buffer& outbound)
     {
         append(partial_handshake, payload);
@@ -292,28 +328,26 @@ struct session::implementation
             {
                 saw_hello = true;
             }
-            if (fallback && type == (client_side ? 2 : 1))
+            if (listener)
+            {
+                if (type != 1)
+                {
+                    reject("expected TLS ClientHello", alert_description::unexpected_message);
+                }
+                negotiate_server(std::move(*listener), message);
+                listener.reset();
+            }
+            if (fallback && type == 2)
             {
                 bool offers_ech = false;
-                bool tls13 = negotiates_tls13(client_side, message, offers_ech);
-                if (!tls13 && !client_side && offers_ech && !fallback->decryption_keys.empty())
+                if (!negotiates_tls13(true, message, offers_ech))
                 {
-                    // RFC 9849 allows a minimal outer hello to omit supported_versions.
-                    // Keep the TLS 1.3 engine and its HPKE state for the inner handshake.
-                    tls13 = ech_frontend(fallback->decryption_keys).open(message).has_value();
-                }
-                if (!tls13)
-                {
-                    if (client_side && this->tls13().early_data_offered())
+                    if (tls13().early_data_offered())
                     {
                         reject("TLS 1.2 fallback after early data offer");
                     }
-                    fallback->decryption_keys.clear();
-                    tls12 = std::make_unique<handshake12>(std::move(*fallback), client_side, std::move(fallback_name));
-                    if (client_side)
-                    {
-                        tls12->use_client_hello(first_hello);
-                    }
+                    tls12 = std::make_unique<handshake12>(std::move(*fallback), true, std::move(fallback_name));
+                    tls13().continue_tls12(*tls12, first_hello);
                     engine.reset();
                 }
                 fallback.reset();
@@ -672,6 +706,10 @@ buffer session::start()
 {
     impl_->usable();
     buffer result;
+    if (impl_->listener)
+    {
+        throw std::logic_error("TLS only starts on the client");
+    }
     if (impl_->tls12)
     {
         result = impl_->tls12->start();
@@ -738,9 +776,20 @@ buffer session::take_pending_alert() noexcept
 
 buffer session::write(bytes plaintext)
 {
+    if (impl_->key_limit)
+    {
+        throw record_key_exhausted();
+    }
     if (!connected() || impl_->local_close)
     {
         throw std::logic_error("TLS session not writable");
+    }
+    if (impl_->tls12 && !plaintext.empty()
+        && !impl_->tls12->can_write_before_close(1 + (plaintext.size() - 1) / impl_->send_limit()))
+    {
+        impl_->pending_alert = close_notify();
+        impl_->key_limit = true;
+        throw record_key_exhausted();
     }
     buffer result;
     try
@@ -855,6 +904,11 @@ bool session::hello_retried() const noexcept
     return impl_->engine && impl_->tls13().hello_retried();
 }
 
+bool session::early_data_offered() const noexcept
+{
+    return impl_->engine && impl_->tls13().early_data_offered();
+}
+
 bool session::early_data_accepted() const noexcept
 {
     return impl_->engine && impl_->tls13().early_data_accepted();
@@ -862,7 +916,7 @@ bool session::early_data_accepted() const noexcept
 
 bool session::resumed() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->resumed() : impl_->tls13().resumed();
+    return impl_->tls12 ? impl_->tls12->resumed() : impl_->engine && impl_->tls13().resumed();
 }
 
 buffer session::key_update(bool request)
@@ -922,23 +976,24 @@ bool session::peer_closed() const noexcept
 
 std::string_view session::alpn() const noexcept
 {
-    return (impl_->tls12 ? impl_->tls12->alpn() : impl_->tls13().alpn());
+    return impl_->tls12 ? impl_->tls12->alpn() : (impl_->engine ? impl_->tls13().alpn() : std::string_view{});
 }
 
 std::string_view session::server_name() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->server_name() : impl_->tls13().server_name();
+    return impl_->tls12 ? impl_->tls12->server_name()
+                        : (impl_->engine ? impl_->tls13().server_name() : std::string_view{});
 }
 
 bool session::peer_verified() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->peer_verified() : impl_->tls13().peer_verified();
+    return impl_->tls12 ? impl_->tls12->peer_verified() : impl_->engine && impl_->tls13().peer_verified();
 }
 
 const crypto::certificate_chain& session::peer_certificates() const noexcept
 {
     static const crypto::certificate_chain empty;
-    if (!impl_)
+    if (!impl_ || (!impl_->tls12 && !impl_->engine))
     {
         return empty;
     }

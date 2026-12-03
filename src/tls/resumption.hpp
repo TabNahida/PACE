@@ -19,15 +19,33 @@ inline std::uint64_t ticket_time()
     );
 }
 
-inline crypto::buffer psk_binder(crypto::hash hash, crypto::bytes psk, crypto::bytes previous, crypto::bytes truncated)
+inline const crypto::buffer& empty_transcript_hash(crypto::hash hash)
+{
+    if (hash == crypto::hash::sha384)
+    {
+        static const auto sha384 = crypto::digest(crypto::hash::sha384, {});
+        return sha384;
+    }
+    static const auto sha256 = crypto::digest(crypto::hash::sha256, {});
+    return sha256;
+}
+
+inline crypto::buffer psk_binder(
+    crypto::hash hash,
+    crypto::bytes early,
+    crypto::bytes previous,
+    crypto::bytes truncated
+)
 {
     const auto n = crypto::hash_size(hash);
-    auto early = crypto::hkdf_extract(hash, {}, psk);
-    crypto::cleanse clean_early(early);
-    auto binder = expand_label(hash, early, "res binder", crypto::digest(hash, {}), n);
+    auto binder = expand_label(hash, early, "res binder", empty_transcript_hash(hash), n);
     crypto::cleanse clean_binder(binder);
     auto finished = expand_label(hash, binder, "finished", {}, n);
     crypto::cleanse clean_finished(finished);
+    if (previous.empty())
+    {
+        return crypto::hmac(hash, finished, crypto::digest(hash, truncated));
+    }
     auto transcript = wire::copy(previous);
     wire::append(transcript, truncated);
     return crypto::hmac(hash, finished, crypto::digest(hash, transcript));
@@ -72,16 +90,151 @@ struct psk_offer
     }
 };
 
-inline bool usable_tls12_ticket(const config& cfg, std::string_view name)
+struct ticket_verification
+{
+    struct policy
+    {
+        std::weak_ptr<const crypto::trust_store> trust;
+        const crypto::trust_store* store;
+        std::uint64_t version;
+        std::optional<std::array<std::uint8_t, 32>> certificate_pin, spki_pin;
+        bool insecure, ocsp;
+
+        explicit policy(const config& cfg)
+            : trust(cfg.trust)
+            , store(cfg.trust.get())
+            , version(cfg.trust ? crypto::detail::provider_access::trust_version(*cfg.trust) : 0)
+            , certificate_pin(cfg.certificate_pin)
+            , spki_pin(cfg.spki_pin)
+            , insecure(cfg.insecure_skip_verify)
+            , ocsp(cfg.request_ocsp)
+        {
+        }
+
+        bool operator==(const policy& other) const
+        {
+            return store == other.store && !trust.owner_before(other.trust) && !other.trust.owner_before(trust)
+                   && version == other.version && certificate_pin == other.certificate_pin && spki_pin == other.spki_pin
+                   && insecure == other.insecure && ocsp == other.ocsp;
+        }
+    };
+
+    static bool current(const crypto::detail::verification_period& period)
+    {
+        const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+        return now >= period.not_before && now < period.not_after;
+    }
+
+    static const ticket_verification* find(const session_ticket& ticket, const policy& expected)
+    {
+        const auto& cached = ticket.verification_;
+        if (cached && expected == cached->verified_policy && current(cached->validity)
+            && ticket.identity == cached->snapshot.identity && ticket.secret == cached->snapshot.secret
+            && ticket.peer_name == cached->snapshot.peer_name && ticket.chain == cached->snapshot.chain
+            && ticket.ocsp == cached->snapshot.ocsp && ticket.received == cached->snapshot.received
+            && ticket.lifetime == cached->snapshot.lifetime)
+        {
+            return cached.get();
+        }
+        return nullptr;
+    }
+
+    static void retain(
+        session_ticket& ticket,
+        const policy& checked,
+        const crypto::detail::verification_period& validity
+    )
+    {
+        auto verified = std::make_shared<ticket_verification>(ticket, checked, validity);
+        verified->snapshot.verification_.reset();
+        ticket.verification_ = std::move(verified);
+    }
+
+    session_ticket snapshot;
+    policy verified_policy;
+    crypto::detail::verification_period validity;
+};
+
+class resumable_authentication
+{
+public:
+    void authenticate(
+        const config& cfg,
+        const crypto::certificate_chain& chain,
+        std::string_view name,
+        crypto::bytes staple,
+        X509* leaf
+    )
+    {
+        try
+        {
+            if (cfg.on_ticket && !cfg.verify_peer && !cfg.insecure_skip_verify)
+            {
+                policy_.emplace(cfg);
+                validity_ = {};
+            }
+            verify_server_policy(cfg, chain, name, staple, leaf, policy_ ? &validity_ : nullptr);
+        }
+        catch (const crypto::detail::certificate_rejected& error)
+        {
+            wire::reject(error.what(), wire::alert_description::bad_certificate);
+        }
+    }
+
+    bool verify_ticket(const config& cfg)
+    {
+        if (checked_)
+        {
+            return accepted_ && ticket_verification::current(validity_);
+        }
+        checked_ = true;
+        const auto& ticket = *cfg.resume;
+        policy_.reset();
+        if (!cfg.verify_peer && !cfg.insecure_skip_verify)
+        {
+            policy_.emplace(cfg);
+            if (const auto* cache = ticket_verification::find(ticket, *policy_))
+            {
+                validity_ = cache->validity;
+                accepted_ = true;
+                return true;
+            }
+        }
+        try
+        {
+            auto leaf = crypto::detail::parse_leaf(ticket.chain);
+            verify_server_policy(cfg, ticket.chain, ticket.peer_name, ticket.ocsp, leaf.get(), &validity_);
+            crypto::detail::recycle_leaf(std::move(leaf), ticket.chain.front());
+            accepted_ = ticket_verification::current(validity_);
+            return accepted_;
+        }
+        catch (const crypto::detail::certificate_rejected&)
+        {
+            return false;
+        }
+    }
+
+    void seed(session_ticket& ticket) const
+    {
+        if (policy_ && ticket_verification::current(validity_))
+        {
+            ticket_verification::retain(ticket, *policy_, validity_);
+        }
+    }
+
+private:
+    std::optional<ticket_verification::policy> policy_;
+    crypto::detail::verification_period validity_;
+    bool checked_ = false, accepted_ = false;
+};
+
+inline bool usable_tls12_ticket(const config& cfg, std::string_view name, resumable_authentication& authentication)
 {
     const auto& t = cfg.resume;
-    if (!t || !t->tls12_suite || t->peer_name != name || t->identity.empty() || t->secret.size() != 48
-        || std::chrono::steady_clock::now() - t->received >= t->lifetime)
-    {
-        return false;
-    }
-    authenticate(cfg, t->chain, name, t->ocsp);
-    return true;
+    return t && t->tls12_suite && !t->quic && t->peer_name == name && !t->identity.empty()
+           && t->identity.size() <= 65535 && t->secret.size() == 48 && t->lifetime > std::chrono::seconds(0)
+           && t->lifetime <= std::chrono::hours(168) && std::chrono::steady_clock::now() - t->received < t->lifetime
+           && authentication.verify_ticket(cfg);
 }
 
 inline crypto::buffer resumption_scope(std::string_view sni, std::string_view alpn, const config& cfg, bool inner)

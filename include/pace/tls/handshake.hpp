@@ -129,6 +129,9 @@ struct config
     sni_policy unknown_sni = sni_policy::use_default;
     // TCP only. Called once with the first wire ClientHello, before the handshake writes any bytes.
     std::function<client_hello_action(const client_hello&)> on_client_hello;
+    // On the server, request a fresh client certificate and accept an empty Certificate.
+    // Both client authentication modes disable tickets.
+    bool request_client_certificate = false;
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
@@ -138,6 +141,8 @@ void load_verify_file(config& configuration, const std::string& path);
 void load_verify_pem(config& configuration, std::string_view pem);
 /// Load a PEM chain and matching private key.
 void use_certificate_chain(config& configuration, const std::string& chain, const std::string& key);
+
+class handshake12;
 
 // TLS 1.3 certificate handshake. Each input and output is a complete handshake
 // message with its four-byte header. TCP adapters add records; QUIC adapters use CRYPTO frames.
@@ -178,6 +183,7 @@ public:
 private:
     friend class session;
     friend struct quic::quic_driver;
+    void continue_tls12(handshake12& fallback, crypto::bytes client_hello);
     std::string_view server_name() const noexcept;
     bool peer_verified() const noexcept;
     std::uint16_t peer_record_limit() const noexcept;

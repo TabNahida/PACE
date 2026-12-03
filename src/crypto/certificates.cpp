@@ -3,9 +3,11 @@
 #include "crypto/provider_access.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -69,6 +71,31 @@ auto decode(bytes input)
 auto cert(bytes input)
 {
     return decode<d2i_X509, X509_free>(input);
+}
+
+void require_certificate(bool accepted, const char* reason)
+{
+    if (!accepted)
+    {
+        throw detail::certificate_rejected(reason);
+    }
+}
+
+template <auto parse, auto release>
+auto decode_peer(bytes input)
+{
+    require_certificate(!input.empty() && input.size() <= LONG_MAX, "invalid certificate or OCSP DER size");
+    const auto* ptr = input.data();
+    ERR_clear_error();
+    auto* decoded = parse(nullptr, &ptr, static_cast<long>(input.size()));
+    if (!decoded && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
+    {
+        throw std::bad_alloc();
+    }
+    require_certificate(decoded != nullptr, "invalid certificate or OCSP DER");
+    auto result = own<release>(decoded);
+    require_certificate(ptr == input.data() + input.size(), "trailing certificate or OCSP DER data");
+    return result;
 }
 
 buffer der(X509* certificate)
@@ -409,50 +436,172 @@ root_list system_roots()
     return roots;
 }
 
-// RSA and DSA below 2048 bits and elliptic curves below 224 bits are too weak to authenticate a server.
-void check_key_strength(STACK_OF(X509) * chain)
+bool strong_certificate(X509* certificate, bool anchor)
 {
-    for (int i = 0; i < sk_X509_num(chain); ++i)
+    auto* key = X509_get0_pubkey(certificate);
+    if (!key)
     {
-        auto* key = X509_get0_pubkey(sk_X509_value(chain, i));
-        check(key != nullptr);
-        const int bits = EVP_PKEY_bits(key);
-        switch (EVP_PKEY_id(key))
+        return false;
+    }
+    const int bits = EVP_PKEY_bits(key);
+    switch (EVP_PKEY_id(key))
+    {
+        case EVP_PKEY_RSA:
+        case EVP_PKEY_RSA_PSS:
+        case EVP_PKEY_DSA:
+        case EVP_PKEY_DH:
+            if (bits < 2048)
+            {
+                return false;
+            }
+            break;
+        case EVP_PKEY_EC:
+            if (bits < 224)
+            {
+                return false;
+            }
+            break;
+        default:
+            break;
+    }
+    int security_bits = 0;
+    return anchor
+           || (X509_get_signature_info(certificate, nullptr, nullptr, &security_bits, nullptr) == 1
+               && security_bits >= 112);
+}
+
+std::optional<std::chrono::sys_seconds> certificate_time(const ASN1_TIME* time)
+{
+    using namespace std::chrono;
+    std::tm converted{};
+    if (ASN1_TIME_to_tm(time, &converted) != 1)
+    {
+        return {};
+    }
+    return sys_days{year{converted.tm_year + 1900} / (converted.tm_mon + 1) / converted.tm_mday}
+           + hours{converted.tm_hour} + minutes{converted.tm_min} + seconds{converted.tm_sec};
+}
+
+bool add_validity(X509* certificate, detail::verification_period& period)
+{
+    auto from = certificate_time(X509_get0_notBefore(certificate));
+    auto until = certificate_time(X509_get0_notAfter(certificate));
+    if (!from || !until)
+    {
+        return false;
+    }
+    period.not_before = std::max(period.not_before, *from);
+    period.not_after = std::min(period.not_after, *until);
+    return true;
+}
+
+void check_chain_policy(STACK_OF(X509) * chain, detail::verification_period* period)
+{
+    const int count = sk_X509_num(chain);
+    for (int i = 0; i < count; ++i)
+    {
+        auto* certificate = sk_X509_value(chain, i);
+        require_certificate(strong_certificate(certificate, i == count - 1), "weak X.509 certificate key or signature");
+        if (period)
         {
-            case EVP_PKEY_RSA:
-            case EVP_PKEY_RSA_PSS:
-            case EVP_PKEY_DSA:
-                check(bits >= 2048);
-                break;
-            case EVP_PKEY_EC:
-                check(bits >= 224);
-                break;
-            default:
-                break;
+            require_certificate(add_validity(certificate, *period), "invalid X.509 certificate validity");
         }
     }
 }
 
-void verify_ocsp(X509_STORE* store, STACK_OF(X509) * chain, bytes encoded)
+int ocsp_period_index()
 {
-    auto response = decode<d2i_OCSP_RESPONSE, OCSP_RESPONSE_free>(encoded);
-    check(OCSP_response_status(response.get()) == OCSP_RESPONSE_STATUS_SUCCESSFUL);
-    auto basic = own<OCSP_BASICRESP_free>(OCSP_response_get1_basic(response.get()));
-    check(sk_X509_num(chain) >= 2 && OCSP_basic_verify(basic.get(), chain, store, 0) == 1);
-    // Responders generally identify certificates with SHA-1, independently of the response signature.
-    for (const auto* md : {EVP_sha1(), EVP_sha256(), EVP_sha384(), EVP_sha512()})
+    static const int index = X509_STORE_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+    return index;
+}
+
+int check_ocsp_signer(int ok, X509_STORE_CTX* context)
+{
+    if (ok != 1)
     {
-        auto id = own<OCSP_CERTID_free>(OCSP_cert_to_id(md, sk_X509_value(chain, 0), sk_X509_value(chain, 1)));
-        int status{};
+        return ok;
+    }
+    auto* certificate = X509_STORE_CTX_get_current_cert(context);
+    auto* path = X509_STORE_CTX_get0_chain(context);
+    auto* store = X509_STORE_CTX_get0_store(context);
+    auto* period = static_cast<detail::verification_period*>(X509_STORE_get_ex_data(store, ocsp_period_index()));
+    const int depth = X509_STORE_CTX_get_error_depth(context);
+    const bool anchor =
+        depth >= 0 && static_cast<std::size_t>(depth) + 1 == static_cast<std::size_t>(sk_X509_num(path));
+    if (!strong_certificate(certificate, anchor) || (period && !add_validity(certificate, *period)))
+    {
+        X509_STORE_CTX_set_error(context, X509_V_ERR_CA_MD_TOO_WEAK);
+        return 0;
+    }
+    return 1;
+}
+
+void verify_ocsp(X509* leaf, X509* issuer, bytes encoded, detail::verification_period* period)
+{
+    auto response = decode_peer<d2i_OCSP_RESPONSE, OCSP_RESPONSE_free>(encoded);
+    require_certificate(
+        OCSP_response_status(response.get()) == OCSP_RESPONSE_STATUS_SUCCESSFUL,
+        "unsuccessful OCSP response"
+    );
+    std::unique_ptr<OCSP_BASICRESP, decltype(&OCSP_BASICRESP_free)> basic(
+        OCSP_response_get1_basic(response.get()),
+        OCSP_BASICRESP_free
+    );
+    require_certificate(basic != nullptr, "invalid OCSP response");
+
+    // The verified leaf issuer is the only authority for this response. The provider also
+    // checks the OCSP signing EKU and delegation when a different certificate signs it.
+    auto store = own<X509_STORE_free>(X509_STORE_new());
+    check(X509_STORE_add_cert(store.get(), issuer) == 1);
+    check(X509_STORE_set_flags(store.get(), X509_V_FLAG_PARTIAL_CHAIN) == 1);
+#ifndef OPENSSL_IS_AWSLC
+    auto params = own<X509_VERIFY_PARAM_free>(X509_VERIFY_PARAM_new());
+    X509_VERIFY_PARAM_set_auth_level(params.get(), 2);
+    check(X509_STORE_set1_param(store.get(), params.get()) == 1);
+#endif
+    check(ocsp_period_index() >= 0 && X509_STORE_set_ex_data(store.get(), ocsp_period_index(), period) == 1);
+    X509_STORE_set_verify_cb(store.get(), check_ocsp_signer);
+    auto free_stack = [](STACK_OF(X509) * stack) { sk_X509_free(stack); };
+    auto extra = own<+free_stack>(sk_X509_new_null());
+    check(sk_X509_push(extra.get(), issuer) > 0);
+    ERR_clear_error();
+    const int verified = OCSP_basic_verify(basic.get(), extra.get(), store.get(), OCSP_NOEXPLICIT);
+    if (verified < 0 && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
+    {
+        throw std::bad_alloc();
+    }
+    require_certificate(verified == 1, "untrusted OCSP responder or invalid response signature");
+
+    for (const auto* md : {EVP_sha1(), EVP_sha256()})
+    {
+        // The CertID hash identifies the issuer. The response signature is verified above.
+        auto id = own<OCSP_CERTID_free>(OCSP_cert_to_id(md, leaf, issuer));
+        int status = 0;
         ASN1_GENERALIZEDTIME* start = nullptr;
         ASN1_GENERALIZEDTIME* end = nullptr;
         if (OCSP_resp_find_status(basic.get(), id.get(), &status, nullptr, nullptr, &start, &end) == 1)
         {
-            check(status == V_OCSP_CERTSTATUS_GOOD && OCSP_check_validity(start, end, 300, end ? -1 : 86400) == 1);
+            require_certificate(status == V_OCSP_CERTSTATUS_GOOD, "OCSP status is not good");
+            require_certificate(OCSP_check_validity(start, end, 300, end ? -1 : 86400) == 1, "stale OCSP response");
+            if (period)
+            {
+                const auto from = certificate_time(start);
+                if (!from)
+                {
+                    throw detail::certificate_rejected("invalid OCSP freshness interval");
+                }
+                const auto until = end ? certificate_time(end) : std::optional(*from + std::chrono::days(1));
+                if (!until)
+                {
+                    throw detail::certificate_rejected("invalid OCSP freshness interval");
+                }
+                period->not_before = std::max(period->not_before, *from);
+                period->not_after = std::min(period->not_after, *until);
+            }
             return;
         }
     }
-    throw std::runtime_error("OCSP staple does not identify the peer certificate");
+    throw detail::certificate_rejected("OCSP staple does not identify the peer certificate");
 }
 
 buffer read_pem_file(const std::string& path)
@@ -739,21 +888,29 @@ bool matches_identity(bytes certificate, std::string_view name)
     {
         return false;
     }
-    auto leaf = cert(certificate);
+    return detail::provider_access::matches_identity(cert(certificate).get(), name);
+}
+
+bool detail::provider_access::matches_identity(X509* leaf, std::string_view name)
+{
     std::string host(name);
     auto* ip = a2i_IPADDRESS(host.c_str());
     if (ip)
     {
         ASN1_OCTET_STRING_free(ip);
-        return X509_check_ip_asc(leaf.get(), host.c_str(), 0) == 1;
+        return X509_check_ip_asc(leaf, host.c_str(), 0) == 1;
     }
-    return X509_check_host(leaf.get(), host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
+    return X509_check_host(leaf, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
 }
 
 buffer public_key_digest(bytes certificate)
 {
-    auto leaf = cert(certificate);
-    auto* key = X509_get_X509_PUBKEY(leaf.get());
+    return detail::provider_access::public_key_digest(cert(certificate).get());
+}
+
+buffer detail::provider_access::public_key_digest(X509* leaf)
+{
+    auto* key = X509_get_X509_PUBKEY(leaf);
     auto size = i2d_X509_PUBKEY(key, nullptr);
     check(size > 0);
     buffer encoded(static_cast<std::size_t>(size));
@@ -801,71 +958,123 @@ bool verify_signature(bytes certificate, signature scheme, bytes message, bytes 
     return detail::verify_handshake_signature(cert(certificate).get(), scheme, message, signature_bytes, false);
 }
 
-#ifdef OPENSSL_IS_AWSLC
 namespace
 {
-// Only idle objects live here. A handshake takes exclusive ownership, even if it
-// later finishes on another thread. The cache contains no verification result.
-// A later thread-local destructor can still call into the TLS client.
-constinit thread_local bool leaf_cache_closed = false;
+// Idle objects are confined to their initializing thread. Handshakes borrow them exclusively.
+constinit thread_local bool certificate_cache_closed = false;
+constexpr std::size_t cached_certificate_limit = std::size_t{128} * 1024;
 
-struct decoded_leaf_slot
+void free_certificates(STACK_OF(X509) * certificates)
 {
-    buffer der;
-    detail::parsed_certificate leaf{nullptr, X509_free};
+    sk_X509_pop_free(certificates, X509_free);
+}
 
-    ~decoded_leaf_slot()
+using parsed_chain = std::unique_ptr<STACK_OF(X509), decltype(&free_certificates)>;
+
+struct decoded_certificates
+{
+    buffer leaf_der;
+    detail::parsed_certificate leaf{nullptr, X509_free};
+    certificate_chain intermediate_der;
+    parsed_chain intermediates{nullptr, free_certificates};
+
+    ~decoded_certificates()
     {
-        leaf_cache_closed = true;
+        certificate_cache_closed = true;
     }
 };
 
-thread_local decoded_leaf_slot idle_leaf;
+thread_local decoded_certificates idle_certificates;
+
+parsed_chain parse_intermediates(const certificate_chain& chain)
+{
+    parsed_chain certificates(nullptr, free_certificates);
+    if (chain.size() <= 1)
+    {
+        return certificates;
+    }
+    if (!certificate_cache_closed && idle_certificates.intermediates
+        && std::ranges::equal(idle_certificates.intermediate_der, std::span(chain).subspan(1)))
+    {
+        return std::move(idle_certificates.intermediates);
+    }
+    certificates = own<free_certificates>(sk_X509_new_null());
+    for (const auto& entry : std::span(chain).subspan(1))
+    {
+        auto parsed = decode_peer<d2i_X509, X509_free>(entry);
+        check(sk_X509_push(certificates.get(), parsed.get()) > 0);
+        std::ignore = parsed.release();
+    }
+    return certificates;
+}
+
+void recycle_intermediates(parsed_chain parsed, const certificate_chain& chain)
+{
+    if (!parsed || certificate_cache_closed)
+    {
+        return;
+    }
+    auto entries = std::span(chain).subspan(1);
+    std::size_t size = 0;
+    for (const auto& entry : entries)
+    {
+        if (entry.size() > cached_certificate_limit - size)
+        {
+            return;
+        }
+        size += entry.size();
+    }
+    if (!std::ranges::equal(idle_certificates.intermediate_der, entries))
+    {
+        try
+        {
+            certificate_chain copy(entries.begin(), entries.end());
+            idle_certificates.intermediate_der = std::move(copy);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return;
+        }
+    }
+    idle_certificates.intermediates = std::move(parsed);
+}
+
 } // namespace
-#endif
 
 detail::parsed_certificate detail::parse_leaf(const certificate_chain& chain)
 {
-    check(!chain.empty());
-#ifdef OPENSSL_IS_AWSLC
-    if (!leaf_cache_closed && idle_leaf.leaf && idle_leaf.der == chain.front())
+    require_certificate(!chain.empty(), "empty TLS certificate chain");
+    if (!certificate_cache_closed && idle_certificates.leaf && idle_certificates.leaf_der == chain.front())
     {
-        return std::move(idle_leaf.leaf);
+        return std::move(idle_certificates.leaf);
     }
-#endif
-    return cert(chain.front());
+    return decode_peer<d2i_X509, X509_free>(chain.front());
 }
 
 void detail::recycle_leaf(parsed_certificate leaf, const buffer& der) noexcept
 {
-#ifdef OPENSSL_IS_AWSLC
-    // Bound retained DER per thread. OpenSSL decodes against the caller's library
-    // context and property settings, so its objects keep their connection lifetime.
-    if (!leaf_cache_closed && der.size() <= 16 * 1024)
+    if (!certificate_cache_closed && der.size() <= cached_certificate_limit)
     {
-        if (idle_leaf.der != der)
+        if (idle_certificates.leaf_der != der)
         {
             try
             {
-                idle_leaf.der = der;
+                idle_certificates.leaf_der = der;
             }
             catch (const std::bad_alloc&)
             {
                 return;
             }
         }
-        idle_leaf.leaf = std::move(leaf);
+        idle_certificates.leaf = std::move(leaf);
     }
-#else
-    (void)leaf;
-    (void)der;
-#endif
 }
 
 struct trust_store::implementation
 {
     root_list system;
     certificate_chain added;
+    std::atomic<std::uint64_t> version{0};
     std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store = own<X509_STORE_free>(X509_STORE_new());
 
     void use_system(const root_list& roots)
@@ -903,6 +1112,7 @@ void trust_store::add_root(bytes certificate)
     try
     {
         insert_root(impl_->store.get(), root.get());
+        impl_->version.fetch_add(1, std::memory_order_release);
     }
     catch (...)
     {
@@ -944,16 +1154,20 @@ void detail::provider_access::verify_server(
     X509* leaf,
     const certificate_chain& chain,
     std::string_view peer_name,
-    bytes stapled_ocsp
+    bytes stapled_ocsp,
+    verification_period* validity
 )
 {
-    check(!peer_name.empty() && peer_name.find('\0') == std::string_view::npos);
-    verify_chain(trust, leaf, chain, peer_name, stapled_ocsp);
+    if (peer_name.empty() || peer_name.find('\0') != std::string_view::npos)
+    {
+        throw std::invalid_argument("invalid certificate verification name");
+    }
+    verify_chain(trust, leaf, chain, peer_name, stapled_ocsp, validity);
 }
 
 void detail::provider_access::verify_client(const trust_store& trust, X509* leaf, const certificate_chain& chain)
 {
-    verify_chain(trust, leaf, chain, {}, {});
+    verify_chain(trust, leaf, chain, {}, {}, nullptr);
 }
 
 void detail::provider_access::verify_chain(
@@ -961,29 +1175,21 @@ void detail::provider_access::verify_chain(
     X509* leaf,
     const certificate_chain& chain,
     std::string_view peer_name,
-    bytes stapled_ocsp
+    bytes stapled_ocsp,
+    verification_period* validity
 )
 {
     check(leaf && !chain.empty());
-    auto free_chain = [](STACK_OF(X509) * stack) { sk_X509_pop_free(stack, X509_free); };
-    std::unique_ptr<STACK_OF(X509), decltype(free_chain)> untrusted(nullptr, free_chain);
-    if (chain.size() > 1)
-    {
-        untrusted.reset(sk_X509_new_null());
-        check(untrusted != nullptr);
-    }
-    for (std::size_t i = 1; i < chain.size(); ++i)
-    {
-        auto intermediate = cert(chain[i]);
-        check(sk_X509_push(untrusted.get(), intermediate.get()) > 0);
-        std::ignore = intermediate.release(); // The stack owns it now.
-    }
+    auto untrusted = parse_intermediates(chain);
     auto ctx = own<X509_STORE_CTX_free>(X509_STORE_CTX_new());
     check(X509_STORE_CTX_init(ctx.get(), trust.impl_->store.get(), leaf, untrusted.get()) == 1);
     check(X509_STORE_CTX_set_default(ctx.get(), peer_name.empty() ? "ssl_client" : "ssl_server") == 1);
+    auto* params = X509_STORE_CTX_get0_param(ctx.get());
+#ifndef OPENSSL_IS_AWSLC
+    X509_VERIFY_PARAM_set_auth_level(params, 2);
+#endif
     if (!peer_name.empty())
     {
-        auto* params = X509_STORE_CTX_get0_param(ctx.get());
         auto name = std::string(peer_name);
         if (X509_VERIFY_PARAM_set1_ip_asc(params, name.c_str()) != 1)
         {
@@ -992,12 +1198,82 @@ void detail::provider_access::verify_chain(
             check(X509_VERIFY_PARAM_set1_host(params, name.c_str(), name.size()) == 1);
         }
     }
-    check(X509_verify_cert(ctx.get()) == 1);
-    check_key_strength(X509_STORE_CTX_get0_chain(ctx.get()));
+    const int verified = X509_verify_cert(ctx.get());
+    const int error = X509_STORE_CTX_get_error(ctx.get());
+    check(verified >= 0 && error != X509_V_ERR_OUT_OF_MEM);
+    require_certificate(verified == 1, X509_verify_cert_error_string(error));
+    auto* path = X509_STORE_CTX_get0_chain(ctx.get());
+    check_chain_policy(path, validity);
     if (!stapled_ocsp.empty())
     {
-        verify_ocsp(trust.impl_->store.get(), X509_STORE_CTX_get0_chain(ctx.get()), stapled_ocsp);
+        auto* issuer = sk_X509_value(path, 1);
+        require_certificate(issuer != nullptr, "missing issuer for OCSP staple");
+        verify_ocsp(leaf, issuer, stapled_ocsp, validity);
     }
+    ctx.reset();
+    recycle_intermediates(std::move(untrusted), chain);
+}
+
+std::uint64_t detail::provider_access::trust_version(const trust_store& trust) noexcept
+{
+    return trust.impl_->version.load(std::memory_order_acquire);
+}
+
+void detail::provider_access::verify_presented_strength(
+    X509* leaf,
+    const certificate_chain& chain,
+    verification_period* validity
+)
+{
+    auto intermediates = parse_intermediates(chain);
+    auto check_presented = [&](X509* entry, bool final)
+    {
+        require_certificate(
+            strong_certificate(entry, false)
+                || (final && strong_certificate(entry, true) && X509_check_issued(entry, entry) == X509_V_OK
+                    && X509_verify(entry, X509_get0_pubkey(entry)) == 1),
+            "weak X.509 certificate key or signature"
+        );
+        if (validity)
+        {
+            require_certificate(add_validity(entry, *validity), "invalid X.509 certificate validity");
+        }
+    };
+    check_presented(leaf, chain.size() == 1);
+    for (std::size_t i = 1; i < chain.size(); ++i)
+    {
+        check_presented(sk_X509_value(intermediates.get(), static_cast<int>(i - 1)), i + 1 == chain.size());
+    }
+    recycle_intermediates(std::move(intermediates), chain);
+}
+
+void detail::provider_access::verify_presented_ocsp(
+    X509* leaf,
+    const certificate_chain& chain,
+    bytes staple,
+    verification_period* validity
+)
+{
+    for (std::size_t i = 1; i < chain.size(); ++i)
+    {
+        auto issuer = decode_peer<d2i_X509, X509_free>(chain[i]);
+        auto* public_key = X509_get0_pubkey(issuer.get());
+        if (public_key && X509_check_issued(issuer.get(), leaf) == X509_V_OK && X509_verify(leaf, public_key) == 1)
+        {
+            require_certificate(
+                strong_certificate(leaf, false) && strong_certificate(issuer.get(), true),
+                "weak OCSP issuer key or leaf signature"
+            );
+            require_certificate(
+                X509_cmp_current_time(X509_get0_notBefore(issuer.get())) < 0
+                    && X509_cmp_current_time(X509_get0_notAfter(issuer.get())) > 0,
+                "OCSP issuer is outside its validity period"
+            );
+            verify_ocsp(leaf, issuer.get(), staple, validity);
+            return;
+        }
+    }
+    throw certificate_rejected("missing presented issuer for OCSP staple");
 }
 
 std::shared_ptr<const trust_store> detail::provider_access::retain_trust_store(X509_STORE* source)

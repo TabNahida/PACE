@@ -66,6 +66,8 @@ jobs:
         run: xmake f -P . -c -m release --toolchain="$PACE_TOOLCHAIN" --cc="$PACE_CC" --cxx="$PACE_CXX" --ld="$PACE_CXX" --cxxstandard=cxx20 --http1=y --websocket=y --tls=y --dns=y --quic=y --http2=y --http3=y --tests=y --examples=y -y
       - name: Build
         run: xmake -P . -y
+      - name: Check libraries and examples for libssl
+        run: python3 scripts/check_no_libssl.py build
       - name: Test protocols and tutorials
         run: xmake test -P . -v
       - name: Exercise native QUIC failover over two Linux interfaces

@@ -82,6 +82,7 @@ struct handshake12::implementation
     signature scheme = signature::ecdsa_p256_sha256; // Chosen during negotiation.
     std::optional<key_exchange> key;
     certificate_chain chain;
+    resumable_authentication authentication;
     crypto::detail::parsed_certificate peer_leaf{nullptr, X509_free};
     buffer transcript, agreed, master, sid, scope, peer_ocsp;
     bool staple = false;
@@ -121,7 +122,7 @@ struct handshake12::implementation
         {
             throw std::invalid_argument("TLS server requires credentials");
         }
-        else if (configuration.require_client_certificate)
+        else if (requests_client_certificate(configuration))
         {
             prepare_verification(configuration);
             configuration.tickets.reset();
@@ -276,7 +277,7 @@ struct handshake12::implementation
         buffer body{3, 3};
         random_bytes(client_random);
         append(body, client_random);
-        if (usable_tls12_ticket(configuration, peer_name))
+        if (usable_tls12_ticket(configuration, peer_name, authentication))
         {
             sid.resize(32);
             random_bytes(sid);
@@ -357,6 +358,7 @@ struct handshake12::implementation
         bool ems = false;
         bool secure_renegotiation = contains(suites, 0x00ff);
         bool point_formats = false;
+        bool status_requested = false;
         std::vector<std::uint16_t> supported;
         std::vector<std::uint16_t> algorithms;
         std::vector<std::string> names;
@@ -374,7 +376,7 @@ struct handshake12::implementation
                         }
                         ext.vector(2);
                         ext.vector(2);
-                        staple = !configuration.ocsp_staple.empty();
+                        status_requested = true;
                         break;
                     case 28:
                         peer_limit = record_limit(v, 16384, true);
@@ -432,13 +434,14 @@ struct handshake12::implementation
                 reject("TLS virtual host requires TLS 1.3", wire::alert_description::protocol_version);
             }
             next.record_size_limit = configuration.record_size_limit;
-            if (next.require_client_certificate)
+            if (requests_client_certificate(next))
             {
                 prepare_verification(next);
                 next.tickets.reset();
             }
             configuration = std::move(next);
         }
+        staple = status_requested && !configuration.ocsp_staple.empty();
         if (!ems || !secure_renegotiation)
         {
             reject("TLS 1.2 requires EMS and secure renegotiation indication");
@@ -577,7 +580,7 @@ struct handshake12::implementation
         integer(body, 2, static_cast<std::uint16_t>(scheme));
         vector(body, 2, sig);
         emit(out, 12, body);
-        if (configuration.require_client_certificate)
+        if (requests_client_certificate(configuration))
         {
             buffer types{rsa_sign, ecdsa_sign};
             buffer algorithms;
@@ -592,7 +595,7 @@ struct handshake12::implementation
             emit(out, 13, body);
         }
         emit(out, 14, {});
-        state = configuration.require_client_certificate ? step::client_certificate : step::client_key;
+        state = requests_client_certificate(configuration) ? step::client_certificate : step::client_key;
     }
 
     void server_hello(reader& in)
@@ -733,10 +736,16 @@ struct handshake12::implementation
         {
             if (chain.empty())
             {
-                reject("client certificate required", wire::alert_description::handshake_failure);
+                if (configuration.require_client_certificate)
+                {
+                    reject("client certificate required", wire::alert_description::handshake_failure);
+                }
             }
-            peer_leaf = parse_peer_leaf(chain);
-            authenticate_client(configuration, chain, peer_leaf.get());
+            else
+            {
+                peer_leaf = parse_peer_leaf(chain);
+                authenticate_client(configuration, chain, peer_leaf.get());
+            }
             state = step::client_key;
             return;
         }
@@ -746,7 +755,7 @@ struct handshake12::implementation
             state = step::certificate_status;
             return;
         }
-        authenticate(configuration, chain, peer_name, {}, peer_leaf.get());
+        authentication.authenticate(configuration, chain, peer_name, {}, peer_leaf.get());
         state = step::server_key;
     }
 
@@ -857,6 +866,7 @@ struct handshake12::implementation
                 pending_ticket->alpn = selected_alpn;
                 pending_ticket->chain = chain;
                 pending_ticket->ocsp = peer_ocsp;
+                authentication.seed(*pending_ticket);
                 configuration.on_ticket(std::move(pending_ticket));
             }
             state = step::connected;
@@ -921,7 +931,7 @@ struct handshake12::implementation
             {
                 reject("empty OCSP response");
             }
-            authenticate(configuration, chain, peer_name, peer_ocsp, peer_leaf.get());
+            authentication.authenticate(configuration, chain, peer_name, peer_ocsp, peer_leaf.get());
             state = step::server_key;
         }
         else if (state == step::server_key && type == 12)
@@ -947,7 +957,7 @@ struct handshake12::implementation
             in.end();
             key.reset();
             derive_keys();
-            state = configuration.require_client_certificate ? step::client_certificate_verify : step::ccs;
+            state = peer_leaf ? step::client_certificate_verify : step::ccs;
         }
         else
         {
@@ -968,7 +978,7 @@ buffer handshake12::start()
     return impl_->start();
 }
 
-void handshake12::use_client_hello(bytes message)
+void handshake12::use_client_hello(bytes message, resumable_authentication&& verified)
 {
     if (impl_->state != step::start || message.size() < 38)
     {
@@ -978,6 +988,7 @@ void handshake12::use_client_hello(bytes message)
     reader hello(message.subspan(38));
     impl_->sid = copy(hello.vector(1));
     impl_->ticket_requested = impl_->configuration.on_ticket || !impl_->sid.empty();
+    impl_->authentication = std::move(verified);
     impl_->record(message);
     impl_->state = step::server_hello;
 }
@@ -1005,6 +1016,11 @@ std::uint16_t handshake12::peer_record_limit() const noexcept
 bool handshake12::protected_input() const noexcept
 {
     return impl_->read_encrypted;
+}
+
+bool handshake12::can_write_before_close(std::size_t records) const noexcept
+{
+    return impl_->write && impl_->write->can_write_before_close(records);
 }
 
 void handshake12::change_cipher_spec()

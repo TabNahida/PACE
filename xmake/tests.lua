@@ -1,6 +1,8 @@
 local quic = has_config("quic") or has_config("http3")
 local tls_enabled = has_config("tls") or quic
 option("tests", {default = true, showmenu = true, description = "Build correctness tests"})
+option("libssl_test_peers", {default = true, showmenu = true,
+                            description = "Enable test-only libssl peers and diagnostics when tests are built"})
 
 -- Paths stay anchored to PACE when included by another project.
 local pace_root = path.directory(os.scriptdir())
@@ -80,7 +82,8 @@ if has_config("tests") then
                 add_files(path.join(pace_root, "tests/proxy/connect_udp_tests.cpp"))
                 add_includedirs(path.join(pace_root, "src"))
             end
-            if name == "native" then
+            if name == "native" and has_config("libssl_test_peers") then
+                add_defines("PACE_TEST_LIBSSL")
                 add_packages(get_config("crypto") == "aws-lc" and "aws-lc" or "openssl3")
             end
             use_doctest()
@@ -102,7 +105,7 @@ if has_config("tests") then
             add_tests("default")
         target_end()
     end
-    if has_config("tls") and get_config("crypto") ~= "aws-lc" then
+    if has_config("tls") and has_config("libssl_test_peers") and get_config("crypto") ~= "aws-lc" then
         -- Independent dependency probe: no PACE transport or coroutine code.
         target("pace_openssl_diagnostic")
             set_kind("binary")

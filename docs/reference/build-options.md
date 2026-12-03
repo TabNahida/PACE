@@ -303,6 +303,7 @@ xmake run pace_fuzz_http1_server tests/fuzz/corpus/http1_server
 | Option | Default | Builds |
 |:--|:--|:--|
 | `--tests=y/n` | `y` | doctest executables (`pace_*_tests`) for the enabled modules, and `pace_interop_server` for external interop peers |
+| `--libssl_test_peers=y/n` | `y` | With `--tests=y`, enable in-process libssl peers and the OpenSSL diagnostic |
 | `--examples=y/n` | `y` | `echo_server`, `http_server` and the `tutorial_*` programs of the enabled modules; with `--tests=y` the tutorials also run as tests |
 | `--benchmarks=y/n` | `n` | TCP comparison against standalone Asio and libuv (`pace_bench`) |
 | `--components=y/n` | `n` | PACE component microbenchmarks |

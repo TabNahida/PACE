@@ -182,6 +182,11 @@ inline void read_certificate_message(
 }
 } // namespace wire
 
+inline bool requests_client_certificate(const config& cfg) noexcept
+{
+    return cfg.request_client_certificate || cfg.require_client_certificate;
+}
+
 inline void prepare_verification(config& cfg)
 {
     const int policies = static_cast<int>(cfg.insecure_skip_verify) + static_cast<int>(cfg.certificate_pin.has_value())
@@ -190,6 +195,10 @@ inline void prepare_verification(config& cfg)
     if (policies > 1)
     {
         throw std::invalid_argument("conflicting TLS verification policies");
+    }
+    if (cfg.request_ocsp && cfg.insecure_skip_verify)
+    {
+        throw std::invalid_argument("OCSP requires TLS peer verification");
     }
     if (!policies && !cfg.trust)
     {
@@ -205,7 +214,7 @@ inline crypto::detail::parsed_certificate parse_peer_leaf(const crypto::certific
     {
         return crypto::detail::parse_leaf(chain);
     }
-    catch (const std::runtime_error& e)
+    catch (const crypto::detail::certificate_rejected& e)
     {
         wire::reject(e.what(), wire::alert_description::bad_certificate);
     }
@@ -216,7 +225,7 @@ inline bool uses_trust_store(const config& cfg)
     return !cfg.certificate_pin && !cfg.spki_pin && !cfg.verify_peer;
 }
 
-inline void check_peer_policy(const config& cfg, const crypto::certificate_chain& chain)
+inline void check_peer_policy(const config& cfg, const crypto::certificate_chain& chain, X509* parsed_leaf)
 {
     const auto& leaf = chain.front();
     bool accepted = true;
@@ -228,14 +237,15 @@ inline void check_peer_policy(const config& cfg, const crypto::certificate_chain
         }
         catch (...)
         {
-            wire::reject("TLS peer verification callback failed", wire::alert_description::bad_certificate);
+            throw crypto::detail::certificate_rejected("TLS peer verification callback failed");
         }
     }
     if (!accepted
         || (cfg.certificate_pin && !wire::equal(crypto::digest(crypto::hash::sha256, leaf), *cfg.certificate_pin))
-        || (cfg.spki_pin && !wire::equal(crypto::public_key_digest(leaf), *cfg.spki_pin)))
+        || (cfg.spki_pin
+            && !wire::equal(crypto::detail::provider_access::public_key_digest(parsed_leaf), *cfg.spki_pin)))
     {
-        wire::reject("TLS peer verification failed", wire::alert_description::bad_certificate);
+        throw crypto::detail::certificate_rejected("TLS peer verification failed");
     }
 }
 
@@ -245,61 +255,60 @@ inline void authenticate_client(const config& cfg, const crypto::certificate_cha
     {
         return;
     }
-    if (!uses_trust_store(cfg))
-    {
-        check_peer_policy(cfg, chain);
-        return;
-    }
     try
     {
-        crypto::detail::provider_access::verify_client(*cfg.trust, leaf, chain);
+        if (uses_trust_store(cfg))
+        {
+            crypto::detail::provider_access::verify_client(*cfg.trust, leaf, chain);
+        }
+        else
+        {
+            check_peer_policy(cfg, chain, leaf);
+            crypto::detail::provider_access::verify_presented_strength(leaf, chain);
+        }
     }
-    catch (const std::runtime_error& error)
+    catch (const crypto::detail::certificate_rejected& error)
     {
         wire::reject(error.what(), wire::alert_description::bad_certificate);
     }
 }
 
-inline void authenticate(
+inline void verify_server_policy(
     const config& cfg,
     const crypto::certificate_chain& chain,
     std::string_view name,
-    crypto::bytes staple = {},
-    X509* parsed_leaf = nullptr
+    crypto::bytes staple,
+    X509* leaf,
+    crypto::detail::verification_period* validity
 )
 {
-    if (chain.empty())
-    {
-        wire::reject("empty TLS certificate chain", wire::alert_description::bad_certificate);
-    }
     if (cfg.insecure_skip_verify)
     {
+        if (validity)
+        {
+            crypto::detail::provider_access::verify_presented_strength(leaf, chain, validity);
+        }
         return;
+    }
+    if (!cfg.request_ocsp)
+    {
+        staple = {};
     }
     if (uses_trust_store(cfg))
     {
-        try
-        {
-            if (parsed_leaf)
-            {
-                crypto::detail::provider_access::verify_server(*cfg.trust, parsed_leaf, chain, name, staple);
-            }
-            else
-            {
-                cfg.trust->verify_server(chain, name, staple);
-            }
-        }
-        catch (const std::runtime_error& error)
-        {
-            wire::reject(error.what(), wire::alert_description::bad_certificate);
-        }
+        crypto::detail::provider_access::verify_server(*cfg.trust, leaf, chain, name, staple, validity);
         return;
     }
-    if (!name.empty() && !crypto::matches_identity(chain.front(), name))
+    if (!name.empty() && !crypto::detail::provider_access::matches_identity(leaf, name))
     {
-        wire::reject("TLS certificate identity mismatch", wire::alert_description::bad_certificate);
+        throw crypto::detail::certificate_rejected("TLS certificate identity mismatch");
     }
-    check_peer_policy(cfg, chain);
+    check_peer_policy(cfg, chain, leaf);
+    crypto::detail::provider_access::verify_presented_strength(leaf, chain, validity);
+    if (!staple.empty())
+    {
+        crypto::detail::provider_access::verify_presented_ocsp(leaf, chain, staple, validity);
+    }
 }
 
 inline std::string server_name(crypto::bytes extension)

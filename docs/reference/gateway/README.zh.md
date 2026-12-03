@@ -1,4 +1,4 @@
-<!-- source-hash: f13c0e82e25f -->
+<!-- source-hash: f0b63b442844 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -344,6 +344,8 @@ struct cache_statistics
 配置 `gateway_options::tls` 后可用 ALPN 提供 `h2` 和 `http/1.1`；明文 HTTP/2 使用先验知识前言。
 探测阶段读到的字节全部交给协议引擎。`accept_timeout` 约束 PROXY 头部、协议识别、TLS 握手和首个 HTTP 请求头。
 若 PROXY 截止时间更早，则以它为准。后续 HTTP/1 请求沿用配置的 HTTP/1 超时。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
+可为协商出 `http/1.1` 的连接启用 TLS 早期数据。`h2` 会话恢复时，TLS 握手拒绝早期数据，HTTP/2 在连接建立后开始。
+TLS 版本策略、凭据和 OCSP 响应由选中的 SNI 虚拟主机提供。
 
 启用 `proxy = true` 时，可将 `proxy::server_options` 作为第四个参数，并按需传入认证策略，例如
 `proxy::authentication<proxy::gss_method>`。应用数据首字节为 `0x05` 时进入 SOCKS5，为 `0x16` 时进入

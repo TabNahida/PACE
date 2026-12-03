@@ -1,4 +1,4 @@
-<!-- source-hash: 0317e517f348 -->
+<!-- source-hash: a040ad716b6e -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -290,6 +290,7 @@ xmake run pace_fuzz_http1_server tests/fuzz/corpus/http1_server
 | 选项 | 默认值 | 构建内容 |
 |:--|:--|:--|
 | `--tests=y/n` | `y` | 已启用模块的 doctest 测试程序（`pace_*_tests`），以及供外部互操作对端使用的 `pace_interop_server` |
+| `--libssl_test_peers=y/n` | `y` | 启用 `--tests=y` 时，在测试进程中使用 libssl 对端，并构建 OpenSSL 诊断程序 |
 | `--examples=y/n` | `y` | `echo_server`、`http_server` 以及已启用模块的 `tutorial_*` 程序；`--tests=y` 时教程程序也作为测试运行 |
 | `--benchmarks=y/n` | `n` | 与独立 Asio 和 libuv 的 TCP 对比（`pace_bench`） |
 | `--components=y/n` | `n` | PACE 组件微基准测试 |

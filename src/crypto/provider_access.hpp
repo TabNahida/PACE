@@ -2,6 +2,8 @@
 #include <pace/crypto/certificates.hpp>
 #include <pace/crypto/key_exchange.hpp>
 
+#include <chrono>
+#include <stdexcept>
 #include <string>
 
 #include <openssl/x509.h>
@@ -18,6 +20,18 @@ bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, byt
 bool verify_spki_signature(bytes spki, signature scheme, bytes message, bytes proof);
 buffer ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point);
 
+class certificate_rejected : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+struct verification_period
+{
+    std::chrono::sys_seconds not_before = std::chrono::sys_seconds::min();
+    std::chrono::sys_seconds not_after = std::chrono::sys_seconds::max();
+};
+
 struct provider_access
 {
     /// Adds the shared platform roots to an OpenSSL store, such as a libssl context's.
@@ -30,12 +44,27 @@ struct provider_access
     static buffer sign(const credentials& identity, signature scheme, bytes message, bool tls12);
 
     static void verify_client(const trust_store& trust, X509* leaf, const certificate_chain& chain);
+    static void verify_presented_strength(
+        X509* leaf,
+        const certificate_chain& chain,
+        verification_period* validity = nullptr
+    );
+    static std::uint64_t trust_version(const trust_store& trust) noexcept;
+    static bool matches_identity(X509* leaf, std::string_view name);
+    static buffer public_key_digest(X509* leaf);
+    static void verify_presented_ocsp(
+        X509* leaf,
+        const certificate_chain& chain,
+        bytes staple,
+        verification_period* validity
+    );
     static void verify_server(
         const trust_store& trust,
         X509* leaf,
         const certificate_chain& chain,
         std::string_view name,
-        bytes stapled_ocsp
+        bytes stapled_ocsp,
+        verification_period* validity = nullptr
     );
 
 private:
@@ -44,7 +73,8 @@ private:
         X509* leaf,
         const certificate_chain& chain,
         std::string_view name,
-        bytes stapled_ocsp
+        bytes stapled_ocsp,
+        verification_period* validity
     );
 };
 } // namespace pace::crypto::detail
