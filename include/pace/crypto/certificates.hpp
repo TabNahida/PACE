@@ -55,7 +55,7 @@ private:
 
 bool matches_identity(bytes certificate, std::string_view name);
 buffer public_key_digest(bytes certificate);
-bool verify_signature(bytes certificate, signature scheme, bytes message, bytes signature_bytes);
+[[nodiscard]] bool verify_signature(bytes certificate, signature scheme, bytes message, bytes signature_bytes);
 
 class trust_store
 {

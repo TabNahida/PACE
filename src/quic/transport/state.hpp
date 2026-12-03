@@ -712,7 +712,7 @@ struct connection_state
     std::uint64_t tx_generation_count{};
     std::array<std::uint8_t, 8> fixed_bit_random{};
     unsigned fixed_bit_remaining{};
-    buffer tx_secret, rx_secret, next_secret;
+    crypto::secret_buffer tx_secret, rx_secret, next_secret;
     std::optional<wire::protection> previous_rx, next_rx;
     stamp previous_expiry = never, early_expiry = never;
     std::uint64_t authentication_failures{};

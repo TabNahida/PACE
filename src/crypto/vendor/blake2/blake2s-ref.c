@@ -210,6 +210,9 @@ static void blake2s_compress( blake2s_state *S, const uint8_t in[BLAKE2S_BLOCKBY
   for( i = 0; i < 8; ++i ) {
     S->h[i] = S->h[i] ^ v[i] ^ v[i + 8];
   }
+  /* PACE: message words can contain the padded MAC key. */
+  secure_zero_memory(m, sizeof(m));
+  secure_zero_memory(v, sizeof(v));
 }
 
 #undef G

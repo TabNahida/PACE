@@ -61,9 +61,9 @@ std::size_t key_size(cipher algorithm)
     return static_cast<std::size_t>(EVP_CIPHER_key_length(primitive(algorithm)));
 }
 
-buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes seed, std::size_t size)
+secret_buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes seed, std::size_t size)
 {
-    buffer result(size);
+    secret_buffer result(size);
     if (size == 0)
     {
         return result;

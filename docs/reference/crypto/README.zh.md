@@ -1,4 +1,4 @@
-<!-- source-hash: 6ffc41837f18 -->
+<!-- source-hash: 76d52254ddff -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,13 +9,16 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"` 和 `crypto = "aws-lc"` �
 
 ## 类型和所有权
 
-`bytes` 是只读的 `std::uint8_t` span，`buffer` 是拥有数据的字节向量。构造函数在调用时读取或复制密钥，
-所以构造完成后，调用方即可擦除自己的副本。函数返回的 `buffer` 或数组归调用方所有。密钥和共享密钥用完后，
-调用方可用 `erase` 擦除。`random_bytes` 将密码学安全的随机字节写入可写 span。
+`bytes` 是只读的 `std::uint8_t` span。`buffer` 是 `std::vector<std::uint8_t>`，用于存放报文、摘要等普通字节数据。
+`secret_buffer` 提供相同的向量操作，使用 `secret_allocator` 在释放前擦除整块分配空间，包括销毁和重新分配时。
+HMAC、HKDF、PBKDF2、BLAKE3 密钥派生、TLS PRF、HPKE 导出以及 TLS、IKE 和 X25519 密钥交换的共享密钥均由此类型持有。
+两种向量都可直接传给 `bytes` 参数。若要丢弃密钥但保留存储空间，先用 `erase` 擦除，再清空或缩短向量。
+调用方用普通存储保存的密钥也应使用 `erase` 擦除。构造函数在调用时读取或复制密钥。
+`random_bytes` 将密码学安全的随机字节写入可写 span。
 
-每个并发操作使用独立的上下文。可移动的上下文通过移动操作转移所有权，移出后可以重新赋值。
+每个并发操作使用独立的上下文。可移动的上下文通过移动操作转移所有权。
 `hash_context` 和 `hmac_context` 可多次调用 `update(bytes)`，也可以传入空输入。
-`finish()` 返回结果并消耗当前上下文。
+`finish()` 返回结果并消耗上下文。提供方的更新操作失败后，上下文也会失效。
 
 ## 哈希和密钥派生
 
@@ -27,6 +30,7 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"` 和 `crypto = "aws-lc"` �
 | 常量时间 HMAC 验证 | `verify_hmac(hash, key, message, tag, expected_tag_size)` |
 | RFC 5869 派生 | `hkdf_extract(hash, salt, input)`、`hkdf_expand(hash, secret, info, size)` |
 | BLAKE2s 原生带密钥模式 | `blake2s_mac_128(key, message)`、`blake2s_mac_256(key, message)` |
+| 常量时间 BLAKE2s 验证 | `verify_blake2s_mac_128(key, message, tag)`、`verify_blake2s_mac_256(key, message, tag)` |
 | BLAKE3 密钥派生 | `blake3_derive_key(context, material, size)` |
 
 `hash` 可选 SHA-256、SHA-384、SHA-512、BLAKE2s-256、BLAKE2b-256 或输出 32 字节摘要的 BLAKE3。
@@ -35,7 +39,9 @@ BLAKE2s 原生带密钥模式接受 1 至 32 字节的密钥，并将 16 或 32 
 PACE 的 HMAC-BLAKE3 使用 64 字节的压缩块和 32 字节的摘要。若协议规定使用 BLAKE3 的原生派生模式，
 请调用 `blake3_derive_key`。`context` 是协议专用字符串，`size` 指定输出字节数。
 
-HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。验证 HMAC 时，用协议规定的长度作为预期标签长度。
+HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。两个提供方的 SHA-2 HKDF 均支持超过 32 KiB 的 info，
+此时分段送入 HMAC。带密钥 BLAKE2s 的两个验证函数分别要求标签恰好为 16 或 32 字节。
+验证 HMAC 时，用协议规定的长度作为预期标签长度。
 验证会拒绝空标签，并将长度符合要求的完整标签与对应长度的 HMAC 前缀进行比较。
 
 ## 报文和分组密码
@@ -49,10 +55,12 @@ HKDF 的 salt 或 info 可以为空，输出最多 255 个摘要块。验证 HMA
 
 两种 AEAD 类型都提供 `seal(nonce, aad, packet)` 和 `open(nonce, aad, packet)`。在报文末尾预留
 16 字节存放标签。用同一把密钥加密时，每次使用新的 nonce。报文短于标签时无法打开。对于含标签的报文，
-认证失败会擦除整个报文。
+认证失败会擦除整个报文。XChaCha20 的载荷（不含标签）和 AAD 大小各不得超过 `INT_MAX` 字节。
+超过限制时会在调用提供方前抛出 `std::length_error`，报文保持原样。
 
 AES-CBC 不处理填充和认证。用独立的 MAC 密钥验证协议规定的字节（包括 IV 和密文），验证通过后再解密并检查填充。
-每次调用 `crypt` 都以该次传入的 IV 初始化链。参见[打开经过认证的 CBC 报文](../../guides/crypto-packets.zh.md)。
+同一密钥下每次 CBC 加密都应使用按协议生成的新 IV，且该 IV 必须不可预测。
+每次调用 `crypt` 都以传入的 IV 初始化链。参见[打开经过认证的 CBC 报文](../../guides/crypto-packets.zh.md)。
 
 ## IKE 和 Ed25519
 
@@ -65,13 +73,13 @@ AES-CBC 不处理填充和认证。用独立的 MAC 密钥验证协议规定的�
 | `ecp256` (19) | 依次为 32 字节 X 和 32 字节 Y | 32 字节 X |
 | `ecp384` (20) | 依次为 48 字节 X 和 48 字节 Y | 48 字节 X |
 
-所有值保留前导零。ECP 按 RFC 5903 直接传输坐标。每次握手使用新的交换对象。TLS 的
+所有值保留前导零。MODP 按固定宽度计算并编码共享密钥。ECP 按 RFC 5903 直接传输坐标。每次握手使用新的交换对象。TLS 的
 `key_exchange` API 使用自己的 `group` 枚举和编码。
 
 `ed25519_public(seed)` 从 32 字节的 Ed25519 种子生成 32 字节公钥。
 `ed25519_sign(seed, message)` 返回 64 字节的独立签名。
-`ed25519_verify(public_key, message, proof)` 接受 32 字节裸公钥。这些操作采用 RFC 8032
-规定的纯 Ed25519。
+`ed25519_verify(public_key, message, proof)` 要求使用规范编码的 32 字节素数阶公钥，并拒绝单位元。
+这些操作采用 RFC 8032 规定的纯 Ed25519。
 
 ## 旧协议互操作
 
@@ -86,13 +94,16 @@ AES-CBC 不处理填充和认证。用独立的 MAC 密钥验证协议规定的�
 | `pbkdf2_hmac_sha1(password, salt, iterations, size)` | PBKDF2，迭代次数为正数，密码为字节串 |
 | `aes_cfb128(key, direction, iv)` | AES-128/256 CFB128，接受 16 字节 IV，通过 `update(data)` 原地处理数据 |
 
+同一密钥下，每个 CFB128 加密流都应使用按协议生成的新 IV，且该 IV 必须不可预测。
 CFB128 流在多次调用之间保留反馈状态。每次更新可在分组内的任意字节处结束。
+如果更新的数据超过 `INT_MAX` 字节，会在处理前抛出 `std::length_error`，此时上下文仍可用，输入保持原样。
+提供方更新失败后，上下文失效。丢弃传给该次更新的数据，并创建新的上下文。
 
 ## 错误
 
 无效参数抛出 `std::invalid_argument`。超出实现或算法限制的输入抛出 `std::length_error`。
-无效的对端密钥交换值和提供方操作失败抛出 `std::runtime_error`。再次使用已结束的哈希或 MAC 上下文
-会抛出 `std::logic_error`。标签或签名验证失败时返回 `false`。
+无效的对端密钥交换值和提供方操作失败抛出 `std::runtime_error`。再次使用失效的 CFB128、哈希或 HMAC 上下文会抛出 `std::logic_error`。
+MAC、签名和 AEAD 验证结果均标记为 `[[nodiscard]]`。返回布尔值的验证函数在标签或签名无效时返回 `false`。
 
 ## 内置第三方代码
 
@@ -101,5 +112,8 @@ AWS-LC 构建使用版本为 `ed1974ea83433eba7b2d95c5dcd9ac33cb847913` 的 BLAK
 [BLAKE2s 源码](https://github.com/BLAKE2/BLAKE2/tree/ed1974ea83433eba7b2d95c5dcd9ac33cb847913/ref)
 
 两个构建都使用 1.8.2 版可移植 BLAKE3 C 实现，许可证为 CC0-1.0。内置代码附有许可证。
-PACE 为链接符号加上前缀，并擦除 BLAKE3 派生过程中的临时上下文和密钥。
+PACE 为链接符号加上前缀，并擦除 BLAKE3 派生的临时上下文、密钥和压缩缓冲区，以及内置 BLAKE2s 带密钥模式的压缩缓冲区。
 [BLAKE3 源码](https://github.com/BLAKE3-team/BLAKE3/tree/1.8.2/c)
+
+两个构建的 MODP 第 14 组均使用 BearSSL 0.6 的固定宽度 i31 蒙哥马利模幂和编码例程，采用 MIT 许可证。
+内置源码附有许可证。[BearSSL i31 设计](https://www.bearssl.org/bigint.html)

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Require canonical, non-identity, prime-order public keys for raw Ed25519 verification.
+- Add constant-time BLAKE2s MAC verification for 16- and 32-byte tags and mark MAC, signature and AEAD verification results `[[nodiscard]]`.
+- Return wiping buffers for HMAC, derived keys and shared secrets, clear BLAKE scratch and XChaCha20 subkeys, and derive MODP secrets at fixed width.
+- Accept long SHA-2 HKDF info on both providers and apply the same XChaCha20 input limits before processing the packet.
+- Consume CFB128, hash and HMAC contexts after provider update failures. Document retryable size errors and fresh, unpredictable CBC and CFB128 encryption IVs.
+
 - Add provider-independent crypto for proxy and VPN protocols, including SHA-512, BLAKE2 and BLAKE3,
   incremental hash and HMAC, HKDF, AES block and CBC, XChaCha20-Poly1305, IKE MODP and ECP exchanges,
   and raw Ed25519. Expose SHA-1, MD5, PBKDF2-HMAC-SHA1 and AES-CFB128 in `pace::crypto::legacy`.

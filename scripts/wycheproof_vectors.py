@@ -7,7 +7,8 @@ One line per case: kind, upstream tcId, result, then hex fields ("-" is empty). 
 the public key of the latest "spki" line. Cases that the
 PACE interfaces cannot express are left out: ECDH public keys that are not a named-curve SPKI with
 an uncompressed point (TLS carries raw uncompressed points), and "acceptable" results, whose
-outcome Wycheproof leaves to the implementation, except all-zero X25519 secrets, which PACE rejects.
+outcome Wycheproof leaves to the implementation. PACE explicitly rejects all-zero X25519 secrets
+and raw Ed25519 public keys outside the prime-order subgroup.
 """
 
 import json
@@ -100,6 +101,12 @@ def main(source, output):
                 current = group["publicKeyDer"]
                 lines.append(f"spki {current}")  # The key for the signature cases that follow.
             lines.append(f"{kind} {t['tcId']} {t['result']} {field(t['msg'])} {field(t['sig'])}")
+    for group, t in cases("ed25519_test"):
+        rejected = {"SmallOrderPublicKey", "MixedOrderPublicKey", "NonCanonicalPublicKey"}
+        if rejected.intersection(t["flags"]):
+            lines.append(
+                f"ed25519raw {t['tcId']} invalid {group['publicKey']['pk']} {field(t['msg'])} {field(t['sig'])}"
+            )
     for name, kind in (("hmac_sha256_test", "hmac256"), ("hmac_sha384_test", "hmac384")):
         for group, t in cases(name):
             lines.append(f"{kind} {t['tcId']} {t['result']} {field(t['key'])} {field(t['msg'])} {field(t['tag'])}")

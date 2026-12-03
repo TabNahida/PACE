@@ -1,14 +1,11 @@
 #include <pace/crypto/provider.hpp>
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
+#include "crypto/update_context.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <utility>
-
-#ifdef OPENSSL_IS_AWSLC
-#include <openssl/aead.h>
-#endif
 
 namespace pace::crypto
 {
@@ -39,9 +36,8 @@ cipher_ptr aes_context(
     return ctx;
 }
 
-void aes_update(EVP_CIPHER_CTX* ctx, bytes input, std::span<std::uint8_t> output)
+void aes_update(EVP_CIPHER_CTX* ctx, bytes input, std::span<std::uint8_t> output, int size)
 {
-    const auto size = length(input.size());
     if (size != 0)
     {
         int written{};
@@ -50,7 +46,6 @@ void aes_update(EVP_CIPHER_CTX* ctx, bytes input, std::span<std::uint8_t> output
     }
 }
 
-#ifndef OPENSSL_IS_AWSLC
 std::uint32_t load_le32(std::span<const std::uint8_t, 4> input)
 {
     return std::uint32_t{input[0]} | (std::uint32_t{input[1]} << 8) | (std::uint32_t{input[2]} << 16)
@@ -103,7 +98,6 @@ void hchacha20(
         output[i] = static_cast<std::uint8_t>(word >> ((i % 4) * 8));
     }
 }
-#endif
 } // namespace
 
 struct aes_block::implementation
@@ -131,7 +125,7 @@ std::array<std::uint8_t, 16> aes_block::operator()(std::span<const std::uint8_t,
         throw std::logic_error("moved-from AES block context");
     }
     std::array<std::uint8_t, 16> output{};
-    aes_update(impl_->ctx.get(), input, output);
+    aes_update(impl_->ctx.get(), input, output, static_cast<int>(input.size()));
     return output;
 }
 
@@ -163,8 +157,9 @@ void aes_cbc::crypt(std::span<const std::uint8_t, 16> iv, std::span<std::uint8_t
     {
         throw std::invalid_argument("AES CBC requires whole blocks");
     }
+    const auto size = length(input.size());
     check(EVP_CipherInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, iv.data(), -1));
-    aes_update(impl_->ctx.get(), input, input);
+    aes_update(impl_->ctx.get(), input, input, size);
 }
 
 struct legacy::aes_cfb128::implementation
@@ -189,30 +184,15 @@ void legacy::aes_cfb128::update(std::span<std::uint8_t> input)
 {
     if (!impl_)
     {
-        throw std::logic_error("moved-from AES CFB128 context");
+        throw std::logic_error("AES CFB128 context is already consumed");
     }
-    aes_update(impl_->ctx.get(), input, input);
+    const auto size = length(input.size());
+    update_context(impl_, [&](implementation& state) { aes_update(state.ctx.get(), input, input, size); });
 }
 
 struct xchacha20_poly1305::implementation
 {
     direction mode;
-#ifdef OPENSSL_IS_AWSLC
-    EVP_AEAD_CTX ctx{};
-    // The native context retains a key even after provider cleanup.
-    const cleanse wipe_ctx{{reinterpret_cast<std::uint8_t*>(&ctx), sizeof(ctx)}};
-
-    implementation(direction value, std::span<const std::uint8_t, 32> key)
-        : mode(value)
-    {
-        check(EVP_AEAD_CTX_init(&ctx, EVP_aead_xchacha20_poly1305(), key.data(), key.size(), 16, nullptr));
-    }
-
-    ~implementation()
-    {
-        EVP_AEAD_CTX_cleanup(&ctx);
-    }
-#else
     std::array<std::uint8_t, 32> key_data{};
 
     implementation(direction value, std::span<const std::uint8_t, 32> key)
@@ -225,47 +205,12 @@ struct xchacha20_poly1305::implementation
     {
         erase(key_data);
     }
-#endif
 
     implementation(const implementation&) = delete;
     implementation& operator=(const implementation&) = delete;
 
     bool crypt(std::span<const std::uint8_t, 24> nonce, bytes aad, std::span<std::uint8_t> packet)
     {
-#ifdef OPENSSL_IS_AWSLC
-        const auto payload = packet.first(packet.size() - 16);
-        std::size_t written{};
-        if (mode == direction::encrypt)
-        {
-            check(EVP_AEAD_CTX_seal(
-                &ctx,
-                packet.data(),
-                &written,
-                packet.size(),
-                nonce.data(),
-                nonce.size(),
-                payload.data(),
-                payload.size(),
-                openssl::data(aad),
-                aad.size()
-            ));
-            check(written == packet.size());
-            return true;
-        }
-        return EVP_AEAD_CTX_open(
-                   &ctx,
-                   packet.data(),
-                   &written,
-                   payload.size(),
-                   nonce.data(),
-                   nonce.size(),
-                   packet.data(),
-                   packet.size(),
-                   openssl::data(aad),
-                   aad.size()
-               )
-               == 1;
-#else
         std::array<std::uint8_t, 32> subkey{};
         const cleanse guard(subkey);
         hchacha20(key_data, nonce.first<16>(), subkey);
@@ -278,7 +223,6 @@ struct xchacha20_poly1305::implementation
             return true;
         }
         return context.open(derived_nonce, aad, packet);
-#endif
     }
 };
 
@@ -301,6 +245,8 @@ void xchacha20_poly1305::seal(std::span<const std::uint8_t, 24> nonce, bytes aad
     {
         throw std::invalid_argument("AEAD packet requires a 16-byte tag");
     }
+    length(packet.size() - 16);
+    length(aad.size());
     impl_->crypt(nonce, aad, packet);
 }
 
@@ -314,6 +260,8 @@ bool xchacha20_poly1305::open(std::span<const std::uint8_t, 24> nonce, bytes aad
     {
         return false;
     }
+    length(packet.size() - 16);
+    length(aad.size());
     try
     {
         if (impl_->crypt(nonce, aad, packet))

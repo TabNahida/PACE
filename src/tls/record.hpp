@@ -44,7 +44,7 @@ struct plaintext_record
     crypto::buffer payload;
 };
 
-crypto::buffer expand_label(
+crypto::secret_buffer expand_label(
     crypto::hash algorithm,
     crypto::bytes secret,
     std::string_view label,

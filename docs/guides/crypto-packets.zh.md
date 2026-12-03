@@ -1,11 +1,11 @@
-<!-- source-hash: ac5fc76c65f1 -->
+<!-- source-hash: c03595598640 -->
 # 打开经过认证的 CBC 报文
 
 [English](crypto-packets.md) · [指南](README.zh.md)
 
 应用可用 `pace::crypto` 组合 IKE 或 ESP 协商出的 CBC 和完整性算法。对于使用 AES-CBC、
 HMAC-SHA-256-128 和 32 位序列号的 ESP，在解密前先验证 SPI、序列号、IV 和密文。
-完整性密钥和 AES 密钥应相互独立。
+完整性密钥和 AES 密钥应相互独立。发送时，按协商出的协议规则为同一 AES 密钥下的每次加密生成新的、不可预测的 IV。
 
 ```cpp
 #include <pace/crypto.hpp>

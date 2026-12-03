@@ -1388,6 +1388,14 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::secret_allocator",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::secret_buffer",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::signature",
           "requires": null
         },
@@ -1397,6 +1405,14 @@
         },
         {
           "name": "pace::crypto::trust_store",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::verify_blake2s_mac_128",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::verify_blake2s_mac_256",
           "requires": null
         },
         {

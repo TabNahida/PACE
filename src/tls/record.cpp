@@ -68,7 +68,7 @@ bool valid_type(content_type type, record_version version)
 }
 } // namespace
 
-crypto::buffer expand_label(
+crypto::secret_buffer expand_label(
     crypto::hash algorithm,
     crypto::bytes secret,
     std::string_view label,

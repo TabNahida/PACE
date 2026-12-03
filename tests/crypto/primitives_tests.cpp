@@ -1,14 +1,21 @@
 #include <pace/crypto.hpp>
 #include "crypto/hex.hpp"
 #include "crypto/ike_vectors.hpp"
+#include "crypto/update_context.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
+#include <climits>
+#include <concepts>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <tuple>
 #include <utility>
+
+#ifdef __APPLE__
+#include <sys/mman.h>
+#endif
 
 namespace
 {
@@ -54,16 +61,16 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
     auto mac = hmac_context(hash::sha512, key);
     mac.update(message.first(3));
     mac.update(message.subspan(3));
-    CHECK(mac.finish() == expected_mac); // RFC 4231 case 1
+    CHECK(std::ranges::equal(mac.finish(), expected_mac)); // RFC 4231 case 1
     CHECK_THROWS_AS(mac.update({}), std::logic_error);
-    CHECK(hmac(hash::sha512, key, message) == expected_mac);
+    CHECK(std::ranges::equal(hmac(hash::sha512, key, message), expected_mac));
     auto long_mac = hmac_context(hash::sha512, buffer(131, 0xaa));
     long_mac.update(as_bytes("Test Using Larger Than Block-Size Key - Hash Key First"));
     CHECK(
-        long_mac.finish()
-        == hex(
-            "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f352"
-            "6b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"
+        std::ranges::equal(
+            long_mac.finish(),
+            hex("80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f352"
+                "6b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598")
         )
     ); // RFC 4231 case 6
 
@@ -82,7 +89,7 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
     const auto expected_hmac_sha1 = hex("b617318655057264e28bc0b6fb378c8ef146be00"); // RFC 2202 case 1
     CHECK(legacy_sha.finish() == expected_sha1);
     CHECK(legacy_md5.finish() == expected_md5);
-    CHECK(legacy_mac.finish() == expected_hmac_sha1);
+    CHECK(std::ranges::equal(legacy_mac.finish(), expected_hmac_sha1));
     CHECK(std::ranges::equal(legacy::sha1(abc), expected_sha1));
     CHECK(std::ranges::equal(legacy::md5(abc), expected_md5));
     CHECK(std::ranges::equal(legacy::hmac_sha1(key, message), expected_hmac_sha1));
@@ -92,10 +99,12 @@ TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves emb
 {
     const auto info = hex("f0f1f2f3f4f5f6f7f8f9");
     const auto prk = legacy::hkdf_extract_sha1(hex("000102030405060708090a0b0c"), buffer(11, 0x0b));
-    CHECK(prk == hex("9b6c18c432a7bf8f0e71c8eb88f4b30baa2ba243")); // RFC 5869 A.4
+    CHECK(std::ranges::equal(prk, hex("9b6c18c432a7bf8f0e71c8eb88f4b30baa2ba243"))); // RFC 5869 A.4
     CHECK(
-        legacy::hkdf_expand_sha1(prk, info, 42)
-        == hex("085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896")
+        std::ranges::equal(
+            legacy::hkdf_expand_sha1(prk, info, 42),
+            hex("085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896")
+        )
     );
     CHECK(legacy::hkdf_expand_sha1(prk, info, 5100).size() == 5100);
     CHECK_THROWS_AS(legacy::hkdf_expand_sha1(prk, info, 5101), std::length_error);
@@ -104,8 +113,8 @@ TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves emb
     const auto check_hkdf = [](hash algorithm, std::string_view extract, std::string_view expand)
     {
         const auto secret = hkdf_extract(algorithm, as_bytes("pepper"), as_bytes("pace primitive vectors"));
-        CHECK(secret == hex(extract));
-        CHECK(hkdf_expand(algorithm, secret, as_bytes("app info"), 71) == hex(expand));
+        CHECK(std::ranges::equal(secret, hex(extract)));
+        CHECK(std::ranges::equal(hkdf_expand(algorithm, secret, as_bytes("app info"), 71), hex(expand)));
         CHECK(hkdf_expand(algorithm, secret, {}, 0).empty());
         CHECK_THROWS_AS(hkdf_expand(algorithm, secret, {}, 255 * hash_size(algorithm) + 1), std::length_error);
     };
@@ -137,21 +146,146 @@ TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves emb
     );
 
     CHECK(
-        legacy::pbkdf2_hmac_sha1(as_bytes("password"), as_bytes("salt"), 1, 20)
-        == hex("0c60c80f961f0e71f3a9b524af6012062fe037a6")
+        std::ranges::equal(
+            legacy::pbkdf2_hmac_sha1(as_bytes("password"), as_bytes("salt"), 1, 20),
+            hex("0c60c80f961f0e71f3a9b524af6012062fe037a6")
+        )
     ); // RFC 6070
     CHECK(
-        legacy::pbkdf2_hmac_sha1(
-            as_bytes(std::string_view("pass\0word", 9)),
-            as_bytes(std::string_view("sa\0lt", 5)),
-            4096,
-            16
+        std::ranges::equal(
+            legacy::pbkdf2_hmac_sha1(
+                as_bytes(std::string_view("pass\0word", 9)),
+                as_bytes(std::string_view("sa\0lt", 5)),
+                4096,
+                16
+            ),
+            hex("56fa6aa75548099dcc37d7f03425e0c3")
         )
-        == hex("56fa6aa75548099dcc37d7f03425e0c3")
     );
     CHECK_THROWS_AS(legacy::pbkdf2_hmac_sha1({}, {}, 0, 16), std::invalid_argument);
     CHECK(legacy::pbkdf2_hmac_sha1({}, {}, 1, 0).empty());
 }
+
+TEST_CASE("Derived key results own their secret storage")
+{
+    auto prk = hkdf_extract(hash::sha256, {}, as_bytes("temporary input"));
+    static_assert(std::same_as<decltype(prk), secret_buffer>);
+    static_assert(std::same_as<buffer, std::vector<std::uint8_t>>);
+    auto output = hkdf_expand(hash::sha256, prk, {}, 32);
+    static_assert(std::same_as<decltype(output), secret_buffer>);
+    const auto copy = output;
+    output.reserve(output.capacity() + 1);
+    CHECK(output == copy);
+    erase(output);
+    CHECK(std::ranges::all_of(output, [](auto byte) { return byte == 0; }));
+    const auto moved = std::move(prk);
+    CHECK(hkdf_expand(hash::sha256, moved, {}, 32) == copy);
+    CHECK(hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, {}, as_bytes("temporary input")), {}, 32) == copy);
+}
+
+TEST_CASE("HKDF SHA-512 expands across the OpenSSL provider info boundary")
+{
+    // RFC 5869 expand computed independently with Python's hmac.digest.
+    const auto prk = sequence(64);
+    CHECK(
+        std::ranges::equal(
+            hkdf_expand(hash::sha512, prk, sequence(32768), 72),
+            hex("daadf8952836ee261946650ac6c1034f5a4c3325fb19a5cccb2ef6fa092d142700"
+                "7d2c86c654963a7b410080d318994a54d62470e9da8b68512357bed1d8f1f65d940bbc098256b7")
+        )
+    );
+    CHECK(
+        std::ranges::equal(
+            hkdf_expand(hash::sha512, prk, sequence(32769), 72),
+            hex("1457576116c39b16549114524f09d0b81e1dd1d1c4aa1a71881d9edea433b206b"
+                "d851b99906e563f7dd216fd111e67c07865bbeff3d1fa4e7844e84f14e49f283a1be7dbc590feae")
+        )
+    );
+}
+
+TEST_CASE("Native BLAKE2s verifies the exact tag length")
+{
+    const auto message = sequence(64);
+    const auto key = bytes(message).first(32);
+    const auto test_size = [&](auto verify, buffer known_tag)
+    {
+        CHECK(verify(key, message, known_tag));
+        CHECK_FALSE(verify(key, message, {}));
+        CHECK_FALSE(verify(key, message, bytes(known_tag).first(known_tag.size() - 1)));
+        known_tag.front() ^= 1;
+        CHECK_FALSE(verify(key, message, known_tag));
+        known_tag.front() ^= 1;
+        known_tag.back() ^= 1;
+        CHECK_FALSE(verify(key, message, known_tag));
+        known_tag.back() ^= 1;
+        known_tag.push_back(0);
+        CHECK_FALSE(verify(key, message, known_tag));
+    };
+    test_size(verify_blake2s_mac_128, hex("f1efa90d2547036841ecd3627fafbc36"));
+    test_size(verify_blake2s_mac_256, hex("8975b0577fd35566d750b362b0897a26c399136df07bababbde6203ff2954ed4"));
+    CHECK_FALSE(verify_blake2s_mac_128(key, message, bytes(blake2s_mac_256(key, message)).first(16)));
+    CHECK(verify_blake2s_mac_128(key, {}, blake2s_mac_128(key, {})));
+    CHECK(verify_blake2s_mac_256(key, {}, blake2s_mac_256(key, {})));
+}
+
+TEST_CASE("A failing provider update destroys the state and propagates its error")
+{
+    auto state = std::make_unique<unsigned>(0);
+    update_context(state, [](unsigned& progress) { ++progress; });
+    REQUIRE(state);
+    CHECK(*state == 1);
+    CHECK_THROWS_WITH_AS(
+        update_context(
+            state,
+            [](unsigned& progress)
+            {
+                ++progress;
+                throw std::runtime_error("provider failed after updating");
+            }
+        ),
+        "provider failed after updating",
+        std::runtime_error
+    );
+    CHECK_FALSE(state);
+}
+
+#if defined(__APPLE__) && SIZE_MAX > UINT32_MAX
+TEST_CASE("Oversized XChaCha inputs leave the packet untouched and CFB size errors are retryable")
+{
+    constexpr auto size = static_cast<std::size_t>(INT_MAX) + 1;
+    // Reserve inaccessible pages to catch both provider reads and erroneous cleanup without committing RAM.
+    auto* region = static_cast<std::uint8_t*>(mmap(nullptr, size + 16, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    REQUIRE(region != MAP_FAILED);
+    const auto unmap = [](std::uint8_t* address) { munmap(address, size + 16); };
+    const std::unique_ptr<std::uint8_t, decltype(unmap)> mapping(region, unmap);
+    const std::span large(region, size);
+    const std::span large_packet(region, size + 16);
+    const std::array<std::uint8_t, 32> key{};
+    const std::array<std::uint8_t, 24> nonce{};
+    xchacha20_poly1305 writer(direction::encrypt, key);
+    xchacha20_poly1305 reader(direction::decrypt, key);
+    buffer packet(17, 0x5a);
+    const auto plaintext = packet;
+    CHECK_THROWS_AS(writer.seal(nonce, large, packet), std::length_error);
+    CHECK_THROWS_AS(writer.seal(nonce, {}, large_packet), std::length_error);
+    CHECK_THROWS_AS(static_cast<void>(reader.open(nonce, large, packet)), std::length_error);
+    CHECK_THROWS_AS(static_cast<void>(reader.open(nonce, {}, large_packet)), std::length_error);
+    CHECK(packet == plaintext);
+    writer.seal(nonce, {}, packet);
+    REQUIRE(reader.open(nonce, {}, packet));
+    CHECK(packet.front() == plaintext.front());
+
+    const auto iv = std::span(nonce).first<16>();
+    legacy::aes_cfb128 cfb(key, direction::encrypt, iv);
+    auto expected = plaintext;
+    legacy::aes_cfb128(key, direction::encrypt, iv).update(expected);
+    packet = plaintext;
+    cfb.update(std::span(packet).first(7));
+    CHECK_THROWS_AS(cfb.update(large), std::length_error);
+    cfb.update(std::span(packet).subspan(7));
+    CHECK(packet == expected);
+}
+#endif
 
 TEST_CASE("BLAKE2s native MAC and BLAKE2b parameterized output")
 {
@@ -198,7 +332,12 @@ TEST_CASE("BLAKE3 reference vectors cover chunk boundaries and extended derive_k
         }
         CHECK(state.finish() == hex(expected_hash));
         CHECK(digest(hash::blake3, input) == hex(expected_hash));
-        CHECK(blake3_derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context", input, key.size()) == key);
+        CHECK(
+            std::ranges::equal(
+                blake3_derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context", input, key.size()),
+                key
+            )
+        );
         ++count;
     }
     CHECK(count == 35);
@@ -253,10 +392,17 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
         cbc_reader.crypt(iv, packet);
         CHECK(packet == message);
         CHECK_THROWS_AS(cbc_writer.crypt(iv, std::span(packet).first(15)), std::invalid_argument);
-        // A new packet starts from its own IV even after the previous call.
-        cbc_writer.crypt(iv, {});
-        cbc_writer.crypt(iv, packet);
-        CHECK(packet == cbc_expected);
+        auto fresh_iv = sequence(16);
+        fresh_iv.front() ^= 0x71; // A distinct fixture IV for the second encryption.
+        const auto second_iv = bytes(fresh_iv).first<16>();
+        auto second_expected = message;
+        aes_cbc(key, direction::encrypt).crypt(second_iv, second_expected);
+        cbc_writer.crypt(second_iv, {});
+        cbc_writer.crypt(second_iv, packet);
+        CHECK(packet == second_expected);
+        CHECK(packet != cbc_expected);
+        cbc_reader.crypt(second_iv, packet);
+        CHECK(packet == message);
 
         legacy::aes_cfb128 stream_writer(key, direction::encrypt, iv);
         legacy::aes_cfb128 stream_reader(key, direction::decrypt, iv);
@@ -407,7 +553,32 @@ TEST_CASE("Wycheproof raw AES CBC and XChaCha20-Poly1305, including the XChaCha 
     CHECK_FALSE(reader.open(nonce, {}, packet));
     CHECK_THROWS_AS(writer.seal(nonce, {}, packet), std::invalid_argument);
     CHECK_THROWS_AS(reader.seal(nonce, {}, packet), std::logic_error);
-    CHECK_THROWS_AS(writer.open(nonce, {}, packet), std::logic_error);
+    CHECK_THROWS_AS(static_cast<void>(writer.open(nonce, {}, packet)), std::logic_error);
+}
+
+TEST_CASE("XChaCha verifies the next nonce after an authentication failure")
+{
+    std::array<std::uint8_t, 32> key{};
+    std::array<std::uint8_t, 24> first_nonce{};
+    key.front() = 18;
+    auto second_nonce = first_nonce;
+    second_nonce.front() = 1; // Change the HChaCha20 input while keeping the IETF nonce suffix.
+    const auto aad = as_bytes("header");
+    const auto plaintext = sequence(67);
+    auto packet = plaintext;
+    packet.resize(packet.size() + 16);
+    xchacha20_poly1305 writer(direction::encrypt, key);
+    xchacha20_poly1305 reader(direction::decrypt, key);
+    writer.seal(first_nonce, aad, packet);
+    auto second = plaintext;
+    second.resize(second.size() + 16);
+    writer.seal(second_nonce, aad, second);
+    CHECK(second != packet);
+    packet.back() ^= 1;
+    CHECK_FALSE(reader.open(first_nonce, aad, packet));
+    CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == 0; }));
+    REQUIRE(reader.open(second_nonce, aad, second));
+    CHECK(std::ranges::equal(bytes(second).first(plaintext.size()), plaintext));
 }
 
 TEST_CASE("RFC 8032 Ed25519 seed, public key and detached signature")
@@ -440,6 +611,14 @@ TEST_CASE("RFC 8032 Ed25519 seed, public key and detached signature")
         )
     );
     CHECK(ed25519_verify(other_key, message, other_proof));
+    // Encodings of y = p, y = p + 1, and x = 0 with a negative sign bit.
+    for (const auto encoded :
+         {"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+          "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+          "0100000000000000000000000000000000000000000000000000000000000080"})
+    {
+        CHECK_FALSE(ed25519_verify(bytes(hex(encoded)).first<32>(), {}, proof));
+    }
 }
 
 TEST_CASE("IKE key exchanges use fixed-width MODP and ECP encodings")
@@ -465,22 +644,26 @@ TEST_CASE("IKE key exchanges use fixed-width MODP and ECP encodings")
 
     // RFC 5903, sections 8.1 and 8.2. The shared value is the X coordinate alone.
     CHECK(
-        ike_vectors::ecp(
-            ike_group::ecp256,
-            hex("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433"),
-            hex("d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"
-                "56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab")
+        std::ranges::equal(
+            ike_vectors::ecp(
+                ike_group::ecp256,
+                hex("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433"),
+                hex("d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"
+                    "56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab")
+            ),
+            hex("d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de")
         )
-        == hex("d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de")
     );
     CHECK(
-        ike_vectors::ecp(
-            ike_group::ecp384,
-            hex("099f3c7034d4a2c699884d73a375a67f7624ef7c6b3c0f160647b67414dce655e35b538041e649ee3faef896783ab194"),
-            hex("e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571"
-                "dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c")
+        std::ranges::equal(
+            ike_vectors::ecp(
+                ike_group::ecp384,
+                hex("099f3c7034d4a2c699884d73a375a67f7624ef7c6b3c0f160647b67414dce655e35b538041e649ee3faef896783ab194"),
+                hex("e558dbef53eecde3d3fccfc1aea08a89a987475d12fd950d83cfa41732bc509d0d1ac43a0336def96fda41d0774a3571"
+                    "dcfbec7aacf3196472169e838430367f66eebe3c6e70c416dd5f0c68759dd1fff83fa40142209dff5eaad96db9e6386c")
+            ),
+            hex("11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4d603135569b9e9d09cf5d4a270f59746")
         )
-        == hex("11187331c279962d93d604243fd592cb9d0a926f422e47187521287e7156c5c4d603135569b9e9d09cf5d4a270f59746")
     );
 }
 
@@ -511,7 +694,7 @@ TEST_CASE("RFC 3526 group 14 fixed exponents and peer subgroup validation")
             "df521a51743d19f5d3350c4066de04e9");
     const auto result = ike_vectors::modp2048(scalar, peer);
     CHECK(result.share == expected_public);
-    CHECK(result.secret == expected_secret);
+    CHECK(std::ranges::equal(result.secret, expected_secret));
 
     buffer element(256);
     element.back() = 4;
@@ -521,7 +704,7 @@ TEST_CASE("RFC 3526 group 14 fixed exponents and peer subgroup validation")
     zero_padded_shared.back() = 16;
     const auto padded = ike_vectors::modp2048(hex("02"), element);
     CHECK(padded.share == zero_padded_public);
-    CHECK(padded.secret == zero_padded_shared);
+    CHECK(std::ranges::equal(padded.secret, zero_padded_shared));
 
     element.back() = 1;
     CHECK_THROWS(ike_vectors::modp2048(scalar, element));
@@ -585,8 +768,9 @@ TEST_CASE("The wireguard-go reference handshake reproduces transcript, MACs and 
         hash_context context(algorithm);
         context.update(as_bytes("mac1----"));
         context.update(identity);
-        const auto mac = blake2s_mac_128(context.finish(), packet.first(packet.size() - 32));
-        CHECK(std::ranges::equal(mac, packet.last<32>().first<16>()));
+        CHECK(
+            verify_blake2s_mac_128(context.finish(), packet.first(packet.size() - 32), packet.last<32>().first<16>())
+        );
     };
 
     mix_hash(as_bytes("WireGuard v1 zx2c4 Jason@zx2c4.com"));

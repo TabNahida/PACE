@@ -84,7 +84,8 @@ struct handshake12::implementation
     certificate_chain chain;
     resumable_authentication authentication;
     crypto::detail::parsed_certificate peer_leaf{nullptr, X509_free};
-    buffer transcript, agreed, master, sid, scope, peer_ocsp;
+    buffer transcript, sid, scope, peer_ocsp;
+    secret_buffer agreed, master;
     bool staple = false;
     bool resumed = false, ticket_requested = false, ticket_promised = false;
     std::shared_ptr<session_ticket> pending_ticket;
@@ -208,7 +209,7 @@ struct handshake12::implementation
         write.emplace(record_protection::tls12(suite->aead, direction::encrypt, client ? ck : sk, client ? civ : siv));
     }
 
-    buffer finished(bool from_client) const
+    secret_buffer finished(bool from_client) const
     {
         return tls12_prf(
             algorithm(),
@@ -263,7 +264,8 @@ struct handshake12::implementation
         {
             return false;
         }
-        master = copy(t.take(48));
+        const auto restored = t.take(48);
+        master.assign(restored.begin(), restored.end());
         t.end();
         return true;
     }
@@ -703,7 +705,7 @@ struct handshake12::implementation
                 reject("TLS resumption parameters changed");
             }
             resumed = true;
-            master = t.secret;
+            master.assign(t.secret.begin(), t.secret.end());
             if (staple)
             {
                 reject("OCSP status on abbreviated handshake");
@@ -859,7 +861,7 @@ struct handshake12::implementation
             }
             if (client && pending_ticket && configuration.on_ticket && !pending_ticket->identity.empty())
             {
-                pending_ticket->secret = master;
+                pending_ticket->secret.assign(master.begin(), master.end());
                 pending_ticket->tls12_suite = suite->id;
                 pending_ticket->cipher_suite = suite->aead;
                 pending_ticket->peer_name = peer_name;

@@ -95,11 +95,11 @@ public:
 private:
     crypto::aead aead_;
     crypto::header_protection hp_;
-    buffer iv_;
+    crypto::secret_buffer iv_;
     std::array<std::uint8_t, 12> nonce(std::uint64_t number, std::uint32_t path_id) const;
 };
 
-buffer update_secret(std::uint32_t version, crypto::cipher suite, bytes secret);
+crypto::secret_buffer update_secret(std::uint32_t version, crypto::cipher suite, bytes secret);
 buffer retry_tag(std::uint32_t version, bytes original_destination, bytes packet);
 bool valid_retry(std::uint32_t version, bytes original_destination, bytes packet);
 

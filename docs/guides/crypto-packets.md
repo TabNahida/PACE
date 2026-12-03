@@ -5,6 +5,8 @@
 Applications using `pace::crypto` can compose IKE or ESP's negotiated CBC and integrity algorithms.
 For ESP with AES-CBC, HMAC-SHA-256-128 and 32-bit sequence numbers, authenticate the SPI, sequence
 number, IV and ciphertext before decrypting. The integrity key is separate from the AES key.
+When sending, generate a fresh, unpredictable IV for each encryption under that AES key, following
+the negotiated protocol's IV generation rules.
 
 ```cpp
 #include <pace/crypto.hpp>

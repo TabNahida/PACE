@@ -18,7 +18,7 @@ bool verify_handshake_signature(X509* leaf, signature scheme, bytes message, byt
 // Test support for Wycheproof vectors: verification with a DER SubjectPublicKeyInfo, and ECDH with a given
 // private scalar through the same peer-point validation as a TLS key share.
 bool verify_spki_signature(bytes spki, signature scheme, bytes message, bytes proof);
-buffer ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point);
+secret_buffer ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point);
 
 class certificate_rejected : public std::runtime_error
 {

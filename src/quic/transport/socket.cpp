@@ -463,8 +463,7 @@ buffer engine::cid()
 buffer engine::reset_token(bytes id) const
 {
     auto result = crypto::hmac(crypto::hash::sha256, reset_key, id);
-    result.resize(16);
-    return result;
+    return {result.begin(), result.begin() + 16};
 }
 
 void engine::check() const

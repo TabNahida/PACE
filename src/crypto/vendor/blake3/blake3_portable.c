@@ -3,6 +3,8 @@
  * Version: 1.8.2 (df610ddc3b93841ffc59a87e3da659a15910eb46); distributed under CC0-1.0. See LICENSE-CC0.
  */
 #include "blake3_impl.h"
+
+#include <openssl/crypto.h>
 #include <string.h>
 
 INLINE uint32_t rotr32(uint32_t w, uint32_t c) {
@@ -83,6 +85,7 @@ INLINE void compress_pre(uint32_t state[16], const uint32_t cv[8],
   round_fn(state, &block_words[0], 4);
   round_fn(state, &block_words[0], 5);
   round_fn(state, &block_words[0], 6);
+  OPENSSL_cleanse(block_words, sizeof(block_words)); /* PACE */
 }
 
 void blake3_compress_in_place_portable(uint32_t cv[8],
@@ -99,6 +102,7 @@ void blake3_compress_in_place_portable(uint32_t cv[8],
   cv[5] = state[5] ^ state[13];
   cv[6] = state[6] ^ state[14];
   cv[7] = state[7] ^ state[15];
+  OPENSSL_cleanse(state, sizeof(state)); /* PACE */
 }
 
 void blake3_compress_xof_portable(const uint32_t cv[8],
@@ -124,6 +128,7 @@ void blake3_compress_xof_portable(const uint32_t cv[8],
   store32(&out[13 * 4], state[13] ^ cv[5]);
   store32(&out[14 * 4], state[14] ^ cv[6]);
   store32(&out[15 * 4], state[15] ^ cv[7]);
+  OPENSSL_cleanse(state, sizeof(state)); /* PACE */
 }
 
 INLINE void hash_one_portable(const uint8_t *input, size_t blocks,
@@ -144,6 +149,7 @@ INLINE void hash_one_portable(const uint8_t *input, size_t blocks,
     block_flags = flags;
   }
   store_cv_words(out, cv);
+  OPENSSL_cleanse(cv, sizeof(cv)); /* PACE */
 }
 
 void blake3_hash_many_portable(const uint8_t *const *inputs, size_t num_inputs,

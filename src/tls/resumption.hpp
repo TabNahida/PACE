@@ -30,7 +30,7 @@ inline const crypto::buffer& empty_transcript_hash(crypto::hash hash)
     return sha256;
 }
 
-inline crypto::buffer psk_binder(
+inline crypto::secret_buffer psk_binder(
     crypto::hash hash,
     crypto::bytes early,
     crypto::bytes previous,

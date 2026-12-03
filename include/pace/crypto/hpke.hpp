@@ -24,8 +24,8 @@ public:
 
     std::array<std::uint8_t, 32> encapsulated_key() const;
     buffer seal(bytes aad, bytes plaintext);
-    buffer open(bytes aad, bytes ciphertext);
-    buffer export_secret(bytes context, std::size_t length) const;
+    [[nodiscard]] buffer open(bytes aad, bytes ciphertext);
+    secret_buffer export_secret(bytes context, std::size_t length) const;
 
 private:
     struct implementation;

@@ -81,13 +81,17 @@ TEST_CASE("Wycheproof AES-GCM and ChaCha20-Poly1305 with TLS nonce and tag sizes
 TEST_CASE("HKDF derives RFC 5869 and Wycheproof SHA-384 secrets")
 {
     const auto prk = hkdf_extract(hash::sha256, hex("000102030405060708090a0b0c"), buffer(22, 0x0b));
-    CHECK(prk == hex("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"));
+    CHECK(std::ranges::equal(prk, hex("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")));
     CHECK(
-        hkdf_expand(hash::sha256, prk, hex("f0f1f2f3f4f5f6f7f8f9"), 42)
-        == hex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+        std::ranges::equal(
+            hkdf_expand(hash::sha256, prk, hex("f0f1f2f3f4f5f6f7f8f9"), 42),
+            hex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+        )
     );
     const auto sha384 = hkdf_extract(hash::sha384, {}, hex("60ab7f45b0ad534683b3a6c020d4f775"));
-    CHECK(hkdf_expand(hash::sha384, sha384, {}, 20) == hex("3f8b0e4a7b2bff01a26a18f1e07c0218897a324e"));
+    CHECK(
+        std::ranges::equal(hkdf_expand(hash::sha384, sha384, {}, 20), hex("3f8b0e4a7b2bff01a26a18f1e07c0218897a324e"))
+    );
     CHECK_THROWS_AS(hkdf_expand(hash::sha256, prk, {}, 8161), std::length_error);
 }
 
@@ -97,13 +101,16 @@ TEST_CASE("RFC 9001 initial key and AES and ChaCha header protection masks")
     auto initial = hkdf_extract(hash::sha256, hex("38762cf7f55934b34d179ae6a4c80cadccbb7f0a"), hex("8394c8f03e515708"));
     auto client = expand_label(hash::sha256, initial, "client in", {}, 32);
     auto hp = expand_label(hash::sha256, client, "quic hp", {}, 16);
-    REQUIRE(hp == hex("9f50449e04a0e810283a1e9933adedd2"));
+    REQUIRE(std::ranges::equal(hp, hex("9f50449e04a0e810283a1e9933adedd2")));
     auto sample = hex("d1b1c98dd7689fb8ec11d242b123dc9b");
     CHECK(std::ranges::equal(header_mask(cipher::aes_128_gcm, hp, std::span(sample).first<16>()), hex("437b9aec36")));
-    hp = hex("25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4");
+    const auto chacha_hp = hex("25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4");
     sample = hex("5e5cd55c41f69080575d7999c25a5bfb");
     CHECK(
-        std::ranges::equal(header_mask(cipher::chacha20_poly1305, hp, std::span(sample).first<16>()), hex("aefefe7d03"))
+        std::ranges::equal(
+            header_mask(cipher::chacha20_poly1305, chacha_hp, std::span(sample).first<16>()),
+            hex("aefefe7d03")
+        )
     );
     // A reused protector gives every packet the same mask as a fresh one, whatever came before.
     for (auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
@@ -245,7 +252,7 @@ TEST_CASE("HPKE base recipient opens the first two RFC 9180 A.1.1 messages")
     auto reader = hpke::recipient(cipher::aes_128_gcm, std::span(sk).first<32>(), enc, info);
     auto expected = hex("4265617574792069732074727574682c20747275746820626561757479");
     auto ct = hex("f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a");
-    CHECK_THROWS(reader.open({}, ct));
+    CHECK_THROWS(static_cast<void>(reader.open({}, ct)));
     CHECK(reader.open(hex("436f756e742d30"), ct) == expected);
     CHECK(
         reader.open(
@@ -386,7 +393,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             REQUIRE(secret.size() == 32);
             if (valid)
             {
-                CHECK(x25519_shared(std::span(secret).first<32>(), peer) == shared);
+                CHECK(std::ranges::equal(x25519_shared(std::span(secret).first<32>(), peer), shared));
             }
             else
             {
@@ -403,14 +410,22 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             const auto ike_point = bytes(peer).subspan(1);
             if (valid)
             {
-                CHECK(ike_vectors::ecp(ike_curve, secret, ike_point) == shared);
-                CHECK(detail::ecdh_with_private_key(curve, secret, peer) == shared);
+                CHECK(std::ranges::equal(ike_vectors::ecp(ike_curve, secret, ike_point), shared));
+                CHECK(std::ranges::equal(detail::ecdh_with_private_key(curve, secret, peer), shared));
             }
             else
             {
                 CHECK_THROWS(detail::ecdh_with_private_key(curve, secret, peer));
                 CHECK_THROWS(ike_vectors::ecp(ike_curve, secret, ike_point));
             }
+        }
+        else if (kind == "ed25519raw")
+        {
+            auto public_key = field();
+            auto message = field();
+            auto proof = field();
+            REQUIRE(public_key.size() == 32);
+            CHECK_FALSE(ed25519_verify(bytes(public_key).first<32>(), message, proof));
         }
         else if (kind == "hmac256" || kind == "hmac384")
         {
@@ -431,7 +446,12 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             const auto algorithm = kind == "hkdf256" ? hash::sha256 : hash::sha384;
             if (valid)
             {
-                CHECK(hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size) == expected);
+                CHECK(
+                    std::ranges::equal(
+                        hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size),
+                        expected
+                    )
+                );
             }
             else
             {
@@ -457,6 +477,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
         }
         ++counts[kind];
     }
+    CHECK(counts["ed25519raw"] == 30);
     for (const char* kind :
          {"x25519",
           "ecdh256",
@@ -464,6 +485,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
           "ecdsa256",
           "ecdsa384",
           "ed25519",
+          "ed25519raw",
           "pss2048",
           "pkcs2048",
           "hmac256",
@@ -487,30 +509,33 @@ TEST_CASE("SHA-2 digests and the TLS 1.2 PRF match published vectors")
     );
     // The P_SHA256 and P_SHA384 vectors posted to the TLS working group list (2008), also derived independently.
     CHECK(
-        tls12_prf(
-            hash::sha256,
-            hex("9bbe436ba940f017b17652849a71db35"),
-            "test label",
-            hex("a0ba9f936cda311827a6f796ffd5198c"),
-            100
-        )
-        == hex(
-            "e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7"
-            "077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66"
+        std::ranges::equal(
+            tls12_prf(
+                hash::sha256,
+                hex("9bbe436ba940f017b17652849a71db35"),
+                "test label",
+                hex("a0ba9f936cda311827a6f796ffd5198c"),
+                100
+            ),
+            hex("e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022"
+                "f7"
+                "077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66")
         )
     );
     CHECK(
-        tls12_prf(
-            hash::sha384,
-            hex("b80b733d6ceefcdc71566ea48e5567df"),
-            "test label",
-            hex("cd665cf6a8447dd6ff8b27555edb7465"),
-            148
-        )
-        == hex(
-            "7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cde9ca0faa60be9fe34f82b1233c9146a0e534cb40"
-            "0fed2700884f9dc236f80edd8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d9184259b5bf8cd4d90fa0d"
-            "31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee691c8f3a26854308d5eaa3be85e0990703d73e56f"
+        std::ranges::equal(
+            tls12_prf(
+                hash::sha384,
+                hex("b80b733d6ceefcdc71566ea48e5567df"),
+                "test label",
+                hex("cd665cf6a8447dd6ff8b27555edb7465"),
+                148
+            ),
+            hex("7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cde9ca0faa60be9fe34f82b1233c9146a0e534cb"
+                "40"
+                "0fed2700884f9dc236f80edd8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d9184259b5bf8cd4d90fa"
+                "0d"
+                "31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee691c8f3a26854308d5eaa3be85e0990703d73e56f")
         )
     );
 }

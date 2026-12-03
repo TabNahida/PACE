@@ -500,8 +500,9 @@ bool add_validity(X509* certificate, detail::verification_period& period)
 
 void check_chain_policy(STACK_OF(X509) * chain, detail::verification_period* period)
 {
-    const int count = sk_X509_num(chain);
-    for (int i = 0; i < count; ++i)
+    using index_type = decltype(sk_X509_num(chain));
+    const auto count = sk_X509_num(chain);
+    for (index_type i = 0; i < count; ++i)
     {
         auto* certificate = sk_X509_value(chain, i);
         require_certificate(strong_certificate(certificate, i == count - 1), "weak X.509 certificate key or signature");

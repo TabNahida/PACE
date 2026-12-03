@@ -29,7 +29,7 @@ crypto::hash digest_for(cipher suite)
     return suite == cipher::aes_256_gcm ? crypto::hash::sha384 : crypto::hash::sha256;
 }
 
-buffer derive(std::uint32_t version, cipher suite, bytes secret, const char* label, std::size_t length)
+crypto::secret_buffer derive(std::uint32_t version, cipher suite, bytes secret, const char* label, std::size_t length)
 {
     return tls::expand_label(
         digest_for(suite),
@@ -165,7 +165,7 @@ std::optional<plaintext> protection::open(
     return plaintext{std::move(storage), number, flags};
 }
 
-buffer update_secret(std::uint32_t version, cipher suite, bytes secret)
+crypto::secret_buffer update_secret(std::uint32_t version, cipher suite, bytes secret)
 {
     return derive(version, suite, secret, "ku", crypto::hash_size(digest_for(suite)));
 }

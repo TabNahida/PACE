@@ -16,7 +16,7 @@ enum class group : std::uint16_t
 struct exchange_result
 {
     buffer share;
-    buffer secret;
+    secret_buffer secret;
 };
 
 class key_exchange
@@ -26,7 +26,7 @@ public:
     ~key_exchange();
 
     buffer offer() const;
-    buffer finish(bytes server_share) const;
+    secret_buffer finish(bytes server_share) const;
     static exchange_result accept(group named_group, bytes client_share);
 
 private:
@@ -51,7 +51,7 @@ public:
     ike_key_exchange& operator=(ike_key_exchange&&) noexcept;
 
     buffer offer() const;
-    buffer finish(bytes peer_share) const;
+    secret_buffer finish(bytes peer_share) const;
 
 private:
     struct implementation;
@@ -59,6 +59,6 @@ private:
 };
 
 std::array<std::uint8_t, 32> x25519_public(std::span<const std::uint8_t, 32> private_key);
-buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key);
+secret_buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key);
 } // namespace pace::crypto
 #endif

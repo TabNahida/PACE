@@ -67,7 +67,7 @@ private:
 
     direction mode_;
     cipher suite_{};
-    buffer secret_;
+    secret_buffer secret_;
     std::optional<record_protection> protection_;
 };
 

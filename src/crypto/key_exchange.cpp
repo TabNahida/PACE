@@ -1,6 +1,7 @@
 #include <pace/crypto/key_exchange.hpp>
 #include "crypto/cleanse.hpp"
 #include "crypto/ike_vectors.hpp"
+#include "crypto/modp.hpp"
 #include "crypto/provider_access.hpp"
 
 #include <algorithm>
@@ -105,7 +106,7 @@ buffer public_bytes(EVP_PKEY* key)
     return output;
 }
 
-buffer agree(EVP_PKEY* local, bytes remote)
+secret_buffer agree(EVP_PKEY* local, bytes remote)
 {
     key_ptr peer(nullptr, EVP_PKEY_free);
     if (EVP_PKEY_id(local) == EVP_PKEY_EC)
@@ -126,7 +127,7 @@ buffer agree(EVP_PKEY* local, bytes remote)
     need(EVP_PKEY_derive_set_peer(context.get(), peer.get()) == 1);
     std::size_t size{};
     need(EVP_PKEY_derive(context.get(), nullptr, &size) == 1);
-    buffer output(size);
+    secret_buffer output(size);
     if (EVP_PKEY_derive(context.get(), output.data(), &size) != 1)
     {
         erase(output);
@@ -148,7 +149,7 @@ exchange_result encapsulate(bytes public_key)
 #ifndef OPENSSL_IS_AWSLC
     need(EVP_PKEY_encapsulate_init(context.get(), nullptr) == 1);
 #endif
-    exchange_result result{buffer(1088), buffer(32)};
+    exchange_result result{buffer(1088), secret_buffer(32)};
     auto ct_size = result.share.size();
     auto ss_size = result.secret.size();
     need(EVP_PKEY_encapsulate(context.get(), result.share.data(), &ct_size, result.secret.data(), &ss_size) == 1);
@@ -156,22 +157,22 @@ exchange_result encapsulate(bytes public_key)
     return result;
 }
 
-buffer decapsulate(EVP_PKEY* private_key, bytes ciphertext)
+secret_buffer decapsulate(EVP_PKEY* private_key, bytes ciphertext)
 {
     auto context = ctx(EVP_PKEY_CTX_new(private_key, nullptr));
 #ifndef OPENSSL_IS_AWSLC
     need(EVP_PKEY_decapsulate_init(context.get(), nullptr) == 1);
 #endif
-    buffer output(32);
+    secret_buffer output(32);
     auto size = output.size();
     need(EVP_PKEY_decapsulate(context.get(), output.data(), &size, ciphertext.data(), ciphertext.size()) == 1);
     need(size == output.size());
     return output;
 }
 
-buffer hybrid_secret(buffer kem, buffer ecdh)
+secret_buffer hybrid_secret(secret_buffer kem, secret_buffer ecdh)
 {
-    buffer output;
+    secret_buffer output;
     output.reserve(64);
     output.insert(output.end(), kem.begin(), kem.end());
     output.insert(output.end(), ecdh.begin(), ecdh.end());
@@ -215,7 +216,7 @@ buffer key_exchange::offer() const
     return output;
 }
 
-buffer key_exchange::finish(bytes server_share) const
+secret_buffer key_exchange::finish(bytes server_share) const
 {
     if (!impl_->kem)
     {
@@ -253,7 +254,7 @@ std::array<std::uint8_t, 32> x25519_public(std::span<const std::uint8_t, 32> pri
     return output;
 }
 
-buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key)
+secret_buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key)
 {
     auto local = key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, private_key.data(), private_key.size()));
     return agree(local.get(), public_key);
@@ -352,18 +353,23 @@ public:
     {
         if (fixed_private.empty())
         {
-            // Group 14 calls for a private exponent with more than 220 bits of randomness.
-            std::array<std::uint8_t, 33> random{};
-            const cleanse guard(random);
-            random_bytes(std::span(random).subspan<1>());
-            random.front() = 1;
-            need(BN_bin2bn(random.data(), random.size(), exponent_.get()) != nullptr);
+            // A fixed-width exponent with 256 bits of randomness.
+            exponent_.resize(33);
+            random_bytes(std::span(exponent_).subspan(1));
+            exponent_.front() = 1;
         }
         else
         {
             need(fixed_private.size() <= 256);
-            need(BN_bin2bn(fixed_private.data(), static_cast<int>(fixed_private.size()), exponent_.get()) != nullptr);
-            need(BN_cmp(exponent_.get(), BN_value_one()) > 0 && BN_cmp(exponent_.get(), group14().order.get()) < 0);
+            const auto check_exponent = new_number();
+            need(
+                BN_bin2bn(fixed_private.data(), static_cast<int>(fixed_private.size()), check_exponent.get()) != nullptr
+            );
+            need(
+                BN_cmp(check_exponent.get(), BN_value_one()) > 0
+                && BN_cmp(check_exponent.get(), group14().order.get()) < 0
+            );
+            exponent_.assign(fixed_private.begin(), fixed_private.end());
         }
     }
 
@@ -371,10 +377,11 @@ public:
     {
         const number_context context(BN_CTX_secure_new(), BN_CTX_free);
         need(context != nullptr);
-        return calculate(group14().generator.get(), context.get());
+        auto share = calculate(group14().generator.get(), context.get());
+        return {share.begin(), share.end()};
     }
 
-    buffer finish(bytes share) const
+    secret_buffer finish(bytes share) const
     {
         need(share.size() == 256);
         const number_context context(BN_CTX_secure_new(), BN_CTX_free);
@@ -399,22 +406,12 @@ public:
     }
 
 private:
-    buffer calculate(const BIGNUM* base, BN_CTX* context) const
+    secret_buffer calculate(const BIGNUM* base, BN_CTX* context) const
     {
-        const auto result = new_number();
-        need(
-            BN_mod_exp_mont_consttime(result.get(), base, exponent_.get(), group14().prime.get(), context, nullptr) == 1
-        );
-        buffer encoded(256);
-        if (BN_bn2binpad(result.get(), encoded.data(), static_cast<int>(encoded.size())) != 256)
-        {
-            erase(encoded);
-            throw std::runtime_error("key exchange failed");
-        }
-        return encoded;
+        return modp2048_power(base, exponent_, group14().prime.get(), context);
     }
 
-    number_ptr exponent_ = new_number();
+    secret_buffer exponent_;
 };
 
 group ec_group(ike_group named_group)
@@ -430,7 +427,7 @@ group ec_group(ike_group named_group)
     }
 }
 
-buffer agree_ike_ec(EVP_PKEY* local, bytes peer_share)
+secret_buffer agree_ike_ec(EVP_PKEY* local, bytes peer_share)
 {
     const std::size_t coordinate_size = EVP_PKEY_bits(local) == 256 ? 32 : 48;
     need(peer_share.size() == 2 * coordinate_size);
@@ -490,7 +487,7 @@ buffer ike_key_exchange::offer() const
     return {point.begin() + 1, point.end()};
 }
 
-buffer ike_key_exchange::finish(bytes peer_share) const
+secret_buffer ike_key_exchange::finish(bytes peer_share) const
 {
     if (!impl_)
     {
@@ -499,7 +496,7 @@ buffer ike_key_exchange::finish(bytes peer_share) const
     return impl_->modp ? impl_->modp->finish(peer_share) : agree_ike_ec(impl_->ec.get(), peer_share);
 }
 
-buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point)
+secret_buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point)
 {
     const auto local = import_ec_private_key(named_group, private_scalar);
     return agree(local.get(), peer_point);
@@ -511,7 +508,7 @@ exchange_result ike_vectors::modp2048(bytes private_value, bytes peer_share)
     return {local.offer(), local.finish(peer_share)};
 }
 
-buffer ike_vectors::ecp(ike_group named_group, bytes private_value, bytes peer_share)
+secret_buffer ike_vectors::ecp(ike_group named_group, bytes private_value, bytes peer_share)
 {
     const auto local = import_ec_private_key(ec_group(named_group), private_value);
     return agree_ike_ec(local.get(), peer_share);

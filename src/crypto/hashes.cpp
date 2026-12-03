@@ -1,6 +1,7 @@
 #include <pace/crypto/provider.hpp>
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
+#include "crypto/update_context.hpp"
 #include "crypto/vendor/blake3/blake3.h"
 
 #include <algorithm>
@@ -47,9 +48,8 @@ void require_initialized(bool ready)
 }
 
 template <std::size_t output_size>
-std::array<std::uint8_t, output_size> fixed(buffer value)
+std::array<std::uint8_t, output_size> fixed(bytes value)
 {
-    const cleanse guard(value);
     std::array<std::uint8_t, output_size> result{};
     std::copy_n(value.begin(), output_size, result.begin());
     return result;
@@ -64,45 +64,31 @@ void check_hkdf_size(std::size_t size, std::size_t digest_size)
 }
 
 template <typename NewMac>
-buffer expand_hmac(NewMac new_mac, std::size_t hash_length, bytes info, std::size_t size)
+secret_buffer expand_hmac(NewMac new_mac, std::size_t hash_length, bytes info, std::size_t size)
 {
     check_hkdf_size(size, hash_length);
-    buffer output(size);
-    try
+    secret_buffer output(size);
+    secret_buffer previous;
+    for (std::size_t offset = 0; offset < size; offset += hash_length)
     {
-        std::array<std::uint8_t, 64> previous{};
-        const cleanse guard(previous);
-        std::size_t previous_size = 0;
-        for (std::size_t offset = 0; offset < size; offset += hash_length)
-        {
-            const auto counter = static_cast<std::uint8_t>(offset / hash_length + 1);
-            auto mac = new_mac();
-            mac.update(bytes(previous).first(previous_size));
-            mac.update(info);
-            mac.update(bytes(&counter, 1));
-            auto block = mac.finish();
-            const cleanse wipe_block(block);
-            // Retain the full block for the next iteration, even if the output is truncated.
-            std::copy(block.begin(), block.end(), previous.begin());
-            previous_size = block.size();
-            std::copy_n(
-                previous.begin(),
-                std::min(previous_size, size - offset),
-                output.begin() + static_cast<std::ptrdiff_t>(offset)
-            );
-        }
-    }
-    catch (...)
-    {
-        erase(output);
-        throw;
+        const auto counter = static_cast<std::uint8_t>(offset / hash_length + 1);
+        auto mac = new_mac();
+        mac.update(previous);
+        mac.update(info);
+        mac.update(bytes(&counter, 1));
+        previous = mac.finish();
+        // Retain the full block for the next iteration, even if the output is truncated.
+        std::copy_n(
+            previous.begin(),
+            std::min(previous.size(), size - offset),
+            output.begin() + static_cast<std::ptrdiff_t>(offset)
+        );
     }
     return output;
 }
 
-bool verify_tag(buffer computed, bytes tag, std::size_t tag_size)
+bool verify_tag(bytes computed, bytes tag, std::size_t tag_size)
 {
-    const cleanse guard(computed);
     return tag_size != 0 && tag_size <= computed.size() && tag.size() == tag_size
            && CRYPTO_memcmp(computed.data(), tag.data(), tag_size) == 0;
 }
@@ -243,27 +229,34 @@ hash_context& hash_context::operator=(hash_context&&) noexcept = default;
 void hash_context::update(bytes input)
 {
     require_initialized(impl_ != nullptr);
-    if (auto* ctx = std::get_if<openssl::digest_ptr>(&impl_->state))
-    {
-        check(EVP_DigestUpdate(ctx->get(), data(input), input.size()));
-    }
+    update_context(
+        impl_,
+        [&](implementation& state)
+        {
+            if (auto* ctx = std::get_if<openssl::digest_ptr>(&state.state))
+            {
+                check(EVP_DigestUpdate(ctx->get(), data(input), input.size()));
+            }
 #ifdef OPENSSL_IS_AWSLC
-    else if (auto* b2s = std::get_if<blake2s_state>(&impl_->state))
-    {
-        check(blake2s_update(b2s, data(input), input.size()) == 0);
-    }
-    else if (auto* b2b = std::get_if<BLAKE2B_CTX>(&impl_->state))
-    {
-        BLAKE2B256_Update(b2b, data(input), input.size());
-    }
+            else if (auto* b2s = std::get_if<blake2s_state>(&state.state))
+            {
+                check(blake2s_update(b2s, data(input), input.size()) == 0);
+            }
+            else if (auto* b2b = std::get_if<BLAKE2B_CTX>(&state.state))
+            {
+                BLAKE2B256_Update(b2b, data(input), input.size());
+            }
 #endif
-    else
-    {
-        blake3_hasher_update(&std::get<blake3_hasher>(impl_->state), data(input), input.size());
-    }
+            else
+            {
+                blake3_hasher_update(&std::get<blake3_hasher>(state.state), data(input), input.size());
+            }
+        }
+    );
 }
 
-buffer hash_context::finish()
+template <typename Output>
+Output hash_context::finish_as()
 {
     require_initialized(impl_ != nullptr);
     auto state = std::move(impl_);
@@ -276,7 +269,7 @@ buffer hash_context::finish()
         check(written == state->size);
         return {output.begin(), output.begin() + written};
     }
-    buffer output(state->size);
+    Output output(state->size);
 #ifdef OPENSSL_IS_AWSLC
     if (auto* b2s = std::get_if<blake2s_state>(&state->state))
     {
@@ -292,6 +285,11 @@ buffer hash_context::finish()
         blake3_hasher_finalize(&std::get<blake3_hasher>(state->state), output.data(), output.size());
     }
     return output;
+}
+
+buffer hash_context::finish()
+{
+    return finish_as<buffer>();
 }
 
 struct hmac_context::implementation
@@ -351,17 +349,16 @@ hmac_context& hmac_context::operator=(hmac_context&&) noexcept = default;
 void hmac_context::update(bytes input)
 {
     require_initialized(impl_ != nullptr);
-    impl_->inner.update(input);
+    update_context(impl_, [&](implementation& state) { state.inner.update(input); });
 }
 
-buffer hmac_context::finish()
+secret_buffer hmac_context::finish()
 {
     require_initialized(impl_ != nullptr);
     const auto state = std::move(impl_);
-    auto inner = state->inner.finish();
-    const cleanse guard(inner);
+    auto inner = state->inner.finish_as<secret_buffer>();
     state->outer.update(inner);
-    return state->outer.finish();
+    return state->outer.finish_as<secret_buffer>();
 }
 
 std::size_t hash_size(hash algorithm)
@@ -395,11 +392,11 @@ buffer digest(hash algorithm, bytes message)
     return context.finish();
 }
 
-buffer hmac(hash algorithm, bytes key, bytes message)
+secret_buffer hmac(hash algorithm, bytes key, bytes message)
 {
     if (is_sha2(algorithm))
     {
-        buffer result(hash_size(algorithm));
+        secret_buffer result(hash_size(algorithm));
         unsigned int size{};
         check(
             HMAC(
@@ -420,72 +417,59 @@ buffer hmac(hash algorithm, bytes key, bytes message)
     return context.finish();
 }
 
-buffer hkdf_extract(hash algorithm, bytes salt, bytes input)
+secret_buffer hkdf_extract(hash algorithm, bytes salt, bytes input)
 {
     return hmac(algorithm, salt, input);
 }
 
-buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size)
+secret_buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size)
 {
     const auto hash_length = hash_size(algorithm);
-    if (!is_sha2(algorithm))
+    // The OpenSSL HKDF provider caps info at 32 KiB. Stream longer inputs.
+    constexpr auto provider_info_limit = std::size_t{32} * 1024;
+    if (!is_sha2(algorithm) || info.size() > provider_info_limit)
     {
         return expand_hmac([&] { return hmac_context(algorithm, secret); }, hash_length, info, size);
     }
 
     check_hkdf_size(size, hash_length);
-    buffer result(size);
+    secret_buffer result(size);
     if (size == 0)
     {
         return result;
     }
-    try
-    {
 #ifdef OPENSSL_IS_AWSLC
-        check(HKDF_expand(
-            result.data(),
-            size,
-            openssl::sha_md(algorithm),
-            data(secret),
-            secret.size(),
-            data(info),
-            info.size()
-        ));
+    check(HKDF_expand(
+        result.data(),
+        size,
+        openssl::sha_md(algorithm),
+        data(secret),
+        secret.size(),
+        data(info),
+        info.size()
+    ));
 #else
-        // Set all parameters in one provider call, using the thread's library context and property query.
-        const std::unique_ptr<EVP_KDF, decltype(&EVP_KDF_free)> hkdf(
-            EVP_KDF_fetch(nullptr, "HKDF", nullptr),
-            EVP_KDF_free
-        );
-        const std::unique_ptr<EVP_KDF_CTX, decltype(&EVP_KDF_CTX_free)> ctx(
-            hkdf ? EVP_KDF_CTX_new(hkdf.get()) : nullptr,
-            EVP_KDF_CTX_free
-        );
-        check(ctx != nullptr);
-        int mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY;
-        const OSSL_PARAM params[] = {
-            OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
-            OSSL_PARAM_construct_utf8_string(
-                OSSL_KDF_PARAM_DIGEST,
-                const_cast<char*>(EVP_MD_get0_name(openssl::sha_md(algorithm))),
-                0
-            ),
-            OSSL_PARAM_construct_octet_string(
-                OSSL_KDF_PARAM_KEY,
-                const_cast<unsigned char*>(data(secret)),
-                secret.size()
-            ),
-            OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<unsigned char*>(data(info)), info.size()),
-            OSSL_PARAM_construct_end()
-        };
-        check(EVP_KDF_derive(ctx.get(), result.data(), size, params));
+    // Set all parameters in one provider call, using the thread's library context and property query.
+    const std::unique_ptr<EVP_KDF, decltype(&EVP_KDF_free)> hkdf(EVP_KDF_fetch(nullptr, "HKDF", nullptr), EVP_KDF_free);
+    const std::unique_ptr<EVP_KDF_CTX, decltype(&EVP_KDF_CTX_free)> ctx(
+        hkdf ? EVP_KDF_CTX_new(hkdf.get()) : nullptr,
+        EVP_KDF_CTX_free
+    );
+    check(ctx != nullptr);
+    int mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY;
+    const OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
+        OSSL_PARAM_construct_utf8_string(
+            OSSL_KDF_PARAM_DIGEST,
+            const_cast<char*>(EVP_MD_get0_name(openssl::sha_md(algorithm))),
+            0
+        ),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, const_cast<unsigned char*>(data(secret)), secret.size()),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<unsigned char*>(data(info)), info.size()),
+        OSSL_PARAM_construct_end()
+    };
+    check(EVP_KDF_derive(ctx.get(), result.data(), size, params));
 #endif
-    }
-    catch (...)
-    {
-        erase(result);
-        throw;
-    }
     return result;
 }
 
@@ -499,15 +483,25 @@ std::array<std::uint8_t, 32> blake2s_mac_256(bytes key, bytes message)
     return blake2s_mac<32>(key, message);
 }
 
-buffer blake3_derive_key(std::string_view context, bytes material, std::size_t size)
+secret_buffer blake3_derive_key(std::string_view context, bytes material, std::size_t size)
 {
-    buffer result(size);
+    secret_buffer result(size);
     blake3_hasher hasher{};
     const cleanse guard({reinterpret_cast<std::uint8_t*>(&hasher), sizeof(hasher)});
     blake3_hasher_init_derive_key_raw(&hasher, context.data(), context.size());
     blake3_hasher_update(&hasher, data(material), material.size());
     blake3_hasher_finalize(&hasher, result.data(), result.size());
     return result;
+}
+
+bool verify_blake2s_mac_128(bytes key, bytes message, bytes tag)
+{
+    return tag.size() == 16 && verify_tag(blake2s_mac_128(key, message), tag, 16);
+}
+
+bool verify_blake2s_mac_256(bytes key, bytes message, bytes tag)
+{
+    return tag.size() == 32 && verify_tag(blake2s_mac_256(key, message), tag, 32);
 }
 
 bool verify_hmac(hash algorithm, bytes key, bytes message, bytes tag, std::size_t tag_size)
@@ -534,14 +528,18 @@ std::array<std::uint8_t, 20> legacy::sha1(bytes message)
 {
     auto context = new_sha1();
     context.update(message);
-    return fixed<20>(context.finish());
+    auto output = context.finish();
+    const cleanse guard(output);
+    return fixed<20>(output);
 }
 
 std::array<std::uint8_t, 16> legacy::md5(bytes message)
 {
     auto context = new_md5();
     context.update(message);
-    return fixed<16>(context.finish());
+    auto output = context.finish();
+    const cleanse guard(output);
+    return fixed<16>(output);
 }
 
 std::array<std::uint8_t, 20> legacy::hmac_sha1(bytes key, bytes message)
@@ -558,19 +556,19 @@ bool legacy::verify_hmac_sha1(bytes key, bytes message, bytes tag, std::size_t t
     return verify_tag(context.finish(), tag, tag_size);
 }
 
-buffer legacy::hkdf_extract_sha1(bytes salt, bytes input)
+secret_buffer legacy::hkdf_extract_sha1(bytes salt, bytes input)
 {
     auto context = new_hmac_sha1(salt);
     context.update(input);
     return context.finish();
 }
 
-buffer legacy::hkdf_expand_sha1(bytes secret, bytes info, std::size_t size)
+secret_buffer legacy::hkdf_expand_sha1(bytes secret, bytes info, std::size_t size)
 {
     return expand_hmac([&] { return new_hmac_sha1(secret); }, 20, info, size);
 }
 
-buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterations, std::size_t size)
+secret_buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterations, std::size_t size)
 {
     if (iterations == 0 || iterations > INT_MAX)
     {
@@ -579,7 +577,7 @@ buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterat
     const auto output_size = length(size);
     const auto password_size = length(password.size());
     const auto salt_size = length(salt.size());
-    buffer output(size);
+    secret_buffer output(size);
     if (!output.empty()
         && PKCS5_PBKDF2_HMAC_SHA1(
                reinterpret_cast<const char*>(data(password)),
@@ -591,7 +589,6 @@ buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterat
                output.data()
            ) != 1)
     {
-        erase(output);
         throw std::runtime_error("PBKDF2 failed");
     }
     return output;

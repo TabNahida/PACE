@@ -129,8 +129,8 @@ struct handshake13::implementation
     bool resumed = false, offered_psk = false, ticket_requested = false, early_offered = false, early_accepted = false;
     unsigned tickets_delivered = 0;
     std::uint32_t early_limit = 0;
-    buffer psk_early, res_master, early_traffic, scope, peer_ocsp;
-    buffer master, client_hs, server_hs, client_app, server_app;
+    buffer scope, peer_ocsp;
+    secret_buffer psk_early, res_master, early_traffic, master, client_hs, server_hs, client_app, server_app;
 
     implementation(config value, bool client, std::string name)
         : configuration(std::move(value))
@@ -310,14 +310,14 @@ struct handshake13::implementation
         return message;
     }
 
-    buffer derive(bytes secret, std::string_view label, bytes context) const
+    secret_buffer derive(bytes secret, std::string_view label, bytes context) const
     {
         return expand_label(algorithm(), secret, label, context, hash_size(algorithm()));
     }
 
     // RFC 8446 section 7.1. Without a PSK, both inputs to the early secret are
     // public constants. Cache only that public derived secret, never traffic keys.
-    static const buffer& no_psk_salt(hash md)
+    static const secret_buffer& no_psk_salt(hash md)
     {
         auto compute = [](hash h)
         {
@@ -333,13 +333,13 @@ struct handshake13::implementation
         return salt;
     }
 
-    void handshake_keys(buffer shared)
+    void handshake_keys(secret_buffer shared)
     {
         cleanse clean_shared(shared);
         start_transcript_hash();
         buffer zeros(hash_size(algorithm()), 0);
         const auto& empty = empty_transcript_hash(algorithm());
-        buffer hs;
+        secret_buffer hs;
         if (resumed)
         {
             auto salt = derive(psk_early, "derived", empty);
@@ -384,7 +384,7 @@ struct handshake13::implementation
         hashed_bytes = 0;
     }
 
-    buffer finished(bytes traffic) const
+    secret_buffer finished(bytes traffic) const
     {
         auto key = derive(traffic, "finished", {});
         cleanse clean(key);
@@ -400,7 +400,7 @@ struct handshake13::implementation
         return result;
     }
 
-    buffer confirmation(bytes message, std::size_t offset, bool retry) const
+    secret_buffer confirmation(bytes message, std::size_t offset, bool retry) const
     {
         buffer input = transcript;
         auto before = input.size();
@@ -654,7 +654,8 @@ struct handshake13::implementation
             return;
         }
         ++tickets_delivered;
-        t->secret = derive(res_master, "resumption", nonce);
+        const auto secret = derive(res_master, "resumption", nonce);
+        t->secret.assign(secret.begin(), secret.end());
         t->cipher_suite = negotiated();
         t->received = std::chrono::steady_clock::now();
         t->peer_name = peer_name;

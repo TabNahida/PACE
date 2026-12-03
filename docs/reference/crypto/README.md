@@ -8,14 +8,18 @@
 
 ## Types and ownership
 
-`bytes` is a read-only span of `std::uint8_t`. `buffer` is an owning vector of bytes. Constructors read or
-copy keys during the call, so the caller can erase its copy after construction. A returned `buffer` or
-array belongs to the caller. Use `erase` on caller-owned keys and shared secrets once they are no longer
-needed. `random_bytes` fills a writable span with cryptographic randomness.
+`bytes` is a read-only span of `std::uint8_t`. Use `buffer`, a `std::vector<std::uint8_t>`, for
+packets, digests and other ordinary byte storage. `secret_buffer` uses the same vector operations and
+a `secret_allocator` that wipes the entire allocation before releasing it, including on destruction and
+reallocation. It owns HMAC results, HKDF and PBKDF2 output, BLAKE3-derived keys, TLS PRF output, HPKE
+exports and shared secrets from the TLS, IKE and X25519 key exchanges. Both vector types pass directly
+to `bytes` parameters. To discard a secret while keeping its storage, call `erase` before clearing or
+shrinking the vector. Use `erase` on caller-owned keys held in ordinary storage too. Constructors read
+or copy keys during the call. `random_bytes` fills a writable span with cryptographic randomness.
 
-Use a separate context for each concurrent operation. Contexts with move operations transfer ownership and
-can be recreated once moved from. `hash_context` and `hmac_context` accept any number of `update(bytes)`
-calls, including empty input. `finish()` returns the result and consumes the context.
+Use a separate context for each concurrent operation. Contexts with move operations transfer ownership.
+`hash_context` and `hmac_context` accept any number of `update(bytes)` calls, including empty input.
+`finish()` returns the result and consumes the context. A provider update failure also consumes it.
 
 ## Hashes and key derivation
 
@@ -27,6 +31,7 @@ calls, including empty input. `finish()` returns the result and consumes the con
 | Constant-time HMAC verification | `verify_hmac(hash, key, message, tag, expected_tag_size)` |
 | RFC 5869 derivation | `hkdf_extract(hash, salt, input)`, `hkdf_expand(hash, secret, info, size)` |
 | Native keyed BLAKE2s | `blake2s_mac_128(key, message)`, `blake2s_mac_256(key, message)` |
+| Constant-time BLAKE2s verification | `verify_blake2s_mac_128(key, message, tag)`, `verify_blake2s_mac_256(key, message, tag)` |
 | BLAKE3 key derivation | `blake3_derive_key(context, material, size)` |
 
 `hash` selects SHA-256, SHA-384, SHA-512, BLAKE2s-256, BLAKE2b-256 or BLAKE3 with a 32-byte digest.
@@ -36,9 +41,11 @@ HMAC-BLAKE3, PACE uses the 64-byte compression block and the 32-byte digest. Use
 protocols that specify BLAKE3's native derivation mode. Its context is a protocol-specific string and
 `size` selects the output length in bytes.
 
-HKDF permits an empty salt or info and up to 255 digest blocks of output. For HMAC verification, supply the
-protocol's expected tag size independently of the received tag. Verification checks an exact-length tag
-against the corresponding prefix of the HMAC, and rejects empty tags.
+HKDF permits an empty salt or info and up to 255 digest blocks of output. SHA-2 HKDF accepts info longer
+than 32 KiB on both providers and streams it through HMAC. The keyed BLAKE2s verifiers require exactly
+16 or 32 bytes respectively. For HMAC verification, supply the protocol's expected tag size independently
+of the received tag. Verification checks an exact-length tag against the corresponding HMAC prefix and
+rejects empty tags.
 
 ## Packet and block ciphers
 
@@ -51,11 +58,14 @@ against the corresponding prefix of the HMAC, and rejects empty tags.
 
 Both AEAD types use `seal(nonce, aad, packet)` and `open(nonce, aad, packet)`. Reserve the last 16 bytes
 of the packet for the tag. Use a fresh nonce for each seal with a given key. A packet shorter than the tag
-fails to open. Authentication failure erases the whole packet when it contains a tag.
+fails to open. Authentication failure erases the whole packet when it contains a tag. With XChaCha20,
+the payload (excluding the tag) and AAD may each be at most `INT_MAX` bytes. Larger inputs throw
+`std::length_error` before the provider runs, leaving the packet intact.
 
 AES-CBC has no padding or authentication. Use an independent MAC key and authenticate the protocol-defined
-bytes, including the IV and ciphertext, before decrypting or inspecting padding. Each `crypt` call
-initializes the chain with its own IV. See [Opening an authenticated CBC packet](../../guides/crypto-packets.md).
+bytes, including the IV and ciphertext, before decrypting or inspecting padding. Each CBC encryption
+under a given key needs a fresh, unpredictable IV generated according to the protocol. Each `crypt`
+call initializes the chain with the supplied IV. [Opening an authenticated CBC packet](../../guides/crypto-packets.md)
 
 ## IKE and Ed25519
 
@@ -68,14 +78,14 @@ payload's public value, then pass the peer's public value to `finish(peer_share)
 | `ecp256` (19) | 32-byte X followed by 32-byte Y | 32-byte X |
 | `ecp384` (20) | 48-byte X followed by 48-byte Y | 48-byte X |
 
-All values retain leading zeroes. The ECP wire values follow RFC 5903 and carry coordinates directly. Use a
-fresh exchange object for each handshake. The TLS `key_exchange` API uses its own `group` enum and
-encoding.
+All values retain leading zeroes. MODP derives and encodes its shared secret at fixed width. The ECP
+wire values follow RFC 5903 and carry coordinates directly. Use a fresh exchange object for each handshake.
+The TLS `key_exchange` API uses its own `group` enum and encoding.
 
 `ed25519_public(seed)` returns the 32-byte public key from a 32-byte Ed25519 seed.
 `ed25519_sign(seed, message)` returns a 64-byte detached signature.
-`ed25519_verify(public_key, message, proof)` accepts a raw 32-byte public key.
-These operations use pure Ed25519 as defined in RFC 8032.
+`ed25519_verify(public_key, message, proof)` requires a canonically encoded 32-byte public
+key of prime order and rejects the identity. These operations use pure Ed25519 as defined in RFC 8032.
 
 ## Legacy interoperability
 
@@ -90,14 +100,18 @@ Use `pace::crypto::legacy` for protocols that require the following algorithms.
 | `pbkdf2_hmac_sha1(password, salt, iterations, size)` | PBKDF2 with a positive iteration count and byte-string password |
 | `aes_cfb128(key, direction, iv)` | AES-128/256 CFB128 with a 16-byte IV and in-place `update(data)` |
 
-The CFB128 stream retains feedback across calls. An update may end anywhere within a block.
+Start each CFB128 encryption stream under a given key with a fresh, unpredictable IV generated
+according to the protocol. The stream retains feedback across calls. An update may end anywhere within
+a block. A CFB128 update over `INT_MAX` bytes throws before processing input. The context stays usable
+and the input is untouched. A provider update failure consumes the context. Discard the data passed to
+that update and create a new context.
 
 ## Errors
 
 Invalid arguments throw `std::invalid_argument`. Inputs exceeding an implementation or algorithm limit
 throw `std::length_error`. Invalid peer key shares and provider failures throw `std::runtime_error`.
-Consuming an already finished hash or MAC context throws `std::logic_error`. Authentication and signature
-verification return `false` for invalid tags or signatures.
+Using a consumed CFB128, hash or HMAC context throws `std::logic_error`. MAC, signature and AEAD
+verification results are marked `[[nodiscard]]`. Boolean verification returns `false` for invalid tags or signatures.
 
 ## Vendored code
 
@@ -108,4 +122,9 @@ BLAKE2s directly. Both providers supply BLAKE2b-256.
 
 Both builds use the portable BLAKE3 C implementation from version 1.8.2 under CC0-1.0.
 The vendored files carry the licence. PACE prefixes their linked symbols and clears the temporary BLAKE3
-derivation context and keys. [BLAKE3 source](https://github.com/BLAKE3-team/BLAKE3/tree/1.8.2/c)
+derivation context, keys and compression scratch, plus the vendored keyed BLAKE2s compression scratch.
+[BLAKE3 source](https://github.com/BLAKE3-team/BLAKE3/tree/1.8.2/c)
+
+Both builds use the fixed-width i31 Montgomery exponentiation and export routines from BearSSL 0.6
+under the MIT licence for MODP group 14. The associated source carries the licence.
+[BearSSL i31 design](https://www.bearssl.org/bigint.html)

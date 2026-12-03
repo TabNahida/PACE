@@ -64,17 +64,16 @@ typedef struct {
   uint8_t flags;
 } output_t;
 
-INLINE output_t make_output(const uint32_t input_cv[8],
+/* PACE: fill the caller's scratch directly so there is only one copy to wipe. */
+INLINE void make_output(output_t *out, const uint32_t input_cv[8],
                             const uint8_t block[BLAKE3_BLOCK_LEN],
                             uint8_t block_len, uint64_t counter,
                             uint8_t flags) {
-  output_t ret;
-  memcpy(ret.input_cv, input_cv, 32);
-  memcpy(ret.block, block, BLAKE3_BLOCK_LEN);
-  ret.block_len = block_len;
-  ret.counter = counter;
-  ret.flags = flags;
-  return ret;
+  memcpy(out->input_cv, input_cv, 32);
+  memcpy(out->block, block, BLAKE3_BLOCK_LEN);
+  out->block_len = block_len;
+  out->counter = counter;
+  out->flags = flags;
 }
 
 // Chaining values within a given chunk (specifically the compress_in_place
@@ -89,6 +88,7 @@ INLINE void output_chaining_value(const output_t *self, uint8_t cv[32]) {
   blake3_compress_in_place(cv_words, self->block, self->block_len,
                            self->counter, self->flags);
   store_cv_words(cv, cv_words);
+  OPENSSL_cleanse(cv_words, sizeof(cv_words)); /* PACE */
 }
 
 INLINE void output_root_bytes(const output_t *self, uint64_t seek, uint8_t *out,
@@ -118,6 +118,7 @@ INLINE void output_root_bytes(const output_t *self, uint64_t seek, uint8_t *out,
     blake3_compress_xof(self->input_cv, self->block, self->block_len, output_block_counter, self->flags | ROOT, wide_buf);
     memcpy(out, wide_buf, out_len);
   }
+  OPENSSL_cleanse(wide_buf, sizeof(wide_buf)); /* PACE */
 }
 
 INLINE void chunk_state_update(blake3_chunk_state *self, const uint8_t *input,
@@ -148,16 +149,16 @@ INLINE void chunk_state_update(blake3_chunk_state *self, const uint8_t *input,
   chunk_state_fill_buf(self, input, input_len);
 }
 
-INLINE output_t chunk_state_output(const blake3_chunk_state *self) {
+INLINE void chunk_state_output(output_t *out, const blake3_chunk_state *self) {
   uint8_t block_flags =
       self->flags | chunk_state_maybe_start_flag(self) | CHUNK_END;
-  return make_output(self->cv, self->buf, self->buf_len, self->chunk_counter,
+  make_output(out, self->cv, self->buf, self->buf_len, self->chunk_counter,
                      block_flags);
 }
 
-INLINE output_t parent_output(const uint8_t block[BLAKE3_BLOCK_LEN],
+INLINE void parent_output(output_t *out, const uint8_t block[BLAKE3_BLOCK_LEN],
                               const uint32_t key[8], uint8_t flags) {
-  return make_output(key, block, BLAKE3_BLOCK_LEN, 0, flags | PARENT);
+  make_output(out, key, block, BLAKE3_BLOCK_LEN, 0, flags | PARENT);
 }
 
 // Given some input larger than one chunk, return the number of bytes that
@@ -205,8 +206,11 @@ INLINE size_t compress_chunks_parallel(const uint8_t *input, size_t input_len,
     chunk_state.chunk_counter = counter;
     chunk_state_update(&chunk_state, &input[input_position],
                        input_len - input_position);
-    output_t output = chunk_state_output(&chunk_state);
+    output_t output;
+    chunk_state_output(&output, &chunk_state);
     output_chaining_value(&output, &out[chunks_array_len * BLAKE3_OUT_LEN]);
+    OPENSSL_cleanse(&output, sizeof(output)); /* PACE */
+    OPENSSL_cleanse(&chunk_state, sizeof(chunk_state)); /* PACE */
     return chunks_array_len + 1;
   } else {
     return chunks_array_len;
@@ -331,13 +335,15 @@ size_t blake3_compress_subtree_wide(const uint8_t *input, size_t input_len,
   // them directly, to make sure we always have at least two outputs.
   if (left_n == 1) {
     memcpy(out, cv_array, 2 * BLAKE3_OUT_LEN);
+    OPENSSL_cleanse(cv_array, sizeof(cv_array)); /* PACE */
     return 2;
   }
 
   // Otherwise, do one layer of parent node compression.
   size_t num_chaining_values = left_n + right_n;
-  return compress_parents_parallel(cv_array, num_chaining_values, key, flags,
-                                   out);
+  size_t parent_n = compress_parents_parallel(cv_array, num_chaining_values, key, flags, out);
+  OPENSSL_cleanse(cv_array, sizeof(cv_array)); /* PACE */
+  return parent_n;
 }
 
 // Hash a subtree with compress_subtree_wide(), and then condense the resulting
@@ -381,8 +387,10 @@ compress_subtree_to_parent_node(const uint8_t *input, size_t input_len,
         compress_parents_parallel(cv_array, num_cvs, key, flags, out_array);
     memcpy(cv_array, out_array, num_cvs * BLAKE3_OUT_LEN);
   }
+  OPENSSL_cleanse(out_array, sizeof(out_array)); /* PACE */
 #endif
   memcpy(out, cv_array, 2 * BLAKE3_OUT_LEN);
+  OPENSSL_cleanse(cv_array, sizeof(cv_array)); /* PACE */
 }
 
 INLINE void hasher_init_base(blake3_hasher *self, const uint32_t key[8],
@@ -399,6 +407,7 @@ void blake3_hasher_init_keyed(blake3_hasher *self,
   uint32_t key_words[8];
   load_key_words(key, key_words);
   hasher_init_base(self, key_words, KEYED_HASH);
+  OPENSSL_cleanse(key_words, sizeof(key_words)); /* PACE */
 }
 
 void blake3_hasher_init_derive_key_raw(blake3_hasher *self, const void *context,
@@ -435,8 +444,10 @@ INLINE void hasher_merge_cv_stack(blake3_hasher *self, uint64_t total_len) {
   while (self->cv_stack_len > post_merge_stack_len) {
     uint8_t *parent_node =
         &self->cv_stack[(self->cv_stack_len - 2) * BLAKE3_OUT_LEN];
-    output_t output = parent_output(parent_node, self->key, self->chunk.flags);
+    output_t output;
+    parent_output(&output, parent_node, self->key, self->chunk.flags);
     output_chaining_value(&output, parent_node);
+    OPENSSL_cleanse(&output, sizeof(output)); /* PACE */
     self->cv_stack_len -= 1;
   }
 }
@@ -506,10 +517,13 @@ INLINE void blake3_hasher_update_base(blake3_hasher *self, const void *input,
     // If we've filled the current chunk and there's more coming, finalize this
     // chunk and proceed. In this case we know it's not the root.
     if (input_len > 0) {
-      output_t output = chunk_state_output(&self->chunk);
+      output_t output;
+      chunk_state_output(&output, &self->chunk);
       uint8_t chunk_cv[32];
       output_chaining_value(&output, chunk_cv);
       hasher_push_cv(self, chunk_cv, self->chunk.chunk_counter);
+      OPENSSL_cleanse(&output, sizeof(output)); /* PACE */
+      OPENSSL_cleanse(chunk_cv, sizeof(chunk_cv)); /* PACE */
       chunk_state_reset(&self->chunk, self->key, self->chunk.chunk_counter + 1);
     } else {
       return;
@@ -558,10 +572,14 @@ INLINE void blake3_hasher_update_base(blake3_hasher *self, const void *input,
       chunk_state_init(&chunk_state, self->key, self->chunk.flags);
       chunk_state.chunk_counter = self->chunk.chunk_counter;
       chunk_state_update(&chunk_state, input_bytes, subtree_len);
-      output_t output = chunk_state_output(&chunk_state);
+      output_t output;
+      chunk_state_output(&output, &chunk_state);
       uint8_t cv[BLAKE3_OUT_LEN];
       output_chaining_value(&output, cv);
       hasher_push_cv(self, cv, chunk_state.chunk_counter);
+      OPENSSL_cleanse(&output, sizeof(output)); /* PACE */
+      OPENSSL_cleanse(cv, sizeof(cv)); /* PACE */
+      OPENSSL_cleanse(&chunk_state, sizeof(chunk_state)); /* PACE */
     } else {
       // This is the high-performance happy path, though getting here depends
       // on the caller giving us a long enough input.
@@ -572,6 +590,7 @@ INLINE void blake3_hasher_update_base(blake3_hasher *self, const void *input,
       hasher_push_cv(self, cv_pair, self->chunk.chunk_counter);
       hasher_push_cv(self, &cv_pair[BLAKE3_OUT_LEN],
                      self->chunk.chunk_counter + (subtree_chunks / 2));
+                     OPENSSL_cleanse(cv_pair, sizeof(cv_pair)); /* PACE */
     }
     self->chunk.chunk_counter += subtree_chunks;
     input_bytes += subtree_len;
@@ -621,8 +640,10 @@ void blake3_hasher_finalize_seek(const blake3_hasher *self, uint64_t seek,
 
   // If the subtree stack is empty, then the current chunk is the root.
   if (self->cv_stack_len == 0) {
-    output_t output = chunk_state_output(&self->chunk);
+    output_t output;
+    chunk_state_output(&output, &self->chunk);
     output_root_bytes(&output, seek, out, out_len);
+    OPENSSL_cleanse(&output, sizeof(output)); /* PACE */
     return;
   }
   // If there are any bytes in the chunk state, finalize that chunk and do a
@@ -636,11 +657,11 @@ void blake3_hasher_finalize_seek(const blake3_hasher *self, uint64_t seek,
   size_t cvs_remaining;
   if (chunk_state_len(&self->chunk) > 0) {
     cvs_remaining = self->cv_stack_len;
-    output = chunk_state_output(&self->chunk);
+    chunk_state_output(&output, &self->chunk);
   } else {
     // There are always at least 2 CVs in the stack in this case.
     cvs_remaining = self->cv_stack_len - 2;
-    output = parent_output(&self->cv_stack[cvs_remaining * 32], self->key,
+    parent_output(&output, &self->cv_stack[cvs_remaining * 32], self->key,
                            self->chunk.flags);
   }
   while (cvs_remaining > 0) {
@@ -648,9 +669,11 @@ void blake3_hasher_finalize_seek(const blake3_hasher *self, uint64_t seek,
     uint8_t parent_block[BLAKE3_BLOCK_LEN];
     memcpy(parent_block, &self->cv_stack[cvs_remaining * 32], 32);
     output_chaining_value(&output, &parent_block[32]);
-    output = parent_output(parent_block, self->key, self->chunk.flags);
+    parent_output(&output, parent_block, self->key, self->chunk.flags);
+    OPENSSL_cleanse(parent_block, sizeof(parent_block)); /* PACE */
   }
   output_root_bytes(&output, seek, out, out_len);
+  OPENSSL_cleanse(&output, sizeof(output)); /* PACE */
 }
 
 void blake3_hasher_reset(blake3_hasher *self) {

@@ -44,14 +44,14 @@ buffer labeled(bytes suite, std::string_view label, bytes input, bytes prefix = 
     return output;
 }
 
-buffer extract(bytes suite, bytes salt, std::string_view label, bytes input)
+secret_buffer extract(bytes suite, bytes salt, std::string_view label, bytes input)
 {
     auto ikm = labeled(suite, label, input);
     cleanse guard(ikm);
     return hkdf_extract(hash::sha256, salt, ikm);
 }
 
-buffer expand(bytes suite, bytes secret, std::string_view label, bytes info, std::size_t size)
+secret_buffer expand(bytes suite, bytes secret, std::string_view label, bytes info, std::size_t size)
 {
     if (size > std::size_t{255} * 32)
     {
@@ -67,7 +67,7 @@ struct hpke::implementation
     std::array<std::uint8_t, 10> suite;
     std::array<std::uint8_t, 32> enc{};
     std::array<std::uint8_t, 12> nonce{};
-    buffer exporter;
+    secret_buffer exporter;
     std::unique_ptr<aead> traffic;
     bool exhausted = false;
 
@@ -192,7 +192,7 @@ buffer hpke::open(bytes aad, bytes ciphertext)
     return packet;
 }
 
-buffer hpke::export_secret(bytes context, std::size_t length) const
+secret_buffer hpke::export_secret(bytes context, std::size_t length) const
 {
     return expand(impl_->suite, impl_->exporter, "sec", context, length);
 }
