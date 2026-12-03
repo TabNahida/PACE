@@ -97,8 +97,13 @@ inline bool valid_authority(std::string_view value)
         return value.empty() || (value.front() == ':' && std::all_of(value.begin() + 1, value.end(), digit));
     }
     const auto colon = value.find(':');
-    return colon != 0 && valid_uri_chars(value.substr(0, colon), {})
-           && (colon == std::string_view::npos || std::all_of(value.substr(colon + 1).begin(), value.end(), digit));
+    if (colon == 0 || !valid_uri_chars(value.substr(0, colon), {}))
+    {
+        return false;
+    }
+    // Iterate one view: MSVC debug iterators reject ranges that mix views of the same characters.
+    const auto port = colon == std::string_view::npos ? std::string_view{} : value.substr(colon + 1);
+    return std::all_of(port.begin(), port.end(), digit);
 }
 
 inline bool valid_regular_field(std::string_view name, std::string_view value)

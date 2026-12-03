@@ -15,6 +15,9 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size);
 
@@ -33,6 +36,14 @@ void replay(const std::filesystem::path& file)
 
 int main(int argc, char** argv)
 {
+#if defined(_MSC_VER) && defined(_DEBUG)
+    // Report debug CRT assertions on stderr and fail instead of waiting on a message box.
+    for (const int type : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT})
+    {
+        _CrtSetReportMode(type, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+    }
+#endif
     std::size_t replayed = 0;
     try
     {
