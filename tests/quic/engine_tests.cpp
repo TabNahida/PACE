@@ -22,6 +22,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace pace::udp
 {
@@ -2301,11 +2302,17 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
     stream.push_ready({1, 2});
     CHECK_FALSE(stream.later);
     CHECK(stream.ready == buffer{1, 2});
+    stream.position = 1;
     stream.push_ready({3});
+    CHECK_FALSE(stream.later);
+    CHECK(stream.ready == buffer{1, 2, 3});
+    CHECK(stream.position == 1);
+    const buffer large(4096, 6);
+    stream.push_ready(large);
     stream.push_ready({4, 5});
     REQUIRE(stream.later);
     stream.pop_ready();
-    CHECK(stream.ready == buffer{3});
+    CHECK(stream.ready == large);
     stream.pop_ready();
     CHECK(stream.ready == buffer{4, 5});
     stream.pop_ready();
@@ -2319,6 +2326,93 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
     CHECK_FALSE(stream.later);
     CHECK(stream.fragments.parts.empty());
     CHECK(stream.position == 0);
+}
+
+TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
+{
+    using namespace quic::native;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& connection = *test.state;
+    connection.local.max_bidi = 1;
+    buffer payload(stream_window);
+    for (std::size_t i = 0; i < payload.size(); ++i)
+    {
+        payload[i] = static_cast<std::uint8_t>(i % 251);
+    }
+
+    quic::wire::frame fragment{};
+    fragment.type = 0x0e;
+    fragment.id = 1;
+    const auto receive_byte = [&](std::size_t offset)
+    {
+        fragment.offset = offset;
+        fragment.data = quic::wire::bytes(payload).subspan(offset, 1);
+        fragment.fin = offset + 1 == payload.size();
+        connection.stream_frame(fragment, false);
+    };
+    receive_byte(1);
+    receive_byte(0);
+    for (std::size_t i = 2; i < payload.size(); ++i)
+    {
+        receive_byte(i);
+    }
+
+    auto& stream = *connection.streams.at(fragment.id);
+    CHECK(stream.final_size == payload.size());
+    CHECK(stream.delivered == 0);
+    CHECK(stream.fragments.parts.empty());
+    REQUIRE(stream.later);
+    const auto chunks = 1 + stream.later->size();
+    std::size_t capacity = 0;
+    buffer assembled;
+    assembled.reserve(payload.size());
+    while (!stream.ready.empty())
+    {
+        capacity += stream.ready.capacity();
+        assembled.insert(assembled.end(), stream.ready.begin(), stream.ready.end());
+        stream.pop_ready();
+    }
+    CHECK(chunks <= stream_window / 4096);
+    CHECK(capacity <= stream_window);
+    CHECK(assembled == payload);
+}
+
+TEST_CASE("native QUIC reset returns connection credit while finished stream handles stay alive")
+{
+    using namespace quic::native;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            settings config;
+            quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            auto client = co_await quic::connect(config.client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            const std::string payload(stream_window, 'x');
+            std::vector<quic::stream> unread;
+            for (std::size_t i = 0; i < connection_window / stream_window; ++i)
+            {
+                auto output = co_await client.open_stream(quic::stream_type::unidirectional);
+                co_await output.write_all(pace::as_bytes(payload));
+                output.finish_write();
+                unread.push_back(co_await peer.accept_stream());
+                co_await output.drain();
+                while (!quic::quic_driver::send_complete(output))
+                {
+                    co_await quic::quic_driver::wait_events(output);
+                }
+            }
+            auto next = co_await client.open_stream();
+            CHECK(quic::quic_driver::try_write(next, pace::as_bytes("ok")) == 0);
+            for (auto& stream : unread)
+            {
+                stream.reset();
+            }
+            co_await pace::with_deadline(pace::deadline::after(3s), next.write_all(pace::as_bytes("ok")));
+            auto input = co_await peer.accept_stream();
+            CHECK(co_await pace::read_exact(input, 2) == "ok");
+        }
+    );
 }
 
 TEST_CASE("native ECN allows an application ACK delay before handshake confirmation")

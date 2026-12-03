@@ -62,6 +62,20 @@ void stream_buffer::push_ready(buffer part)
         ready = std::move(part);
         return;
     }
+    // Keep the first fragment allocation, then pack adjacent unread bytes into bounded chunks.
+    // When two chunks cannot be merged, their combined length exceeds the chunk size.
+    constexpr std::size_t chunk_size = 4096;
+    auto& tail = later && !later->empty() ? later->back() : ready;
+    if (tail.size() <= chunk_size && part.size() <= chunk_size - tail.size())
+    {
+        const auto size = tail.size() + part.size();
+        if (size > tail.capacity())
+        {
+            tail.reserve(std::min(chunk_size, std::max(size, 2 * tail.capacity())));
+        }
+        tail.insert(tail.end(), part.begin(), part.end());
+        return;
+    }
     if (!later)
     {
         later.emplace();
@@ -705,20 +719,23 @@ void stream::reset(std::uint64_t application_error) noexcept
         return;
     }
     auto& c = *state_->owner;
-    state_->data->reset = true;
-    state_->data->send_reset = true;
+    auto& s = *state_->data;
+    s.reset = true;
+    s.send_reset = true;
+    s.clear_receive();
     try
     {
         if (c.open)
         {
             if (!is_unidirectional() || is_local())
             {
-                c.enqueue(kind::application, control({4, id(), application_error, state_->data->total}));
+                c.enqueue(kind::application, control({4, id(), application_error, s.total}));
             }
             if (!is_unidirectional() || !is_local())
             {
                 c.enqueue(kind::application, control({5, id(), application_error}));
             }
+            c.consumed(s, s.highest - s.window.consumed);
         }
     }
     catch (...)

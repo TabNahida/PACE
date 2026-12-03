@@ -189,6 +189,7 @@ struct session
     std::exception_ptr refused;
     std::size_t accepted = 0, completed = 0, buffered = 0;
     std::size_t request_slots = 0;
+    std::size_t peer_request_transports = 0;
 
     struct pending_reset
     {
@@ -820,6 +821,15 @@ struct session
         }
     }
 
+    auto erase_transport(decltype(transports)::iterator it)
+    {
+        if (server && !(it->first & 2))
+        {
+            --peer_request_transports;
+        }
+        return transports.erase(it);
+    }
+
     void reset(
         wire::stream_id id,
         std::uint64_t code,
@@ -886,7 +896,7 @@ struct session
         if (const auto found = transports.find(id); found != transports.end())
         {
             found->second.stream.reset(code);
-            transports.erase(found);
+            erase_transport(found);
         }
         engine.close(id, code);
         std::erase(ready, id);
@@ -1222,41 +1232,42 @@ struct session
     template <class Transport>
     bool receive(Transport& connection)
     {
+        // Allow room for incomplete headers and responses awaiting QUIC acknowledgement.
+        constexpr std::size_t extra_request_streams = 10;
         datagram_transport = &connection;
         bool progress = false;
         while (auto stream = quic::quic_driver::try_accept_stream(connection))
         {
-            if (!server && !stream->is_unidirectional())
+            progress = true;
+            const auto id = static_cast<wire::stream_id>(stream->id());
+            if (stream->is_unidirectional())
+            {
+                // QUIC independently limits peer unidirectional streams, including control and QPACK.
+                transports.try_emplace(id, std::move(*stream));
+                continue;
+            }
+            if (!server)
             {
                 throw wire::connection_error(
                     wire::stream_creation_error,
                     "HTTP/3 server opened a bidirectional stream"
                 );
             }
-            const auto id = static_cast<wire::stream_id>(stream->id());
-            const bool full = transports.size() >= bounds.max_concurrent_streams + 16;
-            if (!stream->is_unidirectional())
+            engine.open_request(id);
+            if (draining || peer_request_transports >= bounds.max_concurrent_streams + extra_request_streams)
             {
-                engine.open_request(id);
-            }
-            if (!stream->is_unidirectional() && (draining || full))
-            {
-                if (full && !draining)
+                if (!draining)
                 {
                     charge_reset();
                 }
                 stream->reset(wire::request_rejected);
                 engine.close(id, wire::request_rejected);
             }
-            else if (full)
-            {
-                throw wire::connection_error(wire::excessive_load, "HTTP/3 peer stream limit");
-            }
             else
             {
                 transports.try_emplace(id, std::move(*stream));
+                ++peer_request_transports;
             }
-            progress = true;
         }
         if (server)
         {
@@ -1462,7 +1473,7 @@ struct session
                 if (transport.read_fin)
                 {
                     engine.close(id, wire::no_error);
-                    it = transports.erase(it);
+                    it = erase_transport(it);
                     retired = true;
                     continue;
                 }
@@ -1496,7 +1507,7 @@ struct session
                     streams.erase(found);
                 }
                 engine.close(id, wire::no_error);
-                it = transports.erase(it);
+                it = erase_transport(it);
                 retired = true;
             }
             else

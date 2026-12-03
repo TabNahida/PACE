@@ -100,8 +100,11 @@ Per-connection bounds, applied to incoming and outgoing messages by clients and 
 - `max_streamed_body_bytes`: optional total streamed bytes per direction on a streaming route. Unset by default.
   The server batches available request data in chunks of up to 16 KiB before handing it to the streaming handler.
   QUIC flow control bounds the amount in flight.
-- `max_concurrent_streams`: request streams open at once. It is also the largest client batch; the peer may allow
-  fewer, in which case the client opens more streams as credit arrives.
+- `max_concurrent_streams` limits active request streams per connection and sets the largest client batch.
+  The peer may allow fewer streams, in which case the client opens more as credit arrives. The server allows up to 10
+  additional request streams for incomplete headers and responses awaiting QUIC acknowledgement. Further
+  requests receive `H3_REQUEST_REJECTED`. QUIC admits peer unidirectional streams, including control and QPACK,
+  under a separate limit.
 - `max_requests_per_connection`: requests over the life of a connection.
 - `max_concurrent_handlers`: server handler tasks running at once on one connection; the effective cap is
   `min(max_concurrent_handlers, max_concurrent_streams)`. 1 serializes handlers.

@@ -457,7 +457,8 @@ public:
 - `close()` 是 `pace::byte_stream` 所要求形式的 `reset()`（应用错误码为 0）：立即放弃两个方向，并唤醒挂起的操作。
 - `drain()` 等待对端确认已排队的流数据。FIN 单独跟踪。
 - `finish_write()` 在发送方向上排入 FIN，接收方向仍可使用。
-- `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。
+- `reset(application_error)` 以 `application_error` 放弃该流，并唤醒其挂起的操作。即使对端已经发送 FIN 且应用仍保留
+  流句柄，也会立即丢弃未读数据，并返还这些数据占用的连接流控额度。
 
 读取单向流的只发送端、写入其只接收端以及在 `finish_write()` 之后写入都是错误。
 
@@ -574,7 +575,8 @@ task<connection> connect(tls::config configuration, udp::endpoint peer, std::str
 | IPv6 监听器 | 仅 IPv6 |
 | 带作用域的 IPv6 目标地址 | 保留 |
 
-每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至初值的四倍。监听器最多可排队 256 个待接受连接。
+每流和每连接的流控窗口初值分别是 256 KiB 和 4 MiB，最大可增至初值的四倍。相邻的未读流分片合并到大小有限的块中，
+以限制内存分配和排队开销。监听器最多可排队 256 个待接受连接。
 默认空闲超时为 30 秒，可通过 `transport_options::set_idle_timeout()` 调整。
 
 ## 参见

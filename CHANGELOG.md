@@ -9,6 +9,9 @@
   own C++ standard.
 - Publish same-host HTTP, QUIC and TLS comparisons with pinned CPUs, raw trials and reproduction scripts.
 - Reduce HTTP/3 receive-loop work and avoid allocations for consecutive QUIC ACK ranges and single-chunk receive queues.
+- Coalesce adjacent unread QUIC stream fragments into bounded chunks and release unread data and flow-control
+  credit on local reset.
+- Admit HTTP/3 control and QPACK streams independently of the pending request queue.
 - Publish the HTTP/3 server comparison with v0.6.1 and nginx, including CPU profiles and UDP datagram counts.
 - Reuse small coroutine frames on the running context's thread, with a 128 KiB cache limit. Preserve extended
   alignment with compiler support for aligned allocation, and bypass the pool in sanitizer builds.

@@ -1593,6 +1593,57 @@ TEST_CASE("HTTP/3 batch waits for a flow-controlled upload after an early respon
     CHECK(received);
 }
 
+TEST_CASE("HTTP/3 accepts peer critical streams behind a full request queue")
+{
+    using namespace pace;
+    fixture test(certificates());
+    auto run = [&]() -> task<void>
+    {
+        auto connection = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto peer = co_await test.listener->accept();
+        std::string request;
+        const auto fields = bytes({0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+        http3::wire::append_frame(request, 1, fields);
+
+        // Queue one complete request and enough incomplete HEADERS to fill transport admission.
+        std::vector<quic::stream> requests;
+        for (std::size_t i = 0; i < 46; ++i)
+        {
+            auto stream = co_await connection.open_stream();
+            const std::string_view input = i == 0 ? std::string_view(request) : std::string_view(request).substr(0, 1);
+            co_await stream.write_all(as_bytes(input));
+            if (i == 0)
+            {
+                stream.finish_write();
+            }
+            co_await stream.drain();
+            requests.push_back(std::move(stream));
+        }
+        auto controls = co_await raw_controls(connection);
+        for (auto& stream : controls)
+        {
+            co_await stream.drain();
+        }
+        const auto handler = http::make_handler([] { return http::response{.body = "ok"}; });
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                (void)group.spawn(http3::serve_connection(std::move(peer), handler));
+                const auto response = co_await read_all(requests.front());
+                CHECK(response.ends_with("ok"));
+                const auto refused = co_await as_result(read_all(requests.back()));
+                CHECK_FALSE(refused);
+                CHECK(quic::quic_driver::peer_reset(requests.back()) == http3::wire::request_rejected);
+                group.cancel();
+            },
+            {.deadline = deadline::after(5s)}
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+}
+
 TEST_CASE("HTTP/3 exposes peer refusal as a replayable request error")
 {
     fixture test(certificates());

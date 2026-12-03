@@ -529,6 +529,8 @@ One stream of a connection. Move-only. A stream handle keeps its connection's st
 - `drain()` waits until the peer acknowledges queued payload bytes. FIN is tracked separately.
 - `finish_write()` queues FIN on the sending direction. The receive direction stays usable.
 - `reset(application_error)` abandons the stream with `application_error` and wakes its pending operations.
+  It discards unread data and returns its connection flow-control credit immediately, even if the peer has sent FIN
+  and the application keeps the handle.
 
 Reading the sending-only side of a unidirectional stream, writing its receive-only side, and writing after
 `finish_write()` are errors.
@@ -656,6 +658,7 @@ per-peer errors around `accept()` and the work on each connection so one peer ca
 | Scoped IPv6 destinations | Preserved |
 
 The stream and connection flow-control windows start at 256 KiB and 4 MiB and can grow to four times those sizes.
+Adjacent unread stream fragments share bounded chunks to limit allocation and queue overhead.
 A listener queues up to 256 pending connections. The idle timeout defaults to 30 seconds and can be set through
 `transport_options::set_idle_timeout()`.
 
