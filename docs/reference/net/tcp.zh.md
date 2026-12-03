@@ -1,4 +1,4 @@
-<!-- source-hash: c1363b67be46 -->
+<!-- source-hash: 4f4bddbd0676 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -266,9 +266,9 @@ task<void> close_gracefully(
 void close() noexcept;
 ```
 
-取消流上挂起的等待并关闭原生句柄，`is_open()` 变为 `false`。可重复调用。挂起的操作随后以
-`std::errc::operation_canceled`（或 `bad_file_descriptor`）恢复，因此在它们结束之前 `stream` 对象本身必须保持存活。
-析构函数会调用 `close()`。
+取消流上挂起的等待并关闭原生句柄，`is_open()` 变为 `false`。即使套接字已就绪且挂起的 `write_all()` 已排队等待恢复，
+该写操作也会报告 `std::errc::operation_canceled`。其他挂起的操作可能报告 `operation_canceled` 或
+`bad_file_descriptor`。在操作结束前，`stream` 对象必须保持存活。可重复调用，析构时也会调用 `close()`。
 
 #### 访问器
 

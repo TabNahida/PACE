@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report cancellation when a pending TCP write resumes after the stream closes.
 - Fix HTTP/1 request handling in GCC builds, including on shared gateway listeners.
 - Restore Windows builds of the OpenSSL and AWS-LC certificate validation code.
 - Enforce level 2 certificate strength for both peers and OCSP responders on OpenSSL and AWS-LC.

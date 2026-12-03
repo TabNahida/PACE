@@ -231,6 +231,10 @@ int main(int argc, char** argv)
             {
                 o.hostname = value();
             }
+            else if (arg == "-select-alpn")
+            {
+                cfg.alpn = {value()};
+            }
             else if (arg == "-expect-early-data-reason")
             {
                 if (value() != "disabled")

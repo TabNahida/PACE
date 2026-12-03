@@ -69,7 +69,13 @@ if mode == "libfuzzer" or mode == "replay" then
             set_rundir(pace_root)
             -- `xmake test` replays the seed corpus in both modes.
             -- `-runs=0` makes libFuzzer execute the corpus once instead of fuzzing.
-            add_tests("corpus", {runargs = {"-runs=0", path.join(pace_root, "tests/fuzz/corpus", name)}})
+            local corpus = path.join(pace_root, "tests/fuzz/corpus", name)
+            if mode == "replay" then
+                -- Return the replay driver's seed and watchdog output before the CI step times out.
+                add_tests("corpus", {runargs = {corpus}, run_timeout = 15000})
+            else
+                add_tests("corpus", {runargs = {"-runs=0", corpus}})
+            end
         target_end()
     end
 end

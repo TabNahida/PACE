@@ -716,6 +716,14 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
         {
             co_return result_access::fail<Report, void>(reason, "TCP write_all");
         }
+        // Readiness may have queued the write before close() cancels the socket's waits.
+        if (!is_open())
+        {
+            co_return result_access::fail<Report, void>(
+                std::make_error_code(std::errc::operation_canceled),
+                "TCP write_all"
+            );
+        }
         budget = write_quantum;
     }
 }

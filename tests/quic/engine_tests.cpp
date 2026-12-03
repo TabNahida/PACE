@@ -2,6 +2,7 @@
 #include <pace/quic/testing.hpp>
 #include <pace/runtime.hpp>
 #if defined(PACE_HAS_HTTP3) && defined(PACE_HAS_HTTP_CLIENT)
+#include <pace/http/router.hpp>
 #include <pace/http_client/client.hpp>
 #endif
 #include "quic/driver.hpp"

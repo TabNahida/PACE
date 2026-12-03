@@ -6,6 +6,9 @@ benchmarks/results/**/*.patch -text whitespace=-blank-at-eol
 # WSL runs this script directly from the Windows checkout.
 tests/interop/build_dante.sh text eol=lf
 
+# Go patch context contains tabs after the diff marker and blank context lines.
+tests/interop/bogo-http1-alpn.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+
 # HTTP CONNECT wire seeds include literal CRLF delimiters.
 tests/fuzz/corpus/http_connect/* binary
 

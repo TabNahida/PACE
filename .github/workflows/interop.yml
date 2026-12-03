@@ -356,6 +356,8 @@ jobs:
         run: |
           binaries=build/linux/x86_64/debug
           go run tests/interop/go_tls_peer.go "$binaries/pace_bogo_shim" tests/certs
+          # PACE's TCP server enables 0-RTT only with HTTP/1.1 ALPN.
+          git -C interop-deps/boringssl apply "$PWD/tests/interop/bogo-http1-alpn.patch"
           python3 -m venv "$RUNNER_TEMP/tls-peers"
           "$RUNNER_TEMP/tls-peers/bin/pip" install -r interop-deps/tlsfuzzer/requirements.txt
           "$RUNNER_TEMP/tls-peers/bin/python" tests/interop/native_tls.py "$binaries" \

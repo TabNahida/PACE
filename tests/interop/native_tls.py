@@ -69,7 +69,8 @@ def run_tlsfuzzer(build, checkout):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="directory containing the compiled PACE binaries")
-    parser.add_argument("--bogo", type=Path, help="BoringSSL ssl/test/runner directory")
+    parser.add_argument("--bogo", type=Path,
+                        help="BoringSSL ssl/test/runner directory with tests/interop/bogo-http1-alpn.patch applied")
     parser.add_argument("--tlsfuzzer", type=Path, help="tlsfuzzer checkout; use Python with its requirements installed")
     args = parser.parse_args()
     if not (args.bogo or args.tlsfuzzer):

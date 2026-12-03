@@ -20,8 +20,6 @@
 #ifdef PACE_HAS_HTTP3
 #include "http3/native.hpp"
 #endif
-#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
-#endif
 #endif
 #ifdef PACE_HAS_DOQ
 #include <pace/quic.hpp>
@@ -33,7 +31,7 @@
 #include "dns/transport.hpp"
 #include "dns/wire.hpp"
 #include "support/pace_test.hpp"
-#if (defined(PACE_HAS_DOH) || defined(PACE_HAS_DOQ))
+#if (defined(PACE_HAS_DOH) && defined(PACE_HAS_HTTP3)) || defined(PACE_HAS_DOQ)
 #include "quic/driver.hpp"
 #endif
 

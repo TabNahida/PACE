@@ -1144,15 +1144,26 @@ pace::task<void> tls_driver_client(
     done.arrive();
 }
 
-pace::task<void> tls_abort_server(pace::tcp::listener& listener, const pace::tls::config& config, completion& done)
+pace::task<void> tls_abort_server(
+    pace::tcp::listener& listener,
+    const pace::tls::config& config,
+    pace::channel<bool>& closed,
+    completion& done
+)
 {
-    pace::tls::stream stream(co_await listener.accept(), config);
+    auto tcp = co_await listener.accept();
+    const int small = 4096;
+    require(
+        ::setsockopt(tcp.native_handle(), SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&small), sizeof(small))
+            == 0,
+        "TLS abort small receive buffer"
+    );
+    pace::tls::stream stream(std::move(tcp), config);
     co_await stream.handshake();
     // A client's handshake can finish before the server consumes its Finished
     // message. Confirm server completion before the client deliberately aborts.
     co_await stream.write_all(pace::as_bytes("ready"));
-    // Leave the peer's tiny send buffer blocked while it abandons queued output.
-    co_await listener.context().sleep_for(10ms);
+    require((co_await closed.receive()).value_or(false), "TLS abort client close barrier");
     std::array<char, 16384> input{};
     bool truncated = false;
     try
@@ -1173,6 +1184,7 @@ pace::task<void> tls_abort_client(
     pace::io_context& io,
     pace::tcp::endpoint endpoint,
     const pace::tls::config& config,
+    pace::channel<bool>& closed,
     completion& done
 )
 {
@@ -1198,25 +1210,35 @@ pace::task<void> tls_abort_client(
     require(std::string_view(ready.data(), ready.size()) == "ready", "TLS abort handshake barrier");
 
     const std::string data(1024 * 1024, 'x');
-    bool cancelled = false;
+    pace::channel<bool> writing(io, 1);
+    bool cancelled = false, finished = false;
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
             (void)group.spawn(
                 [&]() -> pace::task<void>
                 {
+                    require(writing.try_send(true) == pace::send_status::sent, "signal TLS writer start");
                     try
                     {
                         co_await stream.write_all(pace::as_bytes(data));
                     }
                     catch (const std::system_error& error)
                     {
-                        cancelled = error.code() == std::errc::operation_canceled;
+                        if (error.code() != std::errc::operation_canceled)
+                        {
+                            throw;
+                        }
+                        cancelled = true;
                     }
+                    finished = true;
                 }
             );
-            co_await io.sleep_for(2ms);
+            // The writer runs until the socket backpressures it. The peer reads only after close.
+            require((co_await writing.receive()).value_or(false), "TLS abort writer start barrier");
+            CHECK_FALSE(finished);
             stream.close();
+            require(closed.try_send(true) == pace::send_status::sent, "release TLS peer to observe truncation");
             co_await group.join();
         }
     );
@@ -1347,8 +1369,9 @@ void tls_driver_abandonment(const tls_configs& configs)
     pace::io_context abort_io;
     pace::tcp::listener abort_listener(abort_io, {"127.0.0.1", 0});
     completion abort_done{abort_io};
-    abort_io.spawn(tls_abort_server(abort_listener, server_config, abort_done));
-    abort_io.spawn(tls_abort_client(abort_io, abort_listener.local_endpoint(), client_config, abort_done));
+    pace::channel<bool> closed(abort_io, 1);
+    abort_io.spawn(tls_abort_server(abort_listener, server_config, closed, abort_done));
+    abort_io.spawn(tls_abort_client(abort_io, abort_listener.local_endpoint(), client_config, closed, abort_done));
     abort_io.run();
     require(abort_done.count == 2, "TLS protocol driver abandonment test incomplete");
 }

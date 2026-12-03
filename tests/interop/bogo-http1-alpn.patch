@@ -1,0 +1,49 @@
+--- a/ssl/test/runner/tls13_tests.go
++++ b/ssl/test/runner/tls13_tests.go
+@@ -632,13 +632,19 @@
+ 		config: Config{
+ 			MaxVersion: VersionTLS13,
+ 			MinVersion: VersionTLS13,
++			NextProtos: []string{"http/1.1"},
+ 		},
+ 		messageCount:  2,
+ 		resumeSession: true,
+ 		earlyData:     true,
+ 		flags: []string{
++			"-select-alpn", "http/1.1",
+ 			"-on-initial-expect-early-data-reason", "no_session_offered",
+ 			"-on-resume-expect-early-data-reason", "accept",
++		},
++		expectations: connectionExpectations{
++			nextProto:     "http/1.1",
++			nextProtoType: alpn,
+ 		},
+ 	})
+ 
+--- a/ssl/test/runner/ech_tests.go
++++ b/ssl/test/runner/ech_tests.go
+@@ -821,7 +821,7 @@
+ 		// TODO(crbug.com/381113363): Enable these tests for DTLS once we
+ 		// support early data in DTLS 1.3.
+ 		if protocol != dtls {
+-			testCases = append(testCases, testCase{
++			acceptEarly := testCase{
+ 				testType: serverTest,
+ 				protocol: protocol,
+ 				name:     prefix + "ECH-Server-EarlyData",
+@@ -840,7 +840,14 @@
+ 				expectations: connectionExpectations{
+ 					echAccepted: true,
+ 				},
+-			})
++			}
++			if protocol == tls {
++				acceptEarly.config.NextProtos = []string{"http/1.1"}
++				acceptEarly.flags = append(acceptEarly.flags, "-select-alpn", "http/1.1")
++				acceptEarly.expectations.nextProto = "http/1.1"
++				acceptEarly.expectations.nextProtoType = alpn
++			}
++			testCases = append(testCases, acceptEarly)
+ 			testCases = append(testCases, testCase{
+ 				testType: serverTest,
+ 				protocol: protocol,

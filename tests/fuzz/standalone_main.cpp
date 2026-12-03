@@ -22,6 +22,9 @@ namespace
 {
 void replay(const std::filesystem::path& file)
 {
+    const auto name = file.u8string();
+    std::fprintf(stderr, "replaying %s\n", reinterpret_cast<const char*>(name.c_str()));
+    std::fflush(stderr);
     std::ifstream input(file, std::ios::binary);
     const std::vector<char> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     LLVMFuzzerTestOneInput(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
