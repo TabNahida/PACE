@@ -7,6 +7,27 @@ the same HTTP workloads, measured on the PACE 0.5.0 release source on local Linu
 Plus, GCC 13.3.0) on 3 November 2026. nginx is compared on HTTP only; the transport-level comparison with Asio and
 libuv is [TCP echo](tcp.md).
 
+## December 2026 gateway CPU follow-up
+
+In the uncached proxy workload, combining the final HTTP/1 head and buffered body brought the frontend from
+three sends per request to two. The proxy also avoids temporary allocations for common keep-alive and upstream
+selection paths. Compared with the development parent, the candidate cut median frontend CPU per request from
+64.17 to 58.54 µs at one epoll worker and from 57.71 to 52.08 µs at four in the paired screen.
+
+Five-trial medians from a separate rotation with rebuilt v0.6.1 and nginx use the same PACE origins and
+load generator throughout. All 9.6 million timed responses passed validation.
+
+| Uncached proxy requests/s | PACE epoll | v0.6.1 epoll | PACE io_uring | v0.6.1 io_uring | nginx (epoll sweep) |
+|:--|--:|--:|--:|--:|--:|
+| 1 worker | 17,237 | 17,735 | 26,829 | 19,628 | 30,854 |
+| 4 workers | 57,670 | 54,481 | 79,253 | 71,815 | 87,537 |
+
+The epoll candidate still spent 58.00 and 53.81 µs of frontend CPU per request, against 56.44 and 49.06 µs for
+v0.6.1. Trial ranges overlap, and parity at both epoll worker counts remains unconfirmed.
+Every PACE frontend and origin reports its serving contexts' effective backends. The runner marks CPU and memory
+invalid when frontend process snapshots are incomplete or process identities change.
+[Raw trials, call counts and profiles](../../benchmarks/results/gateway-cpu-2026-12/README.md).
+
 ## December 2026 reverse proxy rerun
 
 The PACE 1.0 development build and nginx 1.26.3 completed all 120 trials in the baseline runner's

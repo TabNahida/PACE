@@ -1,0 +1,44 @@
+{
+  "binaries": {
+    "parent": {
+      "path": "~/pace-bench/p9-7-parent/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "7a5539f3c7dc72f68aa6a11ca8c4df36e2e2d4d8e4b2436757dc417bb470f536"
+    },
+    "release": {
+      "path": "~/pace-bench/p9-7-release/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "fbdabb4f4bda59e7094306314953bec95f2f41b2bb9da1bf8c0293fc0c9e7703"
+    },
+    "coalesce": {
+      "path": "~/pace-bench/p9-7-candidate/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway-coalesce",
+      "sha256": "b561975821337e4ba8be23128c0b3b64e4e8d312b44271aab6183822bb5976d9"
+    },
+    "candidate": {
+      "path": "~/pace-bench/p9-7-candidate/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "9c032ac1a67d4f121468b6d46c168bdcab047341aede79641e1033b2aad25ddc"
+    },
+    "origin": {
+      "path": "~/pace-bench/p9-7-parent/build/releasedbg/linux/x86_64/releasedbg/pace_http_gateway",
+      "sha256": "7a5539f3c7dc72f68aa6a11ca8c4df36e2e2d4d8e4b2436757dc417bb470f536"
+    },
+    "load": {
+      "path": "~/pace-bench/p9-7-parent/build/releasedbg/linux/x86_64/releasedbg/pace_http_load",
+      "sha256": "5ffde5ae08331941307bab31445223b6699221d9d0cae08e1c4cb8ced02e44a9"
+    }
+  },
+  "perf": "perf version 6.12.118",
+  "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+  "workload": {
+    "workers": [
+      1,
+      4
+    ],
+    "backend": "epoll",
+    "iterations": 2500,
+    "stat_repeats": 3,
+    "bytes": 4096,
+    "connections": 32,
+    "warmup": 200,
+    "timeout": 120
+  },
+  "calls_library_sha256": "cdb831c096267cc1e0b4cde5989b4e73a2246b3d05d4226e78d6d8d495ed0310"
+}

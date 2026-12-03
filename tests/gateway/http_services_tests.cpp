@@ -2,6 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/content_hash.hpp"
+#include "http/body_writer.hpp"
 #include "support/pace_test.hpp"
 
 #include <atomic>
@@ -517,6 +518,39 @@ pace::task<void> proxy_test(
             (void)co_await long_request;
         }
     );
+    {
+        // The HTTP/1 adapter can accept the final buffered reply in one operation.
+        const auto route = proxy.as_handler();
+        auto request = ::request("/api/wire");
+        const auto* stream = h::select_stream(route, request);
+        require(stream, "reverse proxy stream handler");
+        const h::header_map trailers;
+        h::body_reader reader{[]() -> pace::task<std::string> { co_return std::string{}; }, trailers};
+        h::body_writer writer{
+            [](h::response, std::optional<std::size_t>) -> pace::task<void>
+            {
+                throw std::logic_error("buffered reply sent a separate head");
+                co_return;
+            },
+            [](std::string_view) -> pace::task<void>
+            {
+                throw std::logic_error("buffered reply sent a separate body");
+                co_return;
+            }
+        };
+        unsigned writes = 0;
+        h::body_writer_access::buffered_sender(writer) = [&](h::response reply) -> pace::task<void>
+        {
+            ++writes;
+            require(
+                reply.status == 200 && reply.body.size() == 8 && !reply.chunked && reply.trailers.empty(),
+                "complete buffered proxy reply"
+            );
+            co_return;
+        };
+        co_await (*stream)(std::move(request), reader, writer);
+        require(writes == 1, "one buffered send");
+    }
     // HEAD must preserve the upstream representation size without leaking body
     // bytes into the next response on the downstream persistent connection.
     pace::tcp::listener gateway(io, {"127.0.0.1", 0});

@@ -1,0 +1,2 @@
+[ perf record: Woken up 258 times to write data ]
+[ perf record: Captured and wrote 71.006 MB build/profile/final-profile/candidate-4-record-0.data (8782 samples) ]

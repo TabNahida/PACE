@@ -3,6 +3,7 @@
 #include <pace/runtime/operation.hpp>
 #include "gateway/content_hash.hpp"
 #include "gateway/upstream.hpp"
+#include "http/body_writer.hpp"
 #include "http/url.hpp"
 #include "http1/upgrade.hpp"
 #include "runtime/random_bytes.hpp"
@@ -55,19 +56,25 @@ std::string_view trim(std::string_view s)
     return s;
 }
 
-std::vector<std::string> tokens(std::string_view s)
+template <class Visit>
+void visit_tokens(std::string_view s, Visit visit)
 {
-    std::vector<std::string> result;
     while (!s.empty())
     {
         const auto comma = s.find(',');
-        result.push_back(lower(trim(s.substr(0, comma))));
+        visit(trim(s.substr(0, comma)));
         if (comma == std::string_view::npos)
         {
             break;
         }
         s.remove_prefix(comma + 1);
     }
+}
+
+std::vector<std::string> tokens(std::string_view s)
+{
+    std::vector<std::string> result;
+    visit_tokens(s, [&](std::string_view token) { result.push_back(lower(token)); });
     return result;
 }
 
@@ -996,8 +1003,17 @@ void strip_headers(header_map& headers, bool outgoing_request)
     {
         if (iequals(f.name, "Connection"))
         {
-            auto more = tokens(f.value);
-            named.insert(named.end(), more.begin(), more.end());
+            visit_tokens(
+                f.value,
+                [&](std::string_view token)
+                {
+                    // Keep-Alive is already stripped below.
+                    if (!iequals(token, "keep-alive"))
+                    {
+                        named.emplace_back(token);
+                    }
+                }
+            );
         }
     }
     headers.erase_if(
@@ -1062,7 +1078,7 @@ bool wants_upgrade(const request& req)
 {
     const bool http1 = req.version == "HTTP/1.1";
     return (req.method == "CONNECT" && !req.connect_protocol.empty())
-           || (http1 && has_connection_upgrade(req.headers) && !req.header("Upgrade").empty());
+           || (http1 && !req.header("Upgrade").empty() && has_connection_upgrade(req.headers));
 }
 
 struct upgrade_request
@@ -1953,7 +1969,7 @@ struct reverse_proxy::implementation
         {
             const auto n = (worker.cursor + i) % upstreams.size();
             auto& state = worker.upstreams[n];
-            if (tried[n] || state.failed_until > now || state.active >= options.max_connections
+            if ((!tried.empty() && tried[n]) || state.failed_until > now || state.active >= options.max_connections
                 || (upgrade && options.max_tunnels && state.tunnels >= *options.max_tunnels))
             {
                 continue;
@@ -2053,8 +2069,8 @@ struct reverse_proxy::implementation
         const bool extended = !req.connect_protocol.empty();
         std::shared_ptr<upstream_session> initial;
 #endif
-        std::vector<bool> tried(self->upstreams.size());
-        std::vector<bool> deferred(self->upstreams.size());
+        std::vector<bool> tried;
+        std::vector<bool> deferred;
         for (bool allow_wait : {false, true})
         {
             for (;;)
@@ -2097,6 +2113,11 @@ struct reverse_proxy::implementation
                             co_return acquisition_failed(expires);
                         }
                         active.reset();
+                        if (tried.empty())
+                        {
+                            tried.resize(self->upstreams.size());
+                            deferred.resize(self->upstreams.size());
+                        }
                         tried[chosen] = true;
                         deferred[chosen] = allow_wait || !state.multiplex.can_wait_for_credit();
                         continue;
@@ -2415,6 +2436,12 @@ struct reverse_proxy::implementation
             co_await serve(std::move(self), std::move(req), buffer_request ? nullptr : &reader, &writer, &committed);
         if (!committed)
         {
+            if (auto& send = body_writer_access::buffered_sender(writer); send && reply.trailers.empty())
+            {
+                reply.chunked = false;
+                co_await send(std::move(reply));
+                co_return;
+            }
             auto body = std::exchange(reply.body, {});
             auto trailers = std::exchange(reply.trailers, {});
             reply.chunked = false;

@@ -2,6 +2,7 @@
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include "gateway/listener.hpp"
+#include "http/body_writer.hpp"
 #include "http/request_transport.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
@@ -1584,30 +1585,33 @@ task<bool> serve_stream(
     bool finished = false;
     std::size_t informational = 0;
     header_map trailers;
-    body_writer writer{
-        [&](response metadata, std::optional<std::size_t> bytes) -> task<void>
+    auto start = [&](response metadata, std::optional<std::size_t> bytes, bool complete) -> task<void>
+    {
+        if (committed)
         {
-            if (committed)
-            {
-                throw std::logic_error("streamed response already started");
-            }
-            if (bounds.max_streamed_body_bytes && bytes > bounds.max_streamed_body_bytes)
-            {
-                throw std::invalid_argument("streamed response body limit");
-            }
-            write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
-            const bool rejects_input = metadata.status >= 400 && !cursor.finished();
-            keep_alive = keep_alive && !metadata.close && !rejects_input && (bytes || !http10);
-            chunked = !bytes && !http10;
-            auto encoded = encode_response(metadata, keep_alive, head, http10, bytes, !bytes);
-            fixed_length = bytes.has_value();
-            remaining = bytes ? bytes : bounds.max_streamed_body_bytes;
-            suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
-            write_deadline.check();
-            committed = true;
-            co_await stream.write_all(pace::as_bytes(encoded));
-            write_deadline.check();
-        },
+            throw std::logic_error("streamed response already started");
+        }
+        if (bounds.max_streamed_body_bytes && bytes > bounds.max_streamed_body_bytes)
+        {
+            throw std::invalid_argument("streamed response body limit");
+        }
+        write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
+        const bool rejects_input = metadata.status >= 400 && !cursor.finished();
+        keep_alive = keep_alive && !metadata.close && !rejects_input && (bytes || !http10);
+        chunked = !bytes && !http10;
+        auto encoded = encode_response(metadata, keep_alive, head, http10, complete ? std::nullopt : bytes, !bytes);
+        fixed_length = bytes.has_value();
+        remaining = complete ? std::optional<std::size_t>{0} : bytes ? bytes : bounds.max_streamed_body_bytes;
+        suppress = head || metadata.status == 204 || metadata.status == 205 || metadata.status == 304;
+        write_deadline.check();
+        committed = true;
+        finished = complete;
+        co_await stream.write_all(pace::as_bytes(encoded));
+        write_deadline.check();
+    };
+    body_writer writer{
+        [&start](response metadata, std::optional<std::size_t> bytes)
+        { return start(std::move(metadata), bytes, false); },
         [&](std::string_view bytes) -> task<void>
         {
             if (!committed || raw || finished || (remaining && bytes.size() > *remaining))
@@ -1698,6 +1702,11 @@ task<bool> serve_stream(
             encoded += "\r\n";
             co_await stream.write_all(pace::as_bytes(encoded));
         }
+    };
+    body_writer_access::buffered_sender(writer) = [&start](response metadata)
+    {
+        const auto bytes = metadata.body.size();
+        return start(std::move(metadata), bytes, true);
     };
     auto work = handle(std::move(incoming.message), reader, writer);
     if (write_stop)

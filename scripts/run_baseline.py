@@ -65,14 +65,14 @@ class Baseline:
             raise Skip(f"{script} does not exist in the measured source tree")
         return script
 
-    def run(self, command, timeout=300):
+    def run(self, command, timeout=300, environment=None):
         result = subprocess.run([str(part) for part in command], cwd=self.source, text=True, capture_output=True,
-                                timeout=timeout)
+                                timeout=timeout, env={**os.environ, **environment} if environment else None)
         if result.returncode:
             raise RuntimeError(f"{' '.join(map(str, command))} exited {result.returncode}:\n{result.stderr.strip()}")
         return result.stdout
 
-    def trials(self, suite, binary, workloads, metrics, parse=json.loads):
+    def trials(self, suite, binary, workloads, metrics, parse=json.loads, environment=None):
         """Run each workload `repeats` times, rotating workload order, and keep every raw record."""
         records = {name: [] for name, _ in workloads}
         path = self.raw / f"{suite}.jsonl"
@@ -80,21 +80,26 @@ class Baseline:
             for trial in range(self.repeats):
                 order = workloads if trial % 2 == 0 else list(reversed(workloads))
                 for name, arguments in order:
-                    output = self.run([binary, *arguments])
+                    output = self.run([binary, *arguments], environment=environment)
                     for record in parse(output):
                         if not record.get("validated", True) in (True, "true", "1", 1):
                             raise ValueError(f"{suite}/{name} trial {trial} did not validate: {record}")
                         records[name].append(record)
-                        raw.write(json.dumps({"workload": name, "trial": trial, "arguments": arguments,
-                                              "record": record}) + "\n")
+                        entry = {"workload": name, "trial": trial, "arguments": arguments, "record": record}
+                        if environment:
+                            entry["environment"] = environment
+                        raw.write(json.dumps(entry) + "\n")
         for name, _ in workloads:
             for metric in metrics:
                 values = [float(record[metric]) for record in records[name] if metric in record]
                 if values:
                     self.summary_rows.append((suite, name, metric, statistics.median(values), min(values),
                                               max(values), len(values)))
-        return {"binary": str(binary), "binary_sha256": sha256(binary), "raw": str(path.relative_to(self.output)),
-                "workloads": dict(workloads)}
+        result = {"binary": str(binary), "binary_sha256": sha256(binary), "raw": str(path.relative_to(self.output)),
+                  "workloads": dict(workloads)}
+        if environment:
+            result["environment"] = environment
+        return result
 
     # -- suites ------------------------------------------------------------------------------------------------
 
@@ -201,6 +206,10 @@ class Baseline:
         return self.trials("http-close", self.binary("pace_http_close_probe"), workloads,
                            ("request_ms", "after_response_written_ms"), parse=parse_csv)
 
+    def quic_environment(self):
+        return {"PACE_IO_BACKEND": "epoll" if LINUX else "kqueue", "PACE_QUIC_UDP": "offload",
+                "PACE_URING_MODE": "completion"}
+
     def quic_transport(self):
         if not (LINUX or sys.platform == "darwin"):
             raise Skip("pace_quic_transport is built only on Linux and macOS")
@@ -215,7 +224,8 @@ class Baseline:
 
         workloads = [("bulk 32 MiB / 16 KiB writes", ("bulk",)), ("latency 64 B request", ("latency",))]
         return self.trials("quic-transport", binary, workloads,
-                           ("goodput_mib_s", "rtt_p50_us", "rtt_p99_us", "peak_rss_kib"), parse)
+                           ("goodput_mib_s", "rtt_p50_us", "rtt_p99_us", "peak_rss_kib"), parse,
+                           environment=self.quic_environment())
 
     def http_gateway(self):
         if not LINUX:

@@ -15,6 +15,11 @@
 - Bound queued QUIC 1-RTT packets to 12,000 bytes per path during UDP stalls, check congestion against
   the protected size including ACKs, and limit PTO exemptions to the selected probes.
 - Enable the QUIC transport benchmark on macOS and run the HTTP gateway benchmark from exported source trees.
+- Send buffered HTTP/1 proxy replies without trailers in one write, after forwarding any informational heads.
+  Avoid temporary allocations in the usual keep-alive and upstream-selection paths.
+- Validate the backend of every PACE gateway benchmark worker and discard CPU and memory measurements when a
+  frontend process snapshot is incomplete or changes. Scope revision and source hashes to the measured checkout,
+  and record the QUIC baseline probe's transport settings.
 
 - Use Linux io_uring socket completions for TCP and UDP, with multishot accepts where supported, operation-level readiness fallback, and epoll when ring setup fails.
 - Use overlapped socket I/O on the Windows IOCP backend. Complete cancellations before releasing socket buffers.

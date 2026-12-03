@@ -25,22 +25,112 @@ with mock.patch.dict(sys.modules, {"run_benchmarks": RUNNER}):
 GATEWAY_SPEC = importlib.util.spec_from_file_location("pace_gateway_runner", RUNNER_PATH.with_name("run_gateway_benchmarks.py"))
 GATEWAY = importlib.util.module_from_spec(GATEWAY_SPEC)
 GATEWAY_SPEC.loader.exec_module(GATEWAY)
+BASELINE_SPEC = importlib.util.spec_from_file_location("pace_baseline_runner", RUNNER_PATH.with_name("run_baseline.py"))
+BASELINE = importlib.util.module_from_spec(BASELINE_SPEC)
+BASELINE_SPEC.loader.exec_module(BASELINE)
 
 
 class GatewaySourceRevisionTests(unittest.TestCase):
-    def test_records_the_commit_in_a_checkout(self):
-        command = ["git", "rev-parse", "HEAD"]
-        with mock.patch.object(GATEWAY.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0, "abcd\n")):
-            self.assertEqual(GATEWAY.source_revision(), "abcd")
+    def test_records_the_commit_at_the_requested_root(self):
+        root = Path("/checkout").resolve()
+        with mock.patch.object(GATEWAY.subprocess, "check_output", side_effect=[str(root) + "\n", "abcd\n"]) as git:
+            self.assertEqual(GATEWAY.source_revision(root), "abcd")
+        self.assertEqual([call.kwargs["cwd"] for call in git.call_args_list], [root, root])
 
-    def test_accepts_an_exported_tree(self):
-        command = ["git", "rev-parse", "HEAD"]
-        with mock.patch.object(GATEWAY.subprocess, "run", return_value=subprocess.CompletedProcess(command, 128, "")):
-            self.assertIsNone(GATEWAY.source_revision())
+    def test_does_not_attribute_a_nested_source_export_to_its_enclosing_checkout(self):
+        root = Path("/checkout").resolve()
+        with mock.patch.object(GATEWAY.subprocess, "check_output", return_value=str(root)) as git:
+            self.assertIsNone(GATEWAY.source_revision(root / "export"))
+            self.assertEqual(git.call_count, 1)
 
-    def test_accepts_an_archive_without_git_installed(self):
-        with mock.patch.object(GATEWAY.subprocess, "run", side_effect=FileNotFoundError):
-            self.assertIsNone(GATEWAY.source_revision())
+    def test_accepts_a_tree_without_git_metadata_or_git_itself(self):
+        for failure in (FileNotFoundError(), subprocess.CalledProcessError(128, "git")):
+            with self.subTest(failure=failure), mock.patch.object(GATEWAY.subprocess, "check_output", side_effect=failure):
+                self.assertIsNone(GATEWAY.source_revision(Path("/export")))
+
+    def test_hashes_are_relative_to_the_same_source_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            source = root / "src" / "sample.cpp"
+            source.write_text("int main() {}\n")
+            self.assertEqual(GATEWAY.source_hashes(root), {"src/sample.cpp": GATEWAY.digest(source)})
+
+
+class GatewayWorkerBackendTests(unittest.TestCase):
+    def test_requires_a_report_from_every_worker(self):
+        self.assertEqual(GATEWAY.validate_worker_backends("workers io_uring io_uring\n", "io_uring", 2),
+                         ["io_uring", "io_uring"])
+        for line in ("workers io_uring epoll", "workers epoll io_uring", "workers io_uring", "io_uring", "",
+                     "workers io_uring io_uring io_uring"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "2 serving workers"):
+                GATEWAY.validate_worker_backends(line, "io_uring", 2)
+
+
+class GatewayResourcesTests(unittest.TestCase):
+    @staticmethod
+    def process(start, cpu, reaped=0, memory=1024):
+        return {"start_ticks": start, "cpu_ticks": cpu, "reaped_cpu_ticks": reaped, "high_water_rss_bytes": memory}
+
+    def test_stable_processes_produce_timed_cpu_and_peak_memory(self):
+        before = {10: self.process(4, 2), 11: self.process(5, 3)}
+        after = {10: self.process(4, 3), 11: self.process(5, 7)}
+        row = GATEWAY.resource_delta(before, after, 10, 2)
+        self.assertTrue(row["resource_measurement"]["valid"])
+        self.assertEqual(row["server_cpu_seconds"], 5 / row["resource_measurement"]["clock_ticks_per_second"])
+        self.assertEqual(row["server_process_high_water_rss_bytes"], 2048)
+
+    def test_invalidates_replacement_disappearance_reset_and_incomplete_snapshot(self):
+        before = {10: self.process(4, 2), 11: self.process(5, 3)}
+        for after in ({11: self.process(5, 7)}, {10: self.process(4, 3)},
+                      {10: self.process(4, 3), 12: self.process(6, 7)},
+                      {10: self.process(4, 3), 11: self.process(6, 7)},
+                      {10: self.process(4, 3, reaped=1), 11: self.process(5, 7)},
+                      {10: self.process(4, 1), 11: self.process(5, 7)},
+                      {10: self.process(4, 3), 11: self.process(5, 7, memory=None)}):
+            with self.subTest(after=after):
+                row = GATEWAY.resource_delta(before, after, 10, 2)
+                self.assertFalse(row["resource_measurement"]["valid"])
+                self.assertIsNone(row["server_cpu_seconds"])
+                self.assertIsNone(row["server_process_high_water_rss_bytes"])
+                self.assertIsNone(GATEWAY.summarize_metric([row], "server_cpu_seconds"))
+
+    def test_reads_start_and_reaped_ticks_for_the_frontend_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            for pid, session, seen in ((10, 10, True), (11, 10, False), (12, 12, True)):
+                entry = proc / str(pid)
+                entry.mkdir()
+                fields = ["0"] * 20
+                fields[0], fields[3], fields[11:15], fields[19] = "S", str(session), ["2", "3", "4", "5"], "6"
+                (entry / "stat").write_text(f"{pid} (a ) tricky name) " + " ".join(fields) + "\n")
+                if seen:
+                    (entry / "status").write_text("VmHWM: 1 kB\n")
+            self.assertEqual(GATEWAY.resources(10, proc),
+                             {10: self.process(6, 5, 9), 11: self.process(6, 5, 9, None)})
+
+
+class QuicBenchmarkEnvironmentTests(unittest.TestCase):
+    def test_raw_records_and_manifest_capture_the_explicit_quic_probe_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = BASELINE.Baseline(SimpleNamespace(source=root, build_dir=root, output=root / "output",
+                                                       repeats=1, label="test", quick=True))
+            binary = root / "pace_quic_transport"
+            binary.touch()
+            with mock.patch.object(BASELINE, "LINUX", True), \
+                 mock.patch.object(BASELINE.os, "environ", {"PACE_QUIC_UDP": "single", "PACE_IO_BACKEND": "io_uring",
+                                                           "PACE_URING_MODE": "multishot"}), \
+                 mock.patch.object(BASELINE.subprocess, "run", return_value=SimpleNamespace(
+                     returncode=0, stdout="42,1024\n")) as run:
+                runner.raw.mkdir(parents=True)
+                suite = runner.quic_transport()
+            expected = {"PACE_QUIC_UDP": "offload", "PACE_IO_BACKEND": "epoll", "PACE_URING_MODE": "completion"}
+            self.assertEqual(suite["environment"], expected)
+            records = [json.loads(line) for line in (runner.output / suite["raw"]).read_text().splitlines()]
+            self.assertEqual(len(records), 2)
+            self.assertEqual([record["environment"] for record in records], [expected, expected])
+            self.assertEqual([call.kwargs["env"] for call in run.call_args_list], [expected, expected])
 
 
 class BenchmarkRecordValidationTests(unittest.TestCase):

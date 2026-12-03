@@ -26,6 +26,9 @@ RATE_METRICS = ("requests_per_second", "p50_us", "p99_us")
 
 
 class LinuxIO(Baseline):
+    def quic_environment(self):
+        return {key: os.environ[key] for key in ("PACE_IO_BACKEND", "PACE_QUIC_UDP", "PACE_URING_MODE")}
+
     def http_gateway(self):
         # One historical proxy workload keeps a paired run short enough to repeat.
         args = SimpleNamespace(pace=str(self.binary("pace_http_gateway")), nginx="/usr/sbin/nginx",

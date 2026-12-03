@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Local Linux, rotating PACE epoll/io_uring vs nginx HTTP workloads; raw validated trials."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import selectors
 import signal
 import socket
 import statistics
@@ -33,24 +35,53 @@ def wait_listening(process, number):
     raise TimeoutError("server startup")
 
 
-def resources(pid):
-    pending, visited = [pid], set()
-    cpu, memory = 0, 0
-    while pending:
-        child = pending.pop()
-        if child in visited:
+def resources(session, proc=Path("/proc")):
+    # Each frontend starts a new session. Include its workers even if an intermediate
+    # parent exits, and distinguish reused PIDs using the process start time.
+    processes = {}
+    for root in proc.iterdir():
+        if not root.name.isdecimal():
             continue
-        visited.add(child)
-        root = Path(f"/proc/{child}")
         try:
-            pending.extend(map(int, (root / "task" / str(child) / "children").read_text().split()))
-            fields = (root / "stat").read_text().rsplit(") ", 1)[1].split()
-            cpu += int(fields[11]) + int(fields[12])
+            fields = (root / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if int(fields[3]) != session:
+            continue
+        try:
             status = (root / "status").read_text().splitlines()
-            memory += next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmHWM:"))
+            memory = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmHWM:"))
         except (OSError, StopIteration):
-            pass
-    return {"cpu_seconds": cpu / os.sysconf("SC_CLK_TCK"), "sum_process_high_water_rss_bytes": memory}
+            memory = None
+        processes[int(root.name)] = {
+            "start_ticks": int(fields[19]),
+            "cpu_ticks": int(fields[11]) + int(fields[12]),
+            "reaped_cpu_ticks": int(fields[13]) + int(fields[14]),
+            "high_water_rss_bytes": memory,
+        }
+    return processes
+
+
+def resource_delta(before, after, frontend, minimum_processes):
+    measurement = {"valid": False, "before": before, "after": after, "clock_ticks_per_second": os.sysconf("SC_CLK_TCK")}
+    values = {"resource_measurement": measurement, "server_cpu_seconds": None,
+              "server_process_high_water_rss_bytes": None}
+    if frontend not in before or frontend not in after or min(len(before), len(after)) < minimum_processes:
+        measurement["reason"] = "missing frontend or workers"
+    elif before.keys() != after.keys() or any(before[pid]["start_ticks"] != row["start_ticks"]
+                                               for pid, row in after.items()):
+        measurement["reason"] = "frontend process set changed"
+    elif any(row["high_water_rss_bytes"] is None for snapshot in (before, after) for row in snapshot.values()):
+        measurement["reason"] = "incomplete frontend process snapshot"
+    elif any(row["cpu_ticks"] < before[pid]["cpu_ticks"] or row["reaped_cpu_ticks"] != before[pid]["reaped_cpu_ticks"]
+             for pid, row in after.items()):
+        measurement["reason"] = "frontend counters reset or a child was reaped"
+    else:
+        measurement["valid"] = True
+        ticks = sum(row["cpu_ticks"] - before[pid]["cpu_ticks"] for pid, row in after.items())
+        values["server_cpu_seconds"] = ticks / measurement["clock_ticks_per_second"]
+        values["server_process_high_water_rss_bytes"] = sum(row["high_water_rss_bytes"] for row in after.values())
+    return values
 
 
 def host_snapshot():
@@ -62,12 +93,42 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def source_revision():
+def source_revision(source):
     try:
-        result = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
-    except FileNotFoundError:
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=source, text=True,
+                                      stderr=subprocess.DEVNULL).strip()
+        if Path(top).resolve() != source:
+            return None
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
         return None
-    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def source_hashes(source):
+    return {str(path.relative_to(source)): digest(path)
+            for root in ("src", "include", "benchmarks", "xmake") for path in sorted((source / root).rglob("*"))
+            if path.suffix in (".cpp", ".hpp", ".lua")}
+
+
+def validate_worker_backends(line, requested, workers):
+    fields = line.split()
+    if fields != ["workers", *([requested] * workers)]:
+        raise ValueError(f"expected {workers} serving workers on {requested}; got {line.strip()!r}")
+    return fields[1:]
+
+
+def wait_worker_backends(process, log_path, requested, workers):
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        if process.poll() is not None:
+            raise RuntimeError(f"server exited: {process.args}")
+        with log_path.open() as log:
+            line = log.readline()
+        if line.endswith("\n"):
+            return validate_worker_backends(line, requested, workers)
+        time.sleep(.02)
+    raise TimeoutError("serving worker backend report")
 
 
 def nginx_config(directory, listen, workers, scenario, upstreams):
@@ -112,12 +173,14 @@ http {{
     return head + f"    server {{ listen 127.0.0.1:{listen} reuseport; location / {{ {location} }} }}\n}}\n"
 
 
-def run_trial(args, backend, scenario, workers):
+def run_trial(args, backend, scenario, workers, profile=None):
     processes, logs = [], []
+    load = None
     def start(command, directory, env=None):
-        log = open(directory / f"process-{len(logs)}.log", "w+")
+        log = directory / f"process-{len(logs)}.log"
         logs.append(log)
-        p = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        with log.open("w") as output:
+            p = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         processes.append(p)
         return p
     with tempfile.TemporaryDirectory(prefix="pace-gateway-bench-") as temporary:
@@ -125,15 +188,17 @@ def run_trial(args, backend, scenario, workers):
         (directory / "public").mkdir()
         (directory / "public" / "data.bin").write_bytes(b"x" * args.bytes)
         try:
-            origins = []
+            origins, origin_backends = [], []
             if scenario.startswith("proxy"):
                 for _ in range(2):
                     upstream = port()
                     p = start([getattr(args, "origin", None) or args.pace, "origin", str(upstream), "2", "-", "0", str(args.bytes)], directory,
                               dict(os.environ, PACE_IO_BACKEND="epoll"))
+                    origin_backends.append(wait_worker_backends(p, logs[-1], "epoll", 2))
                     wait_listening(p, upstream)
                     origins.append(upstream)
             listen = port()
+            server_backends = None
             if backend == "nginx":
                 conf = directory / "nginx.conf"
                 conf.write_text(nginx_config(directory, listen, workers, scenario, origins))
@@ -143,63 +208,68 @@ def run_trial(args, backend, scenario, workers):
                 mode = "proxy" if origins else "static"
                 resource = ",".join(f"http://127.0.0.1:{n}" for n in origins) if origins else str(directory / "public")
                 capacity = 64 * 1024 * 1024 if scenario.endswith("cached") else 0
+                requested = getattr(args, "baseline_backend", "epoll") if backend == "baseline" else backend
                 p = start([args.baseline if backend == "baseline" else args.pace, mode, str(listen), str(workers), resource, str(capacity), str(args.bytes)], directory,
-                          dict(os.environ, PACE_IO_BACKEND="epoll" if backend == "baseline" else backend))
+                          dict(os.environ, PACE_IO_BACKEND=requested))
+                server_backends = wait_worker_backends(p, logs[-1], requested, workers)
                 config = {"mode": mode, "workers": workers, "cache_bytes": capacity, "upstreams": 2 if origins else 0}
             wait_listening(p, listen)
             load = subprocess.Popen([args.load, str(listen), str(args.connections), str(args.iterations), str(args.warmup), str(args.bytes), "--barrier"],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             # Bound the entire client lifetime, including the warmup/readiness barrier.
-            import selectors
             with selectors.DefaultSelector() as selector:
                 selector.register(load.stdout, selectors.EVENT_READ)
                 if not selector.select(args.timeout):
-                    load.kill(); load.communicate(); raise TimeoutError("warmup")
+                    raise TimeoutError("warmup")
             if load.stdout.readline().strip() != "READY":
                 _, error = load.communicate(timeout=1)
                 raise RuntimeError(f"warmup failed: {error}")
-            host_before = host_snapshot()
-            before = resources(p.pid)
-            try:
+            with profile(p.pid) if profile else nullcontext():
+                host_before = host_snapshot()
+                before = resources(p.pid)
                 output, error = load.communicate("G", timeout=args.timeout)
-            except subprocess.TimeoutExpired:
-                load.kill(); load.communicate(); raise
-            after = resources(p.pid)
-            host_after = host_snapshot()
+                after = resources(p.pid)
+                host_after = host_snapshot()
             if load.returncode:
                 raise RuntimeError(f"load failed: {error}")
             record = json.loads(output)
             if record.get("validated") is not True or record["completed_requests"] != args.connections * args.iterations:
                 raise ValueError("unvalidated/incomplete trial")
-            if backend != "nginx":
-                logs[-1].seek(0)
-                if logs[-1].readline().strip() != ("epoll" if backend == "baseline" else backend):
-                    raise ValueError("requested backend did not execute")
             record.update(host_before=host_before, host_after=host_after, backend=backend, scenario=scenario, workers=workers, server_config=config,
-                          server_cpu_seconds=after["cpu_seconds"] - before["cpu_seconds"],
-                          server_process_high_water_rss_bytes=after["sum_process_high_water_rss_bytes"])
+                          server_worker_backends=server_backends, origin_worker_backends=origin_backends,
+                          **resource_delta(before, after, p.pid, workers + 1 if backend == "nginx" else 1))
             return record
         except Exception:
             for log in logs:
-                log.seek(0)
-                print(log.read()[-4000:], flush=True)
+                print(log.read_text()[-4000:], flush=True)
             raise
         finally:
+            if load is not None and load.poll() is None:
+                load.kill()
+                load.communicate()
             for p in reversed(processes):
                 if p.poll() is None:
                     os.killpg(p.pid, signal.SIGTERM)
                     try: p.wait(timeout=3)
                     except subprocess.TimeoutExpired: os.killpg(p.pid, signal.SIGKILL); p.wait()
-            for log in logs:
-                log.close()
+
+
+def summarize_metric(rows, metric):
+    values = [row[metric] for row in rows if row[metric] is not None]
+    if not values:
+        return None
+    return {"median": statistics.median(values), "min": min(values), "max": max(values), "samples": len(values)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("pace", "nginx", "load"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--baseline", help="Optional alternate PACE binary; runs as baseline with epoll")
+    parser.add_argument("--baseline", help="Optional alternate PACE binary")
+    parser.add_argument("--baseline-backend", default="epoll", choices=("epoll", "io_uring"))
     parser.add_argument("--origin", help="Optional PACE binary hosting the proxy origins")
+    parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1],
+                        help="Source tree used to build --pace (defaults to this script's tree)")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--connections", type=int, default=32)
     parser.add_argument("--iterations", type=int, default=5000)
@@ -211,6 +281,7 @@ def main():
     parser.add_argument("--scenarios", default="static,static_cached,proxy,proxy_cached")
     parser.add_argument("--timeout", type=float, default=120)
     args = parser.parse_args()
+    source = args.source.resolve(strict=True)
     if platform.system() != "Linux": parser.error("performance measurements are Linux-only")
     if not (1 <= args.connections <= 4096 and 1 <= args.iterations <= 1000000 and 0 <= args.warmup <= 100000 and
             1 <= args.bytes <= 16*1024*1024 and 1 <= args.repeats <= 100 and args.timeout > 0): parser.error("invalid workload")
@@ -221,11 +292,11 @@ def main():
     if args.origin: args.origin = str(Path(args.origin).resolve(strict=True))
     for name in ("pace", "nginx", "load"):
         setattr(args, name, str(Path(getattr(args, name)).resolve(strict=True)))
-    result = {"schema": 1, "environment": {"platform": platform.platform(), "cpu": platform.processor(),
+    result = {"schema": 2, "environment": {"platform": platform.platform(), "cpu": platform.processor(),
                "cpuinfo": Path("/proc/cpuinfo").read_text(), "nginx": subprocess.check_output([args.nginx, "-V"], stderr=subprocess.STDOUT, text=True),
-               "source_commit": source_revision(),
+               "source_commit": source_revision(source),
                "compiler": subprocess.check_output(["c++", "--version"], text=True),
-               "source_sha256": {str(p): digest(p) for root in ("src", "include", "benchmarks", "xmake") for p in sorted(Path(root).rglob("*")) if p.suffix in (".cpp", ".hpp", ".lua")},
+               "source_sha256": source_hashes(source),
                "runner_sha256": digest(__file__),
                "binary_sha256": {name: digest(getattr(args, name)) for name in ("pace", "nginx", "load", "baseline", "origin") if getattr(args, name)}},
               "workload": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}, "trials": []}
@@ -246,7 +317,7 @@ def main():
             for backend in backends:
                 rows = [r for r in result["trials"] if (r["scenario"], r["workers"], r["backend"]) == (scenario, worker_count, backend)]
                 summaries.append({"scenario": scenario, "workers": worker_count, "backend": backend,
-                                  **{metric: {"median": statistics.median(r[metric] for r in rows), "min": min(r[metric] for r in rows), "max": max(r[metric] for r in rows)}
+                                  **{metric: summarize_metric(rows, metric)
                                      for metric in ("requests_per_second", "p50_us", "p95_us", "p99_us", "server_cpu_seconds", "server_process_high_water_rss_bytes")}})
     result["summaries"] = summaries
     args.output.write_text(json.dumps(result, indent=2) + "\n")

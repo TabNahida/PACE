@@ -1,0 +1,2 @@
+[ perf record: Woken up 367 times to write data ]
+[ perf record: Captured and wrote 92.008 MB build/profile/epoll-profile/parent-1-record-0.data (11371 samples) ]

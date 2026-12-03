@@ -1,0 +1,2 @@
+[ perf record: Woken up 287 times to write data ]
+[ perf record: Captured and wrote 71.818 MB build/profile/epoll-profile/release-1-record-0.data (8873 samples) ]

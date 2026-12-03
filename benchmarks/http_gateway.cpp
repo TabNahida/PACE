@@ -64,11 +64,32 @@ int main(int argc, char** argv)
         {
             throw std::invalid_argument("unknown gateway mode");
         }
-        pace::io_context probe;
-        std::cout << pace::backend_name(probe.backend()) << std::endl;
         pace::http::limits limits;
         limits.max_requests_per_connection = 10000000;
-        app.run_workers(workers, {"127.0.0.1", port}, limits);
+
+        // Build the same listener-per-context setup as app::run_workers so we can report
+        // the backend of each serving context, including any fallback at construction.
+        pace::runtime pool(workers);
+        std::vector<pace::tcp::listener> listeners;
+        listeners.reserve(workers);
+        pace::tcp::endpoint endpoint{"127.0.0.1", port};
+        for (std::size_t i = 0; i < workers; ++i)
+        {
+            auto& io = pool.context(i);
+            listeners.emplace_back(io, endpoint, pace::tcp::listen_options{.reuse_port = workers > 1});
+            if (endpoint.port == 0)
+            {
+                endpoint.port = listeners.back().local_endpoint().port;
+            }
+            io.spawn(app.serve(listeners.back(), limits));
+        }
+        std::cout << "workers";
+        for (std::size_t i = 0; i < workers; ++i)
+        {
+            std::cout << ' ' << pace::backend_name(pool.context(i).backend());
+        }
+        std::cout << std::endl;
+        pool.run_on_current_thread();
     }
     catch (const std::exception& error)
     {

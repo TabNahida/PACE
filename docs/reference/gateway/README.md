@@ -155,6 +155,8 @@ upstream representation length when supplied. A 204 response has no body framing
 eight informational heads in order before the final response. A 101 still follows the Upgrade path.
 [RFC 9110 §15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)
 
+For a buffered reply without trailers, the HTTP/1 downstream encodes the final head and body into one write.
+
 For a streamed exchange, `timeout` ends at the final response head. After that head, `stream_idle_timeout`
 measures inactivity in both directions and `stream_timeout` bounds the rest of the exchange. If the origin
 stops accepting an upload after returning a complete response, the gateway finishes sending the response and
