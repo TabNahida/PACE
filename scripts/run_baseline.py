@@ -194,13 +194,23 @@ class Baseline:
         if not LINUX:
             raise Skip("pace_quic_transport is built only on Linux")
         binary = self.binary("pace_quic_transport")
-        output = self.run([binary, "--help"], timeout=30)
-        raise Skip(f"no fixed baseline workload defined for pace_quic_transport yet: {output.strip()[:200]}")
+
+        # The probe prints one CSV row: "p50_us,p99_us,peak_rss_kib" for latency, "mib_per_s,peak_rss_kib" for bulk.
+        def parse(output):
+            values = [float(value) for value in output.strip().splitlines()[-1].split(",")]
+            if len(values) == 3:
+                return [{"rtt_p50_us": values[0], "rtt_p99_us": values[1], "peak_rss_kib": values[2]}]
+            return [{"goodput_mib_s": values[0], "peak_rss_kib": values[1]}]
+
+        workloads = [("bulk 32 MiB / 16 KiB writes", ("bulk",)), ("latency 64 B request", ("latency",))]
+        return self.trials("quic-transport", binary, workloads,
+                           ("goodput_mib_s", "rtt_p50_us", "rtt_p99_us", "peak_rss_kib"), parse)
 
     def http_gateway(self):
         if not LINUX:
             raise Skip("the nginx gateway comparison uses pace_http_load, which is built only on Linux")
-        nginx = shutil.which("nginx")
+        # Distribution packages install nginx in sbin, which is often missing from an unprivileged PATH.
+        nginx = shutil.which("nginx") or shutil.which("nginx", path="/usr/sbin:/usr/local/sbin")
         if not nginx:
             raise Skip("nginx is not installed")
         destination = self.output / "http-gateway"
