@@ -4,6 +4,7 @@
 #include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
 #include "tls/handshake_fields.hpp"
+#include "tls/record.hpp"
 
 #include <fstream>
 #include <functional>
@@ -305,4 +306,61 @@ TEST_CASE("a server that rejected ECH accepts a re-encrypted ECH payload in the 
             == alert_description::illegal_parameter
         );
     }
+}
+
+TEST_CASE("a record epoch tests whether a record authenticates without consuming its sequence number")
+{
+    const buffer secret(32, std::byte{7});
+    auto writer = record_protection::tls13(cipher::aes_128_gcm, direction::encrypt, secret);
+    auto reader = record_protection::tls13(cipher::aes_128_gcm, direction::decrypt, secret);
+    const auto first = writer.seal(content_type::application, pace::test::bytes_of(1));
+    const auto second = writer.seal(content_type::application, pace::test::bytes_of(2));
+    auto forged = first;
+    forged.back() ^= std::byte{1};
+    // Failures leave the epoch usable, and a success does not advance it.
+    CHECK_FALSE(reader.authenticates(forged));
+    CHECK_FALSE(reader.authenticates(second));
+    CHECK(reader.authenticates(first));
+    CHECK(reader.open(first).payload == pace::test::bytes_of(1));
+    CHECK_FALSE(reader.authenticates(first));
+    CHECK(reader.open(second).payload == pace::test::bytes_of(2));
+}
+
+TEST_CASE("a server skips thousands of small rejected early records and completes the handshake")
+{
+    auto cc = client_config();
+    auto sc = server_config();
+    cc.alpn = sc.alpn = {"http/1.1"};
+    sc.tickets = std::make_shared<ticket_keys>();
+    sc.max_early_data = cc.max_early_data = 16384;
+    cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+    {
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto flight = client.start();
+        for (int i = 0; i < 5 && !flight.empty(); ++i)
+        {
+            auto reply = server.receive(flight);
+            flight = client.receive(reply.outbound).outbound;
+        }
+        REQUIRE(cc.resume);
+    }
+    sc.max_early_data = 0; // The server now rejects early data and skips it by trial decryption.
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    auto flight = client.start();
+    // One-byte records: 23 bytes each, within the 256 KiB the server skips.
+    for (int i = 0; i < 11000; ++i)
+    {
+        wire::append(flight, client.write_early(pace::test::bytes_of(i)));
+    }
+    auto reply = server.receive(flight);
+    CHECK(reply.early_data.empty());
+    auto finished = client.receive(reply.outbound);
+    REQUIRE(client.connected());
+    CHECK_FALSE(client.early_data_accepted());
+    (void)server.receive(finished.outbound);
+    CHECK(server.connected());
+    CHECK(server.resumed());
+    CHECK(server.receive(client.write(pace::test::bytes_of(9))).application == pace::test::bytes_of(9));
 }

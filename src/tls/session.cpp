@@ -160,7 +160,7 @@ struct session::implementation
     std::string fallback_name;
     buffer first_hello;
     traffic_epoch read{direction::decrypt}, write{direction::encrypt};
-    std::optional<record_protection> early_read, early_write;
+    std::optional<record_protection> early_read, early_write, trial_probe;
     std::uint32_t early_remaining = 0;
     std::uint16_t local_limit, remembered_limit;
 
@@ -525,20 +525,22 @@ struct session::implementation
         {
             if (read.installed())
             {
-                // A discarded early record must not consume a handshake-key sequence number.
-                auto probe = record_protection::tls13(
-                    tls13().cipher_suite(),
-                    direction::decrypt,
-                    tls13().traffic_secret(encryption_level::handshake, direction::decrypt)
-                );
-                try
+                // A discarded early record must not consume a handshake-key sequence number, so a separate epoch
+                // at sequence 0 tells the first handshake-key record from early data. Derive it once.
+                if (!trial_probe)
                 {
-                    probe.open(record);
-                    trial = false;
+                    trial_probe.emplace(
+                        record_protection::tls13(
+                            tls13().cipher_suite(),
+                            direction::decrypt,
+                            tls13().traffic_secret(encryption_level::handshake, direction::decrypt)
+                        )
+                    );
                 }
-                // Not an early record: it belongs to the next epoch.
-                catch (const std::system_error&) // NOLINT(bugprone-empty-catch)
+                if (trial_probe->authenticates(record))
                 {
+                    trial = false;
+                    trial_probe.reset();
                 }
             }
             if (trial)

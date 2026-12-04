@@ -3,6 +3,7 @@
 #include <pace/crypto/primitives.hpp>
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <system_error>
 
@@ -73,6 +74,9 @@ public:
 
     std::vector<std::byte> seal(content_type type, std::span<const std::byte> plaintext, std::size_t padding = 0);
     plaintext_record open(std::span<const std::byte> record);
+    /// Whether `record` authenticates at the current sequence number. Changes nothing, so a server can trial-decrypt
+    /// rejected early data with one epoch (RFC 8446 section 4.2.10).
+    [[nodiscard]] bool authenticates(std::span<const std::byte> record);
     /// True once a TLS 1.3 AES-GCM write epoch is halfway to its confidentiality limit: send KeyUpdate.
     [[nodiscard]] bool needs_rekey() const noexcept;
     [[nodiscard]] bool can_write_before_close(std::size_t records) const noexcept;
@@ -86,6 +90,8 @@ private:
         std::span<const std::byte> iv
     );
     void check_epoch(crypto::direction direction) const;
+    // The AEAD plaintext of `record` at the current sequence number, or empty; changes no state.
+    std::optional<std::vector<std::byte>> unseal(std::span<const std::byte> record);
     friend struct record_test_access;
     record_version version_;
     crypto::direction direction_;

@@ -224,10 +224,8 @@ std::vector<std::byte> record_protection::seal(
     return result;
 }
 
-plaintext_record record_protection::open(std::span<const std::byte> record)
+std::optional<std::vector<std::byte>> record_protection::unseal(std::span<const std::byte> record)
 {
-    check_epoch(crypto::direction::decrypt);
-    failed_ = true;
     const bool tls13 = version_ == record_version::tls13;
     const std::size_t offset = 5 + (explicit_nonce_ ? 8 : 0);
     if (record.size() < offset + 16 || record.size() > offset + 16 + max_plaintext + (tls13 ? 1 : 0)
@@ -235,12 +233,12 @@ plaintext_record record_protection::open(std::span<const std::byte> record)
         || record.size() - 5
                != ((std::to_integer<std::size_t>(record[3]) << 8) | std::to_integer<std::size_t>(record[4])))
     {
-        bad_record();
+        return std::nullopt;
     }
     auto type = static_cast<content_type>(record[0]);
     if ((tls13 && type != content_type::application) || !valid_type(type, version_))
     {
-        bad_record();
+        return std::nullopt;
     }
     auto counter = sequence_bytes(sequence_);
     if (explicit_nonce_)
@@ -252,9 +250,30 @@ plaintext_record record_protection::open(std::span<const std::byte> record)
     std::vector<std::byte> payload(encrypted.begin(), encrypted.end());
     if (!aead_.open(nonce(iv_, counter), tls13 ? record.first(5) : std::span<const std::byte>(aad), payload))
     {
-        bad_record();
+        return std::nullopt;
     }
     payload.resize(payload.size() - 16);
+    return payload;
+}
+
+bool record_protection::authenticates(std::span<const std::byte> record)
+{
+    check_epoch(crypto::direction::decrypt);
+    return unseal(record).has_value();
+}
+
+plaintext_record record_protection::open(std::span<const std::byte> record)
+{
+    check_epoch(crypto::direction::decrypt);
+    failed_ = true;
+    const bool tls13 = version_ == record_version::tls13;
+    auto opened = unseal(record);
+    if (!opened)
+    {
+        bad_record();
+    }
+    auto type = static_cast<content_type>(record[0]);
+    auto& payload = *opened;
     if (tls13)
     {
         while (!payload.empty() && payload.back() == std::byte{0})
