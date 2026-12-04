@@ -331,6 +331,82 @@
   default limits, timeouts and policies that bound each protocol, what is out of scope, secure configuration and
   how PACE is tested. `SECURITY.md` explains how to report a vulnerability privately through GitHub and which
   versions receive fixes. `scripts/check_docs.py` checks `SECURITY.md` and its Chinese page like the README.
+- Fix the findings of the independent pre-1.0 reviews of the QUIC transport and the TLS state machine (see
+  [Independent reviews](docs/explanation/security.md#independent-reviews-10)); each fix has a regression test.
+  - Security: a QUIC listener runs handshakes inside its engine and queues a connection for `accept()` only once its
+    handshake completes, so silent Initials (PING and PADDING) no longer fill the accept queue and lock out new
+    clients, and one slow peer no longer delays the connections behind it. `transport_options::handshake_timeout`
+    now bounds each server handshake from the client's first Initial; a failed or expired handshake never reaches
+    `accept()`, which therefore no longer throws for one. At most 256 handshakes may be in progress; beyond 64 from
+    unvalidated addresses, or when a limit is full, new clients are first sent a Retry; a validated client that
+    still finds no room takes the oldest slot of the address group (IPv4 address or IPv6 /64) holding the most
+    handshakes, or is refused with CONNECTION_REFUSED instead of being dropped silently.
+  - Security: QUIC rejects a RETIRE_CONNECTION_ID (or PATH_RETIRE_CONNECTION_ID) for a CID whose NEW_CONNECTION_ID
+    frame has not been sent yet with PROTOCOL_VIOLATION (RFC 9000, Section 19.16), and no longer retransmits a
+    retired CID, so a peer can no longer make the endpoint issue CIDs and queue frames without bound by retiring
+    them in a chain.
+  - Security: QUIC retires a stale peer CID once while its RETIRE_CONNECTION_ID awaits acknowledgement, instead of
+    once per stale NEW_CONNECTION_ID frame, and closes with CONNECTION_ID_LIMIT_ERROR when a peer leaves more than 32
+    retirements on one path unacknowledged (RFC 9000, Section 5.1.2).
+  - Security: QUIC answers only the last PATH_CHALLENGE of a packet, and on a validated path sends the PATH_RESPONSE
+    under congestion control and pacing, so a packet full of challenges no longer draws one padded datagram per
+    frame.
+  - Security: out-of-order QUIC STREAM data is limited to 8192 fragments per connection rather than per stream, and
+    data that continues a waiting fragment extends it, so one-byte frames at scattered offsets can no longer hold
+    tens of megabytes of heap per connection.
+  - Security: QUIC buffers at most 128 KiB of CRYPTO data at the Initial and 1-RTT levels (2 MiB at Handshake, for
+    certificate chains), so a ClientHello is capped at 128 KiB as over TCP, and at most 256 out-of-order CRYPTO
+    fragments per level; beyond either the connection closes with CRYPTO_BUFFER_EXCEEDED. CRYPTO data left at a
+    level when TLS moves to the next keys, or arriving there afterwards, is a PROTOCOL_VIOLATION (RFC 9001,
+    Section 4.1.3).
+  - Security: with qlog enabled, packets dropped before authentication, and replayed duplicates, no longer add
+    tuples to the trace, and unauthenticated drop events are rate-limited, so spoofed junk cannot grow a trace
+    without bound.
+  - QUIC servers discard every client Initial carried in a datagram under 1200 bytes, not only the first one
+    (RFC 9000, Section 14.1).
+  - QUIC reports a Retire Prior To above the sequence number of a NEW_CONNECTION_ID or PATH_NEW_CONNECTION_ID frame
+    as FRAME_ENCODING_ERROR (RFC 9000, Section 19.15) instead of PROTOCOL_VIOLATION.
+  - QUIC updates 1-RTT keys after 2^21 packets, once an acknowledgement allows it, and closes with
+    AEAD_LIMIT_REACHED at 2^22 packets when it never does, instead of failing the forced key update with
+    INTERNAL_ERROR (RFC 9001, Section 6.6).
+  - Security: TLS caps a ClientHello or ServerHello at 128 KiB on the session and handshake engine paths, as
+    `inspect_client_hello` already did; other handshake messages keep the 2 MiB limit that certificate chains need.
+    A server session now decrypts an ECH ClientHello once instead of twice.
+  - A TLS server that did not accept ECH now ignores a re-encrypted ECH payload in the second ClientHello after
+    HelloRetryRequest (RFC 9849, Sections 6.1.5 and 7.1.1) instead of failing with `illegal_parameter`, so a client
+    with a stale ECHConfig receives `retry_configs`. Every other extension must still match the first ClientHello.
+  - Security: a TLS server that rejects 0-RTT derives the trial-decryption epoch once instead of for each skipped
+    record.
+  - Security: Brotli certificate decompression memory is bounded by the declared length: a stream whose window or
+    tables would need more than about twice that length plus 3 MiB fails with `bad_certificate` instead of
+    allocating up to 16 MiB.
+  - Security: a ClientHello that allows TLS 1.2 now lists `rsa_pkcs1_sha256` and `rsa_pkcs1_sha384` last in
+    signature_algorithms, and every TLS 1.2 client rejects a ServerKeyExchange signed with a scheme its ClientHello
+    did not offer with `illegal_parameter` (previously only templates enforced this).
+  - Security: more than 32 empty records or compatibility ChangeCipherSpec records in a row, or more than 32
+    KeyUpdates without application data between them, now fail with `unexpected_message`, as in BoringSSL and
+    OpenSSL.
+  - TLS sends the RFC 8446 alerts: `unexpected_message` for an authenticated record with no non-zero octet, an
+    unknown inner content type, an empty handshake or alert, or a protected record with another outer type (was
+    `bad_record_mac`); `missing_extension` for a TLS 1.3 ServerHello without key_share (was `internal_error`);
+    `illegal_parameter` for a non-empty certificate_request_context (was `unexpected_message`);
+    `unexpected_message` for early data beyond the accepted or skipped limit (was `decode_error`).
+  - A ClientHello with pre_shared_key but no psk_key_exchange_modes now fails with `missing_extension` (RFC 8446,
+    Section 4.2.9) instead of falling back to a full handshake, and a second ClientHello after HelloRetryRequest may
+    drop PSK identities but not change or add them (`illegal_parameter`).
+  - Security: the 0-RTT single-use record keeps a ticket only until a replay of its ClientHello would fail the
+    ±10 s age check (at most 20 s) instead of until the ticket expires, so a full record (65,536 tickets) recovers
+    within seconds rather than refusing early data for up to 7 days. Early data stays single-use (RFC 8446,
+    Sections 8.2 and 8.3).
+  - A TLS server caches its 32 most recent CompressedCertificate bodies (up to 4 MiB) instead of compressing on
+    every handshake.
+  - Security: pins (`certificate_pin`, `spki_pin`) and `verify_peer` now also require the peer leaf to be within its
+    validity period (`bad_certificate`), as resumption already did.
+  - **Behavior change:** a TLS client with a pin or `verify_peer` and an empty peer name now throws
+    `std::invalid_argument` unless the new `tls::config::allow_empty_peer_name` is set; previously an empty name
+    silently skipped the name check. See the [migration guide](docs/migration/0.6-to-1.0.md#tls).
+  - Document that `request_ocsp` is soft-fail: a server without a staple is accepted, and must-staple is not
+    enforced.
 
 ## 1.0.0-beta.3 — 2026-12-04
 
