@@ -198,6 +198,15 @@ connection it accepts). Blocking calls take `blocking_options` with a 30-second 
 `channel::blocking_send`. Servers are the exception in the other direction: their request, idle and tunnel limits
 default to finite values, because they are a policy against peers rather than a deadline on the caller.
 
+A graceful close takes a **linger**, which is not a deadline either. `close_gracefully` on TCP, TLS (and TLS
+`shutdown`), proxy and WebSocket streams and HTTP/2 connections, and the HTTP/1 client's `graceful` close policy
+(`http1::client_options::close_linger`, `http::pool_options::h1_close_linger`), take a `std::chrono::milliseconds`
+linger of 100 ms by default: the longest the close waits for the peer's half of the closing handshake before it
+closes anyway. Reaching it is normal completion, not an error (WebSocket reports it as `false`), so a protocol can
+finish its close politely without the caller choosing a deadline; zero sends the local close without waiting, and a
+negative linger throws `std::invalid_argument`. The enclosing boundary still bounds the whole call. QUIC and HTTP/3
+take no linger: QUIC's closing period is defined by the protocol.
+
 ## Awaiters and `[[nodiscard]]`
 
 A function that returns an awaiter (`sleep_for`, `yield`, `wait_readable`, `channel::send`, `signal_set::wait`, …)

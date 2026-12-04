@@ -232,7 +232,7 @@
   idles out), and transport and protocol errors in the middle of a request and cancellation propagate. HTTP/1 used to
   swallow them.
 - Reshape the unified client: `pool_options::upgrades` (`http::upgrade_policy`) replaces the three `auto_upgrade`
-  flags, `h1_close_policy`/`h1_close_timeout` replace the embedded `close`, `tls_config` and `dns_config` are `tls` and
+  flags, `h1_close_policy`/`h1_close_linger` replace the embedded `close`, `tls_config` and `dns_config` are `tls` and
   `dns`, and `idle_timeout` is an optional duration. `http::client` is movable and has `close()` and `is_open()`.
 - HTTP/1 has one streaming-response mechanism: `server_handler`, `server_response`, `streaming_response` and
   `body_source` are removed in favour of streaming handlers. The persistent client is `http1::connection` /
@@ -265,6 +265,11 @@
   `cancellation_registration` are `[[nodiscard]]` types (discarding one cancels the timer or the registration at
   once), the non-const `result::value()` overloads are marked, and so are the remaining `const` queries of the QUIC
   congestion controllers, path policies and datagram transforms and `crypto::key_exchange::private_key`.
+- Graceful closes take a linger, one rule for every transport: `close_gracefully` on TCP, TLS (and TLS `shutdown`),
+  proxy and WebSocket streams and HTTP/2 connections takes `std::chrono::milliseconds linger = 100ms`, the longest it
+  waits for the peer's side of the close; zero closes without waiting and a negative linger throws
+  `std::invalid_argument` (it used to mean zero on streams). HTTP/2's two `close_gracefully` overloads are one, and
+  `http1::client_options::close_timeout` is `close_linger` (`pool_options::h1_close_linger`).
 
 ## 1.0.0-beta.3 — 2026-12-04
 

@@ -1,4 +1,4 @@
-<!-- source-hash: b4209e64465d -->
+<!-- source-hash: b272763b6ed5 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -171,6 +171,13 @@ PACE 只有一个进程级设置：`dns::set_default_servers`，它为进程中�
 也对它接受的每个连接应用该值）。阻塞调用接受 `blocking_options`，预算为 30 秒，
 `channel::blocking_send` 也是如此。服务端则在另一个方向上是例外：它们的请求、空闲和隧道限额默认取有限值，
 因为这些是针对对端的策略，而不是对调用方的截止时间。
+
+优雅关闭接受一个**逗留时间**（linger），它同样不是截止时间。TCP、TLS（以及 TLS 的 `shutdown`）、代理与 WebSocket
+流以及 HTTP/2 连接的 `close_gracefully`，还有 HTTP/1 客户端的 `graceful` 关闭策略（`http1::client_options::close_linger`、
+`http::pool_options::h1_close_linger`），都接受一个 `std::chrono::milliseconds` 类型、默认 100 ms 的逗留时间：
+关闭在放弃等待并直接关闭之前，最多等待对端完成它那一半关闭握手这么久。达到它是正常完成而不是错误（WebSocket 以
+`false` 报告），因此协议可以体面地完成关闭，而无需调用方选择截止时间；为零时发送本端关闭而不等待，为负数时抛出
+`std::invalid_argument`。外层边界仍然约束整个调用。QUIC 与 HTTP/3 不接受逗留时间：QUIC 的关闭期由协议本身规定。
 
 ## awaiter 与 `[[nodiscard]]`
 

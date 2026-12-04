@@ -1,4 +1,4 @@
-<!-- source-hash: 5e98c62db0dc -->
+<!-- source-hash: ab68d52556d9 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -179,7 +179,7 @@ public:
     task<void> pong(std::span<const std::byte> payload = {});
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
     task<bool> close_gracefully(std::uint16_t code = 1000, std::string reason = {},
-                                std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
+                                std::chrono::milliseconds linger = std::chrono::milliseconds(100));
     void close() noexcept;
 
     bool is_open() const noexcept;
@@ -216,9 +216,9 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
   `receive()` 回应；没有 pong 回调或心跳定时器。
 - `send_close(code, reason)` 发起关闭握手；之后调用 `receive()` 处理对端的回复。reason 必须是有效 UTF-8，最多
   123 字节。之后不能再发送数据。
-- `close_gracefully(code, reason, timeout)` 发送 close（若尚未发送），丢弃收到的消息直到对端的 close 帧到达，并在
-  任何情况下都关闭传输层。对端 close 帧到达时返回 true，`timeout` 先到期时返回 false；其他错误会传播。超时是
-  协作式的，交换一结束就释放其定时器。
+- `close_gracefully(code, reason, linger)` 发送 close（若尚未发送），丢弃收到的消息直到对端的 close 帧到达，并在
+  任何情况下都关闭传输层。对端 close 帧到达时返回 true，`linger` 先到期时返回 false（为零时不等待）；其他错误会传播，
+  `linger` 为负数时在发送任何内容之前抛出 `std::invalid_argument`。逗留时间是协作式的，交换一结束就释放其定时器。
 - `close()` 和析构函数立即关闭传输层，不进行关闭握手。
 - `selected_protocol()` 是协商出的子协议或空字符串。`peer_close_code()` 和 `peer_close_reason()` 报告对端的 close
   帧；没有收到 close 帧或其中不含状态码时，状态码为空。
@@ -345,7 +345,7 @@ CONNECT 的请求应答 400，`authorize` 返回 false 时应答 403。`handle` 
 | Upgrade 头部字段 | 100 | 固定 |
 | 控制帧载荷 | 125 字节 | 固定 |
 | 关闭 reason | 123 字节 UTF-8 | 固定 |
-| `close_gracefully()` 超时 | 100 毫秒 | |
+| `close_gracefully()` 逗留时间 | 100 毫秒 | |
 | 默认关闭码 | 1000 | |
 | 接收缓冲区 | 每流 8 KiB | 固定 |
 

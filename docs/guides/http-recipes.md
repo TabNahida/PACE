@@ -19,7 +19,7 @@ To request bounded graceful cleanup, pass `client_options` after the limits:
 ```cpp
 pace::http1::client_options closing{
     .close_policy = pace::http1::client_close_policy::graceful,
-    .close_timeout = std::chrono::milliseconds(25),
+    .close_linger = std::chrono::milliseconds(25),
 };
 auto response = co_await pace::http1::async_get(io, endpoint, "/health", {}, closing);
 // For a persistent connection: http1::connection client(std::move(socket), {}, closing);

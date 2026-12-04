@@ -185,12 +185,13 @@ public:
     /// at most 123 bytes. No data may be sent afterwards.
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
     /// Sends close (unless already sent), discards incoming messages until the peer's close frame, then closes the
-    /// transport in every case. Returns true if the peer's close frame arrived, false if `timeout` expired first;
-    /// other errors propagate.
+    /// transport in every case. Returns true if the peer's close frame arrived, false if `linger` expired first (a
+    /// zero linger does not wait); other errors propagate. A negative linger throws std::invalid_argument before
+    /// anything is sent.
     task<bool> close_gracefully(
         std::uint16_t code = 1000,
         std::string reason = {},
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(100)
+        std::chrono::milliseconds linger = std::chrono::milliseconds(100)
     );
     /// Closes the transport immediately, without a closing handshake. Pending operations fail.
     void close() noexcept;

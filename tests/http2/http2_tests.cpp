@@ -2809,7 +2809,7 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                         const pace::http1::client_options options{
                             .close_policy = mode == 2 ? pace::http1::client_close_policy::graceful
                                                       : pace::http1::client_close_policy::no_wait,
-                            .close_timeout = 300ms
+                            .close_linger = 300ms
                         };
                         bool rejected = false;
                         try

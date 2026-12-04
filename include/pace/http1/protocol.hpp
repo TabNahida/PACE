@@ -59,7 +59,7 @@ enum class client_close_policy
 {
     /// Send the local FIN or TLS close_notify without waiting for the peer.
     no_wait,
-    /// Wait for the peer to close, at most client_options::close_timeout.
+    /// Wait for the peer to close, at most client_options::close_linger.
     graceful
 };
 
@@ -71,7 +71,7 @@ struct client_options
     /// still needs that EOF first.
     client_close_policy close_policy = client_close_policy::no_wait;
     /// Nonnegative wait of the graceful policy; zero sends the close notification once without waiting.
-    std::chrono::milliseconds close_timeout{100};
+    std::chrono::milliseconds close_linger{100};
     /// Let the https URL calls offer HTTP/2 through ALPN and answer over it when the build has HTTP/2.
     bool allow_http2 = true;
     /// Route of the one-shot and URL calls through a proxy chain; null connects directly. Borrowed: it must outlive

@@ -387,8 +387,9 @@ After the handshake, one `read_some` and one `write_all` can overlap on a full-d
 `shutdown_write()` sends `close_notify` and leaves the read direction open. A read into a nonempty buffer
 returns zero after the peer's `close_notify`. Bare transport EOF throws `std::system_error` with
 `std::errc::protocol_error`, as do protocol and certificate verification failures. Transport errors and
-cancellation retain their own error codes. `shutdown(timeout)` and `close_gracefully(timeout)` exchange
-`close_notify` and close. On timeout they close and return. `close()` cancels pending I/O and closes
+cancellation retain their own error codes. `shutdown(linger)` and `close_gracefully(linger)` exchange
+`close_notify` and close. When the linger expires they close and return; a zero linger sends `close_notify` without
+waiting, and a negative one throws `std::invalid_argument`. `close()` cancels pending I/O and closes
 immediately. Keep the stream alive and unmoved until pending operations finish.
 `write_all` completes once all ciphertext for the call has been handed to the transport. The stream keeps no
 outbound buffer.

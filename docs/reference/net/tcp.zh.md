@@ -1,4 +1,4 @@
-<!-- source-hash: f0082ede689e -->
+<!-- source-hash: 3d2b8e9b3944 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -157,7 +157,7 @@ public:
 
     void set_no_delay(bool enabled = true);
     task<void> close_gracefully(
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+        std::chrono::milliseconds linger = std::chrono::milliseconds(100),
         std::size_t discard_limit = std::size_t{64} * 1024
     );
     void close() noexcept;
@@ -268,18 +268,20 @@ void set_no_delay(bool enabled = true);
 
 ```cpp
 task<void> close_gracefully(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+    std::chrono::milliseconds linger = std::chrono::milliseconds(100),
     std::size_t discard_limit = std::size_t{64} * 1024
 );
 ```
 
-先半关闭发送方向，再读取并丢弃传入的字节，直到对端 EOF、达到 `timeout` 或丢弃了 `discard_limit`
+先半关闭发送方向，再读取并丢弃传入的字节，直到对端 EOF、达到 `linger` 或丢弃了 `discard_limit`
 字节（以先到者为准），然后关闭套接字。这样即使对端仍有未读的请求字节在途，最后的响应也能送达，否则关闭时会发送
 复位（RST）。
 
 - 只在流上没有其他未完成操作时等待它。
-- 达到 `timeout` 或 `discard_limit` 属于正常完成，不是错误。
-- `timeout` 为零或负数、或 `discard_limit` 为零时，半关闭后立即关闭。
+- 达到 `linger` 或 `discard_limit` 属于正常完成，不是错误。`linger` 是协议层的逗留时间，而不是操作期限（见
+  [API 设计](../../explanation/api-design.zh.md#选项时长与大小)）；外层边界仍然约束整个调用。
+- `linger` 为零、或 `discard_limit` 为零时，半关闭后立即关闭。`linger` 为负数时在发送任何内容之前抛出
+  `std::invalid_argument`。
 - 任何情况下套接字都会被关闭：成功、达到上限、取消和出错。错误和取消在关闭之后仍会传播。
 - 这个上限只约束协作式的排空，不能保证对端收到数据；持续发送的对端仍可能看到突然关闭。
 
@@ -456,7 +458,7 @@ task<std::vector<std::byte>> async_exchange(
 | `endpoint::address` / `port` / `family` / `scope_id` | `"127.0.0.1"` / `0` / `unspecified` / `0` |
 | `listen_options::backlog` | 1024（必须 > 0；操作系统可能截断） |
 | `listen_options::reuse_port` / `ipv6_only` | `false` / `true` |
-| `close_gracefully` 超时 / 丢弃上限 | 100 ms / 64 KiB |
+| `close_gracefully` 逗留时间 / 丢弃上限 | 100 ms / 64 KiB |
 | `read_exact` 的 `maximum` / `exchange` 的 `max_reply_size` | 1 MiB |
 | `exchange` 预算（`blocking_options::timeout`） | 30 s |
 | `write_all` 让出反应器之前发送的字节数 | 1 MiB |

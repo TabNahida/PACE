@@ -116,7 +116,7 @@ enum class client_close_policy
 struct client_options
 {
     client_close_policy close_policy = client_close_policy::no_wait;
-    std::chrono::milliseconds close_timeout{100};
+    std::chrono::milliseconds close_linger{100};
     bool allow_http2 = true;
     const proxy::chain* proxy = nullptr;
 };
@@ -128,7 +128,7 @@ Invalid values throw `std::invalid_argument`.
 | Member | Meaning |
 |:--|:--|
 | `close_policy` | How to close after a complete response ends the connection |
-| `close_timeout` | Nonnegative wait of the `graceful` policy |
+| `close_linger` | Nonnegative wait of the `graceful` policy |
 | `allow_http2` | Let the `https://` URL calls offer HTTP/2 through ALPN and answer over it when the build has HTTP/2 |
 | `proxy` | Route of the one-shot and URL calls through a [proxy chain](../proxy/README.md); null connects directly. Borrowed: it must outlive the call. Declared in every build; a non-null value without the proxy module throws `std::system_error` with `std::errc::not_supported` |
 
@@ -136,8 +136,8 @@ The close policy decides how a client closes the connection after the final resp
 
 - `no_wait` sends the local TCP FIN or TLS `close_notify` without waiting for the peer and releases the stream. A
   transport error during this step does not replace the response that was already received; cancellation still
-  propagates. `close_timeout` is not used.
-- `graceful` waits for the peer to close, at most `close_timeout`; zero sends the close notification once and does
+  propagates. `close_linger` is not used.
+- `graceful` waits for the peer to close, at most `close_linger`; zero sends the close notification once and does
   not wait. Errors and cancellation during the close propagate.
 
 Neither policy shortens a response framed by the end of the connection: it still needs the TCP EOF, or over TLS an
@@ -148,7 +148,7 @@ only to closing, never to requests or response reads, and never to exchanges tha
 pace::http1::connection client(
     std::move(connected_socket),
     {},
-    {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
+    {.close_policy = pace::http1::client_close_policy::graceful, .close_linger = std::chrono::milliseconds(25)}
 );
 ```
 
@@ -333,7 +333,7 @@ configuration: fill a `request` with method, body and `Content-Type` and call `f
 | Malformed, truncated or over-limit response | `http::protocol_error`; the connection is closed. Its code is `std::errc::message_size` for a response over a size or count limit, else `std::errc::protocol_error` |
 | Invalid request (method, target, version, field names or values, managed fields, `Expect`, `Upgrade`, `CONNECT`, missing `Host` on HTTP/1.1, trailers without `chunked`) | `std::invalid_argument` before anything is written; a persistent connection stays usable |
 | `request` while another `request` is running, after the connection closed, or from another context | `std::logic_error` |
-| Invalid `client_options` (unknown policy, negative `close_timeout`) | `std::invalid_argument` from the constructor or the one-shot call |
+| Invalid `client_options` (unknown policy, negative `close_linger`) | `std::invalid_argument` from the constructor or the one-shot call |
 | `client_options::proxy` set in a build without the proxy module | `std::system_error` with `std::errc::not_supported` |
 | Transport or TLS error, cancellation | `std::system_error`; the connection is closed |
 | TLS stream negotiated an ALPN protocol other than `http/1.1` | `std::invalid_argument` |
@@ -366,7 +366,7 @@ thread and must not run on a PACE context thread.
 |:--|:--|
 | `limits` | See the [HTTP/1 page](README.md#limits-and-defaults) |
 | `client_options::close_policy` | `no_wait` |
-| `client_options::close_timeout` | 100 ms (used by `graceful` only) |
+| `client_options::close_linger` | 100 ms (used by `graceful` only) |
 | `client_options::allow_http2` | `true` (used by `https://` URL calls in builds with HTTP/2) |
 | `client_options::proxy` | Null: connect directly |
 | `target` of `async_get` (endpoint form) | `/` |

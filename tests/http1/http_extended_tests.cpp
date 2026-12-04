@@ -1011,7 +1011,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
         // A very long graceful budget must be ignored by no_wait. The peer's
         // close is gated on send() completion, not merely delayed on a timer.
         pace::http1::client_options options;
-        options.close_timeout = 1h;
+        options.close_linger = 1h;
         pace::http1::basic_connection<Transport> client(std::move(socket), {}, options);
         bool expired = false;
         // The gate below proves ordering. Give the shared CI runner time to
@@ -1068,7 +1068,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
         pace::http1::basic_connection<Transport> client(
             co_await admitted_connect<Transport>(io, fixture),
             {},
-            {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = gate ? 2ms : 1s}
+            {.close_policy = pace::http1::client_close_policy::graceful, .close_linger = gate ? 2ms : 1s}
         );
         const auto result = co_await client.request(message());
         require(
@@ -1144,7 +1144,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
             io.spawn(close_probe_accept<Transport>(fixture, state, complete[0].wire, zero_budget, false));
             const pace::http1::client_options options{
                 .close_policy = pace::http1::client_close_policy::graceful,
-                .close_timeout = zero_budget ? 0ms : 1s,
+                .close_linger = zero_budget ? 0ms : 1s,
             };
             response result;
             if constexpr (std::is_same_v<Transport, pace::tcp::stream>)
@@ -1221,7 +1221,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
         pace::http1::basic_connection<Transport> bad(
             std::move(socket),
             {},
-            {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = -1ms}
+            {.close_policy = pace::http1::client_close_policy::graceful, .close_linger = -1ms}
         );
     }
     catch (const std::invalid_argument&)
@@ -1279,7 +1279,7 @@ pace::task<void> client_graceful_cancellation(pace::io_context& io)
         {},
         {
             .close_policy = pace::http1::client_close_policy::graceful,
-            .close_timeout = 1h,
+            .close_linger = 1h,
         }
     );
     bool canceled = false;

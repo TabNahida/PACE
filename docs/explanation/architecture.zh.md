@@ -1,4 +1,4 @@
-<!-- source-hash: a85633f1af99 -->
+<!-- source-hash: c1a7668c181c -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -203,7 +203,7 @@ WebSocket 帧、HTTP/1 以及基于 TLS 的 HTTP/1 的差异都在 1% 以内。�
 TLS 记录、数据报、PROXY 与 SOCKS 线格式、DNS RDATA）都接受 `std::span<const std::byte>`、返回
 `std::vector<std::byte>`，`std::string` 只用于文本。
 
-`co_await stream.close_gracefully()` 先半关闭发送方向，然后排空对端输入，直到遇到 EOF、100 ms 期限或丢弃了
+`co_await stream.close_gracefully()` 先半关闭发送方向，然后排空对端输入，直到遇到 EOF、100 ms 逗留时间或丢弃了
 64 KiB 数据为止。两个上限都可以配置。等待对端时使用可取消的定时器，不会阻塞反应器。该操作总会释放 socket，
 包括被取消或出错时，并要求没有其他 socket 操作未完成。HTTP 在发送最终响应后使用这种有界关闭，避免未读取的
 被拒请求字节立即导致连接被重置。达到任一上限时，仍可能在有序关闭之前终止不配合的对端；这是关闭阶段的上限，

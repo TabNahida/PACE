@@ -125,7 +125,7 @@ struct pool_connection
     std::size_t capacity = 1, request_limit = 1;
     std::size_t peer_capacity = 0;
     bool settings_ready = false, extended_connect = false;
-    std::chrono::milliseconds close_timeout{100};
+    std::chrono::milliseconds close_linger{100};
     bool serial_http1 = false, negotiating = false;
     bool drain_requested = false;
     bool retired = false;

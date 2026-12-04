@@ -1,4 +1,4 @@
-<!-- source-hash: 99dc9f173561 -->
+<!-- source-hash: 7d9f69564f48 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -93,7 +93,7 @@ struct pool_options
     // With HTTP/1:
     http1::limits h1{};
     http1::client_close_policy h1_close_policy = http1::client_close_policy::no_wait;
-    std::chrono::milliseconds h1_close_timeout{100};
+    std::chrono::milliseconds h1_close_linger{100};
     // With HTTP/2:
     http2::limits h2{};
     // With HTTP/3:
@@ -123,7 +123,7 @@ struct pool_options
 | `version` | 起始使用的版本。默认值取决于构建：构建了 HTTP/1.1 时为 HTTP/1.1，否则为 HTTP/2，再否则为 HTTP/3 |
 | `upgrades` | 客户端可为 `https://` 源自行切换到的较新版本：`http2`（连接池使用 HTTP/1.1 时经 ALPN）、`http3`（经 Alt-Svc 或 DNS HTTPS 记录）、`any`（两者都可，默认）或 `none`（始终使用 `version`） |
 | `h1`、`h2`、`h3` | 各版本的接收限制 |
-| `h1_close_policy`、`h1_close_timeout` | HTTP/1 连接在结束它的响应之后如何关闭，以及优雅关闭策略的非负等待时间；见 [`client_options`](../http1/client.zh.md) |
+| `h1_close_policy`、`h1_close_linger` | HTTP/1 连接在结束它的响应之后如何关闭，以及优雅关闭策略的非负等待时间；见 [`client_options`](../http1/client.zh.md) |
 | `idle_timeout` | 连接连续空闲这么久后停用。为空时空闲连接一直保留到客户端关闭。设置的值必须为正 |
 | `max_idle_connections` | 本客户端在所有源合计最多保留的空闲连接数；为零时不保留 |
 | `tls` | 基于 TCP 的 `https://` 的 TLS 配置（信任、验证、客户端证书）；为空时使用系统信任 |
@@ -249,7 +249,7 @@ task<response> async_fetch(std::string url, request outgoing, limits bounds = {}
 
 | 版本 | 成员 | 含义 |
 |:--|:--|:--|
-| `http1::client_options` | `close_policy`、`close_timeout` | 响应之后如何关闭连接；见 [HTTP/1 客户端](../http1/client.zh.md) |
+| `http1::client_options` | `close_policy`、`close_linger` | 响应之后如何关闭连接；见 [HTTP/1 客户端](../http1/client.zh.md) |
 | | `allow_http2 = true` | 构建了 HTTP/2 时，允许 `https://` 调用经 ALPN 提供 HTTP/2 并以 HTTP/2 应答 |
 | | `const proxy::chain* proxy = nullptr` | 经代理链路由；空指针表示直连 |
 | `http2::client_options` | `const proxy::chain* proxy = nullptr` | 经代理链路由；空指针表示直连 |

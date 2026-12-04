@@ -76,9 +76,9 @@ Call `co_await connection.request(request)` for an owned response. Concurrent ca
 streams on the same connection. Requests wait for an available stream slot, and cancelling one request
 resets its stream. The connection does not replay requests. A request beyond `max_requests_per_connection`
 throws `std::logic_error`. `close_gracefully()` declines new work, waits
-for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Pass a
-timeout to control how long it waits for the transport peer after sending the local close. The default is
-100 ms. Zero sends only the local close.
+for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Its
+`linger` (100 ms by default) bounds the wait for the transport peer after sending the local close, as in
+`tcp::stream::close_gracefully`; zero sends only the local close, and a negative value throws `std::invalid_argument`.
 An idle HTTP/2 pool waits for its current TLS write before closing the transport.
 `close()` cancels outstanding calls and closes the connection, including after a peer GOAWAY. GOAWAY
 fails requests whose HEADERS have yet to be sent and allows accepted streams to finish.

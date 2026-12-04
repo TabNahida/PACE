@@ -186,7 +186,7 @@ public:
     task<void> pong(std::span<const std::byte> payload = {});
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
     task<bool> close_gracefully(std::uint16_t code = 1000, std::string reason = {},
-                                std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
+                                std::chrono::milliseconds linger = std::chrono::milliseconds(100));
     void close() noexcept;
 
     bool is_open() const noexcept;
@@ -229,9 +229,10 @@ frame bytes that arrive with the headers. There is no conversion from a request 
   `receive()`; there is no pong callback or heartbeat timer.
 - `send_close(code, reason)` starts the closing handshake; then call `receive()` to process the peer's reply. The
   reason must be valid UTF-8 of at most 123 bytes. No data may be sent afterwards.
-- `close_gracefully(code, reason, timeout)` sends close (unless already sent), discards incoming messages until the
+- `close_gracefully(code, reason, linger)` sends close (unless already sent), discards incoming messages until the
   peer's close frame arrives, and closes the transport in every case. It returns true if the peer's close frame
-  arrived and false if `timeout` expired first; other errors propagate. The timeout is cooperative and its timer is
+  arrived and false if `linger` expired first (a zero linger does not wait); other errors propagate, and a negative
+  linger throws `std::invalid_argument` before anything is sent. The linger is cooperative and its timer is
   released as soon as the exchange ends.
 - `close()` and the destructor close the transport at once, without a closing handshake.
 - `selected_protocol()` is the negotiated subprotocol or an empty string. `peer_close_code()` and
@@ -370,7 +371,7 @@ rejection, which leaves the running operation alone.
 | Upgrade header fields | 100 | fixed |
 | Control frame payload | 125 bytes | fixed |
 | Close reason | 123 bytes of UTF-8 | fixed |
-| `close_gracefully()` timeout | 100 ms | |
+| `close_gracefully()` linger | 100 ms | |
 | Default close code | 1000 | |
 | Receive buffer | 8 KiB per stream | fixed |
 

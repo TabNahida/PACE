@@ -50,7 +50,7 @@ task<response> send_url(
         throw std::system_error(std::make_error_code(std::errc::not_supported), "https URLs require PACE TLS support");
     }
 #endif
-    if (options.close_timeout.count() < 0
+    if (options.close_linger.count() < 0
         || (options.close_policy != client_close_policy::no_wait
             && options.close_policy != client_close_policy::graceful))
     {
@@ -120,7 +120,7 @@ task<response> send_url(
             http2::connection connection(std::move(transport), destination.authority, h2);
             auto response = co_await connection.request(std::move(outgoing));
             const auto timeout = options.close_policy == client_close_policy::graceful
-                                     ? options.close_timeout
+                                     ? options.close_linger
                                      : std::chrono::milliseconds::zero();
             co_await connection.close_gracefully(timeout);
             co_return response;

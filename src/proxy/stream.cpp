@@ -184,8 +184,12 @@ void stream::replay(std::string_view bytes)
     impl_->offset = 0;
 }
 
-task<void> stream::close_gracefully(std::chrono::milliseconds timeout)
+task<void> stream::close_gracefully(std::chrono::milliseconds linger)
 {
+    if (linger.count() < 0)
+    {
+        throw std::invalid_argument("negative proxy stream close linger");
+    }
 #ifdef PACE_HAS_TLS
     impl_->secure_view.reset();
 #endif
@@ -194,7 +198,7 @@ task<void> stream::close_gracefully(std::chrono::milliseconds timeout)
         try
         {
             co_await with_deadline(
-                deadline::after(timeout),
+                deadline::after(linger),
                 [&]() -> task<void>
                 {
                     co_await inner->shutdown_write();
@@ -222,7 +226,7 @@ task<void> stream::close_gracefully(std::chrono::milliseconds timeout)
         {
             if constexpr (!std::same_as<std::remove_cvref_t<decltype(inner)>, http::tunnel>)
             {
-                co_await inner.close_gracefully(timeout);
+                co_await inner.close_gracefully(linger);
             }
             // Keep the already-handled tunnel specialization a coroutine on MSVC.
             co_return;

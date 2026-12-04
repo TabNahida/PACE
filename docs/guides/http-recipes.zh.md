@@ -1,4 +1,4 @@
-<!-- source-hash: bce36d4022c8 -->
+<!-- source-hash: f59c16e96d75 -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -19,7 +19,7 @@ HTTPS 部分还需要 `tls = true`。代码片段运行在协程内或 `io.run()
 ```cpp
 pace::http1::client_options closing{
     .close_policy = pace::http1::client_close_policy::graceful,
-    .close_timeout = std::chrono::milliseconds(25),
+    .close_linger = std::chrono::milliseconds(25),
 };
 auto response = co_await pace::http1::async_get(io, endpoint, "/health", {}, closing);
 // 持久连接：http1::connection client(std::move(socket), {}, closing);

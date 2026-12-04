@@ -96,7 +96,7 @@ connect; `localhost:9092` is the HTTP `Host` authority. Both peers offer the `ec
 the receive, then the close: a WebSocket stream allows only **one asynchronous operation at a time**. A message
 keeps its payload in a `std::variant`: a `std::string` for a text message, a `std::vector<std::byte>` for a binary
 one; `type()` says which.
-`close_gracefully` returns `false` if the peer does not answer the close within its budget (100 ms by default).
+`close_gracefully` returns `false` if the peer does not answer the close within its linger (100 ms by default).
 
 ## Run and change one behavior
 

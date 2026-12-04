@@ -33,7 +33,7 @@ the Upgrade.
 `proxy::stream` reports `remote_endpoint()` (the first hop: the proxy for a tunnel, the client for an accepted
 connection), `local_endpoint()`, `selected_protocol()` (the ALPN of its outermost TLS layer) and
 `supports_concurrent_io()` (true for a plain TCP tunnel). `start_tls(peer, trust)` runs a verified TLS client
-handshake inside the tunnel; a null `trust` uses system trust. `close_gracefully(timeout)` half-closes and drains
+handshake inside the tunnel; a null `trust` uses system trust. `close_gracefully(linger)` half-closes and drains
 like `tcp::stream`. The public constructor `stream(tcp::stream, pre_read)` wraps a connected or accepted socket and
 replays `pre_read` first. A moved-from stream may only be destroyed, assigned to, or asked `is_open()`, `close()`
 and `context()`.

@@ -863,8 +863,12 @@ endpoint stream::socket_peer() const
     return net::socket_endpoint<endpoint>(address.data(), address.length);
 }
 
-task<void> stream::close_gracefully(std::chrono::milliseconds timeout, std::size_t discard_limit)
+task<void> stream::close_gracefully(std::chrono::milliseconds linger, std::size_t discard_limit)
 {
+    if (linger.count() < 0)
+    {
+        throw std::invalid_argument("negative TCP close linger");
+    }
     try
     {
         check_operation(*context_, fd_);
@@ -883,17 +887,17 @@ task<void> stream::close_gracefully(std::chrono::milliseconds timeout, std::size
         {
             socket_error("shutdown(send)");
         }
-        if (timeout.count() <= 0 || discard_limit == 0)
+        if (linger.count() == 0 || discard_limit == 0)
         {
             close();
             co_return;
         }
 
         const auto started = std::chrono::steady_clock::now();
-        const auto allowed_time = std::chrono::duration<long double>(timeout);
+        const auto allowed_time = std::chrono::duration<long double>(linger);
         bool expired = false;
         auto deadline = context_->call_after(
-            timeout,
+            linger,
             [this, &expired]
             {
                 expired = true;

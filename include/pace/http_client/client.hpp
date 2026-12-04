@@ -73,7 +73,7 @@ struct pool_options
     /// How an HTTP/1 connection closes after a response that ends it.
     http1::client_close_policy h1_close_policy = http1::client_close_policy::no_wait;
     /// Nonnegative wait of the graceful HTTP/1 close policy.
-    std::chrono::milliseconds h1_close_timeout{100};
+    std::chrono::milliseconds h1_close_linger{100};
 #endif
 #ifdef PACE_HAS_HTTP2
     /// HTTP/2 receive limits.

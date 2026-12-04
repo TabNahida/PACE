@@ -2094,7 +2094,7 @@ namespace
 void validate_client_options(const client_options& options)
 {
     if ((options.close_policy != client_close_policy::no_wait && options.close_policy != client_close_policy::graceful)
-        || options.close_timeout.count() < 0)
+        || options.close_linger.count() < 0)
     {
         throw std::invalid_argument("HTTP client close policy must be valid and its timeout nonnegative");
     }
@@ -2281,7 +2281,7 @@ task<response> basic_connection<Transport>::send_impl(
         reusable_ = false;
         if (uploaded && options_.close_policy == client_close_policy::graceful)
         {
-            co_await stream_.close_gracefully(options_.close_timeout);
+            co_await stream_.close_gracefully(options_.close_linger);
         }
         else
         {
@@ -2418,7 +2418,7 @@ task<response> fetch_early(
         {
             if (options.close_policy == client_close_policy::graceful)
             {
-                co_await stream.close_gracefully(options.close_timeout);
+                co_await stream.close_gracefully(options.close_linger);
             }
             else
             {

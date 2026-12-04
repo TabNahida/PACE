@@ -194,7 +194,7 @@ task<void> drive_http1(
     http1::basic_connection<Transport> connection(
         std::move(transport),
         options.h1,
-        {.close_policy = options.h1_close_policy, .close_timeout = options.h1_close_timeout}
+        {.close_policy = options.h1_close_policy, .close_linger = options.h1_close_linger}
     );
     bool reused = false;
     while (connection.is_open())

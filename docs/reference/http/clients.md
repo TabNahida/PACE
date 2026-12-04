@@ -115,7 +115,7 @@ struct pool_options
     // With HTTP/1:
     http1::limits h1{};
     http1::client_close_policy h1_close_policy = http1::client_close_policy::no_wait;
-    std::chrono::milliseconds h1_close_timeout{100};
+    std::chrono::milliseconds h1_close_linger{100};
     // With HTTP/2:
     http2::limits h2{};
     // With HTTP/3:
@@ -146,7 +146,7 @@ fixed. Set the options before constructing the client.
 | `version` | The version to start with. The default depends on the build: HTTP/1.1 when it is built, else HTTP/2, else HTTP/3 |
 | `upgrades` | The newer versions the client may switch to on its own for an `https://` origin: `http2` (through ALPN when the pool speaks HTTP/1.1), `http3` (through Alt-Svc or DNS HTTPS records), `any` (both, the default) or `none` (always use `version`) |
 | `h1`, `h2`, `h3` | Receive limits of each version |
-| `h1_close_policy`, `h1_close_timeout` | How an HTTP/1 connection closes after a response that ends it, and the nonnegative wait of the graceful policy; see [`client_options`](../http1/client.md) |
+| `h1_close_policy`, `h1_close_linger` | How an HTTP/1 connection closes after a response that ends it, and the nonnegative wait of the graceful policy; see [`client_options`](../http1/client.md) |
 | `idle_timeout` | Retire a connection after this much continuous idle time. Empty keeps idle connections until the client closes. A set value must be positive |
 | `max_idle_connections` | Maximum idle connections across all origins in this client; zero keeps none |
 | `tls` | TLS configuration for `https://` over TCP (trust, verification, client certificates); empty uses system trust |
@@ -338,7 +338,7 @@ Each protocol namespace has its own `client_options`, the last parameter of its 
 
 | Version | Members | Meaning |
 |:--|:--|:--|
-| `http1::client_options` | `close_policy`, `close_timeout` | How the connection closes after the response; see the [HTTP/1 client](../http1/client.md) |
+| `http1::client_options` | `close_policy`, `close_linger` | How the connection closes after the response; see the [HTTP/1 client](../http1/client.md) |
 | | `allow_http2 = true` | Let `https://` calls offer HTTP/2 through ALPN and answer over it when the build has HTTP/2 |
 | | `const proxy::chain* proxy = nullptr` | Route through a proxy chain; null connects directly |
 | `http2::client_options` | `const proxy::chain* proxy = nullptr` | Route through a proxy chain; null connects directly |

@@ -1174,11 +1174,15 @@ task<void> basic_stream<T>::send_close(std::uint16_t code, std::string reason)
 }
 
 template <class T>
-task<bool> basic_stream<T>::close_gracefully(std::uint16_t code, std::string reason, std::chrono::milliseconds timeout)
+task<bool> basic_stream<T>::close_gracefully(std::uint16_t code, std::string reason, std::chrono::milliseconds linger)
 {
     if (!impl_)
     {
         throw std::logic_error("moved-from WebSocket stream");
+    }
+    if (linger.count() < 0)
+    {
+        throw std::invalid_argument("negative WebSocket close linger");
     }
     auto& p = *impl_;
     typename implementation::operation operation(p);
@@ -1194,7 +1198,7 @@ task<bool> basic_stream<T>::close_gracefully(std::uint16_t code, std::string rea
         p.check();
         const auto payload = close_payload(code, reason);
         deadline = p.transport.context().call_after(
-            timeout,
+            linger,
             [&]
             {
                 expired = true;

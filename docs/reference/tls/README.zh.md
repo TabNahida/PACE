@@ -1,4 +1,4 @@
-<!-- source-hash: 84700cf1e291 -->
+<!-- source-hash: 0881e60d6910 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -344,8 +344,9 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 握手后，全双工传输允许同时进行一次 `read_some` 和一次 `write_all`。`shutdown_write()` 发送
 `close_notify` 并保留读方向。收到对端的 `close_notify` 后，用非空缓冲区读取会返回零。
 传输提前到达 EOF、协议错误及证书验证失败都会抛出 `std::system_error`，错误码为
-`std::errc::protocol_error`。传输错误与取消保留原有错误码。`shutdown(timeout)` 和
-`close_gracefully(timeout)` 交换 `close_notify` 后关闭，超时也会关闭并返回。
+`std::errc::protocol_error`。传输错误与取消保留原有错误码。`shutdown(linger)` 和
+`close_gracefully(linger)` 交换 `close_notify` 后关闭，逗留时间到期也会关闭并返回；为零时发送 `close_notify`
+而不等待，为负数时抛出 `std::invalid_argument`。
 `close()` 取消挂起的操作并立即关闭。所有挂起的操作结束前，请保持流存活且不要移动它。
 `write_all` 完成时，本次调用的全部密文都已交给传输层，流不保留出站缓冲。
 

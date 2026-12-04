@@ -1769,17 +1769,17 @@ task<void> pooled(http::pool_connection& pool, Stream transport, limits bounds, 
             {
                 // Closing an idle pool can race a control-frame write. Let it finish before
                 // the driver cancels its I/O group, so TLS can still send close_notify.
-                if (!driver.drained() && pool.close_timeout.count() > 0)
+                if (!driver.drained() && pool.close_linger.count() > 0)
                 {
                     co_await with_deadline(
-                        deadline::after(pool.close_timeout),
+                        deadline::after(pool.close_linger),
                         [&driver] { return driver.finish_write(); }
                     );
                 }
             }
         }
     );
-    co_await finish_transport(transport, state, pool.close_timeout);
+    co_await finish_transport(transport, state, pool.close_linger);
 }
 
 task<void> pooled(http::pool_connection& pool, http::tunnel transport, limits bounds, std::string scheme)
@@ -2546,17 +2546,17 @@ struct connection::impl : http::pool_connection
         }
     }
 
-    static task<void> drain(std::shared_ptr<impl> self, std::chrono::milliseconds timeout)
+    static task<void> drain(std::shared_ptr<impl> self, std::chrono::milliseconds linger)
     {
         if (!self || io_context::current() != &self->io)
         {
             throw std::logic_error("HTTP/2 connection used outside its context");
         }
-        if (timeout.count() < 0)
+        if (linger.count() < 0)
         {
-            throw std::invalid_argument("negative HTTP/2 close timeout");
+            throw std::invalid_argument("negative HTTP/2 close linger");
         }
-        self->close_timeout = timeout;
+        self->close_linger = linger;
         self->drain_requested = true;
         self->notify();
         (void)co_await self->finished.receive();
@@ -2635,14 +2635,9 @@ task<http::datagram_tunnel> connection::open_datagrams(http::request outgoing)
     return impl::open_packets(state_, std::move(outgoing));
 }
 
-task<void> connection::close_gracefully()
+task<void> connection::close_gracefully(std::chrono::milliseconds linger)
 {
-    return close_gracefully(std::chrono::milliseconds{100});
-}
-
-task<void> connection::close_gracefully(std::chrono::milliseconds timeout)
-{
-    return impl::drain(state_, timeout);
+    return impl::drain(state_, linger);
 }
 
 void connection::close() noexcept

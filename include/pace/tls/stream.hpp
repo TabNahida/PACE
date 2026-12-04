@@ -307,15 +307,16 @@ public:
     /// handshake and an idle write direction; throws std::system_error(protocol_error) on a TLS failure.
     task<void> shutdown_write();
 
-    /// Exchange close_notify cooperatively, closing even on cancellation/error or
-    /// timeout. Expiring this bound closes normally, without promising peer receipt.
-    /// Requires a completed handshake and no other active operation.
-    task<void> shutdown(std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
+    /// Exchange close_notify cooperatively, waiting at most `linger` for the peer's, then close; closes on
+    /// cancellation and errors too. Reaching the linger closes normally, without promising peer receipt; a zero
+    /// linger sends close_notify without waiting, and a negative one throws std::invalid_argument before anything is
+    /// sent. Requires a completed handshake and no other active operation.
+    task<void> shutdown(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
 
     /// The same as shutdown(), under the tcp::stream name.
-    task<void> close_gracefully(std::chrono::milliseconds timeout = std::chrono::milliseconds(100))
+    task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100))
     {
-        return shutdown(timeout);
+        return shutdown(linger);
     }
 
     /// Leaves TLS at a record boundary without close_notify. Requires a completed handshake, no other operation and

@@ -978,8 +978,12 @@ task<void> stream::shutdown_write_impl(bool relayed)
     }
 }
 
-task<void> stream::shutdown(std::chrono::milliseconds timeout)
+task<void> stream::shutdown(std::chrono::milliseconds linger)
 {
+    if (linger.count() < 0)
+    {
+        throw std::invalid_argument("negative TLS close linger");
+    }
     auto& current = state();
     implementation::operation op(current, current.in_handshake);
     bool timed_out = false;
@@ -987,12 +991,12 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
     try
     {
         current.check(true);
-        if (current.transport && timeout <= std::chrono::milliseconds::zero())
+        if (current.transport && linger == std::chrono::milliseconds::zero())
         {
             close();
             co_return;
         }
-        const auto expires = std::chrono::steady_clock::now() + std::max(timeout, std::chrono::milliseconds::zero());
+        const auto expires = std::chrono::steady_clock::now() + linger;
         timer = context().call_at(
             expires,
             [&]
@@ -1003,7 +1007,7 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
         );
         auto alert = current.protocol().close_notify();
         current.local_closed = true;
-        if (timeout > std::chrono::milliseconds::zero() && current.duplex() && !alert.empty())
+        if (linger > std::chrono::milliseconds::zero() && current.duplex() && !alert.empty())
         {
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
@@ -1016,15 +1020,17 @@ task<void> stream::shutdown(std::chrono::milliseconds timeout)
         else
         {
             co_await current.send(std::move(alert));
-            if (timeout > std::chrono::milliseconds::zero())
+            if (linger > std::chrono::milliseconds::zero())
             {
                 co_await current.drain_close_notify();
             }
         }
         if (current.transport && !timed_out)
         {
-            const auto remaining =
-                std::chrono::ceil<std::chrono::milliseconds>(expires - std::chrono::steady_clock::now());
+            const auto remaining = std::max(
+                std::chrono::ceil<std::chrono::milliseconds>(expires - std::chrono::steady_clock::now()),
+                std::chrono::milliseconds::zero()
+            );
             co_await current.transport->shutdown(remaining);
         }
     }

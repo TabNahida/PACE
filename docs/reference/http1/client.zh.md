@@ -1,4 +1,4 @@
-<!-- source-hash: 51e5ada90199 -->
+<!-- source-hash: 3039880a8944 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -103,7 +103,7 @@ enum class client_close_policy
 struct client_options
 {
     client_close_policy close_policy = client_close_policy::no_wait;
-    std::chrono::milliseconds close_timeout{100};
+    std::chrono::milliseconds close_linger{100};
     bool allow_http2 = true;
     const proxy::chain* proxy = nullptr;
 };
@@ -114,14 +114,14 @@ struct client_options
 | 成员 | 含义 |
 |:--|:--|
 | `close_policy` | 完整响应结束连接后如何关闭 |
-| `close_timeout` | `graceful` 策略的等待时间，不得为负 |
+| `close_linger` | `graceful` 策略的等待时间，不得为负 |
 | `allow_http2` | 构建包含 HTTP/2 时，允许 `https://` URL 调用通过 ALPN 提供 HTTP/2 并以它应答 |
 | `proxy` | 一次性调用和 URL 调用经过的[代理链](../proxy/README.zh.md)；为空时直连。只是借用：必须比调用活得更久。所有构建中都有声明；构建不含代理模块时，非空值会抛出错误码为 `std::errc::not_supported` 的 `std::system_error` |
 
 关闭策略决定客户端在一条连接的最后一个响应之后如何关闭连接。
 
-- `no_wait` 发送本端的 TCP FIN 或 TLS `close_notify`，不等待对端，然后释放流。这一步中的传输错误不会取代已经收到的响应；取消仍会传播。不使用 `close_timeout`。
-- `graceful` 等待对端关闭，最多 `close_timeout`；为零时只发送一次关闭通知而不等待。关闭期间的错误和取消会传播。
+- `no_wait` 发送本端的 TCP FIN 或 TLS `close_notify`，不等待对端，然后释放流。这一步中的传输错误不会取代已经收到的响应；取消仍会传播。不使用 `close_linger`。
+- `graceful` 等待对端关闭，最多 `close_linger`；为零时只发送一次关闭通知而不等待。关闭期间的错误和取消会传播。
 
 两种策略都不会缩短以连接结束来界定的响应：它仍需要 TCP EOF，在 TLS 上则需要经过认证的 `close_notify`；没有它就结束的 TLS 连接属于截断错误。策略只作用于关闭阶段，从不作用于请求或响应读取，也不作用于保持连接的交换。
 
@@ -129,7 +129,7 @@ struct client_options
 pace::http1::connection client(
     std::move(connected_socket),
     {},
-    {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
+    {.close_policy = pace::http1::client_close_policy::graceful, .close_linger = std::chrono::milliseconds(25)}
 );
 ```
 
@@ -291,7 +291,7 @@ task<http::response> async_get(
 | 响应格式错误、被截断或超限 | `http::protocol_error`；连接被关闭。响应超出大小或数量限制时错误码为 `std::errc::message_size`，否则为 `std::errc::protocol_error` |
 | 请求无效（方法、目标、版本、字段名或值、受管字段、`Expect`、`Upgrade`、`CONNECT`、HTTP/1.1 缺少 `Host`、不带 `chunked` 的 trailer） | 在写出任何内容之前抛出 `std::invalid_argument`；持久连接仍可使用 |
 | 另一个 `request` 正在进行、连接已关闭或在其他 context 上调用 `request` | `std::logic_error` |
-| `client_options` 无效（未知策略、`close_timeout` 为负） | 构造函数或一次性调用抛出 `std::invalid_argument` |
+| `client_options` 无效（未知策略、`close_linger` 为负） | 构造函数或一次性调用抛出 `std::invalid_argument` |
 | 构建不含代理模块却设置了 `client_options::proxy` | `std::system_error`，错误码 `std::errc::not_supported` |
 | 传输或 TLS 错误、取消 | `std::system_error`；连接被关闭 |
 | TLS 流协商出 `http/1.1` 以外的 ALPN 协议 | `std::invalid_argument` |
@@ -317,7 +317,7 @@ task<http::response> async_get(
 |:--|:--|
 | `limits` | 见 [HTTP/1 页面](README.zh.md#限制与默认值) |
 | `client_options::close_policy` | `no_wait` |
-| `client_options::close_timeout` | 100 ms（仅 `graceful` 使用） |
+| `client_options::close_linger` | 100 ms（仅 `graceful` 使用） |
 | `client_options::allow_http2` | `true`（由包含 HTTP/2 的构建中的 `https://` URL 调用使用） |
 | `client_options::proxy` | 空：直连 |
 | `async_get`（端点形式）的 `target` | `/` |

@@ -199,7 +199,7 @@ pace::task<void> exchange(Stream transport, sample& test)
     {
         closing.close_policy = pace::http1::client_close_policy::graceful;
     }
-    closing.close_timeout = std::chrono::milliseconds(test.config.close_timeout_ms);
+    closing.close_linger = std::chrono::milliseconds(test.config.close_timeout_ms);
     pace::http1::basic_connection<Stream> client(std::move(transport), {}, closing);
 #endif
     pace::http::request outgoing;

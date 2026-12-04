@@ -158,7 +158,7 @@ public:
 
     void set_no_delay(bool enabled = true);
     task<void> close_gracefully(
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+        std::chrono::milliseconds linger = std::chrono::milliseconds(100),
         std::size_t discard_limit = std::size_t{64} * 1024
     );
     void close() noexcept;
@@ -280,18 +280,21 @@ Sets (`true`) or clears (`false`) `TCP_NODELAY`. Call it before the context runs
 
 ```cpp
 task<void> close_gracefully(
-    std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+    std::chrono::milliseconds linger = std::chrono::milliseconds(100),
     std::size_t discard_limit = std::size_t{64} * 1024
 );
 ```
 
-Half-closes the sending side, then reads and discards incoming bytes until the peer's EOF, `timeout` or
+Half-closes the sending side, then reads and discards incoming bytes until the peer's EOF, `linger` or
 `discard_limit` bytes, whichever comes first, and closes the socket. This lets a final response reach the peer even
 when the peer still has unread request bytes in flight, which would otherwise make the close send a reset.
 
 - Await it only when no other operation is outstanding on the stream.
-- Reaching `timeout` or `discard_limit` is normal completion, not an error.
-- A zero or negative `timeout`, or a zero `discard_limit`, closes right after the half-close.
+- Reaching `linger` or `discard_limit` is normal completion, not an error. `linger` is a protocol linger, not an
+  operation deadline (see [API design](../../explanation/api-design.md#options-durations-and-sizes)); the enclosing
+  boundary still bounds the call.
+- A zero `linger`, or a zero `discard_limit`, closes right after the half-close. A negative `linger` throws
+  `std::invalid_argument` before anything is sent.
 - The socket is closed in every case: success, a bound reached, cancellation and errors. Errors and cancellation
   still propagate after the close.
 - The bound limits the cooperative drain only. It cannot guarantee that the peer received the data; a peer that
@@ -481,7 +484,7 @@ the connection's task so one failing peer does not end the program.
 | `endpoint::address` / `port` / `family` / `scope_id` | `"127.0.0.1"` / `0` / `unspecified` / `0` |
 | `listen_options::backlog` | 1024 (must be > 0; the OS may cap it) |
 | `listen_options::reuse_port` / `ipv6_only` | `false` / `true` |
-| `close_gracefully` timeout / discard limit | 100 ms / 64 KiB |
+| `close_gracefully` linger / discard limit | 100 ms / 64 KiB |
 | `read_exact` maximum / `exchange` max_reply_size | 1 MiB |
 | `exchange` budget (`blocking_options::timeout`) | 30 s |
 | `write_all` bytes sent before yielding to the reactor | 1 MiB |

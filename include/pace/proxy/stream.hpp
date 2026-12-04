@@ -39,8 +39,9 @@ public:
     task<std::size_t> read_some(std::span<std::byte> bytes);
     task<void> write_all(std::span<const std::byte> bytes);
     task<void> shutdown_write();
-    /// Half-closes, then discards peer input until EOF, `timeout` or 64 KiB, and closes (see tcp::stream).
-    task<void> close_gracefully(std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
+    /// Half-closes, then discards peer input until EOF, `linger` or 64 KiB, and closes (see tcp::stream). A zero
+    /// linger closes without waiting; a negative one throws std::invalid_argument.
+    task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
     /// Abortive and idempotent; never flushes.
     void close() noexcept;
     [[nodiscard]] bool is_open() const noexcept;

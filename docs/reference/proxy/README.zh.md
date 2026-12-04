@@ -1,4 +1,4 @@
-<!-- source-hash: 25e8dba4317b -->
+<!-- source-hash: 8b666701bf58 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -27,7 +27,7 @@ CONNECT 校验状态行与全部头字段，临时应答与最终应答的头部
 
 `proxy::stream` 提供 `remote_endpoint()`（首跳：隧道的代理，或已接受连接的客户端）、`local_endpoint()`、
 `selected_protocol()`（最外层 TLS 的 ALPN）和 `supports_concurrent_io()`（明文 TCP 隧道为 true）。
-`start_tls(peer, trust)` 在隧道内执行经过验证的 TLS 客户端握手，`trust` 为空时使用系统信任。`close_gracefully(timeout)`
+`start_tls(peer, trust)` 在隧道内执行经过验证的 TLS 客户端握手，`trust` 为空时使用系统信任。`close_gracefully(linger)`
 与 `tcp::stream` 一样先半关闭再排空。公开构造函数 `stream(tcp::stream, pre_read)` 包装已连接或已接受的套接字，
 并先回放 `pre_read`。被移出的流只能析构、被赋值，或调用 `is_open()`、`close()` 和 `context()`。
 HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。

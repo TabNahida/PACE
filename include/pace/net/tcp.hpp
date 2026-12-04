@@ -129,11 +129,13 @@ public:
 
     /// Sets or clears TCP_NODELAY. Call before run() or on the owning loop; throws std::system_error.
     void set_no_delay(bool enabled = true);
-    /// Half-close the send side, then discard peer input until EOF or a bound, and close the socket.
-    /// This lets queued output reach peers before unread input can cause a reset. Reaching a bound is normal
-    /// completion. Must have no other operations outstanding; errors and cancellation close it and propagate.
+    /// Half-close the send side, then discard peer input until EOF, `linger` or `discard_limit`, and close the
+    /// socket. This lets queued output reach peers before unread input can cause a reset. Reaching a bound is normal
+    /// completion; a zero linger closes right after the FIN. `linger` is a protocol linger, not a deadline: the
+    /// enclosing boundary still bounds the call. A negative linger throws std::invalid_argument before anything is
+    /// sent. Must have no other operations outstanding; errors and cancellation close it and propagate.
     task<void> close_gracefully(
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+        std::chrono::milliseconds linger = std::chrono::milliseconds(100),
         std::size_t discard_limit = std::size_t{64} * 1024
     );
     /// Idempotent. Cancels pending waits and closes the handle; keep the object alive until they resume.

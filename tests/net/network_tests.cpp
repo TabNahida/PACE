@@ -1519,6 +1519,20 @@ pace::task<void> graceful_close_timer_cleanup(pace::io_context& context)
     // already have been removed, including when EOF completed synchronously.
     co_await context.sleep_for(25ms);
     co_await endpoint_exchange(context, listener, listener.local_endpoint());
+    // A negative linger is a caller error, reported before anything is sent.
+    pace::tcp::stream client(context);
+    co_await client.connect(listener.local_endpoint());
+    auto accepted = co_await listener.accept();
+    bool rejected = false;
+    try
+    {
+        co_await client.close_gracefully(-1ms);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected && client.is_open(), "negative linger must throw std::invalid_argument and leave the stream open");
 }
 
 pace::task<void> hold_connection(std::shared_ptr<pace::tcp::listener> listener)

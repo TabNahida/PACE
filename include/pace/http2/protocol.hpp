@@ -131,10 +131,10 @@ public:
     /// Open an extended CONNECT carrying HTTP datagrams.
     task<http::datagram_tunnel> open_datagrams(http::request outgoing);
 
-    /// Decline new requests and finish outstanding streams before sending GOAWAY and closing.
-    task<void> close_gracefully();
-    /// Override the wait for the transport peer after sending GOAWAY. Zero sends the local close only.
-    task<void> close_gracefully(std::chrono::milliseconds timeout);
+    /// Decline new requests and finish outstanding streams before sending GOAWAY, then close the transport
+    /// gracefully, waiting at most `linger` for its peer (as tcp::stream::close_gracefully; zero sends the local close
+    /// only, negative throws std::invalid_argument).
+    task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
     /// Cancel outstanding streams and close the transport.
     void close() noexcept;
 

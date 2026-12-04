@@ -1,4 +1,4 @@
-<!-- source-hash: 4f6734dde0f2 -->
+<!-- source-hash: 74bfba97c650 -->
 # 11. WebSocket
 
 [English](11-websocket.md) · [学习路线](README.zh.md) · [上一章：TLS 与 DNS](10-tls-and-dns.zh.md)
@@ -87,7 +87,7 @@ int main()
 }
 ```
 
-`connect` 建立 TCP 连接并完成 WebSocket 握手。数字端点表示连到哪里；`localhost:9092` 是 HTTP 的 `Host` authority。双方都提供 `echo` 子协议。依次等待发送、接收、关闭：一个 WebSocket 流**同一时间只允许一个异步操作**。消息的正文保存在一个 `std::variant` 中：文本消息是 `std::string`，二进制消息是 `std::vector<std::byte>`；`type()` 给出是哪一种。如果对端没有在预算内（默认 100 ms）回应关闭，`close_gracefully` 返回 `false`。
+`connect` 建立 TCP 连接并完成 WebSocket 握手。数字端点表示连到哪里；`localhost:9092` 是 HTTP 的 `Host` authority。双方都提供 `echo` 子协议。依次等待发送、接收、关闭：一个 WebSocket 流**同一时间只允许一个异步操作**。消息的正文保存在一个 `std::variant` 中：文本消息是 `std::string`，二进制消息是 `std::vector<std::byte>`；`type()` 给出是哪一种。如果对端没有在逗留时间内（默认 100 ms）回应关闭，`close_gracefully` 返回 `false`。
 
 ## 运行并改变一处行为
 
