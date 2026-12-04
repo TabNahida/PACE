@@ -109,10 +109,11 @@ void certificate(std::span<const std::byte> der)
         (void)
             pace::crypto::verify_signature(der, pace::crypto::signature_scheme::ecdsa_p256_sha256, message, signature);
     }
-    catch (const std::invalid_argument&)
+    // These helpers do not document their exceptions; the provider's parse failures are runtime errors.
+    catch (const std::runtime_error&)
     {
     }
-    catch (const std::system_error&)
+    catch (const std::invalid_argument&)
     {
     }
 }
