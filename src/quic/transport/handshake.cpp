@@ -368,10 +368,26 @@ void connection_state::sync()
 void connection_state::receive_crypto(kind level, const wire::frame& f)
 {
     auto& state = key(level);
-    constexpr std::size_t limit = std::size_t{2} * 1024 * 1024;
+    // CRYPTO data buffered per encryption level, and the largest TLS message accepted there (RFC 9000, Section 7.5
+    // asks for a limit of at least 4096 bytes). The Initial level carries only a ClientHello or ServerHello, before
+    // the client's address is validated: 128 KiB, the ClientHello limit of tls::inspect_client_hello and of common
+    // TLS stacks. The Handshake level carries certificate chains: 2 MiB, the TLS message limit. 1-RTT carries
+    // NewSessionTicket only: 128 KiB, above the largest ticket (64 KiB plus extensions).
+    constexpr std::size_t hello_limit = std::size_t{128} * 1024;
+    constexpr std::size_t message_limit = std::size_t{2} * 1024 * 1024;
+    const auto limit = level == kind::handshake ? message_limit : hello_limit;
     if (f.offset + f.data.size() > state.fragments.next + limit)
     {
         throw wire::error(0xd, "QUIC CRYPTO buffer exceeded");
+    }
+    // Keys for the next level: Handshake keys follow a ClientHello or ServerHello, 1-RTT keys a Finished. RFC 9001,
+    // Section 4.1.3: data that TLS has not consumed at a level when it provides keys for the next one is a
+    // PROTOCOL_VIOLATION, whether it holds a complete message or part of one, and so is new data arriving after.
+    const auto next_keys = [&]
+    { return level == kind::initial ? key(kind::handshake).rx.has_value() : level == kind::handshake && connected; };
+    if (next_keys() && f.offset + f.data.size() > state.fragments.next)
+    {
+        throw wire::error(10, "QUIC CRYPTO data after a key change");
     }
     state.fragments.insert(f.offset, f.data);
     for (auto part = state.fragments.pop(); !part.empty(); part = state.fragments.pop())
@@ -391,9 +407,14 @@ void connection_state::receive_crypto(kind level, const wire::frame& f)
         {
             break;
         }
+        const bool before = next_keys();
         auto flight = handshake_engine().receive(tls_level(level), {p, size});
         used += size;
         sync();
+        if (!before && next_keys() && (used != state.messages.size() || !state.fragments.parts.empty()))
+        {
+            throw wire::error(10, "QUIC CRYPTO data left after a key change");
+        }
         for (std::size_t first = 0; first < flight.size();)
         {
             auto& message = flight[first++];

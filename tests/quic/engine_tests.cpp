@@ -4832,4 +4832,201 @@ TEST_CASE("native endpoint coalesces STREAM data that continues a waiting fragme
     c.streams.at(4)->clear_receive();
     CHECK(*c.stream_fragments == 0);
 }
+
+TEST_CASE("native endpoint bounds CRYPTO reassembly per encryption level")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    const std::byte one{0x16};
+    quic::wire::frame f{};
+    f.type = 6;
+    f.data = quic::wire::bytes(&one, 1);
+    const auto rejected = [&](kind level, std::uint64_t offset)
+    {
+        f.offset = offset;
+        try
+        {
+            c.receive_crypto(level, f);
+        }
+        catch (const quic::wire::error& e)
+        {
+            return e.code == 0xd;
+        }
+        return false;
+    };
+    // A ClientHello may not exceed 128 KiB, as for TLS over TCP; certificate chains at Handshake may reach 2 MiB.
+    CHECK(rejected(kind::initial, 128 * 1024));
+    CHECK_FALSE(rejected(kind::initial, 128 * 1024 - 1));
+    CHECK_FALSE(rejected(kind::handshake, 1024 * 1024));
+    CHECK(rejected(kind::handshake, 2 * 1024 * 1024));
+    CHECK(rejected(kind::application, 128 * 1024));
+    // A message whose header announces more than the level accepts fails at once.
+    const std::array<std::byte, 4> large_hello{std::byte{1}, std::byte{2}, std::byte{0}, std::byte{0}};
+    f.offset = 0;
+    f.data = large_hello;
+    CHECK_THROWS_AS(c.receive_crypto(kind::initial, f), quic::wire::error);
+    // Each level holds a bounded number of out-of-order fragments.
+    f.data = quic::wire::bytes(&one, 1);
+    for (std::uint64_t i = 0; i < epoch::max_fragments; ++i)
+    {
+        REQUIRE_FALSE(rejected(kind::application, 2 * i + 2));
+    }
+    CHECK(rejected(kind::application, 2 * epoch::max_fragments + 2));
+}
+
+// A client Initial padded to 1200 bytes, holding `payload` and PADDING.
+buffer padded_initial(
+    std::span<const std::byte> dcid,
+    std::span<const std::byte> scid,
+    std::uint64_t number,
+    buffer payload
+)
+{
+    auto header = quic::wire::prefix(quic::wire::kind::initial, quic::wire::v1, dcid, scid);
+    header.front() |= std::byte{3};
+    quic::wire::varint(header, 0);
+    const auto room = 1200 - (header.size() + 2 + 4) - 16;
+    REQUIRE(payload.size() <= room);
+    payload.resize(room);
+    quic::wire::varint(header, 4 + payload.size() + 16);
+    quic::wire::integer(header, 4, number);
+    auto sealer = quic::wire::protection::initial(quic::wire::v1, dcid, false, pace::crypto::direction::encrypt);
+    return sealer.seal(header, payload, number);
+}
+
+buffer crypto_frame(std::uint64_t offset, std::span<const std::byte> data)
+{
+    auto frame = quic::detail::control({6, offset});
+    quic::wire::vector(frame, data);
+    return frame;
+}
+
+pace::task<void> attempt_connect(quic::connection& client, pace::udp::endpoint server)
+{
+    try
+    {
+        co_await client.connect(server, "localhost");
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the caller closes the client
+    {
+    }
+}
+
+struct captured_hello
+{
+    buffer hello, dcid, scid;
+};
+
+// The first ClientHello a client sends to `sink`, reassembled from its Initial datagrams.
+pace::task<captured_hello> capture_client_hello(pace::udp::socket& sink)
+{
+    captured_hello result;
+    std::map<std::uint64_t, buffer> stream;
+    std::array<std::byte, 2048> raw;
+    while (result.hello.empty())
+    {
+        const auto received = co_await sink.receive_from(raw);
+        const auto datagram = std::span(raw).first(received.size);
+        const auto h = quic::wire::inspect(datagram, 0);
+        REQUIRE(h.type == quic::wire::kind::initial);
+        result.dcid.assign(h.destination.begin(), h.destination.end());
+        result.scid.assign(h.source.begin(), h.source.end());
+        auto keys =
+            quic::wire::protection::initial(quic::wire::v1, result.dcid, false, pace::crypto::direction::decrypt);
+        const auto plain = keys.open(datagram.first(h.size), h.number_offset, 0);
+        REQUIRE(plain);
+        quic::wire::reader reader{plain->payload};
+        while (!reader.rest.empty())
+        {
+            const auto frame = quic::wire::read_frame(reader, quic::wire::kind::initial);
+            if (frame.type == 6)
+            {
+                stream[frame.offset].assign(frame.data.begin(), frame.data.end());
+            }
+        }
+        buffer joined;
+        for (const auto& [offset, data] : stream)
+        {
+            if (offset != joined.size())
+            {
+                break;
+            }
+            quic::wire::append(joined, data);
+        }
+        if (joined.size() >= 4)
+        {
+            const auto size = 4 + (std::size_t{quic::wire::as_uint(joined[1])} << 16)
+                              + (std::size_t{quic::wire::as_uint(joined[2])} << 8) + quic::wire::as_uint(joined[3]);
+            if (joined.size() >= size)
+            {
+                joined.resize(size);
+                result.hello = std::move(joined);
+            }
+        }
+    }
+    co_return result;
+}
+
+TEST_CASE("native server rejects CRYPTO data left at Initial after the ClientHello")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket sink(io, {"127.0.0.1", 0});
+            quic::connection client(io, config.client, {.handshake_timeout = 2s});
+            captured_hello captured;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(attempt_connect(client, sink.local_endpoint()));
+                    captured = co_await capture_client_hello(sink);
+                    client.close();
+                }
+            );
+            // Send it to a server with the first bytes of another message behind it, in the frame that completes
+            // the ClientHello or in a frame of its own.
+            const auto& [hello, dcid, scid] = captured;
+            const auto hello_bytes = std::span<const std::byte>(hello);
+            const std::array<std::byte, 2> partial{std::byte{0x14}, std::byte{0}};
+            for (const bool same_frame : {true, false})
+            {
+                CAPTURE(same_frame);
+                admission_test server(io);
+                const pace::udp::endpoint peer{"192.0.2.1", 1000};
+                std::uint64_t number = 0;
+                std::size_t offset = 0;
+                for (; hello.size() - offset > 1000; offset += 1000)
+                {
+                    server.owner->inject(
+                        padded_initial(dcid, scid, number++, crypto_frame(offset, hello_bytes.subspan(offset, 1000))),
+                        peer,
+                        {}
+                    );
+                }
+                REQUIRE(server.owner->handshakes.size() == 1);
+                const auto c = server.owner->handshakes.front();
+                REQUIRE(c->open);
+                buffer last(hello_bytes.begin() + static_cast<std::ptrdiff_t>(offset), hello_bytes.end());
+                buffer rest;
+                if (same_frame)
+                {
+                    quic::wire::append(last, partial);
+                    rest = crypto_frame(offset, last);
+                }
+                else
+                {
+                    rest = crypto_frame(offset, last);
+                    quic::wire::append(rest, crypto_frame(hello.size(), partial));
+                }
+                server.owner->inject(padded_initial(dcid, scid, number, std::move(rest)), peer, {});
+                CHECK(c->key(quic::wire::kind::handshake).tx);
+                CHECK_FALSE(c->open);
+                CHECK(error_code(c->failure) == 10);
+            }
+        }
+    );
+}
 } // namespace

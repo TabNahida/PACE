@@ -295,10 +295,19 @@ struct packet_space
 
 struct epoch
 {
+    // Out-of-order CRYPTO fragments per encryption level. With adjacent data coalesced each fragment is a gap, and a
+    // handshake flight never leaves 256 open; they cost about 25 KB.
+    static constexpr std::size_t max_fragments = 256;
     std::optional<wire::protection> tx, rx;
     assembler fragments;
     buffer messages;
     std::uint64_t offset{};
+
+    epoch()
+    {
+        fragments.limit = max_fragments;
+        fragments.error = 0xd; // CRYPTO_BUFFER_EXCEEDED
+    }
 };
 
 struct peer_cid
