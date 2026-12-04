@@ -5,7 +5,7 @@
 #include <coroutine>
 #include <utility>
 
-namespace pace
+namespace pace::detail
 {
 // Context-affine broadcast for protocol progress. Waiters live in coroutine
 // frames; no list-node allocation and no ownership cycle. The enclosing
@@ -164,4 +164,4 @@ private:
     io_context& io_;
     awaiter* first_ = nullptr;
 };
-} // namespace pace
+} // namespace pace::detail

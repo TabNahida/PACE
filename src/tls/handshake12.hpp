@@ -7,6 +7,8 @@ namespace pace::tls
 {
 class resumable_authentication;
 
+namespace detail
+{
 class handshake12
 {
 public:
@@ -32,4 +34,7 @@ private:
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };
+} // namespace detail
+
+using detail::handshake12;
 } // namespace pace::tls

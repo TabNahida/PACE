@@ -1,4 +1,4 @@
-<!-- source-hash: 02ecf163787f -->
+<!-- source-hash: 8bc1592b609a -->
 # `pace::task`
 
 [English](task.md) · [运行时](README.zh.md)
@@ -113,7 +113,7 @@ await 一个 task 时：
 
 ```cpp
 // task<T>::promise_type
-struct promise_type : promise_base
+struct promise_type : detail::promise_base
 {
     std::optional<T> value;
     task get_return_object() noexcept;
@@ -122,7 +122,7 @@ struct promise_type : promise_base
 };
 
 // task<void>::promise_type
-struct promise_type : promise_base
+struct promise_type : detail::promise_base
 {
     std::size_t root_index = 0; // 仅在 io_context::spawn 持有该协程帧时使用
     task get_return_object() noexcept;
@@ -133,9 +133,11 @@ struct promise_type : promise_base
 编译器用它们构造协程。`return_value` 用 `co_return` 的操作数构造 `value`；结果 task 的 promise 还会重写
 `unhandled_exception`（见[结果 task](#结果-task)）。promise 类型的成员不属于 API。
 
-### `promise_base`
+### `detail::promise_base`
 
 ```cpp
+namespace pace::detail
+{
 struct promise_base
 {
     cancellation_token cancellation;
@@ -150,6 +152,7 @@ struct promise_base
     struct final_awaiter;
     final_awaiter final_suspend() const noexcept;
 };
+} // namespace pace::detail
 ```
 
 公共的 promise 基类。`initial_suspend` 让每个 task 都是惰性的；`unhandled_exception` 保存逃出的异常供
@@ -183,13 +186,13 @@ struct task_access
 ```cpp
 namespace pace::this_task
 {
-cancellation_awaiter cancellation() noexcept;
+detail::cancellation_awaiter cancellation() noexcept;
 }
 ```
 
 `co_await pace::this_task::cancellation()` 返回当前 task 的 `cancellation_token` 副本，不挂起，也不抛出，
 即使令牌已被取消。可以在清理时用它检查 `cancelled()`，或把令牌交给自定义等待。
-若协程的 promise 没有 PACE 令牌，结果是空令牌。awaiter 类型 `this_task::cancellation_awaiter` 是不透明的，
+若协程的 promise 没有 PACE 令牌，结果是空令牌。awaiter 类型 `detail::cancellation_awaiter` 是不透明的，
 并带有 `[[nodiscard]]`。
 
 ## 错误

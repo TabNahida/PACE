@@ -205,6 +205,12 @@
         "runtime"
       ],
       "feature": null,
+      "overloads_from": [
+        {
+          "header": "proxy/chain.hpp",
+          "requires": "PACE_HAS_PROXY"
+        }
+      ],
       "exports": [
         {
           "name": "pace::address_family",
@@ -1492,6 +1498,10 @@
         },
         {
           "name": "pace::crypto::header_mask",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::header_protection",
           "requires": null
         },
         {

@@ -11,7 +11,7 @@ namespace pace
 {
 struct cancellation_registration::implementation
 {
-    std::weak_ptr<cancellation_state> owner;
+    std::weak_ptr<detail::cancellation_state> owner;
     using list = std::list<std::shared_ptr<implementation>>;
     list::iterator position;
     bool registered = false; // Protected by owner->mutex.
@@ -54,7 +54,7 @@ struct cancellation_registration::implementation
     }
 };
 
-struct cancellation_state
+struct detail::cancellation_state
 {
     std::atomic<int> reason{0};
     pace::deadline expires;
@@ -157,7 +157,7 @@ cancellation_source::cancellation_source()
 }
 
 cancellation_source::cancellation_source(pace::deadline expires)
-    : state_(std::make_shared<cancellation_state>(expires))
+    : state_(std::make_shared<detail::cancellation_state>(expires))
 {
 }
 
@@ -182,8 +182,8 @@ void cancellation_source::link(cancellation_token parent)
     {
         throw std::invalid_argument("cannot link a cancellation source to itself");
     }
-    std::weak_ptr<cancellation_state> child = state_;
-    auto forward = [child, parent = std::weak_ptr<cancellation_state>(parent.state_)]
+    std::weak_ptr<detail::cancellation_state> child = state_;
+    auto forward = [child, parent = std::weak_ptr<detail::cancellation_state>(parent.state_)]
     {
         auto owner = parent.lock();
         if (auto state = child.lock())

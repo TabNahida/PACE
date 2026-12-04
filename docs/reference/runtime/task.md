@@ -119,7 +119,7 @@ throwing:
 
 ```cpp
 // task<T>::promise_type
-struct promise_type : promise_base
+struct promise_type : detail::promise_base
 {
     std::optional<T> value;
     task get_return_object() noexcept;
@@ -128,7 +128,7 @@ struct promise_type : promise_base
 };
 
 // task<void>::promise_type
-struct promise_type : promise_base
+struct promise_type : detail::promise_base
 {
     std::size_t root_index = 0; // used only while io_context::spawn owns the frame
     task get_return_object() noexcept;
@@ -140,9 +140,11 @@ The compiler uses these to build the coroutine. `return_value` constructs `value
 `co_return`; a result task's promise also overrides `unhandled_exception` (see [Result tasks](#result-tasks)). The
 members of promise types are not part of the API.
 
-### `promise_base`
+### `detail::promise_base`
 
 ```cpp
+namespace pace::detail
+{
 struct promise_base
 {
     cancellation_token cancellation;
@@ -157,6 +159,7 @@ struct promise_base
     struct final_awaiter;
     final_awaiter final_suspend() const noexcept;
 };
+} // namespace pace::detail
 ```
 
 The shared promise base. `initial_suspend` makes every task lazy; `unhandled_exception` stores the escaping
@@ -192,14 +195,14 @@ discard the body's value. Use [`with_cancellation`](structured-concurrency.md) o
 ```cpp
 namespace pace::this_task
 {
-cancellation_awaiter cancellation() noexcept;
+detail::cancellation_awaiter cancellation() noexcept;
 }
 ```
 
 `co_await pace::this_task::cancellation()` returns a copy of the current task's `cancellation_token` without
 suspending and without throwing, even if the token is cancelled. Use it to check `cancelled()` during cleanup
 or to pass the token to a custom wait. In a coroutine whose promise has no PACE token the result is an empty token.
-The awaiter type `this_task::cancellation_awaiter` is opaque and `[[nodiscard]]`.
+The awaiter type `detail::cancellation_awaiter` is opaque and `[[nodiscard]]`.
 
 ## Errors
 

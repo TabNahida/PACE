@@ -143,7 +143,8 @@ enabled tests, including the cross-translation-unit ABI test.
 
 - `style.yml` installs the pinned clang-format 22.1.8 and runs `python scripts/format.py --check`, then
   `python scripts/generate_modules.py --check` to make sure the named module interfaces match
-  `modules/exports.json`, and `python scripts/check_version.py` to make sure `set_version` in `xmake.lua` and the
+  `modules/exports.json`, `python scripts/check_exports.py` to make sure every namespace-scope name in a public
+  header is exported or visibly internal (`detail`, `*_access`), and `python scripts/check_version.py` to make sure `set_version` in `xmake.lua` and the
   macros in `include/pace/version.hpp` name the same version.
 - `tidy.yml` configures every protocol on Linux, exports compile commands and runs the pinned clang-tidy 22.1.8
   on the lines of `include/` and `src/` that the change touches; any warning fails the job. `.clang-tidy` lists

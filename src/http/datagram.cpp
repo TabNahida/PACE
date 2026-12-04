@@ -10,14 +10,14 @@ namespace pace::http
 struct datagram_tunnel::state
 {
     tunnel stream;
-    std::shared_ptr<datagram_inbox> inbox;
+    std::shared_ptr<detail::datagram_inbox> inbox;
     capsule_parser parser;
     std::deque<std::vector<std::byte>> pending;
     // Received datagrams discarded because 16 were already pending (HTTP Datagrams are unreliable).
     std::uint64_t dropped = 0;
     bool sending = false, receiving = false;
 
-    state(tunnel value, std::shared_ptr<datagram_inbox> incoming)
+    state(tunnel value, std::shared_ptr<detail::datagram_inbox> incoming)
         : stream(std::move(value))
         , inbox(std::move(incoming))
     {
@@ -67,7 +67,7 @@ datagram_tunnel::datagram_tunnel(tunnel stream)
 {
 }
 
-datagram_tunnel::datagram_tunnel(tunnel stream, std::shared_ptr<datagram_inbox> inbox)
+datagram_tunnel::datagram_tunnel(tunnel stream, std::shared_ptr<detail::datagram_inbox> inbox)
     : state_(std::make_unique<state>(std::move(stream), std::move(inbox)))
 {
 }

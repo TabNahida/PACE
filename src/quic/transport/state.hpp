@@ -453,7 +453,7 @@ struct engine : std::enable_shared_from_this<engine>
     std::optional<socket_binding> alternate, draining_socket, preferred_port;
     wire::preferred_address advertised;
     std::map<std::uint32_t, socket_binding> path_sockets;
-    reactor_signal events;
+    pace::detail::reactor_signal events;
     std::map<buffer, std::weak_ptr<connection_state>> routes;
     std::map<buffer, std::shared_ptr<terminal_route>> terminal;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
@@ -627,7 +627,7 @@ struct connection_state
 
     void retire_peer_id(std::uint64_t);
     std::unique_ptr<qlog_trace> log;
-    reactor_signal events;
+    pace::detail::reactor_signal events;
     udp::endpoint peer;
     // Path zero's local address on a wildcard-bound server port (see path_view::source).
     udp::packet_info local_source;

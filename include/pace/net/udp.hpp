@@ -22,10 +22,10 @@
 #include <utility>
 #include <vector>
 
-namespace pace
+namespace pace::detail
 {
 class reactor_signal;
-} // namespace pace
+} // namespace pace::detail
 
 namespace pace::udp
 {
@@ -237,7 +237,7 @@ private:
     native_socket_type fd_ = invalid_socket;
     bool adopted_ = false;
     bool sending_ = false, receiving_ = false;
-    std::unique_ptr<reactor_signal> senders_;
+    std::unique_ptr<pace::detail::reactor_signal> senders_;
     bool coalescing_ = false;
     bool prefetch_reads_ = false;
     std::optional<bool> dont_fragment_;

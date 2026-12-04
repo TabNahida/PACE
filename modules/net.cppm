@@ -9,6 +9,9 @@ module;
 #if __has_include(<pace/net.hpp>)
 #include <pace/net.hpp>
 #endif
+#if defined(PACE_HAS_PROXY) && __has_include(<pace/proxy/chain.hpp>)
+#include <pace/proxy/chain.hpp>
+#endif
 
 export module pace.net;
 

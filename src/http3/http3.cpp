@@ -280,7 +280,7 @@ struct session
         }
     }
 
-    void bind_datagrams(wire::stream_id id, http::datagram_inbox& inbox)
+    void bind_datagrams(wire::stream_id id, http::detail::datagram_inbox& inbox)
     {
         if (datagrams)
         {
@@ -652,7 +652,7 @@ struct session
                 {
                     if (!stream.request.connect_protocol.empty())
                     {
-                        stream.flow->datagrams = std::make_shared<http::datagram_inbox>(self.dispatch->io);
+                        stream.flow->datagrams = std::make_shared<http::detail::datagram_inbox>(self.dispatch->io);
                         stream.flow->datagrams->on_accept = [flow = stream.flow.get()]
                         {
                             auto input = std::exchange(flow->input, {});
@@ -2348,7 +2348,7 @@ struct connection::impl : http::pool_connection
         }
     };
 
-    static task<std::pair<std::optional<http::tunnel>, std::shared_ptr<http::datagram_inbox>>> connect_tunnel(
+    static task<std::pair<std::optional<http::tunnel>, std::shared_ptr<http::detail::datagram_inbox>>> connect_tunnel(
         std::shared_ptr<impl> self,
         http::request outgoing,
         bool datagrams = false,
@@ -2371,7 +2371,7 @@ struct connection::impl : http::pool_connection
         }
         if (datagrams)
         {
-            job->flow->datagrams = std::make_shared<http::datagram_inbox>(self->io);
+            job->flow->datagrams = std::make_shared<http::detail::datagram_inbox>(self->io);
         }
         self->jobs.push_back(job);
         ++self->issued;

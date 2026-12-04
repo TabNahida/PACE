@@ -25,5 +25,7 @@ jobs:
         run: python scripts/format.py --check
       - name: Check that the generated named module interfaces are up to date
         run: python scripts/generate_modules.py --check
+      - name: Check that every public header name is exported or internal
+        run: python scripts/check_exports.py
       - name: Check that xmake.lua and include/pace/version.hpp name the same version
         run: python scripts/check_version.py

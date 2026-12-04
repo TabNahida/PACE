@@ -65,7 +65,10 @@ private:
     clock::time_point when_ = clock::time_point::max();
 };
 
+namespace detail
+{
 struct cancellation_state;
+} // namespace detail
 class cancellation_registration;
 
 /// A cheap, copyable observer of one cancellation_source. A default-constructed token is never cancelled.
@@ -110,12 +113,12 @@ private:
     friend class cancellation_source;
     friend class cancellation_registration;
 
-    explicit cancellation_token(std::shared_ptr<cancellation_state> state)
+    explicit cancellation_token(std::shared_ptr<detail::cancellation_state> state)
         : state_(std::move(state))
     {
     }
 
-    std::shared_ptr<cancellation_state> state_;
+    std::shared_ptr<detail::cancellation_state> state_;
 };
 
 /// Low-level subscription to a token, used by cancellation_source::link and io_context::on_cancel.
@@ -135,7 +138,7 @@ public:
 private:
     struct implementation;
     std::shared_ptr<implementation> impl_;
-    friend struct cancellation_state;
+    friend struct detail::cancellation_state;
 };
 
 /// The owner of a cancellation state; copies share it, and moving copies (a source is never empty). Requests may
@@ -170,7 +173,7 @@ public:
     void link(cancellation_token parent);
 
 private:
-    std::shared_ptr<cancellation_state> state_;
+    std::shared_ptr<detail::cancellation_state> state_;
 };
 
 /// What an operation boundary adds to the token and deadline it inherits.

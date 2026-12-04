@@ -121,7 +121,7 @@ bool upstream_session::credit_limited() const noexcept
 #endif
 }
 
-void upstream_session::observe_capacity(const std::shared_ptr<reactor_signal>& signal)
+void upstream_session::observe_capacity(const std::shared_ptr<pace::detail::reactor_signal>& signal)
 {
 #ifdef PACE_HAS_HTTP3
     if (auto* client = std::get_if<http3::connection>(&transport))
@@ -246,7 +246,7 @@ task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
 {
     if (!capacity_changed)
     {
-        capacity_changed = std::make_shared<reactor_signal>(this_context());
+        capacity_changed = std::make_shared<pace::detail::reactor_signal>(this_context());
     }
     bool dialed = false;
     while (!expires.expired())

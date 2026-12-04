@@ -33,7 +33,7 @@ struct body_writer_layout
     std::function<pace::task<h::tunnel>(std::optional<h::response>)> takeover;
     std::function<pace::task<void>(h::header_map)> finish;
     h::response_head_handler inform;
-    std::shared_ptr<h::datagram_inbox> datagrams;
+    std::shared_ptr<h::detail::datagram_inbox> datagrams;
     bool* datagram_protocol;
 };
 

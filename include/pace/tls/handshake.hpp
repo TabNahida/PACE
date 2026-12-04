@@ -171,7 +171,10 @@ void load_verify_pem(config& configuration, std::string_view pem);
 /// Load a PEM chain and its matching private key; errors as for load_verify_file.
 void use_certificate_chain(config& configuration, const std::filesystem::path& chain, const std::filesystem::path& key);
 
+namespace detail
+{
 class handshake12;
+} // namespace detail
 
 // TLS 1.3 certificate handshake. Each input and output is a complete handshake
 // message with its four-byte header. TCP adapters add records; QUIC adapters use CRYPTO frames.
@@ -228,7 +231,7 @@ public:
 private:
     friend class session;
     friend struct quic::detail::driver;
-    void continue_tls12(handshake12& fallback, std::span<const std::byte> client_hello);
+    void continue_tls12(detail::handshake12& fallback, std::span<const std::byte> client_hello);
     std::string_view server_name() const noexcept;
     bool peer_verified() const noexcept;
     std::uint16_t peer_record_limit() const noexcept;

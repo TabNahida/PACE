@@ -50,7 +50,7 @@ struct frame_cache
 constinit thread_local frame_cache* active_frame_cache = nullptr;
 } // namespace
 
-void* promise_base::operator new(std::size_t size)
+void* detail::promise_base::operator new(std::size_t size)
 {
     if (frame_pool_enabled && size <= largest_frame)
     {
@@ -69,7 +69,7 @@ void* promise_base::operator new(std::size_t size)
     return ::operator new(size);
 }
 
-void* promise_base::operator new(std::size_t size, std::align_val_t alignment)
+void* detail::promise_base::operator new(std::size_t size, std::align_val_t alignment)
 {
     if (alignment <= std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__})
     {
@@ -78,7 +78,7 @@ void* promise_base::operator new(std::size_t size, std::align_val_t alignment)
     return ::operator new(size, alignment);
 }
 
-void promise_base::operator delete(void* frame, std::size_t size) noexcept
+void detail::promise_base::operator delete(void* frame, std::size_t size) noexcept
 {
     if (auto* cache = active_frame_cache; frame_pool_enabled && cache && size <= largest_frame)
     {
@@ -94,7 +94,7 @@ void promise_base::operator delete(void* frame, std::size_t size) noexcept
     ::operator delete(frame);
 }
 
-void promise_base::operator delete(void* frame, std::size_t size, std::align_val_t alignment) noexcept
+void detail::promise_base::operator delete(void* frame, std::size_t size, std::align_val_t alignment) noexcept
 {
     if (alignment <= std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__})
     {

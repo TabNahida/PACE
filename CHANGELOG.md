@@ -255,6 +255,12 @@
   an oversized datagram throws `std::system_error` with `message_size`.
 - Fix `<pace/websocket.hpp>` in builds with HTTP/3 but without HTTP/2: it now declares the HTTP/3 WebSocket API,
   which `import pace.websocket;` already exported.
+- Check in CI that every namespace-scope name in a public header is exported by a named module or visibly internal
+  (`scripts/check_exports.py`). It found the proxied `tcp::connect` overloads exported by no module (`import pace.net;`
+  now exports them in builds with the proxy module) and `crypto::header_protection` documented but not exported
+  (`import pace.crypto;` exports it). The runtime's `promise_base`, `cancellation_state` and the awaiter type of
+  `this_task::cancellation()`, `http::datagram_inbox`, `tls::handshake12` and `reactor_signal` moved into `detail`
+  namespaces.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

@@ -11,7 +11,10 @@
 
 namespace pace::http
 {
+namespace detail
+{
 struct datagram_inbox;
+} // namespace detail
 struct datagram_access;
 
 /// An accepted or opened extended CONNECT or Upgrade carrying RFC 9297 HTTP Datagrams, over QUIC DATAGRAM frames or
@@ -46,7 +49,7 @@ public:
 
 private:
     friend struct datagram_access;
-    datagram_tunnel(tunnel stream, std::shared_ptr<datagram_inbox> inbox);
+    datagram_tunnel(tunnel stream, std::shared_ptr<detail::datagram_inbox> inbox);
     struct state;
     std::unique_ptr<state> state_;
 };

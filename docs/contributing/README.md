@@ -48,8 +48,13 @@ must include what it uses.
   data members, `CamelCase` template parameters, `PACE_` macros.
 - Public declarations carry `///` comments; implementation comments say why, not what.
 - Headers that only `.cpp` files use go in `src/<module>/`, not in `include/`. Helpers that templates in public
-  headers need go into a `*_access` struct, except coroutines: those stay namespace-scope functions, because GCC 16
-  cannot read class-scope coroutines back from a named-module interface.
+  headers need go into the module's `detail` namespace or a `*_access` struct; coroutines go into `detail`, because
+  GCC 16 cannot read class-scope coroutines back from a named-module interface.
+- A new public name goes into `modules/exports.json` (then run `python3 scripts/generate_modules.py`).
+  `python3 scripts/check_exports.py`, which the style workflow runs, fails when a namespace-scope name in
+  `include/pace` is neither exported nor in a `detail` namespace nor a `*_access` struct, when an overload is
+  declared in a header the exporting module does not include, and when `exports.json` names something no header
+  declares.
 - A change to the hot paths in `src/runtime/` or `src/net/` needs a paired benchmark comparison
   (`scripts/compare_runtime_perf.py`); innocent-looking signature changes have changed the generated code before.
 

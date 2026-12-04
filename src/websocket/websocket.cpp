@@ -1231,7 +1231,7 @@ struct message_stream<T>::state
     basic_stream<T> socket;
     typename basic_stream<T>::implementation& ws;
     decltype(relay_access::endpoint(std::declval<T&>())) transport;
-    reactor_signal writable;
+    pace::detail::reactor_signal writable;
     bool reading = false, writing = false, frame_busy = false;
     bool read_fin = false, write_fin = false;
     std::string pending;

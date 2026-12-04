@@ -100,6 +100,15 @@ int main()
             socks.authorize = [](const pace::proxy::access_request&) { return pace::proxy::access_decision{}; };
             const pace::proxy::chain route;
             const pace::proxy::connect_options through{.proxy = route};
+            // pace.net and pace.tls export the proxied overloads with the rest of their overload sets.
+            static_assert(std::is_same_v<
+                          decltype(pace::tcp::connect(pace::tcp::endpoint{}, through)),
+                          pace::task<pace::proxy::stream>>);
+#ifdef PACE_HAS_TLS
+            static_assert(std::is_same_v<
+                          decltype(pace::tls::connect(pace::tcp::endpoint{}, std::string{}, through)),
+                          pace::task<pace::tls::stream>>);
+#endif
             const std::error_code denied = pace::proxy::reply::denied;
             namespace wire = pace::proxy::socks5::wire;
             const auto frame = wire::encode_request(pace::proxy::command::connect, {"127.0.0.1", 80});

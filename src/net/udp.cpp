@@ -40,9 +40,9 @@ namespace
 {
 struct notify_senders
 {
-    const std::unique_ptr<reactor_signal>& signal;
+    const std::unique_ptr<pace::detail::reactor_signal>& signal;
 
-    explicit notify_senders(const std::unique_ptr<reactor_signal>& signal)
+    explicit notify_senders(const std::unique_ptr<pace::detail::reactor_signal>& signal)
         : signal(signal)
     {
     }
@@ -404,7 +404,7 @@ void send_access::share(socket& port)
 {
     if (!port.senders_)
     {
-        port.senders_ = std::make_unique<reactor_signal>(*port.context_);
+        port.senders_ = std::make_unique<pace::detail::reactor_signal>(*port.context_);
     }
 }
 

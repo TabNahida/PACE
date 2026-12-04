@@ -16,6 +16,8 @@ namespace pace
 {
 struct task_access;
 
+namespace detail
+{
 /// The promise base of every task: lazy start, stored exception, continuation and the frame's cancellation token.
 /// Used by the compiler and the runtime. Its members, and those of the promise types derived from it, are not part of
 /// the API; read the current token with this_task::cancellation().
@@ -76,6 +78,7 @@ struct promise_base
         return {};
     }
 };
+} // namespace detail
 
 /// Lazy, move-only, single-consumer coroutine. The body starts when the task is awaited or spawned.
 /// `co_await std::move(task)` transfers ownership; parameters passed by value live in the frame, references do not.
@@ -84,7 +87,7 @@ class [[nodiscard]] task
 {
 public:
     /// The coroutine promise; used by the compiler.
-    struct promise_type : promise_base
+    struct promise_type : detail::promise_base
     {
         std::optional<T> value;
 
@@ -104,7 +107,7 @@ public:
                     return;
                 }
             }
-            promise_base::unhandled_exception();
+            detail::promise_base::unhandled_exception();
         }
 
         /// Stores the operand of co_return.
@@ -272,7 +275,7 @@ class [[nodiscard]] task<void>
 {
 public:
     /// The coroutine promise; used by the compiler.
-    struct promise_type : promise_base
+    struct promise_type : detail::promise_base
     {
         std::size_t root_index = 0; ///< Used only while owned by io_context::spawn.
 
@@ -475,7 +478,7 @@ task<result<T>> as_result_t::operator()(task<T> operation) const
     }
 }
 
-namespace this_task
+namespace detail
 {
 /// Awaiter of this_task::cancellation(); never suspends. Opaque: only co_await on it is supported.
 struct [[nodiscard]] cancellation_awaiter
@@ -503,8 +506,12 @@ struct [[nodiscard]] cancellation_awaiter
     }
 };
 
+} // namespace detail
+
+namespace this_task
+{
 /// `co_await this_task::cancellation()` returns the current task's token without throwing.
-inline cancellation_awaiter cancellation() noexcept
+inline detail::cancellation_awaiter cancellation() noexcept
 {
     return {};
 }

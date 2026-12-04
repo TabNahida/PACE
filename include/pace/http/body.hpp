@@ -27,10 +27,10 @@ namespace pace::http
 class body_reader;
 class body_writer;
 class datagram_tunnel;
-struct datagram_inbox;
 
 namespace detail
 {
+struct datagram_inbox;
 /// Builds the body endpoints of a streaming handler for servers and the buffered adapter. Not part of the API.
 struct body_access;
 /// A streaming callable as servers store it. Not part of the API.
@@ -316,7 +316,7 @@ private:
     takeover_function takeover_;
     finish_function finish_;
     response_head_handler inform_;
-    std::shared_ptr<datagram_inbox> datagrams_;
+    std::shared_ptr<detail::datagram_inbox> datagrams_;
     bool* datagram_protocol_ = nullptr;
 };
 

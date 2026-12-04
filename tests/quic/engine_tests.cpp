@@ -714,7 +714,7 @@ struct paced_test_writer
     {
     }
 
-    pace::reactor_signal gate;
+    pace::detail::reactor_signal gate;
     std::vector<std::size_t> sent;
     bool blocked{}, entered{}, reject{}, cancel{}, reject_all{};
 
@@ -2049,9 +2049,9 @@ TEST_CASE("HTTP/3 URL calls and client pools share v2 transport settings and a R
                     pace::http::client pool(
                         io,
                         {.version = pace::http::protocol::http3,
+                         .max_idle_connections = 0,
                          .http3_tls = config.client,
-                         .http3_transport = config.client_transport,
-                         .max_idle_connections = 0}
+                         .http3_transport = config.client_transport}
                     );
                     for (int i = 0; i < 2; ++i)
                     {

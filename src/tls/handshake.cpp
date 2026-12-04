@@ -2516,7 +2516,7 @@ handshake13 handshake13::server(
     return handshake13(std::move(impl));
 }
 
-void handshake13::continue_tls12(handshake12& fallback, bytes client_hello)
+void handshake13::continue_tls12(detail::handshake12& fallback, bytes client_hello)
 {
     fallback.use_client_hello(client_hello, std::move(impl_->authentication));
 }

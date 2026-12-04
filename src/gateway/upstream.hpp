@@ -64,7 +64,7 @@ struct upstream_session
     std::optional<std::size_t> capacity() const;
     bool extended_connect() const;
     bool credit_limited() const noexcept;
-    void observe_capacity(const std::shared_ptr<reactor_signal>& signal);
+    void observe_capacity(const std::shared_ptr<pace::detail::reactor_signal>& signal);
     task<void> wait_for_settings();
     task<response> send(const request& req, const response_head_handler& informational);
     task<response> send(
@@ -85,7 +85,7 @@ struct upstream_session
 struct upstream_pool
 {
     std::vector<std::shared_ptr<upstream_session>> sessions;
-    std::shared_ptr<reactor_signal> capacity_changed;
+    std::shared_ptr<pace::detail::reactor_signal> capacity_changed;
     bool connecting = false;
 
     void prune(const reverse_proxy_options& options);

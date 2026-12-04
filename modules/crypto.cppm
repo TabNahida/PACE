@@ -37,6 +37,7 @@ using ::pace::crypto::hash;
 using ::pace::crypto::hash_context;
 using ::pace::crypto::hash_size;
 using ::pace::crypto::header_mask;
+using ::pace::crypto::header_protection;
 using ::pace::crypto::hkdf_expand;
 using ::pace::crypto::hkdf_extract;
 using ::pace::crypto::hmac;

@@ -6,7 +6,7 @@
 
 namespace pace::http
 {
-struct datagram_inbox
+struct detail::datagram_inbox
 {
     explicit datagram_inbox(io_context& io)
         : incoming(io, 16)
@@ -91,7 +91,7 @@ struct datagram_inbox
 
 struct datagram_access
 {
-    static datagram_tunnel bind(tunnel stream, const std::shared_ptr<datagram_inbox>& inbox)
+    static datagram_tunnel bind(tunnel stream, const std::shared_ptr<detail::datagram_inbox>& inbox)
     {
         return {std::move(stream), inbox};
     }

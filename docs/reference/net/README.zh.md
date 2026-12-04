@@ -1,4 +1,4 @@
-<!-- source-hash: 423f42aed27a -->
+<!-- source-hash: f3df88678ba4 -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -27,7 +27,8 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 | `<pace/net/proxy_protocol.hpp>` | `pace::proxy_protocol`：`header`、`tlv`、`parsed_header`、`version`、`parse`、`encode`、`forward` | [TCP](tcp.zh.md#proxy-协议) |
 
 接受 `proxy::connect_options` 的代理版 `tcp::connect` 与 `tls::connect` 重载由
-[`<pace/proxy.hpp>`](../proxy/README.zh.md) 声明，`<pace/net.hpp>` 不包含它们。
+[`<pace/proxy.hpp>`](../proxy/README.zh.md) 声明，`<pace/net.hpp>` 不包含它们。命名模块把它们与同名的其他重载一起导出：
+在构建了代理模块时使用 `import pace.net;`（以及 `pace.tls`），并用 `import pace.proxy;` 取得 `proxy::chain`。
 
 `pace_net` 依赖 `pace_runtime`，除 C++ 标准库和操作系统的套接字 API 之外没有其他依赖。启用 `modules = true` 时，
 `import pace.net;` 导出这些页面中的名字；`io_context`、`task`、`run` 还需要 `import pace.runtime;`，或者直接用

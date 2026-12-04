@@ -1,4 +1,4 @@
-<!-- source-hash: d79d83495136 -->
+<!-- source-hash: 71722533c79a -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -130,7 +130,9 @@ NAT 端口变化、多路径切换和 qlog。
 ## 代码风格、静态分析与模糊测试
 
 - `style.yml` 安装固定版本的 clang-format 22.1.8，运行 `python scripts/format.py --check`，再运行
-  `python scripts/generate_modules.py --check`，确认命名模块接口与 `modules/exports.json` 一致，最后运行
+  `python scripts/generate_modules.py --check`，确认命名模块接口与 `modules/exports.json` 一致，再运行
+  `python scripts/check_exports.py`，确认公开头文件中每个命名空间作用域的名字要么已导出、要么明显属于内部
+  （`detail`、`*_access`），最后运行
   `python scripts/check_version.py`，确认 `xmake.lua` 的 `set_version` 与 `include/pace/version.hpp` 中的宏是同一个版本。
 - `tidy.yml` 在 Linux 上启用全部协议，导出编译命令，并用固定版本的 clang-tidy 22.1.8 检查改动涉及的
   `include/` 和 `src/` 中的行；任何警告都会让任务失败。`.clang-tidy` 列出了启用的检查以及关闭某些检查的理由。

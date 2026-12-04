@@ -26,7 +26,9 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 | `<pace/net/proxy_protocol.hpp>` | `pace::proxy_protocol`: `header`, `tlv`, `parsed_header`, `version`, `parse`, `encode`, `forward` | [TCP](tcp.md#proxy-protocol) |
 
 The proxied `tcp::connect` and `tls::connect` overloads that take `proxy::connect_options` are declared by
-[`<pace/proxy.hpp>`](../proxy/README.md), not by `<pace/net.hpp>`.
+[`<pace/proxy.hpp>`](../proxy/README.md), not by `<pace/net.hpp>`. The named modules export them with the rest of
+their overload set: `import pace.net;` (and `pace.tls`) in a build with the proxy module, together with
+`import pace.proxy;` for `proxy::chain`.
 
 `pace_net` depends on `pace_runtime` and on nothing outside the C++ standard library and the operating system's
 socket API. With `modules = true`, `import pace.net;` exports the names on these pages; also `import pace.runtime;`

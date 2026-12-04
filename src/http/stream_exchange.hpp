@@ -41,7 +41,7 @@ struct stream_exchange
     std::optional<std::size_t> buffered_limit;
     std::exception_ptr failure;
     std::optional<channel<response>> response_head;
-    std::shared_ptr<datagram_inbox> datagrams;
+    std::shared_ptr<detail::datagram_inbox> datagrams;
     std::size_t received = 0, credit = 0, offset = 0;
     std::optional<std::size_t> remaining;
     std::optional<std::size_t> declared;

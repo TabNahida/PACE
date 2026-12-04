@@ -282,14 +282,14 @@ void timer_fairness_with_ready_work()
     );
 }
 
-pace::task<void> signal_wait(pace::reactor_signal& signal, int& resumed, bool& notifying)
+pace::task<void> signal_wait(pace::detail::reactor_signal& signal, int& resumed, bool& notifying)
 {
     co_await signal.wait();
     require(!notifying, "protocol signal resumed inline inside a callback");
     ++resumed;
 }
 
-pace::task<void> signal_deadline(pace::io_context& io, pace::reactor_signal& signal, int& resumed)
+pace::task<void> signal_deadline(pace::io_context& io, pace::detail::reactor_signal& signal, int& resumed)
 {
     co_await signal.wait(std::chrono::steady_clock::now() + 2ms);
     ++resumed;
@@ -297,7 +297,12 @@ pace::task<void> signal_deadline(pace::io_context& io, pace::reactor_signal& sig
     io.stop();
 }
 
-pace::task<void> signal_notify(pace::io_context& io, pace::reactor_signal& signal, int& resumed, bool& notifying)
+pace::task<void> signal_notify(
+    pace::io_context& io,
+    pace::detail::reactor_signal& signal,
+    int& resumed,
+    bool& notifying
+)
 {
     co_await io.yield();
     notifying = true;
@@ -313,7 +318,7 @@ void protocol_signals()
 {
     {
         pace::io_context io;
-        pace::reactor_signal signal(io);
+        pace::detail::reactor_signal signal(io);
         int resumed = 0;
         bool notifying = false;
         io.spawn(signal_wait(signal, resumed, notifying));
@@ -324,7 +329,7 @@ void protocol_signals()
     }
     {
         pace::io_context io;
-        pace::reactor_signal signal(io);
+        pace::detail::reactor_signal signal(io);
         int resumed = 0;
         io.spawn(signal_deadline(io, signal, resumed));
         io.run();
@@ -2239,19 +2244,19 @@ TEST_CASE("a context can reuse a task frame allocated before run at a larger siz
     constexpr std::size_t original_size = 129;
     constexpr std::size_t reused_size = 256;
     constexpr auto alignment = std::align_val_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__};
-    auto* original = pace::promise_base::operator new(original_size);
+    auto* original = pace::detail::promise_base::operator new(original_size);
     pace::io_context io;
     io.post(
         [&]
         {
-            pace::promise_base::operator delete(original, original_size);
-            auto* reused = pace::promise_base::operator new(reused_size, alignment);
+            pace::detail::promise_base::operator delete(original, original_size);
+            auto* reused = pace::detail::promise_base::operator new(reused_size, alignment);
             if constexpr (pace::frame_pool_enabled)
             {
                 CHECK(reused == original);
             }
             std::fill_n(static_cast<std::byte*>(reused), reused_size, std::byte{0x55});
-            pace::promise_base::operator delete(reused, reused_size, alignment);
+            pace::detail::promise_base::operator delete(reused, reused_size, alignment);
             io.stop();
         }
     );
