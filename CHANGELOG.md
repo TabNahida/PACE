@@ -274,6 +274,9 @@
 - Every field of a public aggregate (messages, options, records, results) has a default member initializer, so a
   designated initializer that leaves fields out, such as `http::response{.status = 404}`, no longer warns under
   Clang 19's `-Wmissing-designated-field-initializers`; scalar fields that were left indeterminate are now zero.
+- A buffered HTTP handler built from a lambda or from a type in an anonymous namespace no longer makes GCC warn
+  `-Wsubobject-linkage` in the translation unit that registers it, and registering a route no longer makes GCC 16
+  warn `-Warray-bounds` at `-O2`.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

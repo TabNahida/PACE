@@ -22,7 +22,13 @@ namespace detail
 class handler_base : public std::enable_shared_from_this<handler_base>
 {
 public:
-    handler_base() = default;
+    /// `streams`: whether stream_for can return a function. A flag rather than a virtual call: GCC's speculative
+    /// devirtualization of a virtual query on a freshly made handler warned -Warray-bounds in user code.
+    explicit handler_base(bool streams = false) noexcept
+        : streams_(streams)
+    {
+    }
+
     handler_base(const handler_base&) = delete;
     handler_base& operator=(const handler_base&) = delete;
     virtual ~handler_base() = default;
@@ -43,10 +49,13 @@ public:
     }
 
     /// Whether stream_for can return a function.
-    [[nodiscard]] virtual bool streams() const noexcept
+    [[nodiscard]] bool streams() const noexcept
     {
-        return false;
+        return streams_;
     }
+
+private:
+    bool streams_;
 };
 
 /// Invokes a handler callable with or without the request, and reaches a handler's implementation.
@@ -73,37 +82,27 @@ struct handler_access
 // from a named-module interface ("failed to read compiled module cluster"), so these are not members of the
 // classes here.
 
-/// A stateful callable, kept alive by `function` until the task completes.
-template <class Function>
-task<response> invoke_shared_handler(std::shared_ptr<Function> function, request incoming)
+/// Runs a buffered callable returning `response`; `owner` keeps the callable alive until the task completes.
+// The frame holds only type-erased state: a frame with a field whose type is the user's callable (a lambda, or a type
+// in an anonymous namespace) makes GCC warn -Wsubobject-linkage in every user translation unit. The call stays lazy,
+// and its exceptions stay inside the returned task.
+inline task<response> invoke_buffered(
+    std::shared_ptr<const handler_base> owner,
+    response (*call)(const handler_base&, request&&),
+    request incoming
+)
 {
-    using result = decltype(handler_access::call(*function, std::move(incoming)));
-    if constexpr (std::is_same_v<result, response>)
-    {
-        co_return handler_access::call(*function, std::move(incoming));
-    }
-    else
-    {
-        co_return co_await handler_access::call(*function, std::move(incoming));
-    }
+    co_return call(*owner, std::move(incoming));
 }
 
-/// A function pointer or stateless callable, copied into the task.
-// Stateless trivial callables and function pointers need no shared owner.
-// The coroutine frame owns its copy, including across a nested coroutine call.
-// Keep invocation lazy and exceptions inside the returned task.
-template <class Function>
-task<response> invoke_copied_handler(Function function, request incoming)
+/// Runs a buffered callable returning `task<response>`; `owner` keeps the callable alive until the task completes.
+inline task<response> invoke_buffered(
+    std::shared_ptr<const handler_base> owner,
+    task<response> (*call)(const handler_base&, request&&),
+    request incoming
+)
 {
-    using result = decltype(handler_access::call(function, std::move(incoming)));
-    if constexpr (std::is_same_v<result, response>)
-    {
-        co_return handler_access::call(function, std::move(incoming));
-    }
-    else
-    {
-        co_return co_await handler_access::call(function, std::move(incoming));
-    }
+    co_return co_await call(*owner, std::move(incoming));
 }
 
 /// A task that returns `outgoing`.
@@ -247,25 +246,16 @@ public:
 
     task<response> call(request incoming) const override
     {
-        if constexpr (
-            std::is_pointer_v<Function>
-            || (std::is_empty_v<Function> && std::is_trivially_copy_constructible_v<Function>
-                && std::is_trivially_destructible_v<Function>)
-        )
-        {
-            return invoke_copied_handler(function_, std::move(incoming));
-        }
-        else
-        {
-            // The task keeps this implementation, and so the callable, alive.
-            return invoke_shared_handler(
-                std::shared_ptr<Function>(shared_from_this(), &function_),
-                std::move(incoming)
-            );
-        }
+        // The task keeps this implementation, and so the callable, alive.
+        return invoke_buffered(shared_from_this(), &buffered_handler::invoke, std::move(incoming));
     }
 
 private:
+    static auto invoke(const handler_base& self, request&& incoming)
+    {
+        return handler_access::call(static_cast<const buffered_handler&>(self).function_, std::move(incoming));
+    }
+
     mutable Function function_;
 };
 
@@ -274,7 +264,8 @@ class stream_handler final : public handler_base
 {
 public:
     explicit stream_handler(streaming_route route)
-        : route_(std::move(route))
+        : handler_base(true)
+        , route_(std::move(route))
     {
     }
 
@@ -286,11 +277,6 @@ public:
     [[nodiscard]] const streaming_function* stream_for(const request& incoming) const override
     {
         return !route_.accepts || route_.accepts(incoming) ? &route_.stream : nullptr;
-    }
-
-    [[nodiscard]] bool streams() const noexcept override
-    {
-        return true;
     }
 
 private:
@@ -665,7 +651,8 @@ class routing_handler final : public handler_base
 {
 public:
     explicit routing_handler(router routes)
-        : routes_(std::move(routes))
+        : handler_base(routes.streaming_ || routes.hosts_)
+        , routes_(std::move(routes))
     {
     }
 
@@ -687,11 +674,6 @@ public:
         }
         const router* selected = nullptr;
         return routes_.select_host(incoming, selected);
-    }
-
-    [[nodiscard]] bool streams() const noexcept override
-    {
-        return routes_.streaming_ || routes_.hosts_;
     }
 
 private:
