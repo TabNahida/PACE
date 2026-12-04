@@ -74,16 +74,25 @@ int main()
 #endif
     ++steps;
 #endif
+// Servers take server_options from 1.0; published betas took limits.
+#ifdef PACE_PACKAGE_CURRENT
+#define PACE_PACKAGE_SERVER_OPTIONS(version) version::server_options
+#else
+#define PACE_PACKAGE_SERVER_OPTIONS(version) version::limits
+#endif
 #ifdef PACE_HAS_HTTP2
-    static pace::task<void> (*volatile http2_serve)(pace::tcp::listener&, pace::http::handler, pace::http2::limits) =
-        &pace::http2::serve;
+    static pace::task<void> (*volatile http2_serve)(
+        pace::tcp::listener&,
+        pace::http::handler,
+        PACE_PACKAGE_SERVER_OPTIONS(pace::http2)
+    ) = &pace::http2::serve;
     steps += http2_serve != nullptr;
 #endif
 #ifdef PACE_HAS_HTTP3
     static pace::task<void> (*volatile http3_serve)(
         pace::http3::transport_listener&,
         pace::http::handler,
-        pace::http3::limits
+        PACE_PACKAGE_SERVER_OPTIONS(pace::http3)
     ) = &pace::http3::serve;
     steps += http3_serve != nullptr;
 #endif
