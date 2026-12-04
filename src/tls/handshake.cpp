@@ -306,6 +306,24 @@ struct handshake13::implementation
     bool retried = false;
     std::optional<named_group> retry_group;
     buffer cookie, first_hello_identity;
+    // SHA-256 of each PSK identity in the first ClientHello. The second may only drop some (RFC 8446 section 4.1.2).
+    std::vector<buffer> first_psks;
+
+    bool retained_psks(const psk_offer& offer) const
+    {
+        auto next = first_psks.begin();
+        for (const auto& entry : offer.entries)
+        {
+            next = std::find(next, first_psks.end(), digest(hash::sha256, entry.identity));
+            if (next == first_psks.end())
+            {
+                return false;
+            }
+            ++next;
+        }
+        return true;
+    }
+
     buffer transcript;
     using digest_context = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
     digest_context running_hash{nullptr, EVP_MD_CTX_free};
@@ -1594,6 +1612,7 @@ struct handshake13::implementation
         std::optional<std::uint16_t> compress_certificate;
         psk_offer offer;
         bool dhe = false;
+        bool psk_modes = false;
         bool psk_seen = false;
         extensions(
             hello,
@@ -1704,6 +1723,7 @@ struct handshake13::implementation
                     case 45:
                         dhe = contains(ext.vector(1), std::byte{1});
                         ticket_requested = dhe;
+                        psk_modes = true;
                         break;
                     case 42:
                         early_offered = true;
@@ -1754,6 +1774,11 @@ struct handshake13::implementation
         {
             reject("early data without PSK");
         }
+        if (!offer.entries.empty() && !psk_modes)
+        {
+            // RFC 8446 section 4.2.9.
+            reject("TLS PSK without psk_key_exchange_modes", wire::alert_description::missing_extension);
+        }
         if (!tls13 || !suite || sigs.empty() || (quic_parameters && !remote_parameters))
         {
             reject("missing common TLS parameters", wire::alert_description::handshake_failure);
@@ -1768,7 +1793,7 @@ struct handshake13::implementation
         auto g = std::ranges::find_if(groups, [&](named_group group) { return keys.contains(group); });
         if (retried
             && (!equal(first_hello_identity, digest(hash::sha256, stable)) || suite != previous_suite
-                || keys.size() != 1 || !keys.contains(*retry_group)))
+                || keys.size() != 1 || !keys.contains(*retry_group) || !retained_psks(offer)))
         {
             reject("inconsistent second ClientHello", wire::alert_description::illegal_parameter);
         }
@@ -1790,6 +1815,11 @@ struct handshake13::implementation
             early_offered = false;
             retry_group = *requested;
             first_hello_identity = digest(hash::sha256, stable);
+            first_psks.clear();
+            for (const auto& entry : offer.entries)
+            {
+                first_psks.push_back(digest(hash::sha256, entry.identity));
+            }
             record(message);
             retry_transcript();
             auto hrr = buffer_of(3, 3);

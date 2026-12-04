@@ -683,3 +683,59 @@ TEST_CASE("TLS answers malformed protected records, hellos and certificates with
         CHECK(alert_of([&] { (void)server.receive(flight); }) == alert_description::unexpected_message);
     }
 }
+
+TEST_CASE("a server requires psk_key_exchange_modes with a PSK and the first hello's PSKs after HRR")
+{
+    auto cc = client_config();
+    auto sc = server_config();
+    sc.tickets = std::make_shared<ticket_keys>();
+    cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+    {
+        connected_pair seed(cc, sc);
+        (void)seed.client.receive(seed.server.write(pace::test::bytes_of(1)));
+    }
+    REQUIRE(cc.resume);
+
+    // RFC 8446 section 4.2.9: pre_shared_key without psk_key_exchange_modes aborts the handshake.
+    {
+        auto client = handshake13::client(cc, "localhost");
+        auto server = handshake13::server(sc);
+        parsed_hello hello(client.start().data);
+        REQUIRE(hello.find(41) != nullptr);
+        std::erase_if(hello.extensions, [](const auto& entry) { return entry.first == 45; });
+        CHECK(
+            alert_of([&] { (void)server.receive(encryption_level::initial, hello.message()); })
+            == alert_description::missing_extension
+        );
+    }
+
+    // RFC 8446 section 4.1.2: the second ClientHello may drop PSKs, but not offer different ones.
+    auto retry = [&](const std::function<void(parsed_hello&)>& edit)
+    {
+        auto retried = sc;
+        retried.groups = {named_group::p256}; // The client's first key shares are X25519 and the hybrid group.
+        auto client = handshake13::client(cc, "localhost");
+        auto server = handshake13::server(retried);
+        const auto first = client.start();
+        const auto hrr = server.receive(first.level, first.data);
+        REQUIRE(hrr.size() == 1);
+        const auto second = client.receive(hrr[0].level, hrr[0].data);
+        REQUIRE(second.size() == 1);
+        parsed_hello hello(second[0].data);
+        REQUIRE(hello.find(41) != nullptr);
+        edit(hello);
+        return alert_of([&] { (void)server.receive(second[0].level, hello.message()); });
+    };
+    CHECK_FALSE(retry([](parsed_hello&) {}).has_value());
+    CHECK_FALSE(retry([](parsed_hello& hello) { hello.extensions.pop_back(); }).has_value());
+    CHECK(
+        retry(
+            [](parsed_hello& hello)
+            {
+                // The first byte of the first identity, after the identities and identity lengths.
+                (*hello.find(41))[4] ^= std::byte{1};
+            }
+        )
+        == alert_description::illegal_parameter
+    );
+}
