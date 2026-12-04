@@ -1,4 +1,4 @@
-<!-- source-hash: 3ac97ba6587b -->
+<!-- source-hash: 53755b3696d7 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -149,7 +149,7 @@ HTTPS 源站、显式使用 prior knowledge 的 HTTP/2 请求和最后一跳为 
 
 ## 函数
 
-下面的签名是 HTTP/1 的。`limits` 是各协议自己的限制类型（`http1::limits`、`http2::limits`、`http3::limits`）；`client_options` 只有 HTTP/1 才有。
+下面的签名是 `http1::` 的。`limits` 是各协议自己的限制类型（`http1::limits`、`http2::limits`、`http3::limits`）；`client_options` 只有 HTTP/1 才有。`pace::http` 中的统一调用名字和参数相同，但没有 `limits` 和 `client_options`，并且每个都另有一个以 `http::protocol` 开头的重载；它们的阻塞形式带 `[[nodiscard]]`。
 
 ### 直接调用
 

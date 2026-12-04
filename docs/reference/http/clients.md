@@ -178,8 +178,10 @@ inside the HTTPS tunnel. HTTP/3 pools a SOCKS UDP association and requires UDP A
 
 ## Functions
 
-The signatures below are those of HTTP/1. `limits` is the protocol's own limits type (`http1::limits`,
-`http2::limits`, `http3::limits`); `client_options` exists only on HTTP/1.
+The signatures below are those of `http1::`. `limits` is the protocol's own limits type (`http1::limits`,
+`http2::limits`, `http3::limits`); `client_options` exists only on HTTP/1. The unified calls in `pace::http` have
+the same names and parameters without `limits` and `client_options`, each also with a leading `http::protocol`
+overload; their blocking forms are `[[nodiscard]]`.
 
 ### Direct calls
 

@@ -129,11 +129,11 @@ task<response> async_post(
 );
 /// Runs async_fetch on a fresh context on this thread. `wait` bounds the whole call (30 s by default); expiry
 /// throws std::system_error with timed_out. Throws std::logic_error inside a running PACE context.
-response fetch(protocol version, std::string url, request outgoing, blocking_options wait = {});
+[[nodiscard]] response fetch(protocol version, std::string url, request outgoing, blocking_options wait = {});
 /// Blocking GET; see fetch.
-response get(protocol version, std::string url, blocking_options wait = {});
+[[nodiscard]] response get(protocol version, std::string url, blocking_options wait = {});
 /// Blocking POST of `body` with a Content-Type of `content_type`; see fetch.
-response post(
+[[nodiscard]] response post(
     protocol version,
     std::string url,
     std::string body,
@@ -149,11 +149,11 @@ task<response> async_get(std::string url);
 /// async_post with `pool_options{}.version`.
 task<response> async_post(std::string url, std::string body, std::string content_type = "application/octet-stream");
 /// fetch with `pool_options{}.version`.
-response fetch(std::string url, request outgoing, blocking_options wait = {});
+[[nodiscard]] response fetch(std::string url, request outgoing, blocking_options wait = {});
 /// get with `pool_options{}.version`.
-response get(std::string url, blocking_options wait = {});
+[[nodiscard]] response get(std::string url, blocking_options wait = {});
 /// post with `pool_options{}.version`.
-response post(
+[[nodiscard]] response post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",

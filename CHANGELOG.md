@@ -184,7 +184,7 @@
 - `http::get`, `post`, `fetch` and their `async_` forms are the unified client's calls (`<pace/http_client.hpp>`)
   with the same declaration and meaning in every build: they used to be the HTTP/1 calls, taking HTTP/1 limits,
   when HTTP/1 was built and the unified calls otherwise. The calls that take limits, client options or a
-  `tls::config` are in `http1::`.
+  `tls::config` are in `http1::`. The blocking unified calls are `[[nodiscard]]`.
 - Remove the undocumented `http::async_fetch(io, endpoint, tls::config, peer_name, request, limits)` overload,
   whose parameter order, ownership and behaviour differed from the documented one. The documented
   `http1::async_fetch(io, config, endpoint, peer_name, request, limits, options)` now sends GET, HEAD and OPTIONS
