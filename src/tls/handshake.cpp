@@ -1996,7 +1996,7 @@ struct handshake13::implementation
             if (compress_certificate)
             {
                 result.push_back(
-                    emit(encryption_level::handshake, 25, compressed_certificate(*compress_certificate, body))
+                    emit(encryption_level::handshake, 25, cached_compressed_certificate(*compress_certificate, body))
                 );
             }
             else

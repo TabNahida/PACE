@@ -122,6 +122,12 @@ inline buffer compressed_certificate(std::uint16_t codec, bytes body)
     return result;
 }
 
+// compressed_certificate through a small process-wide cache, so that a server compresses each Certificate body
+// once rather than on every handshake a client asks for.
+buffer cached_compressed_certificate(std::uint16_t codec, bytes body);
+// How many compressions cached_compressed_certificate has performed, for tests.
+std::uint64_t certificate_compression_count() noexcept;
+
 #ifdef PACE_TLS_BROTLI
 // Bounds what a Brotli decoder allocates (RFC 8879 section 4). The decoder sizes its ring buffer from the lengths
 // a stream declares, up to a 16 MiB window, before producing any output, and its Huffman tables from the declared

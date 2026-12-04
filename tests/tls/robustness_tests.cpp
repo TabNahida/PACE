@@ -772,3 +772,39 @@ TEST_CASE("the 0-RTT single-use set remembers a ticket only while its ClientHell
     CHECK(pace::tls::detail::ticket_keys_access::use_once(keys, fresh, later));
     CHECK_FALSE(pace::tls::detail::ticket_keys_access::use_once(keys, fresh, later));
 }
+
+#ifdef PACE_TLS_CERTIFICATE_CODECS
+TEST_CASE("a server compresses each Certificate body once and reuses the result")
+{
+    auto handshake = [](const config& sc)
+    {
+        auto client = handshake13::client(client_config(), "localhost");
+        auto server = handshake13::server(sc);
+        const auto hello = client.start();
+        const auto flight = server.receive(hello.level, hello.data);
+        REQUIRE(flight.size() == 5);
+        CHECK(flight[2].data.front() == std::byte{25});
+        for (const auto& message : flight)
+        {
+            (void)client.receive(message.level, message.data);
+        }
+        CHECK(client.connected());
+        return flight[2].data;
+    };
+    const auto sc = server_config();
+    const auto first = handshake(sc);
+    const auto count = wire::certificate_compression_count();
+    for (int i = 0; i < 3; ++i)
+    {
+        CHECK(handshake(sc) == first);
+    }
+    CHECK(wire::certificate_compression_count() == count);
+    // Another identity is another body.
+    auto other = server_config();
+    const auto pem = fixture("localhost-chain.pem");
+    const auto key = fixture("localhost-key.pem");
+    other.identity = std::make_shared<credentials>(certificates_from_pem(pem), wire::text(key));
+    CHECK(handshake(other) != first);
+    CHECK(wire::certificate_compression_count() <= count + 1);
+}
+#endif
