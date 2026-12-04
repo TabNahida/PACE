@@ -11,3 +11,4 @@ Why PACE is built the way it is. These pages explain design and trade-offs; for 
 | [Execution model](execution-model.md) | Where code runs: contexts, the four ways to run them, placing work, cooperative scheduling, stopping |
 | [Ownership and lifetimes](ownership.md) | Who owns what: lazy tasks, coroutine frames, lambdas, sockets, results and shared state |
 | [API design](api-design.md) | Why the API has direct calls, one-line entry points and explicit forms side by side |
+| [Security model](security.md) | Assets, trust boundaries, attackers, the default limits and policies, what is out of scope, how PACE is tested |

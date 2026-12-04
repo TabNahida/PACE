@@ -1,4 +1,4 @@
-<!-- source-hash: c037e861eae1 -->
+<!-- source-hash: 0d2c943683c3 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -143,6 +143,7 @@ xmake -y
 | [设计说明](docs/explanation/README.zh.md) | 架构、执行模型、所有权与 API 设计 |
 | [性能](docs/performance/README.zh.md) | 每一次测量的方法、原始数据与历史 |
 | [迁移](docs/migration/README.zh.md) | 版本升级指南 |
+| [安全](docs/explanation/security.zh.md) | 威胁模型、默认值与限制、安全配置；报告漏洞请按 [SECURITY.zh.md](SECURITY.zh.md) 的说明进行 |
 
 同一套文档也发布在 [tabnahida.github.io/PACE](https://tabnahida.github.io/PACE/zh/)，提供中英文两个版本。
 

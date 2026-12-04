@@ -1,4 +1,4 @@
-<!-- source-hash: 01f490c195b2 -->
+<!-- source-hash: 84b037f9a217 -->
 # PACE 文档
 
 [English](README.md) · [项目主页](../README.zh.md)
@@ -17,6 +17,7 @@ PACE 是一个 C++20 协程网络库：由反应器和任务构成的运行时�
 | ……理解它如何工作、为什么这样设计 | 阅读[设计说明](explanation/README.zh.md)：架构、执行模型、所有权、API 设计 |
 | ……了解它有多快 | 查看[性能](performance/README.zh.md)，附测量方法和原始数据 |
 | ……从旧版本升级 | 查看[迁移](migration/README.zh.md) |
+| ……了解 PACE 防御什么 | 阅读[安全模型](explanation/security.zh.md)：威胁模型、默认限制、安全配置 |
 | ……参与开发 | 查看[参与开发](contributing/README.zh.md)：构建、测试、代码风格、文档 |
 
 ## 模块

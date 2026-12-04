@@ -172,6 +172,7 @@ nav:
       - explanation/execution-model.md
       - explanation/ownership.md
       - explanation/api-design.md
+      - explanation/security.md
   - Performance:
       - performance/README.md
       - performance/runtime.md

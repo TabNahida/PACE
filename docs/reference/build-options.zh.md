@@ -1,4 +1,4 @@
-<!-- source-hash: 6d8a65ccb6b3 -->
+<!-- source-hash: c34d9c65d947 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -280,8 +280,9 @@ io_uring。见 [I/O 后端](runtime/io-backends.zh.md)。
 
 ## Fuzzing
 
-`--fuzz=libfuzzer`（Clang 与 libFuzzer）为 HTTP/1 服务端和客户端解析器以及 WebSocket 服务端构建 fuzz 目标，并同时
-用 ASan 和 UBSan 插桩库代码。`--fuzz=replay` 用一个回放输入文件的小驱动程序构建相同的目标，因此任何工具链都能把
+`--fuzz=libfuzzer`（Clang 与 libFuzzer）为每个已启用的模块构建 `tests/fuzz/` 中的 fuzz 目标，每个解析器或协议端点
+一个 `pace_fuzz_<name>` 程序，并同时用 ASan 和 UBSan 插桩库代码。[安全模型](../explanation/security.zh.md#pace-如何测试)
+列出了它们覆盖的内容。`--fuzz=replay` 用一个回放输入文件的小驱动程序构建相同的目标，因此任何工具链都能把
 语料库作为回归测试运行。两种模式下 `xmake test` 都会回放 `tests/fuzz/corpus/` 中的种子语料。
 
 ```sh

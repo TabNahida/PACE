@@ -327,6 +327,10 @@
   shares, PEM bundles and private keys (`crypto_keys`), and QUIC Initial packets, Retry tags, frames at every
   encryption level and client transport parameters (`quic_packet`). Each has a seed corpus, and the nightly fuzz
   workflow runs every target, `header_map` and `http_connect` included, for 30 minutes in its own job.
+- Document the [security model](docs/explanation/security.md): assets, trust boundaries, attackers per protocol, the
+  default limits, timeouts and policies that bound each protocol, what is out of scope, secure configuration and
+  how PACE is tested. `SECURITY.md` explains how to report a vulnerability privately through GitHub and which
+  versions receive fixes. `scripts/check_docs.py` checks `SECURITY.md` and its Chinese page like the README.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

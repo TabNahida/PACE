@@ -293,8 +293,9 @@ option does nothing. Enabling it does not change the default backend, which stay
 
 ## Fuzzing
 
-`--fuzz=libfuzzer` (Clang with libFuzzer) builds fuzz targets for the HTTP/1 server and client parsers and the
-WebSocket server, and instruments the library code with ASan and UBSan as well. `--fuzz=replay` builds the same
+`--fuzz=libfuzzer` (Clang with libFuzzer) builds the fuzz targets in `tests/fuzz/` for every enabled module, one
+`pace_fuzz_<name>` binary per parser or protocol endpoint, and instruments the library code with ASan and UBSan as
+well. The [security model](../explanation/security.md#how-pace-is-tested) lists what they cover. `--fuzz=replay` builds the same
 targets with a small driver that replays input files, so any toolchain can run the corpus as a regression test.
 In both modes `xmake test` replays the seed corpus in `tests/fuzz/corpus/`.
 

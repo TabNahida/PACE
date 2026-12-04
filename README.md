@@ -147,6 +147,7 @@ C++20 named modules are available with `modules = true`: `import pace;`, or one 
 | [Explanation](docs/explanation/README.md) | Architecture, execution model, ownership and API design |
 | [Performance](docs/performance/README.md) | Every measurement with its method, raw data and history |
 | [Migration](docs/migration/README.md) | Upgrading between versions |
+| [Security](docs/explanation/security.md) | Threat model, defaults and limits, secure configuration; report vulnerabilities as [SECURITY.md](SECURITY.md) describes |
 
 The same documentation is published at [tabnahida.github.io/PACE](https://tabnahida.github.io/PACE/), in English
 and Chinese.

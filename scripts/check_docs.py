@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the bilingual documentation: page pairs, matching structure, translation freshness and links.
 
-Every English page `page.md` under docs/ (and the root README.md) has a Chinese page `page.zh.md`, and the
+Every English page `page.md` under docs/ (and the root README.md and SECURITY.md) has a Chinese page `page.zh.md`, and the
 reverse. The two pages of a pair have the same heading levels in the same order and the same number of fenced
 code blocks. A Chinese page starts with `<!-- source-hash: <hash> -->`, the git blob hash of the English page it
 was translated from; any later change to the English page marks the pair as needing a sync. A content hash rather
@@ -191,8 +191,8 @@ class Checker:
         files = tracked_markdown()
         for path in files:
             self.check_links(path, path.read_text(encoding="utf-8"))
-        paired = [path for path in files if path == ROOT / "README.md" or path == ROOT / "README.zh.md"
-                  or (ROOT / "docs") in path.parents]
+        root_pages = {ROOT / name for name in ("README.md", "README.zh.md", "SECURITY.md", "SECURITY.zh.md")}
+        paired = [path for path in files if path in root_pages or (ROOT / "docs") in path.parents]
         for path in paired:
             if path.name.endswith(ZH):
                 english = path.with_name(path.name[: -len(ZH)] + ".md")

@@ -16,6 +16,7 @@ HTTP/1.1, HTTP/2, HTTP/3 and WebSocket. The documentation is organized by what y
 | …understand how it works and why | The [explanation](explanation/README.md): architecture, execution model, ownership, API design |
 | …see how fast it is | [Performance](performance/README.md), with methods and raw data |
 | …upgrade from an earlier version | [Migration](migration/README.md) |
+| …know what PACE defends against | The [security model](explanation/security.md): threat model, default limits, secure configuration |
 | …contribute | [Contributing](contributing/README.md): building, testing, style, documentation |
 
 ## Modules

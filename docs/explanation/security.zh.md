@@ -1,0 +1,169 @@
+<!-- source-hash: da254e4a745a -->
+# 安全模型
+
+[English](security.md) · [设计说明](README.zh.md)
+
+PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和代理连接，它解析的字节大多来自应用无法控制的一方。
+本页说明 PACE 保护什么、假定面对怎样的攻击者、默认采取哪些措施，以及哪些事情留给应用。报告漏洞请遵循
+[SECURITY.md](https://github.com/TabNahida/PACE/blob/main/SECURITY.zh.md)。
+
+## 资产
+
+- **应用数据的机密性与完整性**：经由 TLS、QUIC、DoT、DoH、DoQ、带 GSS-API 保护的 SOCKS5 以及 MASQUE 隧道传输的数据。
+- **密钥**：证书私钥、会话票据密钥、ECH 密钥、QUIC 无状态重置与地址令牌密钥、TLS 流量密钥。PACE 在用完自己派生的秘密后会将其擦除
+  （`crypto::secret_buffer`）。
+- **对端身份**：客户端连接的确实是 URL 中指名的服务器；服务器在要求客户端证书时能得到经过认证的客户端身份。
+- **可用性**：基于 PACE 构建的服务器、代理和网关的内存、文件描述符、CPU 时间，以及每个连接、每个进程的处理函数并发数。
+- **路由决定**：请求最终到达哪个虚拟主机、上游或代理目标。
+
+## 信任边界
+
+| 输入 | 是否可信 | 处理方式 |
+|:--|:--|:--|
+| 来自网络对端的字节，包括握手前后的全部内容 | 否 | 以明确的大小、数量和时间限制解析；格式错误的输入是协议错误（`std::system_error`），结束所在的流或连接 |
+| 从网络收到的 DNS 应答、Alt-Svc 字段、HTTPS 记录和 ECH 配置 | 否 | 与其他对端字节一样校验；只有服务器认证过的 ECH 重试配置才会被采用 |
+| PROXY 协议头 | 仅限 `trusted_sources` | 来自所配置网段之外的对端在 accept 时即被丢弃；可信对端必须发送协议头 |
+| 本地配置：选项结构体、证书与密钥文件、`/etc/resolv.conf`、`/etc/hosts`、代理环境变量 | 是，但解析时保持防御 | 非法值在创建对象时抛出 `std::invalid_argument`；文件常被共享或自动生成，因此与对端输入同样谨慎地解析 |
+| 应用回调与处理函数（`authorize`、`verify_peer`、`select_identity`、路由） | 是 | PACE 以校验过的输入调用它们；它们作出的决定就是应用的策略 |
+| 密码学提供者（OpenSSL 3 或 AWS-LC）、操作系统和工具链 | 是 | PACE 依赖它们提供密码学原语、证书路径构建、随机数和套接字语义 |
+
+## 攻击者
+
+| 攻击者 | 能力 | PACE 依靠什么 |
+|:--|:--|:--|
+| 恶意客户端 | 向服务器发送任意字节，打开大量连接和流，拖延、重置、用控制帧洪泛 | 解析限制、每连接资源上限、超时与滥用计数器（见下文） |
+| 恶意服务器或上游 | 以任意字节、超大或无尽的响应体、信息性响应、重定向回应客户端、代理或网关 | 客户端一侧同样的解析限制、应答大小限制，以及对 TLS 对端的证书校验 |
+| 路径上的攻击者 | 在两端之间读取、丢弃、修改和注入数据包 | 只使用 AEAD 套件的 TLS 1.3 与 TLS 1.2、默认开启的证书与主机名校验、TLS 1.3 降级哨兵、QUIC 数据包保护 |
+| 路径外的攻击者 | 伪造源地址、猜测 DNS 事务 ID、用伪造地址发送 QUIC Initial | QUIC 反放大与地址令牌、随机 DNS ID 与源端口、可选的 0x20 大小写随机化、加密 DNS |
+| 恶意代理节点或本地网络解析器 | 看到或篡改它转发或应答的流量 | 穿过代理的端到端 TLS；严格模式下 DoT、DoH、DoQ 会认证解析器 |
+
+## PACE 防御什么
+
+### 解析
+
+每个读取对端字节的解析器都在分配内存之前限定可接受的输入，对协议不允许的内容直接拒绝而不去猜测。例如：
+
+- HTTP/1 对含糊的报文定界（Content-Length 与 Transfer-Encoding 同时出现、重复或冲突的 Content-Length、单个 `chunked` 以外的
+  传输编码）回应 400 并关闭连接，因此 PACE 与中间设备不会以不同方式切分同一个请求。缺失、重复或格式错误的 Host 回应 400。
+  过时的行折叠以及字段值中的控制字符（包括单独的 CR）都会被拒绝。
+- HTTP/2 和 HTTP/3 校验伪首部、字段名和字段值，并以与 HTTP/1 Host 相同的语法校验 `:authority`；HPACK 与 QPACK 限制动态表、
+  解码后大小和被阻塞的流。
+- WebSocket 要求客户端帧加掩码、禁止服务器帧加掩码，校验文本的 UTF-8 和关闭码，并拒绝未协商的保留位与扩展。
+- TLS 拒绝压缩、重新协商、意外的握手后消息以及不带 Extended Master Secret 的 TLS 1.2；握手消息上限为 2 MiB。
+- QUIC 丢弃小于 1200 字节的数据报中的 Initial，执行 RFC 9000 的连接 ID 与帧规则，并检查 Retry 完整性标签。
+- DNS 拒绝超过 65535 字节的消息、压缩指针环以及格式错误的 SVCB 和 HTTPS 参数。
+
+这些解析器都有对应的模糊测试目标（见[下文](#pace-如何测试)）。
+
+### 资源上限及其默认值
+
+默认值都是有限的；限制取零表示"不允许"，而不是不限。下表是 1.0 头文件中的默认值；如何调整见
+[协议调优指南](../guides/protocol-tuning.zh.md)。
+
+| 范围 | 默认上限 |
+|:--|:--|
+| HTTP/1 服务器 | 头部 16 KiB、100 个字段；请求体 1 MiB（更大的 Content-Length 在读取前即被拒绝）；trailer 8 KiB、32 个字段；chunk 大小行 1 KiB；65536 个 chunk；每连接 1000 个请求；`header_timeout` 60 秒（同时是 keep-alive 的空闲上限）；`request_timeout` 5 分钟；默认没有 `write_timeout`，以便长时间流式响应 |
+| HTTP/2 | 解码后头部 16 KiB、100 个字段；压缩字段块 64 KiB，最多 16 个 HEADERS 与 CONTINUATION 帧；HPACK 表 4096 字节；请求体 1 MiB，每连接缓冲 8 MiB；100 个并发流和处理函数；每 1 秒窗口内最多 100 次重置、32 个 SETTINGS、32 个 PING、100 个空帧；SETTINGS 须在 10 秒内确认；排队输出 256 KiB；空闲 60 秒；请求 5 分钟 |
+| HTTP/3 | 头部 16 KiB、100 个字段；请求体 1 MiB，每连接缓冲 32 MiB；32 个并发流和处理函数；QPACK 表 4096 字节、16 个被阻塞流、256 KiB 被阻塞字节；每秒 100 次重置；控制流 64 KiB；空闲 60 秒；请求 5 分钟 |
+| HTTP 客户端 | 最多 8 个信息性响应；头部与请求体限制与服务器相同；连接池中的连接空闲 30 秒后关闭 |
+| WebSocket | 升级请求头 16 KiB；帧 64 KiB；消息 1 MiB；每条消息 1024 个分片；每次 `receive()` 1024 个控制帧 |
+| QUIC | 握手 10 秒；空闲 30 秒（取双方较短者）；双向流与单向流各 64 个；流窗口 256 KiB、连接窗口 4 MiB（自动调整至最多四倍）；4 个活跃连接 ID；每个监听器 256 个待完成握手；128 个待发送数据报 |
+| TLS | 握手消息与 transcript 2 MiB；记录明文 16 KiB；票据环最多记录 65536 张已用于早期数据的票据 |
+| SOCKS5 服务器 | 256 个连接；握手 30 秒；问候 257 字节、认证 65539 字节、请求 262 字节；转发空闲 5 分钟；BIND 60 秒；UDP 空闲 120 秒 |
+| CONNECT-UDP（MASQUE）服务器 | 256 个会话（超出回应 503）；建立 30 秒；空闲 120 秒 |
+| DNS 解析器 | 整次查询 5 秒；除非平台另有设置否则尝试 2 次；EDNS 缓冲 1232 字节；TTL 上限 1 小时；缓存 512 条 |
+| PROXY 协议 | 未配置时关闭；协议头须在 1 秒内、4096 字节以内 |
+| 网关 | 静态文件最大 8 MiB；反向代理每个上游、每个工作线程 64 个连接和 32 条隧道，响应最大 8 MiB，交换与空闲超时 30 秒，流空闲 60 秒，隧道空闲 5 分钟 |
+| 阻塞调用 | 除非 `blocking_options` 另有设置，预算为 30 秒 |
+
+取决于应用的限制（永远流式输出的处理函数、应用保持打开的隧道、QUIC 监听器接受的连接总数）由应用自行约束，可使用 `admit`、
+操作截止时间与取消。
+
+### 传输安全默认值
+
+- **默认校验。** 未设置 `tls::config::trust`、证书固定或 `verify_peer` 回调的客户端会依据平台根证书校验服务器，并检查其名称或
+  IP 地址。`insecure_skip_verify` 必须显式设置；即使使用证书或 SPKI 固定，客户端仍会检查名称。
+- **证书策略。** RSA 与 DSA 密钥至少 2048 位，EC 密钥至少 224 位，签名至少具有 112 位安全强度，因此 SHA-1 签名不予接受；信任锚
+  不受此限。不匹配部分通配符。
+- **版本与算法。** `protocol_version::automatic` 协商 TLS 1.3 或 1.2；QUIC 只使用 TLS 1.3。TLS 1.3 提供 AES-128-GCM、
+  AES-256-GCM 和 ChaCha20-Poly1305，以及 X25519MLKEM768、X25519、P-256、P-384 密钥交换组。TLS 1.2 仅限 ECDHE 加 AEAD
+  套件，并要求 Extended Master Secret；不支持重新协商和压缩。支持 TLS 1.3 的服务器会发送 RFC 8446 降级哨兵。
+- **吊销。** PACE 不会主动获取 CRL 或 OCSP 响应。设置 `request_ocsp` 时，装订的响应必须有效且状态为 good；没有装订响应则照常接受
+  （软失败）。
+- **ECH。** 没有 ECH 配置的客户端会发送 GREASE ECH 扩展。服务器以经过认证的重试配置拒绝 ECH 时，`tls::connect` 会用这些配置
+  重试一次，且不使用会话恢复或早期数据。
+- **加密 DNS。** DoT、DoH 和 DoQ 默认采用严格隐私模式，会认证解析器。
+
+### 重放与 0-RTT
+
+早期数据默认关闭：双方都必须设置 `tls::config::max_early_data`。之后服务器对同一票据环中的每张票据至多接受一次早期数据（环满时拒绝
+早期数据）；`accept_early_data` 可以在多个工作线程之间增加共享检查。HTTP/1 与 HTTP/3 服务器对早期到达的请求或带
+`Early-Data: 1` 的请求，除非方法是 GET、HEAD 或 OPTIONS，一律回应 425 Too Early，并用 `request::early_data` 标记交给处理函数的
+请求。HTTP/2 服务器从不接受早期数据。除非设置 `allow_early_data`，DoQ 不发送早期数据。处理函数仍须把早期到达的 GET 请求视为
+可被重放。
+
+### 放大与地址验证
+
+在验证客户端地址之前，QUIC 服务器发送的字节数至多是收到字节数的三倍；迁移后的新路径同样适用这一额度。`require_retry` 让监听器在
+保留状态之前先要求一次 Retry 往返。地址令牌经过加密封装，绑定客户端地址（Retry 令牌还绑定连接 ID），有效期 30 秒。
+
+### 代理与网关
+
+- **不会意外成为开放中继。** 既无认证又无 `authorize` 回调的 SOCKS5 服务器，除非监听回环地址或设置了 `allow_open_relay`，否则
+  拒绝启动。默认只启用 CONNECT；BIND 和 UDP ASSOCIATE 需要显式开启。PACE 本身不过滤私有或回环目标地址，请在 `authorize` 中决定
+  （见[服务端策略](../reference/proxy/README.zh.md#服务端策略)）。
+- **CONNECT-UDP** 在未设置 `authenticate` 回调时拒绝所有请求。
+- **httpoxy。** 设置了 `REQUEST_METHOD` 时，`proxy::chain::from_environment` 忽略大写的 `HTTP_PROXY`，因此 CGI 请求无法通过其
+  `Proxy` 首部指定代理（CVE-2016-5385）。
+- **虚拟主机。** Host 或 `:authority` 与 TLS 服务器名称不一致的请求回应 421；在 TLS 上未匹配任何站点的请求同样回应 421。
+- **静态文件**从不跟随符号链接或重解析点，对点号路径段、编码的分隔符和点文件回应 400，不会提供目录之外的任何内容。
+- **反向代理**从请求中删除逐跳字段、`Forwarded` 和 `X-Forwarded-*`，默认依据系统根证书校验上游 TLS。
+
+### 常量时间比较
+
+MAC、令牌和其他秘密值使用 `crypto::constant_time_equal`（提供者的 `CRYPTO_memcmp`）比较。应用回调中的比较，例如 SOCKS5 密码
+检查，由应用负责。
+
+## 不在范围内
+
+- 除上述常量时间比较之外的**旁路攻击**：缓存与功耗分析、Spectre 类攻击，以及 PACE 从 OpenSSL 或 AWS-LC 继承的密码学原语的
+  时序特性。
+- **流量型拒绝服务**：以合法流量耗尽带宽、CPU 或连接表。PACE 限定每个连接和每个流的开销，但不对网络限速。
+- **被关闭的防护**：`insecure_skip_verify`、`allow_open_relay`、接受一切的 `verify_peer` 回调、调成无上限的限制，或为非幂等
+  处理函数开启早期数据。
+- **应用逻辑**：回调与处理函数中的授权决定、处理函数如何使用请求数据，以及所提供的内容。
+- **已被攻陷的主机**：能读取进程内存、密钥文件或信任库的攻击者。
+- 装订 OCSP 之外的**吊销时效**，以及证书透明度的强制检查。
+- **依赖中的漏洞**（密码学提供者、压缩库、操作系统）应向上游报告；PACE 在构建中固定它们的版本。
+
+## 安全配置
+
+- 保持证书校验开启。要信任私有 CA，请用 `trust_store::with_roots_from_pem_file` 添加或使用证书固定，而不是关闭校验。
+- 为每个 SOCKS5 或 CONNECT-UDP 服务器配置认证或 `authorize` 回调，并在其中决定私有、回环和链路本地目标地址。
+- 只在负载均衡器之后开启 PROXY 协议，并把 `trusted_sources` 限定为它。
+- 只为幂等路由开启 0-RTT，在工作线程之间共享 `accept_early_data` 检查，并保留 425 规则。
+- 对可能收到伪造流量的 QUIC 监听器使用 `require_retry`，并在应用中限制接受的连接数。
+- 定期轮换 `tls::ticket_keys`（`rotate()`）并保持较短的有效期；为同一名称服务的工作线程共享一个票据环。
+- 保留 `request_timeout`、`header_timeout` 以及 HTTP/2 和 HTTP/3 的滥用限制；响应不需要长时间流式输出时设置 `write_timeout`。
+- 本地网络不可信时，优先使用严格模式的加密 DNS。
+- 发布版本使用固定版本的密码学提供者构建，并及时更新。
+
+## PACE 如何测试
+
+- **模糊测试。** 读取对端字节或配置文本的解析器由 `tests/fuzz/` 中的 libFuzzer 目标覆盖：
+  HTTP/1 服务器与客户端、HTTP 字段与 URL 解析器、Alt-Svc、capsule、HPACK 与 HTTP/2 帧、HTTP/2 服务器与客户端、QPACK 与
+  HTTP/3 帧、基于 QUIC 的 HTTP/3 服务器、双方的 WebSocket 握手与帧、静态文件服务、PROXY 协议、SOCKS5 消息与 GSS-API 令牌、代理
+  URL 与模板、DNS 消息、加密 DNS 分帧、`resolv.conf` 与 hosts 文件、TLS 记录、ClientHello、握手的两种角色、证书与
+  CertificateRequest、压缩证书、OCSP 装订、ECH 配置、密钥交换份额与密钥文件，以及 QUIC 数据包、帧和传输参数。每个目标在每次推送和
+  拉取请求时运行 60 秒，每晚在 ASan 与 UBSan 下运行 30 分钟；种子语料在 Linux、macOS 和 Windows 上回放。见
+  [CI](../contributing/ci.zh.md#代码风格静态分析与模糊测试)。
+- **Sanitizer。** CI 在 AddressSanitizer、UndefinedBehaviorSanitizer 和 LeakSanitizer 下运行测试套件。
+- **互通。** CI 中以 curl、`openssl s_client`、严格模式的 h2spec、h2load 和 nghttpx 对 PACE 进行测试；QUIC interop runner 针对
+  其他独立实现的用例按需运行。
+- **静态分析。** clang-tidy 检查每个源文件；任何警告都会使构建失败。
+- **安全审查。** 1.0 之前针对上述攻击类别（请求走私、HTTP/2 rapid reset 与 CONTINUATION 洪泛、QUIC 放大、TLS 降级、开放中继）
+  审查了各协议模块；每项修复都附带回归测试或模糊测试种子。独立审查的情况总结如下。
+
+## 独立审查（1.0）
+
+待 1.0.0 发布时补充：TLS、QUIC 和密码学模块独立审查的范围、发现与修复。
