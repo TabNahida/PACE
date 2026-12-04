@@ -496,7 +496,11 @@ Share a `ticket_keys` instance across server connections in one resumption domai
 `on_ticket` and pass the applicable ticket through `resume`. Both endpoints set `max_early_data` for 0-RTT. A TLS
 server on a byte stream advertises and accepts early data only for `http/1.1`. A stream transport with serialized
 I/O disables early data. QUIC applies its own application policy. The server enforces ticket scope, age and single
-use, and may use `accept_early_data` to atomically check a shared replay cache.
+use, and may use `accept_early_data` to atomically check a shared replay cache. Single use combines the ±10 s ticket
+age check with a record of recently used tickets (RFC 8446 §8.2–8.3): a ticket is remembered only until a replay of
+its ClientHello would fail the age check, at most 20 s, so a client may present the same ticket's early data again
+after that. The record holds up to 65,536 tickets; while it is full the server refuses early data, which costs only
+the 0-RTT round trip.
 
 Resumption reuses an authenticated chain while the ticket, chain validity and OCSP freshness remain current
 under the same name and verification policy. PACE reruns `verify_peer` on each connection. If the cached

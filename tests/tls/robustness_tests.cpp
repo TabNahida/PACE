@@ -6,12 +6,14 @@
 #include "tls/certificate_compression.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
+#include "tls/resumption.hpp"
 
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -738,4 +740,35 @@ TEST_CASE("a server requires psk_key_exchange_modes with a PSK and the first hel
         )
         == alert_description::illegal_parameter
     );
+}
+
+TEST_CASE("the 0-RTT single-use set remembers a ticket only while its ClientHello can be replayed")
+{
+    using std::chrono::milliseconds;
+    // A replay repeats the claimed age and fails the +-10 s age check once the real age passes claimed + 10 s.
+    CHECK(early_data_replay_horizon(5000, 5000) == milliseconds(10000));
+    CHECK(early_data_replay_horizon(5000, 15000) == milliseconds(20000));
+    CHECK(early_data_replay_horizon(15000, 5001) == milliseconds(1));
+    CHECK(early_data_replay_horizon(15000, 5000) == milliseconds(0));
+    CHECK(early_data_replay_horizon(5000, 15001) == milliseconds(0));
+
+    // A full set refuses early data, which is safe, and accepts it again once an entry passes its horizon.
+    ticket_keys keys;
+    const auto later = std::chrono::steady_clock::now() + std::chrono::hours(1);
+    buffer id(8);
+    std::uint32_t stored = 0;
+    for (std::uint32_t i = 0; i < 65535; ++i)
+    {
+        wire::integer(id, 4, i);
+        stored += pace::tls::detail::ticket_keys_access::use_once(keys, id, later) ? 1 : 0;
+        id.resize(8);
+    }
+    REQUIRE(stored == 65535);
+    const auto soon = std::chrono::steady_clock::now() + milliseconds(100);
+    REQUIRE(pace::tls::detail::ticket_keys_access::use_once(keys, pace::test::bytes_of(9), soon));
+    const auto fresh = pace::test::bytes_of(1, 2, 3);
+    CHECK_FALSE(pace::tls::detail::ticket_keys_access::use_once(keys, fresh, later));
+    std::this_thread::sleep_until(soon + milliseconds(10));
+    CHECK(pace::tls::detail::ticket_keys_access::use_once(keys, fresh, later));
+    CHECK_FALSE(pace::tls::detail::ticket_keys_access::use_once(keys, fresh, later));
 }

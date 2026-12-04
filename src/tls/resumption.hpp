@@ -5,6 +5,9 @@
 #include "tls/record.hpp"
 #include "tls/ticket_state.hpp"
 
+#include <algorithm>
+#include <chrono>
+
 namespace pace::tls
 {
 // The ticket a configuration resumes. Requires config::resume.
@@ -23,6 +26,20 @@ inline std::uint64_t ticket_time()
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count()
+    );
+}
+
+// A server accepts early data only when the client's claimed ticket age is within this window of the real age
+// (RFC 8446 section 8.3).
+inline constexpr std::int64_t early_data_age_window_ms = 10000;
+
+// How long a ClientHello with these ages, in milliseconds, stays replayable: a replay repeats the claimed age, so it
+// fails the age check once the real age passes claimed + window. Zero when the ages are already outside it.
+constexpr std::chrono::milliseconds early_data_replay_horizon(std::int64_t age, std::int64_t claimed) noexcept
+{
+    const auto remaining = claimed + early_data_age_window_ms - age;
+    return std::chrono::milliseconds(
+        remaining > 2 * early_data_age_window_ms ? 0 : std::max<std::int64_t>(remaining, 0)
     );
 }
 

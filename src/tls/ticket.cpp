@@ -93,7 +93,9 @@ struct ticket_keys::implementation
     std::chrono::seconds lifetime;
     std::unique_ptr<generation> current = std::make_unique<generation>(), previous;
 
-    // The expiry index keeps pruning proportional to the number of expired entries.
+    // Tickets that carried accepted early data, each until a replay of its ClientHello would fail the age check
+    // (at most 20 s). The expiry index keeps pruning proportional to the number of expired entries. When full,
+    // early data is refused, which is always safe, until entries expire.
     std::map<buffer, clock::time_point> used;
     std::multimap<clock::time_point, buffer> expiry;
 

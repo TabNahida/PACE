@@ -856,10 +856,19 @@ struct handshake13::implementation
         resumed = true;
         auto age = static_cast<std::int64_t>(now - issued);
         auto claimed = static_cast<std::int64_t>(entry.age - age_add);
-        if (early_offered && !retried && limit && server_early_data_limit() && std::abs(age - claimed) <= 10000)
+        const auto horizon = early_data_replay_horizon(age, claimed);
+        if (early_offered && !retried && limit && server_early_data_limit() && horizon.count() > 0)
         {
-            auto expires = std::chrono::steady_clock::now() + std::chrono::milliseconds(lifetime_ms - age);
-            early_accepted = detail::ticket_keys_access::use_once(*configuration.tickets, entry.identity, expires);
+            const auto start = std::chrono::steady_clock::now();
+            auto expires = start + std::chrono::milliseconds(lifetime_ms - age);
+            // RFC 8446 sections 8.2 and 8.3: a replay of this ClientHello fails the age check within the horizon,
+            // at most 20 s, so remembering the ticket until then keeps its early data single-use while the set
+            // holds only recent tickets.
+            early_accepted = detail::ticket_keys_access::use_once(
+                *configuration.tickets,
+                entry.identity,
+                std::min(expires, start + horizon)
+            );
             if (early_accepted && configuration.accept_early_data)
             {
                 early_accepted = configuration.accept_early_data(digest(hash::sha256, entry.identity), expires);
