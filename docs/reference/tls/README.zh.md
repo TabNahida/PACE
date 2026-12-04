@@ -1,4 +1,4 @@
-<!-- source-hash: 4b0907dc1e05 -->
+<!-- source-hash: 84700cf1e291 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -438,9 +438,9 @@ PACE 每条连接都会重新执行 `verify_peer`。缓存证书验证失败时�
 
 客户端调用流的 `handshake_with_early_data(peer_name, bytes)`，在票据允许时把整个缓冲区作为 0-RTT 发送，并返回是否
 已发送全部字节且服务端接受了早期数据；返回 false 时，在握手后再发送该缓冲区。task 完成前缓冲区一直被借用。
-服务端通过 `take_early_data()` 单独取出已接受的数据。HTTP/1 客户端重载
-`async_fetch(io, endpoint, config, peer_name, request, limits)` 可让 GET、HEAD 和 OPTIONS 使用
-0-RTT，直连请求收到 425 后会用 1-RTT 重试一次。HTTP/1 与 HTTP/3 服务端设置 `request.early_data`，
+服务端通过 `take_early_data()` 单独取出已接受的数据。HTTP/1 客户端调用
+`http1::async_fetch(io, config, endpoint, peer_name, request)` 在 `config.max_early_data` 非零时可让 GET、HEAD 和
+OPTIONS 使用 0-RTT，直连请求收到 425 后会用 1-RTT 重试一次。HTTP/1 与 HTTP/3 服务端设置 `request.early_data`，
 其他 HTTP 方法出现在早期数据中时返回 425。反向代理转发 `Early-Data: 1`。QUIC 应用可用
 `connection::connect_early` 发送可安全重放的数据。
 

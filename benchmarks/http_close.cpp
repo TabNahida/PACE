@@ -192,15 +192,15 @@ template <class Stream>
 pace::task<void> exchange(Stream transport, sample& test)
 {
 #ifdef PACE_HTTP_CLOSE_BASELINE
-    pace::http::basic_client<Stream> client(std::move(transport));
+    pace::http1::basic_client<Stream> client(std::move(transport));
 #else
-    pace::http::client_options closing;
+    pace::http1::client_options closing;
     if (test.config.policy == "graceful")
     {
-        closing.close_policy = pace::http::client_close_policy::graceful;
+        closing.close_policy = pace::http1::client_close_policy::graceful;
     }
     closing.close_timeout = std::chrono::milliseconds(test.config.close_timeout_ms);
-    pace::http::basic_client<Stream> client(std::move(transport), {}, closing);
+    pace::http1::basic_client<Stream> client(std::move(transport), {}, closing);
 #endif
     pace::http::request outgoing;
     outgoing.method = test.config.framing == "head" ? "HEAD" : "GET";

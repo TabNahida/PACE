@@ -1,4 +1,4 @@
-<!-- source-hash: 51d9e0b24d21 -->
+<!-- source-hash: d23bc1da8764 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -10,7 +10,7 @@
 在 `hello` 项目中保存为 `client.cpp`：
 
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 #include <iostream>
 
 int main()
@@ -40,6 +40,8 @@ target("client")
 用 `xmake -y client` 构建，再运行 `xmake run client`。预期输出 `200 ok`。
 
 `get` 会建立连接、发送请求、读取完整响应并关闭连接，然后才返回。它阻塞当前线程，`reply` 拥有自己的状态码、头部和 body。404 这样的 HTTP 错误状态是一个响应，而不是异常：请检查 `reply.status`。连接错误和超时抛出 `std::system_error`，格式错误的响应抛出 `http::protocol_error`。客户端不会跟随重定向，也不会重试请求。
+
+`pace::http::get` 来自统一客户端 `<pace/http_client.hpp>`。它使用 HTTP/1.1，包构建了 HTTP/2 时还会在 `https://` URL 上提供 HTTP/2；同一行代码在每种构建中都能使用。`pace::http1::get`（来自 `<pace/http1.hpp>`）、`pace::http2::get` 和 `pace::http3::get` 固定使用一个版本，并且还接受该版本的限制参数。
 
 ## 发送 body
 
@@ -88,7 +90,7 @@ auto reply = pace::http::get("https://example.com/");
 ```
 
 HTTPS 使用系统信任根验证服务器证书，并核对 URL 中的主机名。若要添加私有 CA，请设置
-`tls::config` 并在 URL 之前传入，例如 `pace::http::get(trust, url)`。
+`tls::config` 并在 URL 之前传入，例如 `pace::http1::get(trust, url)`。
 [第 10 章](10-tls-and-dns.zh.md)介绍如何配置私有 CA 和本地 TLS 对端。
 
 ## 一次调用完成 TCP 和 UDP

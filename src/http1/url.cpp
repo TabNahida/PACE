@@ -1,6 +1,7 @@
 #include "http/url.hpp"
 
 #include <pace/http1/protocol.hpp>
+#include "http/url_calls.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include <pace/http2/protocol.hpp>
 #include "tls/protocol_driver.hpp"
@@ -15,8 +16,15 @@
 #include <algorithm>
 #include <charconv>
 
-namespace pace::http
+namespace pace::http1
 {
+using http::handler;
+using http::request;
+using http::response;
+using http::response_head_handler;
+using http::streamed_response_handler;
+using http::streaming_handler;
+
 namespace
 {
 using pace::http::http_url::connect_url;
@@ -46,7 +54,7 @@ task<response> send_url(
     {
         throw std::invalid_argument("invalid HTTP close options");
     }
-    http_url::prepare_url_request(destination, outgoing);
+    http::http_url::prepare_url_request(destination, outgoing);
 #ifdef PACE_HAS_TLS
     if (configuration && !destination.secure)
     {
@@ -150,7 +158,7 @@ task<response> async_fetch(
 
 task<response> async_get(io_context& context, std::string url, limits bounds, client_options options)
 {
-    return async_fetch(context, std::move(url), http::url_calls::get_request(), bounds, options);
+    return async_fetch(context, std::move(url), http::detail::get_request(), bounds, options);
 }
 
 task<response> async_post(
@@ -165,7 +173,7 @@ task<response> async_post(
     return async_fetch(
         context,
         std::move(url),
-        http::url_calls::post_request(std::move(body), std::move(type)),
+        http::detail::post_request(std::move(body), std::move(type)),
         bounds,
         options
     );
@@ -173,19 +181,19 @@ task<response> async_post(
 
 task<response> async_fetch(std::string url, request outgoing, limits bounds, client_options options)
 {
-    return http::url_calls::current(std::move(url), std::move(outgoing), bounds, options);
+    return http::detail::current_context_fetch(std::move(url), std::move(outgoing), bounds, options);
 }
 
 task<response> async_get(std::string url, limits bounds, client_options options)
 {
-    return http::url_calls::current(std::move(url), http::url_calls::get_request(), bounds, options);
+    return http::detail::current_context_fetch(std::move(url), http::detail::get_request(), bounds, options);
 }
 
 task<response> async_post(std::string url, std::string body, std::string type, limits bounds, client_options options)
 {
-    return http::url_calls::current(
+    return http::detail::current_context_fetch(
         std::move(url),
-        http::url_calls::post_request(std::move(body), std::move(type)),
+        http::detail::post_request(std::move(body), std::move(type)),
         bounds,
         options
     );
@@ -211,13 +219,13 @@ task<response> async_get(
     client_options options
 )
 {
-    return async_fetch(context, configuration, std::move(url), http::url_calls::get_request(), bounds, options);
+    return async_fetch(context, configuration, std::move(url), http::detail::get_request(), bounds, options);
 }
 #endif
 
 response fetch(std::string url, request outgoing, blocking_options wait, limits bounds, client_options options)
 {
-    return http::url_calls::blocking(std::move(url), std::move(outgoing), std::move(wait), bounds, options);
+    return http::detail::blocking_fetch(std::move(url), std::move(outgoing), std::move(wait), bounds, options);
 }
 
 #ifdef PACE_HAS_TLS
@@ -230,7 +238,7 @@ response fetch(
     client_options options
 )
 {
-    return http::url_calls::trusted(
+    return http::detail::blocking_fetch_with(
         configuration,
         std::move(url),
         std::move(outgoing),
@@ -240,4 +248,4 @@ response fetch(
     );
 }
 #endif
-} // namespace pace::http
+} // namespace pace::http1

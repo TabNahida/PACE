@@ -16,7 +16,7 @@ defaults. Headers under `src/` are internal and not documented here.
 | DNS | `<pace/dns.hpp>` | `dns = true` | [DNS](dns/README.md) |
 | QUIC | `<pace/quic.hpp>` | `quic = true` | [QUIC](quic/README.md) |
 | HTTP | `<pace/http.hpp>` | always included | [overview](http/README.md) · [routing](http/router.md) · [URL clients](http/clients.md) |
-| HTTP/1.1 | `<pace/http1.hpp>` | `http1` (on by default) | [overview](http1/README.md) · [server](http1/server.md) · [client](http1/client.md) · [`http::app`](http1/app.md) |
+| HTTP/1.1 | `<pace/http1.hpp>` | `http1` (on by default) | [overview](http1/README.md) · [server](http1/server.md) · [client](http1/client.md) · [`http1::app`](http1/app.md) |
 | HTTP/2 | `<pace/http2.hpp>` | `http2 = true` | [HTTP/2](http2/README.md) |
 | HTTP/3 | `<pace/http3.hpp>` | `http3 = true` | [HTTP/3](http3/README.md) |
 | WebSocket | `<pace/websocket.hpp>` | `websocket` (on by default) | [WebSocket](websocket/README.md) |

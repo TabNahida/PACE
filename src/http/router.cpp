@@ -127,7 +127,7 @@ task<response> router::route_virtual_host(request&& incoming) const
     const router* selected = nullptr;
     if (const auto status = select_host(incoming, selected))
     {
-        return immediate_response({.status = status, .body = {}});
+        return detail::immediate_response({.status = status, .body = {}});
     }
     return selected->route_request(std::move(incoming));
 }

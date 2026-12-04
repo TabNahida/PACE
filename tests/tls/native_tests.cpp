@@ -1641,12 +1641,12 @@ pace::task<void> http_early_server(pace::tcp::listener& listener, config sc, std
                     co_await writer.write("response");
                 }
             );
-            co_await pace::http::serve_connection(std::move(connection), routes);
+            co_await pace::http1::serve_connection(std::move(connection), routes);
             continue;
         }
-        co_await pace::http::serve_connection(
+        co_await pace::http1::serve_connection(
             std::move(connection),
-            [&](pace::http::request req) -> pace::task<pace::http::server_response>
+            [&](pace::http::request req) -> pace::task<pace::http1::server_response>
             {
                 observed.push_back(req.method + (req.early_data ? " early" : " ordinary"));
                 co_return pace::http::text("response", req.target == "/retry" && req.early_data ? 425 : 200);
@@ -1662,7 +1662,7 @@ pace::task<void> http_early_client(pace::io_context& io, pace::tcp::endpoint end
     for (auto [method, path] : {std::pair{"GET", "/"}, {"OPTIONS", "/"}, {"GET", "/retry"}, {"POST", "/"}})
     {
         pace::http::request req{.method = method, .target = path};
-        auto response = co_await pace::http::async_fetch(io, endpoint, cc, "localhost", std::move(req));
+        auto response = co_await pace::http1::async_fetch(io, cc, endpoint, "localhost", std::move(req));
         pace::test::require(response.status == 200, "early HTTP status");
         pace::test::require(cc.resume != nullptr, "HTTP ticket");
     }

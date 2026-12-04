@@ -15,14 +15,14 @@ export module pace.http_client;
 #if defined(PACE_HAS_HTTP_CLIENT)
 export namespace pace::http
 {
+using ::pace::http::async_fetch;
+using ::pace::http::async_get;
+using ::pace::http::async_post;
 using ::pace::http::client;
+using ::pace::http::fetch;
+using ::pace::http::get;
 using ::pace::http::pool_options;
+using ::pace::http::post;
 using ::pace::http::protocol;
-using ::pace::http::url_client::async_fetch;
-using ::pace::http::url_client::async_get;
-using ::pace::http::url_client::async_post;
-using ::pace::http::url_client::fetch;
-using ::pace::http::url_client::get;
-using ::pace::http::url_client::post;
 } // namespace pace::http
 #endif

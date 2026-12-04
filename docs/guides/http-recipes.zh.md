@@ -1,4 +1,4 @@
-<!-- source-hash: 7da7e9ffd3ee -->
+<!-- source-hash: 7b951ad456b1 -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -17,12 +17,12 @@ HTTPS 部分还需要 `tls = true`。代码片段运行在协程内或 `io.run()
 需要有界的优雅关闭时，在 limits 参数之后传入 `client_options`：
 
 ```cpp
-pace::http::client_options closing{
-    .close_policy = pace::http::client_close_policy::graceful,
+pace::http1::client_options closing{
+    .close_policy = pace::http1::client_close_policy::graceful,
     .close_timeout = std::chrono::milliseconds(25),
 };
-auto response = co_await pace::http::async_get(io, endpoint, "/health", {}, closing);
-// 持久客户端：http::connection_client client(std::move(socket), {}, closing);
+auto response = co_await pace::http1::async_get(io, endpoint, "/health", {}, closing);
+// 持久客户端：http1::connection_client client(std::move(socket), {}, closing);
 ```
 
 `graceful` 等待对端关闭或预算耗尽，并传播清理错误。预算为 0 时只尝试本端通知；负数会以
@@ -33,7 +33,7 @@ auto response = co_await pace::http::async_get(io, endpoint, "/health", {}, clos
 
 ## 需要控制监听时，显式持有 listener
 
-`http::serve(io, endpoint, handler)` 自己持有 listener，在任务启动时才绑定。
+`http1::serve(io, endpoint, handler)` 自己持有 listener，在任务启动时才绑定。
 需要立即拿到绑定结果、查询端口 0 分配到的端口，或者单独停止接收新连接时，改用 listener 重载。
 listener 声明在任务之外，并保持到 `io.run()` 返回：
 
@@ -42,7 +42,7 @@ pace::io_context io;
 pace::tcp::listener listener(io, {"127.0.0.1", 0});
 pace::http::router app;
 app.get("/health", [](pace::http::request) { return pace::http::response{.body = "ok\n"}; });
-io.spawn(pace::http::serve(listener, app));
+io.spawn(pace::http1::serve(listener, app));
 // 再提交一个最终调用 io.stop() 的客户端或控制任务。
 io.run();
 ```
@@ -58,7 +58,7 @@ router（`<pace/http/router.hpp>`，包含在 `<pace/http.hpp>` 中）同时也�
 ```cpp
 pace::tls::config trust; // 使用系统信任根验证对端。
 pace::tls::load_verify_file(trust, "my-ca.pem"); // 可选：私有 CA 或显式 CA 文件。
-auto response = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443},
+auto response = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443},
                                        "localhost", "/health");
 ```
 
@@ -73,7 +73,7 @@ pace::tls::config security;
 pace::tls::use_certificate_chain(security, "server-chain.pem", "server-key.pem");
 security.alpn = {"http/1.1"};
 pace::tcp::listener listener(io, {"127.0.0.1", 8443});
-io.spawn(pace::http::serve(listener, security, route));
+io.spawn(pace::http1::serve(listener, security, route));
 io.run();
 ```
 
@@ -88,7 +88,7 @@ HTTP/2 接口。仓库中 `tests/certs` 的密钥是公开的测试材料，不�
 ```cpp
 pace::tcp::stream socket(io);
 co_await socket.connect(endpoint);
-pace::http::connection_client client(std::move(socket));
+pace::http1::connection_client client(std::move(socket));
 pace::http::request request;
 request.method = "GET";
 request.target = "/health";
@@ -107,12 +107,12 @@ client.close();
 ## 设置合理的上限
 
 ```cpp
-pace::http::limits bounds;
+pace::http1::limits bounds;
 bounds.max_header_bytes = 8192;
 bounds.max_body_bytes = 65536;
 bounds.max_requests_per_connection = 100;
 bounds.max_trailer_bytes = 2048;
-io.spawn(pace::http::serve(listener, route, bounds));
+io.spawn(pace::http1::serve(listener, route, bounds));
 ```
 
 同一个 `limits` 也可以传给 `async_get`、`async_fetch` 和客户端构造函数。默认值还限制了字段数量、
@@ -126,23 +126,23 @@ URL 客户端会解析主机名。不支持重定向、重试和解压。HTTP/2�
 
 ## 先检查请求头，再决定是否接收 body
 
-返回 `task<http::server_response>` 的 handler（即 `server_handler` 类型）可以启用准入、逐请求 body 上限、
+返回 `task<http1::server_response>` 的 handler（即 `server_handler` 类型）可以启用准入、逐请求 body 上限、
 期限和流式响应，同时仍能直接返回普通的缓冲 `response`：
 
 ```cpp
-pace::task<pace::http::server_response> admitted_route(pace::http::request request) {
+pace::task<pace::http1::server_response> admitted_route(pace::http::request request) {
     co_return pace::http::response{.body = request.body};
 }
 
-pace::http::server_options options;
-options.admit = [](const pace::http::request_head& head) {
+pace::http1::server_options options;
+options.admit = [](const pace::http1::request_head& head) {
     if (head.header("Authorization") != "Bearer example")
-        return pace::http::admission::reject(pace::http::response{.status = 401});
-    return pace::http::admission::accept(head.target == "/import" ? 1024 * 1024 : 4096);
+        return pace::http1::admission::reject(pace::http::response{.status = 401});
+    return pace::http1::admission::accept(head.target == "/import" ? 1024 * 1024 : 4096);
 };
 options.request_timeout = std::chrono::seconds(10);
 options.write_timeout = std::chrono::seconds(30);
-io.spawn(pace::http::serve(listener, admitted_route, options));
+io.spawn(pace::http1::serve(listener, admitted_route, options));
 ```
 
 准入回调在请求行、头字段和分帧验证之后、收集 body 之前运行。拒绝时立即发送所给响应，即使对端迟迟不发

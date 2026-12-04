@@ -872,7 +872,7 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                             {"other", "chat"}
                         )
                     );
-                    auto request = pace::http::url_calls::get_request();
+                    auto request = pace::http::detail::get_request();
                     request.target = "/";
                     const auto reply = co_await connection.request(std::move(request));
                     require(reply.body == "ok", "WebSocket affected a concurrent request");

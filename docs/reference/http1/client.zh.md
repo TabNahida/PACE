@@ -1,4 +1,4 @@
-<!-- source-hash: a5b4d4871c45 -->
+<!-- source-hash: fb3780303008 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
@@ -12,7 +12,7 @@
 | `<pace/http1.hpp>` | `http1`（默认开启）；`secure_client`、`https://` 和 `tls::config` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true` |
 
 响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不走代理、不保存 Cookie、不解压。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。 同时启用 HTTP/1、HTTP/2 和 TLS 时，HTTPS URL 便捷函数会提供两种 ALPN。
-将 `client_options::auto_upgrade_http2` 设为 false 可选择 HTTP/1。基于已连接传输的 HTTP/1 客户端始终使用 HTTP/1。
+将 `client_options::auto_upgrade_http2` 设为 false 可选择 HTTP/1。基于已连接传输的 HTTP/1 客户端始终使用 HTTP/1。本页所有名字都在 `pace::http1` 中；`pace::http` 里不带版本前缀的 `http::get` 等 URL 调用属于[统一客户端](../http/clients.zh.md)，不接受限制参数。
 
 ## 概要
 
@@ -24,7 +24,7 @@
 pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
 {
     // A persistent connection: requests are sent one after another.
-    pace::http::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
+    pace::http1::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
     for (const char* target : {"/a", "/b"})
     {
         auto reply = co_await client.send({.method = "GET", .target = target, .headers = {{"Host", "localhost"}}});
@@ -32,15 +32,15 @@ pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
     }
 
     // One-shot calls open and close their own connection.
-    auto health = co_await pace::http::async_get(io, server, "/health");
-    auto posted = co_await pace::http::async_post(io, "http://127.0.0.1:8080/items", R"({"id":1})", "application/json");
+    auto health = co_await pace::http1::async_get(io, server, "/health");
+    auto posted = co_await pace::http1::async_post(io, "http://127.0.0.1:8080/items", R"({"id":1})", "application/json");
     std::cout << health.status << ' ' << posted.status << '\n';
 }
 
 int main()
 {
     // A direct call blocks this thread and needs no running context.
-    auto reply = pace::http::get("http://127.0.0.1:8080/health");
+    auto reply = pace::http1::get("http://127.0.0.1:8080/health");
     std::cout << reply.body;
 }
 ```
@@ -111,10 +111,10 @@ struct client_options
 两种策略都不会缩短以连接结束来界定的响应：它仍需要 TCP EOF，在 TLS 上则需要经过认证的 `close_notify`；没有它就结束的 TLS 连接属于截断错误。策略只作用于关闭阶段，从不作用于请求或响应读取，也不作用于保持连接的交换。
 
 ```cpp
-pace::http::connection_client client(
+pace::http1::connection_client client(
     std::move(connected_socket),
     {},
-    {.close_policy = pace::http::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
+    {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
 );
 ```
 
@@ -162,10 +162,12 @@ task<response> async_get(
 
 请求没有 `Host` 时会自动添加：HTTP 使用端点地址，HTTPS 使用 `peer_name`；端口不是 80（HTTP）或 443（HTTPS）时附加端口，IPv6 地址加方括号（`[::1]:8080`）。你自己提供的 `Host` 会被保留。在 TLS 上，`peer_name` 是证书必须匹配的名字和 SNI 名；`endpoint` 只决定连接到哪里。`configuration` 选择信任和[验证模式](../tls/README.zh.md)；为它配置 ALPN `http/1.1`，或不配置 ALPN。
 
+HTTPS 端点调用可以使用 TLS 1.3 早期数据。`configuration.max_early_data` 非零且没有设置代理时，这次交换只提供 ALPN `http/1.1`；`configuration.resume` 持有 `http/1.1` 票据时（保存 `on_ticket` 交付的票据即可），GET、HEAD 或 OPTIONS 请求作为 0-RTT 数据发出。早期请求收到 425 时，在不带早期数据的新握手上重试一次；ECH 被拒且服务器给出重试配置时，用这些配置重试一次。其他方法，以及未设置 `max_early_data` 的交换，都等握手完成后再发送。
+
 ```cpp
 pace::tls::config trust;
 pace::tls::load_verify_file(trust, "ca.pem");
-auto reply = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443}, "localhost", "/health");
+auto reply = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443}, "localhost", "/health");
 ```
 
 ### 协程中的 URL 调用

@@ -61,8 +61,8 @@ int main()
         tcp::listener connect_proxy(io, {"127.0.0.1", 8081});
         co_await with_task_group([&](task_group& group) -> task<void>
         {
-            (void)group.spawn(http::serve(gateway, edge));
-            (void)group.spawn(http::serve(connect_proxy, forward));
+            (void)group.spawn(http1::serve(gateway, edge));
+            (void)group.spawn(http1::serve(connect_proxy, forward));
             co_await group.join();
         });
     });

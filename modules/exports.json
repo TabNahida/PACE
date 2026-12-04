@@ -392,11 +392,6 @@
       "feature": null,
       "exports": [
         {
-          "alias": "pace::http1",
-          "target": "http",
-          "requires": null
-        },
-        {
           "name": "pace::http::body_reader",
           "requires": null
         },
@@ -491,91 +486,91 @@
       "feature": "PACE_HAS_HTTP1",
       "exports": [
         {
-          "name": "pace::http::admission",
+          "name": "pace::http1::admission",
           "requires": null
         },
         {
-          "name": "pace::http::app",
+          "name": "pace::http1::app",
           "requires": null
         },
         {
-          "name": "pace::http::async_fetch",
+          "name": "pace::http1::async_fetch",
           "requires": null
         },
         {
-          "name": "pace::http::async_get",
+          "name": "pace::http1::async_get",
           "requires": null
         },
         {
-          "name": "pace::http::async_post",
+          "name": "pace::http1::async_post",
           "requires": null
         },
         {
-          "name": "pace::http::basic_client",
+          "name": "pace::http1::basic_client",
           "requires": null
         },
         {
-          "name": "pace::http::body_source",
+          "name": "pace::http1::body_source",
           "requires": null
         },
         {
-          "name": "pace::http::client_close_policy",
+          "name": "pace::http1::client_close_policy",
           "requires": null
         },
         {
-          "name": "pace::http::client_options",
+          "name": "pace::http1::client_options",
           "requires": null
         },
         {
-          "name": "pace::http::connection_client",
+          "name": "pace::http1::connection_client",
           "requires": null
         },
         {
-          "name": "pace::http::fetch",
+          "name": "pace::http1::fetch",
           "requires": null
         },
         {
-          "name": "pace::http::get",
+          "name": "pace::http1::get",
           "requires": null
         },
         {
-          "name": "pace::http::limits",
+          "name": "pace::http1::limits",
           "requires": null
         },
         {
-          "name": "pace::http::post",
+          "name": "pace::http1::post",
           "requires": null
         },
         {
-          "name": "pace::http::request_head",
+          "name": "pace::http1::request_head",
           "requires": null
         },
         {
-          "name": "pace::http::secure_client",
+          "name": "pace::http1::secure_client",
           "requires": "PACE_HAS_TLS"
         },
         {
-          "name": "pace::http::serve",
+          "name": "pace::http1::serve",
           "requires": null
         },
         {
-          "name": "pace::http::serve_connection",
+          "name": "pace::http1::serve_connection",
           "requires": null
         },
         {
-          "name": "pace::http::server_handler",
+          "name": "pace::http1::server_handler",
           "requires": null
         },
         {
-          "name": "pace::http::server_options",
+          "name": "pace::http1::server_options",
           "requires": null
         },
         {
-          "name": "pace::http::server_response",
+          "name": "pace::http1::server_response",
           "requires": null
         },
         {
-          "name": "pace::http::streaming_response",
+          "name": "pace::http1::streaming_response",
           "requires": null
         }
       ]
@@ -1662,7 +1657,27 @@
       "feature": "PACE_HAS_HTTP_CLIENT",
       "exports": [
         {
+          "name": "pace::http::async_fetch",
+          "requires": null
+        },
+        {
+          "name": "pace::http::async_get",
+          "requires": null
+        },
+        {
+          "name": "pace::http::async_post",
+          "requires": null
+        },
+        {
           "name": "pace::http::client",
+          "requires": null
+        },
+        {
+          "name": "pace::http::fetch",
+          "requires": null
+        },
+        {
+          "name": "pace::http::get",
           "requires": null
         },
         {
@@ -1670,38 +1685,12 @@
           "requires": null
         },
         {
-          "name": "pace::http::protocol",
+          "name": "pace::http::post",
           "requires": null
         },
         {
-          "name": "pace::http::async_fetch",
-          "requires": null,
-          "from": "pace::http::url_client::async_fetch"
-        },
-        {
-          "name": "pace::http::async_get",
-          "requires": null,
-          "from": "pace::http::url_client::async_get"
-        },
-        {
-          "name": "pace::http::async_post",
-          "requires": null,
-          "from": "pace::http::url_client::async_post"
-        },
-        {
-          "name": "pace::http::fetch",
-          "requires": null,
-          "from": "pace::http::url_client::fetch"
-        },
-        {
-          "name": "pace::http::get",
-          "requires": null,
-          "from": "pace::http::url_client::get"
-        },
-        {
-          "name": "pace::http::post",
-          "requires": null,
-          "from": "pace::http::url_client::post"
+          "name": "pace::http::protocol",
+          "requires": null
         }
       ]
     },

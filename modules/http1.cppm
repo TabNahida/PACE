@@ -13,41 +13,41 @@ module;
 export module pace.http1;
 
 #if defined(PACE_HAS_HTTP1)
-export namespace pace::http
+export namespace pace::http1
 {
-using ::pace::http::admission;
-using ::pace::http::app;
-using ::pace::http::async_fetch;
-using ::pace::http::async_get;
-using ::pace::http::async_post;
-using ::pace::http::basic_client;
-using ::pace::http::body_source;
-using ::pace::http::client_close_policy;
-using ::pace::http::client_options;
-using ::pace::http::connection_client;
-using ::pace::http::fetch;
-using ::pace::http::get;
-using ::pace::http::limits;
-using ::pace::http::post;
-using ::pace::http::request_head;
-} // namespace pace::http
+using ::pace::http1::admission;
+using ::pace::http1::app;
+using ::pace::http1::async_fetch;
+using ::pace::http1::async_get;
+using ::pace::http1::async_post;
+using ::pace::http1::basic_client;
+using ::pace::http1::body_source;
+using ::pace::http1::client_close_policy;
+using ::pace::http1::client_options;
+using ::pace::http1::connection_client;
+using ::pace::http1::fetch;
+using ::pace::http1::get;
+using ::pace::http1::limits;
+using ::pace::http1::post;
+using ::pace::http1::request_head;
+} // namespace pace::http1
 #endif
 
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
-export namespace pace::http
+export namespace pace::http1
 {
-using ::pace::http::secure_client;
-} // namespace pace::http
+using ::pace::http1::secure_client;
+} // namespace pace::http1
 #endif
 
 #if defined(PACE_HAS_HTTP1)
-export namespace pace::http
+export namespace pace::http1
 {
-using ::pace::http::serve;
-using ::pace::http::serve_connection;
-using ::pace::http::server_handler;
-using ::pace::http::server_options;
-using ::pace::http::server_response;
-using ::pace::http::streaming_response;
-} // namespace pace::http
+using ::pace::http1::serve;
+using ::pace::http1::serve_connection;
+using ::pace::http1::server_handler;
+using ::pace::http1::server_options;
+using ::pace::http1::server_response;
+using ::pace::http1::streaming_response;
+} // namespace pace::http1
 #endif

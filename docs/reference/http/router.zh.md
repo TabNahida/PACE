@@ -1,4 +1,4 @@
-<!-- source-hash: 7da2cd8bf51b -->
+<!-- source-hash: a09d9b8419fb -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -34,7 +34,7 @@ pace::http::router make_routes()
 
 pace::task<void> serve(pace::tcp::listener& listener)
 {
-    co_await pace::http::serve(listener, make_routes());
+    co_await pace::http1::serve(listener, make_routes());
 }
 ```
 
@@ -173,6 +173,6 @@ HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。�
 ## 参见
 
 - [HTTP 消息](README.zh.md)与 [URL 客户端](clients.zh.md)
-- [HTTP/1 应用](../http1/app.zh.md)：`http::app` 在内部路由器上注册路由
+- [HTTP/1 应用](../http1/app.zh.md)：`http1::app` 在内部路由器上注册路由
 - [网关服务](../gateway/README.zh.md)：`static_files` 与 `reverse_proxy` 通过 `mount` 挂载
 - 教程：[HTTP 服务器](../../tutorial/03-http-server.zh.md)

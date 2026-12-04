@@ -1,4 +1,4 @@
-<!-- source-hash: 734a15dd0251 -->
+<!-- source-hash: de05943d2f4f -->
 # 12. HTTP/2
 
 [English](12-http2.md) · [学习路线](README.zh.md) · [上一章：WebSocket](11-websocket.zh.md)
@@ -37,7 +37,7 @@ int main()
 }
 ```
 
-路由器和响应辅助函数与[第 3 章](03-http-server.zh.md)中 `http::app` 为 HTTP/1 使用的相同。`serve_connection` 接管一个已接受的连接，在其上提供 HTTP/2 服务，直到对端断开。这个练习在该连接结束后退出；`http2::serve(listener, routes)` 则在循环中接受连接。
+路由器和响应辅助函数与[第 3 章](03-http-server.zh.md)中 `http1::app` 为 HTTP/1 使用的相同。`serve_connection` 接管一个已接受的连接，在其上提供 HTTP/2 服务，直到对端断开。这个练习在该连接结束后退出；`http2::serve(listener, routes)` 则在循环中接受连接。
 
 ## 直接请求一个响应
 

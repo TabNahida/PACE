@@ -1303,9 +1303,9 @@ TEST_CASE("HTTP and SOCKS5 share a listener and both hostname modes reach HTTP")
             options.authorize_endpoint = [](const access_request&) { return true; };
             options.handoff = [](tcp::stream socket, std::vector<std::byte> prefix) -> task<void>
             {
-                co_await http::serve_connection(
+                co_await http1::serve_connection(
                     std::move(socket),
-                    [](http::request request) -> task<http::server_response> { co_return http::text(request.target); },
+                    [](http::request request) -> task<http1::server_response> { co_return http::text(request.target); },
                     {},
                     prefix
                 );
@@ -1316,13 +1316,13 @@ TEST_CASE("HTTP and SOCKS5 share a listener and both hostname modes reach HTTP")
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(serve(listener, all_commands(options)));
-                    CHECK((co_await http::async_get(io, url)).body == "/shared");
+                    CHECK((co_await http1::async_get(io, url)).body == "/shared");
                     chain remote({"socks5h://127.0.0.1:" + port});
-                    CHECK((co_await http::async_get(io, url, {}, {.proxy = &remote})).body == "/shared");
+                    CHECK((co_await http1::async_get(io, url, {}, {.proxy = &remote})).body == "/shared");
                     CHECK(requested == "localhost");
                     chain local;
                     local.append("socks5://127.0.0.1:" + port, authentication{no_auth{}});
-                    CHECK((co_await http::async_get(io, url, {}, {.proxy = &local})).body == "/shared");
+                    CHECK((co_await http1::async_get(io, url, {}, {.proxy = &local})).body == "/shared");
                     CHECK((requested == "::1" || requested == "127.0.0.1"));
                     group.cancel();
                 }

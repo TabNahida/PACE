@@ -66,7 +66,7 @@ callback for upgrade policy; the simple helper does not install one for you.
 
 ## HTTP/1
 
-A one-shot URL GET is a good starting point. Use `http::connection_client` or
+A one-shot URL GET is a good starting point. Use `http1::connection_client` or
 `secure_client` for sequential keep-alive reuse; only one send may be active.
 Handlers returning `server_response` can admit or reject a request after its headers
 are validated, choose per-route body limits, apply receive and write deadlines and

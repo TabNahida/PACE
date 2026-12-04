@@ -190,7 +190,7 @@ task<void> drive_http1(
     pool.serial_http1 = true;
     pool.capacity = 1;
     pool.request_limit = options.h1.max_requests_per_connection;
-    basic_client<Transport> connection(std::move(transport), options.h1, options.close);
+    http1::basic_client<Transport> connection(std::move(transport), options.h1, options.close);
     bool reused = false;
     while (connection.is_open())
     {
@@ -219,7 +219,7 @@ task<void> drive_http1(
         std::exception_ptr failure;
         try
         {
-            reply = co_await http1_client_access::send(connection, job->outgoing, response_started);
+            reply = co_await http1::client_access::send(connection, job->outgoing, response_started);
         }
         catch (const protocol_error&)
         {
@@ -1130,23 +1130,21 @@ void client::notify_network_change()
 
 task<response> client::get(std::string url)
 {
-    return fetch(std::move(url), url_calls::get_request());
+    return fetch(std::move(url), detail::get_request());
 }
 
 task<response> client::post(std::string url, std::string body, std::string type)
 {
-    return fetch(std::move(url), url_calls::post_request(std::move(body), std::move(type)));
+    return fetch(std::move(url), detail::post_request(std::move(body), std::move(type)));
 }
 
-inline namespace url_client
-{
 task<response> async_fetch(protocol version, std::string url, request outgoing)
 {
     switch (version)
     {
 #ifdef PACE_HAS_HTTP1
         case protocol::http1:
-            co_return co_await http::async_fetch(this_context(), std::move(url), std::move(outgoing));
+            co_return co_await http1::async_fetch(this_context(), std::move(url), std::move(outgoing));
 #endif
 #ifdef PACE_HAS_HTTP2
         case protocol::http2:
@@ -1163,12 +1161,12 @@ task<response> async_fetch(protocol version, std::string url, request outgoing)
 
 task<response> async_get(protocol version, std::string url)
 {
-    return async_fetch(version, std::move(url), url_calls::get_request());
+    return async_fetch(version, std::move(url), detail::get_request());
 }
 
-task<response> async_post(protocol version, std::string url, std::string body, std::string type)
+task<response> async_post(protocol version, std::string url, std::string body, std::string content_type)
 {
-    return async_fetch(version, std::move(url), url_calls::post_request(std::move(body), std::move(type)));
+    return async_fetch(version, std::move(url), detail::post_request(std::move(body), std::move(content_type)));
 }
 
 response fetch(protocol version, std::string url, request outgoing, blocking_options wait)
@@ -1181,12 +1179,46 @@ response fetch(protocol version, std::string url, request outgoing, blocking_opt
 
 response get(protocol version, std::string url, blocking_options wait)
 {
-    return fetch(version, std::move(url), url_calls::get_request(), std::move(wait));
+    return fetch(version, std::move(url), detail::get_request(), std::move(wait));
 }
 
-response post(protocol version, std::string url, std::string body, std::string type, blocking_options wait)
+response post(protocol version, std::string url, std::string body, std::string content_type, blocking_options wait)
 {
-    return fetch(version, std::move(url), url_calls::post_request(std::move(body), std::move(type)), std::move(wait));
+    return fetch(
+        version,
+        std::move(url),
+        detail::post_request(std::move(body), std::move(content_type)),
+        std::move(wait)
+    );
 }
-} // namespace url_client
+
+task<response> async_fetch(std::string url, request outgoing)
+{
+    return async_fetch(pool_options{}.version, std::move(url), std::move(outgoing));
+}
+
+task<response> async_get(std::string url)
+{
+    return async_get(pool_options{}.version, std::move(url));
+}
+
+task<response> async_post(std::string url, std::string body, std::string content_type)
+{
+    return async_post(pool_options{}.version, std::move(url), std::move(body), std::move(content_type));
+}
+
+response fetch(std::string url, request outgoing, blocking_options wait)
+{
+    return fetch(pool_options{}.version, std::move(url), std::move(outgoing), std::move(wait));
+}
+
+response get(std::string url, blocking_options wait)
+{
+    return get(pool_options{}.version, std::move(url), std::move(wait));
+}
+
+response post(std::string url, std::string body, std::string content_type, blocking_options wait)
+{
+    return post(pool_options{}.version, std::move(url), std::move(body), std::move(content_type), std::move(wait));
+}
 } // namespace pace::http

@@ -19,6 +19,7 @@ using namespace pace;
 using namespace std::chrono_literals;
 using test::require;
 namespace h = pace::http;
+namespace h1 = pace::http1;
 
 template <class Factory>
 void start(task_group& group, Factory&& factory)
@@ -157,7 +158,7 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve(h1, identify("one", h1.local_endpoint().port)); });
+                    start(group, [&] { return h1::serve(h1, identify("one", h1.local_endpoint().port)); });
 #ifdef PACE_HAS_HTTP2
                     start(group, [&] { return http2::serve(h2, identify("two", h2.local_endpoint().port)); });
 #ifdef PACE_HAS_TLS
@@ -184,7 +185,7 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                     co_await tls_without_config.write_all(hello);
                     std::array<std::byte, 1> eof{};
                     require(co_await tls_without_config.read_some(eof) == 0, "gateway accepted TLS without a context");
-                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
                     auto private_request = co_await tcp::connect(edge.local_endpoint());
                     co_await write(
                         private_request,
@@ -550,7 +551,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         co_await write(partial_h2, preface);
 #endif
                         stage = "HTTP/1";
-                        h::connection_client h1(co_await proxy_prefixed(edge));
+                        h1::connection_client h1(co_await proxy_prefixed(edge));
                         require((co_await h1.send(get("/", "localhost"))).body == "HTTP/1.1", "shared HTTP/1 listener");
                         const auto forwarded = co_await h1.send(get("/forward", "localhost"));
                         require(forwarded.body == upstream_version, "PROXY v2 round trip through reverse_proxy");
@@ -563,7 +564,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         stage = "HTTPS";
                         tls::stream stream(co_await proxy_prefixed(edge), trust, tls::role::client);
                         co_await stream.handshake("localhost");
-                        h::secure_client https(std::move(stream));
+                        h1::secure_client https(std::move(stream));
                         require(
                             (co_await https.send(get("/", "localhost"))).body == "HTTP/1.1",
                             "shared HTTPS listener"
@@ -989,7 +990,7 @@ TEST_CASE("Kerberos authenticates SOCKS5 CONNECT on the shared gateway port")
                         pace::as_string_view(co_await pace::read_exact(client.transport, 3)) == "gss" && authenticated,
                         "GSS-API CONNECT passed without the expected principal"
                     );
-                    h::connection_client http(co_await tcp::connect(endpoint));
+                    h1::connection_client http(co_await tcp::connect(endpoint));
                     const auto reply = co_await http.send(get("/", "localhost"));
                     require(reply.body == "HTTP still works", "Kerberos gateway lost HTTP ingress");
                     group.cancel();
@@ -1142,7 +1143,7 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
                 {
                     start(group, [&] { return h::serve_gateway(edge, gateway); });
                     start(group, [&] { return http3::serve(origin, upstream); });
-                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
                     h::request req{
                         .method = "POST",
                         .target = "/",
@@ -1316,7 +1317,7 @@ TEST_CASE("Gateway keeps an HTTP/2 origin after a reset before response headers"
                             co_await io.sleep_for(5s);
                         }
                     );
-                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
                     const auto first = co_await with_deadline(deadline::after(2s), client.send(get("/", "gateway")));
                     require(first.status == 502, "stream reset should give 502");
                     const auto second = co_await with_deadline(deadline::after(2s), client.send(get("/", "gateway")));
@@ -1413,7 +1414,7 @@ TEST_CASE("Gateway tries the next origin while a tunnel occupies the first origi
                             group,
                             [&] { return http2::serve(first, tunnel_origin, {.max_concurrent_streams = slots}); }
                         );
-                        start(group, [&] { return h::serve(second, available); });
+                        start(group, [&] { return h1::serve(second, available); });
                         start(group, [&] { return h::serve_gateway(edge, gateway); });
                         http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
                         auto open = client.open_tunnel(extended_connect());
@@ -1539,7 +1540,7 @@ TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve(h1, upstream); });
+                    start(group, [&] { return h1::serve(h1, upstream); });
                     start(group, [&] { return h::serve_gateway(edge, gateway); });
 #ifdef PACE_HAS_HTTP2
                     start(group, [&] { return http2::serve(h2, upstream); });
@@ -1550,7 +1551,7 @@ TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata
                     start(group, [&] { return http3::serve(edge_h3, gateway); });
                     auto client_h3 = co_await h3_client(io, settings, edge_h3.local_endpoint().port, "gateway");
 #endif
-                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
                     for (const auto& prefix : prefixes)
                     {
                         std::size_t hints = 0;
@@ -1716,8 +1717,8 @@ TEST_CASE("Gateway response limit does not cap buffered uploads")
 #ifdef PACE_HAS_HTTP3
                     start(group, [&] { return http3::serve(h3, upstream, {.max_body_bytes = body_limit}); });
 #endif
-                    start(group, [&] { return h::serve(edge, gateway, h::limits{.max_body_bytes = body_limit}); });
-                    h::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    start(group, [&] { return h1::serve(edge, gateway, h1::limits{.max_body_bytes = body_limit}); });
+                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
                     for (const auto& path : paths)
                     {
                         auto req = get(path, "gateway");

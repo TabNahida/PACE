@@ -17,7 +17,9 @@ bool module_version_matches();
 int main()
 {
     static_assert(!std::is_copy_constructible_v<pace::task<int>>);
-    static_assert(std::is_same_v<pace::http1::request, pace::http::request>);
+#ifdef PACE_HAS_HTTP_CLIENT
+    static_assert(std::is_same_v<decltype(pace::http::get(std::string{})), pace::http::response>);
+#endif
     if (!module_version_matches() || pace::version() != pace::header_version)
     {
         return 1;
@@ -64,9 +66,9 @@ int main()
             (void)url_task;
 #endif
 #ifdef PACE_HAS_HTTP1
-            pace::http::app app;
+            pace::http1::app app;
             app.get("/", [] { return pace::http::text("module"); });
-            pace::http::connection_client http(std::move(client));
+            pace::http1::connection_client http(std::move(client));
 #endif
 #ifdef PACE_HAS_WEBSOCKET
             static_assert(pace::byte_stream<pace::websocket::message_stream<pace::tcp::stream>>);

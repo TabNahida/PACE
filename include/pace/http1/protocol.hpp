@@ -3,13 +3,11 @@
 #include <pace/proxy/chain.hpp>
 #endif
 
-#include <pace/gateway/services.hpp>
 #include <pace/http/datagram.hpp>
 #include <pace/http/router.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
-#include <pace/runtime/run.hpp>
-#include <pace/runtime/runtime.hpp>
+#include <pace/runtime/blocking.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
@@ -28,7 +26,7 @@
 #include <variant>
 #include <vector>
 
-namespace pace::http
+namespace pace::http1
 {
 /// Bounds on what an HTTP/1 server or client receives. Zero allows none of a resource, not "unlimited".
 struct limits
@@ -91,7 +89,7 @@ struct request_head
     /// "HTTP/1.0" or "HTTP/1.1".
     std::string_view version;
     /// Header fields.
-    std::span<const header_field> headers;
+    std::span<const http::header_field> headers;
     /// Declared Content-Length; empty for a chunked request or one without a length.
     std::optional<std::size_t> content_length;
     /// The body uses chunked transfer coding.
@@ -99,7 +97,7 @@ struct request_head
     /// The client asked to keep the connection open.
     bool keep_alive = true;
     /// Transport metadata borrowed for this admission call.
-    const connection_info* connection = nullptr;
+    const http::connection_info* connection = nullptr;
     /// The first header whose name matches ignoring ASCII case, or an empty view.
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
 };
@@ -110,7 +108,7 @@ struct admission
     /// Body limit for this request only, replacing limits::max_body_bytes; empty keeps it, zero allows no body.
     std::optional<std::size_t> max_body_bytes;
     /// When set, this response is sent instead of reading the body and running the handler.
-    std::optional<response> rejection;
+    std::optional<http::response> rejection;
 
     /// Accept the request, reading its body with `maximum` (or the default limit when empty).
     static admission accept(std::optional<std::size_t> maximum = {})
@@ -119,7 +117,7 @@ struct admission
     }
 
     /// Send `result` without reading the body or running the handler, then close the connection.
-    static admission reject(response result)
+    static admission reject(http::response result)
     {
         return {{}, std::move(result)};
     }
@@ -142,7 +140,7 @@ public:
 struct streaming_response
 {
     /// Status, content type and header fields; body and trailers must be empty and chunked false.
-    response head;
+    http::response head;
     /// Exact number of body bytes `source` will produce.
     std::uint64_t content_length = 0;
     /// The body producer; may be null when no byte is read (zero length, HEAD, 204, 205, 304).
@@ -150,9 +148,9 @@ struct streaming_response
 };
 
 /// What a server_handler returns: a buffered response or a streamed one.
-using server_response = std::variant<response, streaming_response>;
+using server_response = std::variant<http::response, streaming_response>;
 /// Handler that provides a buffered response or body_source; copied into every connection.
-using server_handler = std::function<task<server_response>(request)>;
+using server_handler = std::function<task<server_response>(http::request)>;
 
 /// Negative timeouts or a zero response buffer throw std::invalid_argument.
 struct server_options
@@ -176,18 +174,18 @@ struct server_options
 /// Serves HTTP/1.0 and HTTP/1.1 requests on one connection, one at a time, until it closes. Owns the stream and
 /// the handler. Handler exceptions become a 500 and close the connection; transport errors and cancellation end
 /// the connection and the task completes normally.
-task<void> serve_connection(tcp::stream stream, handler handle, limits bounds = {});
+task<void> serve_connection(tcp::stream stream, http::handler handle, limits bounds = {});
 /// Accepts connections and serves each in its own task with a copy of the handler, which may run concurrently on
 /// other worker contexts. Returns when the listener is closed or the task cancelled, after cancelling and joining
 /// every accepted connection; other accept errors are thrown. The listener and its context must outlive the task.
-task<void> serve(tcp::listener& listener, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, http::handler handle, limits bounds = {});
 /// Like the listener overload, but creates and owns a listener bound to `endpoint` when the task starts; bind
 /// errors are thrown from the task.
-task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds = {});
+task<void> serve(io_context& context, tcp::endpoint endpoint, http::handler handle, limits bounds = {});
 
 /// Serve a shared handler (including streaming routes) with admission, body limits and deadlines.
-task<void> serve_connection(tcp::stream stream, handler handle, server_options options);
-task<void> serve(tcp::listener& listener, handler handle, server_options options);
+task<void> serve_connection(tcp::stream stream, http::handler handle, server_options options);
+task<void> serve(tcp::listener& listener, http::handler handle, server_options options);
 
 /// serve_connection with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
@@ -201,19 +199,6 @@ task<void> serve_connection(
 );
 /// serve with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
-
-#ifdef PACE_HAS_TLS
-/// HTTPS exchange with an owned configuration. Eligible requests may use an explicitly enabled ticket.
-/// A 425 reply to an early request retries once after a fresh handshake.
-task<response> async_fetch(
-    io_context& io,
-    tcp::endpoint endpoint,
-    tls::config configuration,
-    std::string peer_name,
-    request outgoing,
-    limits bounds = {}
-);
-#endif
 
 /// A persistent HTTP/1 client connection: one exchange at a time, on the stream's context. The client, its stream
 /// and that context must stay alive and unmoved until send() completes. Only the tcp::stream and tls::stream
@@ -232,9 +217,9 @@ public:
     /// writing, std::logic_error when another exchange runs, the connection is closed or the caller is on another
     /// context, http::protocol_error for a bad response and std::system_error for transport errors; the last two
     /// close the connection.
-    task<response> send(request outgoing);
+    task<http::response> send(http::request outgoing);
     /// Invoke the callback for each 1xx head before the final response.
-    task<response> send(request outgoing, response_head_handler informational);
+    task<http::response> send(http::request outgoing, http::response_head_handler informational);
 
     /// The owned stream, for configuration while no exchange runs; do not read or write it directly.
     [[nodiscard]] Transport& transport() noexcept
@@ -256,11 +241,11 @@ public:
     }
 
 private:
-    friend struct http1_client_access;
-    task<response> send_impl(
-        const request& outgoing,
+    friend struct client_access;
+    task<http::response> send_impl(
+        const http::request& outgoing,
         bool* response_started,
-        const response_head_handler& informational = {}
+        const http::response_head_handler& informational = {}
     );
     Transport stream_;
     limits bounds_;
@@ -276,15 +261,15 @@ extern template class basic_client<tcp::stream>;
 
 /// Connects to a numeric endpoint, sends `outgoing` with keep_alive forced off, returns the response and closes.
 /// A missing Host is set from the endpoint. No DNS, redirects or retries. `context` must outlive the task.
-task<response> async_fetch(
+task<http::response> async_fetch(
     io_context& context,
     tcp::endpoint endpoint,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
 /// async_fetch with a GET of `target`.
-task<response> async_get(
+task<http::response> async_get(
     io_context& context,
     tcp::endpoint endpoint,
     std::string target = "/",
@@ -296,17 +281,17 @@ task<response> async_get(
 /// the target and Host; a Host in `outgoing` throws std::invalid_argument. Host names need DNS support and https
 /// needs TLS support (else std::system_error with not_supported). Everything happens when the task runs. No
 /// redirects, retries, proxy, cookies or decompression. `context` must outlive the task.
-task<response> async_fetch(
+task<http::response> async_fetch(
     io_context& context,
     std::string url,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
 /// URL async_fetch with GET.
-task<response> async_get(io_context& context, std::string url, limits bounds = {}, client_options options = {});
+task<http::response> async_get(io_context& context, std::string url, limits bounds = {}, client_options options = {});
 /// URL async_fetch with POST, `body` and a Content-Type of `content_type`.
-task<response> async_post(
+task<http::response> async_post(
     io_context& context,
     std::string url,
     std::string body,
@@ -315,11 +300,16 @@ task<response> async_post(
     client_options options = {}
 );
 /// URL async_fetch on the context that runs the task.
-task<response> async_fetch(std::string url, request outgoing, limits bounds = {}, client_options options = {});
+task<http::response> async_fetch(
+    std::string url,
+    http::request outgoing,
+    limits bounds = {},
+    client_options options = {}
+);
 /// URL async_get on the context that runs the task.
-task<response> async_get(std::string url, limits bounds = {}, client_options options = {});
+task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {});
 /// URL async_post on the context that runs the task.
-task<response> async_post(
+task<http::response> async_post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
@@ -330,22 +320,22 @@ task<response> async_post(
 /// Runs URL async_fetch on a fresh context on this thread and returns the response. `wait` bounds the whole call
 /// (30 s by default); expiry throws std::system_error with timed_out. Throws std::logic_error inside a running
 /// PACE context.
-response fetch(
+http::response fetch(
     std::string url,
-    request outgoing,
+    http::request outgoing,
     blocking_options wait = {},
     limits bounds = {},
     client_options options = {}
 );
 
 /// Blocking URL GET; see fetch.
-inline response get(std::string url, blocking_options wait = {}, limits bounds = {}, client_options options = {})
+inline http::response get(std::string url, blocking_options wait = {}, limits bounds = {}, client_options options = {})
 {
-    return http::fetch(std::move(url), http::url_calls::get_request(), std::move(wait), bounds, options);
+    return http1::fetch(std::move(url), http::detail::get_request(), std::move(wait), bounds, options);
 }
 
 /// Blocking URL POST of `body` with a Content-Type of `content_type`; see fetch.
-inline response post(
+inline http::response post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
@@ -354,110 +344,14 @@ inline response post(
     client_options options = {}
 )
 {
-    return http::fetch(
+    return http1::fetch(
         std::move(url),
-        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        http::detail::post_request(std::move(body), std::move(content_type)),
         std::move(wait),
         bounds,
         options
     );
 }
-
-/// A small HTTP/1 application: routes, static mounts and proxies on an internal router, served with serve, run or
-/// run_workers. Configure it before serving; configuration is not synchronized. No signal handling.
-class app
-{
-    router routes_;
-
-public:
-    /// Registers an exact route (router::add). Throws std::invalid_argument for an invalid or duplicate route.
-    template <class Function>
-    app& route(std::string method, std::string path, Function&& function)
-    {
-        routes_.add(std::move(method), std::move(path), std::forward<Function>(function));
-        return *this;
-    }
-
-    /// route("GET", path, function).
-    template <class Function>
-    app& get(std::string path, Function&& function)
-    {
-        return route("GET", std::move(path), std::forward<Function>(function));
-    }
-
-    /// route("POST", path, function).
-    template <class Function>
-    app& post(std::string path, Function&& function)
-    {
-        return route("POST", std::move(path), std::forward<Function>(function));
-    }
-
-    /// Serves files under `directory` for paths under `prefix` with a static_files service. Throws
-    /// std::invalid_argument for invalid options or prefix and std::system_error when the directory cannot be opened.
-    app& mount(std::string prefix, std::filesystem::path directory, static_options options = {})
-    {
-        auto service = static_files(prefix, std::move(directory), std::move(options));
-        routes_.mount(std::move(prefix), std::move(service));
-        return *this;
-    }
-
-    /// Forwards requests under `prefix` to the upstream base URLs with a reverse_proxy service. Throws
-    /// std::invalid_argument for invalid options, prefix or upstream URLs.
-    app& proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {})
-    {
-        auto service = reverse_proxy(prefix, std::move(upstreams), options);
-        routes_.mount(std::move(prefix), std::move(service));
-        return *this;
-    }
-
-    /// proxy with a list of upstream base URLs.
-    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, proxy_options options = {})
-    {
-        return proxy(std::move(prefix), std::vector<std::string>(upstreams), options);
-    }
-
-    /// proxy with one upstream base URL.
-    app& proxy(std::string prefix, std::string upstream, proxy_options options = {})
-    {
-        return proxy(std::move(prefix), std::vector<std::string>{std::move(upstream)}, options);
-    }
-
-    /// Serves on `workers` contexts, one listener each (SO_REUSEPORT when workers > 1), context 0 on this thread and
-    /// the others on new threads; returns when the runtime stops. Throws std::invalid_argument for zero workers and
-    /// std::system_error on bind failure or where SO_REUSEPORT is missing.
-    void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
-
-    /// A task that binds `endpoint` when it starts and serves a snapshot of the routes; it does not borrow *this.
-    task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const
-    {
-        return http::serve(io, std::move(endpoint), routes_, bounds);
-    }
-
-    /// A task that serves a snapshot of the routes on `listener`, which must outlive it.
-    task<void> serve(tcp::listener& listener, limits bounds = {}) const
-    {
-        return http::serve(listener, routes_, bounds);
-    }
-
-    /// Serves `endpoint` on a fresh context on this thread until that context stops. Throws std::logic_error inside
-    /// a running PACE context and std::system_error on bind failure.
-    void run(tcp::endpoint endpoint, limits bounds = {}) const
-    {
-        pace::run([&](io_context& io) { return serve(io, std::move(endpoint), bounds); });
-    }
-
-    /// run on 127.0.0.1:`port` (loopback only).
-    void run(std::uint16_t port = 8080, limits bounds = {}) const
-    {
-        run({"127.0.0.1", port}, bounds);
-    }
-
-    /// A copy of the routes, for HTTP/2, HTTP/3, TLS or server_options servers.
-    [[nodiscard]] router handler() const
-    {
-        return routes_;
-    }
-};
 
 #ifdef PACE_HAS_TLS
 /// A persistent HTTP/1 client over TLS; the negotiated ALPN protocol must be http/1.1 or none.
@@ -465,16 +359,16 @@ using secure_client = basic_client<tls::stream>;
 extern template class basic_client<tls::stream>;
 /// URL async_fetch over https with your TLS configuration (trust, verification, ALPN) instead of the default.
 /// The URL must be https and still sets the certificate name and Host. `configuration` must outlive the task.
-task<response> async_fetch(
+task<http::response> async_fetch(
     io_context& context,
     const tls::config& configuration,
     std::string url,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
 /// URL async_get over https with your TLS configuration.
-task<response> async_get(
+task<http::response> async_get(
     io_context& context,
     const tls::config& configuration,
     std::string url,
@@ -483,17 +377,17 @@ task<response> async_get(
 );
 
 /// Blocking fetch over https with your TLS configuration, which must outlive the call.
-response fetch(
+http::response fetch(
     const tls::config& configuration,
     std::string url,
-    request outgoing,
+    http::request outgoing,
     blocking_options wait = {},
     limits bounds = {},
     client_options options = {}
 );
 
 /// Blocking GET over https with your TLS configuration, which must outlive the call.
-inline response get(
+inline http::response get(
     const tls::config& configuration,
     std::string url,
     blocking_options wait = {},
@@ -501,17 +395,22 @@ inline response get(
     client_options options = {}
 )
 {
-    return http::fetch(configuration, std::move(url), http::url_calls::get_request(), std::move(wait), bounds, options);
+    return http1::fetch(configuration, std::move(url), http::detail::get_request(), std::move(wait), bounds, options);
 }
 
 /// serve_connection over a TLS stream whose handshake has completed; ALPN must be http/1.1 or none.
-task<void> serve_connection(tls::stream stream, handler handle, limits bounds = {});
+task<void> serve_connection(tls::stream stream, http::handler handle, limits bounds = {});
 /// serve over TLS: each accepted connection runs its handshake in its own task before HTTP. `configuration` and
 /// the listener must outlive the task.
-task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle, limits bounds = {});
 /// TLS server with admission, body limits and deadlines for buffered or streaming routes.
-task<void> serve_connection(tls::stream stream, handler handle, server_options options);
-task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options);
+task<void> serve_connection(tls::stream stream, http::handler handle, server_options options);
+task<void> serve(
+    tcp::listener& listener,
+    const tls::config& configuration,
+    http::handler handle,
+    server_options options
+);
 /// TLS serve_connection with server_options.
 task<void> serve_connection(tls::stream stream, server_handler handle, server_options options = {});
 /// TLS serve with server_options.
@@ -522,18 +421,21 @@ task<void> serve(
     server_options options = {}
 );
 /// One-shot HTTPS exchange with a numeric endpoint. `peer_name` is the certificate name, SNI name and default
-/// Host. `configuration` must outlive the task.
-task<response> async_fetch(
+/// Host. `configuration` must outlive the task. When its `max_early_data` is nonzero and no proxy is set, the
+/// exchange offers only ALPN http/1.1, sends a GET, HEAD or OPTIONS request as TLS early data when `resume` holds
+/// an http/1.1 ticket, retries once on a fresh handshake without early data after a 425 reply, and retries once
+/// with the server's ECH retry configurations.
+task<http::response> async_fetch(
     io_context& context,
     const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
 /// One-shot HTTPS GET of `target`; see the async_fetch overload above.
-task<response> async_get(
+task<http::response> async_get(
     io_context& context,
     const tls::config& configuration,
     tcp::endpoint endpoint,
@@ -543,4 +445,4 @@ task<response> async_get(
     client_options options = {}
 );
 #endif
-} // namespace pace::http
+} // namespace pace::http1

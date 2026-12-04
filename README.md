@@ -49,7 +49,7 @@ superiority. [Methodology and raw data →](docs/performance/README.md)
 <td>
 
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 
 #include <iostream>
 
@@ -68,7 +68,7 @@ int main()
 
 int main()
 {
-    pace::http::app app;
+    pace::http1::app app;
     app.get("/hello", [] { return pace::http::text("Hello from PACE\n"); });
     app.run(8080);
 }

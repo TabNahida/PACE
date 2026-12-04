@@ -8,6 +8,7 @@ class chain;
 #include <pace/http/datagram.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/quic/connection.hpp>
+#include <pace/runtime/blocking.hpp>
 
 #ifdef PACE_HAS_HTTP3
 namespace pace::http3
@@ -179,7 +180,7 @@ task<http::response> async_fetch(io_context&, std::string url, http::request, li
 /// GET `url`; see async_fetch().
 inline task<http::response> async_get(io_context& io, std::string url, limits bounds = {})
 {
-    return async_fetch(io, std::move(url), http::url_calls::get_request(), bounds);
+    return async_fetch(io, std::move(url), http::detail::get_request(), bounds);
 }
 
 /// POST `body` with `content_type` to `url`; see async_fetch().
@@ -194,7 +195,7 @@ inline task<http::response> async_post(
     return async_fetch(
         io,
         std::move(url),
-        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        http::detail::post_request(std::move(body), std::move(content_type)),
         bounds
     );
 }
@@ -205,7 +206,7 @@ task<http::response> async_fetch(std::string url, http::request request, limits 
 /// async_get() on the current context.
 inline task<http::response> async_get(std::string url, limits bounds = {})
 {
-    return http3::async_fetch(std::move(url), http::url_calls::get_request(), bounds);
+    return http3::async_fetch(std::move(url), http::detail::get_request(), bounds);
 }
 
 /// async_post() on the current context.
@@ -218,7 +219,7 @@ inline task<http::response> async_post(
 {
     return http3::async_fetch(
         std::move(url),
-        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        http::detail::post_request(std::move(body), std::move(content_type)),
         bounds
     );
 }
@@ -229,7 +230,7 @@ http::response fetch(std::string url, http::request request, blocking_options wa
 /// Blocking async_get(); see fetch().
 inline http::response get(std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http3::fetch(std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http3::fetch(std::move(url), http::detail::get_request(), std::move(wait), bounds);
 }
 
 /// Blocking async_post(); see fetch().
@@ -243,7 +244,7 @@ inline http::response post(
 {
     return http3::fetch(
         std::move(url),
-        http::url_calls::post_request(std::move(body), std::move(content_type)),
+        http::detail::post_request(std::move(body), std::move(content_type)),
         std::move(wait),
         bounds
     );
@@ -262,7 +263,7 @@ task<http::response> async_fetch(
 /// GET with a native TLS configuration; see async_fetch(io_context&, const tls::config&, ...).
 inline task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {})
 {
-    return async_fetch(io, settings, std::move(url), http::url_calls::get_request(), bounds);
+    return async_fetch(io, settings, std::move(url), http::detail::get_request(), bounds);
 }
 
 /// Blocking fetch with a native TLS configuration.
@@ -277,7 +278,7 @@ http::response fetch(
 /// Blocking GET with a native TLS configuration.
 inline http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {})
 {
-    return http3::fetch(settings, std::move(url), http::url_calls::get_request(), std::move(wait), bounds);
+    return http3::fetch(settings, std::move(url), http::detail::get_request(), std::move(wait), bounds);
 }
 } // namespace pace::http3
 #endif

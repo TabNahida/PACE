@@ -1,4 +1,4 @@
-<!-- source-hash: d336fe8be2ea -->
+<!-- source-hash: e53aa4e137a7 -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -8,13 +8,13 @@
 ## 由内而外读懂服务器
 
 ```cpp
-pace::http::app app;
+pace::http1::app app;
 app.get("/health", [] { return pace::http::text("ok\n"); });
 app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
 app.run(8080);
 ```
 
-`http::app` 拥有路由。`app.run(8080)` 在当前线程上创建事件循环，绑定 `127.0.0.1:8080`，并持续处理连接直到进程停止。要监听所有网络接口，传入一个端点：`app.run({"0.0.0.0", 8080})`。
+`http1::app` 拥有路由。`app.run(8080)` 在当前线程上创建事件循环，绑定 `127.0.0.1:8080`，并持续处理连接直到进程停止。要监听所有网络接口，传入一个端点：`app.run({"0.0.0.0", 8080})`。
 
 处理函数可以接受 `http::request`，也可以不带参数，返回一个 `http::response`。`http::text`、`http::html` 和 `http::json` 用你已有的字符串生成带相应内容类型的响应；`json` 不会替你做任何序列化。
 
@@ -81,7 +81,7 @@ app.get(
 
 ## 给流式路由设置截止时间
 
-调用 `http::serve(listener, routes, options)`，直接传入路由器和 `http::server_options` 类型的选项。
+调用 `http1::serve(listener, routes, options)`，直接传入路由器和 `http1::server_options` 类型的选项。
 `request_timeout` 限制读取请求头及路由通过 `body_reader` 读取正文的时间。对于服务器发送事件等长时间响应，
 可按整个响应所需的时间设置 `write_timeout`，也可以保留默认值零以禁用写出计时器。
 [HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)

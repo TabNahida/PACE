@@ -12,11 +12,6 @@ module;
 
 export module pace.http;
 
-export namespace pace
-{
-namespace http1 = http;
-} // namespace pace
-
 export namespace pace::http
 {
 using ::pace::http::body_reader;

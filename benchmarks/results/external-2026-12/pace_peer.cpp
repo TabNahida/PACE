@@ -188,15 +188,15 @@ void serve(int argc, char** argv)
         }
         else if (mode == "h1" || mode == "h1-tls")
         {
-            pace::http::limits limits;
+            pace::http1::limits limits;
             limits.max_requests_per_connection = 10'000'000;
             if (mode == "h1")
             {
-                io.spawn(pace::http::serve(listener, respond, limits));
+                io.spawn(pace::http1::serve(listener, respond, limits));
             }
             else
             {
-                io.spawn(pace::http::serve(listener, settings, respond, limits));
+                io.spawn(pace::http1::serve(listener, settings, respond, limits));
             }
         }
         else

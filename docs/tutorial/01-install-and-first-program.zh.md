@@ -1,4 +1,4 @@
-<!-- source-hash: d6d95fccf091 -->
+<!-- source-hash: 1845f846dc98 -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
@@ -54,7 +54,7 @@ int main()
 {
     try
     {
-        pace::http::app app;
+        pace::http1::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
         std::cout << "Listening on http://127.0.0.1:8080\n";
@@ -68,7 +68,7 @@ int main()
 }
 ```
 
-`http::app` 保存路由。`get` 和 `post` 为某个方法和某个精确路径注册处理函数。`http::text` 生成一个纯文本响应，响应拥有自己的 body；`/echo` 的处理函数把收到的 body 原样返回。`app.run(8080)` 监听 `127.0.0.1:8080`，在当前线程上提供服务，直到进程结束。这个程序里没有协程；[第 3 章](03-http-server.zh.md)会说明协程从哪里开始出现。
+`http1::app` 保存路由。`get` 和 `post` 为某个方法和某个精确路径注册处理函数。`http::text` 生成一个纯文本响应，响应拥有自己的 body；`/echo` 的处理函数把收到的 body 原样返回。`app.run(8080)` 监听 `127.0.0.1:8080`，在当前线程上提供服务，直到进程结束。这个程序里没有协程；[第 3 章](03-http-server.zh.md)会说明协程从哪里开始出现。
 
 ## 构建并运行
 
@@ -99,7 +99,7 @@ curl --data-binary hello http://127.0.0.1:8080/echo
 |:--|:--|
 | 任务、定时器、运行时 | 始终包含 |
 | TCP 和 UDP | 始终包含 |
-| HTTP/1 客户端和服务器、`http::app`、静态文件与反向代理 | `http1`（默认开启） |
+| HTTP/1 客户端和服务器、`http1::app`、静态文件与反向代理 | `http1`（默认开启） |
 | WebSocket | `websocket`（默认开启） |
 | TLS | `tls = true` |
 | DNS | `dns = true` |

@@ -3,10 +3,10 @@
 #ifdef PACE_HAS_HTTP1
 #include <pace/http/header_map.hpp>
 
-namespace pace::http::header_scan
+namespace pace::http1::header_scan
 {
-void parse_fields(header_map&, std::string_view, std::size_t);
-} // namespace pace::http::header_scan
+void parse_fields(http::header_map&, std::string_view, std::size_t);
+} // namespace pace::http1::header_scan
 #endif
 #include "quic/native/wire.hpp"
 #include "tls/record.hpp"
@@ -68,7 +68,7 @@ void http_headers()
             [&](unsigned)
             {
                 http::header_map fields;
-                http::header_scan::parse_fields(fields, text, count);
+                http1::header_scan::parse_fields(fields, text, count);
                 if (fields.size() != count)
                 {
                     throw std::runtime_error("wrong number of HTTP/1 fields");

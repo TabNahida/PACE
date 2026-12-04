@@ -43,7 +43,7 @@ struct gateway_options
     /// On split ECH routes this also bounds the wait for the backend handshake.
     /// A listener's PROXY deadline can shorten it. Must be positive.
     std::chrono::milliseconds accept_timeout{5000};
-    server_options http1{};
+    pace::http1::server_options http1{};
 #ifdef PACE_HAS_HTTP2
     http2::limits http2{};
 #endif

@@ -67,7 +67,7 @@ in the chain would select another proxy reached through the first.
 int main()
 {
     pace::proxy::chain route({"socks5h://127.0.0.1:1080"});
-    auto response = pace::http::get("http://127.0.0.1:8080/", {}, {}, {.proxy = &route});
+    auto response = pace::http1::get("http://127.0.0.1:8080/", {}, {}, {.proxy = &route});
     return response.status == 200 ? 0 : 1;
 }
 ```

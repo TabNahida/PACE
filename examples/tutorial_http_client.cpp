@@ -15,7 +15,7 @@ pace::task<pace::http::response> hello(pace::http::request request)
 pace::task<void> use_http(pace::io_context& io, pace::tcp::endpoint endpoint)
 {
     // One expression handles connect, Host, response framing and bounded close.
-    const auto response = co_await pace::http::async_get(io, endpoint, "/PACE");
+    const auto response = co_await pace::http1::async_get(io, endpoint, "/PACE");
     if (response.status != 200 || response.body != "Hello from /PACE\n" || response.trailers.size() != 1)
     {
         throw std::runtime_error("HTTP client response mismatch");
@@ -30,7 +30,7 @@ int main()
     {
         pace::io_context io;
         pace::tcp::listener listener(io, {"127.0.0.1", 0});
-        io.spawn(pace::http::serve(listener, hello));
+        io.spawn(pace::http1::serve(listener, hello));
         io.spawn(use_http(io, listener.local_endpoint()));
         io.run();
         return 0;

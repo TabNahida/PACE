@@ -1,4 +1,4 @@
-<!-- source-hash: 88b01acec051 -->
+<!-- source-hash: 417e31928135 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -42,8 +42,8 @@ flowchart BT
 `pace_http` 包含 HTTP/1、HTTP/2 和 HTTP/3 共用的部分：`<pace/http/types.hpp>` 中的消息类型，以及
 `<pace/http/router.hpp>` 中的 router 和 handler 适配器。因此 HTTP/2 和 HTTP/3 不依赖 HTTP/1 解析器。
 HTTP/1 模块（`<pace/http1/protocol.hpp>`）包含 HTTP/1 的客户端和服务端、URL 客户端调用 `fetch`/`get`/`post`
-及其 `async_*` 形式，以及小巧的 `http::app`。网关服务（`<pace/gateway.hpp>`：静态文件、反向代理、响应缓存）
-目前编译在 `pace_http1` 中，因为 `http::app` 的 `mount()` 和 `proxy()` 会调用它们，而反向代理使用 HTTP/1 客户端。
+及其 `async_*` 形式，以及小巧的 `http1::app`。网关服务（`<pace/gateway.hpp>`：静态文件、反向代理、响应缓存）
+目前编译在 `pace_http1` 中，因为 `http1::app` 的 `mount()` 和 `proxy()` 会调用它们，而反向代理使用 HTTP/1 客户端。
 
 HTTP/1 和 WebSocket 默认开启，可以关闭。HTTP/2、HTTP/3 和 QUIC 由 PACE 实现。QUIC 使用 PACE TLS 1.3，
 HTTP/3 依赖 QUIC 和共享 HTTP 类型。TCP 上的 TLS 流也由 PACE 实现，所选密码学提供方负责密码学原语和 X.509。参见
@@ -170,7 +170,7 @@ HTTP handler 函数按值保存在提供服务的任务中。handler 能访问�
 嵌套在另一个正在运行的 PACE 上下文中。
 
 `tcp::stream::close()` 在释放原生 socket 之前，先取消其已注册的读写操作。在挂起的成员操作仍引用 socket 对象时
-销毁它是无效的：应在其循环上关闭它，让操作恢复并完成，然后再销毁对象。传给 `http::serve()` 的 listener 必须比
+销毁它是无效的：应在其循环上关闭它，让操作恢复并完成，然后再销毁对象。传给 `http1::serve()` 的 listener 必须比
 该服务任务及其接受的连接活得更久。停止所属的上下文会同时取消 accept 和已接受连接上的等待。
 
 stop 是协作式的，不是强制中断线程。从不挂起也不返回的应用协程，或阻塞在同步调用中的应用代码，都可能让关闭无法

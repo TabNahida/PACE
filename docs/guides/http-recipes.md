@@ -17,12 +17,12 @@ still wait for EOF, including authenticated TLS closure for HTTPS.
 To request bounded graceful cleanup, pass `client_options` after the limits:
 
 ```cpp
-pace::http::client_options closing{
-    .close_policy = pace::http::client_close_policy::graceful,
+pace::http1::client_options closing{
+    .close_policy = pace::http1::client_close_policy::graceful,
     .close_timeout = std::chrono::milliseconds(25),
 };
-auto response = co_await pace::http::async_get(io, endpoint, "/health", {}, closing);
-// For a persistent client: http::connection_client client(std::move(socket), {}, closing);
+auto response = co_await pace::http1::async_get(io, endpoint, "/health", {}, closing);
+// For a persistent client: http1::connection_client client(std::move(socket), {}, closing);
 ```
 
 `graceful` waits for the peer or this budget and propagates cleanup errors. Zero
@@ -35,7 +35,7 @@ See the [HTTP/1 reference](../reference/http1/README.md) for the close-policy se
 
 ## Keep an explicit listener when you need control
 
-`http::serve(io, endpoint, handler)` owns its listener and binds when the task starts.
+`http1::serve(io, endpoint, handler)` owns its listener and binds when the task starts.
 Use the listener overload instead for immediate binding, port-zero inspection,
 or stopping acceptance separately. Declare the listener outside the tasks and
 keep it alive through `io.run()`:
@@ -45,7 +45,7 @@ pace::io_context io;
 pace::tcp::listener listener(io, {"127.0.0.1", 0});
 pace::http::router app;
 app.get("/health", [](pace::http::request) { return pace::http::response{.body = "ok\n"}; });
-io.spawn(pace::http::serve(listener, app));
+io.spawn(pace::http1::serve(listener, app));
 // Submit a client/control task that eventually calls io.stop().
 io.run();
 ```
@@ -64,7 +64,7 @@ configuration and the peer name to verify:
 ```cpp
 pace::tls::config trust; // Platform trust roots and peer verification.
 pace::tls::load_verify_file(trust, "my-ca.pem"); // Optional private CA or explicit CA bundle.
-auto response = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443},
+auto response = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443},
                                        "localhost", "/health");
 ```
 
@@ -81,7 +81,7 @@ pace::tls::config security;
 pace::tls::use_certificate_chain(security, "server-chain.pem", "server-key.pem");
 security.alpn = {"http/1.1"};
 pace::tcp::listener listener(io, {"127.0.0.1", 8443});
-io.spawn(pace::http::serve(listener, security, route));
+io.spawn(pace::http1::serve(listener, security, route));
 io.run();
 ```
 
@@ -98,7 +98,7 @@ For several exchanges, construct a persistent client from a connected transport:
 ```cpp
 pace::tcp::stream socket(io);
 co_await socket.connect(endpoint);
-pace::http::connection_client client(std::move(socket));
+pace::http1::connection_client client(std::move(socket));
 pace::http::request request;
 request.method = "GET";
 request.target = "/health";
@@ -119,12 +119,12 @@ pattern over HTTPS. Do not interleave raw transport reads with HTTP operations.
 ## Set practical bounds
 
 ```cpp
-pace::http::limits bounds;
+pace::http1::limits bounds;
 bounds.max_header_bytes = 8192;
 bounds.max_body_bytes = 65536;
 bounds.max_requests_per_connection = 100;
 bounds.max_trailer_bytes = 2048;
-io.spawn(pace::http::serve(listener, route, bounds));
+io.spawn(pace::http1::serve(listener, route, bounds));
 ```
 
 The same `limits` can be passed to `async_get`, `async_fetch` and the client
@@ -143,24 +143,24 @@ have separate APIs.
 
 ## Check headers before accepting a body
 
-A handler that returns `task<http::server_response>` (the `server_handler` type) opts into
+A handler that returns `task<http1::server_response>` (the `server_handler` type) opts into
 admission, per-request body limits, deadlines and streamed responses, and can still return
 an ordinary buffered `response`:
 
 ```cpp
-pace::task<pace::http::server_response> admitted_route(pace::http::request request) {
+pace::task<pace::http1::server_response> admitted_route(pace::http::request request) {
     co_return pace::http::response{.body = request.body};
 }
 
-pace::http::server_options options;
-options.admit = [](const pace::http::request_head& head) {
+pace::http1::server_options options;
+options.admit = [](const pace::http1::request_head& head) {
     if (head.header("Authorization") != "Bearer example")
-        return pace::http::admission::reject(pace::http::response{.status = 401});
-    return pace::http::admission::accept(head.target == "/import" ? 1024 * 1024 : 4096);
+        return pace::http1::admission::reject(pace::http::response{.status = 401});
+    return pace::http1::admission::accept(head.target == "/import" ? 1024 * 1024 : 4096);
 };
 options.request_timeout = std::chrono::seconds(10);
 options.write_timeout = std::chrono::seconds(30);
-io.spawn(pace::http::serve(listener, admitted_route, options));
+io.spawn(pace::http1::serve(listener, admitted_route, options));
 ```
 
 Admission runs after request-line, header and framing validation and before body

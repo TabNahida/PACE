@@ -1,9 +1,9 @@
-<!-- source-hash: 01a29115f17a -->
+<!-- source-hash: 84d58a1fd052 -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
 
-`http::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启），声明在 `<pace/gateway.hpp>` 中，而 `<pace/http1.hpp>` 已经包含了它。
+`http1::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启），声明在 `<pace/gateway.hpp>` 中，而 `<pace/http1.hpp>` 已经包含了它。
 
 ## 挂载一个目录
 
@@ -14,7 +14,7 @@
 
 int main()
 {
-    pace::http::app app;
+    pace::http1::app app;
     app.mount("/", "./public");
     app.run(8080);
 }
@@ -31,7 +31,7 @@ int main()
 
 int main()
 {
-    pace::http::app origin;
+    pace::http1::app origin;
     origin.get("/hello", [] { return pace::http::text("hello from the API\n"); });
     origin.run(9000);
 }

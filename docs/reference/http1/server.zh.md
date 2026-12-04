@@ -1,4 +1,4 @@
-<!-- source-hash: 50f35dfc249d -->
+<!-- source-hash: ca3efc8bb063 -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -25,27 +25,27 @@ trailer 字段。开始响应时省略固定长度即可使用分块编码。
 #include <chrono>
 #include <string>
 
-pace::task<pace::http::server_response> upload(pace::http::request request)
+pace::task<pace::http1::server_response> upload(pace::http::request request)
 {
     co_return pace::http::text("received " + std::to_string(request.body.size()) + " bytes\n");
 }
 
 pace::task<void> run_server(pace::tcp::listener& listener)
 {
-    pace::http::server_options options;
-    options.admit = [](const pace::http::request_head& head)
+    pace::http1::server_options options;
+    options.admit = [](const pace::http1::request_head& head)
     {
         if (head.header("Authorization") != "Bearer example")
         {
-            return pace::http::admission::reject(pace::http::text("unauthorized\n", 401));
+            return pace::http1::admission::reject(pace::http::text("unauthorized\n", 401));
         }
         // A larger body limit for one path, the default for the others.
-        return head.target == "/upload" ? pace::http::admission::accept(16 * 1024 * 1024)
-                                        : pace::http::admission::accept();
+        return head.target == "/upload" ? pace::http1::admission::accept(16 * 1024 * 1024)
+                                        : pace::http1::admission::accept();
     };
     options.request_timeout = std::chrono::seconds(15);
     options.write_timeout = std::chrono::seconds(30);
-    co_await pace::http::serve(listener, upload, options);
+    co_await pace::http1::serve(listener, upload, options);
 }
 ```
 
@@ -172,7 +172,7 @@ struct streaming_response
 #include <stdexcept>
 #include <string>
 
-class file_body final : public pace::http::body_source
+class file_body final : public pace::http1::body_source
 {
 public:
     explicit file_body(const std::string& path)
@@ -211,10 +211,10 @@ private:
     std::uint64_t size_ = 0;
 };
 
-pace::task<pace::http::server_response> backup(pace::http::request)
+pace::task<pace::http1::server_response> backup(pace::http::request)
 {
     auto file = std::make_unique<file_body>("backup.tar");
-    pace::http::streaming_response result;
+    pace::http1::streaming_response result;
     result.head.content_type = "application/octet-stream";
     result.content_length = file->size();
     result.source = std::move(file);
@@ -331,10 +331,10 @@ task<void> serve(
 解析器读过请求头边界的字节。已经读入的流水线请求也作为原始字节交给处理器。传输可用至处理器返回，所有
 未完成的 I/O 须在返回前结束。TCP 和 `tls::stream` 隧道支持并行读写，原生 TLS 流仍按自身的串行规则操作。
 
-`request.connection` 提供客户端和监听地址、可用的 TLS 服务器名以及受信任的 PROXY 信息。通过 `http::serve_connection()` 可在 CONNECT 隧道内的 TLS 流上提供 HTTP/1 服务。
+`request.connection` 提供客户端和监听地址、可用的 TLS 服务器名以及受信任的 PROXY 信息。通过 `http1::serve_connection()` 可在 CONNECT 隧道内的 TLS 流上提供 HTTP/1 服务。
 底层传输没有 TCP 地址时，两端地址留空。准入回调可通过
 `request_head::connection` 在调用期间借用相同的信息。[PROXY 监听配置](../net/tcp.zh.md)
 
 ## 代理连接
 
-SOCKS5 共端口监听器可将已接收的套接字和已读前缀交给 `http::serve_connection(socket, handler, options, prefix)`。前缀是 `std::span<const std::byte>`，调用在返回前复制它。HTTP 解析器先处理前缀，再读取套接字。 [代理选项](../proxy/README.zh.md)
+SOCKS5 共端口监听器可将已接收的套接字和已读前缀交给 `http1::serve_connection(socket, handler, options, prefix)`。前缀是 `std::span<const std::byte>`，调用在返回前复制它。HTTP 解析器先处理前缀，再读取套接字。 [代理选项](../proxy/README.zh.md)

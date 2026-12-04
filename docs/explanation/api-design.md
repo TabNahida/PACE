@@ -16,8 +16,8 @@ prefix:
 
 | Blocking, on a plain thread | Coroutine, inside a context | Module |
 |---|---|---|
-| `http::get`, `http::post`, `http::fetch` | `http::async_get`, `http::async_post`, `http::async_fetch` | HTTP/1 |
-| `http2::get`, `post`, `fetch`; the same in `http3` | `http2::async_get`, `async_post`, `async_fetch`; the same in `http3` | HTTP/2, HTTP/3 |
+| `http::get`, `http::post`, `http::fetch` | `http::async_get`, `http::async_post`, `http::async_fetch` | unified HTTP client |
+| `http1::get`, `post`, `fetch`; the same in `http2` and `http3` | `http1::async_get`, `async_post`, `async_fetch`; the same in `http2` and `http3` | HTTP/1, HTTP/2, HTTP/3 |
 | `tcp::exchange`, `udp::exchange` | `tcp::async_exchange`, `udp::async_exchange` | net |
 | `dns::resolve` | `dns::async_resolve` | DNS |
 
@@ -55,7 +55,7 @@ returns, stops the context when that task finishes and returns its value:
 
 ```cpp
 const auto response = pace::run([](pace::io_context& io) {
-    return pace::http::async_get(io, pace::tcp::endpoint{"127.0.0.1", 8080}, "/health");
+    return pace::http1::async_get(io, pace::tcp::endpoint{"127.0.0.1", 8080}, "/health");
 });
 ```
 
@@ -87,8 +87,8 @@ all three HTTP servers because they share the message and handler types.
 
 ## Fewer listener declarations when control is unnecessary
 
-`http::serve(io, endpoint, handler)` owns its HTTP/1 listener. Binding happens when the task starts, so a bind
-error propagates through the coroutine like any other failure. `http::app` (`<pace/http1.hpp>`) goes one step
+`http1::serve(io, endpoint, handler)` owns its HTTP/1 listener. Binding happens when the task starts, so a bind
+error propagates through the coroutine like any other failure. `http1::app` (`<pace/http1.hpp>`) goes one step
 further: it collects routes, mounts and proxies, and `run(port)` serves them on the calling thread, binding
 loopback when only a port is given. It snapshots its routes when serving starts and installs no signal handlers
 and no worker threads; `run_workers` is the explicit opt-in to one listener per worker.
@@ -100,6 +100,25 @@ explicit API. The tutorials teach both forms step by step, including their lifet
 [learning path](../tutorial/README.md).
 
 For streaming work, the router selects the handler after decoding the head. A `body_reader` exposes transport flow control to the application and a `body_writer` can start the response while input is arriving. Repeated client calls on one context can share connections by origin. [Router](../reference/http/router.md) · [Client](../reference/http/clients.md)
+
+## Namespaces
+
+Each module has one namespace, named after it, and a name means the same thing in every build that declares it.
+
+| Namespace | Holds | Header, module |
+|---|---|---|
+| `pace` | The runtime and the names every module shares | `<pace/runtime.hpp>`, `pace.runtime` |
+| `pace::tcp`, `pace::udp`, `pace::tls`, `pace::quic`, `pace::dns`, `pace::proxy`, `pace::websocket`, … | One protocol each | `<pace/net.hpp>`, `<pace/tls.hpp>`, … |
+| `pace::http` | What every HTTP version shares: messages, headers, handlers, the router, and the unified client with its URL calls `http::get`, `post`, `fetch` and their `async_` forms | `<pace/http.hpp>` (`pace.http`), `<pace/http_client.hpp>` (`pace.http_client`) |
+| `pace::http1`, `pace::http2`, `pace::http3` | One HTTP version each: its `limits`, client and server options, connections, `serve` and `serve_connection`, and URL calls that take that version's limits | `<pace/http1.hpp>`, `<pace/http2.hpp>`, `<pace/http3.hpp>` |
+
+`http::get(url)` is the same declaration in every build that has the unified client: it sends one request with
+`pool_options{}.version` (HTTP/1.1 when it is built, offering HTTP/2 on `https://` when that is built too, else
+HTTP/2, else HTTP/3) and takes no protocol limits. `http1::get(url, wait, limits, options)` and its HTTP/2 and
+HTTP/3 counterparts choose the version explicitly. `http1::app` is the small HTTP/1 application.
+
+Implementation support that a header has to declare lives in a `detail` namespace of its module (`pace::detail`,
+`pace::http::detail`, …); see [Compatibility](#compatibility).
 
 ## Names
 

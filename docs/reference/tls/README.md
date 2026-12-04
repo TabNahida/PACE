@@ -497,8 +497,8 @@ On a client, the stream's `handshake_with_early_data(peer_name, bytes)` offers t
 ticket permits it and reports whether it sent the entire buffer and the server accepted it; on false, send the
 buffer after the handshake. The buffer is borrowed until the task completes. The server gets accepted bytes
 separately with `take_early_data()`.
-The HTTP/1 client overload `async_fetch(io, endpoint, config, peer_name, request, limits)` uses 0-RTT for
-GET, HEAD and OPTIONS and retries a direct early request once at 1-RTT after 425. HTTP/1 and HTTP/3 servers
+The HTTP/1 client call `http1::async_fetch(io, config, endpoint, peer_name, request)` uses 0-RTT for GET, HEAD
+and OPTIONS when `config.max_early_data` is nonzero, and retries a direct early request once at 1-RTT after 425. HTTP/1 and HTTP/3 servers
 set `request.early_data` and reject other methods received early with 425. The reverse proxy forwards
 `Early-Data: 1`. QUIC applications can use `connection::connect_early` for replay-safe data.
 

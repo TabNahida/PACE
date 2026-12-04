@@ -39,7 +39,7 @@ int main()
     routes.mount("/assets", assets).mount("/api", api);
     routes.get("/health", [] { return pace::http::text("ok\n"); });
 
-    pace::run([&](pace::io_context& io) { return pace::http::serve(io, {"127.0.0.1", 8080}, routes); });
+    pace::run([&](pace::io_context& io) { return pace::http1::serve(io, {"127.0.0.1", 8080}, routes); });
     std::cout << assets.cache_stats().hits << " cache hits\n";
 }
 ```

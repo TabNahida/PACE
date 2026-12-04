@@ -3,6 +3,7 @@
 #include <pace/http/body.hpp>
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -11,8 +12,12 @@
 
 namespace pace::http
 {
-/// Implementation support for make_handler: invoking a handler callable with or without the request. Not part of
-/// the API.
+class router;
+
+// Implementation support for make_handler, router and the HTTP servers. Not part of the API.
+namespace detail
+{
+/// Invokes a handler callable with or without the request.
 struct handler_access
 {
     /// Calls `function` with the request when it accepts one, else with no arguments.
@@ -34,8 +39,7 @@ struct handler_access
 // from a named-module interface ("failed to read compiled module cluster"), so these are not members of the
 // handler_access struct above.
 
-/// Implementation support for make_handler: a stateful callable, kept alive by `function` until the task
-/// completes. Not part of the API.
+/// A stateful callable, kept alive by `function` until the task completes.
 template <class Function>
 task<response> invoke_shared_handler(std::shared_ptr<Function> function, request incoming)
 {
@@ -50,8 +54,7 @@ task<response> invoke_shared_handler(std::shared_ptr<Function> function, request
     }
 }
 
-/// Implementation support for make_handler: a function pointer or stateless callable, copied into the task. Not
-/// part of the API.
+/// A function pointer or stateless callable, copied into the task.
 // Stateless trivial callables and function pointers need no shared owner.
 // The coroutine frame owns its copy, including across a nested coroutine call.
 // Keep invocation lazy and exceptions inside the returned task.
@@ -69,7 +72,7 @@ task<response> invoke_copied_handler(Function function, request incoming)
     }
 }
 
-/// Implementation support for router: a task that returns `outgoing`. Not part of the API.
+/// A task that returns `outgoing`.
 inline task<response> immediate_response(response outgoing)
 {
     co_return outgoing;
@@ -169,16 +172,28 @@ task<void> invoke_shared_stream(
     co_await std::invoke(*function, std::move(incoming), reader, writer);
 }
 
+/// A service that adapts itself to a handler, such as gateway::reverse_proxy with its upgrade paths.
+template <class Service>
+concept handler_service = requires(const Service& service) {
+    { service.as_handler() } -> std::same_as<handler>;
+};
+
+unsigned route_authority_status(const handler& handle, const request& incoming);
+const streaming_handler* select_stream(const handler& handle, const request& incoming);
+} // namespace detail
+
+/// Adapts a streaming callable `task<void>(request, body_reader&, body_writer&)` to `handler`; servers run it
+/// after decoding the request head, and a direct call buffers the request and the response.
 template <class Function>
 requires std::is_invocable_r_v<task<void>, Function&, request, body_reader&, body_writer&>
 handler make_handler(Function&& function)
 {
     auto owned = std::make_shared<std::decay_t<Function>>(std::forward<Function>(function));
-    return streaming_route{[owned = std::move(owned)](request incoming, body_reader& reader, body_writer& writer)
-                           { return invoke_shared_stream(owned, std::move(incoming), reader, writer); }};
+    return detail::streaming_route{
+        [owned = std::move(owned)](request incoming, body_reader& reader, body_writer& writer)
+        { return detail::invoke_shared_stream(owned, std::move(incoming), reader, writer); }
+    };
 }
-
-class router;
 
 template <class Function>
 requires std::is_same_v<std::decay_t<Function>, router>
@@ -191,40 +206,50 @@ template <class Function>
 requires std::is_same_v<std::decay_t<Function>, handler>
 handler make_handler(Function&& function)
 {
-    if (function.template target<router>() || function.template target<streaming_route>())
+    if (function.template target<router>() || function.template target<detail::streaming_route>())
     {
         return std::forward<Function>(function);
     }
     auto owned = std::make_shared<handler>(std::forward<Function>(function));
-    return [owned = std::move(owned)](request&& incoming) { return invoke_shared_handler(owned, std::move(incoming)); };
+    return [owned = std::move(owned)](request&& incoming)
+    { return detail::invoke_shared_handler(owned, std::move(incoming)); };
 }
 
 /// Adapts a callable taking `request` (or nothing) and returning `response` or `task<response>` to `handler`.
 /// The callable, move-only captures included, stays alive through every started invocation, even if the
 /// adapter is destroyed meanwhile. It runs when the task is first resumed; its exceptions are stored in the task.
+/// A service with a const `as_handler()` member returning `handler` (such as `gateway::reverse_proxy`) is adapted
+/// by calling it, which keeps its streaming and upgrade paths.
 template <class Function>
 handler make_handler(Function&& function)
 {
     using owned_type = std::decay_t<Function>;
-    using result = decltype(handler_access::call(std::declval<owned_type&>(), std::declval<request>()));
-    static_assert(
-        std::is_same_v<result, response> || std::is_same_v<result, task<response>>,
-        "an HTTP handler must return response or task<response>"
-    );
-    if constexpr (
-        std::is_pointer_v<owned_type>
-        || (std::is_empty_v<owned_type> && std::is_trivially_copy_constructible_v<owned_type>
-            && std::is_trivially_destructible_v<owned_type>)
-    )
+    if constexpr (detail::handler_service<owned_type>)
     {
-        return [owned = owned_type(std::forward<Function>(function))](request&& incoming)
-        { return invoke_copied_handler(owned, std::move(incoming)); };
+        return std::as_const(function).as_handler();
     }
     else
     {
-        auto owned = std::make_shared<owned_type>(std::forward<Function>(function));
-        return [owned = std::move(owned)](request&& incoming)
-        { return invoke_shared_handler(owned, std::move(incoming)); };
+        using result = decltype(detail::handler_access::call(std::declval<owned_type&>(), std::declval<request>()));
+        static_assert(
+            std::is_same_v<result, response> || std::is_same_v<result, task<response>>,
+            "an HTTP handler must return response or task<response>"
+        );
+        if constexpr (
+            std::is_pointer_v<owned_type>
+            || (std::is_empty_v<owned_type> && std::is_trivially_copy_constructible_v<owned_type>
+                && std::is_trivially_destructible_v<owned_type>)
+        )
+        {
+            return [owned = owned_type(std::forward<Function>(function))](request&& incoming)
+            { return detail::invoke_copied_handler(owned, std::move(incoming)); };
+        }
+        else
+        {
+            auto owned = std::make_shared<owned_type>(std::forward<Function>(function));
+            return [owned = std::move(owned)](request&& incoming)
+            { return detail::invoke_shared_handler(owned, std::move(incoming)); };
+        }
     }
 }
 
@@ -260,7 +285,8 @@ class router
     const virtual_host* find_host(std::string_view name, std::uint16_t port) const noexcept;
     unsigned select_host(const request& incoming, const router*& selected) const;
     task<response> route_virtual_host(request&& incoming) const;
-    friend unsigned route_authority_status(const handler& handle, const request& incoming);
+    friend unsigned detail::route_authority_status(const handler& handle, const request& incoming);
+    friend const streaming_handler* detail::select_stream(const handler& handle, const request& incoming);
 
     // Group paths in sorted order, retaining registration order within a path
     // for Allow. Registration is cold; requests perform one binary search.
@@ -338,7 +364,8 @@ public:
             routes_ = std::make_shared<std::vector<route>>(*routes_);
         }
         auto adapted = make_handler(std::forward<Function>(function));
-        streaming_ = streaming_ || adapted.template target<streaming_route>() || adapted.template target<router>();
+        streaming_ =
+            streaming_ || adapted.template target<detail::streaming_route>() || adapted.template target<router>();
         routes_->insert(
             routes_->begin() + static_cast<std::ptrdiff_t>(position),
             {std::move(method), std::move(path), std::move(adapted)}
@@ -401,7 +428,8 @@ public:
             mounts_ = std::make_shared<std::vector<route>>(*mounts_);
         }
         auto adapted = make_handler(std::forward<Function>(function));
-        streaming_ = streaming_ || adapted.template target<streaming_route>() || adapted.template target<router>();
+        streaming_ =
+            streaming_ || adapted.template target<detail::streaming_route>() || adapted.template target<router>();
         mounts_->push_back({{}, std::move(prefix), std::move(adapted), true});
         return *this;
     }
@@ -420,7 +448,7 @@ private:
                 {
                     return nested->stream_for(incoming);
                 }
-                if (const auto* adapter = selected->target<streaming_route>())
+                if (const auto* adapter = selected->target<detail::streaming_route>())
                 {
                     return !adapter->accepts || adapter->accepts(incoming) ? &adapter->stream : nullptr;
                 }
@@ -483,9 +511,8 @@ private:
         return nullptr;
     }
 
-public:
-    /// Select the streaming route, if any, before reading a request body.
-    [[nodiscard]] const streaming_handler* stream_for(const request& incoming) const
+    // The streaming route, if any, selected before reading a request body.
+    const streaming_handler* stream_for(const request& incoming) const
     {
         if (hosts_)
         {
@@ -495,6 +522,8 @@ public:
         return stream_in_host(incoming);
     }
 
+public:
+    /// Routes `incoming`: the matching handler's response, or 404, or 405 with Allow.
     task<response> operator()(request incoming) const
     {
         if (hosts_) [[unlikely]]
@@ -514,7 +543,7 @@ private:
         }
         if (methods.empty())
         {
-            return immediate_response({.status = 404, .body = "Not Found\n"});
+            return detail::immediate_response({.status = 404, .body = "Not Found\n"});
         }
         const bool has_head =
             std::any_of(methods.begin(), methods.end(), [](const route& entry) { return entry.method == "HEAD"; });
@@ -531,13 +560,15 @@ private:
                 allow += ", HEAD";
             }
         }
-        return immediate_response(
+        return detail::immediate_response(
             {.status = 405, .body = "Method Not Allowed\n", .headers = {{"Allow", std::move(allow)}}}
         );
     }
 };
 
-/// Implementation support for rejecting an unmatched virtual host before reading its body.
+namespace detail
+{
+/// The status that rejects an unmatched virtual host before reading its body, or 0.
 inline unsigned route_authority_status(const handler& handle, const request& incoming)
 {
     if (const auto* routes = handle.target<router>(); routes && routes->hosts_)
@@ -548,7 +579,7 @@ inline unsigned route_authority_status(const handler& handle, const request& inc
     return 0;
 }
 
-/// Resolve a directly adapted handler or one registered on a router.
+/// The streaming handler of a directly adapted handler or of one registered on a router, or null.
 inline const streaming_handler* select_stream(const handler& handle, const request& incoming)
 {
     if (const auto* routes = handle.target<router>())
@@ -561,4 +592,5 @@ inline const streaming_handler* select_stream(const handler& handle, const reque
     }
     return nullptr;
 }
+} // namespace detail
 } // namespace pace::http

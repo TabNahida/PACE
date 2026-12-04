@@ -1,4 +1,6 @@
-#include <pace/http1/protocol.hpp>
+#include <pace/gateway.hpp>
+#include <pace/http1.hpp>
+#include <pace/runtime/runtime.hpp>
 
 #include <iostream>
 
@@ -16,7 +18,7 @@ int main(int argc, char** argv)
         const auto port = static_cast<std::uint16_t>(std::stoul(argv[2]));
         const auto workers = std::stoul(argv[3]);
         const auto bytes = std::stoull(argv[5]);
-        pace::http::app app;
+        pace::http1::app app;
         if (mode == "static")
         {
             pace::http::static_options options;
@@ -64,7 +66,7 @@ int main(int argc, char** argv)
         {
             throw std::invalid_argument("unknown gateway mode");
         }
-        pace::http::limits limits;
+        pace::http1::limits limits;
         limits.max_requests_per_connection = 10000000;
 
         // Build the same listener-per-context setup as app::run_workers so we can report

@@ -5,23 +5,24 @@
 ## Overview
 
 HTTP/1.0 and HTTP/1.1 over TCP and TLS: a server, a persistent client, one-shot and URL clients, and the small
-`http::app`. Content-Length and chunked framing, trailers, keep-alive and strict framing validation are built in.
+`http1::app`. Content-Length and chunked framing, trailers, keep-alive and strict framing validation are built in.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http1.hpp>` (content in `<pace/http1/protocol.hpp>`) | `http1` (on by default) |
+| `<pace/http1.hpp>` (content in `<pace/http1/protocol.hpp>` and `<pace/http1/app.hpp>`) | `http1` (on by default) |
 
-The named module is `pace.http1`. The names are in namespace `pace::http` (also reachable as `pace::http1`),
-next to the protocol-independent [messages and router](../http/README.md) that the module uses. The HTTPS
-overloads exist when the build also has `tls = true` (`PACE_HAS_TLS`); host names in URLs need `dns = true`.
-`pace_http1` also contains the [gateway services](../gateway/README.md), and `<pace/http1.hpp>` declares them.
+The named module is `pace.http1`. The names are in namespace `pace::http1`, like `pace::http2` and
+`pace::http3`; the protocol-independent [messages and router](../http/README.md) that the module uses stay in
+`pace::http`. The HTTPS overloads exist when the build also has `tls = true` (`PACE_HAS_TLS`); host names in URLs
+need `dns = true`. The library `pace_http1` also contains the [gateway services](../gateway/README.md), which
+`<pace/gateway.hpp>` declares; `<pace/http1.hpp>` does not include them.
 
 | Page | Contents |
 |:--|:--|
 | This page | How HTTP/1 writes and reads messages, `limits`, framing rules and errors shared by server and client |
 | [Server](server.md) | `serve`, `serve_connection`, `server_options`, admission, streaming responses, deadlines |
 | [Client](client.md) | `connection_client`, `secure_client`, `client_options`, one-shot calls, URL calls, HTTPS overloads |
-| [Application](app.md) | `http::app`: routes, mounts, proxies and running a server in a few lines |
+| [Application](app.md) | `http1::app`: routes, mounts, proxies and running a server in a few lines |
 
 HTTP/1 here means exchanges of complete messages. It does not implement `Expect: 100-continue`, `Upgrade`,
 `CONNECT` tunnels, informational responses sent by the server, streamed request bodies or content-coding
@@ -42,7 +43,7 @@ pace::task<pace::http::response> hello(pace::http::request request)
 
 pace::task<void> check(pace::io_context& io, pace::tcp::endpoint endpoint)
 {
-    auto reply = co_await pace::http::async_get(io, endpoint, "/PACE");
+    auto reply = co_await pace::http1::async_get(io, endpoint, "/PACE");
     io.stop();
     if (reply.body != "Hello from /PACE\n")
     {
@@ -54,7 +55,7 @@ int main()
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
-    io.spawn(pace::http::serve(listener, hello));
+    io.spawn(pace::http1::serve(listener, hello));
     io.spawn(check(io, listener.local_endpoint()));
     io.run();
 }

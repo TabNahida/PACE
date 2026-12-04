@@ -214,7 +214,7 @@ TEST_CASE("HTTP/1.1 routes absolute targets by URI authority and path")
                 {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn([&] { return http::serve(listener, router); });
+                    (void)group.spawn([&] { return http1::serve(listener, router); });
                     auto client = co_await tcp::connect(listener.local_endpoint());
                     co_await write(
                         client,
@@ -315,7 +315,7 @@ TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule frami
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn([&] { return http::serve(listener, security, router); });
+                    (void)group.spawn([&] { return http1::serve(listener, security, router); });
                     co_await exercise_udp(route, false);
 #ifdef PACE_HAS_HTTP3
                     co_await exercise_inner_quic(group, origin, config.client, route);

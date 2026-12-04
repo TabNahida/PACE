@@ -1,0 +1,104 @@
+#pragma once
+
+#include <pace/http1/protocol.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace pace::http
+{
+struct static_options;
+struct proxy_options;
+} // namespace pace::http
+
+namespace pace::http1
+{
+/// A small HTTP/1 application: routes, static mounts and proxies on an internal router, served with serve, run or
+/// run_workers. Configure it before serving; configuration is not synchronized. No signal handling. Passing
+/// options to mount or proxy needs <pace/gateway.hpp>, which declares them.
+class app
+{
+    http::router routes_;
+
+public:
+    /// Registers an exact route (router::add). Throws std::invalid_argument for an invalid or duplicate route.
+    template <class Function>
+    app& route(std::string method, std::string path, Function&& function)
+    {
+        routes_.add(std::move(method), std::move(path), std::forward<Function>(function));
+        return *this;
+    }
+
+    /// route("GET", path, function).
+    template <class Function>
+    app& get(std::string path, Function&& function)
+    {
+        return route("GET", std::move(path), std::forward<Function>(function));
+    }
+
+    /// route("POST", path, function).
+    template <class Function>
+    app& post(std::string path, Function&& function)
+    {
+        return route("POST", std::move(path), std::forward<Function>(function));
+    }
+
+    /// Serves files under `directory` for paths under `prefix` with a static_files service. Throws
+    /// std::invalid_argument for invalid options or prefix and std::system_error when the directory cannot be opened.
+    app& mount(std::string prefix, std::filesystem::path directory);
+    /// mount with static_files options.
+    app& mount(std::string prefix, std::filesystem::path directory, http::static_options options);
+
+    /// Forwards requests under `prefix` to the upstream base URLs with a reverse_proxy service. Throws
+    /// std::invalid_argument for invalid options, prefix or upstream URLs.
+    app& proxy(std::string prefix, std::vector<std::string> upstreams);
+    /// proxy with reverse_proxy options.
+    app& proxy(std::string prefix, std::vector<std::string> upstreams, http::proxy_options options);
+    /// proxy with a list of upstream base URLs.
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
+    /// proxy with a list of upstream base URLs and reverse_proxy options.
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, http::proxy_options options);
+    /// proxy with one upstream base URL.
+    app& proxy(std::string prefix, std::string upstream);
+    /// proxy with one upstream base URL and reverse_proxy options.
+    app& proxy(std::string prefix, std::string upstream, http::proxy_options options);
+
+    /// Serves on `workers` contexts, one listener each (SO_REUSEPORT when workers > 1), context 0 on this thread and
+    /// the others on new threads; returns when the runtime stops. Throws std::invalid_argument for zero workers and
+    /// std::system_error on bind failure or where SO_REUSEPORT is missing.
+    void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
+
+    /// A task that binds `endpoint` when it starts and serves a snapshot of the routes; it does not borrow *this.
+    task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const
+    {
+        return http1::serve(io, std::move(endpoint), routes_, bounds);
+    }
+
+    /// A task that serves a snapshot of the routes on `listener`, which must outlive it.
+    task<void> serve(tcp::listener& listener, limits bounds = {}) const
+    {
+        return http1::serve(listener, routes_, bounds);
+    }
+
+    /// Serves `endpoint` on a fresh context on this thread until that context stops. Throws std::logic_error inside
+    /// a running PACE context and std::system_error on bind failure.
+    void run(tcp::endpoint endpoint, limits bounds = {}) const;
+
+    /// run on 127.0.0.1:`port` (loopback only).
+    void run(std::uint16_t port = 8080, limits bounds = {}) const
+    {
+        run({"127.0.0.1", port}, bounds);
+    }
+
+    /// A copy of the routes, for HTTP/2, HTTP/3, TLS or server_options servers.
+    [[nodiscard]] http::router handler() const
+    {
+        return routes_;
+    }
+};
+} // namespace pace::http1

@@ -11,7 +11,7 @@ work through this chapter.
 Save this as `client.cpp` in the `hello` project:
 
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 #include <iostream>
 
 int main()
@@ -44,6 +44,10 @@ Build it with `xmake -y client` and run `xmake run client`. Expect `200 ok`.
 this thread, and `reply` owns its status, headers and body. An HTTP error status such as 404 is a response, not an
 exception: check `reply.status`. Connection and timeout errors throw `std::system_error`, and a malformed response
 throws `http::protocol_error`. The client does not follow redirects or retry a request.
+
+`pace::http::get` comes from `<pace/http_client.hpp>`, the unified client. It speaks HTTP/1.1, and offers HTTP/2 on
+`https://` URLs when the package builds HTTP/2; the same line works in every build. `pace::http1::get` (from
+`<pace/http1.hpp>`), `pace::http2::get` and `pace::http3::get` pick one version and also accept its limits.
 
 ## Send a body
 
@@ -97,7 +101,7 @@ auto reply = pace::http::get("https://example.com/");
 ```
 
 HTTPS checks the server certificate against the platform trust roots and the host in the URL. To add a private CA,
-configure `tls::config` and pass it before the URL, as in `pace::http::get(trust, url)`.
+configure `tls::config` and pass it before the URL, as in `pace::http1::get(trust, url)`.
 [Chapter 10](10-tls-and-dns.md) sets up a private CA and a local TLS peer.
 
 ## Send TCP and UDP in one call

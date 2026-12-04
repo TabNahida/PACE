@@ -103,8 +103,8 @@ pace::task<void> udp_collect(pace::udp::socket& socket, std::string& received)
     socket.context().stop();
 }
 #ifdef PACE_HAS_HTTP1
-static_assert(std::is_same_v<decltype(pace::http::get(std::string{})), pace::http::response>);
-static_assert(std::is_same_v<decltype(pace::http::async_get(std::string{})), pace::task<pace::http::response>>);
+static_assert(std::is_same_v<decltype(pace::http1::get(std::string{})), pace::http::response>);
+static_assert(std::is_same_v<decltype(pace::http1::async_get(std::string{})), pace::task<pace::http::response>>);
 
 pace::http::router routes()
 {
@@ -278,7 +278,7 @@ TEST_CASE("blocking clients are rejected inside a reactor")
 #ifdef PACE_HAS_HTTP1
             try
             {
-                (void)pace::http::get("http://127.0.0.1/");
+                (void)pace::http1::get("http://127.0.0.1/");
             }
             catch (const std::logic_error&)
             {
@@ -295,33 +295,33 @@ TEST_CASE("blocking clients are rejected inside a reactor")
 TEST_CASE("direct HTTP client methods, statuses, deadlines and URL validation")
 {
     peer<pace::tcp::listener> server;
-    server.start(pace::http::serve(server.socket, routes()));
+    server.start(pace::http1::serve(server.socket, routes()));
     const auto url = "http://127.0.0.1:" + std::to_string(server.endpoint.port);
-    require(pace::http::get(url).body == "ready", "direct GET");
+    require(pace::http1::get(url).body == "ready", "direct GET");
 #ifdef PACE_HAS_DNS
     require(
-        pace::http::get("http://localhost:" + std::to_string(server.endpoint.port)).body == "ready",
+        pace::http1::get("http://localhost:" + std::to_string(server.endpoint.port)).body == "ready",
         "direct HTTP hostname"
     );
 #endif
-    require(pace::http::post(url + "/echo", std::string("a\0b", 3)).body == std::string("a\0b", 3), "direct POST");
+    require(pace::http1::post(url + "/echo", std::string("a\0b", 3)).body == std::string("a\0b", 3), "direct POST");
     pace::http::request head;
     head.method = "HEAD";
-    auto response = pace::http::fetch(url, std::move(head));
+    auto response = pace::http1::fetch(url, std::move(head));
     require(response.status == 200 && response.body.empty(), "direct HEAD fetch");
-    require(pace::http::get(url + "/missing").status == 404, "HTTP status is not transport error");
+    require(pace::http1::get(url + "/missing").status == 404, "HTTP status is not transport error");
     bool expired = false;
     try
     {
-        (void)pace::http::get(url + "/slow", {.timeout = 20ms});
+        (void)pace::http1::get(url + "/slow", {.timeout = 20ms});
     }
     catch (const std::system_error& e)
     {
         expired = e.code() == std::errc::timed_out;
     }
     require(expired, "HTTP total deadline");
-    require(pace::http::get(url).body == "ready", "later blocking call after timeout");
-    CHECK_THROWS_AS((void)pace::http::get("invalid URL"), std::invalid_argument);
+    require(pace::http1::get(url).body == "ready", "later blocking call after timeout");
+    CHECK_THROWS_AS((void)pace::http1::get("invalid URL"), std::invalid_argument);
     server.stop();
 }
 
@@ -338,10 +338,10 @@ TEST_CASE("direct HTTPS client verifies the server certificate")
     security.alpn = {"http/1.1"};
     pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
     peer<pace::tcp::listener> secure;
-    secure.start(pace::http::serve(secure.socket, security, routes()));
+    secure.start(pace::http1::serve(secure.socket, security, routes()));
     const auto secure_url = "https://127.0.0.1:" + std::to_string(secure.endpoint.port);
-    require(pace::http::get(trust, secure_url).body == "ready", "direct verified HTTPS");
-    CHECK_THROWS_AS((void)pace::http::get(secure_url), std::system_error);
+    require(pace::http1::get(trust, secure_url).body == "ready", "direct verified HTTPS");
+    CHECK_THROWS_AS((void)pace::http1::get(secure_url), std::system_error);
     secure.stop();
 }
 #endif

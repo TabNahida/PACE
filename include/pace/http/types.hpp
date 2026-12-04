@@ -135,9 +135,3 @@ public:
 using handler = std::function<task<response>(request)>;
 
 } // namespace pace::http
-
-namespace pace
-{
-/// Names the HTTP/1 version explicitly: pace::http1::get is pace::http::get.
-namespace http1 = http;
-} // namespace pace

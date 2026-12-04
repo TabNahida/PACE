@@ -98,9 +98,9 @@ pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config c
                 {
                     pace::tls::stream stream(std::move(socket), cfg);
                     co_await stream.handshake();
-                    co_await pace::http::serve_connection(
+                    co_await pace::http1::serve_connection(
                         std::move(stream),
-                        [](pace::http::request req) -> pace::task<pace::http::server_response>
+                        [](pace::http::request req) -> pace::task<pace::http1::server_response>
                         { co_return co_await respond(std::move(req)); }
                     );
                 }
@@ -191,7 +191,7 @@ int main(int argc, char** argv)
         };
 
 #ifdef PACE_HAS_HTTP1
-        io.spawn(pace::http::serve(listen("http1"), respond));
+        io.spawn(pace::http1::serve(listen("http1"), respond));
 #ifdef PACE_HAS_TLS
         auto load = [](const std::string& path)
         {
@@ -260,7 +260,7 @@ int main(int argc, char** argv)
         };
         io.spawn(tls_echo(listen("tls_echo"), server_context({})));
 #ifdef PACE_HAS_HTTP1
-        io.spawn(pace::http::serve(listen("https1"), server_context({"http/1.1"}), respond));
+        io.spawn(pace::http1::serve(listen("https1"), server_context({"http/1.1"}), respond));
 #endif
 #ifdef PACE_HAS_HTTP2
 #ifdef PACE_HAS_HTTP1

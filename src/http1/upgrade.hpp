@@ -2,22 +2,22 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/net/relay.hpp>
 
-namespace pace::http
+namespace pace::http1
 {
-task<response> request_upgrade(
+task<http::response> request_upgrade(
     tcp::stream& stream,
-    const request& outgoing,
+    const http::request& outgoing,
     std::string& pending,
     limits bounds,
-    const response_head_handler& informational
+    const http::response_head_handler& informational
 );
 #ifdef PACE_HAS_TLS
-task<response> request_upgrade(
+task<http::response> request_upgrade(
     tls::stream& stream,
-    const request& outgoing,
+    const http::request& outgoing,
     std::string& pending,
     limits bounds,
-    const response_head_handler& informational
+    const http::response_head_handler& informational
 );
 #endif
 
@@ -28,7 +28,7 @@ class raw_connection
     std::string& pending_;
     std::size_t offset_ = 0;
     friend struct pace::relay_access;
-    friend class tunnel;
+    friend class http::tunnel;
 
     tcp::stream* relay_socket(bool reading) noexcept
     {
@@ -82,4 +82,4 @@ public:
     }
 };
 
-} // namespace pace::http
+} // namespace pace::http1

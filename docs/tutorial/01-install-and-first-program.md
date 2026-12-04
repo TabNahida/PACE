@@ -64,7 +64,7 @@ int main()
 {
     try
     {
-        pace::http::app app;
+        pace::http1::app app;
         app.get("/health", [] { return pace::http::text("ok\n"); });
         app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
         std::cout << "Listening on http://127.0.0.1:8080\n";
@@ -78,7 +78,7 @@ int main()
 }
 ```
 
-`http::app` holds the routes. `get` and `post` register a handler for a method and an exact path. `http::text`
+`http1::app` holds the routes. `get` and `post` register a handler for a method and an exact path. `http::text`
 makes a plain-text response that owns its body; the `/echo` handler returns the body it received.
 `app.run(8080)` listens on `127.0.0.1:8080` and serves on this thread until the process ends. There is no
 coroutine in this program; [chapter 3](03-http-server.md) shows where coroutines come in.
@@ -118,7 +118,7 @@ with them.
 |:--|:--|
 | Tasks, timers, runtime | always included |
 | TCP and UDP | always included |
-| HTTP/1 clients and servers, `http::app`, static files and proxy | `http1` (on by default) |
+| HTTP/1 clients and servers, `http1::app`, static files and proxy | `http1` (on by default) |
 | WebSocket | `websocket` (on by default) |
 | TLS | `tls = true` |
 | DNS | `dns = true` |

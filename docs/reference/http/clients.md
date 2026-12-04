@@ -4,15 +4,21 @@
 
 ## Overview
 
-One-shot calls take an absolute URL and return an owned response. Include `<pace/http_client.hpp>` and pass an
-`http::protocol` to `http::get`, `http::async_get` or their POST and fetch counterparts. The protocol namespaces
-also expose these operations.
+One-shot calls take an absolute URL and return an owned response. `http::get`, `http::post`, `http::fetch` and
+their `async_` forms are the unified client's calls: include `<pace/http_client.hpp>` (or import
+`pace.http_client`). They have the same declarations and meaning in every build that has the unified client
+(`http_client = true`, the default, with any HTTP version). Without a protocol argument they use
+`pool_options{}.version`: HTTP/1.1 when it is built, which offers HTTP/2 through ALPN on `https://` when HTTP/2 is
+built too, else HTTP/2, else HTTP/3. Pass an `http::protocol` first to choose the version yourself. The protocol
+namespaces have their own calls with the same names, which also take that version's `limits` (and, for HTTP/1,
+`client_options` and a `tls::config`).
 
-| Header | Package config |
-|:--|:--|
-| `<pace/http1.hpp>` (namespace `pace::http`, alias `pace::http1`) | `http1` (on by default) |
-| `<pace/http2.hpp>` (namespace `pace::http2`) | `http2 = true` |
-| `<pace/http3.hpp>` (namespace `pace::http3`) | `http3 = true` |
+| Header | Namespace | Package config |
+|:--|:--|:--|
+| `<pace/http_client.hpp>` | `pace::http` | `http_client` (on by default) and one HTTP version |
+| `<pace/http1.hpp>` | `pace::http1` | `http1` (on by default) |
+| `<pace/http2.hpp>` | `pace::http2` | `http2 = true` |
+| `<pace/http3.hpp>` | `pace::http3` | `http3 = true` |
 
 `https://` needs `tls = true` for HTTP/1 and HTTP/2 (HTTP/3 always uses QUIC's TLS), and URLs with a host name need
 `dns = true`. Numeric IPv4 and IPv6 addresses skip DNS.
@@ -31,7 +37,7 @@ explicit HTTP/3 connection for streaming callbacks and CONNECT tunnels.
 ## Synopsis
 
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 
 #include <iostream>
 
@@ -72,7 +78,7 @@ Set `auto_upgrade = false` to disable all upgrades or `auto_upgrade_http2 = fals
 Cleartext URLs use the selected protocol directly.
 
 One-shot HTTPS URL helpers use the same ALPN rule by default. Pass
-`http::client_options{.auto_upgrade_http2 = false}` to an HTTP/1 URL helper to select HTTP/1 only.
+`http1::client_options{.auto_upgrade_http2 = false}` to an `http1::` URL helper to select HTTP/1 only.
 When ALPN selects HTTP/2, the helper carries over the buffered body, informational response and trailer limits
 and the transport close policy, including its timeout. HTTP/2 counts decoded fields with 32 bytes of overhead
 per field and includes pseudo-fields in its combined header and trailer budget. HTTP/1 counts bytes on the
@@ -172,7 +178,7 @@ inside the HTTPS tunnel. HTTP/3 pools a SOCKS UDP association and requires UDP A
 
 ## Functions
 
-The signatures below are those of HTTP/1. `limits` is the protocol's own limits type (`http::limits`,
+The signatures below are those of HTTP/1. `limits` is the protocol's own limits type (`http1::limits`,
 `http2::limits`, `http3::limits`); `client_options` exists only on HTTP/1.
 
 ### Direct calls
@@ -264,7 +270,7 @@ form with a trust argument; for a POST, fill `request` (method, body, `Content-T
 pace::tls::config trust;
 pace::tls::load_verify_file(trust, "ca.pem");
 trust.alpn = {"http/1.1"};
-auto reply = pace::http::get(trust, "https://localhost:8443/health");
+auto reply = pace::http1::get(trust, "https://localhost:8443/health");
 ```
 
 ### URL rules

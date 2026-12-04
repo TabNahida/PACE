@@ -35,7 +35,7 @@ pace::http::router make_routes()
 
 pace::task<void> serve(pace::tcp::listener& listener)
 {
-    co_await pace::http::serve(listener, make_routes());
+    co_await pace::http1::serve(listener, make_routes());
 }
 ```
 
@@ -208,6 +208,6 @@ after the head has been sent. See the [HTTP/1 server options](../http1/server.md
 ## See also
 
 - [HTTP messages](README.md) and [URL clients](clients.md)
-- [HTTP/1 application](../http1/app.md): `http::app` registers routes on an internal router
+- [HTTP/1 application](../http1/app.md): `http1::app` registers routes on an internal router
 - [Gateway services](../gateway/README.md): `static_files` and `reverse_proxy` are mounted with `mount`
 - Tutorial: [HTTP server](../../tutorial/03-http-server.md)

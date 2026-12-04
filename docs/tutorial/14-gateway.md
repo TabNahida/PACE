@@ -2,7 +2,7 @@
 
 [中文](14-gateway.zh.md) · [Learning path](README.md) · [Previous: QUIC and HTTP/3](13-quic-and-http3.md)
 
-`http::app` can also serve a directory and forward a path prefix to other servers. These gateway services come with
+`http1::app` can also serve a directory and forward a path prefix to other servers. These gateway services come with
 the `http1` config (on by default) and are declared in `<pace/gateway.hpp>`, which `<pace/http1.hpp>`
 includes.
 
@@ -16,7 +16,7 @@ target that uses `add_packages("pace")`:
 
 int main()
 {
-    pace::http::app app;
+    pace::http1::app app;
     app.mount("/", "./public");
     app.run(8080);
 }
@@ -38,7 +38,7 @@ Run a second PACE program as the API server on port 9000 (`api.cpp`, another tar
 
 int main()
 {
-    pace::http::app origin;
+    pace::http1::app origin;
     origin.get("/hello", [] { return pace::http::text("hello from the API\n"); });
     origin.run(9000);
 }

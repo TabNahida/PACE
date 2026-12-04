@@ -1,4 +1,4 @@
-<!-- source-hash: 3b0041207bf3 -->
+<!-- source-hash: 6cb95090283b -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -15,8 +15,8 @@ worker 池、隐藏的全局上下文或宏 DSL。本页说明简短调用背后
 
 | 阻塞形式，在普通线程上调用 | 协程形式，在上下文内调用 | 模块 |
 |---|---|---|
-| `http::get`、`http::post`、`http::fetch` | `http::async_get`、`http::async_post`、`http::async_fetch` | HTTP/1 |
-| `http2::get`、`post`、`fetch`；`http3` 中相同 | `http2::async_get`、`async_post`、`async_fetch`；`http3` 中相同 | HTTP/2、HTTP/3 |
+| `http::get`、`http::post`、`http::fetch` | `http::async_get`、`http::async_post`、`http::async_fetch` | 统一 HTTP 客户端 |
+| `http1::get`、`post`、`fetch`；`http2` 和 `http3` 中相同 | `http1::async_get`、`async_post`、`async_fetch`；`http2` 和 `http3` 中相同 | HTTP/1、HTTP/2、HTTP/3 |
 | `tcp::exchange`、`udp::exchange` | `tcp::async_exchange`、`udp::async_exchange` | net |
 | `dns::resolve` | `dns::async_resolve` | DNS |
 
@@ -50,7 +50,7 @@ cookie 或解压，因此行为与一次交换完全相同。参见[教程](../t
 
 ```cpp
 const auto response = pace::run([](pace::io_context& io) {
-    return pace::http::async_get(io, pace::tcp::endpoint{"127.0.0.1", 8080}, "/health");
+    return pace::http1::async_get(io, pace::tcp::endpoint{"127.0.0.1", 8080}, "/health");
 });
 ```
 
@@ -78,8 +78,8 @@ router 有意只做精确、区分大小写的方法与路径匹配，自己回�
 
 ## 不需要控制时，少声明一个 listener
 
-`http::serve(io, endpoint, handler)` 自己持有 HTTP/1 listener。绑定发生在任务启动时，因此绑定错误会像其他
-失败一样经由协程传播。`http::app`（`<pace/http1.hpp>`）更进一步：它收集路由、挂载目录和代理，
+`http1::serve(io, endpoint, handler)` 自己持有 HTTP/1 listener。绑定发生在任务启动时，因此绑定错误会像其他
+失败一样经由协程传播。`http1::app`（`<pace/http1.hpp>`）更进一步：它收集路由、挂载目录和代理，
 `run(port)` 在调用线程上提供服务，只给端口时绑定回环地址。它在开始服务时快照路由，不安装信号处理器，也不创建
 worker 线程；`run_workers` 是显式启用“每个 worker 一个 listener”的入口。
 
@@ -88,6 +88,23 @@ worker 线程；`run_workers` 是显式启用“每个 worker 一个 listener”
 形式及其生命周期限制：[学习路线](../tutorial/README.zh.md)。
 
 处理流式请求时，路由器会在解出请求头后选择处理器。应用通过 `body_reader` 按需读取，在请求正文仍在到达时即可用 `body_writer` 开始响应。同一 context 上的客户端调用可按源复用连接。[路由器](../reference/http/router.zh.md) · [客户端](../reference/http/clients.zh.md)
+
+## 命名空间
+
+每个模块有一个以它命名的命名空间；同一个名字在声明了它的每种构建中含义都相同。
+
+| 命名空间 | 内容 | 头文件、模块 |
+|---|---|---|
+| `pace` | 运行时，以及所有模块共用的名字 | `<pace/runtime.hpp>`、`pace.runtime` |
+| `pace::tcp`、`pace::udp`、`pace::tls`、`pace::quic`、`pace::dns`、`pace::proxy`、`pace::websocket` 等 | 各自一个协议 | `<pace/net.hpp>`、`<pace/tls.hpp>` 等 |
+| `pace::http` | 所有 HTTP 版本共用的部分：消息、头部、handler、路由器，以及统一客户端和它的 URL 调用 `http::get`、`post`、`fetch` 及其 `async_` 形式 | `<pace/http.hpp>`（`pace.http`）、`<pace/http_client.hpp>`（`pace.http_client`） |
+| `pace::http1`、`pace::http2`、`pace::http3` | 各自一个 HTTP 版本：它的 `limits`、客户端与服务端选项、连接、`serve` 与 `serve_connection`，以及接受该版本限制的 URL 调用 | `<pace/http1.hpp>`、`<pace/http2.hpp>`、`<pace/http3.hpp>` |
+
+只要构建中有统一客户端，`http::get(url)` 的声明就完全相同：它用 `pool_options{}.version` 发送一个请求（构建了
+HTTP/1.1 时用 HTTP/1.1，同时构建了 HTTP/2 时在 `https://` 上提供 HTTP/2；否则用 HTTP/2，再否则用 HTTP/3），不接受协议限制参数。
+`http1::get(url, wait, limits, options)` 以及 HTTP/2、HTTP/3 中的对应调用显式选择版本。`http1::app` 是小型 HTTP/1 应用。
+
+头文件必须声明的实现辅助位于所属模块的 `detail` 命名空间（`pace::detail`、`pace::http::detail` 等）；见[兼容性](#兼容性)。
 
 ## 命名
 

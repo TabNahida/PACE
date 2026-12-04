@@ -1249,9 +1249,9 @@ struct reverse_proxy::implementation
 {
     struct connection
     {
-        std::unique_ptr<connection_client> plain;
+        std::unique_ptr<http1::connection_client> plain;
 #ifdef PACE_HAS_TLS
-        std::unique_ptr<secure_client> secure;
+        std::unique_ptr<http1::secure_client> secure;
 #endif
         clock_type::time_point used{};
 
@@ -1271,10 +1271,10 @@ struct reverse_proxy::implementation
 #ifdef PACE_HAS_TLS
             if (secure)
             {
-                return http1_client_access::send(*secure, req, informational);
+                return http1::client_access::send(*secure, req, informational);
             }
 #endif
-            return http1_client_access::send(*plain, req, informational);
+            return http1::client_access::send(*plain, req, informational);
         }
     };
 
@@ -1456,21 +1456,21 @@ struct reverse_proxy::implementation
             {
                 co_await send_proxy_header(stream, req);
             }
-            limits bounds;
+            http1::limits bounds;
             bounds.max_body_bytes = options.max_response_bytes;
 #ifdef PACE_HAS_TLS
             if (dest.secure)
             {
                 tls::stream secure(std::move(stream), trust(worker, false), tls::role::client);
                 co_await secure.handshake(dest.host);
-                transport->secure = std::make_unique<secure_client>(std::move(secure), bounds);
+                transport->secure = std::make_unique<http1::secure_client>(std::move(secure), bounds);
             }
             else
             {
-                transport->plain = std::make_unique<connection_client>(std::move(stream), bounds);
+                transport->plain = std::make_unique<http1::connection_client>(std::move(stream), bounds);
             }
 #else
-            transport->plain = std::make_unique<connection_client>(std::move(stream), bounds);
+            transport->plain = std::make_unique<http1::connection_client>(std::move(stream), bounds);
 #endif
         }
         auto result = co_await transport->send(req, informational);
@@ -1554,12 +1554,12 @@ struct reverse_proxy::implementation
         Stream transport,
         const request& req,
         const upgrade_request& change,
-        limits bounds,
+        http1::limits bounds,
         const response_head_handler& informational
     )
     {
         std::string pending;
-        auto reply = co_await request_upgrade(transport, req, pending, bounds, informational);
+        auto reply = co_await http1::request_upgrade(transport, req, pending, bounds, informational);
         const bool accepted = reply.status == 101;
         auto validated = validate_upgrade(std::move(reply), change);
         co_return upgrade_result{std::move(validated), std::move(pending), std::move(transport), accepted};
@@ -1573,7 +1573,7 @@ struct reverse_proxy::implementation
         std::chrono::milliseconds idle_timeout
     )
     {
-        raw_connection raw(transport, pending);
+        http1::raw_connection raw(transport, pending);
         (void)co_await pace::relay(downstream, raw, {.idle_timeout = relay_limit(idle_timeout), .splice = true});
     }
 
@@ -1592,7 +1592,7 @@ struct reverse_proxy::implementation
         {
             co_await send_proxy_header(stream, req);
         }
-        limits bounds;
+        http1::limits bounds;
         bounds.max_body_bytes = options.max_response_bytes;
 #ifdef PACE_HAS_TLS
         if (dest.secure)
@@ -1648,7 +1648,7 @@ struct reverse_proxy::implementation
                 co_await send_proxy_header(stream, req);
             }
             http2::limits bounds;
-            bounds.max_informational_responses = limits{}.max_informational_responses;
+            bounds.max_informational_responses = http1::limits{}.max_informational_responses;
             bounds.max_body_bytes = options.max_response_bytes;
             bounds.max_request_body_bytes = SIZE_MAX; // Already bounded by the downstream request parser.
 #ifdef PACE_HAS_TLS
@@ -2165,7 +2165,7 @@ struct reverse_proxy::implementation
         {
             for (auto chunk = co_await reader->read(); !chunk.empty(); chunk = co_await reader->read())
             {
-                if (chunk.size() > reader->buffered_limit.value_or(limits{}.max_body_bytes) - req.body.size())
+                if (chunk.size() > reader->buffered_limit.value_or(http1::limits{}.max_body_bytes) - req.body.size())
                 {
                     co_return text("Request body exceeds the gateway limit\n", 413);
                 }
@@ -2436,7 +2436,7 @@ struct reverse_proxy::implementation
         {
             for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
             {
-                if (chunk.size() > reader.buffered_limit.value_or(limits{}.max_body_bytes) - req.body.size())
+                if (chunk.size() > reader.buffered_limit.value_or(http1::limits{}.max_body_bytes) - req.body.size())
                 {
                     co_await writer.start({.status = 413, .body = {}}, 0);
                     co_return;
@@ -2484,7 +2484,7 @@ task<response> reverse_proxy::operator()(request incoming) const
 
 handler reverse_proxy::as_handler() const
 {
-    return streaming_route{
+    return detail::streaming_route{
         [state = impl_](request req, body_reader& reader, body_writer& writer)
         { return implementation::serve_stream(state, std::move(req), reader, writer); },
         [state = impl_](request req) { return implementation::serve(state, std::move(req)); }
@@ -2507,20 +2507,4 @@ cache_statistics reverse_proxy::cache_stats() const
     return impl_->cache.statistics();
 }
 
-void app::run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds) const
-{
-    runtime pool(workers);
-    std::vector<tcp::listener> listeners;
-    listeners.reserve(workers);
-    for (std::size_t i = 0; i < workers; ++i)
-    {
-        listeners.emplace_back(pool.context(i), endpoint, tcp::listen_options{.reuse_port = workers > 1});
-        if (endpoint.port == 0)
-        {
-            endpoint.port = listeners.back().local_endpoint().port;
-        }
-        pool.context(i).spawn(serve(listeners.back(), bounds));
-    }
-    pool.run_on_current_thread();
-}
 } // namespace pace::http

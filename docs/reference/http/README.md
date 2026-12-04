@@ -11,13 +11,14 @@ HTTP/1, HTTP/2 and HTTP/3 all use, so one handler serves every protocol version.
 |:--|:--|
 | `<pace/http.hpp>` | always included |
 
-The named module is `pace.http`. Everything is in namespace `pace::http`; `pace::http1` is an alias of the same
-namespace. The module has no network code. Each protocol module adds its own server and clients on top of these
-types:
+The named module is `pace.http`. Everything is in namespace `pace::http`, which holds only names that mean the
+same thing for every HTTP version; implementation support that a header must declare is in `pace::http::detail`
+and is not part of the API. The module has no network code. Each protocol module adds its own server and clients
+on top of these types, in its own namespace:
 
 | Protocol | Header | Namespace | Reference |
 |:--|:--|:--|:--|
-| HTTP/1.0 and HTTP/1.1 | `<pace/http1.hpp>` | `pace::http` | [HTTP/1](../http1/README.md) |
+| HTTP/1.0 and HTTP/1.1 | `<pace/http1.hpp>` | `pace::http1` | [HTTP/1](../http1/README.md) |
 | HTTP/2 | `<pace/http2.hpp>` | `pace::http2` | [HTTP/2](../http2/README.md) |
 | HTTP/3 | `<pace/http3.hpp>` | `pace::http3` | [HTTP/3](../http3/README.md) |
 
@@ -27,7 +28,7 @@ Pages of this module:
 |:--|:--|
 | This page | `header_field`, `request`, `response`, `text`/`html`/`json`, `protocol_error`, `handler` |
 | [Routing](router.md) | `make_handler`, `router`: handler adapters and exact routing |
-| [URL clients](clients.md) | `get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` across HTTP/1, HTTP/2 and HTTP/3 |
+| [URL clients](clients.md) | The unified client: `client`, `pool_options` and the URL calls `http::get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` (`<pace/http_client.hpp>`) |
 
 ## Synopsis
 
@@ -40,7 +41,7 @@ int main()
     pace::http::router routes;
     routes.get("/hello", [] { return pace::http::text("hello\n"); });
 
-    // The same router can be passed to pace::http::serve, pace::http2::serve or pace::http3::serve.
+    // The same router can be passed to pace::http1::serve, pace::http2::serve or pace::http3::serve.
     // Here it is called directly.
     auto reply = pace::run(routes(pace::http::request{.method = "GET", .target = "/hello"}));
     return reply.status == 200 && reply.body == "hello\n" ? 0 : 1;
@@ -170,17 +171,6 @@ server also accepts a `server_handler` that can stream its response; see [HTTP/1
 
 The shared router also accepts a streaming handler that receives a request head, a `body_reader` and a `body_writer`. [Streaming routes](router.md)
 
-### `pace::http1`
-
-```cpp
-namespace pace
-{
-namespace http1 = http;
-}
-```
-
-An alias that names the HTTP/1 version explicitly: `pace::http1::get` and `pace::http::get` are the same function.
-
 ## Functions
 
 ### `text`, `html`, `json`
@@ -224,7 +214,7 @@ request by value and owns it for the whole coroutine; it may move from it freely
 | `request::keep_alive` | `true` |
 | `request::chunked`, `response::chunked`, `response::close` | `false` |
 
-Size limits on received messages belong to each protocol: `http::limits` for HTTP/1, `http2::limits` and
+Size limits on received messages belong to each protocol: `http1::limits` for HTTP/1, `http2::limits` and
 `http3::limits`.
 
 ## See also

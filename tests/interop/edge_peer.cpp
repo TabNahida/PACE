@@ -1,3 +1,4 @@
+#include <pace/gateway.hpp>
 #include <pace/http1.hpp>
 #include <pace/http2.hpp>
 #include <pace/net.hpp>
@@ -141,7 +142,7 @@ task<void> serve(io_context& io, std::string_view mode, std::uint16_t upstream)
                 return http::text(peer.address + ":" + std::to_string(peer.port));
             }
         );
-        co_await http::serve(listener, routes);
+        co_await http1::serve(listener, routes);
     }
     else
     {
@@ -154,7 +155,7 @@ task<void> serve(io_context& io, std::string_view mode, std::uint16_t upstream)
                 {.upstream_proxy_protocol = format}
             )
         );
-        co_await http::serve(listener, routes);
+        co_await http1::serve(listener, routes);
     }
 }
 } // namespace

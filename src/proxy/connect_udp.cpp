@@ -520,7 +520,7 @@ http::handler connect_udp(connect_udp_options options)
         throw std::invalid_argument("invalid CONNECT-UDP session limits");
     }
     auto state = std::make_shared<connect_udp_handler>(std::move(options));
-    return http::streaming_route{
+    return http::detail::streaming_route{
         [state](http::request req, http::body_reader&, http::body_writer& writer) -> task<void>
         {
             const auto result = co_await state->handle(req, writer);
@@ -539,7 +539,7 @@ http::handler connect_udp(connect_udp_options options)
                 co_await writer.start(std::move(head), 0);
             }
         },
-        [](const http::request&) { return http::immediate_response(http::text("", 405)); },
+        [](const http::request&) { return http::detail::immediate_response(http::text("", 405)); },
         is_connect_udp
     };
 }

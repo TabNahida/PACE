@@ -1,17 +1,18 @@
-<!-- source-hash: 9a9c8eed0ee8 -->
+<!-- source-hash: 3ac97ba6587b -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
 
 ## 概述
 
-一次性调用接收绝对 URL 并返回完整响应。在 `<pace/http_client.hpp>` 中可以向 `http::get` 等函数传入 `http::protocol` 选择协议。各协议命名空间也保留了对应的入口。
+一次性调用接收绝对 URL 并返回完整响应。`http::get`、`http::post`、`http::fetch` 及其 `async_` 形式是统一客户端的调用：包含 `<pace/http_client.hpp>`（或导入 `pace.http_client`）。只要构建中有统一客户端（`http_client = true`，默认开启，且至少启用一个 HTTP 版本），它们的声明和含义就完全相同。不带协议参数时使用 `pool_options{}.version`：构建了 HTTP/1.1 时用 HTTP/1.1（同时构建了 HTTP/2 时，在 `https://` 上通过 ALPN 提供 HTTP/2），否则用 HTTP/2，再否则用 HTTP/3。要自己选择版本，就把 `http::protocol` 作为第一个参数传入。各协议命名空间有同名的调用，它们还接受该版本的 `limits`（HTTP/1 还接受 `client_options` 和 `tls::config`）。
 
-| 头文件 | 包 config |
-|:--|:--|
-| `<pace/http1.hpp>`（命名空间 `pace::http`，别名 `pace::http1`） | `http1`（默认开启） |
-| `<pace/http2.hpp>`（命名空间 `pace::http2`） | `http2 = true` |
-| `<pace/http3.hpp>`（命名空间 `pace::http3`） | `http3 = true` |
+| 头文件 | 命名空间 | 包 config |
+|:--|:--|:--|
+| `<pace/http_client.hpp>` | `pace::http` | `http_client`（默认开启）及一个 HTTP 版本 |
+| `<pace/http1.hpp>` | `pace::http1` | `http1`（默认开启） |
+| `<pace/http2.hpp>` | `pace::http2` | `http2 = true` |
+| `<pace/http3.hpp>` | `pace::http3` | `http3 = true` |
 
 HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QUIC 自带的 TLS），URL 中使用主机名需要 `dns = true`。数字 IPv4 或 IPv6 地址可以省去 DNS 查找。
 
@@ -26,7 +27,7 @@ HTTP/1 和 HTTP/2 使用 `https://` 需要 `tls = true`（HTTP/3 总是使用 QU
 ## 概要
 
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 
 #include <iostream>
 
@@ -65,7 +66,7 @@ int main()
 自动升级，设置 `auto_upgrade_http2 = false` 可单独关闭 HTTP/2 升级。明文 URL 仍按所选协议连接。
 
 默认的一次性 HTTPS URL 调用也使用同样的 ALPN 规则。为 HTTP/1 URL 调用传入
-`http::client_options{.auto_upgrade_http2 = false}` 可固定使用 HTTP/1。
+`http1::client_options{.auto_upgrade_http2 = false}` 可固定使用 HTTP/1。
 ALPN 选中 HTTP/2 时，便捷函数沿用缓冲正文、信息性响应和尾字段的限制，也沿用关闭策略和超时时长。
 HTTP/2 计算解码后的字段大小，每个字段计入 32 字节开销，并将伪字段纳入头字段和尾字段的合计预算。
 HTTP/1 按线上字节数计算，分别限制头字段和尾字段。HTTP/2 要求头字段预算为正数，生成的请求字段
@@ -148,7 +149,7 @@ HTTPS 源站、显式使用 prior knowledge 的 HTTP/2 请求和最后一跳为 
 
 ## 函数
 
-下面的签名是 HTTP/1 的。`limits` 是各协议自己的限制类型（`http::limits`、`http2::limits`、`http3::limits`）；`client_options` 只有 HTTP/1 才有。
+下面的签名是 HTTP/1 的。`limits` 是各协议自己的限制类型（`http1::limits`、`http2::limits`、`http3::limits`）；`client_options` 只有 HTTP/1 才有。
 
 ### 直接调用
 
@@ -230,7 +231,7 @@ HTTP/1 在这里同样在 `bounds` 之后多一个 `client_options options = {}`
 pace::tls::config trust;
 pace::tls::load_verify_file(trust, "ca.pem");
 trust.alpn = {"http/1.1"};
-auto reply = pace::http::get(trust, "https://localhost:8443/health");
+auto reply = pace::http1::get(trust, "https://localhost:8443/health");
 ```
 
 ### URL 规则

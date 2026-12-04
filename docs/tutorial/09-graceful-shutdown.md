@@ -104,7 +104,7 @@ For a service that should finish the responses it has started, follow these step
 
 Closing a listener cancels only its pending accept; accepted streams continue. The accept loop must catch that
 expected cancellation and return, as the companion of [chapter 5](05-tcp.md) does. Otherwise a root task ending with
-an uncaught cancellation **before** the context stops counts as a failure and stops the loop early. `http::serve`
+an uncaught cancellation **before** the context stops counts as a failure and stops the loop early. `http1::serve`
 already handles a closed listener this way.
 
 The following helper assumes that `active_connections` is changed only on this same context, and that every
@@ -129,9 +129,9 @@ pace::task<void> drain_connections(
 ```
 
 This is a pattern for your application, not a library API for counting connections. The listener, the count and
-the context must outlive the helper and the connection tasks; pick a bounded grace period. `http::serve` exposes no
+the context must outlive the helper and the connection tasks; pick a bounded grace period. `http1::serve` exposes no
 count of active connections or handle to join them. If you need one, write your own accept loop and run
-`http::serve_connection` inside a counting coroutine. With several workers, drain each one through its own context;
+`http1::serve_connection` inside a counting coroutine. With several workers, drain each one through its own context;
 a count shared across threads must be synchronized.
 
 ## Socket close and object lifetime

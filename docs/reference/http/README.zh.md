@@ -1,4 +1,4 @@
-<!-- source-hash: d09771e50dc6 -->
+<!-- source-hash: 1d72ee538ac1 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -11,11 +11,11 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 |:--|:--|
 | `<pace/http.hpp>` | 始终包含 |
 
-具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中；`pace::http1` 是同一命名空间的别名。本模块不含网络代码，各协议模块在这些类型之上提供自己的服务器和客户端：
+具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中，这里只放对每个 HTTP 版本含义都相同的名字；头文件必须声明的实现辅助位于 `pace::http::detail`，不属于 API。本模块不含网络代码，各协议模块在这些类型之上、在各自的命名空间中提供服务器和客户端：
 
 | 协议 | 头文件 | 命名空间 | 参考 |
 |:--|:--|:--|:--|
-| HTTP/1.0 与 HTTP/1.1 | `<pace/http1.hpp>` | `pace::http` | [HTTP/1](../http1/README.zh.md) |
+| HTTP/1.0 与 HTTP/1.1 | `<pace/http1.hpp>` | `pace::http1` | [HTTP/1](../http1/README.zh.md) |
 | HTTP/2 | `<pace/http2.hpp>` | `pace::http2` | [HTTP/2](../http2/README.zh.md) |
 | HTTP/3 | `<pace/http3.hpp>` | `pace::http3` | [HTTP/3](../http3/README.zh.md) |
 
@@ -25,7 +25,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 |:--|:--|
 | 本页 | `header_field`、`request`、`response`、`text`/`html`/`json`、`protocol_error`、`handler` |
 | [路由](router.zh.md) | `make_handler`、`router`：处理器适配与精确路由 |
-| [URL 客户端](clients.zh.md) | HTTP/1、HTTP/2、HTTP/3 中的 `get`/`post`/`fetch` 与 `async_get`/`async_post`/`async_fetch` |
+| [URL 客户端](clients.zh.md) | 统一客户端：`client`、`pool_options` 以及 URL 调用 `http::get`/`post`/`fetch` 与 `async_get`/`async_post`/`async_fetch`（`<pace/http_client.hpp>`） |
 
 ## 概要
 
@@ -38,7 +38,7 @@ int main()
     pace::http::router routes;
     routes.get("/hello", [] { return pace::http::text("hello\n"); });
 
-    // The same router can be passed to pace::http::serve, pace::http2::serve or pace::http3::serve.
+    // The same router can be passed to pace::http1::serve, pace::http2::serve or pace::http3::serve.
     // Here it is called directly.
     auto reply = pace::run(routes(pace::http::request{.method = "GET", .target = "/hello"}));
     return reply.status == 200 && reply.body == "hello\n" ? 0 : 1;
@@ -158,17 +158,6 @@ HTTP/1、HTTP/2 和 HTTP/3 服务器端的处理器。它按值接收完整请�
 
 共享路由器也接受流式处理器，依次传入请求头、`body_reader` 和 `body_writer`。[流式路由](router.zh.md)
 
-### `pace::http1`
-
-```cpp
-namespace pace
-{
-namespace http1 = http;
-}
-```
-
-显式写出 HTTP/1 版本的别名：`pace::http1::get` 与 `pace::http::get` 是同一个函数。
-
 ## 函数
 
 ### `text`, `html`, `json`
@@ -205,7 +194,7 @@ inline response json(std::string body, unsigned status = 200);
 | `request::keep_alive` | `true` |
 | `request::chunked`、`response::chunked`、`response::close` | `false` |
 
-接收消息的大小限制属于各协议：HTTP/1 为 `http::limits`，另有 `http2::limits` 和 `http3::limits`。
+接收消息的大小限制属于各协议：HTTP/1 为 `http1::limits`，另有 `http2::limits` 和 `http3::limits`。
 
 ## 参见
 

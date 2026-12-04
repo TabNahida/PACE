@@ -246,7 +246,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         std::size_t buffered_limit
     )
     {
-        const auto* route = select_stream(handle, request);
+        const auto* route = detail::select_stream(handle, request);
         if (!route || (request.method == "CONNECT" && !connect_tunnels))
         {
             return {};
@@ -343,7 +343,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             token.throw_if_cancelled();
             if (request.method == "CONNECT" && !stream)
             {
-                const auto status = route_authority_status(self->handle, request);
+                const auto status = detail::route_authority_status(self->handle, request);
                 finished.response = {
                     .status = status                             ? status
                               : request.connect_protocol.empty() ? 405

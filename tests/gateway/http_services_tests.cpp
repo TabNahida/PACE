@@ -1,4 +1,5 @@
-#include <pace/http1/protocol.hpp>
+#include <pace/gateway/services.hpp>
+#include <pace/http1.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "gateway/content_hash.hpp"
@@ -16,6 +17,7 @@
 #endif
 using namespace std::chrono_literals;
 namespace h = pace::http;
+namespace h1 = pace::http1;
 namespace fs = std::filesystem;
 
 namespace
@@ -89,16 +91,16 @@ TEST_CASE("portable content hash matches xxHash XXH64 vectors")
 
 TEST_CASE("HTTP/1 keeps large buffered bodies in their original storage")
 {
-    std::string small(h::max_coalesced_response_body, 's');
+    std::string small(h1::max_coalesced_response_body, 's');
     require(
-        h::take_large_response_body(small).empty() && small.size() == h::max_coalesced_response_body,
+        h1::take_large_response_body(small).empty() && small.size() == h1::max_coalesced_response_body,
         "small response can be coalesced"
     );
-    std::string large(h::max_coalesced_response_body + 1, 'x');
+    std::string large(h1::max_coalesced_response_body + 1, 'x');
     const auto* storage = large.data();
-    const auto split = h::take_large_response_body(large);
+    const auto split = h1::take_large_response_body(large);
     require(
-        large.empty() && split.size() == h::max_coalesced_response_body + 1 && split.data() == storage,
+        large.empty() && split.size() == h1::max_coalesced_response_body + 1 && split.data() == storage,
         "large response is sent from the original storage"
     );
 }
@@ -148,7 +150,7 @@ TEST_CASE("HTTP/1 closes when a handler catches a buffered response write timeou
                         ) == 0,
                         "set small send buffer"
                     );
-                    (void)group.spawn(h::serve_connection(std::move(server), routes));
+                    (void)group.spawn(h1::serve_connection(std::move(server), routes));
                     co_await pace::write(client, "GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n");
                     const auto wait_for_timeout = [&]() -> pace::task<std::optional<bool>>
                     { co_return co_await timed_out.receive(); };
@@ -429,7 +431,7 @@ pace::task<void> static_test(directory& dir)
     tiny.max_file_bytes = 2;
     h::static_files limited("/", dir.path, tiny);
     require((co_await limited(request("/hello.txt"))).status == 413, "file allocation bound");
-    h::app app;
+    h1::app app;
     app.mount("/assets", dir.path).mount("/", dir.path).get("/assets/hello.txt", [] { return h::text("exact"); });
     auto snapshot = app.handler();
     app.get("/new", [] { return h::text("new"); });
@@ -461,7 +463,7 @@ struct upstream
         }
         if (req.target == "/large")
         {
-            res.body.assign(h::max_coalesced_response_body + 1, 'x');
+            res.body.assign(h1::max_coalesced_response_body + 1, 'x');
         }
         if (req.target == "/stale")
         {
@@ -509,7 +511,7 @@ pace::task<void> accept_upstream(pace::tcp::listener& listener, upstream& state)
                     auto socket = co_await listener.accept();
                     ++state.connections;
                     (void)group.spawn(
-                        h::serve_connection(
+                        h1::serve_connection(
                             std::move(socket),
                             [&](h::request req) { return state.handle(std::move(req)); }
                         )
@@ -632,7 +634,7 @@ pace::task<void> proxy_test(
         // The HTTP/1 adapter can accept the final buffered reply in one operation.
         const auto route = proxy.as_handler();
         auto request = ::request("/api/wire");
-        const auto* stream = h::select_stream(route, request);
+        const auto* stream = h::detail::select_stream(route, request);
         require(stream, "reverse proxy stream handler");
         const h::header_map trailers;
         h::body_reader reader{[]() -> pace::task<std::string> { co_return std::string{}; }, trailers};
@@ -667,7 +669,7 @@ pace::task<void> proxy_test(
     h::router wrapped;
     const auto finish = [&](h::request req, h::body_reader& reader, h::body_writer& writer) -> pace::task<void>
     {
-        const auto* handle = h::select_stream(route, req);
+        const auto* handle = h::detail::select_stream(route, req);
         require(handle, "reverse proxy stream handler");
         co_await (*handle)(std::move(req), reader, writer);
         co_await writer.finish();
@@ -687,15 +689,15 @@ pace::task<void> proxy_test(
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
-            (void)group.spawn(h::serve(gateway, wrapped));
+            (void)group.spawn(h1::serve(gateway, wrapped));
             auto socket = co_await pace::tcp::connect(gateway.local_endpoint());
-            h::connection_client client(std::move(socket));
+            h1::connection_client client(std::move(socket));
             auto head = co_await client.send(request("/api/wire", "HEAD"));
             require(head.body.empty() && head.header("Content-Length") == "8", "proxied HEAD wire length");
             auto get = co_await client.send(request("/api/wire"));
             require(get.status == 200 && get.body.size() == 8, "HEAD must not corrupt next response");
             auto large = co_await client.send(request("/api/large"));
-            require(large.body == std::string(h::max_coalesced_response_body + 1, 'x'), "split response bytes");
+            require(large.body == std::string(h1::max_coalesced_response_body + 1, 'x'), "split response bytes");
             require(client.is_open(), "middleware finish preserves the persistent connection");
             client.close();
             gateway.close();
@@ -765,8 +767,8 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(serve_origin());
-                    (void)group.spawn(h::serve(gateway, proxy));
-                    h::connection_client client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    (void)group.spawn(h1::serve(gateway, proxy));
+                    h1::connection_client client(co_await pace::tcp::connect(gateway.local_endpoint()));
                     check(co_await client.send(request("/")));
                     check(co_await proxy(request("/")));
                     client.close();

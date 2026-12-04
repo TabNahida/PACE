@@ -1,7 +1,8 @@
 #pragma once
 
 #ifdef PACE_HAS_HTTP_CLIENT
-#include <pace/http/url_calls.hpp>
+#include <pace/http/types.hpp>
+#include <pace/runtime/blocking.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
@@ -41,8 +42,8 @@ struct pool_options
     protocol version = protocol::http3;
 #endif
 #ifdef PACE_HAS_HTTP1
-    http::limits h1{};
-    http::client_options close{};
+    http1::limits h1{};
+    http1::client_options close{};
 #endif
 #ifdef PACE_HAS_HTTP2
     http2::limits h2{};
@@ -111,62 +112,52 @@ private:
     std::shared_ptr<impl> state_;
 };
 
-inline namespace url_client
-{
+/// Sends `outgoing` to an absolute http or https URL over a new connection of `version` and returns the
+/// response; the URL sets the target and Host. One exchange: no redirects, retries, cookies or decompression.
+/// Uses the protocol's default limits; call http1::, http2:: or http3:: async_fetch to set them. HTTP/1.1 offers
+/// HTTP/2 through ALPN on https when HTTP/2 is built. A protocol the build lacks throws std::system_error with
+/// not_supported from the task. Runs on the context that runs the task.
 task<response> async_fetch(protocol version, std::string url, request outgoing);
+/// async_fetch with GET.
 task<response> async_get(protocol version, std::string url);
+/// async_fetch with POST, `body` and a Content-Type of `content_type`.
 task<response> async_post(
     protocol version,
     std::string url,
     std::string body,
-    std::string type = "application/octet-stream"
+    std::string content_type = "application/octet-stream"
 );
+/// Runs async_fetch on a fresh context on this thread. `wait` bounds the whole call (30 s by default); expiry
+/// throws std::system_error with timed_out. Throws std::logic_error inside a running PACE context.
 response fetch(protocol version, std::string url, request outgoing, blocking_options wait = {});
+/// Blocking GET; see fetch.
 response get(protocol version, std::string url, blocking_options wait = {});
+/// Blocking POST of `body` with a Content-Type of `content_type`; see fetch.
 response post(
     protocol version,
     std::string url,
     std::string body,
-    std::string type = "application/octet-stream",
+    std::string content_type = "application/octet-stream",
     blocking_options wait = {}
 );
-#ifndef PACE_HAS_HTTP1
-// The HTTP/1 module supplies these short forms when it is enabled.
-inline task<response> async_fetch(std::string url, request outgoing)
-{
-    return async_fetch(pool_options{}.version, std::move(url), std::move(outgoing));
-}
 
-inline task<response> async_get(std::string url)
-{
-    return async_get(pool_options{}.version, std::move(url));
-}
-
-inline task<response> async_post(std::string url, std::string body, std::string type = "application/octet-stream")
-{
-    return async_post(pool_options{}.version, std::move(url), std::move(body), std::move(type));
-}
-
-inline response fetch(std::string url, request outgoing, blocking_options wait = {})
-{
-    return fetch(pool_options{}.version, std::move(url), std::move(outgoing), std::move(wait));
-}
-
-inline response get(std::string url, blocking_options wait = {})
-{
-    return get(pool_options{}.version, std::move(url), std::move(wait));
-}
-
-inline response post(
+/// async_fetch with `pool_options{}.version`: HTTP/1.1 when it is built (offering HTTP/2 through ALPN on https when
+/// that is built too), else HTTP/2, else HTTP/3. The same declaration in every build that has the unified client.
+task<response> async_fetch(std::string url, request outgoing);
+/// async_get with `pool_options{}.version`.
+task<response> async_get(std::string url);
+/// async_post with `pool_options{}.version`.
+task<response> async_post(std::string url, std::string body, std::string content_type = "application/octet-stream");
+/// fetch with `pool_options{}.version`.
+response fetch(std::string url, request outgoing, blocking_options wait = {});
+/// get with `pool_options{}.version`.
+response get(std::string url, blocking_options wait = {});
+/// post with `pool_options{}.version`.
+response post(
     std::string url,
     std::string body,
-    std::string type = "application/octet-stream",
+    std::string content_type = "application/octet-stream",
     blocking_options wait = {}
-)
-{
-    return post(pool_options{}.version, std::move(url), std::move(body), std::move(type), std::move(wait));
-}
-#endif
-} // namespace url_client
+);
 } // namespace pace::http
 #endif

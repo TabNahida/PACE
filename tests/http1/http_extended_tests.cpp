@@ -1,4 +1,4 @@
-#include <pace/http1/protocol.hpp>
+#include <pace/http1.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http1/header_scan.hpp"
@@ -73,9 +73,9 @@ pace::task<response> route(request value)
     co_return response{.body = value.body.empty() ? value.target : value.body};
 }
 
-pace::task<void> server(std::shared_ptr<pace::tcp::listener> listener, pace::http::limits bounds = {})
+pace::task<void> server(std::shared_ptr<pace::tcp::listener> listener, pace::http1::limits bounds = {})
 {
-    co_await pace::http::serve(*listener, route, bounds);
+    co_await pace::http1::serve(*listener, route, bounds);
 }
 
 pace::task<std::string> raw_exchange(pace::io_context& io, pace::tcp::endpoint endpoint, std::string bytes)
@@ -98,11 +98,11 @@ pace::task<void> normal_client(pace::io_context& io)
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
     io.spawn(server(listener));
     const auto address = listener->local_endpoint();
-    auto simple = co_await pace::http::async_get(io, address, "/simple");
+    auto simple = co_await pace::http1::async_get(io, address, "/simple");
     require(simple.status == 200 && simple.body == "/simple" && simple.close, "one-shot get failed");
     pace::tcp::stream socket(io);
     co_await socket.connect(address);
-    pace::http::connection_client client(std::move(socket));
+    pace::http1::connection_client client(std::move(socket));
     for (const auto* target : {"/", "/empty", "/reset", "/cached", "/chunks"})
     {
         auto incoming = co_await client.send(message("HEAD", target));
@@ -145,11 +145,11 @@ pace::task<void> ipv6_http_authority(pace::io_context& io)
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"::1", 0});
     io.spawn(server(listener));
     const auto endpoint = listener->local_endpoint();
-    const auto result = co_await pace::http::async_get(io, endpoint, "/host");
+    const auto result = co_await pace::http1::async_get(io, endpoint, "/host");
     require(result.body == "[::1]:" + std::to_string(endpoint.port), "IPv6 default Host must bracket the literal");
     auto outgoing = message("GET", "/host");
     outgoing.headers.front().value = "[::1]";
-    const auto supplied = co_await pace::http::async_fetch(io, endpoint, outgoing);
+    const auto supplied = co_await pace::http1::async_fetch(io, endpoint, outgoing);
     require(supplied.body == "[::1]", "supplied IPv6 Host was not preserved");
 }
 
@@ -195,7 +195,7 @@ pace::task<void> chunk_pipeline(pace::io_context& io)
 pace::task<void> fixed_body_pipeline(pace::io_context& io)
 {
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
-    pace::http::limits bounds;
+    pace::http1::limits bounds;
     bounds.max_body_bytes = 5;
     io.spawn(server(listener, bounds));
     const auto prefix = std::string("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n");
@@ -241,7 +241,7 @@ template <bool streaming>
 pace::task<void> rejected_requests(pace::io_context& io)
 {
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
-    pace::http::limits bounds;
+    pace::http1::limits bounds;
     bounds.max_body_bytes = 8;
     bounds.max_trailer_bytes = 48;
     bounds.max_trailer_fields = 1;
@@ -274,8 +274,8 @@ pace::task<void> rejected_requests(pace::io_context& io)
     }
     auto serve = [](std::shared_ptr<pace::tcp::listener> owner,
                     pace::http::router handler,
-                    pace::http::limits limits) -> pace::task<void>
-    { co_await pace::http::serve(*owner, std::move(handler), limits); };
+                    pace::http1::limits limits) -> pace::task<void>
+    { co_await pace::http1::serve(*owner, std::move(handler), limits); };
     io.spawn(serve(listener, std::move(routes), bounds));
 
     struct test_case
@@ -360,14 +360,14 @@ pace::task<void> raw_server(
 pace::task<response> exchange_raw_response(
     pace::io_context& io,
     std::string response_bytes,
-    pace::http::limits bounds = {},
+    pace::http1::limits bounds = {},
     std::string method = "GET"
 )
 {
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
     io.spawn(raw_server(listener, std::move(response_bytes), true));
     auto outgoing = message(std::move(method));
-    co_return co_await pace::http::async_fetch(io, listener->local_endpoint(), std::move(outgoing), bounds);
+    co_return co_await pace::http1::async_fetch(io, listener->local_endpoint(), std::move(outgoing), bounds);
 }
 
 pace::task<void> response_framing(pace::io_context& io)
@@ -384,7 +384,7 @@ pace::task<void> response_framing(pace::io_context& io)
     );
     result = co_await exchange_raw_response(io, "HTTP/1.0 200 OK\r\n\r\nclose-delimited");
     require(result.close && result.body == "close-delimited", "EOF-delimited response failed");
-    pace::http::limits bounds;
+    pace::http1::limits bounds;
     bounds.max_body_bytes = 4;
     result = co_await exchange_raw_response(io, "HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n", bounds, "HEAD");
     require(result.body.empty(), "HEAD incorrectly applied body size/read rules");
@@ -432,7 +432,7 @@ pace::task<void> response_framing(pace::io_context& io)
     require(rejected, "unbounded informational responses accepted");
 }
 
-pace::task<void> duplicate_send(pace::http::connection_client& client, bool& rejected)
+pace::task<void> duplicate_send(pace::http1::connection_client& client, bool& rejected)
 {
     try
     {
@@ -450,7 +450,7 @@ pace::task<void> client_state(pace::io_context& io)
     io.spawn(server(listener));
     pace::tcp::stream stream(io);
     co_await stream.connect(listener->local_endpoint());
-    pace::http::connection_client client(std::move(stream));
+    pace::http1::connection_client client(std::move(stream));
     auto invalid = message();
     invalid.headers.push_back({"Content-Length", "0"});
     bool rejected = false;
@@ -494,7 +494,7 @@ pace::task<void> client_cancellation(pace::io_context& io)
     io.spawn(stalled_server(listener));
     pace::tcp::stream stream(io);
     co_await stream.connect(listener->local_endpoint());
-    pace::http::connection_client client(std::move(stream));
+    pace::http1::connection_client client(std::move(stream));
     io.spawn(stop_later(io));
     bool canceled = false;
     try
@@ -519,7 +519,7 @@ pace::task<void> secure_server(
     std::shared_ptr<pace::tls::config> configuration
 )
 {
-    co_await pace::http::serve(*listener, *configuration, route);
+    co_await pace::http1::serve(*listener, *configuration, route);
 }
 
 pace::task<void> https_exchange(pace::io_context& io)
@@ -532,17 +532,18 @@ pace::task<void> https_exchange(pace::io_context& io)
     pace::tls::config trusted;
     pace::tls::load_verify_file(trusted, cert("ca.pem"));
     trusted.alpn = {"http/1.1"};
-    const auto result = co_await pace::http::async_get(io, trusted, listener->local_endpoint(), "localhost", "/chunks");
+    const auto result =
+        co_await pace::http1::async_get(io, trusted, listener->local_endpoint(), "localhost", "/chunks");
     require(
         result.body == "chunk response" && result.chunked && result.trailers.size() == 1,
         "HTTPS client/server chunked exchange failed"
     );
     const auto secure_url = "https://127.0.0.1:" + std::to_string(listener->local_endpoint().port) + "/url";
-    require((co_await pace::http::async_get(io, trusted, secure_url)).body == "/url", "verified URL HTTPS failed");
+    require((co_await pace::http1::async_get(io, trusted, secure_url)).body == "/url", "verified URL HTTPS failed");
     bool untrusted = false;
     try
     {
-        (void)co_await pace::http::async_get(secure_url);
+        (void)co_await pace::http1::async_get(secure_url);
     }
     catch (const std::system_error&)
     {
@@ -552,7 +553,7 @@ pace::task<void> https_exchange(pace::io_context& io)
     bool rejected = false;
     try
     {
-        co_await pace::http::async_get(io, trusted, listener->local_endpoint(), "wrong.example", "/");
+        co_await pace::http1::async_get(io, trusted, listener->local_endpoint(), "wrong.example", "/");
     }
     catch (const std::system_error&)
     {
@@ -560,7 +561,7 @@ pace::task<void> https_exchange(pace::io_context& io)
     }
     require(rejected, "HTTPS accepted a wrong hostname");
     // A failed TLS peer must not end the server's accept task.
-    const auto again = co_await pace::http::async_get(io, trusted, listener->local_endpoint(), "localhost", "/again");
+    const auto again = co_await pace::http1::async_get(io, trusted, listener->local_endpoint(), "localhost", "/again");
     require(again.body == "/again", "HTTPS handshake failure killed serving");
 
     auto h2_configuration = std::make_shared<pace::tls::config>();
@@ -574,7 +575,7 @@ pace::task<void> https_exchange(pace::io_context& io)
     rejected = false;
     try
     {
-        co_await pace::http::async_get(io, wrong_protocol, h2_listener->local_endpoint(), "localhost");
+        co_await pace::http1::async_get(io, wrong_protocol, h2_listener->local_endpoint(), "localhost");
     }
     catch (const std::system_error& error)
     {
@@ -594,7 +595,7 @@ constexpr auto case_timeout = 15s;
 constexpr std::uint64_t large_response_bytes = 4 * 1024 * 1024 + 113;
 constexpr std::uint64_t stalled_response_bytes = 128 * 1024 * 1024;
 
-class generated_body final : public pace::http::body_source
+class generated_body final : public pace::http1::body_source
 {
 public:
     generated_body(std::shared_ptr<producer_state> state, std::uint64_t length, unsigned failure = 0)
@@ -641,7 +642,7 @@ private:
     unsigned failure_;
 };
 
-class open_file_body final : public pace::http::body_source
+class open_file_body final : public pace::http1::body_source
 {
 public:
     explicit open_file_body(std::shared_ptr<producer_state> state)
@@ -697,7 +698,7 @@ private:
     std::FILE* file_;
 };
 
-pace::task<pace::http::server_response> admitted_route(std::shared_ptr<producer_state> state, request value)
+pace::task<pace::http1::server_response> admitted_route(std::shared_ptr<producer_state> state, request value)
 {
     ++state->handled;
     if (value.target == "/generated" || value.target == "/stalled" || value.target == "/broken"
@@ -707,7 +708,7 @@ pace::task<pace::http::server_response> admitted_route(std::shared_ptr<producer_
         const auto length = value.target == "/huge"      ? std::numeric_limits<std::uint64_t>::max()
                             : value.target == "/stalled" ? stalled_response_bytes
                                                          : large_response_bytes;
-        pace::http::streaming_response result;
+        pace::http1::streaming_response result;
         result.content_length = length;
         if (value.target == "/file")
         {
@@ -747,18 +748,18 @@ struct http_fixture
 #endif
 };
 
-pace::task<void> admitted_server(http_fixture fixture, pace::http::server_options options)
+pace::task<void> admitted_server(http_fixture fixture, pace::http1::server_options options)
 {
-    pace::http::server_handler handle = [state = fixture.state](request value)
+    pace::http1::server_handler handle = [state = fixture.state](request value)
     { return admitted_route(state, std::move(value)); };
 #ifdef PACE_HAS_TLS
     if (fixture.configuration)
     {
-        co_await pace::http::serve(*fixture.listener, *fixture.configuration, handle, options);
+        co_await pace::http1::serve(*fixture.listener, *fixture.configuration, handle, options);
         co_return;
     }
 #endif
-    co_await pace::http::serve(*fixture.listener, handle, options);
+    co_await pace::http1::serve(*fixture.listener, handle, options);
 }
 
 template <class Transport>
@@ -787,19 +788,19 @@ http_fixture start_admitted_server(
         result.trust->alpn = {"http/1.1"};
     }
 #endif
-    pace::http::server_options options;
+    pace::http1::server_options options;
     options.bounds.max_body_bytes = 2;
     options.response_buffer_bytes = response_buffer_bytes;
     options.request_timeout = request_timeout;
     options.write_timeout = write_timeout;
-    options.admit = [state = result.state](const pace::http::request_head& head)
+    options.admit = [state = result.state](const pace::http1::request_head& head)
     {
         ++state->admissions;
         require(head.header("HOST") == "localhost", "admission lost validated Host");
         if (head.target == "/unauthorized")
         {
             require(head.content_length == 1024 && !head.chunked, "admission lost parsed content length");
-            return pace::http::admission::reject(response{.status = 401, .body = "unauthorized\n"});
+            return pace::http1::admission::reject(response{.status = 401, .body = "unauthorized\n"});
         }
         if (head.target == "/throw-admission")
         {
@@ -807,17 +808,17 @@ http_fixture start_admitted_server(
         }
         if (head.target == "/small")
         {
-            return pace::http::admission::accept(4);
+            return pace::http1::admission::accept(4);
         }
         if (head.target == "/large")
         {
-            return pace::http::admission::accept(16);
+            return pace::http1::admission::accept(16);
         }
         if (head.target == "/zero")
         {
-            return pace::http::admission::accept(0);
+            return pace::http1::admission::accept(0);
         }
-        return pace::http::admission::accept();
+        return pace::http1::admission::accept();
     };
     io.spawn(admitted_server(result, options));
     return result;
@@ -977,9 +978,9 @@ pace::task<void> client_close_policies(pace::io_context& io)
         socket.set_no_delay();
         // A very long graceful budget must be ignored by no_wait. The peer's
         // close is gated on send() completion, not merely delayed on a timer.
-        pace::http::client_options options;
+        pace::http1::client_options options;
         options.close_timeout = 1h;
-        pace::http::basic_client<Transport> client(std::move(socket), {}, options);
+        pace::http1::basic_client<Transport> client(std::move(socket), {}, options);
         bool expired = false;
         // The gate below proves ordering. Give the shared CI runner time to
         // schedule both peers before treating a genuine deadlock as failure.
@@ -1007,11 +1008,11 @@ pace::task<void> client_close_policies(pace::io_context& io)
         }
     }
     // EOF framing still needs peer closure, with either selected cleanup policy.
-    for (auto policy : {pace::http::client_close_policy::no_wait, pace::http::client_close_policy::graceful})
+    for (auto policy : {pace::http1::client_close_policy::no_wait, pace::http1::client_close_policy::graceful})
     {
         auto state = std::make_shared<close_probe_state>();
         io.spawn(close_probe_accept<Transport>(fixture, state, "HTTP/1.0 200 OK\r\n\r\neof-body", false, false));
-        pace::http::basic_client<Transport> client(
+        pace::http1::basic_client<Transport> client(
             co_await admitted_connect<Transport>(io, fixture),
             {},
             {.close_policy = policy}
@@ -1032,10 +1033,10 @@ pace::task<void> client_close_policies(pace::io_context& io)
     {
         auto state = std::make_shared<close_probe_state>();
         io.spawn(close_probe_accept<Transport>(fixture, state, complete[0].wire, gate, false));
-        pace::http::basic_client<Transport> client(
+        pace::http1::basic_client<Transport> client(
             co_await admitted_connect<Transport>(io, fixture),
             {},
-            {.close_policy = pace::http::client_close_policy::graceful, .close_timeout = gate ? 2ms : 1s}
+            {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = gate ? 2ms : 1s}
         );
         const auto result = co_await client.send(message());
         require(
@@ -1055,7 +1056,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
     {
         auto state = std::make_shared<close_probe_state>();
         io.spawn(close_probe_accept<Transport>(fixture, state, wire, false, false));
-        pace::http::basic_client<Transport> client(co_await admitted_connect<Transport>(io, fixture));
+        pace::http1::basic_client<Transport> client(co_await admitted_connect<Transport>(io, fixture));
         bool failed = false;
         try
         {
@@ -1087,7 +1088,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
                     true
                 )
             );
-            pace::http::secure_client client(co_await admitted_connect<Transport>(io, fixture));
+            pace::http1::secure_client client(co_await admitted_connect<Transport>(io, fixture));
             bool failed = false;
             try
             {
@@ -1109,8 +1110,8 @@ pace::task<void> client_close_policies(pace::io_context& io)
         {
             auto state = std::make_shared<close_probe_state>();
             io.spawn(close_probe_accept<Transport>(fixture, state, complete[0].wire, zero_budget, false));
-            const pace::http::client_options options{
-                .close_policy = pace::http::client_close_policy::graceful,
+            const pace::http1::client_options options{
+                .close_policy = pace::http1::client_close_policy::graceful,
                 .close_timeout = zero_budget ? 0ms : 1s,
             };
             response result;
@@ -1118,11 +1119,11 @@ pace::task<void> client_close_policies(pace::io_context& io)
             {
                 if (use_get)
                 {
-                    result = co_await pace::http::async_get(io, fixture.listener->local_endpoint(), "/", {}, options);
+                    result = co_await pace::http1::async_get(io, fixture.listener->local_endpoint(), "/", {}, options);
                 }
                 else
                 {
-                    result = co_await pace::http::async_fetch(
+                    result = co_await pace::http1::async_fetch(
                         io,
                         fixture.listener->local_endpoint(),
                         message(),
@@ -1136,7 +1137,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
             {
                 if (use_get)
                 {
-                    result = co_await pace::http::async_get(
+                    result = co_await pace::http1::async_get(
                         io,
                         *fixture.trust,
                         fixture.listener->local_endpoint(),
@@ -1148,7 +1149,7 @@ pace::task<void> client_close_policies(pace::io_context& io)
                 }
                 else
                 {
-                    result = co_await pace::http::async_fetch(
+                    result = co_await pace::http1::async_fetch(
                         io,
                         *fixture.trust,
                         fixture.listener->local_endpoint(),
@@ -1185,10 +1186,10 @@ pace::task<void> client_close_policies(pace::io_context& io)
                 return Transport(io, *fixture.trust);
 #endif
         }();
-        pace::http::basic_client<Transport> bad(
+        pace::http1::basic_client<Transport> bad(
             std::move(socket),
             {},
-            {.close_policy = pace::http::client_close_policy::graceful, .close_timeout = -1ms}
+            {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = -1ms}
         );
     }
     catch (const std::invalid_argument&)
@@ -1241,11 +1242,11 @@ pace::task<void> client_graceful_cancellation(pace::io_context& io)
 {
     auto fixture = close_fixture<Transport>(io);
     io.spawn(graceful_stop_peer<Transport>(fixture));
-    pace::http::basic_client<Transport> client(
+    pace::http1::basic_client<Transport> client(
         co_await admitted_connect<Transport>(io, fixture),
         {},
         {
-            .close_policy = pace::http::client_close_policy::graceful,
+            .close_policy = pace::http1::client_close_policy::graceful,
             .close_timeout = 1h,
         }
     );
@@ -1327,7 +1328,7 @@ pace::task<void> admission_scenarios(pace::io_context& io)
         require(fixture.state->admissions == callbacks + test.callback, "admission called before framing validation");
         require(fixture.state->handled == 0, "rejected body reached final handler");
     }
-    pace::http::basic_client<Transport> client(co_await admitted_connect<Transport>(io, fixture));
+    pace::http1::basic_client<Transport> client(co_await admitted_connect<Transport>(io, fixture));
     for (auto target : {"/small", "/large", "/small", "/large", "/zero"})
     {
         auto outgoing = message("POST", target);
@@ -1412,7 +1413,7 @@ pace::task<void> streaming_scenarios(pace::io_context& io)
             "response source lifetime or buffering was unbounded"
         );
     }
-    pace::http::basic_client<Transport> client(co_await admitted_connect<Transport>(io, fixture));
+    pace::http1::basic_client<Transport> client(co_await admitted_connect<Transport>(io, fixture));
     auto reads = fixture.state->reads;
     auto result = co_await client.send(message("HEAD", "/generated"));
     require(
@@ -1458,7 +1459,7 @@ pace::task<void> streaming_scenarios(pace::io_context& io)
         failed.starts_with("HTTP/1.1 200") && huge.state->destroyed == 1 && huge.state->reads == 0,
         "buffer allocation failure escaped connection scope"
     );
-    pace::http::basic_client<Transport> recovered(co_await admitted_connect<Transport>(io, huge));
+    pace::http1::basic_client<Transport> recovered(co_await admitted_connect<Transport>(io, huge));
     result = co_await recovered.send(message("GET", "/ok"));
     require(result.status == 200, "producer failure killed accepting service");
     recovered.close();
@@ -1526,7 +1527,7 @@ pace::task<void> deadline_scenarios(pace::io_context& io)
     socket.close();
     // Completed phase timers must not close a later phase/request on this socket.
     auto normal = start_admitted_server<Transport>(io, 80ms, 80ms);
-    pace::http::basic_client<Transport> client(co_await admitted_connect<Transport>(io, normal));
+    pace::http1::basic_client<Transport> client(co_await admitted_connect<Transport>(io, normal));
     for (unsigned i = 0; i < 5; ++i)
     {
         const auto result = co_await client.send(message("GET", "/ok"));
@@ -1550,7 +1551,7 @@ pace::task<void> context_stop_scenario(pace::io_context& io, std::shared_ptr<pro
 
 pace::task<void> serve_routes(std::shared_ptr<pace::tcp::listener> listener, pace::http::router routes)
 {
-    co_await pace::http::serve(*listener, std::move(routes));
+    co_await pace::http1::serve(*listener, std::move(routes));
 }
 
 pace::task<void> router_contracts(pace::io_context& io)
@@ -1713,27 +1714,27 @@ pace::task<void> router_contracts(pace::io_context& io)
     routes.get("/fail", [](request) -> response { throw std::runtime_error("route failure"); });
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
     io.spawn(serve_routes(listener, routes));
-    auto wire = co_await pace::http::async_fetch(io, listener->local_endpoint(), message("HEAD", "/hello"));
+    auto wire = co_await pace::http1::async_fetch(io, listener->local_endpoint(), message("HEAD", "/hello"));
     require(wire.body.empty() && wire.header("Content-Length") == "13", "wire HEAD body suppression");
-    wire = co_await pace::http::async_get(io, listener->local_endpoint(), "/fail");
+    wire = co_await pace::http1::async_get(io, listener->local_endpoint(), "/fail");
     require(wire.status == 500, "synchronous route exception did not become HTTP 500");
     auto post = message("POST", "/hello");
     post.body = "async echo";
-    wire = co_await pace::http::async_fetch(io, listener->local_endpoint(), std::move(post));
+    wire = co_await pace::http1::async_fetch(io, listener->local_endpoint(), std::move(post));
     require(wire.body == "async echo", "async router wire response");
     // Binding is lazy; a held listener makes failure deterministic without a
     // find-free-port race. The successful port-zero accept is canceled on stop.
     bool bind_failed = false;
     try
     {
-        co_await pace::http::serve(io, listener->local_endpoint(), routes);
+        co_await pace::http1::serve(io, listener->local_endpoint(), routes);
     }
     catch (const std::system_error&)
     {
         bind_failed = true;
     }
     require(bind_failed, "owned listener binding failure was lost");
-    io.spawn(pace::http::serve(io, {"127.0.0.1", 0}, routes));
+    io.spawn(pace::http1::serve(io, {"127.0.0.1", 0}, routes));
     co_await io.yield();
 }
 
@@ -1749,7 +1750,7 @@ pace::task<void> easy_http(pace::io_context& io)
     const auto authority = "127.0.0.1:" + std::to_string(listener->local_endpoint().port);
     const auto base = "http://" + authority;
     {
-        pace::http::app app;
+        pace::http1::app app;
         app.get("/", [] { return pace::http::text("hello"); })
             .get("/json", [] { return pace::http::json("{\"ok\":true}", 201); })
             .get("/html", [] { return pace::http::html("<b>hi</b>"); })
@@ -1778,29 +1779,29 @@ pace::task<void> easy_http(pace::io_context& io)
         io.spawn(retain_listener(listener, app.serve(*listener)));
         app.get("/after", [] { return pace::http::text("not in snapshot"); });
     }
-    require((co_await pace::http::async_get(base)).body == "hello", "URL empty target or destroyed app");
-    const auto inspected = co_await pace::http::async_get(io, base + "/inspect?q=%2F#ignored");
+    require((co_await pace::http1::async_get(base)).body == "hello", "URL empty target or destroyed app");
+    const auto inspected = co_await pace::http1::async_get(io, base + "/inspect?q=%2F#ignored");
     require(inspected.body == "/inspect?q=%2F|" + authority, "URL query, fragment or Host");
-    require((co_await pace::http::async_get(base + "/async")).body == "42", "nullary coroutine handler lifetime");
-    require((co_await pace::http::async_get(base + "/after")).status == 404, "app serve did not snapshot routes");
-    const auto json = co_await pace::http::async_get(base + "/json");
+    require((co_await pace::http1::async_get(base + "/async")).body == "42", "nullary coroutine handler lifetime");
+    require((co_await pace::http1::async_get(base + "/after")).status == 404, "app serve did not snapshot routes");
+    const auto json = co_await pace::http1::async_get(base + "/json");
     require(json.status == 201 && json.header("Content-Type") == "application/json", "JSON helper metadata");
     require(
-        (co_await pace::http::async_get(base + "/html")).header("Content-Type") == "text/html; charset=utf-8",
+        (co_await pace::http1::async_get(base + "/html")).header("Content-Type") == "text/html; charset=utf-8",
         "HTML helper metadata"
     );
-    auto echoed = co_await pace::http::async_post(base + "/echo", std::string("a\0b", 3), "application/custom");
+    auto echoed = co_await pace::http1::async_post(base + "/echo", std::string("a\0b", 3), "application/custom");
     require(
         echoed.body == std::string("a\0b", 3) && echoed.content_type == "application/custom",
         "URL POST binary body or type"
     );
     request head;
     head.method = "HEAD";
-    require((co_await pace::http::async_fetch(base, std::move(head))).body.empty(), "URL HEAD body suppression");
+    require((co_await pace::http1::async_fetch(base, std::move(head))).body.empty(), "URL HEAD body suppression");
     bool host_rejected = false;
     try
     {
-        (void)co_await pace::http::async_fetch(base, message());
+        (void)co_await pace::http1::async_fetch(base, message());
     }
     catch (const std::invalid_argument&)
     {
@@ -1829,7 +1830,7 @@ pace::task<void> easy_http(pace::io_context& io)
         bool rejected = false;
         try
         {
-            (void)co_await pace::http::async_get(url);
+            (void)co_await pace::http1::async_get(url);
         }
         catch (const std::invalid_argument&)
         {
@@ -1838,7 +1839,7 @@ pace::task<void> easy_http(pace::io_context& io)
         require(rejected, "malformed URL was not rejected before I/O");
     }
 #ifdef PACE_HAS_DNS
-    const auto named = co_await pace::http::async_get(
+    const auto named = co_await pace::http1::async_get(
         "http://localhost:" + std::to_string(listener->local_endpoint().port) + "/inspect"
     );
     require(
@@ -1849,7 +1850,7 @@ pace::task<void> easy_http(pace::io_context& io)
     bool no_dns = false;
     try
     {
-        (void)co_await pace::http::async_get("http://localhost/");
+        (void)co_await pace::http1::async_get("http://localhost/");
     }
     catch (const std::system_error& error)
     {
@@ -1861,7 +1862,7 @@ pace::task<void> easy_http(pace::io_context& io)
     bool no_tls = false;
     try
     {
-        (void)co_await pace::http::async_get("https://127.0.0.1/");
+        (void)co_await pace::http1::async_get("https://127.0.0.1/");
     }
     catch (const std::system_error& error)
     {
@@ -1873,7 +1874,7 @@ pace::task<void> easy_http(pace::io_context& io)
     io.spawn(server(v6));
     const auto v6_authority = "[::1]:" + std::to_string(v6->local_endpoint().port);
     require(
-        (co_await pace::http::async_get("http://" + v6_authority + "/host")).body == v6_authority,
+        (co_await pace::http1::async_get("http://" + v6_authority + "/host")).body == v6_authority,
         "IPv6 URL Host brackets"
     );
 }
@@ -1985,7 +1986,7 @@ TEST_CASE("HTTP/1 streaming sends a body chunk before the request finishes and p
                 {
                     (void)group.spawn(
                         [&]() -> pace::task<void>
-                        { co_await pace::http::serve_connection(co_await listener.accept(), routes); }
+                        { co_await pace::http1::serve_connection(co_await listener.accept(), routes); }
                     );
                     auto socket = co_await pace::tcp::connect(listener.local_endpoint());
                     co_await socket.write_all(
@@ -2181,7 +2182,7 @@ TEST_CASE("HTTP streaming adapters retain a request passed by reference")
                     );
                     auto wrapped = pace::http::make_handler(std::move(handle));
                     require(
-                        wrapped.template target<pace::http::streaming_route>() != nullptr,
+                        wrapped.template target<pace::http::detail::streaming_route>() != nullptr,
                         "stream adapter was hidden"
                     );
                     streamed = wrapped(message("GET", target));
@@ -2239,12 +2240,12 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                 }
             );
             unsigned admitted = 0;
-            pace::http::server_options options{
+            pace::http1::server_options options{
                 .admit =
-                    [&](const pace::http::request_head&)
+                    [&](const pace::http1::request_head&)
                 {
                     ++admitted;
-                    return pace::http::admission{.max_body_bytes = 8};
+                    return pace::http1::admission{.max_body_bytes = 8};
                 },
                 .request_timeout = 100ms,
                 .write_timeout = 400ms
@@ -2253,7 +2254,7 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                 {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(listener, routes, options));
+                    (void)group.spawn(pace::http1::serve(listener, routes, options));
 
                     const auto wire = [&](std::string_view request) -> pace::task<std::string>
                     {
@@ -2307,7 +2308,7 @@ TEST_CASE("HTTP/1 early streaming rejection closes gracefully with an unfinished
                 {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(listener, routes));
+                    (void)group.spawn(pace::http1::serve(listener, routes));
                     auto peer = co_await pace::tcp::connect(listener.local_endpoint());
                     co_await peer.write_all(
                         pace::as_bytes("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 32768\r\n\r\n")
@@ -2368,14 +2369,14 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
                     co_await writer.write("sto");
                 }
             );
-            const pace::http::limits limits{.max_body_bytes = size};
+            const pace::http1::limits limits{.max_body_bytes = size};
             co_await pace::with_task_group(
                 {.deadline = pace::deadline::after(5s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(listener, routes, pace::http::limits{.max_body_bytes = 8}));
+                    (void)group.spawn(pace::http1::serve(listener, routes, pace::http1::limits{.max_body_bytes = 8}));
                     auto stream = co_await pace::tcp::connect(listener.local_endpoint());
-                    pace::http::connection_client client(std::move(stream), limits);
+                    pace::http1::connection_client client(std::move(stream), limits);
                     auto outgoing = message("POST", "/echo");
                     outgoing.body.assign(size, 'x');
                     outgoing.chunked = true;
@@ -2399,7 +2400,7 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
 
 TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector boundaries")
 {
-    using namespace pace::http::header_scan;
+    using namespace pace::http1::header_scan;
     for (std::size_t offset = 0; offset < 48; ++offset)
     {
         for (unsigned byte = 0; byte < 256; ++byte)

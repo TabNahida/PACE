@@ -1661,7 +1661,7 @@ TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests
                         }
                     };
                     auto streaming = group.spawn(connection.request(std::move(request), std::move(body)));
-                    auto independent = pace::http::url_calls::get_request();
+                    auto independent = pace::http::detail::get_request();
                     independent.target = "/";
                     const auto reply = co_await connection.request(std::move(independent));
                     require(reply.body == "independent", "independent request on the same connection");
@@ -2711,9 +2711,9 @@ TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
                     }
                     else
                     {
-                        const pace::http::limits bounds{.max_body_bytes = 32 * mib};
+                        const pace::http1::limits bounds{.max_body_bytes = 32 * mib};
                         const auto reply =
-                            co_await pace::http::async_get(pace::this_context(), tls.client_config, url, bounds);
+                            co_await pace::http1::async_get(pace::this_context(), tls.client_config, url, bounds);
                         require(reply.status == 200 && reply.body == expected, "incomplete one-shot HTTPS body");
                     }
                     co_await std::move(server);
@@ -2788,21 +2788,21 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                                 (void)co_await finished.receive();
                             }
                         );
-                        pace::http::limits bounds;
+                        pace::http1::limits bounds;
                         if (mode == 0)
                         {
                             bounds.max_trailer_fields = 0;
                         }
-                        const pace::http::client_options options{
-                            .close_policy = mode == 2 ? pace::http::client_close_policy::graceful
-                                                      : pace::http::client_close_policy::no_wait,
+                        const pace::http1::client_options options{
+                            .close_policy = mode == 2 ? pace::http1::client_close_policy::graceful
+                                                      : pace::http1::client_close_policy::no_wait,
                             .close_timeout = 300ms
                         };
                         bool rejected = false;
                         try
                         {
                             const auto response =
-                                co_await pace::http::async_get(pace::this_context(), trust, url, bounds, options);
+                                co_await pace::http1::async_get(pace::this_context(), trust, url, bounds, options);
                             require(response.trailers.get("x-end") == "yes", "missing upgrade trailer");
                         }
                         catch (const pace::http::protocol_error&)

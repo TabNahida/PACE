@@ -20,8 +20,27 @@
 #include <system_error>
 #include <utility>
 
-namespace pace::http
+namespace pace::http1
 {
+using http::body_reader;
+using http::body_writer;
+using http::buffered_response_start;
+using http::connection_info;
+using http::describe_connection;
+using http::handler;
+using http::header_field;
+using http::header_map;
+using http::header_names;
+using http::protocol_error;
+using http::request;
+using http::response;
+using http::response_head_handler;
+using http::serve_group;
+using http::streamed_response_handler;
+using http::streaming_handler;
+using http::tunnel;
+namespace http_url = http::http_url;
+
 namespace
 {
 struct parse_failure
@@ -1822,7 +1841,7 @@ task<void> process_connection(
             {
                 if (!rejected)
                 {
-                    error_status = route_authority_status(handle, message);
+                    error_status = http::detail::route_authority_status(handle, message);
                 }
             }
             std::optional<std::size_t> admitted_body_limit;
@@ -1872,7 +1891,7 @@ task<void> process_connection(
             {
                 if constexpr (std::is_same_v<Handler, handler>)
                 {
-                    if (const auto* route = select_stream(handle, message))
+                    if (const auto* route = http::detail::select_stream(handle, message))
                     {
                         bool committed = false;
                         try
@@ -2299,13 +2318,17 @@ template class basic_client<proxy::stream>;
 #endif
 
 #ifdef PACE_HAS_TLS
-task<response> async_fetch(
+namespace
+{
+// The 0-RTT form of the TLS endpoint exchange: owns a copy of the configuration, which the retries change.
+task<response> fetch_early(
     io_context& io,
     tcp::endpoint endpoint,
     tls::config configuration,
     std::string peer_name,
     request outgoing,
-    limits bounds
+    limits bounds,
+    client_options options
 )
 {
     configuration.alpn = {"http/1.1"};
@@ -2361,7 +2384,14 @@ task<response> async_fetch(
         }
         try
         {
-            co_await stream.shutdown_write();
+            if (options.close_policy == client_close_policy::graceful)
+            {
+                co_await stream.close_gracefully(options.close_timeout);
+            }
+            else
+            {
+                co_await stream.shutdown_write();
+            }
         }
         catch (const std::system_error& e)
         {
@@ -2378,6 +2408,7 @@ task<response> async_fetch(
         }
     }
 }
+} // namespace
 #endif
 
 namespace
@@ -2655,6 +2686,23 @@ task<response> async_fetch(
 )
 {
     validate_client_options(options);
+#ifdef PACE_HAS_PROXY
+    const bool proxied = options.proxy != nullptr;
+#else
+    const bool proxied = false;
+#endif
+    if (configuration.max_early_data != 0 && !proxied)
+    {
+        co_return co_await fetch_early(
+            context,
+            std::move(endpoint),
+            configuration,
+            std::move(peer_name),
+            std::move(outgoing),
+            bounds,
+            options
+        );
+    }
     default_host(outgoing, peer_name, endpoint.port, 443);
     outgoing.keep_alive = false;
 #ifdef PACE_HAS_PROXY
@@ -2697,4 +2745,4 @@ task<response> async_get(
     );
 }
 #endif
-} // namespace pace::http
+} // namespace pace::http1

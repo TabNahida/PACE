@@ -13,9 +13,9 @@
 #include <nmmintrin.h>
 #endif
 
-namespace pace::http::header_scan
+namespace pace::http1::header_scan
 {
-void parse_fields(header_map& fields, std::string_view text, std::size_t maximum);
+void parse_fields(http::header_map& fields, std::string_view text, std::size_t maximum);
 
 inline bool valid_value_scalar(std::string_view value) noexcept
 {
@@ -93,4 +93,4 @@ inline std::size_t find_crlf(std::string_view input) noexcept
     const auto tail = input.find("\r\n");
     return tail == std::string_view::npos ? tail : start + tail;
 }
-} // namespace pace::http::header_scan
+} // namespace pace::http1::header_scan

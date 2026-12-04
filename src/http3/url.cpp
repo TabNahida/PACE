@@ -1,5 +1,6 @@
 #include <pace/http3/protocol.hpp>
 #ifdef PACE_HAS_HTTP3
+#include "http/url_calls.hpp"
 #include "http3/pool.hpp"
 #include "http3/proxy_client.hpp"
 #include "quic/driver.hpp"
@@ -85,7 +86,7 @@ task<http::response> send_url(
 
 task<http::response> async_fetch(std::string url, http::request request, limits bounds)
 {
-    return http::url_calls::current(std::move(url), std::move(request), bounds);
+    return http::detail::current_context_fetch(std::move(url), std::move(request), bounds);
 }
 
 task<http::response> async_fetch(io_context& io, std::string url, http::request request, limits bounds)
@@ -108,7 +109,7 @@ task<http::response> async_fetch(
 
 http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
 {
-    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch(std::move(url), std::move(request), std::move(wait), bounds);
 }
 
 http::response fetch(
@@ -119,7 +120,7 @@ http::response fetch(
     limits bounds
 )
 {
-    return http::url_calls::trusted(settings, std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch_with(settings, std::move(url), std::move(request), std::move(wait), bounds);
 }
 } // namespace pace::http3
 #endif

@@ -176,6 +176,23 @@
   `std::invalid_argument`, and the SOCKS5 encoders reject invalid caller values with `std::invalid_argument`, all
   instead of `std::length_error` or `protocol_error`. A CONNECT-UDP proxy reply head above 16 KiB throws
   `std::system_error(message_size)` instead of `std::length_error`.
+- Split the HTTP namespaces. `pace::http` keeps what every HTTP version shares (messages, headers, handlers, the
+  router and the unified client), and the HTTP/1 names move to a real `pace::http1` namespace like `pace::http2`
+  and `pace::http3`: `limits`, `client_options`, `server_options`, `serve`, `serve_connection`, `connection_client`,
+  `secure_client`, `basic_client`, `app` and the HTTP/1 one-shot and URL calls. `pace::http1` is no longer an alias
+  of `pace::http`. See the [migration guide](docs/migration/0.6-to-1.0.md#http-namespaces).
+- `http::get`, `post`, `fetch` and their `async_` forms are the unified client's calls (`<pace/http_client.hpp>`)
+  with the same declaration and meaning in every build: they used to be the HTTP/1 calls, taking HTTP/1 limits,
+  when HTTP/1 was built and the unified calls otherwise. The calls that take limits, client options or a
+  `tls::config` are in `http1::`.
+- Remove the undocumented `http::async_fetch(io, endpoint, tls::config, peer_name, request, limits)` overload,
+  whose parameter order, ownership and behaviour differed from the documented one. The documented
+  `http1::async_fetch(io, config, endpoint, peer_name, request, limits, options)` now sends GET, HEAD and OPTIONS
+  as TLS early data when `config.max_early_data` is nonzero, with the same single retry after a 425 reply.
+- Move the router's and URL calls' implementation helpers (`handler_access`, `streaming_route`, `select_stream`,
+  `immediate_response`, `url_calls`, …) into `pace::http::detail`; `router::stream_for` is private.
+  `<pace/http1.hpp>` no longer includes the gateway services or the runtime's `run` and `runtime` headers, and
+  `http1::app` is declared in `<pace/http1/app.hpp>`.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

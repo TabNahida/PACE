@@ -1,4 +1,4 @@
-<!-- source-hash: 96dcebb8ce63 -->
+<!-- source-hash: 6d8a65ccb6b3 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -23,7 +23,7 @@ target("app")
 | Config | 默认值 | 作用 |
 |:--|:--|:--|
 | `http_client` | `true` | 启用任一 HTTP 协议时提供统一的 URL API 和按源复用的客户端 |
-| `http1` | `true` | HTTP/1.0 与 HTTP/1.1、`http::app` 和网关服务 |
+| `http1` | `true` | HTTP/1.0 与 HTTP/1.1、`http1::app` 和网关服务 |
 | `websocket` | `true` | WebSocket |
 | `tls` | `false` | PACE TLS 1.2/1.3 和 ECH；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `dns` | `false` | 自研异步 DNS；URL 客户端随之支持主机名解析 |
@@ -89,7 +89,7 @@ xmake test -v
 | 选项 | 默认值 | 作用 |
 |:--|:--|:--|
 | `--http_client=y/n` | `y` | 构建统一 HTTP 客户端 |
-| `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http::app` 和网关服务（`pace_http1`） |
+| `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 `http1::app` 和网关服务（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3、ECH 与 HTTPS（`pace_tls`）；同时启用 HTTP/1、HTTP/2 和 WebSocket 的 TLS 形式 |
 | `--dns=y/n` | `n` | 原生异步 DNS（`pace_dns`）；URL 客户端随之能解析主机名 |
@@ -148,7 +148,7 @@ Windows ARM64 使用 `xmake/packages.lua` 中定义的 `pace-openssl3-arm64` 包
 | `pace_dns` | static | DNS 解析器 | `pace_net` | — |
 | `pace_dns_encrypted` | static | DoT、DoH 和 DoQ 客户端 | `pace_dns`、`pace_tls`，以及已启用的 HTTP/2 + TLS、HTTP/3 或 QUIC 传输 | — |
 | `pace_quic` | static | QUIC | `pace_net`、`pace_tls` | — |
-| `pace_http1` | static | HTTP/1、`http::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
+| `pace_http1` | static | HTTP/1、`http1::app`、网关 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`、`pace_http`，启用时加 `pace_tls`、`pace_dns` | — |
 | `pace_http3` | static | HTTP/3 | `pace_net`、`pace_http`、`pace_quic`，启用时加 `pace_dns` | — |
 | `pace_websocket` | static | WebSocket | `pace_net`，启用时加 `pace_tls`、`pace_http2` | — |

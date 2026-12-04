@@ -92,7 +92,7 @@ int main(int argc, char** argv)
                     pace::tcp::listen_options{.reuse_port = workers > 1}
                 )
             );
-            context.spawn(pace::http::serve(*listeners.back(), handle));
+            context.spawn(pace::http1::serve(*listeners.back(), handle));
         }
         std::signal(SIGINT, on_signal);
         std::signal(SIGTERM, on_signal);

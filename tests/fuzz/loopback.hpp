@@ -3,7 +3,7 @@
 // Drives one fuzz input through PACE's public API over a loopback TCP connection.
 //
 // Fuzz targets go through the same entry points applications use (for example
-// http::serve_connection), so they keep working when the parsers behind those entry points are
+// http1::serve_connection), so they keep working when the parsers behind those entry points are
 // rewritten. Protocol errors are expected outcomes and are swallowed; only crashes, sanitizer
 // reports, hangs and leaks count as findings.
 

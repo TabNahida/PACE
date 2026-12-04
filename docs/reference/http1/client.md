@@ -16,7 +16,9 @@ Responses are buffered within the [limits](README.md#limits); a 4xx or 5xx statu
 follows redirects, retries, uses a proxy, stores cookies or decompresses. The URL calls follow the
 [rules shared by HTTP/1, HTTP/2 and HTTP/3](../http/clients.md). When HTTP/2 and TLS are built alongside
 HTTP/1, the HTTPS URL helpers offer both ALPNs. Set `client_options::auto_upgrade_http2` to false to
-select HTTP/1. The connected HTTP/1 client always uses HTTP/1.
+select HTTP/1. The connected HTTP/1 client always uses HTTP/1. Everything on this page is in `pace::http1`;
+`http::get` and the other unprefixed URL calls of `pace::http` are the [unified client's](../http/clients.md),
+which take no limits.
 
 ## Synopsis
 
@@ -28,7 +30,7 @@ select HTTP/1. The connected HTTP/1 client always uses HTTP/1.
 pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
 {
     // A persistent connection: requests are sent one after another.
-    pace::http::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
+    pace::http1::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
     for (const char* target : {"/a", "/b"})
     {
         auto reply = co_await client.send({.method = "GET", .target = target, .headers = {{"Host", "localhost"}}});
@@ -36,15 +38,15 @@ pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
     }
 
     // One-shot calls open and close their own connection.
-    auto health = co_await pace::http::async_get(io, server, "/health");
-    auto posted = co_await pace::http::async_post(io, "http://127.0.0.1:8080/items", R"({"id":1})", "application/json");
+    auto health = co_await pace::http1::async_get(io, server, "/health");
+    auto posted = co_await pace::http1::async_post(io, "http://127.0.0.1:8080/items", R"({"id":1})", "application/json");
     std::cout << health.status << ' ' << posted.status << '\n';
 }
 
 int main()
 {
     // A direct call blocks this thread and needs no running context.
-    auto reply = pace::http::get("http://127.0.0.1:8080/health");
+    auto reply = pace::http1::get("http://127.0.0.1:8080/health");
     std::cout << reply.body;
 }
 ```
@@ -123,10 +125,10 @@ authenticated `close_notify`; a TLS connection that ends without one is a trunca
 only to closing, never to requests or response reads, and never to exchanges that keep the connection open.
 
 ```cpp
-pace::http::connection_client client(
+pace::http1::connection_client client(
     std::move(connected_socket),
     {},
-    {.close_policy = pace::http::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
+    {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
 );
 ```
 
@@ -180,10 +182,17 @@ supply is kept. Over TLS, `peer_name` is the name the certificate must match and
 says where to connect. `configuration` chooses the trust and [verification mode](../tls/README.md); give it ALPN
 `http/1.1`, or no ALPN.
 
+The HTTPS endpoint call can use TLS 1.3 early data. When `configuration.max_early_data` is nonzero and no proxy is
+set, the exchange offers only ALPN `http/1.1`; a GET, HEAD or OPTIONS request goes out as 0-RTT data when
+`configuration.resume` holds an `http/1.1` ticket (keep the ticket that `on_ticket` delivers). A 425 reply to an
+early request is retried once on a fresh handshake without early data, and an ECH rejection with retry
+configurations is retried once with them. Other methods, and every exchange without `max_early_data`, wait for the
+handshake before sending.
+
 ```cpp
 pace::tls::config trust;
 pace::tls::load_verify_file(trust, "ca.pem");
-auto reply = co_await pace::http::async_get(io, trust, {"127.0.0.1", 8443}, "localhost", "/health");
+auto reply = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443}, "localhost", "/health");
 ```
 
 ### URL calls in a coroutine

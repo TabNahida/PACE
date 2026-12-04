@@ -22,7 +22,7 @@ target("app")
 | Config | Default | Effect |
 |:--|:--|:--|
 | `http_client` | `true` | Unified URL calls and per-origin pooling when any HTTP protocol is enabled |
-| `http1` | `true` | HTTP/1.0 and HTTP/1.1, `http::app` and the gateway services |
+| `http1` | `true` | HTTP/1.0 and HTTP/1.1, `http1::app` and the gateway services |
 | `websocket` | `true` | WebSocket |
 | `tls` | `false` | PACE TLS 1.2/1.3 and ECH; also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `dns` | `false` | Native asynchronous DNS; the URL clients then resolve host names |
@@ -90,7 +90,7 @@ third-party library; each optional module adds only its own packages.
 | Option | Default | Effect |
 |:--|:--|:--|
 | `--http_client=y/n` | `y` | Build the unified HTTP client |
-| `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http::app` and the gateway services (`pace_http1`) |
+| `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including `http1::app` and the gateway services (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
 | `--tls=y/n` | `n` | PACE TLS 1.2/1.3, ECH and HTTPS (`pace_tls`); also adds the TLS forms of HTTP/1, HTTP/2 and WebSocket |
 | `--dns=y/n` | `n` | Asynchronous native DNS (`pace_dns`); the URL clients then resolve host names |
@@ -151,7 +151,7 @@ These are the targets of a source build. Package users link `add_packages("pace"
 | `pace_dns` | static | DNS resolver | `pace_net` | — |
 | `pace_dns_encrypted` | static | DoT, DoH and DoQ clients | `pace_dns`, `pace_tls`, and the enabled HTTP/2 + TLS, HTTP/3 or QUIC transport | — |
 | `pace_quic` | static | QUIC | `pace_net`, `pace_tls` | — |
-| `pace_http1` | static | HTTP/1, `http::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
+| `pace_http1` | static | HTTP/1, `http1::app`, gateway | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http2` | static | HTTP/2 | `pace_net`, `pace_http`, and `pace_tls`, `pace_dns` when enabled | — |
 | `pace_http3` | static | HTTP/3 | `pace_net`, `pace_http`, `pace_quic`, and `pace_dns` when enabled | — |
 | `pace_websocket` | static | WebSocket | `pace_net`, and `pace_tls`, `pace_http2` when enabled | — |

@@ -10,13 +10,13 @@ project. After each change, stop the server, then build and run it again with `x
 ## Read the server from the inside out
 
 ```cpp
-pace::http::app app;
+pace::http1::app app;
 app.get("/health", [] { return pace::http::text("ok\n"); });
 app.post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); });
 app.run(8080);
 ```
 
-`http::app` owns the routes. `app.run(8080)` creates an event loop on this thread, binds `127.0.0.1:8080` and serves
+`http1::app` owns the routes. `app.run(8080)` creates an event loop on this thread, binds `127.0.0.1:8080` and serves
 connections until the process stops. To listen on every interface, pass an endpoint: `app.run({"0.0.0.0", 8080})`.
 
 A handler may take the `http::request` or nothing at all, and returns an `http::response`. `http::text`,
@@ -103,7 +103,7 @@ through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
 
 ## Set deadlines for streaming routes
 
-Pass the router directly to `http::serve(listener, routes, options)` with a typed `http::server_options`.
+Pass the router directly to `http1::serve(listener, routes, options)` with a typed `http1::server_options`.
 Set `request_timeout` to bound the request head and the route's reads from `body_reader`. For a long-lived
 response such as server-sent events, choose `write_timeout` for the full response lifetime or leave it at zero
 to disable the write timer. [HTTP/1 server options](../reference/http1/server.md#server_options)

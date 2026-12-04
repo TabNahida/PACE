@@ -1056,9 +1056,9 @@ pace::task<pace::http::response> http_handler(pace::http::request request)
     co_return pace::http::response{.body = request.target};
 }
 
-pace::task<void> http_listener(std::shared_ptr<pace::tcp::listener> listener, pace::http::limits bounds)
+pace::task<void> http_listener(std::shared_ptr<pace::tcp::listener> listener, pace::http1::limits bounds)
 {
-    co_await pace::http::serve(*listener, http_handler, bounds);
+    co_await pace::http1::serve(*listener, http_handler, bounds);
 }
 
 // First validate the advertised HTTP frames, then require orderly closure.

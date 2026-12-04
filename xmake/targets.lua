@@ -146,7 +146,7 @@ if proxy then
                                      when(gss and is_plat("windows", "mingw"), "secur32"))})
 end
 if has_config("http1") then
-    -- The gateway services stay in this target until P7: http::app's mount()/proxy() call them and
+    -- The gateway services stay in this target until P7: http1::app's mount()/proxy() call them and
     -- the reverse proxy uses the HTTP/1 client, so a separate pace_gateway target would be circular.
     module("http1", {
         files = {"src/http1/*.cpp", "src/gateway/*.cpp"},

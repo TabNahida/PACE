@@ -1,24 +1,24 @@
-<!-- source-hash: 73ad8ab33ff2 -->
+<!-- source-hash: 0cb1ebb510d8 -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
 
 ## 概述
 
-基于 TCP 和 TLS 的 HTTP/1.0 与 HTTP/1.1：服务器、持久连接客户端、一次性调用与 URL 客户端，以及小巧的 `http::app`。内置 Content-Length 与 chunked 分帧、trailer、keep-alive 和严格的分帧校验。
+基于 TCP 和 TLS 的 HTTP/1.0 与 HTTP/1.1：服务器、持久连接客户端、一次性调用与 URL 客户端，以及小巧的 `http1::app`。内置 Content-Length 与 chunked 分帧、trailer、keep-alive 和严格的分帧校验。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http1.hpp>`（内容在 `<pace/http1/protocol.hpp>`） | `http1`（默认开启） |
+| `<pace/http1.hpp>`（内容在 `<pace/http1/protocol.hpp>` 和 `<pace/http1/app.hpp>`） | `http1`（默认开启） |
 
-具名模块为 `pace.http1`。名字位于命名空间 `pace::http`（也可写作 `pace::http1`），与本模块使用的、与协议无关的[消息和路由器](../http/README.zh.md)放在一起。构建同时启用 `tls = true`（`PACE_HAS_TLS`）时才有 HTTPS 重载；URL 中使用主机名需要 `dns = true`。`pace_http1` 还包含[网关服务](../gateway/README.zh.md)，`<pace/http1.hpp>` 也声明了它们。
+具名模块为 `pace.http1`。名字位于命名空间 `pace::http1`，与 `pace::http2`、`pace::http3` 一样；本模块使用的、与协议无关的[消息和路由器](../http/README.zh.md)仍在 `pace::http` 中。构建同时启用 `tls = true`（`PACE_HAS_TLS`）时才有 HTTPS 重载；URL 中使用主机名需要 `dns = true`。库 `pace_http1` 还包含[网关服务](../gateway/README.zh.md)，由 `<pace/gateway.hpp>` 声明；`<pace/http1.hpp>` 不包含它们。
 
 | 页面 | 内容 |
 |:--|:--|
 | 本页 | HTTP/1 如何写出和读取消息、`limits`，以及服务器和客户端共用的分帧规则与错误 |
 | [服务器](server.zh.md) | `serve`、`serve_connection`、`server_options`、准入、流式响应、截止时间 |
 | [客户端](client.zh.md) | `connection_client`、`secure_client`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
-| [应用](app.zh.md) | `http::app`：用几行代码完成路由、挂载、代理并运行服务器 |
+| [应用](app.zh.md) | `http1::app`：用几行代码完成路由、挂载、代理并运行服务器 |
 
 这里的 HTTP/1 指完整消息的交换。它不实现 `Expect: 100-continue`、`Upgrade`、`CONNECT` 隧道、服务器发送的信息性（1xx）响应、流式请求正文和内容编码（压缩）。[WebSocket](../websocket/README.zh.md)、[HTTP/2](../http2/README.zh.md) 和 [HTTP/3](../http3/README.zh.md) 各有自己的模块；本模块既不协商也不升级到这些协议。
 
@@ -36,7 +36,7 @@ pace::task<pace::http::response> hello(pace::http::request request)
 
 pace::task<void> check(pace::io_context& io, pace::tcp::endpoint endpoint)
 {
-    auto reply = co_await pace::http::async_get(io, endpoint, "/PACE");
+    auto reply = co_await pace::http1::async_get(io, endpoint, "/PACE");
     io.stop();
     if (reply.body != "Hello from /PACE\n")
     {
@@ -48,7 +48,7 @@ int main()
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
-    io.spawn(pace::http::serve(listener, hello));
+    io.spawn(pace::http1::serve(listener, hello));
     io.spawn(check(io, listener.local_endpoint()));
     io.run();
 }

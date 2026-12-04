@@ -1,15 +1,17 @@
-<!-- source-hash: f41b0e16e301 -->
+<!-- source-hash: 413e6eb545fd -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-`http::app` 汇集路由、静态目录和反向代理，然后通过 HTTP/1 提供服务：用 `run` 在调用线程上运行，用 `run_workers` 在多个工作线程上运行，或用 `serve` 作为 task 运行在你已有的 context 上。
+`http1::app` 汇集路由、静态目录和反向代理，然后通过 HTTP/1 提供服务：用 `run` 在调用线程上运行，用 `run_workers` 在多个工作线程上运行，或用 `serve` 作为 task 运行在你已有的 context 上。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1`（默认开启） |
+| `<pace/http1.hpp>`（内容在 `<pace/http1/app.hpp>`） | `http1`（默认开启） |
+
+`<pace/http1.hpp>` 只声明 `mount` 和 `proxy` 的选项类型而不定义它们：要传入选项，请包含 `<pace/gateway.hpp>`。
 
 `app` 只是 [`router`](../http/router.zh.md)、[`static_files`、`reverse_proxy`](../gateway/README.zh.md) 和缓冲式 [`serve`](server.zh.md) 之上的薄层。它不安装信号处理器，不会自行启动后台线程，也没有中间件、路径参数或 URL 解码。
 
@@ -20,7 +22,7 @@
 
 int main()
 {
-    pace::http::app app;
+    pace::http1::app app;
     app.get("/", [] { return pace::http::text("hello\n"); })
         .post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); })
         .mount("/assets", "./public")
@@ -44,10 +46,14 @@ public:
     template <class Function>
     app& post(std::string path, Function&& function);
 
-    app& mount(std::string prefix, std::filesystem::path directory, static_options options = {});
-    app& proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
-    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, proxy_options options = {});
-    app& proxy(std::string prefix, std::string upstream, proxy_options options = {});
+    app& mount(std::string prefix, std::filesystem::path directory);
+    app& mount(std::string prefix, std::filesystem::path directory, http::static_options options);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::string upstream);
+    app& proxy(std::string prefix, std::string upstream, http::proxy_options options);
 
     void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
     task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const;
@@ -55,7 +61,7 @@ public:
     void run(tcp::endpoint endpoint, limits bounds = {}) const;
     void run(std::uint16_t port = 8080, limits bounds = {}) const;
 
-    [[nodiscard]] router handler() const;
+    [[nodiscard]] http::router handler() const;
 };
 ```
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 16f31de75e14 -->
+<!-- source-hash: 194bfeb708e3 -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -65,7 +65,7 @@ TCP 中继会排队等待，积压量受 `options.max_connections` 限制。
 int main()
 {
     pace::proxy::chain route({"socks5h://127.0.0.1:1080"});
-    auto response = pace::http::get("http://127.0.0.1:8080/", {}, {}, {.proxy = &route});
+    auto response = pace::http1::get("http://127.0.0.1:8080/", {}, {}, {.proxy = &route});
     return response.status == 200 ? 0 : 1;
 }
 ```

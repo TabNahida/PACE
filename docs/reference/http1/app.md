@@ -4,15 +4,16 @@
 
 ## Overview
 
-`http::app` collects routes, static directories and reverse proxies, then serves them over HTTP/1: on the calling
+`http1::app` collects routes, static directories and reverse proxies, then serves them over HTTP/1: on the calling
 thread with `run`, on several worker threads with `run_workers`, or as a task on a context you already run with
 `serve`.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1` (on by default) |
+| `<pace/http1.hpp>` (content in `<pace/http1/app.hpp>`) | `http1` (on by default) |
 
-An `app` is a thin layer over [`router`](../http/router.md), [`static_files`, `reverse_proxy`](../gateway/README.md)
+`<pace/http1.hpp>` declares the option types of `mount` and `proxy` but does not define them: include
+`<pace/gateway.hpp>` to pass options. An `app` is a thin layer over [`router`](../http/router.md), [`static_files`, `reverse_proxy`](../gateway/README.md)
 and the buffered [`serve`](server.md). It installs no signal handler, starts no background thread on its own and
 has no middleware, path parameters or URL decoding.
 
@@ -23,7 +24,7 @@ has no middleware, path parameters or URL decoding.
 
 int main()
 {
-    pace::http::app app;
+    pace::http1::app app;
     app.get("/", [] { return pace::http::text("hello\n"); })
         .post("/echo", [](pace::http::request request) { return pace::http::text(std::move(request.body)); })
         .mount("/assets", "./public")
@@ -47,10 +48,14 @@ public:
     template <class Function>
     app& post(std::string path, Function&& function);
 
-    app& mount(std::string prefix, std::filesystem::path directory, static_options options = {});
-    app& proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
-    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, proxy_options options = {});
-    app& proxy(std::string prefix, std::string upstream, proxy_options options = {});
+    app& mount(std::string prefix, std::filesystem::path directory);
+    app& mount(std::string prefix, std::filesystem::path directory, http::static_options options);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::string upstream);
+    app& proxy(std::string prefix, std::string upstream, http::proxy_options options);
 
     void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
     task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const;
@@ -58,7 +63,7 @@ public:
     void run(tcp::endpoint endpoint, limits bounds = {}) const;
     void run(std::uint16_t port = 8080, limits bounds = {}) const;
 
-    [[nodiscard]] router handler() const;
+    [[nodiscard]] http::router handler() const;
 };
 ```
 

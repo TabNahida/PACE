@@ -1,4 +1,4 @@
-<!-- source-hash: 15cd2112dc09 -->
+<!-- source-hash: c037e861eae1 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -49,7 +49,7 @@
 <td>
 
 ```cpp
-#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
 
 #include <iostream>
 
@@ -68,7 +68,7 @@ int main()
 
 int main()
 {
-    pace::http::app app;
+    pace::http1::app app;
     app.get("/hello", [] { return pace::http::text("Hello from PACE\n"); });
     app.run(8080);
 }

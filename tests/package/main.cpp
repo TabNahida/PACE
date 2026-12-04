@@ -40,7 +40,7 @@ int main()
     ++steps;
 #endif
 #ifdef PACE_HAS_HTTP1
-    pace::http::app app;
+    pace::http1::app app;
     app.get("/", [] { return pace::http::text("ok"); });
     ++steps;
 #endif

@@ -215,7 +215,7 @@ pace::task<void> listener_scope(Serve serve, Get get)
 TEST_CASE("closing an HTTP/1 listener cancels its handlers before serve returns")
 {
     pace::run(listener_scope(
-        [](auto& l, auto h) { return pace::http::serve(l, h); },
+        [](auto& l, auto h) { return pace::http1::serve(l, h); },
         [](auto u) { return pace::http1::async_get(u); }
     ));
 }
@@ -225,7 +225,7 @@ TEST_CASE("unified HTTP URL methods over HTTP/1")
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
-    io.spawn(pace::http::serve(listener, routes()));
+    io.spawn(pace::http1::serve(listener, routes()));
     server_thread server(io);
     exercise(
         url,
@@ -429,7 +429,7 @@ TEST_CASE("HTTP origin pool reuses an HTTP/1 connection after a complete respons
                 listener,
                 "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port),
                 {.version = pace::http::protocol::http1},
-                [](auto stream, auto routes) { return pace::http::serve_connection(std::move(stream), routes); }
+                [](auto stream, auto routes) { return pace::http1::serve_connection(std::move(stream), routes); }
             );
         }
     );
@@ -466,8 +466,8 @@ TEST_CASE("HTTP pool separates ports, returns redirects and retires closed conne
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(first, redirect));
-                    (void)group.spawn(pace::http::serve(second, other));
+                    (void)group.spawn(pace::http1::serve(first, redirect));
+                    (void)group.spawn(pace::http1::serve(second, other));
                     pace::http::client client(io);
                     const auto result = co_await client.get(url(first));
                     require(result.status == 307 && result.close, "redirect must be returned");
@@ -712,7 +712,7 @@ TEST_CASE("pooled HTTPS/1 reuses its connection for a duplex streaming upload")
                         {
                             pace::tls::stream stream(co_await listener.accept(), server);
                             co_await stream.handshake();
-                            co_await pace::http::serve_connection(std::move(stream), routes());
+                            co_await pace::http1::serve_connection(std::move(stream), routes());
                         }
                     );
                     const auto first = co_await pool.get(url + "/");
@@ -1002,7 +1002,7 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                     }
                     else
                     {
-                        co_await pace::http::serve_connection(std::move(stream), handler);
+                        co_await pace::http1::serve_connection(std::move(stream), handler);
                     }
                 };
                 co_await pace::with_task_group(
@@ -1033,10 +1033,10 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                         // Graceful HTTP/1 teardown can observe the peer's transport close.
                         co_await std::move(first);
                         auto second = group.spawn(accept());
-                        pace::http::client_options http1_options;
+                        pace::http1::client_options http1_options;
                         http1_options.auto_upgrade_http2 = mode != 2;
                         const auto result =
-                            co_await pace::http::async_get(pace::this_context(), trust, url, {}, http1_options);
+                            co_await pace::http1::async_get(pace::this_context(), trust, url, {}, http1_options);
                         require(result.version == (mode < 2 ? "HTTP/2" : "HTTP/1.1"), "one-shot ALPN");
                         co_await std::move(second);
                     }
@@ -1076,7 +1076,7 @@ TEST_CASE("HTTPS pool redistributes a burst when ALPN selects HTTP/1.1")
             {
                 pace::tls::stream secure(std::move(socket), server);
                 co_await secure.handshake();
-                co_await pace::http::serve_connection(std::move(secure), pace::http::make_handler(handle));
+                co_await pace::http1::serve_connection(std::move(secure), pace::http::make_handler(handle));
             };
             co_await pace::with_task_group(
                 {.deadline = pace::deadline::after(3s)},
@@ -1214,7 +1214,7 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                 {.deadline = pace::deadline::after(4s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(tcp, server, tcp_handler));
+                    (void)group.spawn(pace::http1::serve(tcp, server, tcp_handler));
                     unsigned handshakes = 0;
                     (void)group.spawn(
                         [&]() -> pace::task<void>
@@ -1304,7 +1304,7 @@ TEST_CASE("HTTP/3 upgrade falls back after UDP drops and retries only after orig
 #ifdef PACE_HAS_HTTP2
                 co_await pace::http2::serve_connection(std::move(stream), handler);
 #else
-                co_await pace::http::serve_connection(std::move(stream), handler);
+                co_await pace::http1::serve_connection(std::move(stream), handler);
 #endif
             };
             co_await pace::with_task_group(
@@ -1397,7 +1397,7 @@ TEST_CASE("HTTP/3 upgrade inherits the TCP application's root store")
                     {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
-                        (void)group.spawn(pace::http::serve(tcp, security, h1));
+                        (void)group.spawn(pace::http1::serve(tcp, security, h1));
                         (void)group.spawn(
                             [&]() -> pace::task<void>
                             {
@@ -1481,7 +1481,7 @@ TEST_CASE("HTTP/3 upgrade distinguishes refused requests and stream errors from 
                     {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
-                        (void)group.spawn(pace::http::serve(tcp, server, handler));
+                        (void)group.spawn(pace::http1::serve(tcp, server, handler));
                         (void)group.spawn(
                             [&]() -> pace::task<void>
                             {
@@ -1800,7 +1800,7 @@ TEST_CASE("HTTPS ServiceMode and an AliasMode address-only target route TCP with
                     {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
-                        (void)group.spawn(pace::http::serve(tcp, security, handler));
+                        (void)group.spawn(pace::http1::serve(tcp, security, handler));
                         (void)group.spawn(https_fixture(
                             dns,
                             "_" + port + "._https.a.example",
@@ -1923,7 +1923,7 @@ TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresse
                 {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http::serve(tcp, security, h1));
+                    (void)group.spawn(pace::http1::serve(tcp, security, h1));
                     (void)group.spawn(
                         https_fixture(dns, "_" + port + "._https.a.example", udp_port, queries, "", "h3", false, true)
                     );

@@ -2,6 +2,7 @@
 #include <pace/runtime/task_group.hpp>
 #ifdef PACE_HAS_HTTP2
 #include "http/url.hpp"
+#include "http/url_calls.hpp"
 
 namespace pace::http2
 {
@@ -143,7 +144,7 @@ task<http::response> send_url(
 
 task<http::response> async_fetch(std::string url, http::request request, limits bounds)
 {
-    return http::url_calls::current(std::move(url), std::move(request), bounds);
+    return http::detail::current_context_fetch(std::move(url), std::move(request), bounds);
 }
 
 task<http::response> async_fetch(io_context& io, std::string url, http::request request, limits bounds)
@@ -165,7 +166,7 @@ task<http::response> async_fetch(
 
 http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
 {
-    return http::url_calls::blocking(std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch(std::move(url), std::move(request), std::move(wait), bounds);
 }
 
 #ifdef PACE_HAS_TLS
@@ -177,7 +178,7 @@ http::response fetch(
     limits bounds
 )
 {
-    return http::url_calls::trusted(trust, std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch_with(trust, std::move(url), std::move(request), std::move(wait), bounds);
 }
 #endif
 } // namespace pace::http2

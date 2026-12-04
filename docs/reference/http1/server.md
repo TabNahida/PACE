@@ -28,27 +28,27 @@ buffered proxy reply.
 #include <chrono>
 #include <string>
 
-pace::task<pace::http::server_response> upload(pace::http::request request)
+pace::task<pace::http1::server_response> upload(pace::http::request request)
 {
     co_return pace::http::text("received " + std::to_string(request.body.size()) + " bytes\n");
 }
 
 pace::task<void> run_server(pace::tcp::listener& listener)
 {
-    pace::http::server_options options;
-    options.admit = [](const pace::http::request_head& head)
+    pace::http1::server_options options;
+    options.admit = [](const pace::http1::request_head& head)
     {
         if (head.header("Authorization") != "Bearer example")
         {
-            return pace::http::admission::reject(pace::http::text("unauthorized\n", 401));
+            return pace::http1::admission::reject(pace::http::text("unauthorized\n", 401));
         }
         // A larger body limit for one path, the default for the others.
-        return head.target == "/upload" ? pace::http::admission::accept(16 * 1024 * 1024)
-                                        : pace::http::admission::accept();
+        return head.target == "/upload" ? pace::http1::admission::accept(16 * 1024 * 1024)
+                                        : pace::http1::admission::accept();
     };
     options.request_timeout = std::chrono::seconds(15);
     options.write_timeout = std::chrono::seconds(30);
-    co_await pace::http::serve(listener, upload, options);
+    co_await pace::http1::serve(listener, upload, options);
 }
 ```
 
@@ -210,7 +210,7 @@ announced. The source is destroyed on every path, including those where it is ne
 #include <stdexcept>
 #include <string>
 
-class file_body final : public pace::http::body_source
+class file_body final : public pace::http1::body_source
 {
 public:
     explicit file_body(const std::string& path)
@@ -249,10 +249,10 @@ private:
     std::uint64_t size_ = 0;
 };
 
-pace::task<pace::http::server_response> backup(pace::http::request)
+pace::task<pace::http1::server_response> backup(pace::http::request)
 {
     auto file = std::make_unique<file_body>("backup.tar");
-    pace::http::streaming_response result;
+    pace::http1::streaming_response result;
     result.head.content_type = "application/octet-stream";
     result.content_length = file->size();
     result.source = std::move(file);
@@ -396,10 +396,10 @@ invocation. The TCP and `tls::stream` paths support concurrent reads and writes 
 over the native TLS stream retains its serialized operation rules.
 
 `request.connection` supplies the peer and listener addresses, TLS server name when available, and trusted
-PROXY metadata. A TLS stream over a CONNECT tunnel can serve HTTP/1 with `http::serve_connection()`.
+PROXY metadata. A TLS stream over a CONNECT tunnel can serve HTTP/1 with `http1::serve_connection()`.
 The peer and local addresses are empty when its transport has no TCP endpoints. In an admission callback, `request_head::connection` borrows the same information for the call.
 [PROXY listener configuration](../net/tcp.md#proxy-protocol)
 
 ## Proxy connections
 
-A shared SOCKS5 listener can pass its accepted socket and the consumed prefix to `http::serve_connection(socket, handler, options, prefix)`. The prefix is a `std::span<const std::byte>` that the call copies before returning. The HTTP parser reads that prefix before reading the socket. [Proxy options](../proxy/README.md)
+A shared SOCKS5 listener can pass its accepted socket and the consumed prefix to `http1::serve_connection(socket, handler, options, prefix)`. The prefix is a `std::span<const std::byte>` that the call copies before returning. The HTTP parser reads that prefix before reading the socket. [Proxy options](../proxy/README.md)
