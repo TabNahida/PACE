@@ -91,7 +91,12 @@ public:
                     break;
                 }
                 auto encoded = std::string_view(header_.data(), size);
-                const auto value = take_varint(encoded).value();
+                const auto parsed = take_varint(encoded);
+                if (!parsed)
+                {
+                    throw std::logic_error("incomplete capsule varint"); // Unreachable: header_ holds `size` bytes.
+                }
+                const auto value = *parsed;
                 used_ = 0;
                 if (phase_ == phase::type)
                 {

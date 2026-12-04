@@ -42,7 +42,8 @@ must include what it uses.
 - Formatting is clang-format 22.1.8 with the repository's `.clang-format` (Allman braces, 120 columns, braces on
   every control statement): `pip install clang-format==22.1.8`, then `python3 scripts/format.py` to format and
   `python3 scripts/format.py --check` to verify.
-- clang-tidy 22.1.8 with `.clang-tidy` runs in CI on the lines each change touches and fails on any warning. A
+- clang-tidy 22.1.8 with `.clang-tidy` runs in CI on every source file in `src/` and on the lines each change
+  touches, and fails on any warning. A
   check that does not fit a line is silenced with `// NOLINT(check): reason`, never without a reason.
 - Names follow the standard library: `lower_case` for types, functions and variables, a trailing `_` on private
   data members, `CamelCase` template parameters, `PACE_` macros.

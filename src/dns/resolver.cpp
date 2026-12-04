@@ -46,6 +46,7 @@ enum status
 
 class category final : public std::error_category
 {
+public:
     const char* name() const noexcept override
     {
         return "pace.dns";

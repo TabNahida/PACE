@@ -307,7 +307,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             cancel_child(child, reason);
         }
         const auto token = child.token();
-        const auto slot = add_child(id, std::move(child));
+        const auto slot = add_child(id, child);
         ++active;
         try
         {

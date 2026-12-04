@@ -22,9 +22,8 @@
 #include <climits>
 #include <cstring>
 
-namespace pace::udp
-{
-namespace
+// Native message and control-message helpers of src/net/udp.cpp, its only includer.
+namespace pace::udp::message_io
 {
 #if defined(_WIN32)
 using control_header = WSACMSGHDR;
@@ -84,7 +83,7 @@ T control_value(control_header* header)
     return value;
 }
 
-void enable_control(native_socket_type fd, int level, int name)
+inline void enable_control(native_socket_type fd, int level, int name)
 {
     const int yes = 1;
     if (::setsockopt(fd, level, name, reinterpret_cast<const char*>(&yes), sizeof(yes)) != 0)
@@ -93,7 +92,7 @@ void enable_control(native_socket_type fd, int level, int name)
     }
 }
 
-void enable_packet_info(native_socket_type fd, address_family family)
+inline void enable_packet_info(native_socket_type fd, address_family family)
 {
     if (family == address_family::ipv6)
     {
@@ -123,7 +122,7 @@ void enable_packet_info(native_socket_type fd, address_family family)
     }
 }
 
-void enable_transparent_udp(native_socket_type fd, address_family family)
+inline void enable_transparent_udp(native_socket_type fd, address_family family)
 {
 #if defined(IP_TRANSPARENT) && defined(IP_RECVORIGDSTADDR) && defined(IPV6_TRANSPARENT) && defined(IPV6_RECVORIGDSTADDR)
     if (family == address_family::ipv4)
@@ -143,7 +142,7 @@ void enable_transparent_udp(native_socket_type fd, address_family family)
 #endif
 }
 
-void enable_coalescing(native_socket_type fd)
+inline void enable_coalescing(native_socket_type fd)
 {
 #if defined(UDP_GRO)
     enable_control(fd, IPPROTO_UDP, UDP_GRO);
@@ -160,7 +159,7 @@ void enable_coalescing(native_socket_type fd)
 #endif
 }
 
-bool receive_coalescing_enabled(native_socket_type fd)
+inline bool receive_coalescing_enabled(native_socket_type fd)
 {
 #if defined(UDP_GRO) || defined(UDP_RECV_MAX_COALESCED_SIZE)
 #if defined(UDP_GRO)
@@ -190,7 +189,7 @@ bool receive_coalescing_enabled(native_socket_type fd)
 #endif
 }
 
-std::string numeric_address(int family, const void* address)
+inline std::string numeric_address(int family, const void* address)
 {
     char text[INET6_ADDRSTRLEN]{};
     if (!::inet_ntop(family, address, text, sizeof(text)))
@@ -200,7 +199,7 @@ std::string numeric_address(int family, const void* address)
     return text;
 }
 
-packet_info decode_control(native_message& message)
+inline packet_info decode_control(native_message& message)
 {
     packet_info result;
     for (auto* h = PACE_CMSG_FIRST(&message); h; h = PACE_CMSG_NEXT(&message, h))
@@ -281,7 +280,7 @@ packet_info decode_control(native_message& message)
     return result;
 }
 
-void encode_control(control_buffer& control, const packet_info& info, address_family family)
+inline void encode_control(control_buffer& control, const packet_info& info, address_family family)
 {
     const bool v4 = family == address_family::ipv4;
     if (!info.local_address.empty() || info.interface_index)
@@ -345,7 +344,7 @@ void encode_control(control_buffer& control, const packet_info& info, address_fa
             throw std::invalid_argument("UDP ECN must be 0..3");
         }
 #if defined(_WIN32) && defined(IP_ECN) && defined(IPV6_ECN)
-        control.append(v4 ? IPPROTO_IP : IPPROTO_IPV6, v4 ? IP_ECN : IPV6_ECN, int(*info.ecn));
+        control.append(v4 ? IPPROTO_IP : IPPROTO_IPV6, v4 ? IP_ECN : IPV6_ECN, static_cast<int>(*info.ecn));
 #elif defined(__FreeBSD__)
         if (v4)
         {
@@ -356,7 +355,7 @@ void encode_control(control_buffer& control, const packet_info& info, address_fa
             control.append(IPPROTO_IPV6, IPV6_TCLASS, static_cast<int>(*info.ecn));
         }
 #elif !defined(_WIN32)
-        control.append(v4 ? IPPROTO_IP : IPPROTO_IPV6, v4 ? IP_TOS : IPV6_TCLASS, int(*info.ecn));
+        control.append(v4 ? IPPROTO_IP : IPPROTO_IPV6, v4 ? IP_TOS : IPV6_TCLASS, static_cast<int>(*info.ecn));
 #else
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported), "UDP ECN");
 #endif
@@ -436,21 +435,21 @@ struct message_buffer
 };
 
 #if defined(_WIN32)
-LPFN_WSARECVMSG receive_extension(native_socket_type fd)
+inline LPFN_WSARECVMSG receive_extension(native_socket_type fd)
 {
     // PACE UDP sockets use the base IP provider. A failed lookup is retried on the next call.
     static const auto receive = message_extension<LPFN_WSARECVMSG>(fd, WSAID_WSARECVMSG);
     return receive;
 }
 
-LPFN_WSASENDMSG send_extension(native_socket_type fd)
+inline LPFN_WSASENDMSG send_extension(native_socket_type fd)
 {
     static const auto send = message_extension<LPFN_WSASENDMSG>(fd, WSAID_WSASENDMSG);
     return send;
 }
 #endif
 
-int send_message(native_socket_type fd, native_message& message)
+inline int send_message(native_socket_type fd, native_message& message)
 {
 #if defined(_WIN32)
     DWORD count = 0;
@@ -460,7 +459,7 @@ int send_message(native_socket_type fd, native_message& message)
 #endif
 }
 
-int receive_message(native_socket_type fd, native_message& message, std::size_t capacity)
+inline int receive_message(native_socket_type fd, native_message& message, std::size_t capacity)
 {
 #if defined(_WIN32)
     DWORD size = 0;
@@ -485,8 +484,7 @@ int receive_message(native_socket_type fd, native_message& message, std::size_t 
     return static_cast<int>(::recvmsg(fd, &message, 0));
 #endif
 }
-} // namespace
-} // namespace pace::udp
+} // namespace pace::udp::message_io
 
 #undef PACE_CMSG_FIRST
 #undef PACE_CMSG_NEXT

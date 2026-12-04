@@ -26,8 +26,6 @@
 
 namespace pace::http1
 {
-using http::body_reader;
-using http::body_writer;
 using http::buffered_response_start;
 using http::connection_info;
 using http::describe_connection;

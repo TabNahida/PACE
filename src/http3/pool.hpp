@@ -39,7 +39,7 @@ task<void> drive_transport_pool(http::pool_connection& pool, transport_connectio
 task<http::response> exchange_proxied(
     transport_connection& transport,
     const std::string& authority,
-    http::request request,
+    http::request outgoing,
     limits bounds
 );
 #ifdef PACE_HAS_PROXY

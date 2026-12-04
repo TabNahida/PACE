@@ -1,4 +1,4 @@
-<!-- source-hash: ea7a83cb7e4c -->
+<!-- source-hash: 0f76c28dfa35 -->
 # 参与开发
 
 [English](README.md) · [文档](../README.zh.md)
@@ -41,7 +41,7 @@ CI 还会单独构建每个模块，并单独编译每个公开头文件（`--he
 - 格式化使用 clang-format 22.1.8 和仓库中的 `.clang-format`（Allman 大括号风格、120 列、每个控制语句都带大括号）：
   先 `pip install clang-format==22.1.8`，再用 `python3 scripts/format.py` 格式化，用
   `python3 scripts/format.py --check` 检查。
-- CI 用 clang-tidy 22.1.8 和 `.clang-tidy` 检查每次修改涉及的行，出现任何警告即失败。某项检查不适用于某一行时，
+- CI 用 clang-tidy 22.1.8 和 `.clang-tidy` 检查 `src/` 中的每个源文件以及每次修改涉及的行，出现任何警告即失败。某项检查不适用于某一行时，
   用 `// NOLINT(check): reason` 屏蔽，并且必须写明理由。
 - 命名遵循标准库：类型、函数和变量用 `lower_case`，私有数据成员带后缀 `_`，模板参数用 `CamelCase`，宏以 `PACE_`
   开头。

@@ -6,7 +6,6 @@
 namespace pace::gateway
 {
 using http::body_reader;
-using http::handler;
 using http::header_map;
 using http::request;
 using http::response;

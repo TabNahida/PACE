@@ -1,5 +1,6 @@
 #if defined(__APPLE__)
-#define __APPLE_USE_RFC_3542
+// Apple's switch for the RFC 3542 IPv6 socket API (IPV6_RECVPKTINFO, IPV6_TCLASS); the name is Apple's.
+#define __APPLE_USE_RFC_3542 // NOLINT(bugprone-reserved-identifier, readability-identifier-naming)
 #endif
 #include <pace/net/udp.hpp>
 #include "net/adopt_socket.hpp"
@@ -36,6 +37,8 @@
 
 namespace pace::udp
 {
+using namespace message_io;
+
 namespace
 {
 struct notify_senders
@@ -835,29 +838,31 @@ task<std::size_t> socket::receive_batch(std::span<incoming_datagram> messages)
     std::array<mmsghdr, limit> native{};
     std::array<iovec, limit> vectors{};
 #endif
+    if (std::any_of(messages.begin(), messages.end(), [](const auto& message) { return message.buffer.empty(); }))
+    {
+        throw std::invalid_argument("UDP receive_batch buffers must not be empty");
+    }
+#if defined(__linux__)
     for (std::size_t i = 0; i < messages.size(); ++i)
     {
         const auto buffer = messages[i].buffer;
-        if (buffer.empty())
-        {
-            throw std::invalid_argument("UDP receive_batch buffers must not be empty");
-        }
-#if defined(__linux__)
         vectors[i] = {buffer.data(), std::min<std::size_t>(buffer.size(), INT_MAX)};
         auto& header = native[i].msg_hdr;
         header.msg_name = senders[i].data();
         header.msg_namelen = senders[i].length;
         header.msg_iov = &vectors[i];
         header.msg_iovlen = 1;
-#endif
     }
+#endif
     family_selected_ = true;
     for (;;)
     {
         check(*context_, fd_, true);
 #if defined(__linux__)
-        const int count = ::recvmmsg(fd_, native.data(), static_cast<unsigned>(messages.size()), MSG_DONTWAIT, nullptr);
-        for (int i = 0; i < count; ++i)
+        const int received =
+            ::recvmmsg(fd_, native.data(), static_cast<unsigned>(messages.size()), MSG_DONTWAIT, nullptr);
+        const std::size_t count = received > 0 ? static_cast<std::size_t>(received) : 0;
+        for (std::size_t i = 0; i < count; ++i)
         {
             const auto& header = native[i].msg_hdr;
             messages[i].received = {
@@ -888,7 +893,7 @@ task<std::size_t> socket::receive_batch(std::span<incoming_datagram> messages)
 #endif
         if (count > 0)
         {
-            co_return static_cast<std::size_t>(count);
+            co_return count;
         }
         const auto error = last_socket_error();
         if (interrupted(error))

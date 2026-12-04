@@ -21,7 +21,6 @@
 
 namespace pace::http1
 {
-using http::handler;
 using http::request;
 using http::response;
 using http::response_head_handler;

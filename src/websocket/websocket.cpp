@@ -1234,7 +1234,7 @@ template <class T>
 struct message_stream<T>::state
 {
     basic_stream<T> socket;
-    typename basic_stream<T>::implementation& ws;
+    basic_stream<T>::implementation& ws;
     decltype(relay_access::endpoint(std::declval<T&>())) transport;
     pace::detail::reactor_signal writable;
     bool reading = false, writing = false, frame_busy = false;
@@ -1339,7 +1339,7 @@ void message_stream<T>::close() noexcept
 }
 
 template <class T>
-typename message_stream<T>::state& message_stream<T>::checked_state() const
+message_stream<T>::state& message_stream<T>::checked_state() const
 {
     if (!state_ || io_context::current() != context_)
     {

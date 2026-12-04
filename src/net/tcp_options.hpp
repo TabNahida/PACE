@@ -106,7 +106,7 @@ inline void apply_tcp_options(native_socket_type fd, address_family family, cons
     apply_ip_options(fd, family, opts);
     if (opts.keepalive)
     {
-        set_native_option(fd, SOL_SOCKET, SO_KEEPALIVE, int(*opts.keepalive), "SO_KEEPALIVE");
+        set_native_option(fd, SOL_SOCKET, SO_KEEPALIVE, static_cast<int>(*opts.keepalive), "SO_KEEPALIVE");
     }
     if (opts.keepalive_idle)
     {

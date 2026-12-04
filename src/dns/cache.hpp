@@ -22,7 +22,8 @@ struct cache_key
     std::string servers, name;
     std::optional<record_type> type; // Empty only for a name-wide NXDOMAIN entry.
     std::shared_ptr<const transport> upstream;
-    bool strict_case, tcp_only;
+    bool strict_case = false;
+    bool tcp_only = false;
     auto operator<=>(const cache_key&) const = default;
 };
 
@@ -38,9 +39,9 @@ struct cache_entry
 struct flight_key
 {
     cache_key question;
-    bool rotate;
-    unsigned attempts;
-    std::chrono::milliseconds attempt_timeout;
+    bool rotate = false;
+    unsigned attempts = 0;
+    std::chrono::milliseconds attempt_timeout{};
     auto operator<=>(const flight_key&) const = default;
 };
 

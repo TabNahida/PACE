@@ -83,7 +83,7 @@ struct dot_driver
         unverified.spki_pin.reset();
         unverified.resume.reset();
         unverified.on_ticket = {};
-        co_return co_await handshake(peer, std::move(unverified), name.empty() ? peer.address : name);
+        co_return co_await handshake(peer, unverified, name.empty() ? peer.address : name);
     }
 
     task<std::optional<wire::message>> operator()(

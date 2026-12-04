@@ -49,11 +49,14 @@ Checks: >
 # - redundant-member-init: `member{}` on aggregate members is deliberate; it keeps designated and partial
 #   aggregate initialization free of -Wmissing-field-initializers.
 # Configured below, and why:
+# - ExcludeHeaderFilterRegex: the vendored BLAKE3, BLAKE2 and BearSSL code under src/crypto/vendor keeps its upstream
+#   style; it is checked by its own projects, not against PACE's naming rules.
 # - header-include-cycle ignores OpenSSL's headers: ssl.h and quic.h/srtp.h/ssl3.h include each other by
 #   design, and the cycle is reported through our #include because the package path is not a system path.
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '(include|src)/pace/.*|src/.*'
+ExcludeHeaderFilterRegex: 'src/crypto/vendor/.*'
 FormatStyle: file
 
 CheckOptions:

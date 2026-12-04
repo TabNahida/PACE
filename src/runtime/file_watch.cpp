@@ -59,6 +59,11 @@ struct file_watch::implementation
     {
     }
 
+    implementation(const implementation&) = delete;
+    implementation& operator=(const implementation&) = delete;
+    implementation(implementation&&) = delete;
+    implementation& operator=(implementation&&) = delete;
+
 #ifdef _WIN32
     HANDLE directory = INVALID_HANDLE_VALUE;
     OVERLAPPED request{};
@@ -185,7 +190,7 @@ struct file_watch::implementation
 
     bool consume()
     {
-        alignas(inotify_event) std::array<char, 4096> buffer;
+        alignas(inotify_event) std::array<char, 4096> buffer{};
         const auto bytes = ::read(queue, buffer.data(), buffer.size());
         if (bytes < 0)
         {
@@ -222,7 +227,7 @@ struct file_watch::implementation
 
     void subscribe(int fd, unsigned flags)
     {
-        struct kevent event;
+        struct kevent event{};
         EV_SET(&event, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, flags, 0, nullptr);
         if (kevent(queue, &event, 1, nullptr, 0, nullptr) < 0)
         {
@@ -245,7 +250,8 @@ struct file_watch::implementation
         }
         try
         {
-            struct stat current{}, previous{};
+            struct stat current{};
+            struct stat previous{};
             if (fstat(next, &current) < 0 || (file >= 0 && fstat(file, &previous) < 0))
             {
                 watch_error("stat watched file");
@@ -296,7 +302,8 @@ struct file_watch::implementation
             }
             watch_error("read vnode events");
         }
-        bool refresh = false, changed = false;
+        bool refresh = false;
+        bool changed = false;
         for (int i = 0; i < count; ++i)
         {
             const auto& event = events[i];
@@ -304,7 +311,7 @@ struct file_watch::implementation
             {
                 throw std::system_error(static_cast<int>(event.data), std::generic_category(), "vnode event");
             }
-            if (event.ident == static_cast<std::uintptr_t>(directory))
+            if (std::cmp_equal(event.ident, directory))
             {
                 if (event.fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE))
                 {
@@ -372,6 +379,16 @@ struct file_watch::implementation
         struct guard
         {
             bool& flag;
+
+            explicit guard(bool& value)
+                : flag(value)
+            {
+            }
+
+            guard(const guard&) = delete;
+            guard& operator=(const guard&) = delete;
+            guard(guard&&) = delete;
+            guard& operator=(guard&&) = delete;
 
             ~guard()
             {

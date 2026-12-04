@@ -831,6 +831,12 @@ struct stream_state
     std::shared_ptr<connection_state> owner;
     std::shared_ptr<stream_buffer> data;
     bool reading{}, writing{};
+    stream_state() = default;
+    stream_state(const stream_state&) = delete;
+    stream_state& operator=(const stream_state&) = delete;
+    stream_state(stream_state&&) = delete;
+    stream_state& operator=(stream_state&&) = delete;
+    // Releases the stream's buffer from its connection: one owner, shared through the handles.
     ~stream_state();
     void check() const;
 };

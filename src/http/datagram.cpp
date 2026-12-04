@@ -194,7 +194,7 @@ task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
         {
             state_->parser.feed(
                 std::string_view(buffer.data(), count),
-                [&](std::uint64_t, std::string bytes)
+                [&](std::uint64_t, const std::string& bytes)
                 {
                     if (state_->pending.size() < 16)
                     {

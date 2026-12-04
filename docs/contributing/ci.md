@@ -20,7 +20,7 @@ and on pull requests, and can be started by hand.
 | Protocols and modern compilers | `quic-backends.yml` | All protocols on GCC 15, GCC 16 and Clang 21, named modules and QUIC transport tests |
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
 | Code style | `style.yml` | clang-format, generated module interfaces, version consistency |
-| Static analysis | `tidy.yml` | clang-tidy on the lines a change touches |
+| Static analysis | `tidy.yml` | clang-tidy on every library source and on the lines a change touches |
 | Documentation | `docs.yml` | Translations, structure, links and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers |
@@ -148,7 +148,8 @@ enabled tests, including the cross-translation-unit ABI test.
   header is exported or visibly internal (`detail`, `*_access`), and `python scripts/check_version.py` to make sure `set_version` in `xmake.lua` and the
   macros in `include/pace/version.hpp` name the same version.
 - `tidy.yml` configures every protocol on Linux, exports compile commands and runs the pinned clang-tidy 22.1.8
-  on the lines of `include/` and `src/` that the change touches; any warning fails the job. `.clang-tidy` lists
+  on every library source file in `src/` (with the headers they include), then on the lines of `include/` and
+  `src/` that the change touches; any warning fails the job. `.clang-tidy` lists
   the checks and the reasons for the ones that are off.
 - `fuzz.yml` builds protocol parser targets with libFuzzer, ASan and UBSan (Clang 21, `--fuzz=libfuzzer`)
   and fuzzes each for 60 seconds on pushes and pull requests and for

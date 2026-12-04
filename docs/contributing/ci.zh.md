@@ -1,4 +1,4 @@
-<!-- source-hash: 0f45934b1da3 -->
+<!-- source-hash: 38fbd0f56aed -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -19,7 +19,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | 协议与新编译器 | `quic-backends.yml` | GCC 15、GCC 16 和 Clang 21 上的全部协议、命名模块和 QUIC 传输测试 |
 | C++ 命名模块 | `modules.yml` | 用 Clang 18 在三种配置下 `import pace` |
 | 代码风格 | `style.yml` | clang-format、生成的模块接口、版本一致性 |
-| 静态分析 | `tidy.yml` | 对改动涉及的行运行 clang-tidy |
+| 静态分析 | `tidy.yml` | 对每个库源文件和改动涉及的行运行 clang-tidy |
 | 文档 | `docs.yml` | 检查译文、结构、链接与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
 | 模糊测试 | `fuzz.yml` | 对协议解析器运行 libFuzzer；在 Linux、macOS 和 Windows 上回放种子语料 |
 | 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端 |
@@ -134,8 +134,8 @@ NAT 端口变化、多路径切换和 qlog。
   `python scripts/check_exports.py`，确认公开头文件中每个命名空间作用域的名字要么已导出、要么明显属于内部
   （`detail`、`*_access`），最后运行
   `python scripts/check_version.py`，确认 `xmake.lua` 的 `set_version` 与 `include/pace/version.hpp` 中的宏是同一个版本。
-- `tidy.yml` 在 Linux 上启用全部协议，导出编译命令，并用固定版本的 clang-tidy 22.1.8 检查改动涉及的
-  `include/` 和 `src/` 中的行；任何警告都会让任务失败。`.clang-tidy` 列出了启用的检查以及关闭某些检查的理由。
+- `tidy.yml` 在 Linux 上启用全部协议，导出编译命令，并用固定版本的 clang-tidy 22.1.8 检查 `src/` 中的每个库
+  源文件（连同它们包含的头文件），再检查改动涉及的 `include/` 和 `src/` 中的行；任何警告都会让任务失败。`.clang-tidy` 列出了启用的检查以及关闭某些检查的理由。
 - `fuzz.yml` 用 libFuzzer、ASan 和 UBSan（Clang 21，`--fuzz=libfuzzer`）构建协议解析器目标，推送和
   pull request 时每个目标模糊测试 60 秒，每晚 30 分钟。工作语料在运行之间缓存，导致崩溃的输入作为产物上传。
   Ubuntu 24.04、macOS 15 和 Windows 2025 构建独立驱动（`--fuzz=replay`），回放 `tests/fuzz/corpus`

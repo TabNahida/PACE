@@ -74,9 +74,9 @@ inline ipv4_fragment_option ipv4_fragmentation(bool enabled)
 #if defined(IP_MTU_DISCOVER) && (defined(IP_PMTUDISC_DO) || defined(_WIN32))
     return {IP_MTU_DISCOVER, enabled ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT, "IP_MTU_DISCOVER"};
 #elif defined(IP_DONTFRAG)
-    return {IP_DONTFRAG, int(enabled), "IP_DONTFRAG"};
+    return {IP_DONTFRAG, static_cast<int>(enabled), "IP_DONTFRAG"};
 #elif defined(IP_DONTFRAGMENT)
-    return {IP_DONTFRAGMENT, int(enabled), "IP_DONTFRAGMENT"};
+    return {IP_DONTFRAGMENT, static_cast<int>(enabled), "IP_DONTFRAGMENT"};
 #else
     (void)enabled;
     unsupported_option("IPv4 DF");

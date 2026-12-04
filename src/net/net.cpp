@@ -1,5 +1,6 @@
 #if defined(__APPLE__)
-#define __APPLE_USE_RFC_3542
+// Apple's switch for the RFC 3542 IPv6 socket API (IPV6_RECVPKTINFO, IPV6_TCLASS); the name is Apple's.
+#define __APPLE_USE_RFC_3542 // NOLINT(bugprone-reserved-identifier, readability-identifier-naming)
 #endif
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/operation.hpp>

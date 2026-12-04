@@ -12,7 +12,8 @@ struct socket_wait : io_context::io_awaiter
     {
     }
 
-    std::error_code await_resume() noexcept
+    // Hides the base's throwing await_resume on purpose: co_await on a socket_wait yields the error instead.
+    std::error_code await_resume() noexcept // NOLINT(bugprone-derived-method-shadowing-base-method)
     {
         return resume_error();
     }
