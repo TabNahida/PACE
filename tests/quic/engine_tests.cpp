@@ -4224,7 +4224,12 @@ pace::task<std::size_t> record_datagram(
 }
 
 // A client Initial of exactly 1200 bytes holding only PING and PADDING: valid, yet it never starts a handshake.
-buffer silent_initial(std::span<const std::byte> dcid, std::span<const std::byte> token = {}, std::size_t size = 1200)
+buffer silent_initial(
+    std::span<const std::byte> dcid,
+    std::span<const std::byte> token = {},
+    std::size_t size = 1200,
+    std::uint64_t number = 0
+)
 {
     const buffer scid(8, std::byte{0x5a});
     auto header = quic::wire::prefix(quic::wire::kind::initial, quic::wire::v1, dcid, scid);
@@ -4232,11 +4237,11 @@ buffer silent_initial(std::span<const std::byte> dcid, std::span<const std::byte
     quic::wire::vector(header, token);
     const auto payload_size = size - (header.size() + 2 + 4) - 16;
     quic::wire::varint(header, 4 + payload_size + 16);
-    quic::wire::integer(header, 4, 0);
+    quic::wire::integer(header, 4, number);
     buffer payload(payload_size);
     payload[0] = std::byte{1};
     auto sealer = quic::wire::protection::initial(quic::wire::v1, dcid, false, pace::crypto::direction::encrypt);
-    auto packet = sealer.seal(header, payload, 0);
+    auto packet = sealer.seal(header, payload, number);
     REQUIRE(packet.size() == size);
     return packet;
 }
@@ -5113,5 +5118,27 @@ TEST_CASE("native qlog neither assigns tuples to nor fully records unauthenticat
     c.receive<true>(h, junk, {c.primary_port(), c.peer});
     c.receive<true>(h, junk, {c.primary_port(), c.peer});
     CHECK(events("packet_dropped") == 65);
+}
+
+TEST_CASE("native server discards later client Initials in datagrams under 1200 bytes")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            const pace::udp::endpoint peer{"192.0.2.1", 1000};
+            const auto dcid = random_cid();
+            server.owner->inject(silent_initial(dcid), peer, {});
+            REQUIRE(server.owner->handshakes.size() == 1);
+            const auto& initial = server.owner->handshakes.front()->spaces[0];
+            REQUIRE(initial.received.size() == 1);
+            server.owner->inject(silent_initial(dcid, {}, 600, 1), peer, {});
+            CHECK(initial.expected() == 1);
+            server.owner->inject(silent_initial(dcid, {}, 1200, 2), peer, {});
+            CHECK(initial.expected() == 3);
+            co_return;
+        }
+    );
 }
 } // namespace

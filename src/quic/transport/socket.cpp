@@ -1089,6 +1089,12 @@ void engine::receive(
         {
             return;
         }
+        // RFC 9000, Section 14.1: a server discards an Initial packet carried in a datagram smaller than 1200 bytes,
+        // also after the first one created the connection. Packets coalesced behind it are still processed.
+        if (config->mode == role::server && h.type == kind::initial && received < 1200)
+        {
+            continue;
+        }
         const auto cid = c->path_cids.find(id);
         path_view route{ingress, peer, ecn, cid == c->path_cids.end() ? 0U : cid->second, arrival};
         if (!c->allow(route, h.type))
