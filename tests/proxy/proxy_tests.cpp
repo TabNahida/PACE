@@ -1190,7 +1190,7 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(serve(listener, {}, kerberos));
+                    (void)group.spawn(serve(listener, all_commands(), kerberos));
                     auto binding =
                         co_await open(proxy_address(listener.local_endpoint()), command::udp_associate, {}, kerberos);
                     const address target{"127.0.0.1", origin.local_endpoint().port};
