@@ -1,4 +1,4 @@
-<!-- source-hash: d13c8dc3e46f -->
+<!-- source-hash: 5b534ec3af1d -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -23,6 +23,7 @@ PACE 默认用异常报告失败。等待一个任务时，会重新抛出该任
 | `pace::http::protocol_error`、`pace::websocket::protocol_error`、`pace::tls::ech_retry_error` 等 | 对端违反了协议或拒绝了所提供的内容；派生自 `std::system_error`，因此像它一样被捕获和映射。错误码为 `protocol_error`，对端超出限制时为 `message_size` | 任一 HTTP 版本上格式错误、被截断、被重置或超出限制的 HTTP 消息（其子类 `http::request_refused` 表示请求可以重放）；非法的 WebSocket 帧（`close_code()` 返回发给对端的关闭码，1009 对应 `message_size`）；TLS 服务端拒绝 ECH 并发送经过认证的重试配置（`ech_retry_error`，错误码为 `protocol_error`；`retry_configs()` 返回这些配置，`tls::connect` 会用它们重试一次） |
 | `std::invalid_argument` | 参数格式不正确 | 无法解析的地址、端点或 URL；非法的头部名称或值；超出范围的限制值或选项；调用方构造的头部超出 HTTP/2 或 HTTP/3 的限制；`response::headers` 中的 Content-Type（它属于 `content_type`，服务端会回答 500）；交给 HTTP 连接、却协商出其他 ALPN 协议的 TLS 流 |
 | `std::out_of_range` | 下标越界 | `index >= size()` 时调用 `runtime::context(index)` |
+| `std::length_error` | 调用方传入的大小超过文档规定的上限（从不用于对端发来的大小） | `size` 超过 `maximum` 的 `read_exact(size, maximum)` 或 `tcp::exchange`；超过 65536 的 UDP 接收容量；超过算法上限的加密输入 |
 | `std::logic_error` | 对象当前的状态不允许这次调用，或调用顺序不对 | 从上下文以外的线程发起操作；在只允许一个操作的地方发起第二个并发操作；握手之前就使用流；在正在运行的上下文中调用阻塞式客户端；嵌套调用 `pace::run` |
 | `std::overflow_error` | 一个不得回绕的计数器已经耗尽 | HPKE 上下文的序列号；内部的 64 位标识（实际上不会发生） |
 | `std::bad_alloc` | 内存分配失败 | 任何会分配内存的操作都可能抛出 |

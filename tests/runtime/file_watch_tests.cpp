@@ -135,7 +135,7 @@ TEST_CASE("closing and destroying a watch cancels pending and unstarted waits")
                         {
                             started = true;
                             auto result = co_await pace::as_result(watch->wait());
-                            require(result.error() == std::errc::operation_canceled, "pending wait canceled");
+                            require(result.error() == std::errc::operation_canceled, "pending wait cancelled");
                         }
                     );
                     while (!started)

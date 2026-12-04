@@ -27,7 +27,7 @@ extern constinit thread_local io_context* active_context;
 
 inline constexpr std::size_t dispatch_limit = 256;
 
-inline std::error_code canceled()
+inline std::error_code cancelled()
 {
     return std::make_error_code(std::errc::operation_canceled);
 }
@@ -205,7 +205,7 @@ struct io_context::cancellation_records
             // Shutdown supplies a reason only if the source has none of its own.
             if (shutdown && !error)
             {
-                error = canceled();
+                error = cancelled();
             }
             try
             {

@@ -344,7 +344,7 @@ void cancel_sleepers_out_of_order()
     constexpr int count = 97;
     const auto start = std::chrono::steady_clock::now() + 20ms;
     std::vector<int> fired;
-    int canceled = 0;
+    int cancelled = 0;
     auto sleeper = [&](int rank) -> pace::task<void>
     {
         auto timer = io.sleep_for(0ms);
@@ -358,9 +358,9 @@ void cancel_sleepers_out_of_order()
         catch (const std::system_error& e)
         {
             require(rank % 3 != 0 && e.code() == std::errc::operation_canceled, "unexpected sleep cancellation");
-            ++canceled;
+            ++cancelled;
         }
-        if (fired.size() + canceled == count)
+        if (fired.size() + cancelled == count)
         {
             io.stop();
         }
@@ -416,7 +416,7 @@ void cancellable_callback_timers()
         pace::io_context io;
         std::vector<int> order;
         const auto now = std::chrono::steady_clock::now();
-        auto canceled = io.call_at(now, [&] { order.push_back(99); });
+        auto cancelled = io.call_at(now, [&] { order.push_back(99); });
         auto first = io.call_at(now, [&] { order.push_back(1); });
         auto moved = std::move(first);
         first.cancel();
@@ -428,7 +428,7 @@ void cancellable_callback_timers()
                 io.stop();
             }
         );
-        canceled.cancel();
+        cancelled.cancel();
         io.run();
         require(order == std::vector<int>{1, 2}, "timers must fire once in deadline/registration order");
     }
@@ -488,7 +488,7 @@ void cancellable_callback_timers()
 
 pace::task<void> counted_cancellation(
     pace::io_context& io,
-    unsigned& canceled,
+    unsigned& cancelled,
     unsigned& destroyed,
     completion_signal& started
 )
@@ -511,26 +511,26 @@ pace::task<void> counted_cancellation(
     catch (const std::system_error& error)
     {
         require(error.code() == std::errc::operation_canceled, "unexpected shutdown error");
-        ++canceled;
+        ++cancelled;
     }
 }
 
 void shutdown_exactly_once()
 {
     pace::io_context io;
-    std::array<unsigned, 32> canceled{}, destroyed{};
+    std::array<unsigned, 32> cancelled{}, destroyed{};
     std::array<unsigned, 300> posted{};
     completion_signal started;
-    for (std::size_t i = 0; i < canceled.size(); ++i)
+    for (std::size_t i = 0; i < cancelled.size(); ++i)
     {
-        io.spawn(counted_cancellation(io, canceled[i], destroyed[i], started));
+        io.spawn(counted_cancellation(io, cancelled[i], destroyed[i], started));
     }
     for (auto& count : posted)
     {
         io.post([&count] { ++count; });
     }
     loop_thread runner(io);
-    started.wait_for(canceled.size());
+    started.wait_for(cancelled.size());
     thread_group stopping;
     for (unsigned i = 0; i < 3; ++i)
     {
@@ -546,9 +546,9 @@ void shutdown_exactly_once()
     }
     stopping.join();
     runner.finish();
-    for (std::size_t i = 0; i < canceled.size(); ++i)
+    for (std::size_t i = 0; i < cancelled.size(); ++i)
     {
-        require(canceled[i] == 1 && destroyed[i] == 1, "shutdown must resume and destroy each task once");
+        require(cancelled[i] == 1 && destroyed[i] == 1, "shutdown must resume and destroy each task once");
     }
     for (const auto count : posted)
     {
@@ -848,17 +848,17 @@ pace::task<void> separate_direction(pace::io_context& io, pace::native_socket_ty
     }
 }
 
-pace::task<void> canceled_ready(pace::io_context& io, pace::native_socket_type fd, unsigned& canceled)
+pace::task<void> cancelled_ready(pace::io_context& io, pace::native_socket_type fd, unsigned& cancelled)
 {
     try
     {
         co_await io.wait_ready(fd);
-        require(false, "ready wait was not canceled");
+        require(false, "ready wait was not cancelled");
     }
     catch (const std::system_error& error)
     {
         require(error.code() == std::errc::operation_canceled, "ready cancellation error");
-        ++canceled;
+        ++cancelled;
     }
     io.stop();
 }
@@ -893,11 +893,11 @@ pace::task<void> conflict_with_ready(pace::io_context& io, pace::native_socket_t
     io.cancel(fd);
 }
 
-pace::task<void> canceled_single_direction(
+pace::task<void> cancelled_single_direction(
     pace::io_context& io,
     pace::native_socket_type fd,
     bool writable,
-    unsigned& canceled
+    unsigned& cancelled
 )
 {
     try
@@ -915,7 +915,7 @@ pace::task<void> canceled_single_direction(
     catch (const std::system_error& error)
     {
         require(error.code() == std::errc::operation_canceled, "directional cancellation error");
-        ++canceled;
+        ++cancelled;
     }
     io.stop();
 }
@@ -964,30 +964,30 @@ void readiness_union_contract()
     {
         pace::io_context io;
         datagram_pair pair;
-        unsigned canceled = 0, rejected = 0;
-        io.spawn(canceled_ready(io, pair.sockets[0], canceled));
+        unsigned cancelled = 0, rejected = 0;
+        io.spawn(cancelled_ready(io, pair.sockets[0], cancelled));
         io.spawn(conflict_with_ready(io, pair.sockets[0], rejected));
         io.run();
-        require(canceled == 1 && rejected == 3, "ready cancel must resume once after rejected conflicts");
+        require(cancelled == 1 && rejected == 3, "ready cancel must resume once after rejected conflicts");
     }
     for (const bool writable : {false, true})
     {
         pace::io_context io;
         datagram_pair pair;
-        unsigned canceled = 0, rejected = 0;
-        io.spawn(canceled_single_direction(io, pair.sockets[0], writable, canceled));
+        unsigned cancelled = 0, rejected = 0;
+        io.spawn(cancelled_single_direction(io, pair.sockets[0], writable, cancelled));
         io.spawn(reject_ready_then_cancel(io, pair.sockets[0], rejected));
         io.run();
-        require(canceled == 1 && rejected == 1, "ready conflict must preserve the original awaiter");
+        require(cancelled == 1 && rejected == 1, "ready conflict must preserve the original awaiter");
     }
     {
         pace::io_context io;
         datagram_pair pair;
-        unsigned canceled = 0;
-        io.spawn(canceled_ready(io, pair.sockets[0], canceled));
+        unsigned cancelled = 0;
+        io.spawn(cancelled_ready(io, pair.sockets[0], cancelled));
         io.spawn(stop_pending_ready(io));
         io.run();
-        require(canceled == 1, "context stop must cancel a readiness union only once");
+        require(cancelled == 1, "context stop must cancel a readiness union only once");
     }
 }
 
@@ -1149,7 +1149,7 @@ pace::task<void> basics(pace::io_context& io, int& steps)
     io.stop();
 }
 
-pace::task<void> wait_for_stop(pace::io_context& io, int& canceled)
+pace::task<void> wait_for_stop(pace::io_context& io, int& cancelled)
 {
     try
     {
@@ -1158,7 +1158,7 @@ pace::task<void> wait_for_stop(pace::io_context& io, int& canceled)
     catch (const std::system_error& e)
     {
         require(e.code() == std::errc::operation_canceled, "timer cancellation");
-        ++canceled;
+        ++cancelled;
     }
 }
 
@@ -1276,7 +1276,7 @@ struct runtime_task_lifetime
 pace::task<void> runtime_waiting_peer(
     pace::io_context& context,
     std::atomic<std::size_t>& started,
-    unsigned& canceled,
+    unsigned& cancelled,
     unsigned& destroyed
 )
 {
@@ -1289,7 +1289,7 @@ pace::task<void> runtime_waiting_peer(
     catch (const std::system_error& error)
     {
         require(error.code() == std::errc::operation_canceled, "runtime peer shutdown error");
-        ++canceled;
+        ++cancelled;
     }
 }
 
@@ -1316,7 +1316,7 @@ void runtime_caller_failures()
         {
             pace::runtime rt(count);
             std::atomic<std::size_t> started{0};
-            std::vector<unsigned> canceled(count), destroyed(count);
+            std::vector<unsigned> cancelled(count), destroyed(count);
             for (std::size_t i = 0; i < count; ++i)
             {
                 if (i == failing)
@@ -1325,7 +1325,7 @@ void runtime_caller_failures()
                 }
                 else
                 {
-                    rt.context(i).spawn(runtime_waiting_peer(rt.context(i), started, canceled[i], destroyed[i]));
+                    rt.context(i).spawn(runtime_waiting_peer(rt.context(i), started, cancelled[i], destroyed[i]));
                 }
             }
             bool propagated = false;
@@ -1345,7 +1345,7 @@ void runtime_caller_failures()
                     rt.context(i).stopped() && destroyed[i] == 1,
                     "caller mode must stop, drain and destroy every context task before rethrowing"
                 );
-                require(canceled[i] == (i == failing ? 0U : 1U), "runtime failure did not cancel a peer exactly once");
+                require(cancelled[i] == (i == failing ? 0U : 1U), "runtime failure did not cancel a peer exactly once");
             }
         }
     }
@@ -1462,10 +1462,10 @@ struct pending_cleanup
     int* destroyed;
     bool* rejected;
 
-    pending_cleanup(pace::io_context& io, int& count, bool& canceled)
+    pending_cleanup(pace::io_context& io, int& count, bool& cancelled)
         : context(&io)
         , destroyed(&count)
-        , rejected(&canceled)
+        , rejected(&cancelled)
     {
     }
 
@@ -1642,7 +1642,7 @@ pace::task<void> descriptor_writer(pace::io_context& io, int fd)
     require(::write(fd, &value, sizeof(value)) == sizeof(value), "second eventfd write");
 }
 
-pace::task<void> canceled_descriptor_reader(pace::io_context& io, int fd, bool& canceled)
+pace::task<void> cancelled_descriptor_reader(pace::io_context& io, int fd, bool& cancelled)
 {
     try
     {
@@ -1650,9 +1650,9 @@ pace::task<void> canceled_descriptor_reader(pace::io_context& io, int fd, bool& 
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "descriptor cancellation must reach awaiter");
+    require(cancelled, "descriptor cancellation must reach awaiter");
     io.stop();
 }
 
@@ -1691,7 +1691,7 @@ pace::task<void> simultaneous_writer(pace::io_context& io, int fd, bool& rejecte
 }
 #endif
 
-pace::task<void> entry_background(pace::io_context& io, bool& canceled)
+pace::task<void> entry_background(pace::io_context& io, bool& cancelled)
 {
     try
     {
@@ -1703,7 +1703,7 @@ pace::task<void> entry_background(pace::io_context& io, bool& canceled)
         {
             throw;
         }
-        canceled = true;
+        cancelled = true;
     }
 }
 
@@ -1758,15 +1758,15 @@ void entry_runner_contract()
         }
     );
     require(result && *result == 42, "entry result or move-only closure lifetime lost");
-    bool canceled = false;
+    bool cancelled = false;
     pace::run(
-        [&canceled](pace::io_context& io) -> pace::task<void>
+        [&cancelled](pace::io_context& io) -> pace::task<void>
         {
-            io.spawn(entry_background(io, canceled));
+            io.spawn(entry_background(io, cancelled));
             co_await io.yield(); // Let the background root enter its timer.
         }
     );
-    require(canceled, "entry return failed to drain background cancellation");
+    require(cancelled, "entry return failed to drain background cancellation");
     bool nested_called = false;
     pace::run(
         [&](pace::io_context&) -> pace::task<void>
@@ -2026,14 +2026,14 @@ TEST_CASE("task basics and repeated yields")
 TEST_CASE("stop drains all pending timers")
 {
     pace::io_context io;
-    int canceled = 0;
+    int cancelled = 0;
     for (int i = 0; i < 100; ++i)
     {
-        io.spawn(wait_for_stop(io, canceled));
+        io.spawn(wait_for_stop(io, cancelled));
     }
     io.spawn(timer_stop(io));
     io.run();
-    require(canceled == 100, "all timers drain");
+    require(cancelled == 100, "all timers drain");
 }
 
 TEST_CASE("detached task failure reaches run")
@@ -2092,11 +2092,11 @@ TEST_CASE("runtime workers all complete")
 TEST_CASE("runtime worker failure stops peers")
 {
     pace::runtime rt(2);
-    int canceled = 0;
-    rt.context(0).spawn(wait_for_stop(rt.context(0), canceled));
+    int cancelled = 0;
+    rt.context(0).spawn(wait_for_stop(rt.context(0), cancelled));
     rt.context(1).spawn(fail());
     CHECK_THROWS_AS(rt.run(), std::runtime_error);
-    require(canceled == 1, "worker failure stops peers");
+    require(cancelled == 1, "worker failure stops peers");
 }
 
 TEST_CASE("stopped context rejects post and a second run")
@@ -2159,11 +2159,11 @@ TEST_CASE("descriptor cancellation reaches the awaiter")
 {
     pace::io_context io;
     owned_eventfd descriptor(io);
-    bool canceled = false;
-    io.spawn(canceled_descriptor_reader(io, descriptor.fd, canceled));
+    bool cancelled = false;
+    io.spawn(cancelled_descriptor_reader(io, descriptor.fd, cancelled));
     io.spawn(cancel_descriptor(io, descriptor.fd));
     io.run();
-    require(canceled, "descriptor cancel result");
+    require(cancelled, "descriptor cancel result");
 }
 
 TEST_CASE("simultaneous read and write readiness preserve both directions")

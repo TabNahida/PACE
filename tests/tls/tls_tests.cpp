@@ -301,11 +301,11 @@ pace::task<void> silent_server(pace::tcp::listener& listener)
     listener.context().stop();
 }
 
-pace::task<void> canceled_handshake(
+pace::task<void> cancelled_handshake(
     pace::io_context& io,
     const pace::tls::config& config,
     pace::tcp::endpoint endpoint,
-    bool& canceled
+    bool& cancelled
 )
 {
     pace::tls::stream socket(io, config);
@@ -315,9 +315,9 @@ pace::task<void> canceled_handshake(
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !socket.is_open(), "handshake cancellation must close and unwind");
+    require(cancelled && !socket.is_open(), "handshake cancellation must close and unwind");
 }
 
 void handshake_cancellation()
@@ -325,11 +325,11 @@ void handshake_cancellation()
     pace::io_context io;
     pace::tls::config client;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
-    bool canceled = false;
+    bool cancelled = false;
     io.spawn(silent_server(listener));
-    io.spawn(canceled_handshake(io, client, listener.local_endpoint(), canceled));
+    io.spawn(cancelled_handshake(io, client, listener.local_endpoint(), cancelled));
     io.run();
-    require(canceled, "pending handshake was not canceled");
+    require(cancelled, "pending handshake was not cancelled");
 }
 
 pace::task<void> truncated_server(pace::tcp::listener& listener, const pace::tls::config& config, finished& done)
@@ -407,7 +407,7 @@ pace::task<void> waiting_tls_server(
     pace::tcp::listener& listener,
     const pace::tls::config& config,
     pace::channel<bool>& server_ready,
-    bool& canceled
+    bool& cancelled
 )
 {
     pace::tls::stream socket(co_await listener.accept(), config);
@@ -421,9 +421,9 @@ pace::task<void> waiting_tls_server(
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !socket.is_open(), "server TLS read was not canceled");
+    require(cancelled && !socket.is_open(), "server TLS read was not cancelled");
 }
 
 pace::task<void> waiting_tls_client(
@@ -432,7 +432,7 @@ pace::task<void> waiting_tls_client(
     pace::tcp::endpoint endpoint,
     pace::channel<bool>& server_ready,
     bool& rejected,
-    bool& canceled
+    bool& cancelled
 )
 {
     pace::tls::stream socket(io, config);
@@ -446,9 +446,9 @@ pace::task<void> waiting_tls_client(
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !socket.is_open(), "client TLS read was not canceled");
+    require(cancelled && !socket.is_open(), "client TLS read was not cancelled");
 }
 
 void read_cancellation_and_serialization(const std::filesystem::path& fixtures)
@@ -463,11 +463,11 @@ void read_cancellation_and_serialization(const std::filesystem::path& fixtures)
     pace::tls::load_verify_file(client, (fixtures / "ca.pem").string());
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     pace::channel<bool> server_ready(io, 1);
-    bool server_canceled = false, client_canceled = false, rejected = false;
-    io.spawn(waiting_tls_server(listener, server, server_ready, server_canceled));
-    io.spawn(waiting_tls_client(io, client, listener.local_endpoint(), server_ready, rejected, client_canceled));
+    bool server_cancelled = false, client_cancelled = false, rejected = false;
+    io.spawn(waiting_tls_server(listener, server, server_ready, server_cancelled));
+    io.spawn(waiting_tls_client(io, client, listener.local_endpoint(), server_ready, rejected, client_cancelled));
     io.run();
-    require(server_canceled && client_canceled && rejected, "TLS active operation contract failed");
+    require(server_cancelled && client_cancelled && rejected, "TLS active operation contract failed");
 }
 
 pace::task<void> shutdown_peer(
@@ -523,16 +523,16 @@ pace::task<void> bounded_shutdown_client(
     }
     require(std::string_view(ready.data(), ready.size()) == "ready", "shutdown synchronization record mismatch");
     shutdown_started = true;
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         co_await socket.shutdown(cancel_shutdown ? 1h : 3ms);
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled == cancel_shutdown && !socket.is_open(), "bounded/canceled TLS shutdown did not close");
+    require(cancelled == cancel_shutdown && !socket.is_open(), "bounded/cancelled TLS shutdown did not close");
     finished = true;
 }
 
@@ -1829,7 +1829,7 @@ TEST_CASE("TLS handshake rejects disjoint ALPN protocols")
     rejected_handshake(certs(), "localhost", true, false, true);
 }
 
-TEST_CASE("pending TLS handshake is canceled when its context stops")
+TEST_CASE("pending TLS handshake is cancelled when its context stops")
 {
     handshake_cancellation();
 }
@@ -1839,12 +1839,12 @@ TEST_CASE("TLS reports unclean EOF as truncation after delivering authenticated 
     truncation(certs());
 }
 
-TEST_CASE("TLS reads are canceled and overlapping operations are rejected")
+TEST_CASE("TLS reads are cancelled and overlapping operations are rejected")
 {
     read_cancellation_and_serialization(certs());
 }
 
-TEST_CASE("TLS shutdown is bounded by its timeout or canceled with its context")
+TEST_CASE("TLS shutdown is bounded by its timeout or cancelled with its context")
 {
     for (const bool cancel_shutdown : {false, true})
     {

@@ -1,4 +1,4 @@
-<!-- source-hash: ecbca877ec07 -->
+<!-- source-hash: c2aed29e145e -->
 # 9. 有序关闭
 
 [English](09-graceful-shutdown.md) · [学习路线](README.zh.md) · [上一章：工作线程与线程](08-workers-and-threads.zh.md)
@@ -10,7 +10,7 @@
 #include <chrono>
 #include <iostream>
 
-pace::task<void> waiting(pace::io_context& io, bool& canceled)
+pace::task<void> waiting(pace::io_context& io, bool& cancelled)
 {
     try
     {
@@ -22,7 +22,7 @@ pace::task<void> waiting(pace::io_context& io, bool& canceled)
         {
             throw;
         }
-        canceled = true;
+        cancelled = true;
     }
 }
 
@@ -31,15 +31,15 @@ int main()
     try
     {
         pace::io_context io;
-        bool canceled = false;
+        bool cancelled = false;
         auto stop = io.call_after(std::chrono::milliseconds(10), [&io] { io.stop(); });
-        io.spawn(waiting(io, canceled));
+        io.spawn(waiting(io, cancelled));
         io.run();
-        if (!canceled)
+        if (!cancelled)
         {
             throw std::runtime_error("cancellation was not observed");
         }
-        std::cout << "Canceled and drained\n";
+        std::cout << "Cancelled and drained\n";
     }
     catch (const std::exception& error)
     {
@@ -49,7 +49,7 @@ int main()
 }
 ```
 
-预期输出 `Canceled and drained`，而不必等上一小时。定时器回调停止上下文；等待中的协程随后带着取消错误恢复，只有在它展开完毕后，`io.run()` 才返回。要把定时器句柄保存在变量中：销毁它会解除回调。`canceled` 位于任务之外，所以在取消期间它仍然存活。[第 4 章](04-tasks-and-timers.zh.md)的入口运行器在入口完成时执行的正是这种停止；手动运行的服务则自己选择停止的时机。
+预期输出 `Cancelled and drained`，而不必等上一小时。定时器回调停止上下文；等待中的协程随后带着取消错误恢复，只有在它展开完毕后，`io.run()` 才返回。要把定时器句柄保存在变量中：销毁它会解除回调。`cancelled` 位于任务之外，所以在取消期间它仍然存活。[第 4 章](04-tasks-and-timers.zh.md)的入口运行器在入口完成时执行的正是这种停止；手动运行的服务则自己选择停止的时机。
 
 配套程序 [`tutorial_shutdown.cpp`](../../examples/tutorial_shutdown.cpp) 做同样的事，由另一个任务在 5 ms 后停止上下文。`xmake run tutorial_shutdown` 检查取消已被观察到，并且协程中的局部 RAII 守卫在 `run()` 返回之前已经执行，然后输出 `Cancellation observed; coroutine resources released`。
 

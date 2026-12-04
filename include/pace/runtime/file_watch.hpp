@@ -20,7 +20,7 @@ public:
     file_watch(const file_watch&) = delete;
     file_watch& operator=(const file_watch&) = delete;
 
-    /// One wait at a time on the owning context. Canceling a wait leaves the subscription active.
+    /// One wait at a time on the owning context. Cancelling a wait leaves the subscription active.
     task<void> wait();
     /// Idempotent. Wakes a pending wait with operation_canceled. Close/destroy on the owner or while idle.
     void close() noexcept;

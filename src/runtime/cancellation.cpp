@@ -109,7 +109,7 @@ cancellation_registration::cancellation_registration(const cancellation_token& t
             return;
         }
     }
-    impl_->invoke(); // An already-canceled source notifies before registration returns.
+    impl_->invoke(); // An already-cancelled source notifies before registration returns.
 }
 
 cancellation_registration::~cancellation_registration()

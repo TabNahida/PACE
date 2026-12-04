@@ -523,7 +523,7 @@ struct test_signal
 struct delayed_handler
 {
     test_signal entered, release, completed;
-    bool started = false, finished = false, canceled = false;
+    bool started = false, finished = false, cancelled = false;
 
     explicit delayed_handler(pace::io_context& io)
         : entered(io)
@@ -546,7 +546,7 @@ struct delayed_handler
             }
             catch (const std::system_error& error)
             {
-                canceled = error.code() == std::errc::operation_canceled;
+                cancelled = error.code() == std::errc::operation_canceled;
                 throw;
             }
         }
@@ -624,7 +624,7 @@ pace::task<void> delayed_peer(
         controls.front().finish_write();
     }
     co_await ended.wait();
-    require(!handler.finished && handler.canceled, "HTTP3 connection must join its cancelled handler");
+    require(!handler.finished && handler.cancelled, "HTTP3 connection must join its cancelled handler");
     require(critical_closed == (mode == 1), "HTTP3 critical-stream closure was not observed");
     handler.release.set();
     co_await test.io.yield();
@@ -645,7 +645,7 @@ void delayed_streams(const std::filesystem::path& certs)
         test.io.spawn(delayed_server(test, handler, ended, critical_closed, mode));
         test.io.spawn(delayed_peer(test, handler, ended, critical_closed, mode));
         test.io.run();
-        require(ended.ready && handler.canceled && !handler.finished, "delayed HTTP3 stream incomplete");
+        require(ended.ready && handler.cancelled && !handler.finished, "delayed HTTP3 stream incomplete");
     }
 }
 

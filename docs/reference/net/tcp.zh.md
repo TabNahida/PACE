@@ -1,4 +1,4 @@
-<!-- source-hash: 3d2b8e9b3944 -->
+<!-- source-hash: 12587d651967 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)

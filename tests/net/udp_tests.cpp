@@ -56,16 +56,16 @@ pace::task<void> owned_packets(pace::io_context& io)
         require(rejected, "owned receive invalid allocation bound");
     }
     auto timeout = io.call_after(1ms, [&] { receiver.close(); });
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         (void)co_await receiver.receive();
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "owned receive lost cancellation");
+    require(cancelled, "owned receive lost cancellation");
     io.stop();
 }
 
@@ -448,7 +448,7 @@ pace::task<void> ipv6_validation(pace::io_context& io)
     io.stop();
 }
 
-pace::task<void> receive_wait(pace::udp::socket& socket, bool& canceled)
+pace::task<void> receive_wait(pace::udp::socket& socket, bool& cancelled)
 {
     std::array<char, 1> buffer{};
     try
@@ -457,7 +457,7 @@ pace::task<void> receive_wait(pace::udp::socket& socket, bool& canceled)
     }
     catch (const std::system_error& e)
     {
-        canceled = e.code() == std::errc::operation_canceled;
+        cancelled = e.code() == std::errc::operation_canceled;
     }
 }
 
@@ -571,11 +571,11 @@ TEST_CASE("UDP receive cancellation and duplicate receive")
             CAPTURE(close);
             pace::io_context io;
             pace::udp::socket socket(io, {address, 0});
-            bool canceled = false, duplicate = false;
-            io.spawn(receive_wait(socket, canceled));
+            bool cancelled = false, duplicate = false;
+            io.spawn(receive_wait(socket, cancelled));
             io.spawn(cancel_wait(socket, close, duplicate));
             run(io);
-            CHECK(canceled);
+            CHECK(cancelled);
             CHECK(duplicate);
         }
     }
@@ -665,8 +665,8 @@ TEST_CASE("UDP result overloads distinguish empty and truncated datagrams from e
                 "UDP truncation result"
             );
             auto closer = io.call_after(5ms, [&] { receiver.close(); });
-            auto canceled = co_await receiver.receive_from(as_result, byte);
-            require(!canceled && canceled.error() == std::errc::operation_canceled, "suspended UDP receive result");
+            auto cancelled = co_await receiver.receive_from(as_result, byte);
+            require(!cancelled && cancelled.error() == std::errc::operation_canceled, "suspended UDP receive result");
             auto closed = co_await receiver.receive_from(as_result, byte);
             require(!closed && closed.error() == std::errc::bad_file_descriptor, "closed UDP receive result");
         }

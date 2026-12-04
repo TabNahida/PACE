@@ -32,7 +32,7 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     check_affinity(&context);
     if (context.stopped())
     {
-        result = {.error = canceled()};
+        result = {.error = cancelled()};
         return false;
     }
 
@@ -61,9 +61,9 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
 
 void socket_io::cancel(std::error_code error) noexcept
 {
-    if (pending && !canceled_with)
+    if (pending && !cancelled_with)
     {
-        canceled_with = error;
+        cancelled_with = error;
         context.impl_->poller.cancel(*this);
     }
 }
@@ -77,13 +77,13 @@ void socket_io::complete(socket_io_result outcome) noexcept
     pending = false;
     registration.cancel();
 
-    if (canceled_with)
+    if (cancelled_with)
     {
         if (opcode == socket_opcode::accept && !outcome.error && outcome.supported)
         {
             close_native_socket(outcome.value);
         }
-        outcome = {.error = canceled_with};
+        outcome = {.error = cancelled_with};
     }
     if (closing && !state.socket_operations.contains(fd))
     {
@@ -137,7 +137,7 @@ bool io_context::io_awaiter::await_ready() noexcept
 {
     if (context.stopped())
     {
-        error = canceled();
+        error = cancelled();
         return true;
     }
     return false;
@@ -153,7 +153,7 @@ std::error_code io_context::io_awaiter::resume_error() noexcept
             return reason;
         }
     }
-    return !error && context.stopped() ? canceled() : error;
+    return !error && context.stopped() ? cancelled() : error;
 }
 
 void io_context::io_awaiter::await_resume()
@@ -170,7 +170,7 @@ bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
     check_affinity(this);
     if (stopped())
     {
-        operation.error = canceled();
+        operation.error = cancelled();
         return false;
     }
     if (operation.fd == invalid_socket)
@@ -247,7 +247,7 @@ void io_context::cancel(native_socket_type fd) noexcept
         const auto [first, last] = p.socket_operations.equal_range(fd);
         for (auto it = first; it != last; ++it)
         {
-            it->second->cancel(canceled());
+            it->second->cancel(cancelled());
         }
     }
     const auto it = p.tokens.find(fd);
@@ -257,8 +257,8 @@ void io_context::cancel(native_socket_type fd) noexcept
     }
     auto& state = *p.find_descriptor(it->second);
     p.poller.remove(fd);
-    p.finish(state, state.reader, canceled());
-    p.finish(state, state.writer, canceled());
+    p.finish(state, state.reader, cancelled());
+    p.finish(state, state.writer, cancelled());
     p.erase_descriptor(it->second);
     p.tokens.erase(it);
 }
@@ -277,7 +277,7 @@ bool io_context::handle_awaiter::await_ready() noexcept
 {
     if (context.stopped())
     {
-        error = canceled();
+        error = cancelled();
         return true;
     }
     return false;
@@ -296,7 +296,7 @@ void io_context::handle_awaiter::await_resume()
     }
     if (context.stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
 }
 
@@ -360,7 +360,7 @@ bool io_context::arm(handle_awaiter& operation, std::coroutine_handle<> handle)
     check_affinity(this);
     if (stopped())
     {
-        operation.error = canceled();
+        operation.error = cancelled();
         return false;
     }
     if (!operation.object || operation.object == INVALID_HANDLE_VALUE)

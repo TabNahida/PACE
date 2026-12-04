@@ -143,7 +143,7 @@ struct stream::implementation
         if (socket)
         {
             // Established TLS may cancel a parked read and continue using the stream.
-            // A readiness wait leaves the next TLS record queued when it is canceled.
+            // A readiness wait leaves the next TLS record queued when it is cancelled.
             if (waiting_for_input)
             {
                 *waiting_for_input = true;
@@ -890,7 +890,7 @@ task<std::optional<std::vector<std::byte>>> stream::read_record()
     }
     catch (const std::system_error& error)
     {
-        // As in read_some, a read canceled while parked on transport input leaves the stream usable.
+        // As in read_some, a read cancelled while parked on transport input leaves the stream usable.
         if (!waiting_for_input || !is_open() || context().stopped() || error.code() != std::errc::operation_canceled)
         {
             close();

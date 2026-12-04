@@ -49,7 +49,7 @@ namespace
 {
 using pace::test::require;
 
-bool canceled(const std::system_error& error)
+bool is_cancelled(const std::system_error& error)
 {
     return error.code() == std::errc::operation_canceled;
 }
@@ -182,7 +182,7 @@ pace::task<void> pipe_readiness()
                     }
                     catch (const std::system_error& error)
                     {
-                        co_return canceled(error);
+                        co_return is_cancelled(error);
                     }
                     co_return false;
                 }
@@ -788,7 +788,7 @@ pace::task<void> event_waits()
                     }
                     catch (const std::system_error& error)
                     {
-                        co_return canceled(error);
+                        co_return is_cancelled(error);
                     }
                     co_return false;
                 }
@@ -864,7 +864,7 @@ TEST_CASE("stopping the context cancels a pending handle wait")
             }
             catch (const std::system_error& error)
             {
-                result = canceled(error);
+                result = is_cancelled(error);
             }
         }(io, never.value, waiting, cancelled)
     );

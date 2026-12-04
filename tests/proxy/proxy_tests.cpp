@@ -1491,9 +1491,9 @@ TEST_CASE("cancelling TLS over SOCKS preserves ciphertext already arriving on io
                 auto timer = io.call_after(5ms, [&] { deliver_bytes.request_cancellation(); });
                 std::array<std::byte, 128> bytes{};
                 const auto read = [&] { return client.read_some(bytes); };
-                auto canceled = co_await as_result(with_cancellation(stop_read.token(), read));
-                REQUIRE_FALSE(canceled);
-                CHECK(canceled.error() == std::errc::operation_canceled);
+                auto cancelled = co_await as_result(with_cancellation(stop_read.token(), read));
+                REQUIRE_FALSE(cancelled);
+                CHECK(cancelled.error() == std::errc::operation_canceled);
                 REQUIRE(client.is_open());
                 CHECK(text_of(co_await pace::read_exact(client, 24)) == "first application record");
                 co_await finished.send(true);

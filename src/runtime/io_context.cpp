@@ -193,7 +193,7 @@ std::shared_ptr<void> io_context::local_state(
     }
     if (stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
     auto it = impl_->services.find(key.get());
     if (it != impl_->services.end())
@@ -215,7 +215,7 @@ void* io_context::find_local_state(const void* key)
     check_affinity(this);
     if (stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
     const auto it = impl_->services.find(key);
     return it == impl_->services.end() ? nullptr : it->second.value.get();
@@ -228,7 +228,7 @@ void io_context::spawn(task<void> work)
     {
         if (stopped())
         {
-            throw std::system_error(canceled());
+            throw std::system_error(cancelled());
         }
         p.adopt_root(*this, work);
         return;
@@ -238,7 +238,7 @@ void io_context::spawn(task<void> work)
         std::scoped_lock lock(p.inbox_mutex);
         if (stopped())
         {
-            throw std::system_error(canceled());
+            throw std::system_error(cancelled());
         }
         p.incoming_tasks.push_back(std::move(work));
         notify = p.mark_inbox();
@@ -260,7 +260,7 @@ void io_context::post(unique_function<void()> work)
     {
         if (stopped())
         {
-            throw std::system_error(canceled());
+            throw std::system_error(cancelled());
         }
         p.posts.push_back(std::move(work));
         return;
@@ -270,7 +270,7 @@ void io_context::post(unique_function<void()> work)
         std::scoped_lock lock(p.inbox_mutex);
         if (stopped())
         {
-            throw std::system_error(canceled());
+            throw std::system_error(cancelled());
         }
         p.incoming_posts.push_back(std::move(work));
         notify = p.mark_inbox();
@@ -300,7 +300,7 @@ void io_context::yield_awaiter::await_resume()
     token.throw_if_cancelled();
     if (context.stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
 }
 
@@ -378,7 +378,7 @@ void io_context::implementation::drain_sockets() noexcept
     poller.start_drain();
     for (const auto& entry : socket_operations)
     {
-        entry.second->cancel(canceled());
+        entry.second->cancel(cancelled());
     }
     std::array<poll_event, 256> events{};
     try

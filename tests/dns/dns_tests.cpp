@@ -475,7 +475,7 @@ pace::task<void> checks(
     io.stop();
 }
 
-pace::task<void> pending(pace::task<pace::dns::resolution> lookup, bool& canceled)
+pace::task<void> pending(pace::task<pace::dns::resolution> lookup, bool& cancelled)
 {
     try
     {
@@ -483,14 +483,14 @@ pace::task<void> pending(pace::task<pace::dns::resolution> lookup, bool& cancele
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
 }
 
 pace::task<void> cancel_lookup(
     pace::io_context& io,
     std::unique_ptr<pace::dns::resolver>& resolver,
-    bool& canceled,
+    bool& cancelled,
     unsigned mode
 )
 {
@@ -512,7 +512,7 @@ pace::task<void> cancel_lookup(
         io.stop();
         co_return;
     }
-    require(canceled && !io.stopped(), "DNS cancel/destruction did not isolate query");
+    require(cancelled && !io.stopped(), "DNS cancel/destruction did not isolate query");
     if (resolver)
     {
         require(
@@ -520,7 +520,7 @@ pace::task<void> cancel_lookup(
             "reuse after cancel"
         );
     }
-    // Let canceled readiness tasks and the detached bounded timer finish.
+    // Let cancelled readiness tasks and the detached bounded timer finish.
     co_await io.sleep_for(120ms);
     io.stop();
 }
@@ -531,17 +531,17 @@ void cancellation(unsigned mode)
     pace::udp::socket server(io, {"127.0.0.1", 0});
     unsigned queries = 0;
     auto resolver = std::make_unique<pace::dns::resolver>(io, configuration(server));
-    bool canceled = false;
+    bool cancelled = false;
     io.spawn(nameserver(server, queries));
-    io.spawn(pending(resolver->resolve("silent.pace.test", pace::dns::family::ipv4), canceled));
-    io.spawn(cancel_lookup(io, resolver, canceled, mode));
+    io.spawn(pending(resolver->resolve("silent.pace.test", pace::dns::family::ipv4), cancelled));
+    io.spawn(cancel_lookup(io, resolver, cancelled, mode));
     io.run();
-    require(canceled, "DNS cancellation failed");
+    require(cancelled, "DNS cancellation failed");
 }
 
-pace::task<void> expired_owner(pace::io_context& io, pace::task<pace::dns::resolution> work, bool& canceled)
+pace::task<void> expired_owner(pace::io_context& io, pace::task<pace::dns::resolution> work, bool& cancelled)
 {
-    co_await pending(std::move(work), canceled);
+    co_await pending(std::move(work), cancelled);
     io.stop();
 }
 
@@ -549,7 +549,7 @@ pace::task<void> reentrant_lookup(
     pace::io_context& io,
     std::unique_ptr<pace::dns::resolver>& resolver,
     bool destroy,
-    bool& canceled,
+    bool& cancelled,
     bool& completed
 )
 {
@@ -559,9 +559,9 @@ pace::task<void> reentrant_lookup(
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "reentrant lookup cancellation");
+    require(cancelled, "reentrant lookup cancellation");
     // cancel() resumes this continuation synchronously. Exercise both deletion
     // of its resolver and replacing the active query before cancel() returns.
     if (destroy)
@@ -586,13 +586,13 @@ pace::task<void> reentrant_lookup(
 pace::task<void> reentrant_cancel(
     pace::io_context& io,
     std::unique_ptr<pace::dns::resolver>& resolver,
-    bool& canceled,
+    bool& cancelled,
     bool& returned
 )
 {
     co_await io.yield();
     resolver->cancel();
-    require(canceled, "cancel did not resume the lookup");
+    require(cancelled, "cancel did not resume the lookup");
     returned = true;
 }
 
@@ -602,10 +602,10 @@ void reentrant_cancellation(bool destroy)
     pace::udp::socket server(io, {"127.0.0.1", 0});
     unsigned queries = 0;
     auto resolver = std::make_unique<pace::dns::resolver>(io, configuration(server));
-    bool canceled = false, completed = false, returned = false;
+    bool cancelled = false, completed = false, returned = false;
     io.spawn(nameserver(server, queries));
-    io.spawn(reentrant_lookup(io, resolver, destroy, canceled, completed));
-    io.spawn(reentrant_cancel(io, resolver, canceled, returned));
+    io.spawn(reentrant_lookup(io, resolver, destroy, cancelled, completed));
+    io.spawn(reentrant_cancel(io, resolver, cancelled, returned));
     io.run();
     require(completed && returned, "reentrant cancellation incomplete");
     if (!destroy)
@@ -631,7 +631,7 @@ pace::task<void> cancel_tcp_lookup(
     pace::dns::resolver& resolver,
     bool& accepted,
     bool& closed,
-    bool& canceled
+    bool& cancelled
 )
 {
     while (!accepted)
@@ -639,21 +639,21 @@ pace::task<void> cancel_tcp_lookup(
         co_await io.sleep_for(1ms);
     }
     resolver.cancel();
-    require(canceled, "TCP fallback cancellation");
+    require(cancelled, "TCP fallback cancellation");
     const auto deadline = std::chrono::steady_clock::now() + 200ms;
     while (!closed && std::chrono::steady_clock::now() < deadline)
     {
         co_await io.sleep_for(1ms);
     }
-    require(closed, "canceled TCP fallback retained its socket");
-    // A reused descriptor must not be affected by stale canceled watchers.
+    require(closed, "cancelled TCP fallback retained its socket");
+    // A reused descriptor must not be affected by stale cancelled watchers.
     require(
         contains(
             co_await resolver.resolve("address.pace.test", pace::dns::family::ipv4),
             pace::dns::family::ipv4,
             "192.0.2.42"
         ),
-        "reuse after canceled TCP fallback"
+        "reuse after cancelled TCP fallback"
     );
     io.stop();
 }
@@ -664,13 +664,13 @@ void tcp_cancellation()
     auto [listener, server] = bind_nameservers(io);
     unsigned queries = 0;
     pace::dns::resolver resolver(io, configuration(server));
-    bool accepted = false, closed = false, canceled = false;
+    bool accepted = false, closed = false, cancelled = false;
     io.spawn(nameserver(server, queries));
     io.spawn(stalled_tcp_nameserver(listener, accepted, closed));
-    io.spawn(pending(resolver.resolve("tcp.pace.test", pace::dns::family::ipv4), canceled));
-    io.spawn(cancel_tcp_lookup(io, resolver, accepted, closed, canceled));
+    io.spawn(pending(resolver.resolve("tcp.pace.test", pace::dns::family::ipv4), cancelled));
+    io.spawn(cancel_tcp_lookup(io, resolver, accepted, closed, cancelled));
     io.run();
-    require(accepted && closed && canceled, "TCP fallback cancellation incomplete");
+    require(accepted && closed && cancelled, "TCP fallback cancellation incomplete");
 }
 } // namespace
 
@@ -848,7 +848,7 @@ TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
     io.run();
 }
 
-TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
+TEST_CASE("A cancelled TCP transaction reserves its ID until the late reply")
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
@@ -856,7 +856,7 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
     pace::cancellation_source cancel;
     const auto endpoint = listener.local_endpoint();
     auto question = pace::dns::wire::encode("duplicate.test", pace::dns::record_type::a, false);
-    bool sent = false, canceled = false;
+    bool sent = false, cancelled = false;
     auto read_frame = [](pace::tcp::stream& stream) -> pace::task<std::string>
     {
         auto prefix = text_of(co_await stream.read_exact(2));
@@ -870,12 +870,12 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
         auto second = co_await read_frame(stream);
         require(get16(first, 0) != get16(second, 0), "pipeline reused an outstanding ID");
         cancel.request_cancellation();
-        while (!canceled)
+        while (!cancelled)
         {
             co_await io.sleep_for(1ms);
         }
         auto third = co_await read_frame(stream);
-        require(get16(first, 0) != get16(third, 0), "pipeline reused the canceled ID");
+        require(get16(first, 0) != get16(third, 0), "pipeline reused the cancelled ID");
         std::string frames;
         for (const auto* query : {&first, &third, &second})
         {
@@ -895,7 +895,7 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
         }
         catch (const std::system_error& e)
         {
-            canceled = e.code() == std::errc::operation_canceled;
+            cancelled = e.code() == std::errc::operation_canceled;
         }
     };
     auto client = [&]() -> pace::task<void>
@@ -909,7 +909,7 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
                     co_await io.sleep_for(1ms);
                 }
                 auto second = group.spawn(pool.exchange(endpoint, question, false, 1s));
-                while (!canceled)
+                while (!cancelled)
                 {
                     co_await io.sleep_for(1ms);
                 }
@@ -1408,7 +1408,7 @@ TEST_CASE("NXDOMAIN after a CNAME belongs to the terminal name")
     io.run();
 }
 
-TEST_CASE("Canceling the first resolver leaves a joined lookup alive")
+TEST_CASE("Cancelling the first resolver leaves a joined lookup alive")
 {
     pace::io_context io;
     pace::udp::socket server(io, {"127.0.0.1", 0});
@@ -1416,12 +1416,12 @@ TEST_CASE("Canceling the first resolver leaves a joined lookup alive")
     bypass.max_ttl = 0s;
     pace::dns::resolver first(io, bypass), second(io, configuration(server));
     unsigned queries = 0;
-    bool canceled = false;
+    bool cancelled = false;
     auto peer = [&]() -> pace::task<void>
     {
         auto packet = co_await server.receive(1232);
         ++queries;
-        while (!canceled)
+        while (!cancelled)
         {
             co_await io.sleep_for(1ms);
         }
@@ -1437,14 +1437,14 @@ TEST_CASE("Canceling the first resolver leaves a joined lookup alive")
             [&](pace::task_group& group) -> pace::task<void>
             {
                 auto leader =
-                    group.spawn(pending(first.resolve("shared.pace.test.", pace::dns::family::ipv4), canceled));
+                    group.spawn(pending(first.resolve("shared.pace.test.", pace::dns::family::ipv4), cancelled));
                 while (!queries)
                 {
                     co_await io.sleep_for(1ms);
                 }
                 auto timer = io.call_after(15ms, [&] { first.cancel(); });
                 auto answer = co_await second.query("shared.pace.test.", pace::dns::record_type::a);
-                require(canceled && queries == 1 && answer.records.size() == 1, "leader canceled another subscriber");
+                require(cancelled && queries == 1 && answer.records.size() == 1, "leader cancelled another subscriber");
                 co_await std::move(leader);
             }
         );
@@ -1521,7 +1521,7 @@ TEST_CASE("A subscriber deadline leaves a shared runtime query alive")
     workers.run();
 }
 
-TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canceled losers")
+TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins cancelled losers")
 {
     pace::io_context io;
     pace::udp::socket server(io, {"127.0.0.1", 0});
@@ -1553,7 +1553,7 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
     };
     std::vector<std::string> attempts;
     std::vector<std::chrono::steady_clock::time_point> starts;
-    unsigned canceled = 0;
+    unsigned cancelled = 0;
     auto dial = [&](std::string address) -> pace::task<std::string>
     {
         attempts.push_back(address);
@@ -1568,7 +1568,7 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
             {
                 if (e.code() == std::errc::operation_canceled)
                 {
-                    ++canceled;
+                    ++cancelled;
                 }
                 throw;
             }
@@ -1599,7 +1599,7 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
             starts[1] - starts[0] >= 240ms && starts[2] - starts[1] >= 240ms,
             "pending connections were not staggered"
         );
-        require(canceled == 2 && winner == attempts.back(), "race returned before both losers were canceled");
+        require(cancelled == 2 && winner == attempts.back(), "race returned before both losers were cancelled");
         io.stop();
     };
     io.spawn(peer());
@@ -1660,7 +1660,7 @@ TEST_CASE("Happy Eyeballs gives pending AAAA a resolution delay before dialing I
     io.run();
 }
 
-TEST_CASE("DNS lookup is canceled by cancel, resolver destruction or context stop")
+TEST_CASE("DNS lookup is cancelled by cancel, resolver destruction or context stop")
 {
     for (unsigned mode = 0; mode < 3; ++mode)
     {
@@ -1669,33 +1669,33 @@ TEST_CASE("DNS lookup is canceled by cancel, resolver destruction or context sto
     }
 }
 
-TEST_CASE("canceled DNS continuation can start a new lookup on its resolver")
+TEST_CASE("cancelled DNS continuation can start a new lookup on its resolver")
 {
     reentrant_cancellation(false);
 }
 
-TEST_CASE("canceled DNS continuation can destroy its resolver")
+TEST_CASE("cancelled DNS continuation can destroy its resolver")
 {
     reentrant_cancellation(true);
 }
 
-TEST_CASE("canceling a DNS TCP fallback closes its socket and keeps the resolver usable")
+TEST_CASE("cancelling a DNS TCP fallback closes its socket and keeps the resolver usable")
 {
     tcp_cancellation();
 }
 
-TEST_CASE("lazy DNS lookup is canceled when its resolver was destroyed first")
+TEST_CASE("lazy DNS lookup is cancelled when its resolver was destroyed first")
 {
     pace::io_context io;
-    bool canceled = false;
+    bool cancelled = false;
     pace::task<pace::dns::resolution> work;
     {
         pace::dns::resolver resolver(io);
         work = resolver.resolve("127.0.0.1");
     }
-    io.spawn(expired_owner(io, std::move(work), canceled));
+    io.spawn(expired_owner(io, std::move(work), cancelled));
     io.run();
-    require(canceled, "lazy destroyed resolver");
+    require(cancelled, "lazy destroyed resolver");
 }
 
 TEST_CASE("DNS search configuration honors ndots, limits and absolute names")
@@ -2659,7 +2659,7 @@ TEST_CASE("A queued TCP cancellation skips the frame and releases its transactio
             questions.push_back(name);
             if (name == "dropped.test")
             {
-                continue; // Never acknowledge the canceled ID.
+                continue; // Never acknowledge the cancelled ID.
             }
             if (name == "replacement.test")
             {
@@ -3064,16 +3064,16 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
     enum class outcome
     {
         plaintext,
-        canceled,
+        cancelled,
         malformed
     };
     auto expected = outcome::plaintext;
     SUBCASE("stalled TLS handshake leaves time for plaintext on a separate port")
     {
     }
-    SUBCASE("canceling a handshake sends no plaintext")
+    SUBCASE("cancelling a handshake sends no plaintext")
     {
-        expected = outcome::canceled;
+        expected = outcome::cancelled;
     }
     SUBCASE("an invalid DNS response after handshake sends no plaintext")
     {
@@ -3120,7 +3120,7 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
         pace::dns::resolver resolver(io, std::move(options));
         try
         {
-            const auto budget = expected == outcome::canceled ? 50ms : 2s;
+            const auto budget = expected == outcome::cancelled ? 50ms : 2s;
             (void)co_await pace::with_deadline(
                 pace::deadline::after(budget),
                 resolver.query("address.pace.test.", pace::dns::record_type::a)
@@ -3130,7 +3130,7 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
         catch (const std::system_error& e)
         {
             require(
-                (expected == outcome::canceled && e.code() == std::errc::timed_out)
+                (expected == outcome::cancelled && e.code() == std::errc::timed_out)
                     || (expected == outcome::malformed && e.code() == pace::dns::errc::bad_response),
                 "unexpected DoT failure"
             );

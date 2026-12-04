@@ -10,7 +10,7 @@ Before writing a long-running server, try a small cancellation experiment. Save 
 #include <chrono>
 #include <iostream>
 
-pace::task<void> waiting(pace::io_context& io, bool& canceled)
+pace::task<void> waiting(pace::io_context& io, bool& cancelled)
 {
     try
     {
@@ -22,7 +22,7 @@ pace::task<void> waiting(pace::io_context& io, bool& canceled)
         {
             throw;
         }
-        canceled = true;
+        cancelled = true;
     }
 }
 
@@ -31,15 +31,15 @@ int main()
     try
     {
         pace::io_context io;
-        bool canceled = false;
+        bool cancelled = false;
         auto stop = io.call_after(std::chrono::milliseconds(10), [&io] { io.stop(); });
-        io.spawn(waiting(io, canceled));
+        io.spawn(waiting(io, cancelled));
         io.run();
-        if (!canceled)
+        if (!cancelled)
         {
             throw std::runtime_error("cancellation was not observed");
         }
-        std::cout << "Canceled and drained\n";
+        std::cout << "Cancelled and drained\n";
     }
     catch (const std::exception& error)
     {
@@ -49,9 +49,9 @@ int main()
 }
 ```
 
-Expect `Canceled and drained` without waiting an hour. The timer callback stops the context; the waiting coroutine
+Expect `Cancelled and drained` without waiting an hour. The timer callback stops the context; the waiting coroutine
 then resumes with a cancellation error, and only after it has unwound does `io.run()` return. Keep the timer handle
-in a variable: destroying it disarms the callback. `canceled` lives outside the task so that it is still alive
+in a variable: destroying it disarms the callback. `cancelled` lives outside the task so that it is still alive
 during cancellation. The entry runner from [chapter 4](04-tasks-and-timers.md) performs this same stop when its entry
 completes; a service you run by hand chooses the moment itself.
 

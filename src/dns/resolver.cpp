@@ -161,7 +161,7 @@ struct pending
 {
     cancellation_source source;
     std::coroutine_handle<> waiter{};
-    bool canceled = false;
+    bool cancelled = false;
 
     void wake()
     {
@@ -173,7 +173,7 @@ struct pending
 
     void cancel()
     {
-        canceled = true;
+        cancelled = true;
         source.request_cancellation();
         wake();
     }
@@ -191,7 +191,7 @@ struct completion : pending
 
         bool await_ready() const noexcept
         {
-            return owner.canceled || owner.value || owner.failure;
+            return owner.cancelled || owner.value || owner.failure;
         }
 
         void await_suspend(std::coroutine_handle<> h) const noexcept
@@ -427,7 +427,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
             throw;
         }
         co_await typename completion<T>::wait{*op};
-        if (op->canceled)
+        if (op->cancelled)
         {
             throw std::system_error(std::make_error_code(std::errc::operation_canceled));
         }

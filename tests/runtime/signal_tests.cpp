@@ -25,7 +25,7 @@ namespace
 using pace::process_signal;
 using pace::test::require;
 
-bool canceled(const std::system_error& error)
+bool is_cancelled(const std::system_error& error)
 {
     return error.code() == std::errc::operation_canceled;
 }
@@ -180,7 +180,7 @@ pace::task<void> cancellation_and_stop()
                     }
                     catch (const std::system_error& error)
                     {
-                        co_return canceled(error);
+                        co_return is_cancelled(error);
                     }
                     co_return false;
                 }
@@ -215,7 +215,7 @@ pace::task<void> graceful_shutdown(bool& stopped_serving)
                     }
                     catch (const std::system_error& error)
                     {
-                        stopped_serving = canceled(error);
+                        stopped_serving = is_cancelled(error);
                         throw;
                     }
                 }
@@ -275,7 +275,7 @@ TEST_CASE("stopping the context cancels a pending signal wait")
             }
             catch (const std::system_error& error)
             {
-                result = canceled(error);
+                result = is_cancelled(error);
             }
         }(set, waiting, cancelled)
     );

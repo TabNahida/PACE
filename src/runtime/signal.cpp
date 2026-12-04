@@ -249,7 +249,7 @@ void unsubscribe(std::size_t index) noexcept
 }
 #endif
 
-std::error_code canceled() noexcept
+std::error_code cancelled() noexcept
 {
     return std::make_error_code(std::errc::operation_canceled);
 }
@@ -477,7 +477,7 @@ bool signal_set::awaiter::await_ready()
 {
     if (set.io_.stopped())
     {
-        error = canceled();
+        error = cancelled();
         return true;
     }
     return set.take(value);
@@ -496,7 +496,7 @@ process_signal signal_set::awaiter::await_resume()
     }
     if (set.io_.stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
     return value;
 }
@@ -585,7 +585,7 @@ bool signal_set::arm(awaiter& operation, std::coroutine_handle<> handle)
 {
     if (io_.stopped())
     {
-        operation.error = canceled();
+        operation.error = cancelled();
         return false;
     }
     if (io_context::current() != &io_)

@@ -155,7 +155,7 @@ TEST_CASE("poller survives queue pressure, cancellation and descriptor reuse")
         const auto count = poller.wait(events, 100);
         for (std::size_t n = 0; n < count; ++n)
         {
-            require(events[n].token >= 1001 && events[n].token < 1513, "stale canceled subscription escaped");
+            require(events[n].token >= 1001 && events[n].token < 1513, "stale cancelled subscription escaped");
             if (seen.insert(events[n].token).second)
             {
                 drain(sockets[events[n].token - 1001].native_handle());
@@ -306,7 +306,7 @@ TEST_CASE(
                 .prefetch = true
             };
             auto result = co_await operation;
-            require(result.error == std::errc::operation_canceled, "pending receive was canceled by close");
+            require(result.error == std::errc::operation_canceled, "pending receive was cancelled by close");
         }
     );
 }

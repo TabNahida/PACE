@@ -440,7 +440,7 @@ For persistent connections, other framing (delimiters, length prefixes) or reusa
 | EOF inside `read_exact` / `exchange` | `std::system_error` (`connection_reset`) |
 | `read_exact` / `exchange` size above `maximum` | `std::length_error` |
 | Operation on a closed stream or listener | `std::system_error` (`bad_file_descriptor`) |
-| Context stopped, stream closed during the wait, or task canceled | `std::system_error` (`operation_canceled`) |
+| Context stopped, stream closed during the wait, or task cancelled | `std::system_error` (`operation_canceled`) |
 | Deadline of the awaiting task, or `exchange` budget, expired | `std::system_error` (`timed_out`) |
 | `remote_endpoint()` while a PROXY header is pending | `std::logic_error` |
 | Non-positive `socket_options` duration or count | `std::invalid_argument` |

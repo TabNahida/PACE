@@ -9,7 +9,7 @@ void io_context::implementation::cancel_all(bool running_on_owner)
     notify_shutdown();
     for (const auto& entry : socket_operations)
     {
-        entry.second->cancel(canceled());
+        entry.second->cancel(cancelled());
     }
     for (auto& state : descriptors)
     {
@@ -20,8 +20,8 @@ void io_context::implementation::cancel_all(bool running_on_owner)
         poller.remove(state.fd);
         if (running_on_owner)
         {
-            finish(state, state.reader, canceled());
-            finish(state, state.writer, canceled());
+            finish(state, state.reader, cancelled());
+            finish(state, state.writer, cancelled());
         }
     }
     descriptors.clear();
@@ -32,14 +32,14 @@ void io_context::implementation::cancel_all(bool running_on_owner)
 #ifdef _WIN32
     while (!handle_waits.empty())
     {
-        cancel_handle_wait(*handle_waits.begin()->second, canceled(), running_on_owner);
+        cancel_handle_wait(*handle_waits.begin()->second, cancelled(), running_on_owner);
     }
 #endif
     while (!timers.empty())
     {
         auto* timer = timers.top();
         timers.pop();
-        timer->error = canceled();
+        timer->error = cancelled();
         if (running_on_owner)
         {
             ready.push_back(timer->continuation);
@@ -106,7 +106,7 @@ io_context::cancellation_handle io_context::on_cancel(
     check_affinity(this);
     if (stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
     if (!callback)
     {

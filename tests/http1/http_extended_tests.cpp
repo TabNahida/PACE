@@ -496,16 +496,16 @@ pace::task<void> client_cancellation(pace::io_context& io)
     co_await stream.connect(listener->local_endpoint());
     pace::http1::connection client(std::move(stream));
     io.spawn(stop_later(io));
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         co_await client.request(message());
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !client.is_open(), "canceling an HTTP exchange must poison and close its transport");
+    require(cancelled && !client.is_open(), "cancelling an HTTP exchange must poison and close its transport");
 }
 
 #ifdef PACE_HAS_TLS
@@ -1282,16 +1282,16 @@ pace::task<void> client_graceful_cancellation(pace::io_context& io)
             .close_linger = 1h,
         }
     );
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         co_await client.request(message());
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !client.is_open(), "completed response swallowed cancellation during graceful cleanup");
+    require(cancelled && !client.is_open(), "completed response swallowed cancellation during graceful cleanup");
 }
 
 template <class Transport>
@@ -1557,7 +1557,7 @@ pace::task<void> context_stop_scenario(pace::io_context& io, std::shared_ptr<pro
     std::array<char, 1024> buffer{};
     require(co_await socket.read_some(pace::as_writable_bytes(buffer)) != 0, "stream never began before context stop");
     io.stop();
-    // run() drains the canceled server write after this client task returns.
+    // run() drains the cancelled server write after this client task returns.
 }
 
 pace::task<void> serve_routes(std::shared_ptr<pace::tcp::listener> listener, pace::http::router routes)
@@ -1734,7 +1734,7 @@ pace::task<void> router_contracts(pace::io_context& io)
     wire = co_await pace::http1::async_fetch(io, listener->local_endpoint(), std::move(post));
     require(wire.body == "async echo", "async router wire response");
     // Binding is lazy; a held listener makes failure deterministic without a
-    // find-free-port race. The successful port-zero accept is canceled on stop.
+    // find-free-port race. The successful port-zero accept is cancelled on stop.
     bool bind_failed = false;
     try
     {

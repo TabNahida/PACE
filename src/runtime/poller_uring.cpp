@@ -212,7 +212,7 @@ class uring_poller final : public poller_backend
                 {
                     // Keep the sockets already accepted by this submission. Cancel before we hand the first
                     // socket to users so a slow listener cannot accumulate an unbounded queue between calls.
-                    if (!operation.canceled_with)
+                    if (!operation.cancelled_with)
                     {
                         cancel(operation);
                     }
@@ -269,7 +269,7 @@ class uring_poller final : public poller_backend
         buffers.save(value, flags);
         if (flags & IORING_CQE_F_MORE)
         {
-            if (!operation.has_first_result && !operation.canceled_with)
+            if (!operation.has_first_result && !operation.cancelled_with)
             {
                 operation.has_first_result = true;
                 cancel(operation);
@@ -298,7 +298,7 @@ class uring_poller final : public poller_backend
             {
                 buffers.remember_error(-value);
             }
-            if (!operation.canceled_with)
+            if (!operation.cancelled_with)
             {
                 outcome = buffers.next(operation);
             }

@@ -475,7 +475,7 @@ pace::task<void> stalled_server(pace::tcp::listener& listener)
     listener.context().stop();
 }
 
-pace::task<void> canceled_client(pace::io_context& io, pace::tcp::endpoint endpoint, bool& canceled)
+pace::task<void> cancelled_client(pace::io_context& io, pace::tcp::endpoint endpoint, bool& cancelled)
 {
     pace::tcp::stream stream(io);
     co_await stream.connect(endpoint);
@@ -488,9 +488,9 @@ pace::task<void> canceled_client(pace::io_context& io, pace::tcp::endpoint endpo
     }
     catch (const std::system_error& e)
     {
-        canceled = e.code() == std::errc::operation_canceled;
+        cancelled = e.code() == std::errc::operation_canceled;
     }
-    require(canceled, "HTTP2 exchange cancellation");
+    require(cancelled, "HTTP2 exchange cancellation");
 }
 
 pace::task<void> close_listener(pace::tcp::listener& listener, bool& resumed)
@@ -508,11 +508,11 @@ void exchange_cancellation()
 {
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
-    bool canceled = false;
+    bool cancelled = false;
     io.spawn(stalled_server(listener));
-    io.spawn(canceled_client(io, listener.local_endpoint(), canceled));
+    io.spawn(cancelled_client(io, listener.local_endpoint(), cancelled));
     io.run();
-    require(canceled, "cancellation incomplete");
+    require(cancelled, "cancellation incomplete");
 }
 
 void listener_cancellation()
@@ -689,7 +689,7 @@ void concurrency()
 struct delayed_handler
 {
     pace::io_context& io;
-    bool started = false, finished = false, canceled = false;
+    bool started = false, finished = false, cancelled = false;
 
     pace::task<pace::http::response> operator()(pace::http::request)
     {
@@ -703,7 +703,7 @@ struct delayed_handler
             }
             catch (const std::system_error& error)
             {
-                canceled = error.code() == std::errc::operation_canceled;
+                cancelled = error.code() == std::errc::operation_canceled;
                 throw;
             }
         }
@@ -720,7 +720,7 @@ pace::task<void> delayed_server(pace::tcp::listener& listener, delayed_handler& 
     catch (const std::system_error&)
     {
     }
-    require(handler.finished != handler.canceled, "HTTP2 connection returned before joining its handler");
+    require(handler.finished != handler.cancelled, "HTTP2 connection returned before joining its handler");
     ended = true;
 }
 
@@ -784,7 +784,7 @@ pace::task<void> delayed_peer(
             }
         }
     );
-    require(handler.finished != handler.canceled, "HTTP2 handler was not joined");
+    require(handler.finished != handler.cancelled, "HTTP2 handler was not joined");
     io.stop();
 }
 
@@ -801,7 +801,7 @@ void delayed_streams()
         io.spawn(delayed_peer(io, listener.local_endpoint(), handler, ended, mode));
         io.run();
         require(
-            ended && (mode == 2 ? handler.canceled && !handler.finished : (handler.finished != handler.canceled)),
+            ended && (mode == 2 ? handler.cancelled && !handler.finished : (handler.finished != handler.cancelled)),
             "delayed stream incomplete"
         );
     }
@@ -812,7 +812,7 @@ struct eof_case
     pace::io_context& io;
     completion done{io};
     unsigned variant, calls = 0;
-    bool error = false, canceled = false;
+    bool error = false, cancelled = false;
 
     pace::task<pace::http::response> handle(pace::http::request)
     {
@@ -823,7 +823,7 @@ struct eof_case
         }
         catch (const std::system_error& e)
         {
-            canceled = e.code() == std::errc::operation_canceled;
+            cancelled = e.code() == std::errc::operation_canceled;
             throw;
         }
         co_return pace::http::response{.body = variant == 1 ? std::string(100000, 'x') : "half closed"};
@@ -927,7 +927,7 @@ void half_close()
         require(test.error == (variant != 0), "HTTP2 EOF error classification");
         if (variant == 3)
         {
-            require(test.canceled, "EOF waiter prevented active handler cancellation");
+            require(test.cancelled, "EOF waiter prevented active handler cancellation");
         }
     }
 }
@@ -1411,7 +1411,7 @@ TEST_CASE("HTTP/2 rejects invalid requests and limits before any I/O")
     validation();
 }
 
-TEST_CASE("HTTP/2 exchange is canceled when the io_context stops")
+TEST_CASE("HTTP/2 exchange is cancelled when the io_context stops")
 {
     exchange_cancellation();
 }

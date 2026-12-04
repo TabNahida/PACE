@@ -56,7 +56,7 @@ struct socket_io
     socket_io_result result{.supported = false};
     std::coroutine_handle<> continuation{};
     io_context::cancellation_handle registration{};
-    std::error_code canceled_with{};
+    std::error_code cancelled_with{};
     bool pending = false;
     bool closing = false;
     bool zero_copy = false;

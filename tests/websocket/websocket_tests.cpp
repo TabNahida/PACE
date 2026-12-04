@@ -536,13 +536,13 @@ pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected)
     socket.close(); // Owner stays alive until the pending receive resumes.
 }
 
-pace::task<void> canceled_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
+pace::task<void> cancelled_client(pace::io_context& io, pace::tcp::endpoint endpoint, completion& done)
 {
     pace::tcp::stream transport(io);
     co_await transport.connect(std::move(endpoint));
     ws::stream socket(std::move(transport), ws::role::client);
     co_await socket.handshake("localhost");
-    bool rejected = false, canceled = false;
+    bool rejected = false, cancelled = false;
     io.spawn(overlap_and_cancel(socket, rejected));
     try
     {
@@ -550,9 +550,9 @@ pace::task<void> canceled_client(pace::io_context& io, pace::tcp::endpoint endpo
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(rejected && canceled && !socket.is_open(), "pending WebSocket read did not cancel safely");
+    require(rejected && cancelled && !socket.is_open(), "pending WebSocket read did not cancel safely");
     done.finish();
 }
 
@@ -562,7 +562,7 @@ void cancellation_and_overlap()
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     completion done{io};
     io.spawn(silent_close_server(listener, done));
-    io.spawn(canceled_client(io, listener.local_endpoint(), done));
+    io.spawn(cancelled_client(io, listener.local_endpoint(), done));
     io.run();
     require(done.count == 2, "cancellation/overlap incomplete");
 }

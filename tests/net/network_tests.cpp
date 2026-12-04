@@ -1277,16 +1277,16 @@ pace::task<void> stop_pending_accept(pace::io_context& context)
 {
     pace::tcp::listener listener(context, {"127.0.0.1", 0});
     context.spawn(stop_soon(context));
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         auto unused = co_await listener.accept();
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "stop must cancel a suspended accept");
+    require(cancelled, "stop must cancel a suspended accept");
 }
 
 pace::task<void> accept_idle(std::shared_ptr<pace::tcp::listener> listener)
@@ -1313,7 +1313,7 @@ pace::task<void> stop_pending_read(pace::io_context& context)
     pace::tcp::stream client(context);
     co_await client.connect(listener->local_endpoint());
     context.spawn(stop_soon(context));
-    bool canceled = false;
+    bool cancelled = false;
     std::array<char, 8> buffer;
     try
     {
@@ -1321,9 +1321,9 @@ pace::task<void> stop_pending_read(pace::io_context& context)
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "stop must cancel a suspended read");
+    require(cancelled, "stop must cancel a suspended read");
 }
 
 pace::task<void> read_into(std::shared_ptr<pace::tcp::stream> stream, std::shared_ptr<std::string> received)
@@ -1434,7 +1434,7 @@ pace::task<void> close_pending_read(pace::io_context& context)
     auto client = std::make_shared<pace::tcp::stream>(context);
     co_await client->connect(listener->local_endpoint());
     context.spawn(close_soon(client));
-    bool canceled = false;
+    bool cancelled = false;
     std::array<char, 8> buffer;
     try
     {
@@ -1442,9 +1442,9 @@ pace::task<void> close_pending_read(pace::io_context& context)
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !context.stopped(), "socket close must cancel only its own suspended read");
+    require(cancelled && !context.stopped(), "socket close must cancel only its own suspended read");
 }
 
 struct graceful_close_result
@@ -1558,16 +1558,16 @@ pace::task<void> graceful_close_cancellation(pace::io_context& context)
     pace::tcp::stream client(context);
     co_await client.connect(listener->local_endpoint());
     context.spawn(stop_soon(context));
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         co_await client.close_gracefully(1s);
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !client.is_open(), "canceled graceful close must release its socket");
+    require(cancelled && !client.is_open(), "cancelled graceful close must release its socket");
 }
 
 pace::task<void> exact_reads(pace::io_context& io)
@@ -1612,16 +1612,16 @@ pace::task<void> exact_reads(pace::io_context& io)
     auto pending = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
     auto waiting_peer = co_await listener.accept();
     io.spawn(stop_soon(io));
-    bool canceled = false;
+    bool cancelled = false;
     try
     {
         (void)co_await pace::read_exact(pending, 1);
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "exact read lost cancellation");
+    require(cancelled, "exact read lost cancellation");
 }
 
 static_assert(std::same_as<decltype(std::declval<pace::tcp::stream&>().connect({}, {})), pace::task<void>>);
@@ -1659,16 +1659,16 @@ pace::task<void> tcp_results(pace::io_context& io)
         }
     );
 
-    pace::cancellation_source canceled;
+    pace::cancellation_source cancelled;
     auto skipped = co_await pace::with_cancellation(
-        canceled.token(),
+        cancelled.token(),
         [&]
         {
-            canceled.request_cancellation();
+            cancelled.request_cancellation();
             return peer.write_all(as_result, pace::as_bytes("x"));
         }
     );
-    require(!skipped && skipped.error() == std::errc::operation_canceled, "pre-canceled write result");
+    require(!skipped && skipped.error() == std::errc::operation_canceled, "pre-cancelled write result");
     auto sent = co_await peer.write_all(as_result, pace::as_bytes("y"));
     auto read = co_await client.read_some(as_result, byte);
     require(sent && read && read.value() == 1 && byte[0] == std::byte{'y'}, "TCP result bytes");

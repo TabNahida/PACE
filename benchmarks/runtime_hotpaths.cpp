@@ -72,7 +72,7 @@ samples sparse_cancel(std::size_t count, std::size_t iterations)
             {
                 background.push_back(io.on_cancel(
                     source.token(),
-                    [](std::error_code) { throw std::runtime_error("unrelated token was canceled"); }
+                    [](std::error_code) { throw std::runtime_error("unrelated token was cancelled"); }
                 ));
             }
             next();

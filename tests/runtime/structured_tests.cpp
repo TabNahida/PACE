@@ -334,7 +334,7 @@ pace::task<void> tests()
         join_rejected = true;
     }
     require(join_rejected && joined_child == 1, "overlapping join escaped without draining child");
-    // Reject new children after explicit join, and complete canceled-before-start work without invoking it.
+    // Reject new children after explicit join, and complete cancelled-before-start work without invoking it.
     co_await pace::with_task_group(
         [](pace::task_group& group) -> pace::task<void>
         {
@@ -370,7 +370,7 @@ pace::task<void> tests()
     require(!started, "pre-cancelled task ran");
 }
 
-bool canceled(const std::system_error& error)
+bool cancelled(const std::system_error& error)
 {
     return error.code() == std::errc::operation_canceled;
 }
@@ -396,7 +396,7 @@ pace::task<void> local_cancel_tests()
             }
             catch (const std::system_error& error)
             {
-                require(canceled(error), "join reports the group's cancellation");
+                require(cancelled(error), "join reports the group's cancellation");
             }
             co_return result;
         }
@@ -404,7 +404,7 @@ pace::task<void> local_cancel_tests()
     require(winner == 1, "the group's own cancellation hid the body's value");
 
     // A void body that left its children running: they are cancelled and the scope returns normally.
-    bool slow_canceled = false;
+    bool slow_cancelled = false;
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
@@ -424,7 +424,7 @@ pace::task<void> local_cancel_tests()
                     }
                     catch (const std::system_error& error)
                     {
-                        slow_canceled = canceled(error);
+                        slow_cancelled = cancelled(error);
                         throw;
                     }
                 }
@@ -432,7 +432,7 @@ pace::task<void> local_cancel_tests()
             co_return;
         }
     );
-    require(slow_canceled, "the group's cancellation did not reach a running child");
+    require(slow_cancelled, "the group's cancellation did not reach a running child");
 
     // A value-returning body that produced nothing still reports the cancellation.
     bool no_value = false;
@@ -449,7 +449,7 @@ pace::task<void> local_cancel_tests()
     }
     catch (const std::system_error& error)
     {
-        no_value = canceled(error);
+        no_value = cancelled(error);
     }
     require(no_value, "a cancelled body without a value returned one");
 
@@ -503,7 +503,7 @@ pace::task<void> local_cancel_tests()
     }
     catch (const std::system_error& error)
     {
-        outer_propagated = canceled(error);
+        outer_propagated = cancelled(error);
     }
     require(outer_propagated, "enclosing cancellation was swallowed by the group");
 
@@ -518,7 +518,7 @@ pace::task<void> local_cancel_tests()
             }
             catch (const std::system_error& error)
             {
-                require(canceled(error), "join on a cancelled group reports the cancellation");
+                require(cancelled(error), "join on a cancelled group reports the cancellation");
             }
             bool closed = false;
             try
@@ -665,7 +665,7 @@ void directional_cancel_tests()
     {
     }
     require(errno == EAGAIN || errno == EWOULDBLOCK, "saturate writer");
-    bool read_canceled = false, write_finished = false;
+    bool read_cancelled = false, write_finished = false;
     pace::cancellation_source source;
     auto root = [&]() -> pace::task<void>
     {
@@ -685,7 +685,7 @@ void directional_cancel_tests()
                         }
                         catch (const std::system_error& e)
                         {
-                            read_canceled = e.code() == std::errc::operation_canceled;
+                            read_cancelled = e.code() == std::errc::operation_canceled;
                         }
                     }
                 );
@@ -699,7 +699,7 @@ void directional_cancel_tests()
                 co_await pace::sleep_for(2ms);
                 source.request_cancellation();
                 co_await pace::sleep_for(2ms);
-                require(read_canceled && !write_finished, "read cancellation affected opposite direction");
+                require(read_cancelled && !write_finished, "read cancellation affected opposite direction");
                 while (::recv(sockets[1], bytes.data(), bytes.size(), 0) > 0)
                 {
                 }

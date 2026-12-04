@@ -402,16 +402,16 @@ pace::task<void> closing_server(pace::quic::listener& listener, bool close_liste
     if (close_listener)
     {
         listener.close();
-        bool canceled = false;
+        bool cancelled = false;
         try
         {
             co_await stream.read_some(pace::as_writable_bytes(byte));
         }
         catch (const std::system_error& e)
         {
-            canceled = e.code() == std::errc::operation_canceled;
+            cancelled = e.code() == std::errc::operation_canceled;
         }
-        require(canceled && !connection.is_open(), "listener close must invalidate accepted streams");
+        require(cancelled && !connection.is_open(), "listener close must invalidate accepted streams");
         listener.context().stop();
     }
     else
@@ -477,7 +477,7 @@ pace::task<void> reset_client(
     const pace::tls::config& config,
     pace::udp::endpoint endpoint,
     bool& rejected,
-    bool& canceled
+    bool& cancelled
 )
 {
     pace::quic::connection connection(io, config);
@@ -492,9 +492,9 @@ pace::task<void> reset_client(
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled, "QUIC stream reset did not unwind its pending read");
+    require(cancelled, "QUIC stream reset did not unwind its pending read");
     io.stop();
 }
 
@@ -516,11 +516,11 @@ void serialization_and_reset(const std::filesystem::path& fixtures)
     pace::io_context io;
     configurations config(fixtures);
     pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
-    bool rejected = false, canceled = false;
+    bool rejected = false, cancelled = false;
     io.spawn(waiting_server(listener));
-    io.spawn(reset_client(io, config.client, listener.local_endpoint(), rejected, canceled));
+    io.spawn(reset_client(io, config.client, listener.local_endpoint(), rejected, cancelled));
     io.run();
-    require(rejected && canceled, "QUIC operation serialization failed");
+    require(rejected && cancelled, "QUIC operation serialization failed");
 }
 
 pace::task<void> isolated_client(
@@ -602,7 +602,7 @@ pace::task<void> close_acceptor(pace::quic::listener& listener)
     listener.close();
 }
 
-pace::task<void> pending_accept(pace::quic::listener& listener, bool& canceled)
+pace::task<void> pending_accept(pace::quic::listener& listener, bool& cancelled)
 {
     try
     {
@@ -610,9 +610,9 @@ pace::task<void> pending_accept(pace::quic::listener& listener, bool& canceled)
     }
     catch (const std::system_error& error)
     {
-        canceled = error.code() == std::errc::operation_canceled;
+        cancelled = error.code() == std::errc::operation_canceled;
     }
-    require(canceled && !listener.is_open(), "listener close did not cancel pending accept");
+    require(cancelled && !listener.is_open(), "listener close did not cancel pending accept");
     listener.context().stop();
 }
 
@@ -645,11 +645,11 @@ void accept_cancellation(const std::filesystem::path& fixtures)
     pace::io_context io;
     configurations config(fixtures);
     pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
-    bool canceled = false;
-    io.spawn(pending_accept(listener, canceled));
+    bool cancelled = false;
+    io.spawn(pending_accept(listener, cancelled));
     io.spawn(close_acceptor(listener));
     io.run();
-    require(canceled, "QUIC accept failed to unwind");
+    require(cancelled, "QUIC accept failed to unwind");
 }
 
 pace::task<void> recycle_server(
@@ -1231,7 +1231,7 @@ TEST_CASE("QUIC handshake times out against a silent peer")
     deadlines(false);
 }
 
-TEST_CASE("QUIC handshake is canceled when the io_context stops")
+TEST_CASE("QUIC handshake is cancelled when the io_context stops")
 {
     deadlines(true);
 }

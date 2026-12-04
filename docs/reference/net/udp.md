@@ -356,7 +356,7 @@ socket. It does not wait for or prove delivery. `wait` and `client_options` beha
 | Concurrent sends on an ordinary UDP socket, concurrent receives, or `bind` while busy | `std::logic_error` |
 | Asynchronous operation run outside its owning context | `std::logic_error` |
 | Operation on a closed socket | `std::system_error` (`bad_file_descriptor`) |
-| Context stopped, socket closed during the wait, or task canceled | `std::system_error` (`operation_canceled`) |
+| Context stopped, socket closed during the wait, or task cancelled | `std::system_error` (`operation_canceled`) |
 | Deadline of the awaiting task, or `exchange`/`send` budget, expired | `std::system_error` (`timed_out`) |
 | Other OS failure | `std::system_error` with the native code |
 

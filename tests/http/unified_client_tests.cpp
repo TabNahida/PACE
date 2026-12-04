@@ -204,7 +204,7 @@ pace::task<void> listener_scope(Serve serve, Get get)
             }
             listener.close();
             co_await std::move(server);
-            require(finished, "serve returned before canceled handler finished");
+            require(finished, "serve returned before cancelled handler finished");
             require(!pace::this_context().stopped(), "listener close stopped unrelated context");
         }
     );

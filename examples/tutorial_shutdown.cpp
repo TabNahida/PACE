@@ -6,7 +6,7 @@
 
 using namespace std::chrono_literals;
 
-pace::task<void> cancellable_work(pace::io_context& io, bool& canceled, bool& cleaned)
+pace::task<void> cancellable_work(pace::io_context& io, bool& cancelled, bool& cleaned)
 {
     struct cleanup
     {
@@ -29,7 +29,7 @@ pace::task<void> cancellable_work(pace::io_context& io, bool& canceled, bool& cl
         {
             throw;
         }
-        canceled = true;
+        cancelled = true;
     }
 }
 
@@ -44,11 +44,11 @@ int main()
     try
     {
         pace::io_context io;
-        bool canceled = false, cleaned = false;
-        io.spawn(cancellable_work(io, canceled, cleaned));
+        bool cancelled = false, cleaned = false;
+        io.spawn(cancellable_work(io, cancelled, cleaned));
         io.spawn(request_stop(io));
         io.run(); // Cancellation resumes the task and its local cleanup runs.
-        if (!canceled || !cleaned)
+        if (!cancelled || !cleaned)
         {
             throw std::runtime_error("shutdown did not drain the task");
         }

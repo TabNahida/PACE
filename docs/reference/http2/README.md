@@ -270,7 +270,7 @@ task<void> serve(tcp::listener& listener, const tls::config& configuration, http
                  server_options options = {});
 ```
 
-Accept connections and serve each one until `listener` is closed or the call is canceled; then cancel and join
+Accept connections and serve each one until `listener` is closed or the call is cancelled; then cancel and join
 every accepted connection and return normally. A failing connection (or, in the TLS form, a failed handshake) ends
 only itself. The TLS form performs each handshake with `configuration`, which must have a certificate and ALPN
 `{"h2"}`.
@@ -362,7 +362,7 @@ errors never reach its caller; `serve_connection()` and `async_exchange()` propa
 - `serve()` borrows `listener` and, in the TLS form, `configuration`: both must outlive the call. Closing the
   listener cancels and joins every accepted connection before `serve()` returns; stopping the context also cancels
   unrelated work on it.
-- When a connection ends, queued requests are dropped and running handlers are canceled and joined before the
+- When a connection ends, queued requests are dropped and running handlers are cancelled and joined before the
   call returns. PACE waits inside a handler observe that cancellation automatically; custom awaiters must take
   part in [cancellation](../runtime/structured-concurrency.md). Anything a handler captures must stay valid until
   then.

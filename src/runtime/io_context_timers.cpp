@@ -52,7 +52,7 @@ io_context::timer_handle io_context::call_at(
     }
     if (stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
     if (!callback)
     {
@@ -80,7 +80,7 @@ bool io_context::timer_awaiter::await_ready() noexcept
 {
     if (context.stopped())
     {
-        error = canceled();
+        error = cancelled();
         return true;
     }
     return false; // Even zero-duration sleeps yield, so they cannot starve shutdown.
@@ -99,7 +99,7 @@ void io_context::timer_awaiter::await_resume()
     }
     if (context.stopped())
     {
-        throw std::system_error(canceled());
+        throw std::system_error(cancelled());
     }
 }
 
@@ -108,7 +108,7 @@ bool io_context::arm(timer_awaiter& operation, std::coroutine_handle<> handle)
     check_affinity(this);
     if (stopped())
     {
-        operation.error = canceled();
+        operation.error = cancelled();
         return false;
     }
     operation.continuation = handle;

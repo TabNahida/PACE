@@ -238,7 +238,7 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
 
 `transport_listener` is an alias of `quic::listener_base`.
 
-Accept connections on `listener` and serve each one until the listener is closed or the call is canceled; then
+Accept connections on `listener` and serve each one until the listener is closed or the call is cancelled; then
 cancel and join every accepted connection and return normally. The listener's server context needs a certificate
 and ALPN `{"h3"}`. A failed handshake or connection ends only itself; an engine failure propagates. A deadline
 on the call that expires also cancels and joins the connections, then throws `std::errc::timed_out`.
@@ -358,7 +358,7 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
   connection before `serve()` returns.
 - Each connection opens its own control stream and QPACK encoder and decoder streams. Response bodies stay alive
   until QUIC has accepted them.
-- When a connection ends, queued requests are dropped and running handlers are canceled and joined before the call
+- When a connection ends, queued requests are dropped and running handlers are cancelled and joined before the call
   returns. PACE waits inside a handler observe that cancellation automatically; custom awaiters must take part in
   [cancellation](../runtime/structured-concurrency.md).
 
