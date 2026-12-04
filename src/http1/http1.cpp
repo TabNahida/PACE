@@ -114,6 +114,12 @@ std::string_view reason(unsigned status) noexcept
             return "Moved Permanently";
         case 302:
             return "Found";
+        case 303:
+            return "See Other";
+        case 307:
+            return "Temporary Redirect";
+        case 308:
+            return "Permanent Redirect";
         case 206:
             return "Partial Content";
         case 416:

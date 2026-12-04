@@ -247,6 +247,7 @@
 - `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
   service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
   `upstream_ca_file`.
+- The HTTP/1 server sends the reason phrases of 303, 307 and 308.
 - Freeze the WebSocket API: a message holds a `std::string` (text) or a `std::vector<std::byte>` (binary) in
   `payload`, and `send_binary`, `ping` and `pong` take bytes. The WebSocket over HTTP/2 and HTTP/3 is one type,
   `tunneled_stream`, opened with `websocket::connect(connection, …)` and served with `websocket::accept_handler(…)`,
