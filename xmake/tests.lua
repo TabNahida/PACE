@@ -109,6 +109,8 @@ if has_config("tests") then
                     local ids = {}
                     for _, codec in ipairs(compression:split(",", {plain = true})) do
                         table.insert(ids, ({zlib = "1", brotli = "2", zstd = "3"})[codec])
+                        -- Tests of the codec glue include tls/certificate_compression.hpp.
+                        add_defines("PACE_TLS_" .. codec:upper())
                     end
                     add_defines("PACE_TLS_CERTIFICATE_CODECS=" .. table.concat(ids, ","))
                 end

@@ -293,6 +293,8 @@ invalid credential fails with `illegal_parameter`, and a credential the client d
 
 A server's CompressedCertificate must use an algorithm the client offered (`illegal_parameter` otherwise, and
 `unexpected_message` without compress_certificate), and one that does not decompress fails with `bad_certificate`.
+Decompression memory is bounded by the declared length: a Brotli stream whose declared window or tables need more
+than about twice that length plus 3 MiB also fails with `bad_certificate`.
 
 With ECH, the inner ClientHello offers only TLS 1.3, as in BoringSSL: TLS 1.2 cipher suites and versions,
 extended_master_secret, renegotiation_info, ec_point_formats and session_ticket are left out. The outer ClientHello

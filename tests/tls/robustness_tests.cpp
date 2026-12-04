@@ -3,6 +3,7 @@
 #include <pace/tls/session.hpp>
 #include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
+#include "tls/certificate_compression.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
 
@@ -364,3 +365,68 @@ TEST_CASE("a server skips thousands of small rejected early records and complete
     CHECK(server.resumed());
     CHECK(server.receive(client.write(pace::test::bytes_of(9))).application == pace::test::bytes_of(9));
 }
+
+#ifdef PACE_TLS_BROTLI
+TEST_CASE("Brotli certificate decompression allocates within a budget set by the declared size")
+{
+    const auto der = certificates_from_pem(fixture("localhost-chain.pem"));
+    auto decode = [](bytes compressed, std::size_t size)
+    {
+        buffer message;
+        wire::integer(message, 2, wire::brotli_certificate);
+        wire::integer(message, 3, size);
+        wire::vector(message, 3, compressed);
+        wire::reader in(message);
+        return wire::decompress_certificate(in, std::array<std::uint16_t, 1>{wire::brotli_certificate});
+    };
+    // Certificate-like bodies at PACE's encoder settings and at the largest window and quality.
+    for (const std::size_t size : {std::size_t{100}, std::size_t{4000}, std::size_t{70000}, wire::handshake_size_limit})
+    {
+        buffer body;
+        while (body.size() < size)
+        {
+            wire::append(body, der[body.size() / 1000 % der.size()]);
+            buffer noise(64);
+            random_bytes(noise);
+            wire::append(body, noise);
+        }
+        body.resize(size);
+        for (const auto& [quality, window] :
+             {std::pair{5, BROTLI_DEFAULT_WINDOW}, std::pair{11, BROTLI_MAX_WINDOW_BITS}})
+        {
+            CAPTURE(size);
+            CAPTURE(quality);
+            buffer compressed(BrotliEncoderMaxCompressedSize(size));
+            auto compressed_size = compressed.size();
+            REQUIRE(BrotliEncoderCompress(
+                quality,
+                window,
+                BROTLI_MODE_GENERIC,
+                size,
+                reinterpret_cast<const std::uint8_t*>(body.data()),
+                &compressed_size,
+                reinterpret_cast<std::uint8_t*>(compressed.data())
+            ));
+            compressed.resize(compressed_size);
+            CHECK(decode(compressed, size) == body);
+            wire::brotli_budget budget(size);
+            buffer output(size);
+            CHECK(wire::brotli_decompress(compressed, output, budget));
+            CHECK(budget.peak() <= budget.limit());
+        }
+    }
+    // A 24-bit window and an uncompressed meta-block declaring 16 MiB: with a budget for that size, the decoder
+    // allocates a 16 MiB ring buffer for this 104-byte stream before failing.
+    auto stream = pace::test::bytes_of(0xcf, 0xff, 0xff, 0xff);
+    stream.resize(stream.size() + 100, std::byte{'x'});
+    buffer output(100);
+    wire::brotli_budget unbounded(std::size_t{16} << 20);
+    CHECK_FALSE(wire::brotli_decompress(stream, output, unbounded));
+    CHECK(unbounded.peak() >= std::size_t{16} << 20);
+    wire::brotli_budget budget(100);
+    CHECK_FALSE(wire::brotli_decompress(stream, output, budget));
+    CHECK(budget.peak() < std::size_t{1} << 20);
+    CHECK(budget.limit() < std::size_t{4} << 20);
+    CHECK(alert_of([&] { (void)decode(stream, 100); }) == alert_description::bad_certificate);
+}
+#endif

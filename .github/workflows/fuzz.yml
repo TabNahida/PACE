@@ -107,7 +107,7 @@ jobs:
           xmake-version: '3.1.1'
       - name: Build replay drivers
         run: |
-          xmake f -P . -c -m debug -o build/fuzz-replay --http2=y --http3=y --tls=y --dns=y --proxy=y --fuzz=replay --tests=n --examples=n -y
+          xmake f -P . -c -m debug -o build/fuzz-replay --http2=y --http3=y --tls=y --dns=y --proxy=y --certificate_compression=zlib,brotli,zstd --fuzz=replay --tests=n --examples=n -y
           xmake -P . -y
       - name: Replay the seed corpus
         timeout-minutes: 10

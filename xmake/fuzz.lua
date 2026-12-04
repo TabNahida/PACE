@@ -59,11 +59,14 @@ if mode == "libfuzzer" or mode == "replay" then
         fuzzers.tls_ech = "pace_tls"
         fuzzers.tls_certificate = "pace_tls"
         fuzzers.tls_certificate_request = "pace_tls"
-        fuzzers.tls_certificate_compression = "pace_tls"
         fuzzers.tls_server_handshake = "pace_tls"
         fuzzers.tls_client_handshake = "pace_tls"
         fuzzers.tls_ocsp = "pace_crypto"
         fuzzers.crypto_keys = "pace_crypto"
+        -- Without a codec the decoders are not compiled, so the target needs --certificate_compression.
+        if (get_config("certificate_compression") or "none") ~= "none" then
+            fuzzers.tls_certificate_compression = "pace_tls"
+        end
     end
     for name, dependency in pairs(fuzzers) do
         target("pace_fuzz_" .. name)
@@ -73,6 +76,15 @@ if mode == "libfuzzer" or mode == "replay" then
             add_includedirs(path.join(pace_root, "tests"))
             if name == "http_connect" or name == "socks_gss" or name == "http_capsule" or name == "proxy_protocol" then
                 add_includedirs(path.join(pace_root, "src"))
+            end
+            if name == "tls_certificate_compression" then
+                -- The decoder glue in tls/certificate_compression.hpp follows the library's codec defines.
+                local ids = {}
+                for _, codec in ipairs(get_config("certificate_compression"):split(",", {plain = true})) do
+                    add_defines("PACE_TLS_" .. codec:upper())
+                    table.insert(ids, ({zlib = "1", brotli = "2", zstd = "3"})[codec])
+                end
+                add_defines("PACE_TLS_CERTIFICATE_CODECS=" .. table.concat(ids, ","))
             end
             add_deps(dependency)
             if mode == "libfuzzer" then

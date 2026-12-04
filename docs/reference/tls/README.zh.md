@@ -1,4 +1,4 @@
-<!-- source-hash: 227faed1573a -->
+<!-- source-hash: 23db88f1826b -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -259,7 +259,8 @@ CertificateVerify 随后必须使用该方案，并用凭据中的公钥验证�
 凭据以 `unexpected_message` 失败。PACE 服务端不签发委托凭据。
 
 服务端的 CompressedCertificate 必须使用客户端提供过的算法（否则为 `illegal_parameter`；客户端未发送
-compress_certificate 时为 `unexpected_message`），无法解压时以 `bad_certificate` 失败。
+compress_certificate 时为 `unexpected_message`），无法解压时以 `bad_certificate` 失败。解压内存受声明长度约束：
+Brotli 流声明的窗口或 Huffman 表所需内存超过该长度约两倍再加 3 MiB 时，同样以 `bad_certificate` 失败。
 
 使用 ECH 时，内层 ClientHello 与 BoringSSL 一样只提供 TLS 1.3：去掉 TLS 1.2 密码套件和版本，以及
 extended_master_secret、renegotiation_info、ec_point_formats 和 session_ticket。外层 ClientHello 按同一模板
