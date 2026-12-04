@@ -25,7 +25,8 @@ enum class signature_scheme : std::uint16_t
 
 /// DER certificates, leaf first.
 using certificate_chain = std::vector<std::vector<std::byte>>;
-/// Parses every CERTIFICATE block of `pem`. Throws std::invalid_argument for anything else or for no certificate.
+/// Parses every CERTIFICATE block of `pem`. Throws std::invalid_argument for anything else, for a block that does not
+/// parse or for no certificate.
 [[nodiscard]] certificate_chain certificates_from_pem(std::string_view pem);
 
 /// A certificate chain and the private key or signer that proves it. Immutable and shared by reference counting.
@@ -46,6 +47,7 @@ public:
     credentials(certificate_chain chain, std::span<const std::byte> private_key, std::string password);
     /// Signs with an external key. The callback receives the selected scheme and the message, runs synchronously
     /// on the context of the handshake that needs it, and must not block. It returns the signature or throws.
+    /// Throws std::invalid_argument for an empty chain or callback, or a certificate that does not parse.
     using signing_callback = std::function<std::vector<std::byte>(signature_scheme, std::span<const std::byte>)>;
     credentials(certificate_chain chain, signing_callback sign);
     ~credentials();
@@ -62,11 +64,13 @@ private:
 };
 
 /// Whether the DER `certificate` is valid for `name`: a DNS name, matched against the subject alternative names
-/// with a whole leftmost wildcard label, or an IPv4 or IPv6 literal, matched against the IP addresses.
+/// with a whole leftmost wildcard label, or an IPv4 or IPv6 literal, matched against the IP addresses. An empty or
+/// unparsable `certificate` throws std::invalid_argument, as in spki_sha256 and verify_signature.
 [[nodiscard]] bool matches_identity(std::span<const std::byte> certificate, std::string_view name);
 /// SHA-256 of the DER SubjectPublicKeyInfo of `certificate`: the value tls::config::spki_pin expects.
 [[nodiscard]] std::array<std::byte, 32> spki_sha256(std::span<const std::byte> certificate);
-/// Verifies `signature` over `message` with the public key of the DER `certificate`.
+/// Verifies `signature` over `message` with the public key of the DER `certificate`. Returns false for a bad
+/// signature or a key that does not fit `scheme`; a public key that does not decode throws std::invalid_argument.
 [[nodiscard]] bool verify_signature(
     std::span<const std::byte> certificate,
     signature_scheme scheme,
@@ -91,7 +95,8 @@ public:
     ~trust_store();
     trust_store(const trust_store&) = delete;
     trust_store& operator=(const trust_store&) = delete;
-    /// Adds a DER root. Only before the store is shared: a store in use by a connection must not change.
+    /// Adds a DER root. Only before the store is shared: a store in use by a connection must not change. Throws
+    /// std::invalid_argument for a certificate that does not parse.
     void add_root(std::span<const std::byte> certificate);
     /// Returns an independent store including these additional anchors.
     [[nodiscard]] std::shared_ptr<const trust_store> with_roots(const certificate_chain& additional) const;

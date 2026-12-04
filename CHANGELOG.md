@@ -79,6 +79,11 @@
   certificates, keys and PEM from the caller throw `std::invalid_argument`; and the PEM file loaders, which now take
   `std::filesystem::path`, report an unreadable file as `std::system_error` with the operating system's code. Every
   function whose only effect is its result is `[[nodiscard]]`, and the crypto reference documents every exported name.
+- `certificates_from_pem` throws `std::invalid_argument` for a CERTIFICATE block that does not parse, and
+  `verify_signature` and the signing-callback `credentials` constructor throw it for a certificate whose public key
+  does not decode; each threw `std::runtime_error`, which the `crypto_keys` fuzz target found. A peer leaf whose key
+  does not decode, or that the provider cannot set up for the negotiated scheme, now fails the handshake's signature
+  check (`decrypt_error`) instead of raising `std::runtime_error`.
 - Freeze the TLS API. `tls::config` replaces `hybrid`, `key_exchange_group` and `tls13_cipher` with the preference
   lists `groups` and `tls13_ciphers`, and the two client-certificate bools with
   `client_auth = tls::client_authentication::{none, request, require}`; `quic_parameters` leaves the configuration and

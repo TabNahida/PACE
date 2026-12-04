@@ -824,7 +824,18 @@ certificate_chain certificates_from_pem(std::string_view pem)
         }
         auto block = pem.substr(0, last + end.size());
         auto bio = own<BIO_free>(BIO_new_mem_buf(block.data(), static_cast<int>(block.size())));
-        auto certificate = own<X509_free>(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
+        ERR_clear_error();
+        auto* parsed = PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr);
+        if (!parsed && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
+        {
+            throw std::bad_alloc();
+        }
+        ERR_clear_error();
+        if (!parsed)
+        {
+            throw std::invalid_argument("TLS PEM contains an invalid CERTIFICATE block");
+        }
+        auto certificate = own<X509_free>(parsed);
         result.push_back(der(certificate.get()));
         pem.remove_prefix(block.size());
     }
@@ -920,8 +931,15 @@ credentials::credentials(certificate_chain chain, bytes private_key, std::string
 }
 
 credentials::credentials(certificate_chain chain, signing_callback sign)
-    : impl_(std::make_unique<implementation>(std::move(chain), std::move(sign)))
 {
+    try
+    {
+        impl_ = std::make_unique<implementation>(std::move(chain), std::move(sign));
+    }
+    catch (...)
+    {
+        invalid_credentials();
+    }
 }
 
 std::shared_ptr<const credentials> credentials::from_pem_files(
@@ -1094,17 +1112,26 @@ bool provider_access::matches_identity(X509* leaf, std::string_view name)
 
 std::array<std::byte, 32> spki_sha256(bytes certificate)
 {
-    return provider_access::spki_sha256(cert(certificate).get());
+    auto parsed = cert(certificate);
+    try
+    {
+        return provider_access::spki_sha256(parsed.get());
+    }
+    catch (const detail::certificate_rejected& error)
+    {
+        throw std::invalid_argument(error.what());
+    }
 }
 
 std::array<std::byte, 32> provider_access::spki_sha256(X509* leaf)
 {
+    // A peer's leaf reaches this through a SPKI pin, so a key that does not encode rejects the certificate.
     auto* key = X509_get_X509_PUBKEY(leaf);
-    auto size = i2d_X509_PUBKEY(key, nullptr);
-    check(size > 0);
+    auto size = key ? i2d_X509_PUBKEY(key, nullptr) : 0;
+    require_certificate(size > 0, "unencodable X.509 SubjectPublicKeyInfo");
     buffer encoded(static_cast<std::size_t>(size));
     auto* p = raw(encoded.data());
-    check(i2d_X509_PUBKEY(key, &p) == size);
+    require_certificate(i2d_X509_PUBKEY(key, &p) == size, "unencodable X.509 SubjectPublicKeyInfo");
     const auto hashed = digest(hash::sha256, encoded);
     std::array<std::byte, 32> result{};
     std::ranges::copy(hashed, result.begin());
@@ -1120,7 +1147,18 @@ bool verify_with_key(EVP_PKEY* key, signature_scheme scheme, bytes message, byte
     {
         return false;
     }
-    auto ctx = signature_context(key, params, false);
+    // The key may be a peer's: one the provider cannot set up for this scheme, such as an RSA-PSS key whose
+    // parameters forbid the scheme's hash or salt length, verifies nothing.
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(nullptr, EVP_MD_CTX_free);
+    try
+    {
+        ctx = signature_context(key, params, false);
+    }
+    catch (const std::runtime_error&)
+    {
+        ERR_clear_error();
+        return false;
+    }
     const bool valid = EVP_DigestVerify(
                            ctx.get(),
                            raw(signature_bytes.data()),
@@ -1146,8 +1184,10 @@ bool detail::verify_handshake_signature(
     {
         return false;
     }
-    auto key = own<EVP_PKEY_free>(X509_get_pubkey(leaf));
-    return verify_with_key(key.get(), scheme, message, signature_bytes, tls12);
+    // A certificate parses even when its public key does not decode; such a key verifies nothing.
+    auto* key = X509_get0_pubkey(leaf);
+    ERR_clear_error();
+    return key && verify_with_key(key, scheme, message, signature_bytes, tls12);
 }
 
 bool detail::verify_spki_signature(bytes spki, signature_scheme scheme, bytes message, bytes proof)
@@ -1202,7 +1242,13 @@ std::optional<std::chrono::sys_seconds> detail::delegation_not_before(X509* leaf
 
 bool verify_signature(bytes certificate, signature_scheme scheme, bytes message, bytes signature)
 {
-    return detail::verify_handshake_signature(cert(certificate).get(), scheme, message, signature, false);
+    auto parsed = cert(certificate);
+    if (!X509_get0_pubkey(parsed.get()))
+    {
+        ERR_clear_error();
+        throw std::invalid_argument("X.509 certificate public key does not decode");
+    }
+    return detail::verify_handshake_signature(parsed.get(), scheme, message, signature, false);
 }
 
 namespace
@@ -1367,6 +1413,12 @@ void trust_store::add_root(bytes certificate)
     {
         insert_root(impl_->store.get(), root.get());
         impl_->version.fetch_add(1, std::memory_order_release);
+    }
+    catch (const std::runtime_error& error)
+    {
+        // The store refuses only certificates it cannot index, which the caller supplied.
+        impl_->added.pop_back();
+        throw std::invalid_argument(std::string("invalid trust anchor: ") + error.what());
     }
     catch (...)
     {

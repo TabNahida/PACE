@@ -1,4 +1,4 @@
-<!-- source-hash: c0c1fda2c774 -->
+<!-- source-hash: 592d9730d89e -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -199,12 +199,12 @@ bool verify_signature(std::span<const std::byte> certificate, signature_scheme s
                       std::span<const std::byte> message, std::span<const std::byte> signature);
 ```
 
-`certificates_from_pem` 把只由 CERTIFICATE 块组成的文本解析为 DER 证书；含有其他内容或没有证书时抛出
+`certificates_from_pem` 把只由 CERTIFICATE 块组成的文本解析为 DER 证书；含有其他内容、某个块无法解析或没有证书时抛出
 `std::invalid_argument`。`matches_identity` 判断 DER 证书是否对 `name` 有效：DNS 名称与使用者备用名称匹配，通配符只能
 覆盖最左侧的整个标签（`*.example.com` 可以，`w*.example.com` 不行）；IPv4 或 IPv6 字面量与 IP 地址匹配。`spki_sha256`
 返回证书 DER SubjectPublicKeyInfo 的 SHA-256，即 `tls::config::spki_pin` 需要的值。`verify_signature` 用证书公钥验证签名，
 签名错误或密钥与方案不符时返回 `false`。`certificate` 参数必须是一张 DER 证书：为空或无法解析时抛出
-`std::invalid_argument`。
+`std::invalid_argument`；`verify_signature` 遇到公钥无法解码的证书时也抛出它。
 
 `signature_scheme` 是 PACE 可以签名和验证的 TLS SignatureScheme 码点：`rsa_pkcs1_sha256`、`rsa_pkcs1_sha384`、
 `ecdsa_p256_sha256`、`ecdsa_p384_sha384`、`rsa_pss_rsae_sha256`、`rsa_pss_rsae_sha384`、`ed25519`、`rsa_pss_pss_sha256`
@@ -234,6 +234,7 @@ public:
 
 第三个构造函数把签名委托给外部密钥，例如 HSM 或远程服务。回调收到选定的方案和待签名的消息，返回签名或抛出异常。
 它在需要签名的握手所属的上下文中同步运行，因此不能阻塞；签名无法用叶证书验证时，握手会抛出 `std::runtime_error`。
+证书链或回调为空、或证书无法解析时抛出 `std::invalid_argument`。
 
 `from_pem_files` 加载 PEM 证书链和未加密的 PEM 私钥。文件无法读取时抛出带有操作系统错误码（`no_such_file_or_directory`、
 `permission_denied` 等）的 `std::system_error`；PEM 无效、私钥文件为空或私钥不匹配时，与 `certificates_from_pem` 一样抛出
@@ -263,8 +264,8 @@ public:
 
 用于验证服务端的信任锚。`system_default()` 返回共享的只读平台信任根库，在首次成功使用时加载
 （[TLS：平台信任根](../tls/README.zh.md#平台信任根)）。`trust_store(trust_roots::none)` 从空库开始，从不咨询平台；
-`trust_roots::system` 从平台信任根开始。`add_root` 添加一张 DER 根证书，且只能在信任库被共享之前调用：配置或连接正在
-使用的信任库不能再改变。要扩充共享的信任库，`with_roots` 和 `with_roots_from_pem_file` 返回包含额外信任锚的独立信任库。
+`trust_roots::system` 从平台信任根开始。`add_root` 添加一张 DER 根证书（无法解析时抛出 `std::invalid_argument`），
+且只能在信任库被共享之前调用：配置或连接正在使用的信任库不能再改变。要扩充共享的信任库，`with_roots` 和 `with_roots_from_pem_file` 返回包含额外信任锚的独立信任库。
 文件形式的错误报告方式与 `credentials::from_pem_files` 相同。
 
 `verify_server` 验证服务端提供的证书链（叶证书在前）对 `peer_name`（DNS 名称或 IP 字面量）是否有效，并可验证装订的

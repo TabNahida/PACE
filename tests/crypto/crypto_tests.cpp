@@ -363,6 +363,92 @@ TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
     CHECK_THROWS(trust.verify_server(invalid, "localhost"));
 }
 
+TEST_CASE("caller certificates that do not parse or whose key does not decode throw std::invalid_argument")
+{
+    using namespace pace::crypto;
+    auto read = [](const char* name)
+    {
+        std::ifstream input(pace::test::certificates() / name, std::ios::binary);
+        REQUIRE(input.good());
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto chain = certificates_from_pem(read("localhost-chain.pem"));
+    // An empty block, and a block whose Base64 is not a certificate, are bad arguments, not provider failures.
+    CHECK_THROWS_AS(
+        (void)certificates_from_pem("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS(
+        (void)certificates_from_pem("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS(
+        (void)certificates_from_pem(read("localhost.pem") + "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"),
+        std::invalid_argument
+    );
+    const auto garbage = pace::test::bytes_of(0x30, 0x03, 0x02, 0x01, 0x00);
+    CHECK_THROWS_AS((void)matches_identity(garbage, "localhost"), std::invalid_argument);
+    CHECK_THROWS_AS((void)spki_sha256(garbage), std::invalid_argument);
+    const auto message = pace::test::bytes_of(1, 2, 3);
+    const std::array<std::byte, 64> signature{};
+    CHECK_THROWS_AS(
+        (void)verify_signature(garbage, signature_scheme::ecdsa_p256_sha256, message, signature),
+        std::invalid_argument
+    );
+    trust_store trust(trust_roots::none);
+    CHECK_THROWS_AS(trust.add_root(garbage), std::invalid_argument);
+    CHECK_THROWS_AS(
+        credentials(certificate_chain{garbage}, [](signature_scheme, bytes) { return buffer{}; }),
+        std::invalid_argument
+    );
+
+    // The leaf with its P-256 point moved off the curve: the certificate parses, but its public key does not.
+    auto broken = chain.front();
+    constexpr std::array<std::byte, 4> point{std::byte{0x03}, std::byte{0x42}, std::byte{0x00}, std::byte{0x04}};
+    const auto found = std::ranges::search(broken, point);
+    REQUIRE_FALSE(found.empty());
+    *(found.begin() + 4 + 63) ^= std::byte{1};
+    // Each call either rejects the certificate as a bad argument or, where the provider tolerates the key, answers.
+    auto argument_or_value = [](auto&& call)
+    {
+        try
+        {
+            (void)call();
+        }
+        catch (const std::invalid_argument&)
+        {
+        }
+    };
+    CHECK_NOTHROW(argument_or_value([&] { return matches_identity(broken, "localhost"); }));
+    CHECK_NOTHROW(argument_or_value([&] { return spki_sha256(broken); }));
+    CHECK_THROWS_AS(
+        (void)verify_signature(broken, signature_scheme::ecdsa_p256_sha256, message, signature),
+        std::invalid_argument
+    );
+    CHECK_THROWS_AS(
+        credentials(certificate_chain{broken}, [](signature_scheme, bytes) { return buffer{}; }),
+        std::invalid_argument
+    );
+    // A peer that presents such a leaf fails verification instead of raising a provider error.
+    try
+    {
+        const auto leaf = detail::parse_leaf(certificate_chain{broken});
+        CHECK_FALSE(
+            detail::verify_handshake_signature(
+                leaf.get(),
+                signature_scheme::ecdsa_p256_sha256,
+                message,
+                signature,
+                false
+            )
+        );
+    }
+    catch (const std::system_error& error)
+    {
+        CHECK(error.code() == std::errc::protocol_error);
+    }
+}
+
 TEST_CASE("platform trust roots load and SSL_CERT_FILE overrides the search")
 {
     using namespace pace::crypto;

@@ -215,13 +215,14 @@ bool verify_signature(std::span<const std::byte> certificate, signature_scheme s
 ```
 
 `certificates_from_pem` parses text made only of CERTIFICATE blocks into DER certificates and throws
-`std::invalid_argument` for anything else or for no certificate. `matches_identity` reports whether a DER
-certificate is valid for `name`: a DNS name is matched against the subject alternative names, where a wildcard covers
-a whole leftmost label only (`*.example.com`, not `w*.example.com`); an IPv4 or IPv6 literal is matched against the
-IP addresses. `spki_sha256` returns the SHA-256 of the certificate's DER SubjectPublicKeyInfo, the value
-`tls::config::spki_pin` expects. `verify_signature` checks a signature with the certificate's public key and returns
-`false` for a bad signature or a key that does not fit the scheme. A `certificate` argument must hold one DER
-certificate: an empty or unparsable one throws `std::invalid_argument`.
+`std::invalid_argument` for anything else, for a block that does not parse or for no certificate. `matches_identity`
+reports whether a DER certificate is valid for `name`: a DNS name is matched against the subject alternative names,
+where a wildcard covers a whole leftmost label only (`*.example.com`, not `w*.example.com`); an IPv4 or IPv6 literal is
+matched against the IP addresses. `spki_sha256` returns the SHA-256 of the certificate's DER SubjectPublicKeyInfo, the
+value `tls::config::spki_pin` expects. `verify_signature` checks a signature with the certificate's public key and
+returns `false` for a bad signature or a key that does not fit the scheme. A `certificate` argument must hold one DER
+certificate: an empty or unparsable one throws `std::invalid_argument`, and so does a certificate whose public key does
+not decode in `verify_signature`.
 
 `signature_scheme` holds the TLS SignatureScheme code points PACE signs and verifies: `rsa_pkcs1_sha256`,
 `rsa_pkcs1_sha384`, `ecdsa_p256_sha256`, `ecdsa_p384_sha384`, `rsa_pss_rsae_sha256`, `rsa_pss_rsae_sha384`,
@@ -253,7 +254,8 @@ does not parse or a key that does not match the leaf throws `std::invalid_argume
 The third constructor delegates signing to an external key, such as an HSM or a remote service. The callback gets
 the selected scheme and the message to sign and returns the signature, or throws. It runs synchronously on the
 context of the handshake that needs it, so it must not block; a signature that does not verify against the leaf
-throws `std::runtime_error` from the handshake.
+throws `std::runtime_error` from the handshake. An empty chain or callback, or a certificate that does not parse,
+throws `std::invalid_argument`.
 
 `from_pem_files` loads a PEM chain and an unencrypted PEM key. An unreadable file throws `std::system_error` with the
 operating system's code (`no_such_file_or_directory`, `permission_denied`, …); invalid PEM, an empty key file or a
@@ -282,12 +284,13 @@ public:
 };
 ```
 
-Trust anchors for verifying servers. `system_default()` returns the shared, read-only store of platform roots,
-loaded on first successful use ([TLS: platform roots](../tls/README.md#platform-roots)).
-`trust_store(trust_roots::none)` starts empty and never consults the platform; `trust_roots::system` starts with the
-platform roots. `add_root` adds a DER root, and only before the store is shared: a store that a configuration or
-connection uses must not change. To extend a shared store, `with_roots` and `with_roots_from_pem_file` return an
-independent store with the additional anchors. The file form reports errors as `credentials::from_pem_files` does.
+Trust anchors for verifying servers. `system_default()` returns the shared, read-only store of platform roots, loaded on
+first successful use ([TLS: platform roots](../tls/README.md#platform-roots)). `trust_store(trust_roots::none)` starts
+empty and never consults the platform; `trust_roots::system` starts with the platform roots. `add_root` adds a DER root
+(one that does not parse throws `std::invalid_argument`), and only before the store is shared: a store that a
+configuration or connection uses must not change. To extend a shared store, `with_roots` and `with_roots_from_pem_file`
+return an independent store with the additional anchors. The file form reports errors as `credentials::from_pem_files`
+does.
 
 `verify_server` verifies a chain a server presented, leaf first, for `peer_name` (a DNS name or an IP literal), and
 an optional stapled OCSP response. An untrusted or invalid chain, a name mismatch or an invalid OCSP response throws
