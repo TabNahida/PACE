@@ -1594,7 +1594,14 @@ struct handshake13::implementation
                 psk_seen = type == 41;
                 if (type != 51 && type != 21 && type != 41 && type != 42 && type != 44)
                 {
-                    extension(stable, type, value);
+                    // RFC 9849 section 7.1.1: a server that did not accept ECH does not decrypt the second
+                    // ClientHelloOuter's payload, which the client encrypts afresh (section 6.1.5). Only the
+                    // ECHClientHelloType must stay; an accepted inner ClientHello carries just that byte.
+                    extension(
+                        stable,
+                        type,
+                        type == 0xfe0d ? value.first(std::min<std::size_t>(value.size(), 1)) : value
+                    );
                 }
                 reader ext(value);
                 switch (type)

@@ -6,6 +6,7 @@
 #include "tls/handshake_fields.hpp"
 
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -234,5 +235,74 @@ TEST_CASE("a TLS server decrypts an ECH ClientHello once and still opens the sec
         CHECK(client.connected());
         CHECK(server.connected());
         CHECK(client.ech_accepted());
+    }
+}
+
+TEST_CASE("a server that rejected ECH accepts a re-encrypted ECH payload in the second ClientHello")
+{
+    // RFC 9849: the client encrypts the second ClientHelloOuter's payload afresh with an empty enc (section
+    // 6.1.5), and a server that rejected ECH does not decrypt it (section 7.1.1).
+    std::array<std::byte, 32> secret{};
+    random_bytes(secret);
+    auto cc = client_config();
+    cc.ech_configs = ech_config_list({std::make_shared<ech_key>(1, "localhost", 64, secret)});
+    random_bytes(secret);
+    const ech_keys current{std::make_shared<ech_key>(2, "localhost", 64, secret)};
+    auto attempt = [&](const ech_keys& keys, const std::function<void(parsed_hello&)>& edit)
+    {
+        auto sc = server_config();
+        sc.decryption_keys = keys;
+        sc.groups = {named_group::p256}; // The client's first key shares are X25519 and the hybrid group.
+        auto client = handshake13::client(cc, "private.example");
+        auto server = handshake13::server(sc);
+        const auto first = client.start();
+        const auto retry = server.receive(first.level, first.data);
+        REQUIRE(retry.size() == 1);
+        const auto second = client.receive(retry[0].level, retry[0].data);
+        REQUIRE(second.size() == 1);
+        parsed_hello hello(second[0].data);
+        edit(hello);
+        return alert_of(
+            [&]
+            {
+                const auto reply = server.receive(second[0].level, hello.message());
+                REQUIRE_FALSE(reply.empty());
+                CHECK(reply.front().data.front() == std::byte{2});
+            }
+        );
+    };
+    auto reencrypt = [](parsed_hello& hello)
+    {
+        auto* ech = hello.find(0xfe0d);
+        REQUIRE(ech != nullptr);
+        wire::reader in(*ech);
+        buffer value = wire::copy(in.take(1 + 2 + 2 + 1));
+        (void)in.vector(2);
+        auto payload = wire::copy(in.vector(2));
+        in.end();
+        random_bytes(payload);
+        wire::vector(value, 2, buffer{});
+        wire::vector(value, 2, payload);
+        *ech = std::move(value);
+    };
+    // A stale configuration, or a server without ECH keys.
+    for (const auto& keys : {current, ech_keys{}})
+    {
+        CAPTURE(keys.size());
+        CHECK_FALSE(attempt(keys, [](parsed_hello&) {}).has_value());
+        CHECK_FALSE(attempt(keys, reencrypt).has_value());
+        // Everything else still has to match: the ECH type, its presence and the other extensions.
+        CHECK(attempt(keys, [](parsed_hello& hello) { hello.find(0xfe0d)->assign(1, std::byte{1}); }).has_value());
+        CHECK(
+            attempt(
+                keys,
+                [](parsed_hello& hello) { std::erase_if(hello.extensions, [](auto& e) { return e.first == 0xfe0d; }); }
+            )
+            == alert_description::illegal_parameter
+        );
+        CHECK(
+            attempt(keys, [](parsed_hello& hello) { hello.insert(0x7a00, buffer{}); })
+            == alert_description::illegal_parameter
+        );
     }
 }
