@@ -1,4 +1,4 @@
-<!-- source-hash: 3cb9c4d5aa61 -->
+<!-- source-hash: 82da56db3eb8 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -430,6 +430,9 @@ TLS 1.2 AES-GCM 每个发送密钥最多保护 ⌊2^24.5⌋ 条记录，包括�
 直接使用 `session` 时，由调用方发送 `take_pending_alert()` 返回的警报。TLS 1.3 则在达到 AES-GCM
 密钥用量上限前发送 KeyUpdate。
 [RFC 9325 §4.4](https://www.rfc-editor.org/rfc/rfc9325.html#section-4.4)
+
+与 BoringSSL 和 OpenSSL 一样，对端连续发送超过 32 条空记录或兼容性 ChangeCipherSpec 记录，或在两次应用数据之间
+发送超过 32 个 KeyUpdate 时（本端请求更新后，对端的应答重新开始计数），握手或连接以 `unexpected_message` 失败。
 
 ## 会话恢复、早期数据与 ECH
 

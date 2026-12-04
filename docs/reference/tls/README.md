@@ -486,6 +486,10 @@ At the limit, a stream sends the alert and fails application writes with
 by `take_pending_alert()`. TLS 1.3 sends a KeyUpdate before its AES-GCM key limit.
 [RFC 9325 §4.4](https://www.rfc-editor.org/rfc/rfc9325.html#section-4.4)
 
+As in BoringSSL and OpenSSL, a peer fails with `unexpected_message` when it sends more than 32 empty records or
+compatibility ChangeCipherSpec records in a row, or more than 32 KeyUpdates with no application data between them
+(a KeyUpdate that answers a requested update starts a new count).
+
 ## Resumption, early data and ECH
 
 Share a `ticket_keys` instance across server connections in one resumption domain. Cache client tickets with

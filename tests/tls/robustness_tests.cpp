@@ -430,3 +430,93 @@ TEST_CASE("Brotli certificate decompression allocates within a budget set by the
     CHECK(alert_of([&] { (void)decode(stream, 100); }) == alert_description::bad_certificate);
 }
 #endif
+
+TEST_CASE("TLS bounds ignored ChangeCipherSpec records, empty records and KeyUpdates in a row")
+{
+    const auto ccs = pace::test::bytes_of(20, 3, 3, 0, 1, 1);
+    auto repeated = [](bytes record, std::size_t count)
+    {
+        buffer result;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            wire::append(result, record);
+        }
+        return result;
+    };
+    // Compatibility ChangeCipherSpec records after the ClientHello (RFC 8446 section 5).
+    for (const std::size_t count : {std::size_t{32}, std::size_t{33}})
+    {
+        auto client = session::client(client_config(), "localhost");
+        auto server = session::server(server_config());
+        (void)server.receive(client.start());
+        const auto alert = alert_of([&] { (void)server.receive(repeated(ccs, count)); });
+        CHECK(alert == (count > 32 ? std::optional{alert_description::unexpected_message} : std::nullopt));
+    }
+
+    // Connected sessions, with the client's application traffic secret from its key log.
+    auto cc = client_config();
+    auto sc = server_config();
+    cc.tls13_ciphers = sc.tls13_ciphers = {cipher::aes_128_gcm};
+    buffer client_secret;
+    cc.key_log = [&](std::string_view line)
+    {
+        constexpr std::string_view label = "CLIENT_TRAFFIC_SECRET_0 ";
+        if (line.starts_with(label))
+        {
+            client_secret = pace::test::hex(line.substr(line.rfind(' ') + 1));
+        }
+    };
+    auto connected = [&]
+    {
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto flight = client.start();
+        for (int i = 0; i < 5 && !flight.empty(); ++i)
+        {
+            flight = client.receive(server.receive(flight).outbound).outbound;
+        }
+        REQUIRE(server.connected());
+        return std::pair{std::move(client), std::move(server)};
+    };
+    {
+        auto [client, server] = connected();
+        auto writer = record_protection::tls13(cipher::aes_128_gcm, direction::encrypt, client_secret);
+        // Empty application records may be sent (RFC 8446 section 5.1), 32 in a row; data resets the count.
+        for (int i = 0; i < 32; ++i)
+        {
+            CHECK(server.receive(writer.seal(content_type::application, {})).application.empty());
+        }
+        CHECK(server.receive(writer.seal(content_type::application, pace::test::bytes_of(1))).application.size() == 1);
+        for (int i = 0; i < 32; ++i)
+        {
+            (void)server.receive(writer.seal(content_type::application, {}));
+        }
+        CHECK(
+            alert_of([&] { (void)server.receive(writer.seal(content_type::application, {})); })
+            == alert_description::unexpected_message
+        );
+    }
+    {
+        auto [client, server] = connected();
+        // 32 unsolicited KeyUpdates in a row; application data resets the count, as does a requested update.
+        for (int i = 0; i < 32; ++i)
+        {
+            (void)server.receive(client.key_update(false));
+        }
+        CHECK(server.receive(client.write(pace::test::bytes_of(1))).application.size() == 1);
+        for (int i = 0; i < 32; ++i)
+        {
+            (void)server.receive(client.key_update(false));
+        }
+        (void)client.receive(server.key_update(true));
+        auto answer = client.key_update(false); // Only the answer to the server's request.
+        for (int i = 0; i < 31; ++i)
+        {
+            wire::append(answer, client.key_update(false));
+        }
+        (void)server.receive(answer);
+        CHECK(
+            alert_of([&] { (void)server.receive(client.key_update(false)); }) == alert_description::unexpected_message
+        );
+    }
+}

@@ -296,7 +296,25 @@ struct session::implementation
     {
         auto result = write.protection().seal(content_type::handshake, buffer_of(24, 0, 0, 1, request));
         write.update();
+        if (request)
+        {
+            key_updates = 0; // The peer's answer is solicited.
+        }
         return result;
+    }
+
+    // Like BoringSSL and OpenSSL, bound the records a peer can make us process without progress: dropped
+    // compatibility ChangeCipherSpec records and empty records in a row, and KeyUpdates (each a key derivation)
+    // without application data between them.
+    static constexpr unsigned max_empty_records = 32, max_key_updates = 32;
+    unsigned empty_records = 0, key_updates = 0;
+
+    void empty_record()
+    {
+        if (++empty_records > max_empty_records)
+        {
+            reject("too many empty TLS records", wire::alert_description::unexpected_message);
+        }
     }
 
     void negotiate_server(config&& settings, bytes hello)
@@ -413,6 +431,10 @@ struct session::implementation
                     {
                         reject("invalid TLS KeyUpdate request", wire::alert_description::illegal_parameter);
                     }
+                    if (++key_updates > max_key_updates)
+                    {
+                        reject("too many TLS KeyUpdates", wire::alert_description::unexpected_message);
+                    }
                     read.update();
                     if (message[4] != std::byte{0} && !local_close)
                     {
@@ -517,6 +539,7 @@ struct session::implementation
             && payload.size() == 1 && payload.front() == std::byte{1} && record[1] == std::byte{3}
             && record[2] == std::byte{3})
         {
+            empty_record();
             return;
         }
         buffer decoded;
@@ -577,6 +600,18 @@ struct session::implementation
         if (type != content_type::handshake && !partial_handshake.empty())
         {
             reject("interleaved TLS handshake fragment", wire::alert_description::unexpected_message);
+        }
+        if (payload.empty())
+        {
+            empty_record(); // Only application data records may be empty.
+        }
+        else
+        {
+            empty_records = 0;
+            if (type == content_type::application)
+            {
+                key_updates = 0;
+            }
         }
         switch (type)
         {
