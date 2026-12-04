@@ -8,6 +8,7 @@
 // reports, hangs and leaks count as findings.
 
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/operation.hpp>
 #include <pace/runtime/run.hpp>
 
 #include <atomic>
@@ -15,13 +16,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
 
 namespace pace::fuzz
 {
@@ -139,18 +149,73 @@ inline tcp::listener loopback_listener(io_context& io)
 // entry coroutine finishes, but the reactor still resumes a server that is closing its connection, so a
 // server must never refer to the entry coroutine's locals.
 
+// How long a connect may take before the harness retries it. Loopback connects complete at once; one that
+// does not met a stale four-tuple or a full connection-tracking table on the host, which is not a finding.
+// Neither is a host out of ephemeral ports.
+inline constexpr auto connect_patience = std::chrono::seconds(2);
+inline constexpr int connect_attempts = 3;
+
+// How long a server may run after the client has closed its side. A server that is still running then waits
+// for input that can never arrive (a missing EOF or error check, a lost wake-up) and is reported as a hang.
+inline constexpr auto server_patience = std::chrono::seconds(3);
+
+// The harness side closes first, so it would leave every connection in TIME_WAIT, and at thousands of
+// inputs per second the host runs out of ephemeral ports (macOS keeps 16384 of them for 30 s). A zero
+// linger makes the final close() drop the connection instead: close_gracefully has already half-closed it
+// and read the peer's EOF, so the peer sees an orderly end unless it is still sending.
+inline void drop_on_close(native_socket_type socket)
+{
+    ::linger option{};
+    option.l_onoff = 1;
+    option.l_linger = 0;
+#if defined(_WIN32)
+    const auto handle = static_cast<SOCKET>(socket);
+#else
+    const auto handle = socket;
+#endif
+    ::setsockopt(handle, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&option), sizeof(option));
+}
+
+// Connects to the harness listener, retrying a connect that stalls or finds no free port. Returns no stream
+// when every attempt fails that way.
+inline task<std::optional<tcp::stream>> connect_loopback(io_context& io, tcp::endpoint endpoint)
+{
+    for (int attempt = 0; attempt < connect_attempts; ++attempt)
+    {
+        try
+        {
+            co_return co_await with_deadline(
+                deadline::after(connect_patience),
+                [&]() { return tcp::connect(endpoint, {.context = &io, .transport = {.pre_connect = drop_on_close}}); }
+            );
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::timed_out && error.code() != std::errc::address_not_available)
+            {
+                throw;
+            }
+        }
+        co_await io.sleep_for(std::chrono::milliseconds(100));
+    }
+    std::fprintf(stderr, "fuzz harness: loopback connect failed %d times; skipping the input\n", connect_attempts);
+    co_return std::nullopt;
+}
+
 // The input is what a client sends to a server-side handler: `serve(stream)` owns the accepted
-// connection. The client writes the input, half-closes, and drains whatever the server answers.
+// connection. The client writes the input, half-closes, and drains whatever the server answers. The server
+// must then return within server_patience; otherwise the harness aborts, so libFuzzer saves the input.
 template <class Serve>
 void feed_server(std::string_view input, Serve serve)
 {
     watch::begin();
+    const auto finished = std::make_shared<bool>(false);
     pace::run(
         [&](io_context& io) -> task<void>
         {
             auto listener = loopback_listener(io);
             const auto endpoint = listener.local_endpoint();
-            auto server = [](tcp::listener listener, Serve serve) -> task<void>
+            auto server = [](tcp::listener listener, Serve serve, std::shared_ptr<bool> finished) -> task<void>
             {
                 try
                 {
@@ -164,22 +229,44 @@ void feed_server(std::string_view input, Serve serve)
                 {
                     watch::server = "threw";
                 }
+                *finished = true;
             };
-            io.spawn(server(std::move(listener), serve));
+            io.spawn(server(std::move(listener), serve, finished));
             watch::client = "connect";
-            auto client = co_await tcp::connect(endpoint, {.context = &io});
+            auto client = co_await connect_loopback(io, endpoint);
+            if (!client)
+            {
+                co_return;
+            }
             try
             {
                 watch::client = "write";
-                co_await client.write_all(pace::as_bytes(input));
+                co_await client->write_all(pace::as_bytes(input));
                 watch::client = "close_gracefully";
-                co_await client.close_gracefully(std::chrono::milliseconds(200), max_reply_bytes);
-                watch::client = "entry returned";
+                co_await client->close_gracefully(std::chrono::milliseconds(200), max_reply_bytes);
             }
             catch (const std::exception&)
             {
-                watch::client = "entry threw";
+                client->close();
             }
+            watch::client = "await server";
+            const auto patience = deadline::after(server_patience);
+            while (!*finished && !patience.expired())
+            {
+                co_await io.sleep_for(std::chrono::milliseconds(1));
+            }
+            if (!*finished)
+            {
+                std::fprintf(
+                    stderr,
+                    "fuzz harness: the server is still at %s %lld s after the client closed\n",
+                    watch::server.load(),
+                    static_cast<long long>(server_patience.count())
+                );
+                std::fflush(stderr);
+                std::abort();
+            }
+            watch::client = "entry returned";
         }
     );
     watch::end();
@@ -200,6 +287,7 @@ void feed_client(std::string_view input, Talk talk)
                 try
                 {
                     auto peer = co_await listener.accept();
+                    drop_on_close(peer.native_handle());
                     std::string request;
                     char buffer[4096];
                     while (request.find("\r\n\r\n") == std::string::npos && request.size() < 64 * 1024)

@@ -311,6 +311,12 @@
 - A buffered HTTP handler built from a lambda or from a type in an anonymous namespace no longer makes GCC warn
   `-Wsubobject-linkage` in the translation unit that registers it, and registering a route no longer makes GCC 16
   warn `-Warray-bounds` at `-O2`.
+- The fuzz targets that feed a server over loopback TCP (`http1_server`, `http2_server`, `websocket_server`) retry a
+  connect that stalls or finds no free port instead of reporting a timeout: the nightly `http1_server` timeouts were
+  such stalls on the CI host, not a server bug. A server that is still running 3 seconds after the client closed now
+  aborts the input with the step it is stuck in, where it used to be cancelled silently. The loopback harness also
+  drops its side of each connection on close instead of leaving it in TIME_WAIT, which ran macOS out of ephemeral
+  ports.
 
 ## 1.0.0-beta.3 — 2026-12-04
 
