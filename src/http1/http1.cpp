@@ -1352,13 +1352,8 @@ struct http1_tls_stream : tls::stream
 #endif
 
 template <class Transport>
-task<void> close_after_response(Transport& stream, bool unread_body)
+task<void> discard_after_response(Transport& stream)
 {
-    if (!unread_body)
-    {
-        co_await stream.close_gracefully();
-        co_return;
-    }
     constexpr auto grace = std::chrono::milliseconds{100};
     const auto end = std::chrono::steady_clock::now() + grace;
     phase_deadline deadline(stream, grace);
@@ -1377,6 +1372,32 @@ task<void> close_after_response(Transport& stream, bool unread_body)
     // A fast uploader can exhaust the discard budget before reading the reply.
     // Leave the write side half-closed for the rest of the grace period.
     co_await stream.context().sleep_for(end - std::chrono::steady_clock::now());
+}
+
+// The response that ends the connection has been written: a peer that resets the connection or stays silent while
+// it closes ends it normally. Only cancellation propagates.
+template <class Transport>
+task<void> close_after_response(Transport& stream, bool unread_body)
+{
+    try
+    {
+        if (unread_body)
+        {
+            co_await discard_after_response(stream);
+        }
+        else
+        {
+            co_await stream.close_gracefully();
+        }
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::errc::operation_canceled)
+        {
+            throw;
+        }
+        stream.close();
+    }
 }
 
 // Pull at most one transport read per call, including when a peer pauses mid-chunk.
