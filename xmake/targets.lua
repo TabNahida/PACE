@@ -91,11 +91,18 @@ if tls_enabled then
         add_packages(provider, {public = true, links = is_plat("windows") and not aws and "libcrypto" or "crypto"})
     target_end()
     module("tls", {files = "src/tls/*.cpp", deps = {"net", "crypto"}, feature = "TLS"})
-    local codec = get_config("certificate_compression")
-    if codec and codec ~= "none" then
+    -- Certificate compression codecs in the server's order of preference, as RFC 8879 algorithm IDs.
+    local codec_ids = {zlib = 1, brotli = 2, zstd = 3}
+    local compression = get_config("certificate_compression")
+    if compression and compression ~= "none" then
+        local ids = {}
         target("pace_tls")
-            add_defines("PACE_TLS_" .. codec:upper())
-            add_packages(codec, {public = true})
+            for _, codec in ipairs(compression:split(",", {plain = true})) do
+                add_defines("PACE_TLS_" .. codec:upper())
+                add_packages(codec, {public = true})
+                table.insert(ids, tostring(codec_ids[codec]))
+            end
+            add_defines("PACE_TLS_CERTIFICATE_CODECS=" .. table.concat(ids, ","))
         target_end()
     end
 end

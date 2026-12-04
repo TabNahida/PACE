@@ -1,5 +1,7 @@
 #include "tls/authentication.hpp"
 
+#include <array>
+#include <chrono>
 #include <stdexcept>
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
@@ -10,7 +12,24 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         pace::tls::wire::reader input({data, size});
         certificate_chain chain;
         buffer staple;
-        pace::tls::wire::read_certificate_message(input, {true, true, true, true}, chain, staple);
+        buffer delegation;
+        constexpr std::array<std::uint16_t, 1> ignored{0xca34};
+        pace::tls::wire::read_certificate_message(input, {true, true, true, true, ignored}, chain, staple, &delegation);
+        if (!chain.empty() && !delegation.empty())
+        {
+            constexpr std::array<std::uint16_t, 2> schemes{0x0403, 0x0804};
+            constexpr std::array supported{signature::ecdsa_p256_sha256, signature::rsa_pss_rsae_sha256};
+            auto leaf = pace::tls::parse_peer_leaf(chain);
+            (void)pace::tls::verify_delegated_credential(
+                delegation,
+                leaf.get(),
+                chain.front(),
+                schemes,
+                schemes,
+                supported,
+                std::chrono::system_clock::now()
+            );
+        }
         if (!chain.empty())
         {
             trust_store roots(false);

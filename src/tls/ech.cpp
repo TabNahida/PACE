@@ -437,8 +437,10 @@ buffer ech_client::seal(bytes inner_body, std::size_t name_length, const outer_l
 }
 
 // A rejecting HRR continues with the public ClientHello. Preserve the opaque ECH extension
-// from the first flight, and update only the fields permitted by TLS 1.3.
-buffer retry_outer_hello(bytes first, bytes key_shares, bytes cookie)
+// from the first flight, and update only the fields permitted by TLS 1.3: the key shares, the cookie and no
+// early_data (RFC 8446 section 4.1.2). A template's ClientHello also drops its padding and carries the cookie
+// after key_share, as its own second ClientHello does.
+buffer retry_outer_hello(bytes first, bytes key_shares, bytes cookie, bool template_layout)
 {
     hello outer(first);
     buffer exts;
@@ -449,16 +451,24 @@ buffer retry_outer_hello(bytes first, bytes key_shares, bytes cookie)
             buffer encoded;
             vector(encoded, 2, cookie);
             extension(exts, 44, encoded);
+            cookie = {};
         }
     };
     for (const auto& [id, value] : outer.exts)
     {
+        if (id == 42 || (template_layout && id == 21))
+        {
+            continue;
+        }
         if (id == 41)
         {
             add_cookie(); // pre_shared_key stays last.
-            cookie = {};
         }
         extension(exts, id, id == 51 ? key_shares : value);
+        if (id == 51 && template_layout)
+        {
+            add_cookie();
+        }
     }
     add_cookie();
     return outer.encode(outer.sid, exts);

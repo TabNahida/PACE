@@ -50,13 +50,15 @@ enum class extension_type : std::uint16_t
 struct client_hello_extension
 {
     extension_type type{};
-    /// Ordered code points: groups, signature schemes, versions, PSK modes, compression algorithms,
-    /// the groups that get a key share, or the record size limit. May contain `tls::grease`.
+    /// Ordered code points: groups, signature schemes, versions, PSK modes, compression algorithms or
+    /// the groups that get a key share. May contain `tls::grease`.
     std::vector<std::uint16_t> values;
     /// ALPN or ALPS protocols.
     std::vector<std::string> protocols;
     /// The body of a GREASE or send-only extension, or the client's ALPS settings.
     crypto::buffer data;
+    /// For `record_size_limit`: the limit to send, or 0 to send `config::record_size_limit`.
+    std::uint16_t record_size_limit = 0;
 };
 
 /// A declarative ClientHello for TLS over TCP. Set `config::fingerprint` on a client to send it.
@@ -85,19 +87,27 @@ public:
     ~client_hello_builder() = default;
 
     /// ClientHello.random.
-    std::span<std::uint8_t, 32> random() noexcept;
+    std::span<const std::uint8_t, 32> random() const noexcept;
     /// legacy_session_id at its current length.
-    std::span<std::uint8_t> session_id() noexcept;
-    /// Set the session ID length, at most 32 bytes. Added bytes are zero.
+    std::span<const std::uint8_t> session_id() const noexcept;
+    /// ClientHello.random for writing. Throws std::logic_error after a HelloRetryRequest, where RFC 8446
+    /// requires the first ClientHello's value.
+    std::span<std::uint8_t, 32> mutable_random();
+    /// legacy_session_id for writing. Throws std::logic_error after a HelloRetryRequest.
+    std::span<std::uint8_t> mutable_session_id();
+    /// Set the session ID length, at most 32 bytes. Added bytes are zero. Throws std::logic_error after a
+    /// HelloRetryRequest.
     void resize_session_id(std::size_t size);
-    /// True for the second ClientHello after a HelloRetryRequest.
+    /// True for the second ClientHello after a HelloRetryRequest. Its random and session ID are the first
+    /// ClientHello's and cannot change.
     bool hello_retry() const noexcept;
     /// Groups that carry a key share, in wire order, without GREASE.
     std::vector<crypto::group> key_share_groups() const;
     /// The key_exchange bytes sent for a group.
     crypto::buffer key_share(crypto::group named_group) const;
     /// The ephemeral classical private key for a group with a key share: the X25519 scalar (for
-    /// x25519_mlkem768, its X25519 component) or the big-endian P-256 or P-384 scalar.
+    /// x25519_mlkem768, its X25519 component) or the big-endian P-256 or P-384 scalar. Throws
+    /// std::invalid_argument for a group without a key share.
     crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
     /// The handshake message with its four-byte header as it will be sent, with the session ID bytes zeroed
     /// and any PSK binders zero.

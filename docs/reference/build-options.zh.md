@@ -1,4 +1,4 @@
-<!-- source-hash: c2e657b04f47 -->
+<!-- source-hash: 9117ba042aba -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -33,7 +33,7 @@ target("app")
 | `http2` | `false` | HTTP/2 |
 | `http3` | `false` | HTTP/3；会启用 QUIC |
 | `crypto` | `"openssl"` | `"openssl"` 或 `"aws-lc"` |
-| `certificate_compression` | `"none"` | 自研 TLS 1.3 证书压缩：`"zlib"` 或 `"brotli"` |
+| `certificate_compression` | `"none"` | TLS 1.3 证书压缩编解码器：`"zlib"`、`"brotli"` 和 `"zstd"`，以逗号分隔，按服务端偏好排序，例如 `"brotli,zlib"` |
 | `uring` | `false` | Linux io_uring 套接字后端 |
 | `modules` | `false` | C++ 命名模块 |
 | `profiling` | `false` | 侵入式的每线程阶段计时 |

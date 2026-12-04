@@ -6,14 +6,26 @@
   `tls::client_hello_template` (cipher suites, ordered extensions, GREASE positions, Chrome-style permutation),
   checked against the configuration when the client starts. Add versioned presets in `tls::fingerprints`
   (`chrome_155`, `chrome_133`, `chrome_131`, `firefox_148`, `safari_26_3`, `safari_16_0`, `ios_14`, `edge_106`)
-  and moving `chrome`, `edge`, `firefox` and `safari` aliases, with data from uTLS. Clients answer a server that
-  negotiates ALPS with their own settings, ignore solicited OCSP and certificate timestamp answers, and fail with
-  `handshake_failure` when a server picks an offered suite, group or signature scheme PACE does not implement.
+  and moving `chrome`, `edge`, `firefox` and `safari` aliases, with data from uTLS. A template's ALPN list is for
+  reference: the client sends `config.alpn`, which must be set when the template lists protocols. Templates that
+  offer certificate compression codecs the build cannot decode are rejected with a message naming the
+  `certificate_compression` build option, and templates offer a PSK only with `psk_dhe_ke`. Clients answer a
+  server that negotiates ALPS with their own settings, ignore solicited OCSP and certificate timestamp answers and
+  answers to other extensions they sent without interpreting them (such as trust anchor IDs), and fail with
+  `handshake_failure` when a server picks an offered TLS 1.3 suite, group or signature scheme PACE does not
+  implement.
+- Verify RFC 9345 delegated credentials on clients that offer `delegated_credentials` (as `firefox_148` does):
+  the leaf must allow delegation, the credential must be valid for at most 7 days and its key signs
+  CertificateVerify.
 - Add `tls::config::finalize_client_hello`, called before each ClientHello enters the transcript. Its
-  `tls::client_hello_builder` can rewrite the random and the session ID and exposes the key shares, their
-  ephemeral private keys and the message with the session ID zeroed, for REALITY-style authentication.
-- Add `crypto::key_exchange::private_key()`.
-- Keep `pre_shared_key` last when a second outer ClientHello after a rejected ECH carries a retry cookie.
+  `tls::client_hello_builder` can rewrite the random and the session ID of the first ClientHello and exposes the
+  key shares, their ephemeral private keys and the message with the session ID zeroed, for REALITY-style
+  authentication. After a HelloRetryRequest the random and session ID are read-only.
+- `certificate_compression` takes a comma-separated list of codecs, and adds zstd: for example
+  `certificate_compression = "zlib,brotli,zstd"`. Clients offer and decode every listed codec; servers use the
+  first one the client offers. A client rejects a CompressedCertificate with an algorithm it did not offer.
+- Keep `pre_shared_key` last and drop `early_data` when a second outer ClientHello after a rejected ECH carries a
+  retry cookie.
 - Build every module for Android and iOS. On iOS, the system trust store asks the Security framework to evaluate
   chains that the store's own roots do not anchor, and DNS reads the active network's servers through libresolv.
   On Android, the system trust store reads the system CA directory without the CAs the user disabled (user-installed

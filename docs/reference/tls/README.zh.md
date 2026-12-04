@@ -1,4 +1,4 @@
-<!-- source-hash: 64553098b5dc -->
+<!-- source-hash: de6633a8fd42 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -46,7 +46,9 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   空列表关闭 ALPN。双方都提供列表但没有交集时握手失败。每个标识符可占 1–255 字节，编码后的列表最多 65535 字节。
 - **协议。** 默认协商 TLS 1.2 或 1.3，TLS 1.3 优先使用混合组 X25519MLKEM768。设置 `hybrid = false` 可使用经典组。
   `version` 可限制 TCP 的 TLS 版本，QUIC 使用 TLS 1.3。`record_size_limit` 限制入站记录保护后的明文长度。
-  设置 `certificate_compression = "zlib"` 或 `"brotli"` 可启用 TLS 1.3 证书压缩。
+  `certificate_compression` 包配置以逗号分隔列出要构建的 TLS 1.3 证书压缩编解码器，例如 `"brotli,zlib"` 或
+  `"zlib,brotli,zstd"`。客户端提供其中全部编解码器并能解压任意一种；服务端使用列表中客户端也提供的第一个编解码器
+  压缩证书。
 - **诊断。** `key_log` 接收不带换行符的 NSS 格式密钥日志。日志包含连接密钥，回调抛出的异常会被忽略。
 
 ### 平台信任根
@@ -131,6 +133,7 @@ TCP 客户端可以发送主流浏览器的 ClientHello，而不是 PACE 自己�
 ```cpp
 pace::tls::config client;
 client.fingerprint = pace::tls::fingerprints::chrome_155();
+client.alpn = {"h2", "http/1.1"}; // what the browser offers; list the protocols the application speaks
 auto connection = co_await pace::tls::connect(endpoint, "www.example.com", {.tls = &client});
 ```
 
@@ -147,11 +150,19 @@ auto connection = co_await pace::tls::connect(endpoint, "www.example.com", {.tls
 
 Chrome 预设与 Chrome 一样在每条连接上重排扩展，并发送 X25519MLKEM768 和 X25519 key share 以及 GREASE ECH
 扩展。`firefox_148()` 不发送 GREASE，以混合 share 的 X25519 部分作为 X25519 share，另外还发送 P-256 share。
-它沿用数据来源，既不发送 session_ticket 也不发送 psk_key_exchange_modes（Firefox 120 两者都发送），因此从不提供
-会话恢复。`chrome()`、`edge()`、`firefox()` 和 `safari()` 返回各浏览器最新的预设（`edge()` 返回
+它沿用数据来源，既不发送 session_ticket 也不发送 psk_key_exchange_modes（Firefox 120 两者都发送），因此即使设置了
+`resume`，使用它的客户端也不会提供 TLS 1.3 PSK 或 TLS 1.2 票据。`chrome()`、`edge()`、`firefox()` 和 `safari()` 返回各浏览器最新的预设（`edge()` 返回
 `chrome_155()`），可能在 PACE 版本之间变化；要固定指纹，请使用带版本号的名称。预设数据取自
 [uTLS](https://github.com/refraction-networking/utls)（BSD-3-Clause）提交 360383f8，上表的 JA4 是 PACE
 实际发送的值。
+
+客户端必须能解压它提供的每一种证书压缩算法。Chrome 预设和 `edge_106()` 提供 Brotli，Safari 预设提供 zlib，
+`firefox_148()` 提供 zlib、Brotli 和 zstd，`ios_14()` 不提供。模板提供了构建中缺少的编解码器时，创建客户端会抛出
+`std::invalid_argument`，并指明 `certificate_compression` 包配置。要使用所有预设，请以全部三种编解码器构建：
+
+```lua
+add_requires("pace", {configs = {tls = true, certificate_compression = "zlib,brotli,zstd"}})
+```
 
 每条连接使用新的随机值。GREASE 遵循 BoringSSL：密码套件、组（supported_groups 与 key_share 共用）、签名方案
 和版本各用一个值，两个 GREASE 扩展的值互不相同。会话 ID 为 32 个随机字节。模板列出 padding 扩展时，
@@ -165,8 +176,8 @@ Chrome 预设与 Chrome 一样在每条连接上重排扩展，并发送 X25519M
 | `server_name`、`extended_master_secret`、`renegotiation_info`、`ec_point_formats`、`status_request`、`signed_certificate_timestamp`、`session_ticket`、`padding`、`encrypted_client_hello`、`early_data`、`pre_shared_key` | 由 PACE 写入；各字段留空 |
 | `supported_groups`、`signature_algorithms`、`signature_algorithms_cert`、`delegated_credentials`、`supported_versions`、`psk_key_exchange_modes`、`compress_certificate` | 按线上顺序填写 `values` |
 | `key_share` | `values`：带 key share 的组；`grease` 加入一字节的 GREASE share |
-| `record_size_limit` | `values`：限制值；留空则使用 `config.record_size_limit` |
-| `alpn` | `protocols`；留空则使用 `config.alpn` |
+| `record_size_limit` | `record_size_limit`：限制值；为 0 时使用 `config.record_size_limit` |
+| `alpn` | `protocols`：浏览器的列表，仅供参考；PACE 发送 `config.alpn` |
 | `application_settings`、`application_settings_old` | `protocols`：ALPS 协议，只发送同时出现在 ALPN 中的协议；`data`：客户端的设置 |
 | `grease` | `data`：扩展内容。最多两个 |
 | 其他任意代码点 | `data`，原样发送 |
@@ -176,9 +187,10 @@ ID 和载荷长度生成 GREASE ECH），在恢复会话时于模板位置或末
 `shuffle_extensions` 重排除 GREASE、padding 和 pre_shared_key 之外的所有扩展；`share_hybrid_x25519` 选择
 Firefox 的 key share 方式。
 
-预设提供 ALPN `h2, http/1.1`。`config.alpn` 为空时采用模板中的协议；列表不同则抛出 `std::invalid_argument`。
-要提供其他协议，请复制模板并修改或清空其 `alpn` 条目的 `protocols`。记录大小限制的规则相同。创建客户端
-session 或 `handshake13` 时会对照配置检查模板，以下情况抛出 `std::invalid_argument`：
+ALPN 扩展按顺序携带 `config.alpn`。预设对应的浏览器提供 `h2, http/1.1`；模板的 `alpn` 条目列出协议时，
+`config.alpn` 不能为空，以免应用无意中提供自己不支持的协议。`config.record_size_limit` 为 0 时使用模板的记录大小
+限制，否则两者必须一致。创建客户端 session 或 `handshake13` 时会对照配置检查模板，以下情况抛出
+`std::invalid_argument`：
 
 - 缺少 supported_groups、signature_algorithms、supported_versions 或 key_share，某个扩展重复出现，或 GREASE
   扩展超过两个；
@@ -187,18 +199,29 @@ session 或 `handshake13` 时会对照配置检查模板，以下情况抛出 `s
 - 没有 PACE 支持的 TLS 1.3 密码套件、签名方案或组，或者模板未包含 `tls13_cipher`；
 - supported_versions 未包含 TLS 1.3，或者 `version` 允许 TLS 1.2 时未包含 TLS 1.2；允许 TLS 1.2 时模板还必须
   能够协商它（extended_master_secret、renegotiation_info，以及 PACE 支持的 TLS 1.2 套件和组）；
-- 配置使用了 SNI、ALPN、`record_size_limit`、`request_ocsp` 或 `ech_configs`，而模板没有对应位置，或者 ALPN
-  或记录大小限制不一致；
+- 配置使用了 SNI、ALPN、`record_size_limit`、`request_ocsp` 或 `ech_configs`，而模板没有对应位置；记录大小限制
+  不一致；或者模板的 `alpn` 条目列出了协议而 `config.alpn` 为空；
+- compress_certificate 提供了构建无法解压的编解码器，或者 psk_key_exchange_modes 提供了 psk_ke（0）却没有
+  psk_dhe_ke（1）；
 - pre_shared_key 不在最后，或者模板列出了 cookie、QUIC 传输参数或 ECH outer extensions；
 - 配置用于 QUIC 或 `version = tls12`。QUIC 的 ClientHello 遵循 RFC 9001，不带会话 ID。
 
-模板可以像浏览器一样提供 PACE 无法协商的密码套件、组、签名方案、版本和证书压缩算法。服务端选中其中之一时，
-握手以 `handshake_failure` 失败（选中客户端未提供的值时为 `illegal_parameter`）。服务端对 PACE 不使用的扩展的
-应答，在 TLS 允许的范围内被忽略：未设置 `request_ocsp` 时的 OCSP 装订、证书时间戳，以及未设置 `on_ticket`
-时的 TLS 1.2 会话票据。服务端协商 ALPS 时，客户端与 Chrome 一样在自己的 EncryptedExtensions 中以该条目的
-`data` 作答；服务端的设置不对外提供。服务端发送委托凭据时握手失败，因为 PACE 无法验证委托凭据。PACE 只能用
-`certificate_compression` 包配置所选的编解码器解压证书。Chrome 和 Edge 预设提供 Brotli，Safari 提供 zlib，
-Firefox 三者都提供；在其他构建下，若服务端用所提供的编解码器压缩证书，握手失败。
+模板可以像浏览器一样提供 PACE 无法协商的密码套件、组、签名方案和版本。服务端选中其中之一时（ServerHello 中的
+密码套件、HelloRetryRequest 中的组、签名方案），握手以 `handshake_failure` 失败；选中客户端未提供的值，或在 TLS 1.3
+ServerHello 中选择 TLS 1.2 密码套件时，以 `illegal_parameter` 失败。服务端对 PACE 不使用的扩展的应答，在 TLS
+允许的范围内被忽略：未设置 `request_ocsp` 时的 OCSP 装订、证书时间戳，以及未设置 `on_ticket` 时的 TLS 1.2
+会话票据。在 EncryptedExtensions 和每个 CertificateEntry 中，客户端也忽略对它发送了但不解释的其他扩展（如
+`trust_anchors`）的应答；客户端未发送的扩展以 `unsupported_extension` 失败。服务端协商 ALPS 时，客户端与
+Chrome 一样在自己的 EncryptedExtensions 中以该条目的 `data` 作答；服务端的设置不对外提供。
+
+提供 delegated_credentials 的客户端按 RFC 9345 验证服务端的委托凭据：叶证书必须带 DelegationUsage 扩展和
+digitalSignature 密钥用途；叶证书密钥对凭据的签名必须能以 signature_algorithms 中的方案验证；凭据不能已过期，
+且必须在 7 天内过期（从证书的 notBefore 起算）；其 `dc_cert_verify_algorithm` 必须是客户端提供过的方案。
+CertificateVerify 随后必须使用该方案，并用凭据中的公钥验证。无效的凭据以 `illegal_parameter` 失败，客户端未请求的
+凭据以 `unexpected_message` 失败。PACE 服务端不签发委托凭据。
+
+服务端的 CompressedCertificate 必须使用客户端提供过的算法（否则为 `illegal_parameter`；客户端未发送
+compress_certificate 时为 `unexpected_message`），无法解压时以 `bad_certificate` 失败。
 
 使用 ECH 时，内层 ClientHello 与 BoringSSL 一样只提供 TLS 1.3：去掉 TLS 1.2 密码套件和版本，以及
 extended_master_secret、renegotiation_info、ec_point_formats 和 session_ticket。外层 ClientHello 按同一模板
@@ -207,13 +230,15 @@ extended_master_secret、renegotiation_info、ec_point_formats 和 session_ticke
 ### 定稿 ClientHello
 
 无论是否使用模板，`finalize_client_hello` 都会在 TCP 客户端每个 ClientHello 的 key share 生成之后、消息进入
-transcript 并发送之前运行。HelloRetryRequest 之后会带着新的 key share 再次运行。`client_hello_builder`
-在调用期间有效：
+transcript 并发送之前运行。HelloRetryRequest 之后会带着新的 key share 再次运行。用于 QUIC 或设置了
+`version = tls12` 的配置在创建客户端时抛出 `std::invalid_argument`。`client_hello_builder` 在调用期间有效：
 
 ```cpp
-std::span<std::uint8_t, 32> random() noexcept;
-std::span<std::uint8_t> session_id() noexcept;
-void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero
+std::span<const std::uint8_t, 32> random() const noexcept;
+std::span<const std::uint8_t> session_id() const noexcept;
+std::span<std::uint8_t, 32> mutable_random();      // not after a HelloRetryRequest
+std::span<std::uint8_t> mutable_session_id();      // not after a HelloRetryRequest
+void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
 bool hello_retry() const noexcept;
 std::vector<crypto::group> key_share_groups() const;
 crypto::buffer key_share(crypto::group named_group) const;
@@ -221,23 +246,30 @@ crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
 crypto::buffer serialized_without_session_id() const;
 ```
 
-对 random 和会话 ID 的修改会进入 transcript 和发出的消息。`ephemeral_private_key` 返回所提供 share 的 X25519
-私钥（X25519MLKEM768 返回其 X25519 部分），或大端序的 P-256、P-384 标量，存放在释放时清零的缓冲区中。
+对 random 和会话 ID 的修改会进入 transcript 和发出的消息。RFC 8446 要求 HelloRetryRequest 之后的第二个
+ClientHello 重复第一个 ClientHello 的 random 和会话 ID，因此 `hello_retry()` 为 true 时，`mutable_random`、
+`mutable_session_id` 和 `resize_session_id` 抛出 `std::logic_error`；回调以其他方式改动它们时，握手以
+`internal_error` 失败。`ephemeral_private_key` 返回所提供 share 的 X25519 私钥（X25519MLKEM768 返回其 X25519
+部分），或大端序的 P-256、P-384 标量，存放在释放时清零的缓冲区中。对于本次 ClientHello 中没有 share 的组，
+`key_share` 和 `ephemeral_private_key` 抛出 `std::invalid_argument`；HelloRetryRequest 之后只有所请求的组有 share。
 `serialized_without_session_id` 返回将要发送的完整握手消息（含四字节头部），其中会话 ID 字节置零。PSK binder
 在回调之后才计算，因此其中为零。回调抛出异常时握手失败。
 
 使用 ECH 时，回调收到的是内层 ClientHello。它的会话 ID 也是外层 ClientHello 的会话 ID（RFC 9849），服务端的
 `select_identity` 收到的也是这个内层 ClientHello。外层 ClientHello 无法用这种方式认证，因为它的 ECH 载荷已经
-认证了会话 ID。RFC 8446 要求 HelloRetryRequest 之后的第二个 ClientHello 保持 random 和会话 ID 不变；PACE
-服务端会拒绝改动。
+认证了会话 ID。
 
 REALITY 式客户端把一个令牌藏在会话 ID 中：用自己的 X25519 share 和服务端静态密钥派生的密钥加密，并以
 ClientHello 作为关联数据：
 
 ```cpp
 client.fingerprint = pace::tls::fingerprints::chrome();
+client.alpn = {"h2", "http/1.1"};
 client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& hello) {
     using namespace pace::crypto;
+    if (hello.hello_retry()) {
+        return; // the token stays bound to the first ClientHello, whose session ID is repeated
+    }
     constexpr std::array<std::uint8_t, 7> info{'R', 'E', 'A', 'L', 'I', 'T', 'Y'};
     auto own = hello.ephemeral_private_key(group::x25519);
     auto shared = x25519_shared(std::span<const std::uint8_t, 32>(own.data(), 32), server_public);
@@ -247,12 +279,16 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
     buffer packet = token_bytes(); // 16 bytes, followed by room for the tag
     packet.resize(32);
     aead(cipher::aes_256_gcm, direction::encrypt, key).seal(hello.random().last<12>(), aad, packet);
-    std::ranges::copy(packet, hello.session_id().begin());
+    std::ranges::copy(packet, hello.mutable_session_id().begin());
 };
 ```
 
 服务端的 `select_identity` 收到原始 ClientHello：用 `parse_client_hello` 找到 X25519 key share，以静态私钥派生
-相同的密钥，将会话 ID 置零后打开令牌；返回空指针即拒绝握手。
+相同的密钥，将会话 ID 置零后打开令牌；返回空指针即拒绝握手。HelloRetryRequest 之后，第二个 ClientHello 重复
+会话 ID 但携带新的 key share，因此服务端必须对照第一个 ClientHello 检查令牌。`select_identity` 看到的是服务端
+所应答的 ClientHello，重试之后即第二个，所以检查令牌的 PACE 服务端应当接受客户端第一个 ClientHello 已带 share
+的组，例如 X25519。第一个 ClientHello 没有 X25519 share 的模板可以使用其 X25519MLKEM768 share 的 X25519 部分，
+即 `ephemeral_private_key(group::x25519_mlkem768)` 的返回值。
 
 ## stream
 

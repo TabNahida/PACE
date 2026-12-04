@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -55,6 +56,13 @@ constexpr std::array signatures{
     signature::rsa_pss_pss_sha256,
     signature::rsa_pss_pss_sha384
 };
+
+// Extension types a PACE client interprets when a server answers them. A server's answer to any other
+// extension the client sent, such as a template's trust_anchors, is ignored in EncryptedExtensions and
+// CertificateEntry; an answer to an extension the client did not send is rejected.
+constexpr std::array<std::uint16_t, 26> interpreted_extensions{0,  5,  10, 11, 13,     16,     18,     20,    21,
+                                                               23, 27, 28, 34, 35,     41,     42,     43,    44,
+                                                               45, 50, 51, 57, 0x4469, 0x44cd, 0xfe0d, 0xff01};
 
 void certificate_signature_extension(buffer& extensions)
 {
@@ -201,9 +209,13 @@ struct handshake13::implementation
     grease_values template_grease;
     std::vector<std::size_t> extension_order;
     std::vector<cipher> template_suites;
-    // What the client offered: TLS 1.3 cipher suites, CertificateVerify schemes and certificate extensions.
-    std::vector<std::uint16_t> offered_suites, offered_signatures;
-    bool offered_status = false, offered_timestamps = false, offered_delegation = false;
+    // What the client offered: TLS 1.3 cipher suites, CertificateVerify schemes, groups, certificate compression
+    // algorithms, delegated credential schemes and certificate extensions.
+    std::vector<std::uint16_t> offered_suites, offered_signatures, offered_groups, offered_codecs, offered_delegation;
+    bool offered_status = false, offered_timestamps = false;
+    // Extension types the client sent that PACE does not interpret, without GREASE.
+    std::vector<std::uint16_t> uninterpreted_extensions;
+    std::optional<delegated_credential> peer_delegation;
     // The ALPS code point, protocols and client settings offered, and whether the server negotiated ALPS.
     std::uint16_t alps_type = 0;
     std::vector<std::string> alps_protocols;
@@ -256,10 +268,6 @@ struct handshake13::implementation
         if (client)
         {
             prepare_fingerprint(configuration, false);
-            if (configuration.quic_parameters && configuration.finalize_client_hello)
-            {
-                throw std::invalid_argument("QUIC ClientHellos cannot be finalized by a callback");
-            }
             offered_sni = client_sni(configuration, peer_name);
             if (configuration.fingerprint && !offered_sni.empty()
                 && !template_entry(*configuration.fingerprint, extension_type::server_name))
@@ -348,6 +356,12 @@ struct handshake13::implementation
         {
             offered_signatures.push_back(static_cast<std::uint16_t>(scheme));
         }
+        offered_groups.clear();
+        for (auto g : groups)
+        {
+            offered_groups.push_back(static_cast<std::uint16_t>(g));
+        }
+        offered_codecs.assign(certificate_codecs.begin(), certificate_codecs.end());
         offered_status = configuration.request_ocsp;
     }
 
@@ -381,9 +395,20 @@ struct handshake13::implementation
                 offered_signatures.push_back(scheme);
             }
         }
+        auto real_values = [&](extension_type type)
+        {
+            std::vector<std::uint16_t> result;
+            if (const auto* entry = template_entry(layout, type))
+            {
+                std::ranges::copy_if(entry->values, std::back_inserter(result), [](auto v) { return !is_grease(v); });
+            }
+            return result;
+        };
+        offered_groups = real_values(extension_type::supported_groups);
+        offered_codecs = real_values(extension_type::compress_certificate);
+        offered_delegation = real_values(extension_type::delegated_credentials);
         offered_status = template_entry(layout, extension_type::status_request) != nullptr;
         offered_timestamps = template_entry(layout, extension_type::signed_certificate_timestamp) != nullptr;
-        offered_delegation = template_entry(layout, extension_type::delegated_credentials) != nullptr;
         for (auto type : {extension_type::application_settings, extension_type::application_settings_old})
         {
             const auto* alps = template_entry(layout, type);
@@ -607,10 +632,23 @@ struct handshake13::implementation
         retried = true;
     }
 
+    // RFC 8446 section 4.2.9: a ClientHello offers a PSK only with psk_key_exchange_modes, and PACE resumes only
+    // with psk_dhe_ke.
+    bool offers_psk_dhe() const
+    {
+        const auto* layout = configuration.fingerprint.get();
+        if (!layout)
+        {
+            return true;
+        }
+        const auto* modes = template_entry(*layout, extension_type::psk_key_exchange_modes);
+        return modes && contains(modes->values, 1);
+    }
+
     bool usable_ticket()
     {
         const auto& t = configuration.resume;
-        if (!t || t->tls12_suite || !contains(suites, t->cipher_suite) || t->peer_name != peer_name
+        if (!t || !offers_psk_dhe() || t->tls12_suite || !contains(suites, t->cipher_suite) || t->peer_name != peer_name
             || t->identity.empty() || t->identity.size() > 65535
             || t->secret.size() != hash_size(suite_hash(t->cipher_suite)) || t->ech != ech.has_value()
             || t->quic != configuration.quic_parameters.has_value() || t->lifetime <= std::chrono::seconds(0)
@@ -841,8 +879,9 @@ struct handshake13::implementation
 
     secret_buffer ephemeral_private(group g) const
     {
-        return (g == group::x25519 && x25519_from_hybrid ? shares.at(group::x25519_mlkem768) : shares.at(g))
-            ->private_key();
+        return crypto::detail::provider_access::ephemeral_private_key(
+            *(g == group::x25519 && x25519_from_hybrid ? shares.at(group::x25519_mlkem768) : shares.at(g))
+        );
     }
 
     secret_buffer agree(group g, bytes remote) const
@@ -976,9 +1015,17 @@ struct handshake13::implementation
         // X.509 is the only negotiated certificate representation.
         // RFC 7250 omits server_certificate_type when X.509 is the only supported type.
         certificate_signature_extension(extensions);
-#if defined(PACE_TLS_ZLIB) || defined(PACE_TLS_BROTLI)
-        extension(extensions, 27, buffer{2, 0, static_cast<std::uint8_t>(certificate_encoding)});
-#endif
+        if (!certificate_codecs.empty())
+        {
+            buffer algorithms;
+            for (auto codec : certificate_codecs)
+            {
+                integer(algorithms, 2, codec);
+            }
+            buffer value;
+            vector(value, 1, algorithms);
+            extension(extensions, 27, value);
+        }
         offer_record_limit(extensions, configuration.record_size_limit);
         extension(extensions, grease_id, {});
         extension(extensions, 45, buffer{2, grease_psk_mode, 1});
@@ -1268,8 +1315,28 @@ struct handshake13::implementation
             [this](group g) { return ephemeral_private(g); },
             [&] { return render(plan, client_random, buffer(session_id.size())); }
         };
+        // RFC 8446 section 4.1.2: the second ClientHello repeats the first one's random and session ID.
+        const auto first_random = client_random;
+        const auto first_session_id = session_id;
         auto builder = draft.builder();
         configuration.finalize_client_hello(builder);
+        if (retried && (client_random != first_random || session_id != first_session_id))
+        {
+            throw std::logic_error("finalize_client_hello changed the random or session ID after HelloRetryRequest");
+        }
+    }
+
+    // Remember which extensions the ClientHello carries, to accept answers to those PACE does not interpret.
+    void remember_extensions(const hello_plan& plan)
+    {
+        uninterpreted_extensions.clear();
+        for (const auto& [type, value] : plan.extensions)
+        {
+            if (!is_grease(type) && !contains(interpreted_extensions, type))
+            {
+                uninterpreted_extensions.push_back(type);
+            }
+        }
     }
 
     handshake_message client_start()
@@ -1278,7 +1345,8 @@ struct handshake13::implementation
         if (!retried)
         {
             random_bytes(client_random);
-            tls12_ticket_offered = offer_tls12 && usable_tls12_ticket(configuration, peer_name, authentication);
+            tls12_ticket_offered = offer_tls12 && (!layout || template_entry(*layout, extension_type::session_ticket))
+                                   && usable_tls12_ticket(configuration, peer_name, authentication);
             if (layout || tls12_ticket_offered)
             {
                 session_id.resize(32);
@@ -1320,7 +1388,8 @@ struct handshake13::implementation
         if (ech_rejected)
         {
             offered_psk = early_offered = false;
-            auto message = framed(1, retry_outer_hello(bytes(outer_hello).subspan(4), key_list, cookie));
+            auto message =
+                framed(1, retry_outer_hello(bytes(outer_hello).subspan(4), key_list, cookie, layout != nullptr));
             record(message);
             return {encryption_level::initial, std::move(message)};
         }
@@ -1338,6 +1407,7 @@ struct handshake13::implementation
                                    )
                                  : default_plan(key_list, psk);
         finalize(plan);
+        remember_extensions(plan);
         auto message = render(plan, client_random, session_id);
         finish_offer(message);
         if (!ech)
@@ -1420,9 +1490,7 @@ struct handshake13::implementation
         }
         std::string sni;
         bool status_requested = false;
-#if defined(PACE_TLS_ZLIB) || defined(PACE_TLS_BROTLI)
-        bool compress_certificate = false;
-#endif
+        std::optional<std::uint16_t> compress_certificate;
         psk_offer offer;
         bool dhe = false;
         bool psk_seen = false;
@@ -1461,9 +1529,15 @@ struct handshake13::implementation
                     case 27:
                     {
                         auto algorithms = list16(ext.vector(1));
-#if defined(PACE_TLS_ZLIB) || defined(PACE_TLS_BROTLI)
-                        compress_certificate = contains(algorithms, certificate_encoding);
-#endif
+                        // The first configured codec that the client offers.
+                        const auto codec = std::ranges::find_if(
+                            certificate_codecs,
+                            [&](std::uint16_t value) { return contains(algorithms, value); }
+                        );
+                        if (codec != certificate_codecs.end())
+                        {
+                            compress_certificate = *codec;
+                        }
                         break;
                     }
                     case 50:
@@ -1772,13 +1846,13 @@ struct handshake13::implementation
             }
             body = {0};
             vector(body, 3, chain);
-#if defined(PACE_TLS_ZLIB) || defined(PACE_TLS_BROTLI)
             if (compress_certificate)
             {
-                result.push_back(emit(encryption_level::handshake, 25, compressed_certificate(body)));
+                result.push_back(
+                    emit(encryption_level::handshake, 25, compressed_certificate(*compress_certificate, body))
+                );
             }
             else
-#endif
             {
                 result.push_back(emit(encryption_level::handshake, 11, body));
             }
@@ -1819,8 +1893,8 @@ struct handshake13::implementation
         auto selected = std::ranges::find_if(suites, [id](cipher c) { return suite_id(c) == id; });
         if (selected == suites.end())
         {
-            // A template may offer suites that PACE cannot negotiate.
-            if (contains(offered_suites, id))
+            // A template may offer TLS 1.3 suites that PACE cannot negotiate. A TLS 1.2 suite is never valid here.
+            if ((id >> 8) == 0x13 && contains(offered_suites, id))
             {
                 reject("unsupported TLS ServerHello cipher", wire::alert_description::handshake_failure);
             }
@@ -1853,9 +1927,15 @@ struct handshake13::implementation
                     selected_group = static_cast<group>(ext.integer(2));
                     if (retry)
                     {
-                        if (has_share(selected_group) || !contains(groups, selected_group))
+                        const auto code = static_cast<std::uint16_t>(selected_group);
+                        if (has_share(selected_group) || !contains(offered_groups, code))
                         {
                             reject("invalid TLS retry group", wire::alert_description::illegal_parameter);
+                        }
+                        // A template may offer groups that PACE does not implement.
+                        if (!contains(groups, selected_group))
+                        {
+                            reject("unsupported TLS retry group", wire::alert_description::handshake_failure);
                         }
                         retry_group = selected_group;
                     }
@@ -2028,7 +2108,15 @@ struct handshake13::implementation
                         remote_parameters = copy(value);
                         break;
                     default:
-                        reject("unsolicited TLS EncryptedExtensions", wire::alert_description::unsupported_extension);
+                        if (!contains(uninterpreted_extensions, type))
+                        {
+                            reject(
+                                "unsolicited TLS EncryptedExtensions",
+                                wire::alert_description::unsupported_extension
+                            );
+                        }
+                        // An answer to an extension PACE sends without interpreting, such as trust_anchors.
+                        break;
                 }
             }
         );
@@ -2048,11 +2136,17 @@ struct handshake13::implementation
 
     void accept_certificate(reader& in)
     {
+        buffer delegation;
         wire::read_certificate_message(
             in,
-            {offered_status, configuration.request_ocsp, offered_timestamps, offered_delegation},
+            {offered_status,
+             configuration.request_ocsp,
+             offered_timestamps,
+             !offered_delegation.empty(),
+             uninterpreted_extensions},
             peer_chain,
-            peer_ocsp
+            peer_ocsp,
+            &delegation
         );
         peer_leaf = parse_peer_leaf(peer_chain);
         if (ech_rejected)
@@ -2080,6 +2174,18 @@ struct handshake13::implementation
         else
         {
             authentication.authenticate(configuration, peer_chain, peer_name, peer_ocsp, peer_leaf.get());
+        }
+        if (!delegation.empty())
+        {
+            peer_delegation = verify_delegated_credential(
+                delegation,
+                peer_leaf.get(),
+                peer_chain.front(),
+                offered_signatures,
+                offered_delegation,
+                signatures,
+                std::chrono::system_clock::now()
+            );
         }
     }
 
@@ -2157,15 +2263,17 @@ struct handshake13::implementation
             accept_extensions(in);
             state = resumed ? phase::server_finished : phase::certificate;
         }
-#if defined(PACE_TLS_ZLIB) || defined(PACE_TLS_BROTLI)
-        else if (state == phase::certificate && type == 25)
+        else if (client_side && state == phase::certificate && type == 25)
         {
-            auto uncompressed = decompress_certificate(in);
+            if (offered_codecs.empty())
+            {
+                reject("unsolicited TLS CompressedCertificate", wire::alert_description::unexpected_message);
+            }
+            auto uncompressed = decompress_certificate(in, offered_codecs);
             reader certificate(uncompressed);
             accept_certificate(certificate);
             state = phase::certificate_verify;
         }
-#endif
         else if (client_side && state == phase::certificate && type == 13 && !client_request)
         {
             client_request = read_certificate_request13(in);
@@ -2198,7 +2306,11 @@ struct handshake13::implementation
             auto scheme = static_cast<signature>(in.integer(2));
             auto sig = in.vector(2);
             in.end();
-            if (client_side && !contains(offered_signatures, static_cast<std::uint16_t>(scheme)))
+            // RFC 9345 section 4.1.3: with a delegated credential, its key signs with its scheme, which the
+            // client offered in delegated_credentials.
+            if (client_side
+                && (peer_delegation ? static_cast<std::uint16_t>(scheme) != peer_delegation->scheme
+                                    : !contains(offered_signatures, static_cast<std::uint16_t>(scheme))))
             {
                 reject("unoffered TLS CertificateVerify scheme", wire::alert_description::illegal_parameter);
             }
@@ -2206,13 +2318,20 @@ struct handshake13::implementation
             {
                 reject("unsupported TLS CertificateVerify scheme", wire::alert_description::handshake_failure);
             }
-            if (!crypto::detail::verify_handshake_signature(
-                    peer_leaf.get(),
-                    scheme,
-                    signed_message(!client_side),
-                    sig,
-                    false
-                ))
+            const bool verified = client_side && peer_delegation ? crypto::detail::verify_peer_spki_signature(
+                                                                       peer_delegation->public_key,
+                                                                       scheme,
+                                                                       signed_message(!client_side),
+                                                                       sig
+                                                                   )
+                                                                 : crypto::detail::verify_handshake_signature(
+                                                                       peer_leaf.get(),
+                                                                       scheme,
+                                                                       signed_message(!client_side),
+                                                                       sig,
+                                                                       false
+                                                                   );
+            if (!verified)
             {
                 reject("invalid TLS CertificateVerify", wire::alert_description::decrypt_error);
             }

@@ -888,7 +888,9 @@ struct handshake12::implementation
         auto sig = static_cast<signature>(in.integer(2));
         auto proof = in.vector(2);
         in.end();
-        if (!contains(offered_signatures, static_cast<std::uint16_t>(sig)))
+        // PACE's own ClientHello lists its TLS 1.3 schemes; a TLS 1.2 server may sign with any scheme PACE
+        // verifies, as before templates. A template's list is what a browser would enforce.
+        if (configuration.fingerprint && !contains(offered_signatures, static_cast<std::uint16_t>(sig)))
         {
             reject("unoffered TLS 1.2 signature scheme", wire::alert_description::illegal_parameter);
         }

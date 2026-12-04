@@ -1,10 +1,12 @@
 #include <pace/tls/fingerprint.hpp>
 #include <pace/tls/session.hpp>
 #include "support/pace_test.hpp"
+#include "tls/handshake_fields.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -34,6 +36,57 @@ config client_config()
     config result;
     result.trust = std::move(trust);
     return result;
+}
+
+// The certificate compression codecs this build decodes (the certificate_compression build option).
+#ifdef PACE_TLS_CERTIFICATE_CODECS
+const std::vector<std::uint16_t> compiled_codecs{PACE_TLS_CERTIFICATE_CODECS};
+#else
+const std::vector<std::uint16_t> compiled_codecs;
+#endif
+
+// Whether this build can send a template: it must decode every certificate compression codec offered.
+bool decodable(const client_hello_template& layout)
+{
+    auto entry =
+        std::ranges::find(layout.extensions, extension_type::compress_certificate, &client_hello_extension::type);
+    return entry == layout.extensions.end()
+           || std::ranges::all_of(entry->values, [](auto codec) { return wire::contains(compiled_codecs, codec); });
+}
+
+// A client sending `layout` with the presets' ALPN list, which applications set themselves.
+config template_client(std::shared_ptr<const client_hello_template> layout)
+{
+    auto result = client_config();
+    result.fingerprint = std::move(layout);
+    result.alpn = {"h2", "http/1.1"};
+    return result;
+}
+
+// A build without the codecs a preset offers refuses the preset and names the build option.
+bool skip_undecodable(const std::shared_ptr<const client_hello_template>& layout)
+{
+    if (decodable(*layout))
+    {
+        return false;
+    }
+    CHECK_THROWS_WITH_AS(
+        session::client(template_client(layout), "localhost"),
+        doctest::Contains("certificate_compression"),
+        std::invalid_argument
+    );
+    return true;
+}
+
+// Chrome 155 without certificate compression, which every build can send.
+client_hello_template portable_chrome()
+{
+    auto layout = *fingerprints::chrome_155();
+    std::erase_if(
+        layout.extensions,
+        [](const auto& entry) { return entry.type == extension_type::compress_certificate; }
+    );
+    return layout;
 }
 
 std::shared_ptr<const credentials> server_identity()
@@ -264,8 +317,7 @@ struct captured_hello
 
 hello_fields capture(const client_hello_template& layout, buffer* message = nullptr)
 {
-    auto cc = client_config();
-    cc.fingerprint = std::make_shared<const client_hello_template>(layout);
+    auto cc = template_client(std::make_shared<const client_hello_template>(layout));
     auto sc = server_config();
     captured_hello hello;
     hello.attach(sc);
@@ -303,9 +355,14 @@ secret_buffer reality_key(const secret_buffer& shared, bytes random)
     return hkdf_expand(hash::sha256, prk, bytes(reinterpret_cast<const std::uint8_t*>("REALITY"), 7), 32);
 }
 
-void seal_token(client_hello_builder& hello, bytes server_public, const std::array<std::uint8_t, 16>& token)
+void seal_token(
+    client_hello_builder& hello,
+    bytes server_public,
+    const std::array<std::uint8_t, 16>& token,
+    group share = group::x25519
+)
 {
-    const auto local = hello.ephemeral_private_key(group::x25519);
+    const auto local = hello.ephemeral_private_key(share);
     const auto key = reality_key(x25519_shared(key32(local), server_public), hello.random());
     hello.resize_session_id(32);
     const auto aad = hello.serialized_without_session_id();
@@ -313,7 +370,7 @@ void seal_token(client_hello_builder& hello, bytes server_public, const std::arr
     packet.resize(32);
     aead sealer(cipher::aes_256_gcm, direction::encrypt, key);
     sealer.seal(hello.random().last<12>(), aad, packet);
-    std::ranges::copy(packet, hello.session_id().begin());
+    std::ranges::copy(packet, hello.mutable_session_id().begin());
 }
 
 std::optional<std::array<std::uint8_t, 16>> open_token(bytes message, std::span<const std::uint8_t, 32> server_private)
@@ -347,6 +404,10 @@ TEST_CASE("browser fingerprints reproduce the reference JA4 and extension order"
     {
         CAPTURE(entry.name);
         const auto layout = entry.make();
+        if (skip_undecodable(layout))
+        {
+            continue;
+        }
         std::set<std::vector<std::uint16_t>> orders;
         for (int round = 0; round < 8; ++round)
         {
@@ -412,6 +473,10 @@ TEST_CASE("browser fingerprints reproduce the reference JA4 and extension order"
 
 TEST_CASE("Chrome 155 matches its captured ClientHello apart from random values")
 {
+    if (skip_undecodable(fingerprints::chrome_155()))
+    {
+        return;
+    }
     const auto hello = capture(*fingerprints::chrome_155());
     CHECK(hello.ciphers.size() == 16);
     CHECK(*hello.find(0x002d) == buffer{1, 1});
@@ -445,8 +510,11 @@ TEST_CASE("browser fingerprints complete TLS 1.3 and TLS 1.2 handshakes with a P
                 CAPTURE(entry.name);
                 CAPTURE(protocol);
                 CAPTURE(version == protocol_version::tls13);
-                auto cc = client_config();
-                cc.fingerprint = entry.make();
+                if (skip_undecodable(entry.make()))
+                {
+                    continue;
+                }
+                auto cc = template_client(entry.make());
                 auto sc = server_config();
                 sc.version = version;
                 sc.alpn = {protocol};
@@ -461,32 +529,51 @@ TEST_CASE("browser fingerprints complete TLS 1.3 and TLS 1.2 handshakes with a P
     }
 }
 
-TEST_CASE("a fingerprint fills ALPN and the record size limit only where the configuration leaves them unset")
+TEST_CASE("a fingerprint takes ALPN from the configuration and the record size limit from its own field")
 {
+    auto layout = portable_chrome();
+    layout.extensions.insert(layout.extensions.end() - 2, {extension_type::record_size_limit, {}, {}, {}, 1024});
+    const auto shared = std::make_shared<const client_hello_template>(layout);
     auto cc = client_config();
-    cc.fingerprint = fingerprints::firefox();
+    cc.fingerprint = shared;
+    // The template's ALPN list is not used silently: the application chooses its protocols.
+    CHECK_THROWS_WITH_AS(session::client(cc, "localhost"), doctest::Contains("config.alpn"), std::invalid_argument);
     cc.alpn = {"http/1.1"};
+    cc.record_size_limit = 2048;
     CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
-    cc.alpn.clear();
-    cc.record_size_limit = 1024;
-    CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
-    cc.record_size_limit = 16385;
+    cc.record_size_limit = 0;
+    {
+        // record_size_limit uses its own field; `values` does not apply to it.
+        auto misuse = layout;
+        auto entry =
+            std::ranges::find(misuse.extensions, extension_type::record_size_limit, &client_hello_extension::type);
+        entry->values = {1024};
+        entry->record_size_limit = 0;
+        auto other = cc;
+        other.fingerprint = std::make_shared<const client_hello_template>(misuse);
+        other.record_size_limit = 1024;
+        CHECK_THROWS_AS(session::client(other, "localhost"), std::invalid_argument);
+    }
     auto sc = server_config();
-    sc.alpn = {"http/1.1"};
+    sc.alpn = {"h2", "http/1.1"};
+    captured_hello hello;
+    hello.attach(sc);
     auto client = session::client(cc, "localhost");
     auto server = session::server(sc);
     REQUIRE(connect(client, server));
     CHECK(client.alpn() == "http/1.1");
+    const auto sent = parse(hello.message);
+    CHECK(*sent.find(16) == buffer{0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'});
+    CHECK(*sent.find(28) == buffer{4, 0});
     exchange_records(client, server);
 }
 
 TEST_CASE("fingerprint templates are validated against the configuration")
 {
-    const auto base = *fingerprints::chrome_155();
+    const auto base = portable_chrome();
     auto rejects = [](client_hello_template layout, auto adjust)
     {
-        auto cc = client_config();
-        cc.fingerprint = std::make_shared<const client_hello_template>(std::move(layout));
+        auto cc = template_client(std::make_shared<const client_hello_template>(std::move(layout)));
         adjust(cc);
         CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
     };
@@ -526,7 +613,8 @@ TEST_CASE("fingerprint templates are validated against the configuration")
     rejects(with_values(extension_type::supported_versions, {grease, 0x0304}), unchanged);
     rejects(with_values(extension_type::signature_algorithms, {0x0401, 0x0601}), unchanged);
     rejects(without(extension_type::extended_master_secret), unchanged);
-    rejects(base, [](config& cc) { cc.alpn = {"http/1.1"}; });
+    rejects(with_values(extension_type::psk_key_exchange_modes, {0}), unchanged);
+    rejects(base, [](config& cc) { cc.alpn.clear(); });
     rejects(base, [](config& cc) { cc.record_size_limit = 4096; });
     rejects(base, [](config& cc) { cc.hybrid = false; });
     rejects(base, [](config& cc) { cc.key_exchange_group = group::x25519; });
@@ -570,8 +658,7 @@ TEST_CASE("fingerprint templates are validated against the configuration")
     {
         // Without TLS 1.2 in supported_versions, only a TLS 1.3 configuration accepts the template.
         auto layout = with_values(extension_type::supported_versions, {grease, 0x0304});
-        auto cc = client_config();
-        cc.fingerprint = std::make_shared<const client_hello_template>(layout);
+        auto cc = template_client(std::make_shared<const client_hello_template>(layout));
         cc.version = protocol_version::tls13;
         auto client = session::client(cc, "localhost");
         auto server = session::server(server_config());
@@ -590,7 +677,7 @@ TEST_CASE("fingerprint templates are validated against the configuration")
     auto quic = client_config();
     quic.alpn = {"h3"};
     quic.quic_parameters = buffer{};
-    quic.fingerprint = fingerprints::chrome();
+    quic.fingerprint = std::make_shared<const client_hello_template>(base);
     CHECK_THROWS_AS(handshake13::client(quic, "localhost"), std::invalid_argument);
     quic.fingerprint.reset();
     quic.finalize_client_hello = [](client_hello_builder&) {};
@@ -607,8 +694,11 @@ TEST_CASE("a REALITY-style session ID authenticates the client to the server's s
     for (const auto& entry : presets)
     {
         CAPTURE(entry.name);
-        auto cc = client_config();
-        cc.fingerprint = entry.make();
+        if (skip_undecodable(entry.make()))
+        {
+            continue;
+        }
+        auto cc = template_client(entry.make());
         unsigned calls = 0;
         cc.finalize_client_hello = [&](client_hello_builder& hello)
         {
@@ -670,8 +760,7 @@ TEST_CASE("a server rejects a ClientHello whose REALITY-style token fails to ope
     std::array<std::uint8_t, 32> wrong_private{};
     random_bytes(wrong_private);
     const auto wrong_public = x25519_public(wrong_private);
-    auto cc = client_config();
-    cc.fingerprint = fingerprints::chrome();
+    auto cc = template_client(std::make_shared<const client_hello_template>(portable_chrome()));
     cc.finalize_client_hello = [&](client_hello_builder& hello) { seal_token(hello, wrong_public, {}); };
     auto sc = server_config();
     sc.select_identity = [&](std::string_view, bytes message)
@@ -681,7 +770,7 @@ TEST_CASE("a server rejects a ClientHello whose REALITY-style token fails to ope
     CHECK_THROWS(server.receive(client.start()));
 }
 
-TEST_CASE("the ClientHello hook runs again with the new key share after HelloRetryRequest")
+TEST_CASE("the ClientHello hook runs again after HelloRetryRequest with the first random and session ID fixed")
 {
     std::array<std::uint8_t, 32> server_private{};
     random_bytes(server_private);
@@ -689,67 +778,76 @@ TEST_CASE("the ClientHello hook runs again with the new key share after HelloRet
     std::array<std::uint8_t, 16> token{};
     random_bytes(token);
     // Offer only the hybrid share; a server without the hybrid group asks for X25519.
-    auto layout = *fingerprints::chrome_155();
+    auto layout = portable_chrome();
     std::ranges::find(layout.extensions, extension_type::key_share, &client_hello_extension::type)->values = {
         grease,
         0x11ec
     };
-    auto cc = client_config();
-    cc.fingerprint = std::make_shared<const client_hello_template>(layout);
+    auto cc = template_client(std::make_shared<const client_hello_template>(layout));
     std::vector<std::vector<group>> calls;
-    buffer first_session_id;
+    buffer first_random, first_session_id;
     cc.finalize_client_hello = [&](client_hello_builder& hello)
     {
         calls.push_back(hello.key_share_groups());
         CHECK(hello.hello_retry() == (calls.size() == 2));
-        if (!hello.hello_retry())
+        if (hello.hello_retry())
         {
-            first_session_id.assign(hello.session_id().begin(), hello.session_id().end());
+            // The token is bound to the first ClientHello: RFC 8446 keeps its random and session ID.
+            CHECK(std::ranges::equal(hello.random(), first_random));
+            CHECK(std::ranges::equal(hello.session_id(), first_session_id));
+            CHECK_THROWS_AS((void)hello.mutable_random(), std::logic_error);
+            CHECK_THROWS_AS((void)hello.mutable_session_id(), std::logic_error);
+            CHECK_THROWS_AS(hello.resize_session_id(32), std::logic_error);
+            // The new share is available; the hybrid share of the first ClientHello is gone.
+            const auto share = hello.key_share(group::x25519);
+            const auto derived = x25519_public(key32(hello.ephemeral_private_key(group::x25519)));
+            CHECK(std::ranges::equal(derived, share));
+            CHECK_THROWS_AS((void)hello.ephemeral_private_key(group::x25519_mlkem768), std::invalid_argument);
+            const auto aad = parse(hello.serialized_without_session_id());
+            CHECK(u16(*aad.find(51), 0) == 2 + 2 + 32);
+            CHECK(aad.find(44)); // The cookie is present before the hook runs.
             return;
         }
-        // RFC 8446 keeps the session ID across the retry; the new X25519 share carries the token.
-        const auto share = hello.key_share(group::x25519);
-        const auto derived = x25519_public(key32(hello.ephemeral_private_key(group::x25519)));
-        CHECK(std::ranges::equal(derived, share));
-        const auto aad = parse(hello.serialized_without_session_id());
-        CHECK(u16(*aad.find(51), 0) == 2 + 2 + 32);
-        CHECK(aad.find(44)); // The cookie is present before the hook runs.
-        seal_token(hello, server_public, token);
+        // The first ClientHello has only the hybrid share; its X25519 component carries the token.
+        seal_token(hello, server_public, token, group::x25519_mlkem768);
+        first_random.assign(hello.random().begin(), hello.random().end());
+        first_session_id.assign(hello.session_id().begin(), hello.session_id().end());
     };
     auto sc = server_config();
     sc.hybrid = false;
-    auto client = handshake13::client(cc, "localhost");
-    auto server = handshake13::server(sc);
-    auto first = client.start();
-    auto retry = server.receive(first.level, first.data);
-    REQUIRE(retry.size() == 1);
-    auto second = client.receive(retry[0].level, retry[0].data);
-    REQUIRE(second.size() == 1);
+    auto client = session::client(cc, "localhost");
+    auto server = session::server(sc);
+    REQUIRE(connect(client, server));
     REQUIRE(calls.size() == 2);
     CHECK(calls[0] == std::vector{group::x25519_mlkem768});
     CHECK(calls[1] == std::vector{group::x25519});
-    const auto recovered = open_token(second[0].data, server_private);
-    REQUIRE(recovered.has_value());
-    CHECK(*recovered == token);
-    CHECK(parse(second[0].data).session_id != first_session_id);
-    // A PACE server requires the second ClientHello to repeat the first one's session ID.
-    CHECK_THROWS(server.receive(second[0].level, second[0].data));
+    CHECK(client.hello_retried());
+    exchange_records(client, server);
 
-    // A hook that keeps the session ID completes the retried handshake.
-    cc.finalize_client_hello = [&](client_hello_builder& hello)
+    // A hook that changes the session ID anyway fails the handshake with internal_error.
+    cc.finalize_client_hello = [](client_hello_builder& hello)
     {
         if (hello.hello_retry())
         {
-            CHECK(hello.ephemeral_private_key(group::p256).size() == 32);
+            auto fixed = hello.session_id();
+            const_cast<std::uint8_t&>(fixed.front()) ^= 1;
         }
     };
-    sc.key_exchange_group = group::p256;
-    sc.hybrid = true;
-    auto retried_client = session::client(cc, "localhost");
-    auto retried_server = session::server(sc);
-    REQUIRE(connect(retried_client, retried_server));
-    CHECK(retried_client.hello_retried());
-    exchange_records(retried_client, retried_server);
+    auto changed = session::client(cc, "localhost");
+    auto retrying = session::server(sc);
+    auto retry = retrying.receive(changed.start()).outbound;
+    CHECK_THROWS_AS((void)changed.receive(retry), std::logic_error);
+    CHECK(changed.take_pending_alert() == buffer{21, 3, 3, 0, 2, 2, 80});
+}
+
+TEST_CASE("finalize_client_hello requires TLS 1.3 over TCP")
+{
+    auto cc = client_config();
+    cc.finalize_client_hello = [](client_hello_builder&) {};
+    cc.version = protocol_version::tls12;
+    CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
+    cc.version = protocol_version::automatic;
+    CHECK_NOTHROW((void)session::client(cc, "localhost"));
 }
 
 TEST_CASE("the ClientHello hook works without a template and sees the encrypted inner hello with ECH")
@@ -771,7 +869,7 @@ TEST_CASE("the ClientHello hook works without a template and sees the encrypted 
             auto cc = client_config();
             if (use_template)
             {
-                cc.fingerprint = fingerprints::chrome();
+                cc = template_client(std::make_shared<const client_hello_template>(portable_chrome()));
             }
             if (use_ech)
             {
@@ -820,6 +918,174 @@ TEST_CASE("the ClientHello hook works without a template and sees the encrypted 
             exchange_records(client, server);
         }
     }
+}
+
+namespace
+{
+std::optional<wire::alert_description> alert_of(const std::function<void()>& call)
+{
+    try
+    {
+        call();
+    }
+    catch (const wire::protocol_error& error)
+    {
+        return error.description;
+    }
+    return std::nullopt;
+}
+
+constexpr std::array<std::uint8_t, 32> retry_random{0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c,
+                                                    0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
+                                                    0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+
+// A TLS 1.3 ServerHello or HelloRetryRequest answering `client_hello` with `suite` and `named_group`.
+buffer server_hello(bytes client_hello, std::uint16_t suite, std::uint16_t named_group, bool retry)
+{
+    const auto parsed = parse(client_hello);
+    buffer body{3, 3};
+    if (retry)
+    {
+        wire::append(body, retry_random);
+    }
+    else
+    {
+        body.resize(body.size() + 32, 7);
+    }
+    wire::vector(body, 1, parsed.session_id);
+    wire::integer(body, 2, suite);
+    body.push_back(0);
+    buffer extensions;
+    wire::extension(extensions, 43, buffer{3, 4});
+    buffer share;
+    wire::integer(share, 2, named_group);
+    if (!retry)
+    {
+        wire::vector(share, 2, buffer(32, 9));
+    }
+    wire::extension(extensions, 51, share);
+    wire::vector(body, 2, extensions);
+    return wire::framed(2, body);
+}
+
+client_hello_template with_extension(client_hello_template layout, client_hello_extension entry)
+{
+    layout.extensions.insert(layout.extensions.end() - 2, std::move(entry));
+    return layout;
+}
+} // namespace
+
+TEST_CASE("a template must offer only certificate compression codecs that the build decodes")
+{
+    for (std::uint16_t codec : {1, 2, 3})
+    {
+        CAPTURE(codec);
+        auto cc = template_client(
+            std::make_shared<const client_hello_template>(
+                with_extension(portable_chrome(), {extension_type::compress_certificate, {codec}, {}, {}, 0})
+            )
+        );
+        if (wire::contains(compiled_codecs, codec))
+        {
+            CHECK_NOTHROW((void)session::client(cc, "localhost"));
+        }
+        else
+        {
+            CHECK_THROWS_WITH_AS(
+                session::client(cc, "localhost"),
+                doctest::Contains("certificate_compression"),
+                std::invalid_argument
+            );
+        }
+    }
+    auto cc = template_client(
+        std::make_shared<const client_hello_template>(
+            with_extension(portable_chrome(), {extension_type::compress_certificate, {4}, {}, {}, 0})
+        )
+    );
+    CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
+}
+
+TEST_CASE("PACE's own ClientHello offers the compiled certificate compression codecs in preference order")
+{
+    auto client = session::client(client_config(), "localhost");
+    const auto record = client.start();
+    const auto hello = parse(bytes(record).subspan(5));
+    if (compiled_codecs.empty())
+    {
+        CHECK_FALSE(hello.find(27));
+        return;
+    }
+    buffer expected{static_cast<std::uint8_t>(2 * compiled_codecs.size())};
+    for (auto codec : compiled_codecs)
+    {
+        wire::integer(expected, 2, codec);
+    }
+    REQUIRE(hello.find(27));
+    CHECK(*hello.find(27) == expected);
+}
+
+TEST_CASE("a template offers a PSK only with psk_dhe_ke")
+{
+    auto sc = server_config();
+    sc.tickets = std::make_shared<ticket_keys>();
+    captured_hello hello;
+    hello.attach(sc);
+    auto cc = template_client(std::make_shared<const client_hello_template>(portable_chrome()));
+    std::shared_ptr<const session_ticket> ticket;
+    cc.on_ticket = [&](std::shared_ptr<const session_ticket> value) { ticket = std::move(value); };
+    {
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        REQUIRE(connect(client, server));
+        exchange_records(client, server);
+    }
+    REQUIRE(ticket);
+    cc.resume = ticket;
+    auto offers_psk = [&](client_hello_template layout)
+    {
+        cc.fingerprint = std::make_shared<const client_hello_template>(std::move(layout));
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        REQUIRE(connect(client, server));
+        return parse(hello.message).find(41) != nullptr;
+    };
+    CHECK(offers_psk(portable_chrome()));
+    auto without_modes = portable_chrome();
+    std::erase_if(
+        without_modes.extensions,
+        [](const auto& entry) { return entry.type == extension_type::psk_key_exchange_modes; }
+    );
+    CHECK_FALSE(offers_psk(without_modes));
+    auto ke_only = portable_chrome();
+    std::ranges::find(ke_only.extensions, extension_type::psk_key_exchange_modes, &client_hello_extension::type)
+        ->values = {0};
+    cc.fingerprint = std::make_shared<const client_hello_template>(ke_only);
+    CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
+}
+
+TEST_CASE("a client answers a server's choice of an offered but unsupported group or suite with handshake_failure")
+{
+    // P-521 (0x0019) and TLS_AES_128_CCM_SHA256 (0x1304) are offered but not implemented.
+    auto layout = portable_chrome();
+    auto groups = std::ranges::find(layout.extensions, extension_type::supported_groups, &client_hello_extension::type);
+    groups->values.push_back(0x0019);
+    layout.cipher_suites.push_back(0x1304);
+    const auto cc = template_client(std::make_shared<const client_hello_template>(layout));
+    auto answer = [&](std::uint16_t suite, std::uint16_t named_group, bool retry)
+    {
+        auto client = handshake13::client(cc, "localhost");
+        const auto hello = client.start();
+        const auto reply = server_hello(hello.data, suite, named_group, retry);
+        return alert_of([&] { (void)client.receive(encryption_level::initial, reply); });
+    };
+    CHECK(answer(0x1301, 0x0019, true) == wire::alert_description::handshake_failure);
+    CHECK(answer(0x1301, 0x001e, true) == wire::alert_description::illegal_parameter); // X448 was not offered.
+    CHECK(answer(0x1301, 0x001d, true) == wire::alert_description::illegal_parameter); // It already has a share.
+    CHECK(answer(0x1304, 0x001d, false) == wire::alert_description::handshake_failure);
+    // A TLS 1.2 suite in a TLS 1.3 ServerHello, though the template offers it for TLS 1.2.
+    CHECK(answer(0xc02b, 0x001d, false) == wire::alert_description::illegal_parameter);
+    CHECK(answer(0x1305, 0x001d, false) == wire::alert_description::illegal_parameter);
 }
 
 #ifdef PACE_TEST_LIBSSL
@@ -924,8 +1190,11 @@ TEST_CASE("browser fingerprints interoperate with libssl TLS 1.3 and TLS 1.2 ser
         {
             CAPTURE(entry.name);
             CAPTURE(tls12);
-            auto cc = client_config();
-            cc.fingerprint = entry.make();
+            if (skip_undecodable(entry.make()))
+            {
+                continue;
+            }
+            auto cc = template_client(entry.make());
             libssl_server server(
                 tls12,
                 tls12 ? "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305" : nullptr
@@ -945,8 +1214,11 @@ TEST_CASE("browser fingerprints interoperate with libssl TLS 1.3 and TLS 1.2 ser
 TEST_CASE("a fingerprint fails with handshake_failure when the server picks an offered suite PACE lacks")
 {
     // Safari offers ECDHE-ECDSA-AES128-SHA (0xc009), which PACE does not implement.
-    auto cc = client_config();
-    cc.fingerprint = fingerprints::safari();
+    if (skip_undecodable(fingerprints::safari()))
+    {
+        return;
+    }
+    auto cc = template_client(fingerprints::safari());
     libssl_server server(true, "ECDHE-ECDSA-AES128-SHA");
     auto client = session::client(cc, "localhost");
     CHECK_FALSE(server.handshake(client));
@@ -958,6 +1230,10 @@ TEST_CASE("a Chrome fingerprint negotiates ALPS with a BoringSSL-family server a
 {
     for (auto make : {fingerprints::chrome_131, fingerprints::chrome_133, fingerprints::chrome_155})
     {
+        if (skip_undecodable(make()))
+        {
+            continue;
+        }
         auto layout = *make();
         auto alps = std::ranges::find_if(
             layout.extensions,
@@ -969,8 +1245,7 @@ TEST_CASE("a Chrome fingerprint negotiates ALPS with a BoringSSL-family server a
         );
         REQUIRE(alps != layout.extensions.end());
         alps->data = {0, 0, 4, 0, 1, 0, 0};
-        auto cc = client_config();
-        cc.fingerprint = std::make_shared<const client_hello_template>(layout);
+        auto cc = template_client(std::make_shared<const client_hello_template>(layout));
         libssl_server server(false);
         static constexpr std::uint8_t server_settings[] = {0, 3, 0, 0, 0, 100};
         REQUIRE(

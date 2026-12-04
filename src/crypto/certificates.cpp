@@ -1092,6 +1092,50 @@ bool detail::verify_spki_signature(bytes spki, signature scheme, bytes message, 
     return verify_with_key(key.get(), scheme, message, proof, false);
 }
 
+bool detail::verify_peer_spki_signature(bytes spki, signature scheme, bytes message, bytes proof)
+{
+    EVP_PKEY* parsed = nullptr;
+    if (!spki.empty() && spki.size() <= LONG_MAX)
+    {
+        const auto* ptr = spki.data();
+        ERR_clear_error();
+        parsed = d2i_PUBKEY(nullptr, &ptr, static_cast<long>(spki.size()));
+        if (!parsed && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
+        {
+            throw std::bad_alloc();
+        }
+        ERR_clear_error();
+        if (parsed && ptr != spki.data() + spki.size())
+        {
+            EVP_PKEY_free(parsed);
+            parsed = nullptr;
+        }
+    }
+    if (!parsed)
+    {
+        return false;
+    }
+    const auto key = own<EVP_PKEY_free>(parsed);
+    const int bits = EVP_PKEY_bits(key.get());
+    const auto type = EVP_PKEY_id(key.get());
+    if (((type == EVP_PKEY_RSA || type == EVP_PKEY_RSA_PSS) && bits < 2048) || (type == EVP_PKEY_EC && bits < 224))
+    {
+        return false;
+    }
+    return verify_with_key(key.get(), scheme, message, proof, false);
+}
+
+std::optional<std::chrono::sys_seconds> detail::delegation_not_before(X509* leaf)
+{
+    const auto usage = own<ASN1_OBJECT_free>(OBJ_txt2obj("1.3.6.1.4.1.44363.44", 1));
+    if (X509_get_ext_by_OBJ(leaf, usage.get(), -1) < 0 || (X509_get_extension_flags(leaf) & EXFLAG_KUSAGE) == 0
+        || (X509_get_key_usage(leaf) & KU_DIGITAL_SIGNATURE) == 0)
+    {
+        return std::nullopt;
+    }
+    return certificate_time(X509_get0_notBefore(leaf));
+}
+
 bool verify_signature(bytes certificate, signature scheme, bytes message, bytes signature_bytes)
 {
     return detail::verify_handshake_signature(cert(certificate).get(), scheme, message, signature_bytes, false);

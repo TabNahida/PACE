@@ -16,7 +16,14 @@ struct ech_parameters
 };
 
 std::optional<ech_parameters> select_ech(crypto::bytes encoded);
-crypto::buffer retry_outer_hello(crypto::bytes first, crypto::bytes key_shares, crypto::bytes cookie);
+// The second ClientHelloOuter after a HelloRetryRequest that rejected ECH. `template_layout` is true when the
+// first one followed a fingerprint template.
+crypto::buffer retry_outer_hello(
+    crypto::bytes first,
+    crypto::bytes key_shares,
+    crypto::bytes cookie,
+    bool template_layout = false
+);
 crypto::buffer grease_ech(std::size_t inner_length);
 // A GREASE ECH value with the given HPKE AEAD, config_id and payload size.
 crypto::buffer grease_ech(std::uint16_t aead, std::uint8_t config_id, std::size_t payload_size);

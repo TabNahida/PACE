@@ -324,7 +324,8 @@ jobs:
       matrix:
         include:
           - {crypto: openssl, codec: zlib}
-          - {crypto: aws-lc, codec: brotli}
+          # Every codec, so that every fingerprint preset runs; the server prefers zstd.
+          - {crypto: aws-lc, codec: "zstd,brotli,zlib"}
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -335,7 +336,7 @@ jobs:
           package-cache-key: native-tls-${{ matrix.crypto }}
       - name: Build and test the native engines and stream compatibility
         run: |
-          xmake f -c -m debug --tls=y --crypto=${{ matrix.crypto }} --certificate_compression=${{ matrix.codec }} --tests=y --examples=n -y
+          xmake f -c -m debug --tls=y --crypto=${{ matrix.crypto }} "--certificate_compression=${{ matrix.codec }}" --tests=y --examples=n -y
           xmake -y
           xmake test -v
       - uses: actions/setup-go@v5

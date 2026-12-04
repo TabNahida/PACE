@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +31,15 @@ std::vector<parsed_certificate> android_roots(
 bool verify_spki_signature(bytes spki, signature scheme, bytes message, bytes proof);
 secret_buffer ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point);
 
+// TLS 1.3 verification with a peer-supplied DER SubjectPublicKeyInfo, such as a delegated credential's. False for
+// a malformed key, a key weaker than PACE accepts in certificates, a key that does not match the scheme or a bad
+// signature.
+bool verify_peer_spki_signature(bytes spki, signature scheme, bytes message, bytes proof);
+
+// RFC 9345 section 4.2: the notBefore of a leaf certificate that may sign delegated credentials (with the
+// DelegationUsage extension and the digitalSignature key usage), or nothing.
+std::optional<std::chrono::sys_seconds> delegation_not_before(X509* leaf);
+
 class certificate_rejected : public std::runtime_error
 {
 public:
@@ -54,6 +64,8 @@ struct provider_access
     static std::shared_ptr<const trust_store> platform_trust_store(certificate_chain anchors = {});
 #endif
     static EVP_PKEY* private_key(const credentials& identity);
+    /// The classical private key of a TLS key share, for tls::client_hello_builder.
+    static secret_buffer ephemeral_private_key(const key_exchange& exchange);
     static bool accepts_chain_signatures(const credentials& identity, std::span<const std::uint16_t> algorithms);
     static bool allows_client_signing(const credentials& identity);
     static bool can_sign(const credentials& identity, signature scheme, bool tls12);

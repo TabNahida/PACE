@@ -5,6 +5,10 @@
 #include "crypto/provider_access.hpp"
 #include "tls/handshake_fields.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <span>
+
 namespace pace::tls
 {
 inline constexpr auto rsa_sign = std::uint8_t{1};
@@ -143,14 +147,17 @@ struct certificate_extensions
     bool status = false;      // status_request was offered.
     bool keep_status = false; // The application asked for OCSP; otherwise a staple is ignored.
     bool timestamps = false;  // signed_certificate_timestamp was offered; timestamps are ignored.
-    bool delegation = false;  // delegated_credentials was offered; PACE cannot use a delegated credential.
+    bool delegation = false;  // delegated_credentials was offered; the leaf's credential is returned.
+    // Other offered extension types that PACE does not interpret, such as trust_anchors; ignored in any entry.
+    std::span<const std::uint16_t> ignored;
 };
 
 inline void read_certificate_message(
     reader& in,
     certificate_extensions offered,
     crypto::certificate_chain& peer_chain,
-    buffer& staple
+    buffer& staple,
+    buffer* delegated_credential = nullptr
 )
 {
     if (!in.vector(1).empty())
@@ -184,9 +191,19 @@ inline void read_certificate_message(
             {
                 continue;
             }
-            if (type == 34 && offered.delegation && leaf)
+            if (type == 34 && leaf)
             {
-                reject("TLS delegated credentials are unsupported", wire::alert_description::handshake_failure);
+                // RFC 9345 section 4.1.1.
+                if (!offered.delegation || !delegated_credential)
+                {
+                    reject("unsolicited TLS delegated credential", wire::alert_description::unexpected_message);
+                }
+                *delegated_credential = copy(value);
+                continue;
+            }
+            if (contains(offered.ignored, type))
+            {
+                continue;
             }
             if (type != 5 || !offered.status || !leaf)
             {
@@ -357,6 +374,79 @@ inline std::string server_name(crypto::bytes extension)
         wire::reject("invalid TLS server name");
     }
     return {name.begin(), name.end()};
+}
+
+// An RFC 9345 delegated credential that a server's CertificateVerify must use.
+struct delegated_credential
+{
+    crypto::buffer public_key; // DER SubjectPublicKeyInfo.
+    std::uint16_t scheme = 0;
+};
+
+// Validate a server's delegated credential (RFC 9345 section 4.1.3) against the leaf that signed it. `signatures`
+// are the client's signature_algorithms and `delegation` the schemes of its delegated_credentials extension;
+// `supported` are the schemes PACE verifies. Invalid credentials fail with illegal_parameter.
+inline delegated_credential verify_delegated_credential(
+    crypto::bytes credential,
+    X509* leaf,
+    crypto::bytes leaf_der,
+    std::span<const std::uint16_t> signatures,
+    std::span<const std::uint16_t> delegation,
+    std::span<const crypto::signature> supported,
+    std::chrono::system_clock::time_point now
+)
+{
+    using wire::alert_description;
+    wire::reader in(credential);
+    const auto valid_time = in.integer(4);
+    const auto scheme = static_cast<std::uint16_t>(in.integer(2));
+    const auto public_key = in.vector(3);
+    const auto cred = credential.first(credential.size() - in.remaining());
+    const auto algorithm = static_cast<std::uint16_t>(in.integer(2));
+    const auto proof = in.vector(2);
+    in.end();
+    if (public_key.empty() || proof.empty())
+    {
+        wire::reject("invalid TLS delegated credential");
+    }
+    if (!wire::contains(delegation, scheme) || !wire::contains(signatures, algorithm))
+    {
+        wire::reject("TLS delegated credential uses an unoffered scheme", alert_description::illegal_parameter);
+    }
+    auto pace_verifies = [&](std::uint16_t code)
+    { return std::ranges::any_of(supported, [code](auto s) { return static_cast<std::uint16_t>(s) == code; }); };
+    if (!pace_verifies(scheme) || !pace_verifies(algorithm))
+    {
+        wire::reject("unsupported TLS delegated credential scheme", alert_description::handshake_failure);
+    }
+    const auto not_before = crypto::detail::delegation_not_before(leaf);
+    if (!not_before)
+    {
+        wire::reject("TLS certificate cannot delegate credentials", alert_description::illegal_parameter);
+    }
+    // The credential expires valid_time seconds after the certificate's notBefore, at most 7 days from now.
+    const auto expiry = *not_before + std::chrono::seconds(valid_time);
+    if (now >= expiry || expiry > now + std::chrono::days(7))
+    {
+        wire::reject("expired or overlong TLS delegated credential", alert_description::illegal_parameter);
+    }
+    crypto::buffer signed_content(64, 0x20);
+    wire::append(signed_content, wire::text("TLS, server delegated credentials"));
+    signed_content.push_back(0);
+    wire::append(signed_content, leaf_der);
+    wire::append(signed_content, cred);
+    wire::integer(signed_content, 2, algorithm);
+    if (!crypto::detail::verify_handshake_signature(
+            leaf,
+            static_cast<crypto::signature>(algorithm),
+            signed_content,
+            proof,
+            false
+        ))
+    {
+        wire::reject("invalid TLS delegated credential signature", alert_description::illegal_parameter);
+    }
+    return {wire::copy(public_key), scheme};
 }
 
 inline void log_secret(const config& cfg, std::string_view label, crypto::bytes random, crypto::bytes secret)

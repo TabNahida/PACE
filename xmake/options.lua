@@ -10,7 +10,6 @@ option("http_client", {default = true, showmenu = true, description = "Build the
 option("http1", {default = true, showmenu = true, description = "Enable the HTTP/1.0 and HTTP/1.1 application module"})
 option("websocket", {default = true, showmenu = true, description = "Enable the WebSocket application module"})
 option("crypto", {default = "openssl", values = {"openssl", "aws-lc"}, showmenu = true, description = "Compile-time cryptographic provider"})
-option("certificate_compression", {default = "none", values = {"none", "zlib", "brotli"}, showmenu = true, description = "Optional native TLS 1.3 certificate compression codec"})
 option("tls", {default = false, showmenu = true, description = "Enable TLS/HTTPS streams"})
 option("dns", {default = false, showmenu = true, description = "Enable the native asynchronous DNS resolver"})
 option("quic", {default = false, showmenu = true, description = "Enable QUIC (also enabled by http3)"})
@@ -20,6 +19,29 @@ option("proxy", {default = false, showmenu = true, description = "Enable SOCKS5 
 option("socks5_gssapi", {default = false, showmenu = true, description = "Enable Kerberos authentication for SOCKS5"})
 
 -- Option checks run before package installation.
+option("certificate_compression")
+    set_default("none")
+    set_showmenu(true)
+    set_description("TLS 1.3 certificate compression codecs: none, or zlib, brotli and zstd separated by commas in the server's order of preference")
+    before_check(function ()
+        import("core.project.config")
+        local value = config.get("certificate_compression") or "none"
+        if value == "none" then
+            return
+        end
+        local seen = {}
+        for _, codec in ipairs(value:split(",", {plain = true})) do
+            if codec ~= "zlib" and codec ~= "brotli" and codec ~= "zstd" then
+                raise("--certificate_compression takes none or a comma-separated list of zlib, brotli and zstd, not " .. value)
+            end
+            if seen[codec] then
+                raise("--certificate_compression lists " .. codec .. " twice")
+            end
+            seen[codec] = true
+        end
+    end)
+option_end()
+
 for _, protocol in ipairs({"quic", "http2", "http3"}) do
     local removed = protocol .. "_backend"
     option(removed)

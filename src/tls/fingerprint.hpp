@@ -24,9 +24,9 @@ struct grease_values
     static grease_values generate();
 };
 
-// Validate a client's template against its configuration and fill an empty ALPN list and a zero
+// Validate a client's template and finalize_client_hello against its configuration and fill a zero
 // record_size_limit from the template. `tls12` is true when the client may continue with TLS 1.2.
-// Throws std::invalid_argument for an inconsistent template. Does nothing without a template.
+// Throws std::invalid_argument for an inconsistent template or a hook the configuration cannot run.
 void prepare_fingerprint(config& configuration, bool tls12);
 
 // The PACE TLS 1.3 groups that a template offers, in template order.
@@ -46,5 +46,8 @@ struct client_hello_draft
     {
         return client_hello_builder(*this);
     }
+
+    // Throws std::logic_error on the second ClientHello, whose random and session ID are fixed.
+    void writable() const;
 };
 } // namespace pace::tls

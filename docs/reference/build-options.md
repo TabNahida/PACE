@@ -32,7 +32,7 @@ target("app")
 | `http2` | `false` | HTTP/2 |
 | `http3` | `false` | HTTP/3, enables QUIC |
 | `crypto` | `"openssl"` | `"openssl"` or `"aws-lc"` |
-| `certificate_compression` | `"none"` | `"zlib"` or `"brotli"` for TLS 1.3 |
+| `certificate_compression` | `"none"` | TLS 1.3 certificate compression codecs: `"zlib"`, `"brotli"` and `"zstd"`, separated by commas in the server's order of preference, for example `"brotli,zlib"` |
 | `uring` | `false` | Linux io_uring socket backend |
 | `modules` | `false` | C++ named modules |
 | `profiling` | `false` | Intrusive per-thread stage timings |

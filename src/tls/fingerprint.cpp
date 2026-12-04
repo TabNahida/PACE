@@ -1,11 +1,13 @@
 #include "tls/fingerprint.hpp"
 
+#include "tls/certificate_compression.hpp"
 #include "tls/handshake_fields.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bitset>
 #include <stdexcept>
+#include <string>
 
 namespace pace::tls
 {
@@ -38,8 +40,8 @@ bool any_of(const std::vector<std::uint16_t>& values, std::span<const std::uint1
 
 void check_values(const client_hello_extension& entry, bool values, bool protocols, bool data)
 {
-    if ((!values && !entry.values.empty()) || (!protocols && !entry.protocols.empty())
-        || (!data && !entry.data.empty()))
+    if ((!values && !entry.values.empty()) || (!protocols && !entry.protocols.empty()) || (!data && !entry.data.empty())
+        || (entry.type != extension_type::record_size_limit && entry.record_size_limit != 0))
     {
         invalid("TLS fingerprint extension has fields its type does not use");
     }
@@ -54,6 +56,31 @@ void check_protocols(const std::vector<std::string>& protocols)
         if (protocol.empty() || protocol.size() > 255 || size > 65535)
         {
             invalid("invalid TLS fingerprint protocol name");
+        }
+    }
+}
+
+// A client must decode every certificate compression algorithm it offers (RFC 8879 section 4).
+void check_compression(const std::vector<std::uint16_t>& algorithms)
+{
+    for (auto algorithm : algorithms)
+    {
+        if (is_grease(algorithm))
+        {
+            invalid("TLS fingerprint certificate compression cannot use GREASE");
+        }
+        const auto* name = wire::certificate_codec_name(algorithm);
+        if (!name)
+        {
+            invalid("TLS fingerprint offers a certificate compression algorithm PACE does not implement");
+        }
+        if (!wire::decodes_certificate(algorithm))
+        {
+            throw std::invalid_argument(
+                std::string("TLS fingerprint offers ") + name
+                + " certificate compression, which this PACE build cannot decode: add " + name
+                + " to the certificate_compression build option"
+            );
         }
     }
 }
@@ -87,15 +114,22 @@ void check_entry(config& configuration, const client_hello_template& layout, con
             {
                 invalid("TLS fingerprint list must hold 1 to 255 values");
             }
-            if (entry.type == extension_type::compress_certificate
-                && std::ranges::any_of(entry.values, [](auto value) { return is_grease(value); }))
+            if (entry.type == extension_type::compress_certificate)
             {
-                invalid("TLS fingerprint certificate compression cannot use GREASE");
+                check_compression(entry.values);
             }
-            if (entry.type == extension_type::psk_key_exchange_modes
-                && std::ranges::any_of(entry.values, [](auto value) { return !is_grease(value) && value > 255; }))
+            if (entry.type == extension_type::psk_key_exchange_modes)
             {
-                invalid("invalid TLS fingerprint PSK mode");
+                if (std::ranges::any_of(entry.values, [](auto value) { return !is_grease(value) && value > 255; }))
+                {
+                    invalid("invalid TLS fingerprint PSK mode");
+                }
+                // RFC 8446 section 4.2.9: psk_ke alone gives up forward secrecy, and PACE resumes only with
+                // psk_dhe_ke.
+                if (contains(entry.values, 0) && !contains(entry.values, 1))
+                {
+                    invalid("TLS fingerprint offers psk_ke without psk_dhe_ke");
+                }
             }
             break;
         case extension_type::key_share:
@@ -104,16 +138,13 @@ void check_entry(config& configuration, const client_hello_template& layout, con
         case extension_type::alpn:
             check_values(entry, false, true, false);
             check_protocols(entry.protocols);
-            if (!entry.protocols.empty())
+            // config.alpn replaces the template's protocols, which only document what the browser sends.
+            if (!entry.protocols.empty() && configuration.alpn.empty())
             {
-                if (configuration.alpn.empty())
-                {
-                    configuration.alpn = entry.protocols;
-                }
-                else if (configuration.alpn != entry.protocols)
-                {
-                    invalid("TLS fingerprint ALPN differs from config.alpn");
-                }
+                invalid(
+                    "TLS fingerprint lists ALPN protocols: set config.alpn to the protocols the application "
+                    "speaks, such as the browser's h2 and http/1.1"
+                );
             }
             break;
         case extension_type::application_settings_old:
@@ -134,18 +165,20 @@ void check_entry(config& configuration, const client_hello_template& layout, con
             }
             break;
         case extension_type::record_size_limit:
-            check_values(entry, true, false, false);
-            if (entry.values.size() > 1 || (!entry.values.empty() && (entry.values[0] < 64 || entry.values[0] > 16385)))
+        {
+            check_values(entry, false, false, false);
+            const auto limit = entry.record_size_limit;
+            if (limit && (limit < 64 || limit > 16385))
             {
                 invalid("invalid TLS fingerprint record_size_limit");
             }
-            if (!entry.values.empty())
+            if (limit)
             {
                 if (!configuration.record_size_limit)
                 {
-                    configuration.record_size_limit = entry.values[0];
+                    configuration.record_size_limit = limit;
                 }
-                else if (configuration.record_size_limit != entry.values[0])
+                else if (configuration.record_size_limit != limit)
                 {
                     invalid("TLS fingerprint record_size_limit differs from config.record_size_limit");
                 }
@@ -155,6 +188,7 @@ void check_entry(config& configuration, const client_hello_template& layout, con
                 invalid("TLS fingerprint record_size_limit slot needs config.record_size_limit");
             }
             break;
+        }
         default:
         {
             const auto type = static_cast<std::uint16_t>(entry.type);
@@ -210,15 +244,19 @@ std::vector<crypto::group> fingerprint_groups(const client_hello_template& layou
 
 void prepare_fingerprint(config& configuration, bool tls12)
 {
+    if (configuration.quic_parameters && (configuration.fingerprint || configuration.finalize_client_hello))
+    {
+        invalid("TLS fingerprint templates and finalize_client_hello apply to TLS over TCP, not QUIC");
+    }
+    if (configuration.finalize_client_hello && configuration.version == protocol_version::tls12)
+    {
+        invalid("finalize_client_hello requires a configuration that allows TLS 1.3");
+    }
     if (!configuration.fingerprint)
     {
         return;
     }
     const auto& layout = *configuration.fingerprint;
-    if (configuration.quic_parameters)
-    {
-        invalid("TLS fingerprint templates apply to TLS over TCP, not QUIC");
-    }
     if (configuration.version == protocol_version::tls12)
     {
         invalid("TLS fingerprint templates require TLS 1.3");
@@ -341,18 +379,39 @@ client_hello_builder::client_hello_builder(client_hello_draft& draft) noexcept
 {
 }
 
-std::span<std::uint8_t, 32> client_hello_builder::random() noexcept
+std::span<const std::uint8_t, 32> client_hello_builder::random() const noexcept
 {
     return draft_->random;
 }
 
-std::span<std::uint8_t> client_hello_builder::session_id() noexcept
+std::span<const std::uint8_t> client_hello_builder::session_id() const noexcept
 {
+    return *draft_->session_id;
+}
+
+void client_hello_draft::writable() const
+{
+    if (retry)
+    {
+        throw std::logic_error("the ClientHello after HelloRetryRequest keeps the first random and session ID");
+    }
+}
+
+std::span<std::uint8_t, 32> client_hello_builder::mutable_random()
+{
+    draft_->writable();
+    return draft_->random;
+}
+
+std::span<std::uint8_t> client_hello_builder::mutable_session_id()
+{
+    draft_->writable();
     return *draft_->session_id;
 }
 
 void client_hello_builder::resize_session_id(std::size_t size)
 {
+    draft_->writable();
     if (size > 32)
     {
         throw std::length_error("TLS session ID exceeds 32 bytes");
@@ -408,12 +467,12 @@ using values = std::vector<std::uint16_t>;
 
 client_hello_extension entry(type kind, values list = {}, std::vector<std::string> protocols = {})
 {
-    return {kind, std::move(list), std::move(protocols), {}};
+    return {kind, std::move(list), std::move(protocols), {}, 0};
 }
 
 client_hello_extension grease_extension(bool trailing)
 {
-    return {type::grease, {}, {}, trailing ? crypto::buffer{0} : crypto::buffer{}};
+    return {type::grease, {}, {}, trailing ? crypto::buffer{0} : crypto::buffer{}, 0};
 }
 
 std::shared_ptr<const client_hello_template> share(client_hello_template layout)
@@ -494,7 +553,7 @@ client_hello_template chrome(values signatures, type alps, bool trust_anchors)
     };
     if (trust_anchors)
     {
-        layout.extensions.push_back({type::trust_anchors, {}, {}, chrome_155_trust_anchors()});
+        layout.extensions.push_back({type::trust_anchors, {}, {}, chrome_155_trust_anchors(), 0});
     }
     layout.extensions.push_back(entry(type::encrypted_client_hello));
     layout.extensions.push_back(grease_extension(true));
@@ -605,7 +664,7 @@ std::shared_ptr<const client_hello_template> firefox_148()
                 type::signature_algorithms,
                 {0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0203, 0x0201}
             ),
-            entry(type::record_size_limit, {0x4001}),
+            {type::record_size_limit, {}, {}, {}, 0x4001},
             entry(type::compress_certificate, {1, 2, 3}),
             entry(type::encrypted_client_hello),
         };

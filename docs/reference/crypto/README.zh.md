@@ -1,4 +1,4 @@
-<!-- source-hash: b045c85631f6 -->
+<!-- source-hash: 4a7c94d2bd93 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -81,8 +81,8 @@ AES-CBC 不处理填充和认证。用独立的 MAC 密钥验证协议规定的�
 
 所有值保留前导零。MODP 按固定宽度计算并编码共享密钥。私有指数在释放时擦除。应用启用 OpenSSL 安全堆时，
 私有指数存放在安全堆中。ECP 按 RFC 5903 直接传输坐标。每次握手使用新的交换对象。
-TLS 的 `key_exchange` API 使用自己的 `group` 枚举和编码。其 `private_key()` 在释放时清零的缓冲区中返回经典私钥：
-X25519 标量（`x25519_mlkem768` 返回其 X25519 部分），或补齐到域长度的大端序 P-256、P-384 标量。
+TLS 的 `key_exchange` API 使用自己的 `group` 枚举和编码。它不公开私钥；TLS 客户端的 ClientHello 回调通过
+`tls::client_hello_builder::ephemeral_private_key` 读取临时私钥（见 [TLS 参考](../tls/README.zh.md#定稿-clienthello)）。
 
 `ed25519_public(seed)` 从 32 字节的 Ed25519 种子生成 32 字节公钥。
 `ed25519_sign(seed, message)` 返回 64 字节的独立签名。

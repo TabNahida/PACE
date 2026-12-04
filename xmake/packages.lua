@@ -3,8 +3,14 @@ local tls_enabled = has_config("tls") or quic
 -- Third-party packages, pinned. The runtime and net modules need none of them.
 -- xmake's Darwin OpenSSL recipe supplies CFLAGS, replacing Configure's default -O3.
 local openssl_configs = is_plat("macosx") and {cflags = "-O3"} or {}
-if tls_enabled and get_config("certificate_compression") == "zlib" then add_requires("zlib v1.3.2") end
-if tls_enabled and get_config("certificate_compression") == "brotli" then add_requires("brotli v1.2.1") end
+-- Certificate compression codecs, a comma-separated list checked by the option (xmake/options.lua).
+local codec_versions = {zlib = "zlib v1.3.2", brotli = "brotli v1.2.1", zstd = "zstd v1.5.7"}
+local compression = get_config("certificate_compression")
+if tls_enabled and compression and compression ~= "none" then
+    for _, codec in ipairs(compression:split(",", {plain = true})) do
+        if codec_versions[codec] then add_requires(codec_versions[codec]) end
+    end
+end
 if has_config("uring") and is_plat("linux") then add_requires("liburing 2.12") end
 if tls_enabled then
     if get_config("crypto") == "aws-lc" then

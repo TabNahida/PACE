@@ -227,6 +227,11 @@ secret_buffer key_exchange::finish(bytes server_share) const
     );
 }
 
+secret_buffer detail::provider_access::ephemeral_private_key(const key_exchange& exchange)
+{
+    return exchange.private_key();
+}
+
 secret_buffer key_exchange::private_key() const
 {
     auto* local = impl_->dh.get();

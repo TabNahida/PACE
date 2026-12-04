@@ -94,7 +94,17 @@ if has_config("tests") then
                 add_includedirs(path.join(pace_root, "src"))
             end
             if name == "native" then
-                add_files(path.join(pace_root, "tests/tls/fingerprint_tests.cpp"))
+                add_files(path.join(pace_root, "tests/tls/fingerprint_tests.cpp"),
+                          path.join(pace_root, "tests/tls/server_answer_tests.cpp"))
+                -- The tests expect what the library decodes: RFC 8879 IDs of the compiled codecs.
+                local compression = get_config("certificate_compression")
+                if compression and compression ~= "none" then
+                    local ids = {}
+                    for _, codec in ipairs(compression:split(",", {plain = true})) do
+                        table.insert(ids, ({zlib = "1", brotli = "2", zstd = "3"})[codec])
+                    end
+                    add_defines("PACE_TLS_CERTIFICATE_CODECS=" .. table.concat(ids, ","))
+                end
             end
             if name == "native" and has_config("libssl_test_peers") then
                 add_defines("PACE_TEST_LIBSSL")

@@ -245,6 +245,11 @@ TEST_CASE("TLS key shares use uncompressed EC points and ML-KEM followed by X255
     CHECK_THROWS(key_exchange::accept(group::x25519, buffer(32)));
 }
 
+// Applications reach a TLS client's ephemeral keys only through tls::client_hello_builder.
+template <typename Exchange>
+constexpr bool exposes_private_key = requires(const Exchange& exchange) { exchange.private_key(); };
+static_assert(!exposes_private_key<pace::crypto::key_exchange>);
+
 TEST_CASE("a TLS key share exports the classical private key that produced its offer")
 {
     using namespace pace::crypto;
@@ -253,7 +258,7 @@ TEST_CASE("a TLS key share exports the classical private key that produced its o
         CAPTURE(static_cast<unsigned>(curve));
         key_exchange client(curve);
         const auto offer = client.offer();
-        const auto local = client.private_key();
+        const auto local = detail::provider_access::ephemeral_private_key(client);
         if (curve == group::x25519 || curve == group::x25519_mlkem768)
         {
             REQUIRE(local.size() == 32);
