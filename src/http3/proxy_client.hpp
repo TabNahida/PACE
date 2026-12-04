@@ -10,6 +10,7 @@ task<http::response> fetch_proxied(
     const tls::config& trust,
     const quic::transport_options& transport_options,
     proxy::address target,
+    const proxy::chain& route,
     std::string authority,
     http::request request,
     limits bounds

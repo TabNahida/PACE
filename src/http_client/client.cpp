@@ -64,7 +64,8 @@ struct client_connection : pool_connection
 bool permits_http2_upgrade(const pool_options& options)
 {
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
-    return options.version == protocol::http1 && options.auto_upgrade && options.auto_upgrade_http2;
+    return options.version == protocol::http1
+           && (options.upgrades == upgrade_policy::http2 || options.upgrades == upgrade_policy::any);
 #else
     (void)options;
     return false;
@@ -190,7 +191,11 @@ task<void> drive_http1(
     pool.serial_http1 = true;
     pool.capacity = 1;
     pool.request_limit = options.h1.max_requests_per_connection;
-    http1::basic_client<Transport> connection(std::move(transport), options.h1, options.close);
+    http1::basic_connection<Transport> connection(
+        std::move(transport),
+        options.h1,
+        {.close_policy = options.h1_close_policy, .close_timeout = options.h1_close_timeout}
+    );
     bool reused = false;
     while (connection.is_open())
     {
@@ -282,7 +287,7 @@ task<tcp::stream> connect_origin(io_context& io, const destination& url, [[maybe
 #ifdef PACE_HAS_DNS
     if (!url.numeric)
     {
-        dns::resolver lookup(io, options.dns_config);
+        dns::resolver lookup(io, options.dns);
         auto connect = [&](std::string address)
         { return tcp::connect({std::move(address), url.port}, {.context = &io}); };
         co_return co_await dns::detail::connect_hostname<tcp::stream>(lookup, url.host, connect);
@@ -322,11 +327,11 @@ task<tls::stream> connect_secure(
 )
 {
     std::optional<tls::config> defaults;
-    if (!options.tls_config)
+    if (!options.tls)
     {
         defaults.emplace();
     }
-    const auto& trust = defaults ? *defaults : *options.tls_config;
+    const auto& trust = defaults ? *defaults : *options.tls;
     std::optional<tls::stream> secure;
 #ifdef PACE_HAS_PROXY
     if (route)
@@ -398,13 +403,13 @@ task<tls::stream> connect_tcp_service(
     const service_route& service
 )
 {
-    dns::resolver lookup(io, options.dns_config);
+    dns::resolver lookup(io, options.dns);
     auto dial = [&](std::string address) -> task<tls::stream>
     { co_return co_await connect_secure(io, url, options, proxy, &service, address); };
     if (!service.hints.empty())
     {
         dns::detail::address_race<tls::stream, decltype(dial)>
-            race(lookup, service.endpoint.host, dial, deadline::after(options.dns_config.timeout));
+            race(lookup, service.endpoint.host, dial, deadline::after(options.dns.timeout));
         for (const auto& address : service.hints)
         {
             race.queue(address, address.find(':') == std::string::npos ? 1 : 0);
@@ -481,7 +486,7 @@ task<void> drive_secure(
             pool.capacity = options.h2.max_concurrent_streams;
             pool.request_limit = options.h2.max_requests_per_connection;
             auto duplex = relay_access::endpoint(transport);
-            co_await http2::drive_pool(pool, http::tunnel(duplex), options.h2, true);
+            co_await http2::drive_pool(pool, http::tunnel(duplex), options.h2, scheme::https);
             co_return;
         }
 #endif
@@ -614,7 +619,7 @@ task<void> connect_and_drive(
 #ifdef PACE_HAS_HTTP2
         if (options.version == protocol::http2)
         {
-            co_await http2::drive_pool(pool, http::tunnel::own(std::move(tunnel)), options.h2, false);
+            co_await http2::drive_pool(pool, http::tunnel::own(std::move(tunnel)), options.h2, scheme::http);
             co_return;
         }
 #endif
@@ -692,6 +697,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
     std::multimap<origin, std::shared_ptr<client_connection>> connections;
     std::size_t streams = 1, requests = 1;
     bool upgrade;
+    bool closed = false;
 
     impl(io_context& context, pool_options settings)
         : io(context)
@@ -734,7 +740,7 @@ struct client::impl : std::enable_shared_from_this<client::impl>
             throw std::invalid_argument("invalid HTTP/3 pool limits");
         }
 #endif
-        if (!streams || !requests || options->idle_timeout.count() < 0)
+        if (!streams || !requests || (options->idle_timeout && options->idle_timeout->count() <= 0))
         {
             throw std::invalid_argument("invalid HTTP pool limits");
         }
@@ -758,9 +764,9 @@ struct client::impl : std::enable_shared_from_this<client::impl>
             return;
         }
         pool.idle_since = std::chrono::steady_clock::now();
-        if (options->idle_timeout.count())
+        if (options->idle_timeout)
         {
-            pool.idle_timer = io.call_after(options->idle_timeout, [this, &pool] { remove(pool); });
+            pool.idle_timer = io.call_after(*options->idle_timeout, [this, &pool] { remove(pool); });
         }
         std::size_t idle_count = 0;
         auto* oldest = &pool;
@@ -808,8 +814,8 @@ struct client::impl : std::enable_shared_from_this<client::impl>
     bool can_upgrade([[maybe_unused]] const destination& url, [[maybe_unused]] const selected_route& route) const
     {
 #if defined(PACE_HAS_HTTP3) && defined(PACE_HAS_TLS)
-        return url.secure && !route.proxy && options->version != protocol::http3 && options->auto_upgrade
-               && options->auto_upgrade_http3;
+        return url.secure && !route.proxy && options->version != protocol::http3
+               && (options->upgrades == upgrade_policy::http3 || options->upgrades == upgrade_policy::any);
 #else
         return false;
 #endif
@@ -956,6 +962,28 @@ client::client(io_context& io, pool_options options)
 
 client::~client()
 {
+    close();
+}
+
+client::client(client&& other) noexcept = default;
+
+client& client::operator=(client&& other) noexcept
+{
+    if (this != &other)
+    {
+        close();
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+
+void client::close() noexcept
+{
+    if (!state_ || state_->closed)
+    {
+        return;
+    }
+    state_->closed = true;
     for (auto& entry : state_->connections)
     {
         entry.second->close();
@@ -966,8 +994,17 @@ client::~client()
     }
 }
 
+bool client::is_open() const noexcept
+{
+    return state_ && !state_->closed;
+}
+
 task<response> client::fetch(std::string url, request outgoing)
 {
+    if (!state_ || state_->closed)
+    {
+        throw std::logic_error("HTTP client is closed");
+    }
     if (io_context::current() != &state_->io)
     {
         throw std::logic_error("HTTP client used outside its owning context");
@@ -1018,8 +1055,7 @@ task<response> client::fetch(std::string url, request outgoing)
                 if (
                     state_->can_upgrade(target, route)
 #ifdef PACE_HAS_TLS
-                    && (pool->http3 || !state_->options->tls_config
-                        || !state_->options->tls_config->insecure_skip_verify)
+                    && (pool->http3 || !state_->options->tls || !state_->options->tls->insecure_skip_verify)
 #endif
                 )
                 {
@@ -1116,7 +1152,7 @@ task<response> client::fetch(std::string url, request outgoing)
 #ifdef PACE_HAS_HTTP3
 void client::notify_network_change()
 {
-    if (io_context::current() != &state_->io)
+    if (!state_ || io_context::current() != &state_->io)
     {
         throw std::logic_error("HTTP client used outside its owning context");
     }
@@ -1129,9 +1165,9 @@ task<response> client::get(std::string url)
     return fetch(std::move(url), detail::get_request());
 }
 
-task<response> client::post(std::string url, std::string body, std::string type)
+task<response> client::post(std::string url, std::string body, std::string content_type)
 {
-    return fetch(std::move(url), detail::post_request(std::move(body), std::move(type)));
+    return fetch(std::move(url), detail::post_request(std::move(body), std::move(content_type)));
 }
 
 task<response> async_fetch(protocol version, std::string url, request outgoing)

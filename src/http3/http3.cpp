@@ -26,7 +26,7 @@ namespace
 namespace validation = http::multiplex_fields;
 using fields = http::header_map;
 
-void add_headers(fields& target, const fields& source, limits bounds, bool trailers = false)
+void add_headers(fields& target, const fields& source, limits bounds, bool trailers = false, bool response = false)
 {
     std::size_t total = 0;
     for (const auto& item : target)
@@ -54,6 +54,10 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
             || (trailers && (name == "content-length" || name == "host" || name == "te")))
         {
             throw std::invalid_argument("invalid HTTP/3 header");
+        }
+        if (response && name == "content-type")
+        {
+            throw std::invalid_argument("an HTTP response sets Content-Type through response::content_type");
         }
         if (!trailers && (name == "content-length" || name == "host" || name == "content-type"))
         {
@@ -103,9 +107,9 @@ limits validate_limits(limits bounds)
     if (!bounds.max_header_bytes || bounds.max_header_bytes > std::size_t{16} * 1024 * 1024 || !bounds.max_header_fields
         || !bounds.max_concurrent_streams || bounds.max_concurrent_streams > 10000
         || !bounds.max_requests_per_connection || !bounds.max_concurrent_handlers
-        || bounds.max_concurrent_handlers > 10000 || bounds.max_qpack_table_bytes > std::size_t{1024} * 1024
-        || bounds.max_qpack_blocked_streams > 10000 || bounds.max_control_bytes < 256
-        || bounds.max_control_bytes > std::size_t{16} * 1024 * 1024)
+        || bounds.max_concurrent_handlers > 10000 || bounds.max_dynamic_table_bytes > std::size_t{1024} * 1024
+        || bounds.max_qpack_blocked_streams > 10000 || bounds.abuse_window.count() <= 0
+        || bounds.max_control_bytes < 256 || bounds.max_control_bytes > std::size_t{16} * 1024 * 1024)
     {
         throw std::invalid_argument("invalid HTTP/3 limits");
     }
@@ -126,6 +130,7 @@ struct stream_state
     std::size_t informational = 0;
     std::uint64_t received = 0;
     std::size_t buffered = 0;
+    std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();
     bool incoming_complete = false, final_status = false, supplied = false;
     bool tunnel = false, datagram_semantics = false;
     bool replied = false, no_body = false, reset_pending = false, slot = false;
@@ -168,16 +173,17 @@ struct transport_state
     }
 };
 
+// HTTP Datagrams are enabled exactly when the QUIC connection negotiated DATAGRAM frames.
 template <class Transport>
-limits transport_limits(Transport& transport, limits bounds)
+bool datagrams_negotiated(Transport& transport)
 {
-    bounds.enable_datagrams = bounds.enable_datagrams && quic::detail::driver::datagrams_negotiated(transport);
-    return bounds;
+    return quic::detail::driver::datagrams_negotiated(transport);
 }
 
 struct session
 {
     limits bounds;
+    bool datagrams;
     wire::engine engine;
     bool server;
     std::optional<int64_t> goaway;
@@ -202,6 +208,8 @@ struct session
     std::size_t reset_count = 0;
     wire::stream_id highest_accepted = -4;
     bool draining = false, goaway_queued = false, handoff = false, peer_goaway = false;
+    // Server timeouts (server_options).
+    std::optional<std::chrono::milliseconds> idle_timeout, request_timeout;
     std::shared_ptr<const http::connection_info> connection_info;
     transport_connection* datagram_transport = nullptr;
     wire::stream_id control_id = -1;
@@ -209,13 +217,15 @@ struct session
     std::size_t settings_prefix_size = 0, settings_end = 0;
     bool settings_sent = false;
 
-    explicit session(bool is_server, limits value)
+    session(bool is_server, limits value, bool enable_datagrams)
         : bounds(validate_limits(value))
+        , datagrams(enable_datagrams)
         , engine(
               is_server,
               bounds,
               this,
-              {headers, data, end_stream, consumed_output, schedule_reset, shutdown, credit, provide}
+              {headers, data, end_stream, consumed_output, schedule_reset, shutdown, credit, provide},
+              enable_datagrams
           )
         , server(is_server)
     {
@@ -272,7 +282,7 @@ struct session
 
     void bind_datagrams(wire::stream_id id, http::datagram_inbox& inbox)
     {
-        if (bounds.enable_datagrams)
+        if (datagrams)
         {
             inbox.quic_limit = [this, id]() -> std::optional<std::size_t>
             {
@@ -382,12 +392,12 @@ struct session
     void charge_reset()
     {
         const auto now = std::chrono::steady_clock::now();
-        if (now - reset_window >= std::chrono::seconds(1))
+        if (now - reset_window >= bounds.abuse_window)
         {
             reset_window = now;
             reset_count = 0;
         }
-        if (reset_count == bounds.max_peer_resets_per_second)
+        if (reset_count == bounds.max_resets_per_window)
         {
             throw wire::connection_error(wire::excessive_load, "HTTP/3 peer reset limit");
         }
@@ -593,9 +603,11 @@ struct session
                 length.reset();
             }
             block.erase_if([](const auto& field) { return field.name.starts_with(':'); });
+            // A received response carries Content-Type only in response::content_type.
             if (const auto* field = block.find(http::header_names::content_type); field != block.end())
             {
                 state.response.content_type = field->value;
+                block.erase_if([](const auto& item) { return ascii::iequals(item.name, "content-type"); });
             }
             state.response.headers = std::move(block);
         }
@@ -1050,8 +1062,7 @@ struct session
             || (connect && (!flow || flow->declared || !request.body.empty()))
             || (extended && (!connect || !validation::valid_token(request.connect_protocol)))
             || ((!connect || extended) && !validation::valid_path(request.target, request.method))
-            || (connect && !extended && !request.target.empty() && !validation::valid_authority(request.target))
-            || request.body.size() > bounds.max_request_body_bytes.value_or(bounds.max_body_bytes))
+            || (connect && !extended && !request.target.empty() && !validation::valid_authority(request.target)))
         {
             throw std::invalid_argument("invalid HTTP/3 request");
         }
@@ -1150,7 +1161,7 @@ struct session
     void inform(wire::stream_id id, const http::response& result)
     {
         fields headers{{":status", std::to_string(result.status)}};
-        add_headers(headers, result.headers, bounds);
+        add_headers(headers, result.headers, bounds, false, true);
         check_combined_headers(headers, {}, bounds);
         engine.submit_informational(id, headers);
     }
@@ -1158,8 +1169,7 @@ struct session
     void submit_response(int64_t id, http::response result, bool streaming = false)
     {
         auto& state = streams.at(id);
-        if (result.status < 200 || result.status > 599 || result.body.size() > bounds.max_body_bytes
-            || !validation::valid_field_value(result.content_type))
+        if (result.status < 200 || result.status > 599 || !validation::valid_field_value(result.content_type))
         {
             throw std::invalid_argument("invalid HTTP/3 response");
         }
@@ -1192,14 +1202,11 @@ struct session
         {
             headers.push_back({"content-length", std::to_string(result.status == 205 ? 0 : length.value_or(0))});
         }
-        if (!result.content_type.empty())
+        if (!result.content_type.empty() && result.status != 204)
         {
-            const auto* original = result.headers.find(http::header_names::content_type);
-            headers.push_back(
-                {"content-type", result.content_type, original != result.headers.end() && original->never_index}
-            );
+            headers.push_back({"content-type", result.content_type});
         }
-        add_headers(headers, result.headers, bounds);
+        add_headers(headers, result.headers, bounds, false, true);
         if (!no_body)
         {
             state.outgoing = std::move(result.body);
@@ -1529,11 +1536,22 @@ void require_h3(const transport_connection& transport)
     }
 }
 
-task<void> isolated(transport_connection connection, http::handler handle, limits bounds)
+void validate_server_options(const server_options& options)
+{
+    for (const auto& timeout : {options.idle_timeout, options.request_timeout})
+    {
+        if (timeout && timeout->count() <= 0)
+        {
+            throw std::invalid_argument("HTTP/3 server timeouts must be positive");
+        }
+    }
+}
+
+task<void> isolated(transport_connection connection, http::handler handle, server_options options)
 {
     try
     {
-        co_await serve_connection(std::move(connection), std::move(handle), bounds);
+        co_await serve_connection(std::move(connection), std::move(handle), std::move(options));
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed peer only ends its connection
     {
@@ -1637,6 +1655,23 @@ io_context::timer_handle wake_at(transport_connection& transport, std::chrono::s
     return transport.context().call_at(deadline, [&transport] { pace::quic::detail::driver::wake(transport); });
 }
 
+// Sets `due` and wakes the connection at `deadline`.
+io_context::timer_handle flag_at(
+    transport_connection& transport,
+    std::chrono::steady_clock::time_point deadline,
+    bool& due
+)
+{
+    return transport.context().call_at(
+        deadline,
+        [&transport, &due]
+        {
+            due = true;
+            pace::quic::detail::driver::wake(transport);
+        }
+    );
+}
+
 task<bool> run_server(session& state, transport_connection& transport, http::handler handle, bool handoff)
 {
     require_h3(transport);
@@ -1662,6 +1697,12 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     std::exception_ptr failure;
     dispatch->wake = [&] { pace::quic::detail::driver::wake(transport); };
     pace::http::close_http_dispatch close{*dispatch};
+    // One timer, armed for the earliest request or idle deadline, wakes the loop to enforce them.
+    std::optional<std::chrono::steady_clock::time_point> idle_since;
+    auto armed = std::chrono::steady_clock::time_point::max();
+    io_context::timer_handle timeout_timer;
+    bool timeouts_due = true, was_idle = false;
+    auto scanned = state.accepted;
     try
     {
         co_await state.initialize(transport);
@@ -1790,6 +1831,71 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                 }
                 dispatch->start(id, std::move(request), found->second.flow, std::exchange(found->second.buffered, 0));
             }
+            const bool idle = state.idle_timeout && !state.draining && state.streams.empty() && !dispatch->active;
+            // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while
+            // nothing was armed: a later stream's deadline never precedes an armed one.
+            const bool opened = std::exchange(scanned, state.accepted) != state.accepted;
+            if ((state.request_timeout || state.idle_timeout)
+                && (std::exchange(timeouts_due, false) || idle != was_idle
+                    || (opened && armed == std::chrono::steady_clock::time_point::max())))
+            {
+                was_idle = idle;
+                const auto now = std::chrono::steady_clock::now();
+                auto next = std::chrono::steady_clock::time_point::max();
+                if (state.request_timeout)
+                {
+                    std::vector<wire::stream_id> expired;
+                    for (const auto& [id, stream] : state.streams)
+                    {
+                        if (stream.incoming_complete || stream.request.method == "CONNECT" || state.resets.contains(id))
+                        {
+                            continue;
+                        }
+                        const auto due = stream.opened + *state.request_timeout;
+                        if (due <= now)
+                        {
+                            expired.push_back(id);
+                        }
+                        else
+                        {
+                            next = std::min(next, due);
+                        }
+                    }
+                    for (const auto id : expired)
+                    {
+                        state.reset(id, wire::request_cancelled, "HTTP/3 request timeout");
+                        progress = true;
+                    }
+                }
+                if (idle)
+                {
+                    idle_since = idle_since.value_or(now);
+                    const auto due = *idle_since + *state.idle_timeout;
+                    if (due <= now)
+                    {
+                        // Idle past the limit: GOAWAY, then close once drained.
+                        state.draining = true;
+                        progress = true;
+                    }
+                    else
+                    {
+                        next = std::min(next, due);
+                    }
+                }
+                else
+                {
+                    idle_since.reset();
+                }
+                if (next != armed)
+                {
+                    timeout_timer.cancel();
+                    armed = next;
+                    if (next != std::chrono::steady_clock::time_point::max())
+                    {
+                        timeout_timer = flag_at(transport, next, timeouts_due);
+                    }
+                }
+            }
             progress = state.flush() || progress;
             progress = state.retire_streams() || progress;
             if (state.draining && state.drained())
@@ -1887,7 +1993,7 @@ static task<void> drive_pool_impl(
     } close{transport};
 
     require_h3(transport);
-    session state(false, transport_limits(transport, bounds));
+    session state(false, bounds, datagrams_negotiated(transport));
     if (control)
     {
         state.bind_control(*control);
@@ -2127,7 +2233,7 @@ struct connection::impl : http::pool_connection
         throw http::protocol_error("HTTP/3 connection closed before response");
     }
 
-    static task<void> upload(http::stream_exchange& flow, request_stream& body)
+    static task<void> upload(http::stream_exchange& flow, http::request_stream& body)
     {
         if (body.upload)
         {
@@ -2337,7 +2443,7 @@ struct connection::impl : http::pool_connection
         co_return http::datagram_access::bind(http::require_open_tunnel(std::move(opened.first)), opened.second);
     }
 
-    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
+    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, http::request_stream body)
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
@@ -2464,7 +2570,7 @@ task<http::response> connection::request(http::request outgoing)
     return impl::exchange(state_, std::move(outgoing), {});
 }
 
-task<http::response> connection::request(http::request outgoing, request_stream body)
+task<http::response> connection::request(http::request outgoing, http::request_stream body)
 {
     return impl::exchange(state_, std::move(outgoing), std::move(body));
 }
@@ -2548,7 +2654,7 @@ task<std::pair<http::response, std::optional<http::tunnel>>> connection_access::
 }
 
 handed_off_connection::handed_off_connection(transport_connection connection, std::vector<quic::stream> retained)
-    : transport(std::move(connection))
+    : transport_(std::move(connection))
     , retained_(std::move(retained))
 {
 }
@@ -2560,7 +2666,7 @@ task<http::response> exchange_proxied(
     limits bounds
 )
 {
-    session state(false, transport_limits(transport, bounds));
+    session state(false, bounds, datagrams_negotiated(transport));
     std::vector<http::request> requests;
     requests.push_back(std::move(request));
     auto replies = co_await run_client(state, transport, authority, std::move(requests), false);
@@ -2580,7 +2686,7 @@ task<std::vector<http::response>> async_exchange(
     limits bounds
 )
 {
-    session state(false, transport_limits(transport, bounds));
+    session state(false, bounds, datagrams_negotiated(transport));
     co_return co_await run_client(state, transport, std::move(authority), std::move(requests), false);
 }
 
@@ -2591,7 +2697,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     limits bounds
 )
 {
-    session state(false, transport_limits(transport, bounds));
+    session state(false, bounds, datagrams_negotiated(transport));
     std::vector<http::request> requests;
     requests.push_back(std::move(request));
     auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), true);
@@ -2608,20 +2714,26 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     co_return std::make_pair(std::move(response), std::move(next));
 }
 
-task<void> serve_connection(transport_connection transport, http::handler handle, limits bounds)
+task<void> serve_connection(transport_connection transport, http::handler handle, server_options options)
 {
-    session state(true, transport_limits(transport, bounds));
+    validate_server_options(options);
+    session state(true, options.bounds, datagrams_negotiated(transport));
+    state.idle_timeout = options.idle_timeout;
+    state.request_timeout = options.request_timeout;
     co_await run_server(state, transport, std::move(handle), false);
 }
 
 task<std::optional<handed_off_connection>> serve_for_handoff(
     transport_connection transport,
     http::handler handle,
-    limits bounds
+    server_options options
 )
 {
+    validate_server_options(options);
+    auto bounds = options.bounds;
     bounds.max_requests_per_connection = std::min<std::size_t>(bounds.max_requests_per_connection, 1);
-    session state(true, transport_limits(transport, bounds));
+    session state(true, bounds, datagrams_negotiated(transport));
+    state.request_timeout = options.request_timeout;
     if (co_await run_server(state, transport, std::move(handle), true))
     {
         co_return handed_off_connection(std::move(transport), state.take_streams());
@@ -2630,8 +2742,9 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
     co_return std::nullopt;
 }
 
-task<void> serve(transport_listener& listener, http::handler handle, limits bounds)
+task<void> serve(transport_listener& listener, http::handler handle, server_options options)
 {
+    validate_server_options(options);
     co_await pace::http::serve_group(
         [&](task_group& group) -> task<void>
         {
@@ -2640,7 +2753,7 @@ task<void> serve(transport_listener& listener, http::handler handle, limits boun
             {
                 try
                 {
-                    (void)group.spawn(isolated(co_await quic::detail::driver::accept(listener), handle, bounds));
+                    (void)group.spawn(isolated(co_await quic::detail::driver::accept(listener), handle, options));
                 }
                 catch (const std::system_error& error)
                 {

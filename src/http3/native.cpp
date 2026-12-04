@@ -69,6 +69,7 @@ struct engine::state
 {
     bool server;
     limits bounds;
+    bool datagrams_enabled;
     void* user;
     callbacks cb;
     qpack compression;
@@ -87,12 +88,13 @@ struct engine::state
     std::size_t clock = 0, sent_body_bytes = 0, fair_at = 0;
     std::array<stream_id, 8> last_incremental{};
 
-    state(bool is_server, limits value, void* context, callbacks events)
+    state(bool is_server, limits value, void* context, callbacks events, bool datagrams)
         : server(is_server)
         , bounds(value)
+        , datagrams_enabled(datagrams)
         , user(context)
         , cb(events)
-        , compression(value.max_qpack_table_bytes)
+        , compression(value.max_dynamic_table_bytes)
     {
         last_incremental.fill(-1);
     }
@@ -113,7 +115,7 @@ struct engine::state
         write_varint(decoder_output, decoder_stream);
         std::string settings;
         setting(settings, field_section_size, bounds.max_header_bytes);
-        setting(settings, qpack_capacity, bounds.max_qpack_table_bytes);
+        setting(settings, qpack_capacity, bounds.max_dynamic_table_bytes);
         setting(
             settings,
             qpack_blocked,
@@ -124,7 +126,7 @@ struct engine::state
         {
             setting(settings, connect_protocol, 1);
         }
-        if (bounds.enable_datagrams)
+        if (datagrams_enabled)
         {
             setting(settings, datagram_setting, 1);
         }
@@ -708,8 +710,8 @@ struct engine::state
     }
 };
 
-engine::engine(bool server, limits bounds, void* user, callbacks events)
-    : state_(std::make_unique<state>(server, bounds, user, events))
+engine::engine(bool server, limits bounds, void* user, callbacks events, bool datagrams)
+    : state_(std::make_unique<state>(server, bounds, user, events, datagrams))
 {
 }
 
@@ -785,7 +787,7 @@ bool engine::extended_connect() const noexcept
 
 bool engine::datagrams() const noexcept
 {
-    return state_->bounds.enable_datagrams && state_->peer_datagrams;
+    return state_->datagrams_enabled && state_->peer_datagrams;
 }
 
 bool engine::blocked_input(stream_id id) const

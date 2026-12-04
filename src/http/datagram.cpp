@@ -105,7 +105,10 @@ task<bool> datagram_tunnel::send(std::span<const std::byte> bytes)
     }
     if (bytes.size() > max_payload_size())
     {
-        throw std::system_error(std::make_error_code(std::errc::message_size), "HTTP datagram exceeds the payload limit");
+        throw std::system_error(
+            std::make_error_code(std::errc::message_size),
+            "HTTP datagram exceeds the payload limit"
+        );
     }
     if (uses_quic_datagrams())
     {

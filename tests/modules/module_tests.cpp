@@ -68,7 +68,7 @@ int main()
 #ifdef PACE_HAS_HTTP1
             pace::http1::app app;
             app.get("/", [] { return pace::http::text("module"); });
-            pace::http1::connection_client http(std::move(client));
+            pace::http1::connection http(std::move(client));
 #endif
 #ifdef PACE_HAS_WEBSOCKET
             static_assert(pace::byte_stream<pace::websocket::message_stream<pace::tcp::stream>>);

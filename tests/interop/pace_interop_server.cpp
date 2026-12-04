@@ -100,7 +100,7 @@ pace::task<void> native_https(pace::tcp::listener& listener, pace::tls::config c
                     co_await stream.handshake();
                     co_await pace::http1::serve_connection(
                         std::move(stream),
-                        [](pace::http::request req) -> pace::task<pace::http1::server_response>
+                        [](pace::http::request req) -> pace::task<pace::http::response>
                         { co_return co_await respond(std::move(req)); }
                     );
                 }

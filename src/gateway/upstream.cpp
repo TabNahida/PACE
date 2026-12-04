@@ -75,14 +75,14 @@ struct client_api;
 template <>
 struct client_api<http2::connection> : http2::connection_access
 {
-    using stream = http2::request_stream;
+    using stream = http::request_stream;
 };
 #endif
 #ifdef PACE_HAS_HTTP3
 template <>
 struct client_api<http3::connection> : http3::connection_access
 {
-    using stream = http3::request_stream;
+    using stream = http::request_stream;
 };
 #endif
 } // namespace

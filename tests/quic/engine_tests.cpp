@@ -2040,7 +2040,8 @@ TEST_CASE("HTTP/3 URL calls and client pools share v2 transport settings and a R
                         io,
                         config.client,
                         url,
-                        {.quic_transport = &config.client_transport}
+                        {},
+                        {.transport = &config.client_transport}
                     );
                     REQUIRE(first.body == "ok");
                     const auto retries = network_log::retries;

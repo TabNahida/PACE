@@ -156,7 +156,7 @@ void serve(int argc, char** argv)
         limits.max_requests_per_connection = 10'000'000;
         if (mode == "h3")
         {
-            io.spawn(pace::http3::serve(listener, respond, limits));
+            io.spawn(pace::http3::serve(listener, respond, {.bounds = limits}));
         }
         else
         {
@@ -192,11 +192,11 @@ void serve(int argc, char** argv)
             limits.max_requests_per_connection = 10'000'000;
             if (mode == "h1")
             {
-                io.spawn(pace::http1::serve(listener, respond, limits));
+                io.spawn(pace::http1::serve(listener, respond, {.bounds = limits}));
             }
             else
             {
-                io.spawn(pace::http1::serve(listener, settings, respond, limits));
+                io.spawn(pace::http1::serve(listener, settings, respond, {.bounds = limits}));
             }
         }
         else
@@ -205,11 +205,11 @@ void serve(int argc, char** argv)
             limits.max_requests_per_connection = 10'000'000;
             if (mode == "h2")
             {
-                io.spawn(pace::http2::serve(listener, respond, limits));
+                io.spawn(pace::http2::serve(listener, respond, {.bounds = limits}));
             }
             else if (mode == "h2-tls")
             {
-                io.spawn(pace::http2::serve(listener, settings, respond, limits));
+                io.spawn(pace::http2::serve(listener, settings, respond, {.bounds = limits}));
             }
             else
             {

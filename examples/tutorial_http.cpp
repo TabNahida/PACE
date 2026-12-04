@@ -68,7 +68,7 @@ int main(int argc, char** argv)
             .max_body_bytes = 65536,
             .max_requests_per_connection = 100
         };
-        io.spawn(pace::http1::serve(listener, make_routes(io), bounds));
+        io.spawn(pace::http1::serve(listener, make_routes(io), {.bounds = bounds}));
         if (mode == "selftest")
         {
             io.spawn(check_response(io, listener.local_endpoint()));

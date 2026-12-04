@@ -18,6 +18,13 @@
 // Transport-independent messages shared by HTTP/1.1, HTTP/2 and HTTP/3.
 namespace pace::http
 {
+/// The URI scheme a connection serves: plain http or https over TLS.
+enum class scheme
+{
+    http,
+    https
+};
+
 /// Transport metadata shared by the requests on a connection.
 struct connection_info
 {
@@ -75,8 +82,9 @@ struct response
     header_map headers{};
     /// HTTP/1 only: close the connection after this response; on a received one, the connection is not reusable.
     bool close = false;
-    /// The peer's version on a received response; ignored on a server response.
-    std::string version = "HTTP/1.1";
+    /// The peer's version on a received response ("HTTP/1.0", "HTTP/1.1", "HTTP/2" or "HTTP/3"); empty on a
+    /// response that was not received. Ignored on a server response.
+    std::string version{};
     /// Trailer fields; HTTP/1 sends them only with chunked framing.
     header_map trailers{};
     /// HTTP/1 only: send the body with chunked transfer coding.

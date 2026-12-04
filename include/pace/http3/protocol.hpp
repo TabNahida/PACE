@@ -1,33 +1,49 @@
 #pragma once
 
+#include <pace/http/datagram.hpp>
+#include <pace/http/url_calls.hpp>
+#include <pace/quic/connection.hpp>
+#include <pace/runtime/blocking.hpp>
+#include <pace/tls/handshake.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace pace::proxy
 {
 class chain;
 } // namespace pace::proxy
 
-#include <pace/http/datagram.hpp>
-#include <pace/http/url_calls.hpp>
-#include <pace/quic/connection.hpp>
-#include <pace/runtime/blocking.hpp>
-
 #ifdef PACE_HAS_HTTP3
 namespace pace::http3
 {
-// The native transport keeps the selected policies in its per-connection state.
+/// The QUIC connection HTTP/3 runs on: any policy set, as quic::connection_base (a quic::connection converts).
 using transport_connection = quic::connection_base;
+/// The QUIC listener an HTTP/3 server accepts from: any policy set, as quic::listener_base.
 using transport_listener = quic::listener_base;
 
-/// Per-connection bounds for clients and servers, applied to incoming and outgoing messages.
-/// Header byte and field limits and max_requests_per_connection must be nonzero; the two concurrency limits must
-/// be 1-10000. Otherwise the call that receives them throws std::invalid_argument.
+/// Per-connection bounds on what a client or server receives. Header byte and field limits and
+/// max_requests_per_connection must be nonzero, the two concurrency limits 1-10000, abuse_window positive;
+/// otherwise the call that receives them throws std::invalid_argument. A peer over a limit fails its stream or
+/// connection with http::protocol_error.
 struct limits
 {
-    /// Decoded header bytes per stream (name + value + 32 per field), initial headers and trailers together.
+    /// Decoded header bytes per stream (name + value + 32 per field), counting the request or final head,
+    /// informational heads and trailers together.
     std::size_t max_header_bytes = std::size_t{16} * 1024;
-    /// Header fields per stream.
+    /// Header fields per stream, counted the same way.
     std::size_t max_header_fields = 100;
-    /// Buffered body bytes per stream and direction; 0 allows only empty bodies.
+    /// Buffered body bytes received per stream; 0 allows only empty bodies.
     std::size_t max_body_bytes = std::size_t{1024} * 1024;
+    /// Optional total bytes received per streamed body. Empty leaves the total unlimited.
+    std::optional<std::size_t> max_streamed_body_bytes{};
+    /// Aggregate budget for buffered request or response bodies on one connection.
+    std::size_t max_buffered_body_bytes = std::size_t{32} * 1024 * 1024;
     /// Request streams open at once; also the largest client batch.
     std::size_t max_concurrent_streams = 32;
     /// Requests over the life of one connection.
@@ -35,45 +51,50 @@ struct limits
     /// Cooperative handler tasks per server connection; 1 serializes handlers.
     /// The effective cap is min(this value, max_concurrent_streams).
     std::size_t max_concurrent_handlers = 32;
-    /// Optional total bytes per streamed body and direction. Empty leaves the total unlimited.
-    std::optional<std::size_t> max_streamed_body_bytes{};
-    /// Borrowed through each URL or endpoint client operation when proxy support is enabled.
-    const proxy::chain* proxy = nullptr;
-    /// Connection-wide limit on incoming buffered request or response bodies.
-    std::size_t max_buffered_body_bytes = std::size_t{32} * 1024 * 1024;
-    /// Dynamic table capacity in each QPACK direction. Zero disables dynamic compression.
-    std::size_t max_qpack_table_bytes = 4096;
-    /// Maximum number of streams awaiting peer QPACK insertions.
+    /// Informational (1xx) responses received per stream.
+    std::size_t max_informational_responses = 8;
+    /// QPACK dynamic table capacity in each direction. Zero disables dynamic compression.
+    std::size_t max_dynamic_table_bytes = 4096;
+    /// Streams awaiting peer QPACK insertions.
     std::size_t max_qpack_blocked_streams = 16;
-    /// Maximum bytes retained across streams awaiting QPACK insertions.
+    /// Bytes retained across streams awaiting QPACK insertions.
     std::size_t max_qpack_blocked_bytes = std::size_t{256} * 1024;
+    /// Peer-induced stream resets and refused streams in each abuse_window.
+    std::size_t max_resets_per_window = 100;
+    /// The window of max_resets_per_window.
+    std::chrono::milliseconds abuse_window{1000};
     /// Bound per critical input buffer and for queued critical output.
     std::size_t max_control_bytes = std::size_t{64} * 1024;
-    /// Maximum peer-induced resets and refused streams per second.
-    std::size_t max_peer_resets_per_second = 100;
-    /// Enable HTTP/3 Datagrams when the QUIC transport negotiates DATAGRAM.
-    bool enable_datagrams = true;
-    /// Origin transport settings borrowed through a URL call. Null uses the QUIC defaults.
-    const quic::transport_options* quic_transport = nullptr;
-    /// Client-side override for the buffered request body limit.
-    std::optional<std::size_t> max_request_body_bytes{};
-    /// Maximum informational responses received per request.
-    std::size_t max_informational_responses = 8;
 };
 
-/// Upload and response callbacks run concurrently on the owning context. An empty upload chunk ends input.
-struct request_stream
+/// Behaviour of the URL calls. Invalid values throw std::invalid_argument.
+struct client_options
 {
-    std::function<task<std::string>()> upload;
-    http::streamed_response_handler receive;
-    std::optional<std::size_t> content_length;
-    /// Called once after upload EOF to obtain request trailers.
-    std::function<http::header_map()> trailers{};
-    /// Receives informational heads in wire order, before receive.
-    http::response_head_handler informational{};
+    /// QUIC settings of the origin connection; null uses quic::transport_options{}. Borrowed: it must outlive the
+    /// call. HTTP Datagrams are offered when it allows QUIC DATAGRAM frames.
+    const quic::transport_options* transport = nullptr;
+    /// Route through a proxy chain (a MASQUE hop); null connects directly. Borrowed: it must outlive the call.
+    /// Needs the proxy module.
+    const proxy::chain* proxy = nullptr;
 };
 
-/// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3".
+/// Server behaviour. A set timeout must be positive; otherwise serving throws std::invalid_argument.
+struct server_options
+{
+    /// Receive limits.
+    limits bounds{};
+    /// Close a connection gracefully (GOAWAY) once it has had no open request stream for this long. The listener's
+    /// QUIC idle timeout still applies. Empty: no limit.
+    std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
+    /// Reset a request stream whose request has not completely arrived this long after it opened; a CONNECT request
+    /// is complete with its head. A streaming handler's body_reader then fails with http::protocol_error.
+    /// Empty: no limit.
+    std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+};
+
+/// A client HTTP/3 session over an owned QUIC transport that negotiated ALPN "h3". HTTP Datagrams are available
+/// when the QUIC connection negotiated DATAGRAM frames. Move only while idle; a moved-from connection may be
+/// destroyed, assigned to, or asked is_open() and close().
 class connection
 {
 public:
@@ -85,7 +106,7 @@ public:
     /// Independent calls can run concurrently on the owning context.
     task<http::response> request(http::request outgoing);
     /// Streams the response to the callback and returns its metadata and trailers.
-    task<http::response> request(http::request outgoing, request_stream body);
+    task<http::response> request(http::request outgoing, http::request_stream body);
     /// Opens a classic or extended CONNECT byte stream.
     task<http::tunnel> open_tunnel(http::request outgoing);
     /// Open an extended CONNECT carrying HTTP datagrams.
@@ -107,9 +128,24 @@ private:
 class handed_off_connection
 {
 public:
-    transport_connection transport;
+    handed_off_connection(handed_off_connection&&) noexcept = default;
+    handed_off_connection& operator=(handed_off_connection&&) noexcept = default;
+    ~handed_off_connection() = default;
+
+    /// The QUIC connection, for opening and accepting application streams while this object lives.
+    [[nodiscard]] transport_connection& transport() noexcept
+    {
+        return transport_;
+    }
+
+    /// The QUIC connection.
+    [[nodiscard]] const transport_connection& transport() const noexcept
+    {
+        return transport_;
+    }
 
 private:
+    transport_connection transport_;
     std::vector<quic::stream> retained_;
     handed_off_connection(transport_connection, std::vector<quic::stream>);
     friend task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
@@ -118,7 +154,11 @@ private:
         http::request,
         limits
     );
-    friend task<std::optional<handed_off_connection>> serve_for_handoff(transport_connection, http::handler, limits);
+    friend task<std::optional<handed_off_connection>> serve_for_handoff(
+        transport_connection,
+        http::handler,
+        server_options
+    );
 };
 
 /// Perform one HTTP/3 request on a fresh connection. A 2xx response returns the same
@@ -127,7 +167,7 @@ private:
 task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
     transport_connection transport,
     std::string authority,
-    http::request request,
+    http::request outgoing,
     limits bounds = {}
 );
 /// Serve one request. After a 2xx response has been acknowledged, return the connection
@@ -135,7 +175,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
 task<std::optional<handed_off_connection>> serve_for_handoff(
     transport_connection transport,
     http::handler handle,
-    limits bounds = {}
+    server_options options = {}
 );
 
 /// Sends `requests` as one batch of request streams over an established QUIC connection that negotiated ALPN
@@ -148,14 +188,15 @@ task<std::vector<http::response>> async_exchange(
     std::vector<http::request> requests,
     limits bounds = {}
 );
-/// Serves one established connection that negotiated ALPN "h3" until the peer finishes or it fails.
-/// A handler exception becomes a 500 response; connection errors and cancellation propagate.
-task<void> serve_connection(transport_connection transport, http::handler handle, limits bounds = {});
-/// Accepts connections on `listener` and serves each one until the listener is closed or the call is canceled.
+/// Serves one established connection that negotiated ALPN "h3" (else std::invalid_argument) until the peer
+/// finishes or it fails. A handler exception becomes a 500 response; returns when the peer ends the connection or it
+/// stays idle past idle_timeout. Transport and peer protocol errors and cancellation propagate.
+task<void> serve_connection(transport_connection transport, http::handler handle, server_options options = {});
+/// Accepts connections on `listener` and serves each one until the listener is closed or the call is cancelled.
 /// The listener's server context needs a certificate and ALPN {"h3"}. A failed handshake or connection ends
 /// only itself. Returns after cancelling and joining every accepted connection; an expired deadline on the call
 /// ends it the same way and then throws std::errc::timed_out. `listener` must outlive the call.
-task<void> serve(transport_listener& listener, http::handler handle, limits bounds = {});
+task<void> serve(transport_listener& listener, http::handler handle, server_options options = {});
 
 /// One GET of `target` over an owned connection; a batch of one for async_exchange().
 inline task<http::response> async_get(
@@ -172,15 +213,22 @@ inline task<http::response> async_get(
     co_return std::move(replies.front());
 }
 
-/// Sends `request` to an `https://` `url` over a new QUIC connection (system trust, ALPN "h3") and returns the
+/// Sends `outgoing` to an `https://` `url` over a new QUIC connection (system trust, ALPN "h3") and returns the
 /// response. Connects to the first resolved address only. Throws std::invalid_argument for another scheme.
-/// The URL supplies the target and authority; the request must not set Host or pseudo-headers.
-task<http::response> async_fetch(io_context&, std::string url, http::request, limits bounds = {});
+/// The URL supplies the target and authority; the request must not set Host or pseudo-headers. `io` must outlive
+/// the task.
+task<http::response> async_fetch(
+    io_context& io,
+    std::string url,
+    http::request outgoing,
+    limits bounds = {},
+    client_options options = {}
+);
 
 /// GET `url`; see async_fetch().
-inline task<http::response> async_get(io_context& io, std::string url, limits bounds = {})
+inline task<http::response> async_get(io_context& io, std::string url, limits bounds = {}, client_options options = {})
 {
-    return async_fetch(io, std::move(url), http::detail::get_request(), bounds);
+    return http3::async_fetch(io, std::move(url), http::detail::get_request(), bounds, options);
 }
 
 /// POST `body` with `content_type` to `url`; see async_fetch().
@@ -189,24 +237,31 @@ inline task<http::response> async_post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
-    limits bounds = {}
+    limits bounds = {},
+    client_options options = {}
 )
 {
-    return async_fetch(
+    return http3::async_fetch(
         io,
         std::move(url),
         http::detail::post_request(std::move(body), std::move(content_type)),
-        bounds
+        bounds,
+        options
     );
 }
 
 /// async_fetch() on the current context.
-task<http::response> async_fetch(std::string url, http::request request, limits bounds = {});
+task<http::response> async_fetch(
+    std::string url,
+    http::request outgoing,
+    limits bounds = {},
+    client_options options = {}
+);
 
 /// async_get() on the current context.
-inline task<http::response> async_get(std::string url, limits bounds = {})
+inline task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {})
 {
-    return http3::async_fetch(std::move(url), http::detail::get_request(), bounds);
+    return http3::async_fetch(std::move(url), http::detail::get_request(), bounds, options);
 }
 
 /// async_post() on the current context.
@@ -214,71 +269,101 @@ inline task<http::response> async_post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
-    limits bounds = {}
+    limits bounds = {},
+    client_options options = {}
 )
 {
     return http3::async_fetch(
         std::move(url),
         http::detail::post_request(std::move(body), std::move(content_type)),
-        bounds
+        bounds,
+        options
     );
 }
 
-/// Blocking async_fetch() on a private io_context. Throws std::logic_error if called inside a PACE context.
-http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
+/// Runs async_fetch() on a fresh context on this thread. `wait` bounds the whole call (30 s by default); expiry
+/// throws std::system_error with timed_out. Throws std::logic_error inside a running PACE context.
+[[nodiscard]] http::response fetch(
+    std::string url,
+    http::request outgoing,
+    blocking_options wait = {},
+    limits bounds = {},
+    client_options options = {}
+);
 
 /// Blocking async_get(); see fetch().
-inline http::response get(std::string url, blocking_options wait = {}, limits bounds = {})
+[[nodiscard]] inline http::response get(
+    std::string url,
+    blocking_options wait = {},
+    limits bounds = {},
+    client_options options = {}
+)
 {
-    return http3::fetch(std::move(url), http::detail::get_request(), std::move(wait), bounds);
+    return http3::fetch(std::move(url), http::detail::get_request(), std::move(wait), bounds, options);
 }
 
 /// Blocking async_post(); see fetch().
-inline http::response post(
+[[nodiscard]] inline http::response post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
     blocking_options wait = {},
-    limits bounds = {}
+    limits bounds = {},
+    client_options options = {}
 )
 {
     return http3::fetch(
         std::move(url),
         http::detail::post_request(std::move(body), std::move(content_type)),
         std::move(wait),
-        bounds
+        bounds,
+        options
     );
 }
 
 /// async_fetch() with a native TLS configuration: trust, pins, verification callback, ECH, tickets and key
-/// log all apply. ALPN is set to {"h3"}. The configuration is copied.
+/// log all apply, and ALPN is set to {"h3"}. `configuration` must outlive the task.
 task<http::response> async_fetch(
-    io_context&,
-    const tls::config& settings,
+    io_context& io,
+    const tls::config& configuration,
     std::string url,
-    http::request,
-    limits bounds = {}
+    http::request outgoing,
+    limits bounds = {},
+    client_options options = {}
 );
 
 /// GET with a native TLS configuration; see async_fetch(io_context&, const tls::config&, ...).
-inline task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {})
+inline task<http::response> async_get(
+    io_context& io,
+    const tls::config& configuration,
+    std::string url,
+    limits bounds = {},
+    client_options options = {}
+)
 {
-    return async_fetch(io, settings, std::move(url), http::detail::get_request(), bounds);
+    return http3::async_fetch(io, configuration, std::move(url), http::detail::get_request(), bounds, options);
 }
 
-/// Blocking fetch with a native TLS configuration.
-http::response fetch(
-    const tls::config& settings,
+/// Blocking fetch with a native TLS configuration, which must outlive the call.
+[[nodiscard]] http::response fetch(
+    const tls::config& configuration,
     std::string url,
-    http::request request,
+    http::request outgoing,
     blocking_options wait = {},
-    limits bounds = {}
+    limits bounds = {},
+    client_options options = {}
 );
 
 /// Blocking GET with a native TLS configuration.
-inline http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {})
+[[nodiscard]] inline http::response get(
+    const tls::config& configuration,
+    std::string url,
+    blocking_options wait = {},
+    limits bounds = {},
+    client_options options = {}
+)
 {
-    return http3::fetch(settings, std::move(url), http::detail::get_request(), std::move(wait), bounds);
+    return http3::fetch(configuration, std::move(url), http::detail::get_request(), std::move(wait), bounds, options);
 }
 } // namespace pace::http3
 #endif

@@ -122,7 +122,11 @@ struct h2_proxy_stream
 
 task<http::tunnel> h2_connect(stream transport, const address& destination, const std::optional<credentials>& login)
 {
-    http2::connection connection(http::tunnel::own(std::move(transport)), connect_authority(destination), {}, true);
+    http2::connection connection(
+        http::tunnel::own(std::move(transport)),
+        connect_authority(destination),
+        http::scheme::https
+    );
     http::request request{.method = "CONNECT", .target = {}, .version = {}, .body = {}};
     if (login)
     {
@@ -694,8 +698,7 @@ task<udp_association> chain::associate(address destination, client_options optio
         auto connection = std::make_shared<http2::connection>(
             http::tunnel::own(std::move(transport)),
             authority,
-            http2::limits{},
-            true
+            http::scheme::https
         );
         auto tunnel = co_await with_deadline(expires, connection->open_datagrams(std::move(request)));
         co_return udp_association(

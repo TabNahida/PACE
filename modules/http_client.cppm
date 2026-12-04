@@ -24,5 +24,6 @@ using ::pace::http::get;
 using ::pace::http::pool_options;
 using ::pace::http::post;
 using ::pace::http::protocol;
+using ::pace::http::upgrade_policy;
 } // namespace pace::http
 #endif

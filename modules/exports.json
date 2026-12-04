@@ -448,6 +448,10 @@
           "requires": null
         },
         {
+          "name": "pace::http::request_stream",
+          "requires": null
+        },
+        {
           "name": "pace::http::response",
           "requires": null
         },
@@ -457,6 +461,10 @@
         },
         {
           "name": "pace::http::router",
+          "requires": null
+        },
+        {
+          "name": "pace::http::scheme",
           "requires": null
         },
         {
@@ -506,11 +514,7 @@
           "requires": null
         },
         {
-          "name": "pace::http1::basic_client",
-          "requires": null
-        },
-        {
-          "name": "pace::http1::body_source",
+          "name": "pace::http1::basic_connection",
           "requires": null
         },
         {
@@ -522,7 +526,7 @@
           "requires": null
         },
         {
-          "name": "pace::http1::connection_client",
+          "name": "pace::http1::connection",
           "requires": null
         },
         {
@@ -546,7 +550,7 @@
           "requires": null
         },
         {
-          "name": "pace::http1::secure_client",
+          "name": "pace::http1::secure_connection",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -558,19 +562,7 @@
           "requires": null
         },
         {
-          "name": "pace::http1::server_handler",
-          "requires": null
-        },
-        {
           "name": "pace::http1::server_options",
-          "requires": null
-        },
-        {
-          "name": "pace::http1::server_response",
-          "requires": null
-        },
-        {
-          "name": "pace::http1::streaming_response",
           "requires": null
         }
       ]
@@ -1217,6 +1209,10 @@
           "requires": null
         },
         {
+          "name": "pace::http2::client_options",
+          "requires": null
+        },
+        {
           "name": "pace::http2::connection",
           "requires": null
         },
@@ -1237,15 +1233,15 @@
           "requires": null
         },
         {
-          "name": "pace::http2::request_stream",
-          "requires": null
-        },
-        {
           "name": "pace::http2::serve",
           "requires": null
         },
         {
           "name": "pace::http2::serve_connection",
+          "requires": null
+        },
+        {
+          "name": "pace::http2::server_options",
           "requires": null
         }
       ]
@@ -1272,6 +1268,10 @@
         },
         {
           "name": "pace::http3::async_post",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::client_options",
           "requires": null
         },
         {
@@ -1303,10 +1303,6 @@
           "requires": null
         },
         {
-          "name": "pace::http3::request_stream",
-          "requires": null
-        },
-        {
           "name": "pace::http3::serve",
           "requires": null
         },
@@ -1316,6 +1312,18 @@
         },
         {
           "name": "pace::http3::serve_for_handoff",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::server_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::transport_connection",
+          "requires": null
+        },
+        {
+          "name": "pace::http3::transport_listener",
           "requires": null
         }
       ]
@@ -1698,6 +1706,10 @@
         },
         {
           "name": "pace::http::protocol",
+          "requires": null
+        },
+        {
+          "name": "pace::http::upgrade_policy",
           "requires": null
         }
       ]

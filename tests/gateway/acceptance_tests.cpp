@@ -197,7 +197,7 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                     co_await tls_without_config.write_all(hello);
                     std::array<std::byte, 1> eof{};
                     require(co_await tls_without_config.read_some(eof) == 0, "gateway accepted TLS without a context");
-                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection client(co_await tcp::connect(edge.local_endpoint()));
                     auto private_request = co_await tcp::connect(edge.local_endpoint());
                     co_await write(
                         private_request,
@@ -209,15 +209,15 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                         pace::as_string_view(co_await read_exact(private_request, expected.size())) == expected,
                         "HTTP/1 matrix body"
                     );
-                    co_await check_matrix_response(co_await client.send(get("/", "two.example")), "second host");
+                    co_await check_matrix_response(co_await client.request(get("/", "two.example")), "second host");
 #ifdef PACE_HAS_HTTP2
                     co_await check_matrix_response(
-                        co_await client.send(get("/clear/a?x=y", "two.example")),
+                        co_await client.request(get("/clear/a?x=y", "two.example")),
                         "two HTTP/2 /a?x=y"
                     );
 #ifdef PACE_HAS_TLS
                     co_await check_matrix_response(
-                        co_await client.send(get("/tls/a?x=y", "two.example")),
+                        co_await client.request(get("/tls/a?x=y", "two.example")),
                         "two HTTP/2 /a?x=y"
                     );
 #endif
@@ -229,7 +229,10 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                     co_await check_matrix_response(co_await second_h2.request(get("/clear/")), "two HTTP/2 /");
 #endif
 #ifdef PACE_HAS_HTTP3
-                    co_await check_matrix_response(co_await client.send(get("/quic/", "two.example")), "two HTTP/3 /");
+                    co_await check_matrix_response(
+                        co_await client.request(get("/quic/", "two.example")),
+                        "two HTTP/3 /"
+                    );
 #ifdef PACE_HAS_HTTP2
                     co_await check_matrix_response(co_await second_h2.request(get("/quic/")), "two HTTP/3 /");
 #endif
@@ -278,7 +281,7 @@ TEST_CASE("Gateway pools HTTP/2 streams within the peer limit and replaces a GOA
                                 start(
                                     group,
                                     [&, socket = std::move(stream)]() mutable
-                                    { return http2::serve_connection(std::move(socket), answer, upstream); }
+                                    { return http2::serve_connection(std::move(socket), answer, {.bounds = upstream}); }
                                 );
                             }
                         }
@@ -372,8 +375,8 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return http2::serve(origin, upstream, downstream); });
-                    start(group, [&] { return g::serve_gateway(edge, gateway, {.http2 = downstream}); });
+                    start(group, [&] { return http2::serve(origin, upstream, {.bounds = downstream}); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway, {.http2 = {.bounds = downstream}}); });
                     http2::connection client(
                         co_await tcp::connect(edge.local_endpoint()),
                         "gateway.example",
@@ -384,7 +387,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                     std::size_t offered = 0, delivered = 0;
                     const auto start_time = deadline::clock::now();
                     std::string echoed;
-                    http2::request_stream stream{
+                    http::request_stream stream{
                         [&]() -> task<std::string>
                         {
                             if (offered == 0)
@@ -436,7 +439,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                         "gateway lost RPC frames or trailers"
                     );
                     std::string partial;
-                    http2::request_stream reset{
+                    http::request_stream reset{
                         {},
                         [&](const h::response&, h::body_reader& body) -> task<void>
                         {
@@ -563,9 +566,12 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         co_await write(partial_h2, preface);
 #endif
                         stage = "HTTP/1";
-                        h1::connection_client h1(co_await proxy_prefixed(edge));
-                        require((co_await h1.send(get("/", "localhost"))).body == "HTTP/1.1", "shared HTTP/1 listener");
-                        const auto forwarded = co_await h1.send(get("/forward", "localhost"));
+                        h1::connection h1(co_await proxy_prefixed(edge));
+                        require(
+                            (co_await h1.request(get("/", "localhost"))).body == "HTTP/1.1",
+                            "shared HTTP/1 listener"
+                        );
+                        const auto forwarded = co_await h1.request(get("/forward", "localhost"));
                         require(forwarded.body == upstream_version, "PROXY v2 round trip through reverse_proxy");
 #ifdef PACE_HAS_HTTP2
                         stage = "HTTP/2";
@@ -576,9 +582,9 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         stage = "HTTPS";
                         tls::stream stream(co_await proxy_prefixed(edge), trust, tls::role::client);
                         co_await stream.handshake("localhost");
-                        h1::secure_client https(std::move(stream));
+                        h1::secure_connection https(std::move(stream));
                         require(
-                            (co_await https.send(get("/", "localhost"))).body == "HTTP/1.1",
+                            (co_await https.request(get("/", "localhost"))).body == "HTTP/1.1",
                             "shared HTTPS listener"
                         );
 #endif
@@ -634,7 +640,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                             co_await with_deadline(deadline::after(1s), partial.read_some(byte)) == 0,
                             "Gateway did not close an incomplete first request head"
                         );
-                        require((co_await h1.send(get("/", "localhost"))).body == "HTTP/1.1", "HTTP/1 keep-alive");
+                        require((co_await h1.request(get("/", "localhost"))).body == "HTTP/1.1", "HTTP/1 keep-alive");
 #ifdef PACE_HAS_HTTP2
                         auto drain = [&]() -> task<void>
                         {
@@ -998,8 +1004,8 @@ TEST_CASE("Kerberos authenticates SOCKS5 CONNECT on the shared gateway port")
                         pace::as_string_view(co_await pace::read_exact(client.transport, 3)) == "gss" && authenticated,
                         "GSS-API CONNECT passed without the expected principal"
                     );
-                    h1::connection_client http(co_await tcp::connect(endpoint));
-                    const auto reply = co_await http.send(get("/", "localhost"));
+                    h1::connection http(co_await tcp::connect(endpoint));
+                    const auto reply = co_await http.request(get("/", "localhost"));
                     require(reply.body == "HTTP still works", "Kerberos gateway lost HTTP ingress");
                     group.cancel();
                 }
@@ -1148,7 +1154,7 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
                 {
                     start(group, [&] { return g::serve_gateway(edge, gateway); });
                     start(group, [&] { return http3::serve(origin, upstream); });
-                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection client(co_await tcp::connect(edge.local_endpoint()));
                     h::request req{
                         .method = "POST",
                         .target = "/",
@@ -1158,7 +1164,7 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
                         .trailers = {{"Upload-Status", "done"}},
                         .chunked = true
                     };
-                    const auto reply = co_await client.send(std::move(req));
+                    const auto reply = co_await client.request(std::move(req));
                     require(
                         reply.body == "request body" && reply.trailers.get("Reply-Status") == "done",
                         "HTTP/1 client lost chunked response data or trailers"
@@ -1322,10 +1328,11 @@ TEST_CASE("Gateway keeps an HTTP/2 origin after a reset before response headers"
                             co_await io.sleep_for(5s);
                         }
                     );
-                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
-                    const auto first = co_await with_deadline(deadline::after(2s), client.send(get("/", "gateway")));
+                    h1::connection client(co_await tcp::connect(edge.local_endpoint()));
+                    const auto first = co_await with_deadline(deadline::after(2s), client.request(get("/", "gateway")));
                     require(first.status == 502, "stream reset should give 502");
-                    const auto second = co_await with_deadline(deadline::after(2s), client.send(get("/", "gateway")));
+                    const auto second =
+                        co_await with_deadline(deadline::after(2s), client.request(get("/", "gateway")));
                     require(
                         second.body == "healthy",
                         "stream reset cooled down the origin or discarded the connection"
@@ -1416,7 +1423,14 @@ TEST_CASE("Gateway tries the next origin while a tunnel occupies the first origi
                     {
                         start(
                             group,
-                            [&] { return http2::serve(first, tunnel_origin, {.max_concurrent_streams = slots}); }
+                            [&]
+                            {
+                                return http2::serve(
+                                    first,
+                                    tunnel_origin,
+                                    {.bounds = {.max_concurrent_streams = slots}}
+                                );
+                            }
                         );
                         start(group, [&] { return h1::serve(second, available); });
                         start(group, [&] { return g::serve_gateway(edge, gateway); });
@@ -1555,7 +1569,7 @@ TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata
                     start(group, [&] { return http3::serve(edge_h3, gateway); });
                     auto client_h3 = co_await h3_client(io, settings, edge_h3.local_endpoint().port, "gateway");
 #endif
-                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    h1::connection client(co_await tcp::connect(edge.local_endpoint()));
                     for (const auto& prefix : prefixes)
                     {
                         std::size_t hints = 0;
@@ -1575,23 +1589,23 @@ TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata
                             );
                             hints = 0;
                         };
-                        check(co_await client.send(get(prefix + "/hints", "gateway"), receive));
+                        check(co_await client.request(get(prefix + "/hints", "gateway"), receive));
 #ifdef PACE_HAS_HTTP2
-                        http2::request_stream hear_h2{{}, {}, {}, {}, receive};
+                        http::request_stream hear_h2{{}, {}, {}, {}, receive};
                         check(co_await client_h2.request(get(prefix + "/hints"), std::move(hear_h2)));
 #endif
 #ifdef PACE_HAS_HTTP3
-                        http3::request_stream hear_h3{{}, {}, {}, {}, receive};
+                        http::request_stream hear_h3{{}, {}, {}, {}, receive};
                         check(co_await client_h3.request(get(prefix + "/hints"), std::move(hear_h3)));
 #endif
                         auto head = get(prefix + "/head", "gateway");
                         head.method = "HEAD";
-                        const auto metadata = co_await client.send(std::move(head));
+                        const auto metadata = co_await client.request(std::move(head));
                         require(
                             metadata.status == 200 && metadata.representation_length == representation_size,
                             "HEAD lost its representation length"
                         );
-                        const auto empty = co_await client.send(get(prefix + "/empty", "gateway"));
+                        const auto empty = co_await client.request(get(prefix + "/empty", "gateway"));
                         require(
                             empty.status == 204 && empty.body.empty() && empty.header("content-length").empty(),
                             "204 acquired body framing"
@@ -1648,7 +1662,7 @@ TEST_CASE("Gateway forwards extended CONNECT rejection bodies and trailers")
                     for (const auto& path : paths)
                     {
                         std::string body;
-                        http2::request_stream stream{
+                        http::request_stream stream{
                             {},
                             [&](const h::response& head, h::body_reader& input) -> task<void>
                             {
@@ -1716,19 +1730,25 @@ TEST_CASE("Gateway response limit does not cap buffered uploads")
                 [&](task_group& group) -> task<void>
                 {
 #ifdef PACE_HAS_HTTP2
-                    start(group, [&] { return http2::serve(h2, upstream, {.max_body_bytes = body_limit}); });
+                    start(
+                        group,
+                        [&] { return http2::serve(h2, upstream, {.bounds = {.max_body_bytes = body_limit}}); }
+                    );
 #endif
 #ifdef PACE_HAS_HTTP3
-                    start(group, [&] { return http3::serve(h3, upstream, {.max_body_bytes = body_limit}); });
+                    start(
+                        group,
+                        [&] { return http3::serve(h3, upstream, {.bounds = {.max_body_bytes = body_limit}}); }
+                    );
 #endif
-                    start(group, [&] { return h1::serve(edge, gateway, h1::limits{.max_body_bytes = body_limit}); });
-                    h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
+                    start(group, [&] { return h1::serve(edge, gateway, {.bounds = {.max_body_bytes = body_limit}}); });
+                    h1::connection client(co_await tcp::connect(edge.local_endpoint()));
                     for (const auto& path : paths)
                     {
                         auto req = get(path, "gateway");
                         req.method = "POST";
                         req.body.assign(2 * 1024 * 1024, 'x');
-                        auto send = client.send(std::move(req));
+                        auto send = client.request(std::move(req));
                         const auto reply = co_await with_deadline(deadline::after(5s), std::move(send));
                         require(reply.status == 200 && reply.body == "2097152", "response limit capped the upload");
                     }
@@ -1835,7 +1855,7 @@ TEST_CASE("Gateway bounds idle and continuously active streams after the respons
                         start(group, [&] { return g::serve_gateway(edge, gateway); });
                         http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
                         std::size_t bytes = 0;
-                        http2::request_stream read{
+                        http::request_stream read{
                             {},
                             [&](const h::response&, h::body_reader& input) -> task<void>
                             {

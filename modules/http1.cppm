@@ -20,11 +20,10 @@ using ::pace::http1::app;
 using ::pace::http1::async_fetch;
 using ::pace::http1::async_get;
 using ::pace::http1::async_post;
-using ::pace::http1::basic_client;
-using ::pace::http1::body_source;
+using ::pace::http1::basic_connection;
 using ::pace::http1::client_close_policy;
 using ::pace::http1::client_options;
-using ::pace::http1::connection_client;
+using ::pace::http1::connection;
 using ::pace::http1::fetch;
 using ::pace::http1::get;
 using ::pace::http1::limits;
@@ -36,7 +35,7 @@ using ::pace::http1::request_head;
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
 export namespace pace::http1
 {
-using ::pace::http1::secure_client;
+using ::pace::http1::secure_connection;
 } // namespace pace::http1
 #endif
 
@@ -45,9 +44,6 @@ export namespace pace::http1
 {
 using ::pace::http1::serve;
 using ::pace::http1::serve_connection;
-using ::pace::http1::server_handler;
 using ::pace::http1::server_options;
-using ::pace::http1::server_response;
-using ::pace::http1::streaming_response;
 } // namespace pace::http1
 #endif

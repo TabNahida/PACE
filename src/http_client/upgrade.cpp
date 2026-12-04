@@ -389,7 +389,8 @@ bool offers_http2(const pool_options& options)
 {
 #ifdef PACE_HAS_HTTP2
     return options.version == protocol::http2
-           || (options.version == protocol::http1 && options.auto_upgrade && options.auto_upgrade_http2);
+           || (options.version == protocol::http1
+               && (options.upgrades == upgrade_policy::http2 || options.upgrades == upgrade_policy::any));
 #else
     (void)options;
     return false;
@@ -509,7 +510,7 @@ task<https_routes> discover_routes(
 #ifdef PACE_HAS_DNS
     if (!url.numeric)
     {
-        dns::resolver lookup(io, options.dns_config);
+        dns::resolver lookup(io, options.dns);
         try
         {
             co_return co_await https_services(lookup, url, options);
@@ -533,9 +534,9 @@ tls::config quic_trust(const pool_options& options, std::span<const std::byte> e
     {
         settings = *options.http3_tls;
     }
-    else if (options.tls_config)
+    else if (options.tls)
     {
-        settings = *options.tls_config;
+        settings = *options.tls;
         settings.record_size_limit = 0;
         settings.version = tls::protocol_version::tls13;
         settings.on_client_hello = {};
@@ -586,12 +587,12 @@ task<quic::connection> connect_service(
 #ifdef PACE_HAS_DNS
     if (!endpoint.numeric)
     {
-        dns::resolver lookup(io, options.dns_config);
+        dns::resolver lookup(io, options.dns);
         if (!service.hints.empty())
         {
             // Hints can start a connection before the authoritative address lookups finish.
             dns::detail::address_race<quic::connection, decltype(dial)>
-                race(lookup, endpoint.host, dial, deadline::after(options.dns_config.timeout));
+                race(lookup, endpoint.host, dial, deadline::after(options.dns.timeout));
             for (const auto& address : service.hints)
             {
                 race.queue(address, address.find(':') == std::string::npos ? 1 : 0);

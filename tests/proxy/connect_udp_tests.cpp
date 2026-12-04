@@ -248,7 +248,8 @@ TEST_CASE("HTTP/2 idle CONNECT-UDP releases the only stream slot")
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
-                        [&] { return http2::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}); }
+                        [&]
+                        { return http2::serve(listener, expiring_tunnel(), {.bounds = {.max_concurrent_streams = 1}}); }
                     );
                     auto transport = co_await tcp::connect(listener.local_endpoint());
                     http2::connection connection(std::move(transport), "localhost");
@@ -383,7 +384,8 @@ TEST_CASE("HTTP/3 idle CONNECT-UDP releases the only stream slot")
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
-                        [&] { return http3::serve(listener, expiring_tunnel(), {.max_concurrent_streams = 1}); }
+                        [&]
+                        { return http3::serve(listener, expiring_tunnel(), {.bounds = {.max_concurrent_streams = 1}}); }
                     );
                     auto transport = co_await quic::connect(io, config.client, listener.local_endpoint(), "localhost");
                     http3::connection connection(std::move(transport), "localhost");
@@ -446,7 +448,13 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
         [enabled](io_context& io) -> task<void>
         {
             quic_configs config;
-            quic::listener listener(io, {"127.0.0.1", 0}, config.server);
+            // HTTP/3 offers HTTP Datagrams exactly when QUIC negotiates DATAGRAM frames.
+            quic::listener listener(
+                io,
+                {"127.0.0.1", 0},
+                config.server,
+                {.max_datagram_frame_size = enabled ? quic::transport_options{}.max_datagram_frame_size : 0}
+            );
             quic::listener origin(io, {"127.0.0.1", 0}, config.server);
             proxy::chain route({"masque://u:p@127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             route.connect_udp_path = "/udp/{target_port}/{target_host}/";
@@ -457,14 +465,7 @@ TEST_CASE("CONNECT-UDP over HTTP/3 relays UDP, DNS and QUIC")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(
-                        [&, enabled]
-                        {
-                            http3::limits limits;
-                            limits.enable_datagrams = enabled;
-                            return http3::serve(listener, router, limits);
-                        }
-                    );
+                    (void)group.spawn([&] { return http3::serve(listener, router); });
                     co_await exercise_udp(route, enabled);
                     co_await exercise_inner_quic(group, origin, config.client, route);
                     group.cancel();
@@ -511,7 +512,7 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
                     {
                         (void)co_await with_deadline(
                             deadline::after(3s),
-                            http3::async_get(io, config.client, "https://127.0.0.1:9/", {.proxy = &route})
+                            http3::async_get(io, config.client, "https://127.0.0.1:9/", {}, {.proxy = &route})
                         );
                         throw test::failure("inner QUIC accepted an undersized tunnel");
                     }
@@ -638,7 +639,8 @@ TEST_CASE("HTTP/3 through IPv4 and IPv6 MASQUE waits for a lost first MTU probe"
                         io,
                         config.client,
                         url,
-                        {.proxy = &route, .quic_transport = &origin_transport}
+                        {},
+                        {.transport = &origin_transport, .proxy = &route}
                     );
                     CHECK(response.body == "tunneled QUIC");
                     CHECK(dropped_probe);

@@ -1258,9 +1258,9 @@ struct reverse_proxy::implementation
 {
     struct connection
     {
-        std::unique_ptr<http1::connection_client> plain;
+        std::unique_ptr<http1::connection> plain;
 #ifdef PACE_HAS_TLS
-        std::unique_ptr<http1::secure_client> secure;
+        std::unique_ptr<http1::secure_connection> secure;
 #endif
         clock_type::time_point used{};
 
@@ -1482,14 +1482,14 @@ struct reverse_proxy::implementation
             {
                 tls::stream secure(std::move(stream), trust(worker, false), tls::role::client);
                 co_await secure.handshake(dest.host);
-                transport->secure = std::make_unique<http1::secure_client>(std::move(secure), bounds);
+                transport->secure = std::make_unique<http1::secure_connection>(std::move(secure), bounds);
             }
             else
             {
-                transport->plain = std::make_unique<http1::connection_client>(std::move(stream), bounds);
+                transport->plain = std::make_unique<http1::connection>(std::move(stream), bounds);
             }
 #else
-            transport->plain = std::make_unique<http1::connection_client>(std::move(stream), bounds);
+            transport->plain = std::make_unique<http1::connection>(std::move(stream), bounds);
 #endif
         }
         auto result = co_await transport->send(req, informational);
@@ -1646,7 +1646,6 @@ struct reverse_proxy::implementation
             auto stream = co_await http3::connect_url(io, *worker.tls_http3, dest, worker.quic_transport);
             http3::limits bounds;
             bounds.max_body_bytes = options.max_response_bytes;
-            bounds.max_request_body_bytes = SIZE_MAX; // Already bounded by the downstream request parser.
             session = std::make_shared<upstream_session>(http3::connection(std::move(stream), dest.authority, bounds));
         }
 #endif
@@ -1660,9 +1659,7 @@ struct reverse_proxy::implementation
                 co_await send_proxy_header(stream, req);
             }
             http2::limits bounds;
-            bounds.max_informational_responses = http1::limits{}.max_informational_responses;
             bounds.max_body_bytes = options.max_response_bytes;
-            bounds.max_request_body_bytes = SIZE_MAX; // Already bounded by the downstream request parser.
 #ifdef PACE_HAS_TLS
             if (dest.secure)
             {

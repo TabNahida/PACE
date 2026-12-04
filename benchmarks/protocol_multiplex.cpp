@@ -214,7 +214,7 @@ pace::task<void> h2_serve(Stream stream, run_state& state)
         co_await pace::http2::serve_connection(
             std::move(stream),
             [&](pace::http::request request) { return state.handle(std::move(request)); },
-            h2_limits(state.config)
+            {.bounds = h2_limits(state.config)}
         );
     }
     catch (const std::system_error& error)
@@ -498,7 +498,7 @@ void run(const options& config)
             pace::http3::serve(
                 listener,
                 [&](pace::http::request request) { return state.handle(std::move(request)); },
-                bounds
+                {.bounds = bounds}
             )
         );
         state.io.spawn(h3_client(listener.local_endpoint(), client, state));

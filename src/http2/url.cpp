@@ -3,47 +3,12 @@
 #ifdef PACE_HAS_HTTP2
 #include "http/url.hpp"
 #include "http/url_calls.hpp"
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 
 namespace pace::http2
 {
-#ifdef PACE_HAS_PROXY
-task<std::vector<http::response>> async_exchange(
-    proxy::stream transport,
-    std::string authority,
-    std::vector<http::request> requests,
-    limits bounds,
-    bool secure
-)
-{
-    if (secure && transport.selected_protocol() != "h2")
-    {
-        throw http::protocol_error("HTTP/2 requires negotiated ALPN h2");
-    }
-    if (requests.empty() || requests.size() > bounds.max_concurrent_streams
-        || requests.size() > bounds.max_requests_per_connection)
-    {
-        throw std::invalid_argument("HTTP/2 batch exceeds configured stream limit");
-    }
-    connection client(http::tunnel::own(std::move(transport)), std::move(authority), bounds, secure);
-    std::vector<http::response> responses(requests.size());
-    co_await with_task_group(
-        [&](task_group& group) -> task<void>
-        {
-            for (std::size_t index = 0; index < requests.size(); ++index)
-            {
-                (void)group.spawn(
-                    [&, index]() -> task<void>
-                    { responses[index] = co_await client.request(std::move(requests[index])); }
-                );
-            }
-            co_await group.join();
-        }
-    );
-    co_await client.close_gracefully();
-    co_return responses;
-}
-#endif
-
 namespace
 {
 template <class Transport>
@@ -66,14 +31,17 @@ task<http::response> proxied_once(
     const http::http_url::destination& destination,
     http::request request,
     limits bounds,
-    bool secure
+    http::scheme scheme
 )
 {
-    std::vector<http::request> requests;
-    requests.push_back(std::move(request));
-    auto replies =
-        co_await async_exchange(std::move(transport), destination.authority, std::move(requests), bounds, secure);
-    co_return std::move(replies.front());
+    if (scheme == http::scheme::https && transport.selected_protocol() != "h2")
+    {
+        throw http::protocol_error("HTTP/2 requires negotiated ALPN h2");
+    }
+    connection client(http::tunnel::own(std::move(transport)), destination.authority, scheme, bounds);
+    auto response = co_await client.request(std::move(request));
+    co_await client.close_gracefully();
+    co_return response;
 }
 #endif
 
@@ -81,7 +49,8 @@ task<http::response> send_url(
     io_context& io,
     std::string url,
     http::request request,
-    limits bounds
+    limits bounds,
+    client_options options
 #ifdef PACE_HAS_TLS
     ,
     const tls::config* trust = nullptr
@@ -89,6 +58,15 @@ task<http::response> send_url(
 )
 {
     const auto destination = pace::http::http_url::parse_url(url);
+#ifndef PACE_HAS_PROXY
+    if (options.proxy)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::not_supported),
+            "proxy routes require PACE proxy support"
+        );
+    }
+#endif
     pace::http::http_url::prepare_url_request(destination, request);
 #ifdef PACE_HAS_TLS
     if (trust && !destination.secure)
@@ -105,15 +83,21 @@ task<http::response> send_url(
             trust = &*defaults;
         }
 #ifdef PACE_HAS_PROXY
-        if (bounds.proxy)
+        if (options.proxy)
         {
             auto stream = co_await tcp::connect(
                 destination.host,
                 destination.port,
-                {.proxy = *bounds.proxy, .client = {.context = &io}}
+                {.proxy = *options.proxy, .client = {.context = &io}}
             );
             co_await stream.start_tls(destination.host, trust);
-            co_return co_await proxied_once(std::move(stream), destination, std::move(request), bounds, true);
+            co_return co_await proxied_once(
+                std::move(stream),
+                destination,
+                std::move(request),
+                bounds,
+                http::scheme::https
+            );
         }
 #endif
         tls::stream transport(co_await pace::http::http_url::connect_url(io, destination), *trust, tls::role::client);
@@ -127,14 +111,14 @@ task<http::response> send_url(
     }
 #endif
 #ifdef PACE_HAS_PROXY
-    if (bounds.proxy)
+    if (options.proxy)
     {
         auto stream = co_await tcp::connect(
             destination.host,
             destination.port,
-            {.proxy = *bounds.proxy, .client = {.context = &io}}
+            {.proxy = *options.proxy, .client = {.context = &io}}
         );
-        co_return co_await proxied_once(std::move(stream), destination, std::move(request), bounds, false);
+        co_return co_await proxied_once(std::move(stream), destination, std::move(request), bounds, http::scheme::http);
     }
 #endif
     auto transport = co_await pace::http::http_url::connect_url(io, destination);
@@ -142,43 +126,64 @@ task<http::response> send_url(
 }
 } // namespace
 
-task<http::response> async_fetch(std::string url, http::request request, limits bounds)
+task<http::response> async_fetch(std::string url, http::request outgoing, limits bounds, client_options options)
 {
-    return http::detail::current_context_fetch(std::move(url), std::move(request), bounds);
+    return http::detail::current_context_fetch(std::move(url), std::move(outgoing), bounds, options);
 }
 
-task<http::response> async_fetch(io_context& io, std::string url, http::request request, limits bounds)
+task<http::response> async_fetch(
+    io_context& io,
+    std::string url,
+    http::request outgoing,
+    limits bounds,
+    client_options options
+)
 {
-    return send_url(io, std::move(url), std::move(request), bounds);
+    return send_url(io, std::move(url), std::move(outgoing), bounds, options);
 }
 #ifdef PACE_HAS_TLS
 task<http::response> async_fetch(
     io_context& io,
-    const tls::config& trust,
+    const tls::config& configuration,
     std::string url,
-    http::request request,
-    limits bounds
+    http::request outgoing,
+    limits bounds,
+    client_options options
 )
 {
-    return send_url(io, std::move(url), std::move(request), bounds, &trust);
+    return send_url(io, std::move(url), std::move(outgoing), bounds, options, &configuration);
 }
 #endif
 
-http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
+http::response fetch(
+    std::string url,
+    http::request outgoing,
+    blocking_options wait,
+    limits bounds,
+    client_options options
+)
 {
-    return http::detail::blocking_fetch(std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch(std::move(url), std::move(outgoing), std::move(wait), bounds, options);
 }
 
 #ifdef PACE_HAS_TLS
 http::response fetch(
-    const tls::config& trust,
+    const tls::config& configuration,
     std::string url,
-    http::request request,
+    http::request outgoing,
     blocking_options wait,
-    limits bounds
+    limits bounds,
+    client_options options
 )
 {
-    return http::detail::blocking_fetch_with(trust, std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch_with(
+        configuration,
+        std::move(url),
+        std::move(outgoing),
+        std::move(wait),
+        bounds,
+        options
+    );
 }
 #endif
 } // namespace pace::http2

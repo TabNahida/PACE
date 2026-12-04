@@ -1646,7 +1646,7 @@ pace::task<void> http_early_server(pace::tcp::listener& listener, config sc, std
         }
         co_await pace::http1::serve_connection(
             std::move(connection),
-            [&](pace::http::request req) -> pace::task<pace::http1::server_response>
+            [&](pace::http::request req) -> pace::task<pace::http::response>
             {
                 observed.push_back(req.method + (req.early_data ? " early" : " ordinary"));
                 co_return pace::http::text("response", req.target == "/retry" && req.early_data ? 425 : 200);

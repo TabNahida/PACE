@@ -622,7 +622,7 @@ pace::task<void> concurrent_server(Stream stream, concurrent_handlers& handler, 
 {
     pace::http2::limits limits;
     limits.max_concurrent_handlers = cap;
-    co_await pace::http2::serve_connection(std::move(stream), std::ref(handler), limits);
+    co_await pace::http2::serve_connection(std::move(stream), std::ref(handler), {.bounds = limits});
     done.arrive();
 }
 
@@ -1634,7 +1634,7 @@ TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests
                     request.trailers.push_back({"x-check", "end"});
                     std::string received;
                     bool uploaded = false;
-                    pace::http2::request_stream body;
+                    pace::http::request_stream body;
                     body.upload = [&]() -> pace::task<std::string>
                     {
                         if (std::exchange(uploaded, true))
@@ -1694,7 +1694,11 @@ TEST_CASE("HTTP/2 sends GOAWAY on configured SETTINGS and PING limits")
                             {
                                 try
                                 {
-                                    co_await pace::http2::serve_connection(co_await listener.accept(), echo, bounds);
+                                    co_await pace::http2::serve_connection(
+                                        co_await listener.accept(),
+                                        echo,
+                                        {.bounds = bounds}
+                                    );
                                 }
                                 catch (const pace::http::protocol_error&)
                                 {
@@ -1866,7 +1870,7 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
                             co_await pace::http2::serve_connection(
                                 co_await listener.accept(),
                                 pace::http::make_handler(handler),
-                                bounds
+                                {.bounds = bounds}
                             );
                         }
                     );
@@ -2177,7 +2181,7 @@ TEST_CASE("HTTP/2 streaming finishes with empty uploads or trailers at zero send
                             request.trailers.push_back({"x-end", "yes"});
                         }
                         bool sent = false;
-                        pace::http2::request_stream body;
+                        pace::http::request_stream body;
                         body.upload = [&]() -> pace::task<std::string>
                         {
                             if (std::exchange(sent, true))
@@ -2234,7 +2238,13 @@ TEST_CASE("HTTP/2 returns streaming credit when the reader consumes data")
                 {
                     auto server = group.spawn(
                         [&]() -> pace::task<void>
-                        { co_await pace::http2::serve_connection(co_await listener.accept(), routes, bounds); }
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                routes,
+                                {.bounds = bounds}
+                            );
+                        }
                     );
                     auto peer = co_await pace::tcp::connect(listener.local_endpoint());
                     const auto post = std::string("\x83", 1) + basic_request.substr(1);
@@ -2309,7 +2319,11 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
                         {
                             try
                             {
-                                co_await pace::http2::serve_connection(co_await listener.accept(), echo, bounds);
+                                co_await pace::http2::serve_connection(
+                                    co_await listener.accept(),
+                                    echo,
+                                    {.bounds = bounds}
+                                );
                             }
                             catch (const pace::http::protocol_error&)
                             {
@@ -2489,7 +2503,13 @@ TEST_CASE("HTTP/2 streams event bodies larger than the buffered-body limit")
                 {
                     auto server = group.spawn(
                         [&]() -> pace::task<void>
-                        { co_await pace::http2::serve_connection(co_await listener.accept(), routes, bounds); }
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                routes,
+                                {.bounds = bounds}
+                            );
+                        }
                     );
                     pace::http2::connection connection(
                         co_await pace::tcp::connect(listener.local_endpoint()),
@@ -2497,7 +2517,7 @@ TEST_CASE("HTTP/2 streams event bodies larger than the buffered-body limit")
                         bounds
                     );
                     std::string events;
-                    pace::http2::request_stream response;
+                    pace::http::request_stream response;
                     response.receive = [&](const pace::http::response& head,
                                            pace::http::body_reader& reader) -> pace::task<void>
                     {
@@ -2558,7 +2578,7 @@ TEST_CASE("HTTP/2 graceful close drains a streaming response that ends with DATA
                         "localhost"
                     );
                     std::string body;
-                    pace::http2::request_stream stream;
+                    pace::http::request_stream stream;
                     stream.receive = [&](const pace::http::response&,
                                          pace::http::body_reader& reader) -> pace::task<void>
                     {
@@ -2682,7 +2702,7 @@ TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
                             co_await pace::http2::serve_connection(
                                 std::move(peer),
                                 pace::http::make_handler(handler),
-                                bounds
+                                {.bounds = bounds}
                             );
                         }
                     );
@@ -2692,11 +2712,8 @@ TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
                         const auto make_client = []
                         {
                             pace::http::pool_options options;
-                            options.tls_config.emplace();
-                            pace::tls::load_verify_file(
-                                *options.tls_config,
-                                (pace::test::certificates() / "ca.pem").string()
-                            );
+                            options.tls.emplace();
+                            pace::tls::load_verify_file(*options.tls, (pace::test::certificates() / "ca.pem").string());
                             options.h2.max_body_bytes = 32 * mib;
                             return pace::http::client(pace::this_context(), std::move(options));
                         };
@@ -2841,7 +2858,11 @@ TEST_CASE("HTTP/2 keeps the active stream and idle priority count within the adv
                         {
                             try
                             {
-                                co_await pace::http2::serve_connection(co_await listener.accept(), echo, bounds);
+                                co_await pace::http2::serve_connection(
+                                    co_await listener.accept(),
+                                    echo,
+                                    {.bounds = bounds}
+                                );
                             }
                             catch (const pace::http::protocol_error&)
                             {
@@ -2899,7 +2920,7 @@ TEST_CASE("HTTP/2 drains accepted requests and refuses a burst beyond its quota"
                             co_await pace::http2::serve_connection(
                                 co_await listener.accept(),
                                 pace::http::make_handler(handler),
-                                bounds
+                                {.bounds = bounds}
                             );
                         }
                     );
@@ -2975,7 +2996,11 @@ TEST_CASE("HTTP/2 bounds continued requests after the connection request quota")
                         {
                             try
                             {
-                                co_await pace::http2::serve_connection(co_await listener.accept(), echo, bounds);
+                                co_await pace::http2::serve_connection(
+                                    co_await listener.accept(),
+                                    echo,
+                                    {.bounds = bounds}
+                                );
                             }
                             catch (const pace::http::protocol_error&)
                             {
@@ -3282,7 +3307,7 @@ TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http2::serve(listener, routes, bounds));
+                    (void)group.spawn(http2::serve(listener, routes, {.bounds = bounds}));
                     http2::connection client(
                         co_await tcp::connect(listener.local_endpoint()),
                         "host.example:80",
@@ -3334,7 +3359,7 @@ TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
                 {
                     pace::http2::limits bounds;
                     bounds.max_concurrent_handlers = 1;
-                    (void)group.spawn(pace::http2::serve(listener, handler, bounds));
+                    (void)group.spawn(pace::http2::serve(listener, handler, {.bounds = bounds}));
                     pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
                     pace::cancellation_source stop;
                     auto abandoned = group.spawn(
@@ -3360,6 +3385,80 @@ TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
                     CHECK(reply.body == "next");
                     CHECK(cancelled);
                     group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 servers close idle connections and reset requests that do not arrive in time")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler([] { return pace::http::text("ok"); });
+            bool idle_returned = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                handle,
+                                {.idle_timeout = 100ms, .request_timeout = std::nullopt}
+                            );
+                            idle_returned = true;
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                handle,
+                                {.idle_timeout = std::nullopt, .request_timeout = 100ms}
+                            );
+                        }
+                    );
+                    {
+                        pace::http2::connection client(
+                            co_await pace::tcp::connect(listener.local_endpoint()),
+                            "localhost"
+                        );
+                        const auto first =
+                            co_await client.request({.method = "GET", .target = "/", .version = {}, .body = {}});
+                        require(first.body == "ok", "HTTP/2 request before the idle timeout");
+                        for (unsigned i = 0; !idle_returned && i < 300; ++i)
+                        {
+                            co_await io.sleep_for(10ms);
+                        }
+                        require(idle_returned, "an idle HTTP/2 connection outlived idle_timeout");
+                        client.close();
+                    }
+                    pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    pace::channel<bool> never(io, 1);
+                    bool reset = false;
+                    try
+                    {
+                        (void)co_await client.request(
+                            {.method = "POST", .target = "/", .version = {}, .body = {}},
+                            {.upload = [&]() -> pace::task<std::string>
+                             {
+                                 (void)co_await never.receive();
+                                 co_return std::string{};
+                             },
+                             .receive = [](const pace::http::response&, pace::http::body_reader&) -> pace::task<void>
+                             { co_return; },
+                             .content_length = {}}
+                        );
+                    }
+                    catch (const pace::http::protocol_error&)
+                    {
+                        reset = true;
+                    }
+                    never.close();
+                    require(reset, "an incomplete HTTP/2 request outlived request_timeout");
+                    client.close();
+                    co_await std::move(server);
                 }
             );
         }

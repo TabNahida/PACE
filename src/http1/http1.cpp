@@ -1,5 +1,8 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/net/relay.hpp>
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 #include <pace/runtime/ascii.hpp>
 #include "gateway/listener.hpp"
 #include "http/body_writer.hpp"
@@ -950,7 +953,7 @@ std::string encode_response(
                   )
                   + "\r\n";
     }
-    if (!result.content_type.empty())
+    if (!result.content_type.empty() && result.status != 204)
     {
         output += "Content-Type: " + result.content_type + "\r\n";
     }
@@ -960,7 +963,9 @@ std::string encode_response(
         validate_output_field(field);
         if (managed_field(field.name) || iequals(field.name, "content-type"))
         {
-            throw std::invalid_argument("HTTP framing and content-type headers are managed by PACE");
+            throw std::invalid_argument(
+                "HTTP framing fields are managed by PACE; a response sets Content-Type through response::content_type"
+            );
         }
         output.append(field.name).append(": ").append(field.value).append("\r\n");
     }
@@ -1090,9 +1095,11 @@ task<response> read_response(
         const bool representation_only =
             result.status == 304 || (method == "HEAD" && result.status >= 200 && result.status != 204);
         const auto frame = parse_framing(result.headers, result.version, false, representation_only);
+        // A received response carries Content-Type only in response::content_type.
         if (const auto* type = result.headers.find(header_names::content_type); type != result.headers.end())
         {
             result.content_type = type->value;
+            result.headers.erase_if([](const header_field& field) { return iequals(field.name, "content-type"); });
         }
         result.chunked = frame.chunked;
         result.close = !frame.keep_alive;
@@ -1163,26 +1170,31 @@ task<response> read_response(
     }
 }
 
-// Deadlines own cancellable runtime timers, so a fast persistent connection does
-// not retain one sleeping coroutine/timer for each completed request.
+// A deadline over one phase of a connection: receiving a head or a request, or writing a response. It owns one
+// runtime timer that is re-armed lazily: starting a later phase only records its end, and a timer that fires early
+// re-arms itself, so a fast keep-alive connection arms about one timer per timeout period instead of one per request.
 class phase_deadline
 {
 public:
     phase_deadline() = default;
 
     template <class Transport>
-    phase_deadline(Transport& stream, std::chrono::milliseconds duration)
+    phase_deadline(Transport& stream, std::optional<std::chrono::milliseconds> duration)
     {
         start(stream, duration);
     }
 
     template <class Transport>
-    void start(Transport& stream, std::chrono::milliseconds duration, cancellation_source* stop = nullptr)
+    void start(Transport& stream, std::optional<std::chrono::milliseconds> limit, cancellation_source* stop = nullptr)
     {
-        if (duration.count() == 0)
+        active_ = false;
+        expired_ = false;
+        if (!limit)
         {
+            close_ = {};
             return;
         }
+        const auto duration = *limit;
         close_ = [&stream, stop]
         {
             stream.close();
@@ -1202,33 +1214,35 @@ public:
 
     void pause() noexcept
     {
-        timer_.cancel();
+        active_ = false;
     }
 
     void resume()
     {
-        if (!io_)
+        if (!close_)
         {
             return;
         }
         check();
-        timer_ = io_->call_at(
-            end_,
-            [this]
-            {
-                expired_ = true;
-                close_();
-            }
-        );
+        active_ = true;
+        if (!armed_ || armed_at_ > end_)
+        {
+            arm(end_);
+        }
     }
 
     phase_deadline(const phase_deadline&) = delete;
     phase_deadline& operator=(const phase_deadline&) = delete;
     ~phase_deadline() = default;
 
+    [[nodiscard]] bool expired() const noexcept
+    {
+        return close_ && (expired_ || std::chrono::steady_clock::now() >= end_);
+    }
+
     void check()
     {
-        if (close_ && (expired_ || std::chrono::steady_clock::now() >= end_))
+        if (expired())
         {
             close_();
             throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP deadline expired");
@@ -1236,34 +1250,51 @@ public:
     }
 
 private:
+    void arm(std::chrono::steady_clock::time_point when)
+    {
+        armed_ = true;
+        armed_at_ = when;
+        timer_ = io_->call_at(when, [this] { fire(); });
+    }
+
+    void fire()
+    {
+        armed_ = false;
+        if (!active_ || !close_)
+        {
+            return;
+        }
+        if (std::chrono::steady_clock::now() < end_)
+        {
+            arm(end_);
+            return;
+        }
+        expired_ = true;
+        close_();
+    }
+
     std::function<void()> close_;
     io_context* io_ = nullptr;
-    std::chrono::steady_clock::time_point end_{};
-    bool expired_ = false;
+    std::chrono::steady_clock::time_point end_{}, armed_at_{};
+    bool active_ = false, armed_ = false, expired_ = false;
     io_context::timer_handle timer_;
 };
 
 void validate_options(const server_options& options)
 {
-    if (options.request_timeout.count() < 0 || options.write_timeout.count() < 0 || options.response_buffer_bytes == 0)
+    for (const auto& timeout : {options.header_timeout, options.request_timeout, options.write_timeout})
     {
-        throw std::invalid_argument("HTTP server deadlines must be nonnegative and response buffer must be nonzero");
+        if (timeout && timeout->count() <= 0)
+        {
+            throw std::invalid_argument("HTTP server timeouts must be positive");
+        }
     }
-}
-
-response& response_metadata(server_response& outgoing)
-{
-    if (auto* buffered = std::get_if<response>(&outgoing))
-    {
-        return *buffered;
-    }
-    return std::get<streaming_response>(outgoing).head;
 }
 
 template <class Transport>
 task<bool> write_response(
     Transport& stream,
-    server_response& outgoing,
+    response& outgoing,
     bool& keep_alive,
     bool head_request,
     bool http10,
@@ -1272,76 +1303,19 @@ task<bool> write_response(
 {
     phase_deadline deadline(stream, options.write_timeout);
     std::string encoded;
-    auto* streamed = std::get_if<streaming_response>(&outgoing);
-    bool send_body = false;
     try
     {
-        const auto& metadata = response_metadata(outgoing);
-        send_body =
-            streamed && !head_request && metadata.status != 204 && metadata.status != 205 && metadata.status != 304;
-        if (send_body && streamed->content_length != 0 && !streamed->source)
-        {
-            throw std::invalid_argument("streamed HTTP response requires a body source");
-        }
-        encoded = encode_response(
-            metadata,
-            keep_alive,
-            head_request,
-            http10,
-            streamed ? std::optional(streamed->content_length) : std::nullopt
-        );
+        encoded = encode_response(outgoing, keep_alive, head_request, http10, std::nullopt);
     }
     catch (const std::invalid_argument&)
     {
         keep_alive = false;
         outgoing = response{.status = 500, .body = "Internal Server Error\n"};
-        streamed = nullptr;
-        send_body = false;
-        encoded = encode_response(std::get<response>(outgoing), false, head_request);
+        encoded = encode_response(outgoing, false, head_request);
     }
     deadline.check();
     co_await stream.write_all(pace::as_bytes(encoded));
     deadline.check();
-    if (send_body)
-    {
-        std::uint64_t remaining = streamed->content_length;
-        try
-        {
-            std::vector<char> buffer(
-                static_cast<std::size_t>(std::min<std::uint64_t>(options.response_buffer_bytes, remaining))
-            );
-            while (remaining != 0)
-            {
-                deadline.check();
-                if (stream.context().stopped() || !stream.is_open())
-                {
-                    throw std::system_error(std::make_error_code(std::errc::operation_canceled));
-                }
-                const auto wanted = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), remaining));
-                const auto count = streamed->source->read(std::span<char>(buffer.data(), wanted));
-                deadline.check();
-                if (count == 0 || count > wanted)
-                {
-                    throw protocol_error("HTTP response producer returned an invalid byte count");
-                }
-                co_await stream.write_all(pace::as_bytes(std::string_view(buffer.data(), count)));
-                deadline.check();
-                remaining -= count;
-            }
-        }
-        catch (...)
-        {
-            // Headers may already be on the wire. A second status line would
-            // corrupt framing; terminate this connection and release the source.
-            streamed->source.reset();
-            stream.close();
-            co_return false;
-        }
-    }
-    if (streamed)
-    {
-        streamed->source.reset();
-    }
     co_return true;
 }
 
@@ -1554,7 +1528,7 @@ task<bool> serve_stream(
     bool keep_alive,
     bool& committed,
     phase_deadline& read_deadline,
-    std::chrono::milliseconds write_timeout
+    std::optional<std::chrono::milliseconds> write_timeout
 )
 {
     auto input_bounds = bounds;
@@ -1604,7 +1578,7 @@ task<bool> serve_stream(
     std::optional<std::size_t> remaining;
     bool fixed_length = false;
     std::optional<cancellation_source> write_stop;
-    if (write_timeout.count())
+    if (write_timeout)
     {
         auto parent = co_await this_task::cancellation();
         write_stop.emplace(parent.expires());
@@ -1803,10 +1777,13 @@ task<void> process_connection(
             pending.assign(reinterpret_cast<const char*>(early.data()), early.size());
         }
     }
+    // Per-connection deadlines: the request (head, admission and body) and the wait for each head.
+    phase_deadline deadline;
+    phase_deadline head_wait;
     for (std::size_t count = 0; count < bounds.max_requests_per_connection; ++count)
     {
         std::optional<parsed_request> incoming;
-        server_response outgoing;
+        response outgoing;
         bool keep_alive = false;
         bool head_request = false;
         bool http10 = false;
@@ -1814,14 +1791,38 @@ task<void> process_connection(
         unsigned error_status = 0;
         try
         {
-            phase_deadline deadline(stream, options.request_timeout);
+            deadline.start(stream, options.request_timeout);
+            head_wait.start(stream, options.header_timeout);
             bool early = false;
             if constexpr (requires { stream.read_application; })
             {
                 early = !pending.empty() && !stream.read_application;
             }
             const auto head_deadline = count == 0 ? first_head : pace::deadline{};
-            incoming = co_await read_request_head(stream, pending, bounds, head_request, head_deadline);
+            try
+            {
+                incoming = co_await read_request_head(stream, pending, bounds, head_request, head_deadline);
+            }
+            catch (const parse_failure&)
+            {
+                throw;
+            }
+            catch (const std::system_error& error)
+            {
+                const bool expired = head_wait.expired() || deadline.expired();
+                // Nothing of a next request arrived: the connection ended between requests, by staying idle past
+                // header_timeout or request_timeout, or because the peer closed or reset it.
+                if (pending.empty() && (expired || error.code() != std::errc::operation_canceled))
+                {
+                    co_return;
+                }
+                if (expired)
+                {
+                    throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP request head timed out");
+                }
+                throw;
+            }
+            head_wait.pause();
             deadline.check();
             if (!incoming)
             {
@@ -1972,6 +1973,9 @@ task<void> process_connection(
         {
             error_status = error.status;
         }
+        // The request has arrived (or failed); the handler and the response are not bounded by its deadlines.
+        deadline.pause();
+        head_wait.pause();
         if (error_status)
         {
             outgoing = response{.status = error_status, .body = std::string(reason(error_status)) + "\n"};
@@ -1982,7 +1986,7 @@ task<void> process_connection(
             try
             {
                 outgoing = co_await handle(std::move(incoming->message));
-                keep_alive = keep_alive && !response_metadata(outgoing).close;
+                keep_alive = keep_alive && !outgoing.close;
             }
             catch (const std::system_error& error)
             {
@@ -2100,6 +2104,21 @@ void validate_client_options(const client_options& options)
     }
 }
 
+// The one-shot calls route through options.proxy, which needs the proxy module.
+void validate_call_options(const client_options& options)
+{
+    validate_client_options(options);
+#ifndef PACE_HAS_PROXY
+    if (options.proxy)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::not_supported),
+            "proxy routes require PACE proxy support"
+        );
+    }
+#endif
+}
+
 template <class Transport>
 task<void> upload_request(
     Transport& stream,
@@ -2168,7 +2187,7 @@ task<response> exchange_upload(
 } // namespace
 
 template <class Transport>
-basic_client<Transport>::basic_client(Transport stream, limits bounds, client_options options)
+basic_connection<Transport>::basic_connection(Transport stream, limits bounds, client_options options)
     : stream_(std::move(stream))
     , bounds_(bounds)
     , options_(options)
@@ -2177,20 +2196,20 @@ basic_client<Transport>::basic_client(Transport stream, limits bounds, client_op
 }
 
 template <class Transport>
-task<response> basic_client<Transport>::send(request outgoing)
+task<response> basic_connection<Transport>::request(http::request outgoing)
 {
     co_return co_await send_impl(outgoing, nullptr);
 }
 
 template <class Transport>
-task<response> basic_client<Transport>::send(request outgoing, response_head_handler informational)
+task<response> basic_connection<Transport>::request(http::request outgoing, response_head_handler informational)
 {
     co_return co_await send_impl(outgoing, nullptr, informational);
 }
 
 template <class Transport>
-task<response> basic_client<Transport>::send_impl(
-    const request& outgoing,
+task<response> basic_connection<Transport>::send_impl(
+    const http::request& outgoing,
     bool* response_started,
     const response_head_handler& informational
 )
@@ -2305,7 +2324,7 @@ task<response> basic_client<Transport>::send_impl(
 
 task<response> request_upgrade(
     tcp::stream& stream,
-    const request& outgoing,
+    const http::request& outgoing,
     std::string& pending,
     limits bounds,
     const response_head_handler& informational
@@ -2316,7 +2335,7 @@ task<response> request_upgrade(
 #ifdef PACE_HAS_TLS
 task<response> request_upgrade(
     tls::stream& stream,
-    const request& outgoing,
+    const http::request& outgoing,
     std::string& pending,
     limits bounds,
     const response_head_handler& informational
@@ -2326,9 +2345,9 @@ task<response> request_upgrade(
 }
 #endif
 
-template class basic_client<tcp::stream>;
+template class basic_connection<tcp::stream>;
 #ifdef PACE_HAS_PROXY
-template class basic_client<proxy::stream>;
+template class basic_connection<proxy::stream>;
 #endif
 
 #ifdef PACE_HAS_TLS
@@ -2430,20 +2449,37 @@ task<response> fetch_early(
 
 namespace
 {
-template <class Handler>
-task<void> serve_tcp_connection(
+task<void> run_tcp_connection(
     tcp::stream stream,
-    Handler handle,
+    handler handle,
     server_options options,
     std::string pre_read = {},
     deadline first_head = {}
 )
 {
     validate_options(options);
+    stream.set_no_delay();
+    co_await process_connection(stream, handle, options, std::move(pre_read), first_head);
+}
+
+// Listeners and the shared-port gateway isolate each connection: its failure ends only itself.
+task<void> serve_tcp_connection(
+    tcp::stream stream,
+    handler handle,
+    server_options options,
+    std::string pre_read = {},
+    deadline first_head = {}
+)
+{
     try
     {
-        stream.set_no_delay();
-        co_await process_connection(stream, handle, options, std::move(pre_read), first_head);
+        co_await run_tcp_connection(
+            std::move(stream),
+            std::move(handle),
+            std::move(options),
+            std::move(pre_read),
+            first_head
+        );
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection transport error
     {
@@ -2451,8 +2487,7 @@ task<void> serve_tcp_connection(
     }
 }
 
-template <class Handler>
-task<void> serve_tcp(tcp::listener& listener, Handler handle, server_options options)
+task<void> serve_tcp(tcp::listener& listener, handler handle, server_options options)
 {
     co_await serve_group(
         [&](task_group& group) -> task<void>
@@ -2478,14 +2513,24 @@ task<void> serve_tcp(tcp::listener& listener, Handler handle, server_options opt
 }
 } // namespace
 
-task<void> serve_connection(tcp::stream stream, handler handle, limits bounds)
-{
-    return serve_tcp_connection(std::move(stream), std::move(handle), server_options{.bounds = bounds});
-}
-
 task<void> serve_connection(tcp::stream stream, handler handle, server_options options)
 {
-    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
+    return run_tcp_connection(std::move(stream), std::move(handle), std::move(options));
+}
+
+task<void> serve_connection(
+    tcp::stream stream,
+    handler handle,
+    server_options options,
+    std::span<const std::byte> pre_read
+)
+{
+    return run_tcp_connection(
+        std::move(stream),
+        std::move(handle),
+        std::move(options),
+        std::string(as_string_view(pre_read))
+    );
 }
 
 task<void> serve_prefixed_http1(
@@ -2505,43 +2550,13 @@ task<void> serve_prefixed_http1(
     );
 }
 
-task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options)
+task<void> serve(io_context& io, tcp::endpoint endpoint, handler handle, server_options options)
 {
-    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
-}
-
-task<void> serve_connection(
-    tcp::stream stream,
-    server_handler handle,
-    server_options options,
-    std::span<const std::byte> pre_read
-)
-{
-    return serve_tcp_connection(
-        std::move(stream),
-        std::move(handle),
-        std::move(options),
-        std::string(as_string_view(pre_read))
-    );
-}
-
-task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds)
-{
-    tcp::listener listener(context, std::move(endpoint));
-    co_await serve(listener, std::move(handle), bounds);
-}
-
-task<void> serve(tcp::listener& listener, handler handle, limits bounds)
-{
-    return serve_tcp(listener, std::move(handle), server_options{.bounds = bounds});
+    tcp::listener listener(io, std::move(endpoint));
+    co_await serve(listener, std::move(handle), std::move(options));
 }
 
 task<void> serve(tcp::listener& listener, handler handle, server_options options)
-{
-    return serve_tcp(listener, std::move(handle), std::move(options));
-}
-
-task<void> serve(tcp::listener& listener, server_handler handle, server_options options)
 {
     return serve_tcp(listener, std::move(handle), std::move(options));
 }
@@ -2554,7 +2569,7 @@ task<response> async_fetch(
     client_options options
 )
 {
-    validate_client_options(options);
+    validate_call_options(options);
     default_host(outgoing, endpoint.address, endpoint.port, 80);
     outgoing.keep_alive = false;
 #ifdef PACE_HAS_PROXY
@@ -2562,14 +2577,14 @@ task<response> async_fetch(
     {
         auto transport =
             co_await tcp::connect(std::move(endpoint), {.proxy = *options.proxy, .client = {.context = &context}});
-        basic_client<proxy::stream> connection(std::move(transport), bounds, options);
-        co_return co_await connection.send(std::move(outgoing));
+        basic_connection<proxy::stream> client(std::move(transport), bounds, options);
+        co_return co_await client.request(std::move(outgoing));
     }
 #endif
     tcp::stream stream(context);
     co_await stream.connect(std::move(endpoint));
-    connection_client connection(std::move(stream), bounds, options);
-    co_return co_await connection.send(std::move(outgoing));
+    connection client(std::move(stream), bounds, options);
+    co_return co_await client.request(std::move(outgoing));
 }
 
 task<response> async_get(
@@ -2585,23 +2600,27 @@ task<response> async_get(
 }
 
 #ifdef PACE_HAS_TLS
-template class basic_client<tls::stream>;
+template class basic_connection<tls::stream>;
 
 namespace
 {
-template <class Handler>
-task<void> serve_tls_connection(tls::stream stream, Handler handle, server_options options, deadline first_head = {})
+task<void> run_tls_connection(tls::stream stream, handler handle, server_options options, deadline first_head = {})
 {
     validate_options(options);
+    check_http_protocol(stream);
+    if (tls::detail::driver::tcp_transport(stream))
+    {
+        stream.set_no_delay();
+    }
+    http1_tls_stream secured(std::move(stream));
+    co_await process_connection(secured, handle, options, {}, first_head);
+}
+
+task<void> serve_tls_connection(tls::stream stream, handler handle, server_options options, deadline first_head = {})
+{
     try
     {
-        check_http_protocol(stream);
-        if (tls::detail::driver::tcp_transport(stream))
-        {
-            stream.set_no_delay();
-        }
-        http1_tls_stream secured(std::move(stream));
-        co_await process_connection(secured, handle, options, {}, first_head);
+        co_await run_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head);
     }
     catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection TLS/transport error
     {
@@ -2609,8 +2628,7 @@ task<void> serve_tls_connection(tls::stream stream, Handler handle, server_optio
     }
 }
 
-template <class Handler>
-task<void> handshake_and_serve(tls::stream stream, Handler handle, server_options options)
+task<void> handshake_and_serve(tls::stream stream, handler handle, server_options options)
 {
     try
     {
@@ -2623,8 +2641,7 @@ task<void> handshake_and_serve(tls::stream stream, Handler handle, server_option
     }
 }
 
-template <class Handler>
-task<void> serve_tls(tcp::listener& listener, const tls::config& configuration, Handler handle, server_options options)
+task<void> serve_tls(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options)
 {
     co_await serve_group(
         [&](task_group& group) -> task<void>
@@ -2657,37 +2674,12 @@ task<void> serve_gateway_http1(tls::stream stream, handler handle, server_option
     return serve_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head);
 }
 
-task<void> serve_connection(tls::stream stream, handler handle, limits bounds)
-{
-    return serve_tls_connection(std::move(stream), std::move(handle), server_options{.bounds = bounds});
-}
-
 task<void> serve_connection(tls::stream stream, handler handle, server_options options)
 {
-    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
-}
-
-task<void> serve_connection(tls::stream stream, server_handler handle, server_options options)
-{
-    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
-}
-
-task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, limits bounds)
-{
-    return serve_tls(listener, configuration, std::move(handle), server_options{.bounds = bounds});
+    return run_tls_connection(std::move(stream), std::move(handle), std::move(options));
 }
 
 task<void> serve(tcp::listener& listener, const tls::config& configuration, handler handle, server_options options)
-{
-    return serve_tls(listener, configuration, std::move(handle), std::move(options));
-}
-
-task<void> serve(
-    tcp::listener& listener,
-    const tls::config& configuration,
-    server_handler handle,
-    server_options options
-)
 {
     return serve_tls(listener, configuration, std::move(handle), std::move(options));
 }
@@ -2702,7 +2694,7 @@ task<response> async_fetch(
     client_options options
 )
 {
-    validate_client_options(options);
+    validate_call_options(options);
 #ifdef PACE_HAS_PROXY
     const bool proxied = options.proxy != nullptr;
 #else
@@ -2730,14 +2722,14 @@ task<response> async_fetch(
             std::move(peer_name),
             {.proxy = *options.proxy, .client = {.context = &context, .tls = &configuration}}
         );
-        secure_client connection(std::move(transport), bounds, options);
-        co_return co_await connection.send(std::move(outgoing));
+        secure_connection client(std::move(transport), bounds, options);
+        co_return co_await client.request(std::move(outgoing));
     }
 #endif
     tls::stream stream(context, configuration);
     co_await stream.connect(std::move(endpoint), std::move(peer_name));
-    secure_client connection(std::move(stream), bounds, options);
-    co_return co_await connection.send(std::move(outgoing));
+    secure_connection client(std::move(stream), bounds, options);
+    co_return co_await client.request(std::move(outgoing));
 }
 
 task<response> async_get(

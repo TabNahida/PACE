@@ -8,6 +8,9 @@
 #endif
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
+#ifdef PACE_HAS_PROXY
 #include "proxy/http_forward.hpp"
 #endif
 #ifdef PACE_HAS_DNS
@@ -54,6 +57,15 @@ task<response> send_url(
     {
         throw std::invalid_argument("invalid HTTP close options");
     }
+#ifndef PACE_HAS_PROXY
+    if (options.proxy)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::not_supported),
+            "proxy routes require PACE proxy support"
+        );
+    }
+#endif
     http::http_url::prepare_url_request(destination, outgoing);
 #ifdef PACE_HAS_TLS
     if (configuration && !destination.secure)
@@ -78,13 +90,13 @@ task<response> send_url(
                 {.proxy = *options.proxy, .client = {.context = &io, .tls = configuration}}
             );
             outgoing.headers.push_back({"Host", destination.authority});
-            secure_client connection(std::move(transport), bounds, options);
-            co_return co_await connection.send(std::move(outgoing));
+            secure_connection client(std::move(transport), bounds, options);
+            co_return co_await client.request(std::move(outgoing));
         }
 #endif
         tls::stream transport(co_await connect_url(io, destination), *configuration, tls::role::client);
 #ifdef PACE_HAS_HTTP2
-        if (options.auto_upgrade_http2)
+        if (options.allow_http2)
         {
             tls::detail::driver::set_client_alpn(transport, {"h2", "http/1.1"});
         }
@@ -95,7 +107,7 @@ task<response> send_url(
 #endif
         co_await transport.handshake(destination.host);
 #ifdef PACE_HAS_HTTP2
-        if (options.auto_upgrade_http2 && transport.selected_protocol() == "h2")
+        if (options.allow_http2 && transport.selected_protocol() == "h2")
         {
             http2::limits h2;
             h2.max_header_bytes = std::max<std::size_t>(1, bounds.max_header_bytes);
@@ -116,8 +128,8 @@ task<response> send_url(
         }
 #endif
         outgoing.headers.push_back({"Host", destination.authority});
-        secure_client connection(std::move(transport), bounds, options);
-        co_return co_await connection.send(std::move(outgoing));
+        secure_connection client(std::move(transport), bounds, options);
+        co_return co_await client.request(std::move(outgoing));
     }
 #endif
     outgoing.headers.push_back({"Host", destination.authority});
@@ -128,20 +140,20 @@ task<response> send_url(
         {
             proxy::http_forward::prepare(*options.proxy, destination, outgoing);
             auto transport = co_await proxy::http_forward::connect(*options.proxy);
-            basic_client<proxy::stream> connection(std::move(transport), bounds, options);
-            co_return co_await connection.send(std::move(outgoing));
+            basic_connection<proxy::stream> client(std::move(transport), bounds, options);
+            co_return co_await client.request(std::move(outgoing));
         }
         auto transport = co_await tcp::connect(
             destination.host,
             destination.port,
             {.proxy = *options.proxy, .client = {.context = &io}}
         );
-        basic_client<proxy::stream> connection(std::move(transport), bounds, options);
-        co_return co_await connection.send(std::move(outgoing));
+        basic_connection<proxy::stream> client(std::move(transport), bounds, options);
+        co_return co_await client.request(std::move(outgoing));
     }
 #endif
-    connection_client connection(co_await connect_url(io, destination), bounds, options);
-    co_return co_await connection.send(std::move(outgoing));
+    connection client(co_await connect_url(io, destination), bounds, options);
+    co_return co_await client.request(std::move(outgoing));
 }
 } // namespace
 

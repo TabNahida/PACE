@@ -60,7 +60,7 @@ task<void> call_rpc(io_context& io, std::uint16_t port)
     http2::connection client(co_await tcp::connect(address), "127.0.0.1:" + std::to_string(port));
     unsigned sent = 0, received = 0;
     channel<bool> next(io, 1);
-    http2::request_stream stream{
+    http::request_stream stream{
         [&]() -> task<std::string>
         {
             if (sent)

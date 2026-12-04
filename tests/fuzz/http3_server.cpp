@@ -44,7 +44,7 @@ pace::task<void> exercise(pace::quic::listener& listener, const configuration& c
                         bounds.max_header_bytes = 4096;
                         auto handle = pace::http::make_handler([](pace::http::request request)
                                                                { return pace::http::text(std::move(request.body)); });
-                        co_await pace::http3::serve_connection(std::move(conn), std::move(handle), bounds);
+                        co_await pace::http3::serve_connection(std::move(conn), std::move(handle), {.bounds = bounds});
                     }
                 );
                 auto peer = co_await pace::quic::connect(

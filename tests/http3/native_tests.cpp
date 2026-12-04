@@ -266,7 +266,7 @@ TEST_CASE("HTTP/3 buffers and resumes a QPACK-blocked section, then cancels the 
 {
     events calls;
     pace::http3::limits bounds;
-    bounds.max_qpack_table_bytes = 220;
+    bounds.max_dynamic_table_bytes = 220;
     bounds.max_qpack_blocked_streams = 1;
     engine conn(true, bounds, &calls, calls.handlers());
     conn.bind({3, 7, 11});

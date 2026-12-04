@@ -177,6 +177,7 @@ task<http::response> fetch_proxied(
     const tls::config& trust,
     const quic::transport_options& transport_options,
     proxy::address target,
+    const proxy::chain& route,
     std::string authority,
     http::request request,
     limits bounds
@@ -187,7 +188,7 @@ task<http::response> fetch_proxied(
         trust,
         transport_options,
         std::move(target),
-        *bounds.proxy,
+        route,
         [&](auto& transport) -> task<http::response>
         { co_return co_await exchange_proxied(transport, authority, std::move(request), bounds); }
     );

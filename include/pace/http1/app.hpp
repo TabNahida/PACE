@@ -75,32 +75,32 @@ public:
     /// Serves on `workers` contexts, one listener each (SO_REUSEPORT when workers > 1), context 0 on this thread and
     /// the others on new threads; returns when the runtime stops. Throws std::invalid_argument for zero workers and
     /// std::system_error on bind failure or where SO_REUSEPORT is missing.
-    void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
+    void run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options = {}) const;
 
     /// A task that binds `endpoint` when it starts and serves a snapshot of the routes; it does not borrow *this.
-    task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const
+    [[nodiscard]] task<void> serve(io_context& io, tcp::endpoint endpoint, server_options options = {}) const
     {
-        return http1::serve(io, std::move(endpoint), routes_, bounds);
+        return http1::serve(io, std::move(endpoint), routes_, std::move(options));
     }
 
     /// A task that serves a snapshot of the routes on `listener`, which must outlive it.
-    task<void> serve(tcp::listener& listener, limits bounds = {}) const
+    [[nodiscard]] task<void> serve(tcp::listener& listener, server_options options = {}) const
     {
-        return http1::serve(listener, routes_, bounds);
+        return http1::serve(listener, routes_, std::move(options));
     }
 
     /// Serves `endpoint` on a fresh context on this thread until that context stops. Throws std::logic_error inside
     /// a running PACE context and std::system_error on bind failure.
-    void run(tcp::endpoint endpoint, limits bounds = {}) const;
+    void run(tcp::endpoint endpoint, server_options options = {}) const;
 
     /// run on 127.0.0.1:`port` (loopback only).
-    void run(std::uint16_t port = 8080, limits bounds = {}) const
+    void run(std::uint16_t port = 8080, server_options options = {}) const
     {
-        run({"127.0.0.1", port}, bounds);
+        run({"127.0.0.1", port}, std::move(options));
     }
 
-    /// A copy of the routes, for HTTP/2, HTTP/3, TLS or server_options servers.
-    [[nodiscard]] http::router handler() const
+    /// A copy of the routes, for HTTP/2, HTTP/3 or TLS servers.
+    [[nodiscard]] http::router routes() const
     {
         return routes_;
     }

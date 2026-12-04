@@ -425,6 +425,10 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
         {
             throw std::invalid_argument("invalid HTTP/2 header");
         }
+        if (kind == field_kind::response && name == "content-type")
+        {
+            throw std::invalid_argument("an HTTP response sets Content-Type through response::content_type");
+        }
         if (!trailers && (name == "content-length" || name == "host" || name == "content-type"))
         {
             continue;
@@ -481,6 +485,7 @@ struct stream_state
     std::size_t sent_header_bytes = 0, sent_header_fields = 0;
     std::uint16_t authority_default_port = 0;
     std::string_view::size_type authority_index = std::string_view::npos;
+    std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();
     bool wire_closed = false;
     bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
 };
@@ -497,6 +502,8 @@ struct session
     bool server;
     http::http_dispatch* dispatch = nullptr;
     io_context::timer_handle first_head_timer;
+    // Server timeouts (server_options).
+    std::optional<std::chrono::milliseconds> idle_timeout, request_timeout;
     std::map<int32_t, stream_state> streams;
     std::deque<int32_t> ready;
     std::vector<http::response> responses;
@@ -689,7 +696,9 @@ struct session
         {
             if (!server && key == "content-type")
             {
-                state.response.content_type = text;
+                // A received response carries Content-Type only in response::content_type.
+                state.response.content_type = std::move(text);
+                return;
             }
             (server ? state.request.headers : state.response.headers).push_back(std::move(field));
         }
@@ -1162,8 +1171,7 @@ struct session
             || (!classic
                 && (request.target.empty() || (request.target.front() != '/' && request.target != "*")
                     || (request.target == "*" && request.method != "OPTIONS")))
-            || !valid_value(request.target) || request.target.find_first_of(" \t") != std::string::npos
-            || request.body.size() > bounds.max_request_body_bytes.value_or(bounds.max_body_bytes))
+            || !valid_value(request.target) || request.target.find_first_of(" \t") != std::string::npos)
         {
             throw std::invalid_argument("invalid HTTP/2 request");
         }
@@ -1261,8 +1269,7 @@ struct session
     void respond(int32_t id, http::response result, bool streaming = false)
     {
         auto& state = streams.at(id);
-        if (result.status < 200 || result.status > 599 || result.body.size() > bounds.max_body_bytes
-            || !valid_value(result.content_type))
+        if (result.status < 200 || result.status > 599 || !valid_value(result.content_type))
         {
             throw std::invalid_argument("invalid HTTP/2 response");
         }
@@ -1286,12 +1293,9 @@ struct session
         {
             headers.push_back({"content-length", std::to_string(result.status == 205 ? 0 : length.value_or(0))});
         }
-        if (!result.content_type.empty())
+        if (!result.content_type.empty() && result.status != 204)
         {
-            const auto* original = result.headers.find(http::header_names::content_type);
-            headers.push_back(
-                {"content-type", result.content_type, original != result.headers.end() && original->never_index}
-            );
+            headers.push_back({"content-type", result.content_type});
         }
         add_headers(headers, result.headers, bounds, field_kind::response);
         if (!no_body)
@@ -1810,6 +1814,12 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
 {
     pump pending{state, driver, dispatch.io};
     bool wake = false;
+    // One timer, armed for the earliest request or idle deadline, wakes the loop to enforce them.
+    std::optional<std::chrono::steady_clock::time_point> idle_since;
+    auto armed = std::chrono::steady_clock::time_point::max();
+    io_context::timer_handle timeout_timer;
+    bool timeouts_due = true, was_idle = false;
+    auto scanned = state.accepted;
     dispatch.wake = [&]
     {
         if (!wake)
@@ -1945,6 +1955,74 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
             dispatch.start(id, std::move(request), found->second.flow, std::exchange(found->second.buffered, 0));
             progress = true;
         }
+        const bool idle = state.idle_timeout && !state.goaway && state.streams.empty() && !dispatch.active;
+        // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while nothing
+        // was armed: a later stream's deadline never precedes an armed one.
+        const bool opened = std::exchange(scanned, state.accepted) != state.accepted;
+        if ((state.request_timeout || state.idle_timeout)
+            && (std::exchange(timeouts_due, false) || idle != was_idle
+                || (opened && armed == std::chrono::steady_clock::time_point::max())))
+        {
+            was_idle = idle;
+            const auto now = std::chrono::steady_clock::now();
+            auto next = std::chrono::steady_clock::time_point::max();
+            if (state.request_timeout)
+            {
+                for (auto& [id, stream] : state.streams)
+                {
+                    if (stream.incoming_complete || stream.resetting || stream.request.method == "CONNECT")
+                    {
+                        continue;
+                    }
+                    const auto due = stream.opened + *state.request_timeout;
+                    if (due <= now)
+                    {
+                        state.reset(id, stream, wire::cancel);
+                        progress = true;
+                    }
+                    else
+                    {
+                        next = std::min(next, due);
+                    }
+                }
+            }
+            if (idle)
+            {
+                idle_since = idle_since.value_or(now);
+                const auto due = *idle_since + *state.idle_timeout;
+                if (due <= now)
+                {
+                    // Idle past the limit: GOAWAY, then close once the output drains.
+                    check(wire::terminate_session(state.native, wire::no_error));
+                    state.goaway = true;
+                    progress = true;
+                }
+                else
+                {
+                    next = std::min(next, due);
+                }
+            }
+            else
+            {
+                idle_since.reset();
+            }
+            if (next != armed)
+            {
+                timeout_timer.cancel();
+                armed = next;
+                if (next != std::chrono::steady_clock::time_point::max())
+                {
+                    timeout_timer = dispatch.io.call_at(
+                        next,
+                        [&]
+                        {
+                            timeouts_due = true;
+                            dispatch.wake();
+                        }
+                    );
+                }
+            }
+        }
         progress = pending.step() || progress;
         if (state.goaway)
         {
@@ -2018,16 +2096,31 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
     }
 }
 
+void validate_server_options(const server_options& options)
+{
+    for (const auto& timeout : {options.idle_timeout, options.request_timeout})
+    {
+        if (timeout && timeout->count() <= 0)
+        {
+            throw std::invalid_argument("HTTP/2 server timeouts must be positive");
+        }
+    }
+}
+
 template <class Stream>
 task<void> serve_impl(
     Stream transport,
     http::handler handle,
-    limits bounds,
+    server_options options,
     std::string pre_read = {},
     deadline first_head = {}
 )
 {
+    validate_server_options(options);
+    const auto bounds = options.bounds;
     session state(true, bounds);
+    state.idle_timeout = options.idle_timeout;
+    state.request_timeout = options.request_timeout;
     auto dispatch = std::make_shared<pace::http::http_dispatch>(
         transport.context(),
         std::move(handle),
@@ -2075,11 +2168,11 @@ task<void> serve_impl(
 }
 
 template <class Stream>
-task<void> isolated(Stream stream, http::handler handle, limits bounds)
+task<void> isolated(Stream stream, http::handler handle, server_options options)
 {
     try
     {
-        co_await serve_impl(std::move(stream), std::move(handle), bounds);
+        co_await serve_impl(std::move(stream), std::move(handle), std::move(options));
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed peer only ends its connection
     {
@@ -2167,7 +2260,7 @@ struct connection::impl : http::pool_connection
         throw http::protocol_error("HTTP/2 connection closed before response");
     }
 
-    static task<void> upload(http::stream_exchange& flow, request_stream& body)
+    static task<void> upload(http::stream_exchange& flow, http::request_stream& body)
     {
         if (body.upload)
         {
@@ -2374,7 +2467,7 @@ struct connection::impl : http::pool_connection
         co_return http::datagram_tunnel(http::require_open_tunnel(std::move(stream)));
     }
 
-    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, request_stream body)
+    static task<http::response> exchange(std::shared_ptr<impl> self, http::request message, http::request_stream body)
     {
         check_request(self);
         (co_await this_task::cancellation()).throw_if_cancelled();
@@ -2475,8 +2568,15 @@ struct connection::impl : http::pool_connection
     bool driver_finished = false;
 };
 
-connection::connection(http::tunnel transport, std::string authority, limits bounds, bool secure)
-    : state_(impl::start(std::move(transport), std::move(authority), bounds, secure ? "https" : "http"))
+connection::connection(http::tunnel transport, std::string authority, http::scheme scheme, limits bounds)
+    : state_(
+          impl::start(
+              std::move(transport),
+              std::move(authority),
+              bounds,
+              scheme == http::scheme::https ? "https" : "http"
+          )
+      )
 {
 }
 
@@ -2518,7 +2618,7 @@ task<http::response> connection::request(http::request outgoing)
     return impl::exchange(state_, std::move(outgoing), {});
 }
 
-task<http::response> connection::request(http::request outgoing, request_stream body)
+task<http::response> connection::request(http::request outgoing, http::request_stream body)
 {
     return impl::exchange(state_, std::move(outgoing), std::move(body));
 }
@@ -2616,39 +2716,40 @@ task<void> drive_pool(http::pool_connection& pool, tcp::stream transport, limits
     return pooled(pool, std::move(transport), bounds, "http");
 }
 
-task<void> drive_pool(http::pool_connection& pool, http::tunnel transport, limits bounds, bool secure)
+task<void> drive_pool(http::pool_connection& pool, http::tunnel transport, limits bounds, http::scheme scheme)
 {
-    return pooled(pool, std::move(transport), bounds, secure ? "https" : "http");
+    return pooled(pool, std::move(transport), bounds, scheme == http::scheme::https ? "https" : "http");
 }
 #ifdef PACE_HAS_TLS
 task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits bounds)
 {
     if (transport.selected_protocol() != "h2")
     {
-        throw http::protocol_error("HTTP/2 requires negotiated ALPN h2");
+        throw std::invalid_argument("HTTP/2 requires negotiated ALPN h2");
     }
     return pooled(pool, std::move(transport), bounds, "https");
 }
 #endif
 
-task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds)
+task<void> serve_connection(tcp::stream transport, http::handler handle, server_options options)
 {
-    return serve_impl(std::move(transport), std::move(handle), bounds);
+    return serve_impl(std::move(transport), std::move(handle), std::move(options));
 }
 
 task<void> serve_prefixed_http2(
     tcp::stream stream,
     http::handler handle,
-    limits bounds,
+    server_options options,
     std::string pre_read,
     deadline first_head
 )
 {
-    return serve_impl(std::move(stream), std::move(handle), bounds, std::move(pre_read), first_head);
+    return serve_impl(std::move(stream), std::move(handle), std::move(options), std::move(pre_read), first_head);
 }
 
-task<void> serve(tcp::listener& listener, http::handler handle, limits bounds)
+task<void> serve(tcp::listener& listener, http::handler handle, server_options options)
 {
+    validate_server_options(options);
     co_await pace::http::serve_group(
         [&](task_group& group) -> task<void>
         {
@@ -2656,7 +2757,7 @@ task<void> serve(tcp::listener& listener, http::handler handle, limits bounds)
             {
                 for (;;)
                 {
-                    (void)group.spawn(isolated(co_await listener.accept(), handle, bounds));
+                    (void)group.spawn(isolated(co_await listener.accept(), handle, options));
                 }
             }
             catch (const std::system_error& error)
@@ -2684,28 +2785,28 @@ task<std::vector<http::response>> async_exchange(
     return exchange_impl(std::move(transport), std::move(authority), std::move(requests), bounds, "https");
 }
 
-task<void> serve_gateway_http2(tls::stream stream, http::handler handle, limits bounds, deadline first_head)
+task<void> serve_gateway_http2(tls::stream stream, http::handler handle, server_options options, deadline first_head)
 {
-    return serve_impl(std::move(stream), std::move(handle), bounds, {}, first_head);
+    return serve_impl(std::move(stream), std::move(handle), std::move(options), {}, first_head);
 }
 
-task<void> serve_connection(tls::stream transport, http::handler handle, limits bounds)
+task<void> serve_connection(tls::stream transport, http::handler handle, server_options options)
 {
     if (transport.selected_protocol() != "h2")
     {
         throw std::invalid_argument("HTTP/2 requires negotiated ALPN h2");
     }
-    return serve_impl(std::move(transport), std::move(handle), bounds);
+    return serve_impl(std::move(transport), std::move(handle), std::move(options));
 }
 
 namespace
 {
-task<void> secure_connection(tls::stream transport, http::handler handle, limits bounds)
+task<void> secure_connection(tls::stream transport, http::handler handle, server_options options)
 {
     try
     {
         co_await transport.handshake();
-        co_await serve_connection(std::move(transport), std::move(handle), bounds);
+        co_await serve_connection(std::move(transport), std::move(handle), std::move(options));
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed peer only ends its connection
     {
@@ -2714,8 +2815,14 @@ task<void> secure_connection(tls::stream transport, http::handler handle, limits
 }
 } // namespace
 
-task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle, limits bounds)
+task<void> serve(
+    tcp::listener& listener,
+    const tls::config& configuration,
+    http::handler handle,
+    server_options options
+)
 {
+    validate_server_options(options);
     co_await pace::http::serve_group(
         [&](task_group& group) -> task<void>
         {
@@ -2724,7 +2831,7 @@ task<void> serve(tcp::listener& listener, const tls::config& configuration, http
                 for (;;)
                 {
                     (void)group.spawn(
-                        secure_connection(tls::stream(co_await listener.accept(), configuration), handle, bounds)
+                        secure_connection(tls::stream(co_await listener.accept(), configuration), handle, options)
                     );
                 }
             }

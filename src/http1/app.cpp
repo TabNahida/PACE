@@ -53,12 +53,12 @@ app& app::proxy(std::string prefix, std::string upstream, gateway::reverse_proxy
     return proxy(std::move(prefix), std::vector<std::string>{std::move(upstream)}, std::move(options));
 }
 
-void app::run(tcp::endpoint endpoint, limits bounds) const
+void app::run(tcp::endpoint endpoint, server_options options) const
 {
-    pace::run([&](io_context& io) { return serve(io, std::move(endpoint), bounds); });
+    pace::run([&](io_context& io) { return serve(io, std::move(endpoint), std::move(options)); });
 }
 
-void app::run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds) const
+void app::run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options) const
 {
     runtime pool(workers);
     std::vector<tcp::listener> listeners;
@@ -70,7 +70,7 @@ void app::run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds
         {
             endpoint.port = listeners.back().local_endpoint().port;
         }
-        pool.context(i).spawn(serve(listeners.back(), bounds));
+        pool.context(i).spawn(serve(listeners.back(), options));
     }
     pool.run_on_current_thread();
 }

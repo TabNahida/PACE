@@ -134,9 +134,9 @@ TEST_CASE("virtual hosts select different upstreams on one HTTP listener")
                     routes.host("one.example", first).host("two.example", second);
                     (void)group.spawn(h1::serve(edge, routes));
                     {
-                        h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
-                        require((co_await client.send(get("one.example"))).body == "one", "first HTTP/1 host");
-                        require((co_await client.send(get("two.example"))).body == "two", "second HTTP/1 host");
+                        h1::connection client(co_await tcp::connect(edge.local_endpoint()));
+                        require((co_await client.request(get("one.example"))).body == "one", "first HTTP/1 host");
+                        require((co_await client.request(get("two.example"))).body == "two", "second HTTP/1 host");
                     }
 #ifdef PACE_HAS_HTTP2
                     (void)group.spawn(http2::serve(h2, routes));
@@ -209,18 +209,18 @@ TEST_CASE("TLS exact and wildcard SNI choose certificates and pin HTTP virtual h
                         auto trust = client_config("sni-ca.pem");
                         trust.alpn = {"http/1.1"};
                         auto transport = co_await tls::connect(edge.local_endpoint(), "a.example", {.tls = &trust});
-                        h1::secure_client client(std::move(transport));
-                        require((co_await client.send(get("a.example"))).body == "a", "exact TLS context");
-                        require((co_await client.send(get("b.example"))).status == 421, "HTTP/1 SNI mismatch");
+                        h1::secure_connection client(std::move(transport));
+                        require((co_await client.request(get("a.example"))).body == "a", "exact TLS context");
+                        require((co_await client.request(get("b.example"))).status == 421, "HTTP/1 SNI mismatch");
                         client.transport().close();
                     }
                     {
                         auto trust = client_config("sni-ca.pem");
                         trust.alpn = {"http/1.1"};
                         auto transport = co_await tls::connect(edge.local_endpoint(), "b.example", {.tls = &trust});
-                        h1::secure_client client(std::move(transport));
+                        h1::secure_connection client(std::move(transport));
                         require(
-                            (co_await client.send(get("b.example"))).body == "wild",
+                            (co_await client.request(get("b.example"))).body == "wild",
                             "wildcard SNI selected b certificate"
                         );
                         client.transport().close();
@@ -459,10 +459,10 @@ TEST_CASE("CONNECT routes carry origin TLS end to end over HTTP/1 and HTTP/2")
             {
                 tls::stream secure(std::move(transport), trust, pace::tls::role::client);
                 co_await secure.handshake("localhost");
-                h1::secure_client client(std::move(secure));
+                h1::secure_connection client(std::move(secure));
                 auto request = get("localhost");
                 request.keep_alive = false;
-                const auto reply = co_await client.send(std::move(request));
+                const auto reply = co_await client.request(std::move(request));
                 require(reply.body == "origin", "TLS origin through CONNECT");
             };
             co_await with_task_group(
@@ -606,12 +606,12 @@ TEST_CASE("HTTP/2 duplex RPC returns trailers and bounds buffering with flow con
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    (void)group.spawn(http2::serve(edge, routes, limits));
+                    (void)group.spawn(http2::serve(edge, routes, {.bounds = limits}));
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "example.test", limits);
                     channel<bool> started(io, 1);
                     unsigned sent = 0;
                     std::string bytes;
-                    http2::request_stream stream{
+                    http::request_stream stream{
                         [&]() -> task<std::string>
                         {
                             if (sent == 0)
@@ -695,7 +695,7 @@ TEST_CASE("HTTP/2 SSE and long polling respond while the request stream stays id
                     {
                         channel<bool> release_upload(io, 1);
                         std::string bytes;
-                        http2::request_stream stream{
+                        http::request_stream stream{
                             [&]() -> task<std::string>
                             {
                                 (void)co_await release_upload.receive();
@@ -813,9 +813,9 @@ TEST_CASE("trusted PROXY headers carry client addresses and preserve v2 TLVs thr
                         auto socket = co_await tcp::connect(listener->local_endpoint());
                         announced.format = binary ? version::v2 : version::v1;
                         co_await pace::write(socket, encode(announced));
-                        h1::connection_client client(std::move(socket));
+                        h1::connection client(std::move(socket));
                         require(
-                            (co_await client.send(get("example.test"))).body == (binary ? "proxy 2" : "proxy 1"),
+                            (co_await client.request(get("example.test"))).body == (binary ? "proxy 2" : "proxy 1"),
                             "PROXY version did not round trip"
                         );
                     }
@@ -985,7 +985,7 @@ TEST_CASE("pooled HTTP/1 and HTTP/2 reuse SOCKS5 and HTTP CONNECT connections")
 #endif
 #ifdef PACE_HAS_TLS
                         auto origin_trust = client_config();
-                        h::pool_options secure{.tls_config = std::move(origin_trust), .proxy = route};
+                        h::pool_options secure{.tls = std::move(origin_trust), .proxy = route};
 #ifdef PACE_HAS_HTTP2
                         co_await verify(std::move(secure), url(tls_origin, true), count, "HTTP/2");
 #else
@@ -997,7 +997,7 @@ TEST_CASE("pooled HTTP/1 and HTTP/2 reuse SOCKS5 and HTTP CONNECT connections")
                     const auto proxy_address = url(forward);
                     environment_override lower("https_proxy", nullptr), upper("HTTPS_PROXY", proxy_address.c_str());
                     environment_override no_lower("no_proxy", nullptr), no_upper("NO_PROXY", nullptr);
-                    h::pool_options environment{.tls_config = client_config(), .use_environment_proxy = true};
+                    h::pool_options environment{.tls = client_config(), .use_environment_proxy = true};
 #ifdef PACE_HAS_HTTP2
                     co_await verify(std::move(environment), url(tls_origin, true), http_connections, "HTTP/2");
 #else
@@ -1493,17 +1493,17 @@ TEST_CASE("HTTP/1 and HTTP/2 serve TLS over a CONNECT tunnel without TCP endpoin
                         if (h2)
                         {
                             auto duplex = relay_access::endpoint(secure);
-                            http2::connection inner(h::tunnel(duplex), "localhost", {}, true);
+                            http2::connection inner(h::tunnel(duplex), "localhost", h::scheme::https);
                             require((co_await inner.request(get())).body == "intercepted", "inner HTTP/2 response");
                             co_await inner.close_gracefully();
                         }
                         else
                         {
-                            h1::secure_client inner(std::move(secure));
+                            h1::secure_connection inner(std::move(secure));
                             auto request = get("localhost");
                             request.keep_alive = false;
                             require(
-                                (co_await inner.send(std::move(request))).body == "intercepted",
+                                (co_await inner.request(std::move(request))).body == "intercepted",
                                 "inner HTTP/1 response"
                             );
                         }
@@ -1686,11 +1686,11 @@ TEST_CASE("proxied HTTP/1 retires idle EOF and retries an idempotent exchange on
                         (void)group.spawn(proxy::serve(socks, permission));
                         (void)group.spawn(origin_server());
                         h::pool_options settings{
-                            .auto_upgrade_http2 = false,
+                            .upgrades = h::upgrade_policy::http3,
                             .proxy = proxy::chain({socks_url(socks)})
                         };
 #ifdef PACE_HAS_TLS
-                        settings.tls_config = client_config();
+                        settings.tls = client_config();
 #endif
                         h::client client(io, std::move(settings));
                         const auto address = url(origin, secure);

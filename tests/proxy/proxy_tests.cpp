@@ -1305,7 +1305,7 @@ TEST_CASE("HTTP and SOCKS5 share a listener and both hostname modes reach HTTP")
             {
                 co_await http1::serve_connection(
                     std::move(socket),
-                    [](http::request request) -> task<http1::server_response> { co_return http::text(request.target); },
+                    [](http::request request) -> task<http::response> { co_return http::text(request.target); },
                     {},
                     prefix
                 );
@@ -1558,6 +1558,7 @@ TEST_CASE("HTTP/2 URL clients use the selected SOCKS5 route")
                     auto response = co_await http2::async_get(
                         io,
                         "http://localhost:" + std::to_string(origin.local_endpoint().port),
+                        {},
                         {.proxy = &path}
                     );
                     CHECK(response.body == "h2");
@@ -1596,6 +1597,7 @@ TEST_CASE("HTTP/3 verifies the origin over a multihop SOCKS5 UDP route")
                         io,
                         trust,
                         "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port),
+                        {},
                         {.proxy = &path}
                     );
                     CHECK(response.body == "h3");

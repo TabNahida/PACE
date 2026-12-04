@@ -4,6 +4,9 @@
 #include "http3/pool.hpp"
 #include "http3/proxy_client.hpp"
 #include "quic/driver.hpp"
+#ifdef PACE_HAS_PROXY
+#include <pace/proxy/chain.hpp>
+#endif
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
 #endif
@@ -44,10 +47,20 @@ task<http::response> send_url(
     std::string url,
     http::request request,
     limits bounds,
+    client_options settings,
     const tls::config* trust = nullptr
 )
 {
     const auto destination = pace::http::http_url::parse_url(url);
+#ifndef PACE_HAS_PROXY
+    if (settings.proxy)
+    {
+        throw std::system_error(
+            std::make_error_code(std::errc::not_supported),
+            "proxy routes require PACE proxy support"
+        );
+    }
+#endif
     if (!destination.secure)
     {
         throw std::invalid_argument("HTTP/3 requires an https URL");
@@ -61,15 +74,16 @@ task<http::response> send_url(
         trust = &*defaults;
     }
     const quic::transport_options default_transport;
-    const auto& options = bounds.quic_transport ? *bounds.quic_transport : default_transport;
+    const auto& options = settings.transport ? *settings.transport : default_transport;
 #ifdef PACE_HAS_PROXY
-    if (bounds.proxy && !bounds.proxy->empty())
+    if (settings.proxy && !settings.proxy->empty())
     {
         co_return co_await fetch_proxied(
             io,
             *trust,
             options,
             {destination.host, destination.port},
+            *settings.proxy,
             destination.authority,
             std::move(request),
             bounds
@@ -84,43 +98,64 @@ task<http::response> send_url(
 }
 } // namespace
 
-task<http::response> async_fetch(std::string url, http::request request, limits bounds)
+task<http::response> async_fetch(std::string url, http::request outgoing, limits bounds, client_options options)
 {
-    return http::detail::current_context_fetch(std::move(url), std::move(request), bounds);
-}
-
-task<http::response> async_fetch(io_context& io, std::string url, http::request request, limits bounds)
-{
-    return send_url(io, std::move(url), std::move(request), bounds);
+    return http::detail::current_context_fetch(std::move(url), std::move(outgoing), bounds, options);
 }
 
 task<http::response> async_fetch(
     io_context& io,
-    const tls::config& settings,
     std::string url,
-    http::request request,
-    limits bounds
+    http::request outgoing,
+    limits bounds,
+    client_options options
 )
 {
-    auto h3 = settings;
-    h3.alpn = {"h3"};
-    co_return co_await send_url(io, std::move(url), std::move(request), bounds, &h3);
+    return send_url(io, std::move(url), std::move(outgoing), bounds, options);
 }
 
-http::response fetch(std::string url, http::request request, blocking_options wait, limits bounds)
+task<http::response> async_fetch(
+    io_context& io,
+    const tls::config& configuration,
+    std::string url,
+    http::request outgoing,
+    limits bounds,
+    client_options options
+)
 {
-    return http::detail::blocking_fetch(std::move(url), std::move(request), std::move(wait), bounds);
+    auto h3 = configuration;
+    h3.alpn = {"h3"};
+    co_return co_await send_url(io, std::move(url), std::move(outgoing), bounds, options, &h3);
 }
 
 http::response fetch(
-    const tls::config& settings,
     std::string url,
-    http::request request,
+    http::request outgoing,
     blocking_options wait,
-    limits bounds
+    limits bounds,
+    client_options options
 )
 {
-    return http::detail::blocking_fetch_with(settings, std::move(url), std::move(request), std::move(wait), bounds);
+    return http::detail::blocking_fetch(std::move(url), std::move(outgoing), std::move(wait), bounds, options);
+}
+
+http::response fetch(
+    const tls::config& configuration,
+    std::string url,
+    http::request outgoing,
+    blocking_options wait,
+    limits bounds,
+    client_options options
+)
+{
+    return http::detail::blocking_fetch_with(
+        configuration,
+        std::move(url),
+        std::move(outgoing),
+        std::move(wait),
+        bounds,
+        options
+    );
 }
 } // namespace pace::http3
 #endif

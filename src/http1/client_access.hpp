@@ -8,7 +8,7 @@ struct client_access
 {
     template <class Transport>
     static task<http::response> send(
-        basic_client<Transport>& client,
+        basic_connection<Transport>& client,
         const http::request& outgoing,
         bool& response_started
     )
@@ -18,7 +18,7 @@ struct client_access
 
     template <class Transport>
     static task<http::response> send(
-        basic_client<Transport>& client,
+        basic_connection<Transport>& client,
         const http::request& outgoing,
         const http::response_head_handler& informational
     )

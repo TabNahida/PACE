@@ -177,7 +177,7 @@ void stream_credit(const std::filesystem::path& certs)
     bool complete = false;
     pace::http3::limits limits;
     limits.max_concurrent_streams = 130;
-    test.io.spawn(pace::http3::serve(*test.listener, echo, limits));
+    test.io.spawn(pace::http3::serve(*test.listener, echo, {.bounds = limits}));
     test.io.spawn(stream_credit_client(test, complete));
     test.io.run();
     require(complete, "stream credit incomplete");
@@ -461,7 +461,7 @@ void concurrency(const std::filesystem::path& certs)
         bool complete = false;
         pace::http3::limits limits;
         limits.max_concurrent_handlers = cap;
-        test.io.spawn(pace::http3::serve(*test.listener, std::ref(handler), limits));
+        test.io.spawn(pace::http3::serve(*test.listener, std::ref(handler), {.bounds = limits}));
         test.io.spawn(concurrent_client(test, complete));
         test.io.run();
         require(complete && handler.active == 0 && handler.peak == cap, "HTTP3 handler concurrency bound");
@@ -867,10 +867,10 @@ TEST_CASE("one HTTP/3 request can hand the same connection to an application str
             require(handoff.has_value() == (status == 200), "server handoff decision");
             if (handoff)
             {
-                auto s = co_await handoff->transport.accept_stream();
+                auto s = co_await handoff->transport().accept_stream();
                 while (s.is_unidirectional())
                 {
-                    s = co_await handoff->transport.accept_stream();
+                    s = co_await handoff->transport().accept_stream();
                 }
                 std::array<std::byte, 4> raw{};
                 co_await pace::read_exact(s, raw);
@@ -900,7 +900,7 @@ TEST_CASE("one HTTP/3 request can hand the same connection to an application str
             require(response.status == status && handoff.has_value() == (status == 200), "client handoff decision");
             if (handoff)
             {
-                auto s = co_await handoff->transport.open_stream();
+                auto s = co_await handoff->transport().open_stream();
                 require(s.id() == 4, "first stream after HTTP request");
                 co_await s.write_all(pace::as_bytes(std::string_view("\x44\x01hi", 4)));
                 s.finish_write();
@@ -1274,7 +1274,7 @@ TEST_CASE("HTTP/3 response starts before upload completes on a shared connection
         pace::http3::connection client(std::move(transport), "localhost", bounds);
         const auto run = [&]() -> pace::task<pace::http::response>
         {
-            pace::http3::request_stream streaming;
+            pace::http::request_stream streaming;
             streaming.content_length = message.size();
             std::size_t sent = 0;
             streaming.upload = [&]() -> pace::task<std::string>
@@ -1365,7 +1365,7 @@ TEST_CASE("HTTP/3 extended CONNECT carries a byte stream and closes its write si
         auto transport =
             co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
         pace::http3::connection client(std::move(transport), "localhost");
-        pace::http3::request_stream declined;
+        pace::http::request_stream declined;
         declined.receive = [](const pace::http::response& head, pace::http::body_reader&) -> pace::task<void>
         {
             require(head.status == 501, "unsupported extended CONNECT status");
@@ -1472,7 +1472,7 @@ TEST_CASE("HTTP/3 aggregate body rejection leaves the connection usable")
         co_await client.close_gracefully();
         test.io.stop();
     };
-    test.io.spawn(pace::http3::serve(*test.listener, echo, bounds));
+    test.io.spawn(pace::http3::serve(*test.listener, echo, {.bounds = bounds}));
     test.io.spawn(exercise());
     test.io.run();
 }
@@ -1482,13 +1482,13 @@ TEST_CASE("HTTP/3 reset budget limits malformed requests on a single connection"
     fixture test(certificates());
     test_signal finished{test.io};
     pace::http3::limits limits;
-    limits.max_peer_resets_per_second = 1;
+    limits.max_resets_per_window = 1;
     auto serve = [&]() -> pace::task<void>
     {
         const auto handler = pace::http::make_handler([] { return pace::http::text("unexpected handler"); });
         try
         {
-            co_await pace::http3::serve_connection(co_await test.listener->accept(), handler, limits);
+            co_await pace::http3::serve_connection(co_await test.listener->accept(), handler, {.bounds = limits});
         }
         catch (const pace::http3::wire::connection_error& error)
         {
@@ -1557,7 +1557,7 @@ TEST_CASE("HTTP/3 graceful drain delivers a FIN after the last DATA was acknowle
         complete = true;
         test.io.stop();
     };
-    test.io.spawn(pace::http3::serve(*test.listener, routes, bounds));
+    test.io.spawn(pace::http3::serve(*test.listener, routes, {.bounds = bounds}));
     test.io.spawn(exchange());
     test.io.run();
     REQUIRE(complete);
@@ -1763,7 +1763,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
                 auto transport =
                     co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
                 pace::http3::connection client(std::move(transport), "localhost");
-                pace::http3::request_stream body;
+                pace::http::request_stream body;
                 body.upload = [&]() -> pace::task<std::string>
                 {
                     (void)waiting.try_send(true);
@@ -1859,7 +1859,7 @@ TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
     };
     pace::http3::limits bounds;
     bounds.max_concurrent_handlers = 1;
-    test.io.spawn(pace::http3::serve(*test.listener, handler, bounds));
+    test.io.spawn(pace::http3::serve(*test.listener, handler, {.bounds = bounds}));
     test.io.spawn(exchange());
     test.io.run();
     CHECK(cancelled);
@@ -1937,9 +1937,7 @@ TEST_CASE("HTTP/3 DATAGRAM requires both SETTINGS and rejects a value greater th
     {
         for (const bool peer : {false, true})
         {
-            pace::http3::limits bounds;
-            bounds.enable_datagrams = local;
-            engine conn(true, bounds, &calls, calls.get());
+            engine conn(true, {}, &calls, calls.get(), local);
             conn.bind({3, 7, 11});
             CHECK_FALSE(conn.datagrams());
             (void)conn.read(2, bytes({0, 4, 2, 0x33, static_cast<std::uint8_t>(peer)}), false);
@@ -2048,7 +2046,7 @@ TEST_CASE("HTTP/3 GOAWAY closes two datagram tunnels without charging the peer r
     auto run = [&]() -> task<void>
     {
         auto transport = co_await quic::connect(test.client, test.listener->local_endpoint(), "localhost");
-        http3::connection client(std::move(transport), "localhost", {.max_peer_resets_per_second = 1});
+        http3::connection client(std::move(transport), "localhost", {.max_resets_per_window = 1});
         http::request
             connect{.method = "CONNECT", .target = "/", .version = {}, .body = {}, .connect_protocol = "connect-udp"};
         auto first = co_await client.open_datagrams(connect);
@@ -2371,7 +2369,7 @@ TEST_CASE("HTTP/3 client cancels the upload of a stream refused by GOAWAY")
                 auto transport =
                     co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
                 pace::http3::connection client(std::move(transport), "localhost");
-                pace::http3::request_stream body;
+                pace::http::request_stream body;
                 body.upload = [&]() -> pace::task<std::string>
                 {
                     (void)co_await upload.receive();
@@ -2488,7 +2486,7 @@ TEST_CASE("HTTP/3 keeps the encoder static when its dynamic table is disabled")
 {
     using namespace pace::http3::wire;
     wire_callbacks calls;
-    engine conn(true, {.max_qpack_table_bytes = 0}, &calls, calls.get());
+    engine conn(true, {.max_dynamic_table_bytes = 0}, &calls, calls.get());
     conn.bind({3, 7, 11});
     conn.peer_bidi_limit(64);
     (void)conn.read(2, bytes({0, 4, 5, 1, 0x50, 0, 7, 1}), false);
@@ -2526,4 +2524,81 @@ TEST_CASE("HTTP/3 keeps the encoder static when its dynamic table is disabled")
     }
     CHECK(encoder == bytes({2}));
     CHECK(frame_error_for(conn, 10, bytes({3, 1})) == 0x202);
+}
+
+TEST_CASE("HTTP/3 servers close idle connections and reset requests that do not arrive in time")
+{
+    fixture test(certificates());
+    const auto handle = pace::http::make_handler([] { return pace::http::text("ok"); });
+    bool idle_returned = false;
+    bool reset = false;
+    auto run = [&]() -> pace::task<void>
+    {
+        co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(10s)},
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto server = group.spawn(
+                    [&]() -> pace::task<void>
+                    {
+                        co_await pace::http3::serve_connection(
+                            co_await test.listener->accept(),
+                            handle,
+                            {.idle_timeout = 100ms, .request_timeout = std::nullopt}
+                        );
+                        idle_returned = true;
+                        co_await pace::http3::serve_connection(
+                            co_await test.listener->accept(),
+                            handle,
+                            {.idle_timeout = std::nullopt, .request_timeout = 100ms}
+                        );
+                    }
+                );
+                {
+                    pace::http3::connection client(
+                        co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost"),
+                        "localhost"
+                    );
+                    const auto first = co_await client.request({.method = "GET", .target = "/"});
+                    require(first.body == "ok", "HTTP/3 request before the idle timeout");
+                    for (unsigned i = 0; !idle_returned && i < 300; ++i)
+                    {
+                        co_await test.io.sleep_for(10ms);
+                    }
+                    require(idle_returned, "an idle HTTP/3 connection outlived idle_timeout");
+                    client.close();
+                }
+                pace::http3::connection client(
+                    co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost"),
+                    "localhost"
+                );
+                pace::channel<bool> never(test.io, 1);
+                try
+                {
+                    (void)co_await client.request(
+                        {.method = "POST", .target = "/"},
+                        {.upload = [&]() -> pace::task<std::string>
+                         {
+                             (void)co_await never.receive();
+                             co_return std::string{};
+                         },
+                         .receive = [](const pace::http::response&, pace::http::body_reader&) -> pace::task<void>
+                         { co_return; },
+                         .content_length = {}}
+                    );
+                }
+                catch (const pace::http::protocol_error&)
+                {
+                    reset = true;
+                }
+                never.close();
+                client.close();
+                group.cancel();
+            }
+        );
+        test.io.stop();
+    };
+    test.io.spawn(run());
+    test.io.run();
+    require(idle_returned && reset, "HTTP/3 server timeouts");
 }

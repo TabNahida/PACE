@@ -182,8 +182,10 @@ inline task<void> exercise_inner_quic(
     (void)group.spawn([&]
                       { return http3::serve(origin, http::make_handler([] { return http::text("tunneled QUIC"); })); });
     const auto url = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port) + "/";
-    const auto response =
-        co_await with_deadline(deadline::after(5s), http3::async_get(this_context(), trust, url, {.proxy = &route}));
+    const auto response = co_await with_deadline(
+        deadline::after(5s),
+        http3::async_get(this_context(), trust, url, {}, {.proxy = &route})
+    );
     test::require(response.status == 200 && response.body == "tunneled QUIC", "inner HTTP/3 response");
 }
 #endif

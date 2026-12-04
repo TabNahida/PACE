@@ -83,7 +83,7 @@ int main(int argc, char** argv)
             {
                 endpoint.port = listeners.back().local_endpoint().port;
             }
-            io.spawn(app.serve(listeners.back(), limits));
+            io.spawn(app.serve(listeners.back(), {.bounds = limits}));
         }
         std::cout << "workers";
         for (std::size_t i = 0; i < workers; ++i)

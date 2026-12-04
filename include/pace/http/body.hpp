@@ -30,6 +30,22 @@ struct body_reader
 /// Receives a final upstream response head and streams its body.
 using streamed_response_handler = std::function<task<void>(const response&, body_reader&)>;
 
+/// A request whose body is uploaded and whose response is read in pieces, on an HTTP/2 or HTTP/3 connection. The
+/// callbacks run on the connection's context; upload and receive can run concurrently.
+struct request_stream
+{
+    /// Returns the next chunk of the request body; an empty chunk ends it.
+    std::function<task<std::string>()> upload;
+    /// Receives the final response head and reads its body.
+    streamed_response_handler receive;
+    /// Declared length of the upload, sent as Content-Length; empty sends none.
+    std::optional<std::size_t> content_length;
+    /// Called once after the upload ends to obtain request trailers.
+    std::function<header_map()> trailers{};
+    /// Receives informational heads in wire order, before receive.
+    response_head_handler informational{};
+};
+
 /// A byte stream available for the lifetime of the streaming handler that claimed it.
 /// One read and one write may be pending concurrently.
 class tunnel

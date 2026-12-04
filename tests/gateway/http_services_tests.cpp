@@ -438,7 +438,7 @@ pace::task<void> static_test(directory& dir)
     require((co_await limited(request("/hello.txt"))).status == 413, "file allocation bound");
     h1::app app;
     app.mount("/assets", dir.path).mount("/", dir.path).get("/assets/hello.txt", [] { return h::text("exact"); });
-    auto snapshot = app.handler();
+    auto snapshot = app.routes();
     app.get("/new", [] { return h::text("new"); });
     require((co_await snapshot(request("/assets/hello.txt"))).body == "exact", "exact route wins");
     require((co_await snapshot(request("/assets/sub"))).body == "index", "longest segment mount");
@@ -696,12 +696,12 @@ pace::task<void> proxy_test(
         {
             (void)group.spawn(h1::serve(gateway, wrapped));
             auto socket = co_await pace::tcp::connect(gateway.local_endpoint());
-            h1::connection_client client(std::move(socket));
-            auto head = co_await client.send(request("/api/wire", "HEAD"));
+            h1::connection client(std::move(socket));
+            auto head = co_await client.request(request("/api/wire", "HEAD"));
             require(head.body.empty() && head.header("Content-Length") == "8", "proxied HEAD wire length");
-            auto get = co_await client.send(request("/api/wire"));
+            auto get = co_await client.request(request("/api/wire"));
             require(get.status == 200 && get.body.size() == 8, "HEAD must not corrupt next response");
-            auto large = co_await client.send(request("/api/large"));
+            auto large = co_await client.request(request("/api/large"));
             require(large.body == std::string(h1::max_coalesced_response_body + 1, 'x'), "split response bytes");
             require(client.is_open(), "middleware finish preserves the persistent connection");
             client.close();
@@ -773,8 +773,8 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
                 {
                     (void)group.spawn(serve_origin());
                     (void)group.spawn(h1::serve(gateway, proxy));
-                    h1::connection_client client(co_await pace::tcp::connect(gateway.local_endpoint()));
-                    check(co_await client.send(request("/")));
+                    h1::connection client(co_await pace::tcp::connect(gateway.local_endpoint()));
+                    check(co_await client.request(request("/")));
                     check(co_await proxy(request("/")));
                     client.close();
                     gateway.close();

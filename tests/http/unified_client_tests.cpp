@@ -251,7 +251,7 @@ TEST_CASE("unified HTTP URL methods over cleartext HTTP/2")
     pace::io_context io;
     pace::tcp::listener listener(io, {"127.0.0.1", 0});
     auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
-    io.spawn(pace::http2::serve(listener, routes(), {.max_streamed_body_bytes = 1024 * 1024}));
+    io.spawn(pace::http2::serve(listener, routes(), {.bounds = {.max_streamed_body_bytes = 1024 * 1024}}));
     server_thread server(io);
     exercise(
         url,
@@ -320,7 +320,7 @@ TEST_CASE("unified HTTP URL methods over verified HTTP/3 without insecure fallba
             return response;
         }
     );
-    io.spawn(pace::http3::serve(listener, handlers, {.max_streamed_body_bytes = 2 * 1024 * 1024}));
+    io.spawn(pace::http3::serve(listener, handlers, {.bounds = {.max_streamed_body_bytes = 2 * 1024 * 1024}}));
     server_thread server(io);
     exercise(
         url,
@@ -520,9 +520,9 @@ TEST_CASE("HTTP origin pool verifies HTTP/2 over TLS and reuses the negotiated s
             );
             security.alpn = {"h2"};
             pace::http::pool_options options{.version = pace::http::protocol::http2};
-            options.tls_config.emplace();
-            pace::tls::load_verify_file(*options.tls_config, (certs / "ca.pem").string());
-            options.tls_config->alpn = {"h2"};
+            options.tls.emplace();
+            pace::tls::load_verify_file(*options.tls, (certs / "ca.pem").string());
+            options.tls->alpn = {"h2"};
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             co_await check_pool(
                 listener,
@@ -593,7 +593,7 @@ pace::task<void> check_unsolicited(unsigned mode)
     auto& io = pace::this_context();
     auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
     pace::channel<bool> response_read(io, 1);
-    pace::http::client pool(io, {.idle_timeout = 0ms});
+    pace::http::client pool(io, {.idle_timeout = std::nullopt});
     co_await pace::with_task_group(
         {.deadline = pace::deadline::after(2s)},
         [&](pace::task_group& group) -> pace::task<void>
@@ -697,9 +697,9 @@ TEST_CASE("pooled HTTPS/1 reuses its connection for a duplex streaming upload")
             );
             server.alpn = {"http/1.1"};
             pace::http::pool_options options{.version = pace::http::protocol::http1};
-            options.tls_config.emplace();
-            pace::tls::load_verify_file(*options.tls_config, (certs / "ca.pem").string());
-            options.tls_config->alpn = {"http/1.1"};
+            options.tls.emplace();
+            pace::tls::load_verify_file(*options.tls, (certs / "ca.pem").string());
+            options.tls->alpn = {"http/1.1"};
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port);
             pace::http::client pool(pace::this_context(), std::move(options));
@@ -746,7 +746,7 @@ TEST_CASE("HTTP pool caps idle connections at completion and expires them withou
                 pace::http::client pool(
                     io,
                     {.version = pace::http::protocol::http1,
-                     .idle_timeout = expire ? 30ms : 0ms,
+                     .idle_timeout = expire ? std::optional<std::chrono::milliseconds>(30ms) : std::nullopt,
                      .max_idle_connections = 1}
                 );
                 co_await pace::with_task_group(
@@ -950,7 +950,7 @@ TEST_CASE("pooled HTTP/3 isolates streaming errors and cancellation and sends th
             auto listener = pace::quic::listen({"127.0.0.1", 0}, security);
             trust.record_size_limit = 1024;
             trust.version = pace::tls::protocol_version::tls12;
-            pace::http::pool_options options{.version = pace::http::protocol::http3, .tls_config = trust};
+            pace::http::pool_options options{.version = pace::http::protocol::http3, .tls = trust};
             options.h3.max_concurrent_streams = 2;
             co_await test_stream_isolation(
                 listener,
@@ -983,10 +983,11 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                 server.alpn =
                     mode == 3 ? std::vector<std::string>{"http/1.1"} : std::vector<std::string>{"h2", "http/1.1"};
                 pace::http::pool_options options;
-                options.auto_upgrade = mode != 1;
-                options.auto_upgrade_http2 = mode != 2;
-                options.tls_config.emplace();
-                pace::tls::load_verify_file(*options.tls_config, (certs / "ca.pem").string());
+                options.upgrades = mode == 1   ? pace::http::upgrade_policy::none
+                                   : mode == 2 ? pace::http::upgrade_policy::http3
+                                               : pace::http::upgrade_policy::any;
+                options.tls.emplace();
+                pace::tls::load_verify_file(*options.tls, (certs / "ca.pem").string());
                 pace::tls::config trust;
                 pace::tls::load_verify_file(trust, (certs / "ca.pem").string());
                 auto listener = pace::tcp::listen({"127.0.0.1", 0});
@@ -1034,7 +1035,7 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                         co_await std::move(first);
                         auto second = group.spawn(accept());
                         pace::http1::client_options http1_options;
-                        http1_options.auto_upgrade_http2 = mode != 2;
+                        http1_options.allow_http2 = mode != 2;
                         const auto result =
                             co_await pace::http1::async_get(pace::this_context(), trust, url, {}, http1_options);
                         require(result.version == (mode < 2 ? "HTTP/2" : "HTTP/1.1"), "one-shot ALPN");
@@ -1062,8 +1063,8 @@ TEST_CASE("HTTPS pool redistributes a burst when ALPN selects HTTP/1.1")
             );
             server.alpn = {"http/1.1"};
             pace::http::pool_options options;
-            options.tls_config.emplace();
-            pace::tls::load_verify_file(*options.tls_config, (certs / "ca.pem").string());
+            options.tls.emplace();
+            pace::tls::load_verify_file(*options.tls, (certs / "ca.pem").string());
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
             unsigned accepted = 0;
@@ -1122,8 +1123,8 @@ pace::http::pool_options upgrade_options(const char* ca = "ca.pem")
 {
     const auto trust = (pace::test::certificates() / ca).string();
     pace::http::pool_options options;
-    options.tls_config.emplace();
-    pace::tls::load_verify_file(*options.tls_config, trust);
+    options.tls.emplace();
+    pace::tls::load_verify_file(*options.tls, trust);
     options.http3_tls.emplace();
     options.http3_tls->trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(trust);
     return options;
@@ -1231,17 +1232,17 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                     pace::http::client origin(io, upgrade_options());
                     co_await check_protocol(origin, url + "/advertise", "HTTP/1.1");
                     auto disabled = upgrade_options();
-                    disabled.auto_upgrade_http3 = false;
+                    disabled.upgrades = pace::http::upgrade_policy::http2;
                     pace::http::client http1(io, std::move(disabled));
                     co_await check_protocol(http1, url + "/", "HTTP/1.1");
                     auto global = upgrade_options();
-                    global.auto_upgrade = false;
+                    global.upgrades = pace::http::upgrade_policy::none;
                     pace::http::client no_upgrades(io, std::move(global));
                     co_await check_protocol(no_upgrades, url + "/", "HTTP/1.1");
                     auto h3_options = upgrade_options();
                     h3_options.http3_tls.reset();
-                    h3_options.tls_config->record_size_limit = 1024;
-                    h3_options.tls_config->version = pace::tls::protocol_version::tls12;
+                    h3_options.tls->record_size_limit = 1024;
+                    h3_options.tls->version = pace::tls::protocol_version::tls12;
                     h3_options.http3_transport.versions = {v2};
                     pace::http::client upgraded(io, std::move(h3_options));
                     upgraded.notify_network_change();
@@ -1388,10 +1389,9 @@ TEST_CASE("HTTP/3 upgrade inherits the TCP application's root store")
                 );
                 const auto h3 = pace::http::make_handler([] { return pace::http::text("alternative"); });
                 pace::http::pool_options options;
-                options.tls_config.emplace();
-                options.tls_config->trust =
-                    std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
-                pace::tls::load_verify_file(*options.tls_config, (pace::test::certificates() / "ca.pem").string());
+                options.tls.emplace();
+                options.tls->trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
+                pace::tls::load_verify_file(*options.tls, (pace::test::certificates() / "ca.pem").string());
                 pace::http::client client(io, std::move(options));
                 co_await pace::with_task_group(
                     {.deadline = pace::deadline::after(3s)},
@@ -1727,7 +1727,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             auto quic = pace::quic::listen(io, {"127.0.0.1", 0}, security);
             const auto port = std::to_string(tcp.local_endpoint().port);
             const auto url = "https://a.example:" + port + "/";
-            options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
+            options.dns.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             co_await pace::with_task_group(
@@ -1786,7 +1786,7 @@ TEST_CASE("HTTPS ServiceMode and an AliasMode address-only target route TCP with
                 );
                 security.alpn = {"http/1.1"};
                 auto options = upgrade_options("sni-ca.pem");
-                options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
+                options.dns.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
                 pace::http::client client(io, std::move(options));
                 unsigned queries = 0;
                 const auto handler = pace::http::make_handler(
@@ -1832,7 +1832,7 @@ TEST_CASE("An ECH-only HTTPS RRset prevents the origin TCP handshake")
             const auto port = std::to_string(tcp.local_endpoint().port);
             auto options = upgrade_options("sni-ca.pem");
             options.http3_race_delay = 20ms;
-            options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
+            options.dns.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             bool dialed_tcp = false;
@@ -1899,7 +1899,7 @@ TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresse
             auto options = upgrade_options("sni-ca.pem");
             options.http3_race_delay = 40ms;
             options.http3_retry_delay = 150ms;
-            options.dns_config.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
+            options.dns.servers = {"127.0.0.1:" + std::to_string(dns.local_endpoint().port)};
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             unsigned misdirected = 0;
@@ -1959,3 +1959,33 @@ TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresse
 }
 #endif
 #endif
+
+TEST_CASE("HTTP client moves, closes and rejects calls after close")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::http::client first(io);
+            require(first.is_open(), "a new client is open");
+            pace::http::client second(std::move(first));
+            // NOLINTNEXTLINE(bugprone-use-after-move): the moved-from rule allows is_open() and close()
+            require(!first.is_open() && second.is_open(), "moving a client moves its pool");
+            first.close();
+            second.close();
+            second.close();
+            require(!second.is_open(), "close() closes the client");
+            bool rejected = false;
+            try
+            {
+                (void)co_await second.get("http://127.0.0.1:9/");
+            }
+            catch (const std::logic_error&)
+            {
+                rejected = true;
+            }
+            require(rejected, "a closed client accepted a call");
+            first = pace::http::client(io);
+            require(first.is_open(), "assigning to a moved-from client");
+        }
+    );
+}

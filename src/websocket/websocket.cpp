@@ -1641,7 +1641,7 @@ task<void> connect_http2(
     limits bounds
 )
 {
-    return connect_stream<http2::request_stream>(
+    return connect_stream<http::request_stream>(
         connection,
         std::move(target),
         std::move(handle),
@@ -1670,7 +1670,7 @@ task<void> connect_http3(
     limits bounds
 )
 {
-    return connect_stream<http3::request_stream>(
+    return connect_stream<http::request_stream>(
         connection,
         std::move(target),
         std::move(handle),

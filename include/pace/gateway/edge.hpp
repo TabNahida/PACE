@@ -45,7 +45,7 @@ struct gateway_options
     std::chrono::milliseconds accept_timeout{5000};
     pace::http1::server_options http1{};
 #ifdef PACE_HAS_HTTP2
-    http2::limits http2{};
+    pace::http2::server_options http2{};
 #endif
 #ifdef PACE_HAS_TLS
     /// Borrowed server configuration. Offer "h2" and "http/1.1" in ALPN to serve both versions.

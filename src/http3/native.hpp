@@ -75,7 +75,7 @@ struct output
 class engine
 {
 public:
-    engine(bool server, limits bounds, void* user, callbacks events);
+    engine(bool server, limits bounds, void* user, callbacks events, bool datagrams = true);
     ~engine();
     engine(const engine&) = delete;
     engine& operator=(const engine&) = delete;

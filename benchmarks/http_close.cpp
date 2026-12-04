@@ -192,7 +192,7 @@ template <class Stream>
 pace::task<void> exchange(Stream transport, sample& test)
 {
 #ifdef PACE_HTTP_CLOSE_BASELINE
-    pace::http1::basic_client<Stream> client(std::move(transport));
+    pace::http1::basic_connection<Stream> client(std::move(transport));
 #else
     pace::http1::client_options closing;
     if (test.config.policy == "graceful")
@@ -200,7 +200,7 @@ pace::task<void> exchange(Stream transport, sample& test)
         closing.close_policy = pace::http1::client_close_policy::graceful;
     }
     closing.close_timeout = std::chrono::milliseconds(test.config.close_timeout_ms);
-    pace::http1::basic_client<Stream> client(std::move(transport), {}, closing);
+    pace::http1::basic_connection<Stream> client(std::move(transport), {}, closing);
 #endif
     pace::http::request outgoing;
     outgoing.method = test.config.framing == "head" ? "HEAD" : "GET";
@@ -208,7 +208,7 @@ pace::task<void> exchange(Stream transport, sample& test)
     outgoing.headers = {{"Host", "localhost"}};
     outgoing.keep_alive = test.persistent;
     test.begin = clock_type::now();
-    const auto response = co_await client.send(std::move(outgoing));
+    const auto response = co_await client.request(std::move(outgoing));
     test.client_done = clock_type::now();
     const bool bodyless = test.config.framing == "head" || test.config.framing == "204";
     if (response.status != (test.config.framing == "204" ? 204U : 200U) || response.body != (bodyless ? "" : "ok")
