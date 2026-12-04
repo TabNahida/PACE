@@ -79,7 +79,7 @@ In the per-connection coroutine of a TCP server, replace the plain stream with a
 ```cpp
 auto connection = co_await pace::tls::accept(std::move(accepted_tcp_stream), server_config);
 co_await pace::write(connection, "Hello over verified TLS!\n");
-co_await connection.shutdown();
+co_await connection.close_gracefully();
 ```
 
 On the client, name the identity the handshake must verify:
@@ -88,7 +88,7 @@ On the client, name the identity the handshake must verify:
 auto connection = co_await pace::tls::connect(endpoint, "localhost", {.tls = &client_config});
 auto message = co_await pace::read_exact(connection, 25);
 std::cout << pace::as_string_view(message);
-co_await connection.shutdown();
+co_await connection.close_gracefully();
 ```
 
 Both calls return only after a successful handshake. `pace::read_exact` and `pace::write` work on TLS streams just as

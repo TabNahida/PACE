@@ -978,7 +978,7 @@ task<void> stream::shutdown_write_impl(bool relayed)
     }
 }
 
-task<void> stream::shutdown(std::chrono::milliseconds linger)
+task<void> stream::close_gracefully(std::chrono::milliseconds linger)
 {
     if (linger.count() < 0)
     {

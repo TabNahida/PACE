@@ -40,7 +40,7 @@ pace::task<void> tls_exchange(pace::tcp::stream socket, const pace::tls::config&
         {
             throw std::runtime_error("unexpected data after TLS request");
         }
-        co_await stream.shutdown();
+        co_await stream.close_gracefully();
     }
     catch (const std::exception& error)
     {

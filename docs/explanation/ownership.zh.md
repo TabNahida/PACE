@@ -1,4 +1,4 @@
-<!-- source-hash: c30ad0fccede -->
+<!-- source-hash: 1390f1b12533 -->
 # 所有权与生命周期
 
 [English](ownership.md) · [设计说明](README.zh.md)
@@ -68,8 +68,8 @@ io.spawn([&config]() -> pace::task<void> { co_await serve(config); }());  // 错
 - 只要套接字或监听器上还有挂起的操作，它就必须保持地址不变：在它的所有操作完成之前，不要移动或销毁它。
 - 在它自己的上下文上关闭它。`close()` 会取消它尚未完成的操作，这些操作以 `std::errc::operation_canceled` 恢复；
   等它们展开之后再销毁对象。
-- 在所有传输上，`close()` 都是中止式的，从不冲刷数据。要有序地结束，使用 `shutdown()`、`close_gracefully()`，
-  或者先 `finish_write()` 再把对端的数据读完。
+- 在所有传输上，`close()` 都是中止式的，从不冲刷数据。要有序地结束，使用 `close_gracefully()`，
+  或者先 `shutdown_write()`（QUIC 为 `finish_write()`）再把对端的数据读完。
 - `io_context` 必须比在它上面创建的每个套接字、监听器和定时器活得久。
 - 因此应用的拆除顺序是：停止上下文，join 运行它的线程，销毁套接字和监听器，销毁上下文。`pace::run` 和
   `runtime::run` 会替你完成前两步。

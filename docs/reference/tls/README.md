@@ -387,8 +387,8 @@ After the handshake, one `read_some` and one `write_all` can overlap on a full-d
 `shutdown_write()` sends `close_notify` and leaves the read direction open. A read into a nonempty buffer
 returns zero after the peer's `close_notify`. Bare transport EOF throws `std::system_error` with
 `std::errc::protocol_error`, as do protocol and certificate verification failures. Transport errors and
-cancellation retain their own error codes. `shutdown(linger)` and `close_gracefully(linger)` exchange
-`close_notify` and close. When the linger expires they close and return; a zero linger sends `close_notify` without
+cancellation retain their own error codes. `close_gracefully(linger)` exchanges `close_notify` and closes.
+When the linger expires it closes and returns; a zero linger sends `close_notify` without
 waiting, and a negative one throws `std::invalid_argument`. `close()` cancels pending I/O and closes
 immediately. Keep the stream alive and unmoved until pending operations finish.
 `write_all` completes once all ciphertext for the call has been handed to the transport. The stream keeps no
@@ -399,7 +399,7 @@ outbound buffer.
 Pass any owned `byte_stream` to the stream constructor. Use `pre_read` (a `std::span<const std::byte>`, copied)
 for TLS record bytes already consumed from that transport. An adapter that serializes I/O declares
 `supports_concurrent_io() const noexcept` and returns false. A custom transport may provide
-`shutdown(std::chrono::milliseconds)` for cleanup after the TLS shutdown. With a full-duplex transport,
+`close_gracefully(std::chrono::milliseconds)` for cleanup after the TLS close; it receives the linger left. With a full-duplex transport,
 `pace::relay` carries both directions and forwards TLS half-closes.
 
 ### Leaving TLS at a record boundary
@@ -465,7 +465,7 @@ cancelled read may have consumed ciphertext. Cancelling a write closes the strea
 may already be on the wire.
 Overlapping operations in one direction, using a moved-from stream, or reading or writing before the handshake
 throws `std::logic_error`. Handshake and full shutdown require exclusive access.
-`shutdown` and `close_gracefully` default to a 100 ms bound. Apply a deadline to bound a handshake.
+`close_gracefully` defaults to a 100 ms bound. Apply a deadline to bound a handshake.
 
 TLS protocol errors, including a write after `shutdown_write`, close or fail the operation with
 `std::system_error(std::errc::protocol_error)`. So does a malformed ClientHello given to `parse_client_hello`,

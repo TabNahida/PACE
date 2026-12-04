@@ -71,7 +71,7 @@ pace::task<void> server(
     if (accepted)
     {
         co_await stream.write_all(pace::as_bytes("verified"));
-        co_await stream.shutdown();
+        co_await stream.close_gracefully();
     }
     done.arrive();
 }
@@ -131,7 +131,7 @@ pace::task<void> client(
         std::array<char, 8> bytes{};
         co_await read_exact(stream, bytes);
         require(std::string_view(bytes.data(), bytes.size()) == "verified", "wrong authenticated payload");
-        co_await stream.shutdown();
+        co_await stream.close_gracefully();
     }
     done.arrive();
 }

@@ -26,7 +26,7 @@ pace::task<void> server(pace::tcp::listener& listener, const pace::tls::config& 
 {
     auto connection = co_await pace::tls::accept(co_await listener.accept(), config);
     co_await pace::write(connection, "Hello over verified TLS!\n");
-    co_await connection.shutdown();
+    co_await connection.close_gracefully();
     done.finish();
 }
 
@@ -53,7 +53,7 @@ pace::task<void> client(
         throw std::runtime_error("TLS payload mismatch");
     }
     // read_some returned authenticated close_notify, not bare TCP EOF.
-    co_await connection.shutdown();
+    co_await connection.close_gracefully();
     std::cout << pace::as_string_view(received);
     done.finish();
 }

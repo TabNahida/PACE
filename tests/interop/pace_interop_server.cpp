@@ -131,7 +131,7 @@ pace::task<void> tls_echo(pace::tcp::listener& listener, const pace::tls::config
                 {
                     co_await stream.write_all(pace::as_bytes(std::string_view(buffer, read)));
                 }
-                co_await stream.shutdown();
+                co_await stream.close_gracefully();
             }
             catch (const std::exception&)
             {

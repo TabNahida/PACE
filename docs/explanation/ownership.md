@@ -73,8 +73,8 @@ than `lambda()`.
   destroy it until every operation on it has completed.
 - Close it on its own context. `close()` cancels its pending operations, which resume with
   `std::errc::operation_canceled`; destroy the object after they have unwound.
-- On every transport, `close()` is abortive and never flushes. For an orderly end use `shutdown()`,
-  `close_gracefully()`, or `finish_write()` followed by draining the peer's data.
+- On every transport, `close()` is abortive and never flushes. For an orderly end use
+  `close_gracefully()`, or `shutdown_write()` (QUIC: `finish_write()`) followed by draining the peer's data.
 - The `io_context` outlives every socket, listener and timer created on it.
 - The teardown order of an application is therefore: stop the context, join the thread that ran it, destroy
   sockets and listeners, destroy the context. `pace::run` and `runtime::run` do the first two for you.

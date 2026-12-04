@@ -91,7 +91,7 @@ pace::task<void> echo_server(
         co_await socket.write_all(pace::as_bytes(std::string_view(bytes.data(), count)));
     }
     require(received == size, "TLS echo received too many bytes");
-    co_await socket.shutdown();
+    co_await socket.close_gracefully();
     require(!socket.is_open(), "TLS shutdown did not close transport");
     done.arrive();
 }
@@ -131,7 +131,7 @@ pace::task<void> echo_client(
         co_await socket.read_some(pace::as_writable_bytes(std::span<char>(&byte, 1))) == 0,
         "close_notify was not EOF"
     );
-    co_await socket.shutdown();
+    co_await socket.close_gracefully();
     done.arrive();
 }
 
@@ -184,7 +184,7 @@ pace::task<void> half_close_server(pace::tcp::listener& listener, const pace::tl
     // The client's close_notify ends its direction; this side can still answer.
     require(co_await read_to_end(socket) == "ping", "TLS half-close request mismatch");
     co_await socket.write_all(pace::as_bytes("pong"));
-    co_await socket.shutdown();
+    co_await socket.close_gracefully();
     done.arrive();
 }
 
@@ -526,7 +526,7 @@ pace::task<void> bounded_shutdown_client(
     bool cancelled = false;
     try
     {
-        co_await socket.shutdown(cancel_shutdown ? 1h : 3ms);
+        co_await socket.close_gracefully(cancel_shutdown ? 1h : 3ms);
     }
     catch (const std::system_error& error)
     {
@@ -734,7 +734,7 @@ pace::task<void> selected_server(
         std::array<char, 1> byte{};
         co_await pace::read_exact(socket, pace::as_writable_bytes(byte));
         co_await socket.write_all(pace::as_bytes(std::string_view(byte.data(), byte.size())));
-        co_await socket.shutdown();
+        co_await socket.close_gracefully();
     }
     else
     {
@@ -813,7 +813,7 @@ pace::task<void> selected_client(
         std::array<char, 1> reply{};
         co_await pace::read_exact(socket, pace::as_writable_bytes(reply));
         require(reply[0] == 'x', "SNI data exchange mismatch");
-        co_await socket.shutdown();
+        co_await socket.close_gracefully();
     }
     done.arrive();
 }
@@ -1308,8 +1308,8 @@ public:
         state_->changed.notify();
     }
 
-    // This adapter uses shutdown for cleanup and relies on close to release the pipe.
-    pace::task<void> shutdown(std::chrono::milliseconds)
+    // This adapter uses close_gracefully for cleanup and relies on close to release the pipe.
+    pace::task<void> close_gracefully(std::chrono::milliseconds)
     requires HasShutdown
     {
         ++state_->shutdown_calls[side_];
@@ -1501,7 +1501,7 @@ pace::task<void> transport_echo_exchange(pace::tls::stream& stream, finished& do
     require(stream.selected_protocol() == "test-echo", "server generic TLS ALPN mismatch");
     const auto bytes = co_await pace::read_exact(stream, transport_payload_size);
     co_await stream.write_all(bytes);
-    co_await stream.shutdown(2s);
+    co_await stream.close_gracefully(2s);
     require(!stream.is_open(), "generic TLS server shutdown did not close the stream");
     done.arrive();
 }
@@ -1531,7 +1531,7 @@ pace::task<void> transport_echo_client(pace::tls::stream stream, finished& done)
         (co_await stream.read_some(pace::as_writable_bytes(tail))) == 0,
         "generic TLS peer did not send close_notify"
     );
-    co_await stream.shutdown(2s);
+    co_await stream.close_gracefully(2s);
     require(!stream.is_open(), "generic TLS client shutdown did not close the stream");
     done.arrive();
 }
@@ -1621,7 +1621,7 @@ pace::task<void> shutdown_memory_client(pace::tls::stream stream, bool& finished
         pace::as_string_view(co_await pace::read_exact(stream, 5)) == "ready",
         "in-memory peer did not complete the handshake"
     );
-    co_await stream.shutdown(5ms);
+    co_await stream.close_gracefully(5ms);
     require(!stream.is_open(), "timed-out in-memory shutdown left the stream open");
     finished = true;
     stream.context().stop();
@@ -1666,7 +1666,7 @@ void simultaneous_memory_shutdown(const transport_contexts& contexts, unsigned l
         {
             co_await pipe->changed.wait();
         }
-        co_await stream.shutdown(100ms);
+        co_await stream.close_gracefully(100ms);
         done.arrive();
     };
     io.spawn(peer(0, contexts.server, {}));

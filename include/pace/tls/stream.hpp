@@ -116,10 +116,10 @@ public:
     task<void> shutdown(std::chrono::milliseconds timeout) override
     {
         if constexpr (requires {
-                          { transport_.shutdown(timeout) } -> std::same_as<task<void>>;
+                          { transport_.close_gracefully(timeout) } -> std::same_as<task<void>>;
                       })
         {
-            co_await transport_.shutdown(timeout);
+            co_await transport_.close_gracefully(timeout);
             close();
         }
         else if constexpr (requires { transport_.finish_write(); })
@@ -310,14 +310,9 @@ public:
     /// Exchange close_notify cooperatively, waiting at most `linger` for the peer's, then close; closes on
     /// cancellation and errors too. Reaching the linger closes normally, without promising peer receipt; a zero
     /// linger sends close_notify without waiting, and a negative one throws std::invalid_argument before anything is
-    /// sent. Requires a completed handshake and no other active operation.
-    task<void> shutdown(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
-
-    /// The same as shutdown(), under the tcp::stream name.
-    task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100))
-    {
-        return shutdown(linger);
-    }
+    /// sent. Requires a completed handshake and no other active operation. A generic transport with
+    /// close_gracefully(std::chrono::milliseconds) is closed that way with the linger left.
+    task<void> close_gracefully(std::chrono::milliseconds linger = std::chrono::milliseconds(100));
 
     /// Leaves TLS at a record boundary without close_notify. Requires a completed handshake, no other operation and
     /// no unread decrypted plaintext. Writes nothing (a KeyUpdate response the peer requested is not sent: no

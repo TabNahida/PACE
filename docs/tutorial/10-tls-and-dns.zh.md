@@ -1,4 +1,4 @@
-<!-- source-hash: 798b5954f308 -->
+<!-- source-hash: 74e64a331bc4 -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -68,7 +68,7 @@ client_config.alpn = {"pace-demo"};
 ```cpp
 auto connection = co_await pace::tls::accept(std::move(accepted_tcp_stream), server_config);
 co_await pace::write(connection, "Hello over verified TLS!\n");
-co_await connection.shutdown();
+co_await connection.close_gracefully();
 ```
 
 在客户端，指明握手必须校验的身份：
@@ -77,7 +77,7 @@ co_await connection.shutdown();
 auto connection = co_await pace::tls::connect(endpoint, "localhost", {.tls = &client_config});
 auto message = co_await pace::read_exact(connection, 25);
 std::cout << pace::as_string_view(message);
-co_await connection.shutdown();
+co_await connection.close_gracefully();
 ```
 
 两个调用都只在握手成功后返回。`pace::read_exact` 和 `pace::write` 在 TLS 流上的用法与 TCP 相同；这里的问候语恰好 25 字节。端点可以是 `127.0.0.1`，而证书按 `localhost` 校验。对于真实主机，把你解析时用的主机名保留为对端名。TLS 用经过认证的关闭通知结束一个流：裸的 TCP 流结束并不代表 TLS 消息成功结束。

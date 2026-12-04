@@ -439,7 +439,7 @@ TEST_CASE("TLS client options bound a verified binary exchange and a stalled han
             auto stream = co_await pace::tls::accept(co_await server.socket.accept(), security);
             auto request = co_await pace::read_exact(stream, payload.size());
             co_await pace::write(stream, std::move(request));
-            co_await stream.shutdown();
+            co_await stream.close_gracefully();
             server.io.stop();
         };
         server.start(echo());

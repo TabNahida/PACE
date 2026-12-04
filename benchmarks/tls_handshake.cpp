@@ -141,7 +141,7 @@ task<void> server(tcp::listener& listener, const settings& config, operation mod
         }
         const std::array ack{std::byte{1}};
         co_await stream.write_all(ack);
-        co_await stream.shutdown(std::chrono::seconds(2));
+        co_await stream.close_gracefully(std::chrono::seconds(2));
     }
 }
 
@@ -180,7 +180,7 @@ task<double> client(io_context& io, tcp::endpoint endpoint, settings& config, op
         {
             elapsed += clock_type::now() - started;
         }
-        co_await stream.shutdown(std::chrono::seconds(2));
+        co_await stream.close_gracefully(std::chrono::seconds(2));
     }
     co_return (mode == operation::bulk ? bulk_size / 1048576. : iterations)
         / std::chrono::duration<double>(elapsed).count();

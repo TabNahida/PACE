@@ -1,4 +1,4 @@
-<!-- source-hash: 0881e60d6910 -->
+<!-- source-hash: 227faed1573a -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -344,8 +344,8 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 握手后，全双工传输允许同时进行一次 `read_some` 和一次 `write_all`。`shutdown_write()` 发送
 `close_notify` 并保留读方向。收到对端的 `close_notify` 后，用非空缓冲区读取会返回零。
 传输提前到达 EOF、协议错误及证书验证失败都会抛出 `std::system_error`，错误码为
-`std::errc::protocol_error`。传输错误与取消保留原有错误码。`shutdown(linger)` 和
-`close_gracefully(linger)` 交换 `close_notify` 后关闭，逗留时间到期也会关闭并返回；为零时发送 `close_notify`
+`std::errc::protocol_error`。传输错误与取消保留原有错误码。`close_gracefully(linger)` 交换 `close_notify`
+后关闭，逗留时间到期也会关闭并返回；为零时发送 `close_notify`
 而不等待，为负数时抛出 `std::invalid_argument`。
 `close()` 取消挂起的操作并立即关闭。所有挂起的操作结束前，请保持流存活且不要移动它。
 `write_all` 完成时，本次调用的全部密文都已交给传输层，流不保留出站缓冲。
@@ -354,7 +354,7 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 
 构造时可传入任意自有的 `byte_stream`。`pre_read`（`std::span<const std::byte>`，构造时复制）是已从该传输读取的 TLS 记录字节。
 要求串行 I/O 的适配器可声明 `supports_concurrent_io() const noexcept` 并返回 false。
-自定义传输可提供 `shutdown(std::chrono::milliseconds)`，在 TLS 关闭后执行清理。
+自定义传输可提供 `close_gracefully(std::chrono::milliseconds)`，在 TLS 关闭后执行清理，参数为剩余的逗留时间。
 使用全双工传输时，`pace::relay` 转发两个方向的数据及 TLS 半关闭。
 
 ### 在记录边界离开 TLS
@@ -410,8 +410,8 @@ HTTPS 代理跳点的信任根。[代理参考](../proxy/README.zh.md)
 
 所有操作均在传输流所属的上下文执行。通过 TCP 或明文 SOCKS5 隧道等待密文时，可以取消读取并重试，数据不会丢失。
 使用其他传输时，如果被取消的读取可能已消费密文，TLS 会关闭流。取消写操作会关闭流，因为 TLS 记录的一部分可能已经发送。同一方向的操作重叠、使用已移出的流或在握手前读写，均会抛出
-`std::logic_error`。握手与完整关闭需要独占访问。`shutdown` 和 `close_gracefully` 默认限时
-100 毫秒。可以使用截止时间限制握手。
+`std::logic_error`。握手与完整关闭需要独占访问。`close_gracefully` 默认限时 100 毫秒。
+可以使用截止时间限制握手。
 
 TLS 协议错误（包括 `shutdown_write` 后继续写入）会使操作失败，可能同时关闭流，并抛出
 `std::system_error`，错误码为 `std::errc::protocol_error`。交给 `parse_client_hello`、`inspect_client_hello` 或

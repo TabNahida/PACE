@@ -266,11 +266,14 @@
   `cancellation_registration` are `[[nodiscard]]` types (discarding one cancels the timer or the registration at
   once), the non-const `result::value()` overloads are marked, and so are the remaining `const` queries of the QUIC
   congestion controllers, path policies and datagram transforms and `crypto::key_exchange::private_key`.
-- Graceful closes take a linger, one rule for every transport: `close_gracefully` on TCP, TLS (and TLS `shutdown`),
-  proxy and WebSocket streams and HTTP/2 connections takes `std::chrono::milliseconds linger = 100ms`, the longest it
+- Graceful closes take a linger, one rule for every transport: `close_gracefully` on TCP, TLS, proxy
+  and WebSocket streams and HTTP/2 connections takes `std::chrono::milliseconds linger = 100ms`, the longest it
   waits for the peer's side of the close; zero closes without waiting and a negative linger throws
   `std::invalid_argument` (it used to mean zero on streams). HTTP/2's two `close_gracefully` overloads are one, and
   `http1::client_options::close_timeout` is `close_linger` (`pool_options::h1_close_linger`).
+  `tls::stream::shutdown(linger)`, which duplicated `close_gracefully(linger)`, is removed; a custom TLS transport's
+  cleanup hook is `close_gracefully(std::chrono::milliseconds)` instead of `shutdown`, so TLS over a `proxy::stream`
+  now closes it gracefully too.
 - Every field of a public aggregate (messages, options, records, results) has a default member initializer, so a
   designated initializer that leaves fields out, such as `http::response{.status = 404}`, no longer warns under
   Clang 19's `-Wmissing-designated-field-initializers`; scalar fields that were left indeterminate are now zero.
