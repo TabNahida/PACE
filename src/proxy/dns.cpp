@@ -22,11 +22,12 @@ task<std::optional<dns::wire::message>> query_udp(
     for (;;)
     {
         const auto reply = co_await session.receive_from();
-        if (reply.target != target || reply.data.size() < 2 || reply.data.compare(0, 2, question.packet, 0, 2) != 0)
+        if (reply.target != target || reply.data.size() < 2
+            || as_string_view(reply.data).compare(0, 2, question.packet, 0, 2) != 0)
         {
             continue;
         }
-        if (auto message = dns::wire::decode_reply(reply.data, question, strict, false))
+        if (auto message = dns::wire::decode_reply(as_string_view(reply.data), question, strict, false))
         {
             co_return message;
         }

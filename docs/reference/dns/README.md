@@ -48,10 +48,10 @@ remaining lifetime of the chain and the reader's cache cap.
 |:--|:--|:--|
 | A, AAAA | `as_address()` | Numeric address string |
 | CNAME, PTR | `as_name()` | Target name string |
-| TXT | `as_txt()` | Vector of binary strings, preserving the segment boundaries |
+| TXT | `as_txt()` | One `std::vector<std::byte>` per character-string, preserving the segment boundaries |
 | MX | `as_mx()` | `mail_exchange` with preference and exchange |
 | SRV | `as_srv()` | `service_location` with priority, weight, port and target |
-| HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered key/value parameters in wire format |
+| HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered key/value parameters; each value is the wire-format `std::vector<std::byte>` |
 
 The accessors borrow the value from the record and return `nullptr` for another record type. Decoded names
 use decimal escapes such as `\046` for dots inside a label. Input also accepts a backslash followed by a
@@ -59,8 +59,8 @@ non-digit, so `www\.test.example` has two labels. With case randomization enable
 wire spelling and restores the original question case in the answer.
 On `service_binding`, `alpn()` returns the advertised protocol IDs and `ipv4hint()` and `ipv6hint()` return
 numeric address strings. These lists are empty when the parameter is absent. `port()` returns an optional
-port, and `ech()` returns an optional view of the binary ECHConfigList including its length prefix. The view
-borrows from the record. In ServiceMode, unknown keys remain available in `parameters`. A malformed parameter in a
+port, and `ech()` returns an optional `std::span<const std::byte>` over the ECHConfigList including its length prefix.
+The view borrows from the record. In ServiceMode, unknown keys remain available in `parameters`. A malformed parameter in a
 requested ServiceMode answer causes a malformed-response error. AliasMode ignores the parameter list. The
 decoder accepts compressed SRV targets and requires uncompressed SVCB and HTTPS targets. [RFC 9460](https://www.rfc-editor.org/rfc/rfc9460),
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)

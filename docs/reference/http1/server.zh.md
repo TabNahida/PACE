@@ -1,4 +1,4 @@
-<!-- source-hash: b6be48f6eafa -->
+<!-- source-hash: 50f35dfc249d -->
 # HTTP/1 服务器
 
 [English](server.md) · [HTTP/1](README.zh.md)
@@ -232,6 +232,8 @@ pace::task<pace::http::server_response> backup(pace::http::request)
 task<void> serve_connection(tcp::stream stream, handler handle, limits bounds = {});
 task<void> serve_connection(tcp::stream stream, handler handle, server_options options);
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
+task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options,
+                            std::span<const std::byte> pre_read);
 // With PACE_HAS_TLS:
 task<void> serve_connection(tls::stream stream, handler handle, limits bounds = {});
 task<void> serve_connection(tls::stream stream, handler handle, server_options options);
@@ -335,4 +337,4 @@ task<void> serve(
 
 ## 代理连接
 
-SOCKS5 共端口监听器可将已接收的套接字和已读前缀交给 `http::serve_connection(socket, handler, options, prefix)`。HTTP 解析器先处理前缀，再读取套接字。 [代理选项](../proxy/README.zh.md)
+SOCKS5 共端口监听器可将已接收的套接字和已读前缀交给 `http::serve_connection(socket, handler, options, prefix)`。前缀是 `std::span<const std::byte>`，调用在返回前复制它。HTTP 解析器先处理前缀，再读取套接字。 [代理选项](../proxy/README.zh.md)

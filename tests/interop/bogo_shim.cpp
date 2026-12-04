@@ -22,7 +22,7 @@ struct options
     bool no_initial_early = false;
     std::optional<bool> resume_early;
     std::string expect_sni;
-    crypto::buffer ech_config;
+    std::vector<std::byte> ech_config;
     unsigned resume_count = 0;
     std::uint16_t port{};
     std::uint64_t id{};
@@ -30,16 +30,16 @@ struct options
     tls::config configuration;
 };
 
-crypto::buffer decode64(std::string input)
+std::vector<std::byte> decode64(std::string input)
 {
     if (input.empty() || input.size() % 4 || input.size() > 131072)
     {
         throw std::invalid_argument("invalid base64 length");
     }
-    crypto::buffer result(input.size());
+    std::vector<std::byte> result(input.size());
     int size = EVP_DecodeBlock(
-        result.data(),
-        reinterpret_cast<const std::uint8_t*>(input.data()),
+        reinterpret_cast<unsigned char*>(result.data()),
+        reinterpret_cast<const unsigned char*>(input.data()),
         static_cast<int>(input.size())
     );
     if (size < 0)
@@ -85,7 +85,7 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
         auto hello = session.start();
         co_await socket.write_all(std::as_bytes(std::span(hello)));
     }
-    const crypto::bytes first(reinterpret_cast<const std::uint8_t*>("hello"), 5);
+    const std::span<const std::byte> first(reinterpret_cast<const std::byte*>("hello"), 5);
     if (!o.server && resuming && o.resume_writes_first)
     {
         auto early = session.write_early(first);
@@ -104,8 +104,8 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
             }
             co_return;
         }
-        auto result = session.receive({reinterpret_cast<const std::uint8_t*>(input.data()), size});
-        auto send = [&](crypto::buffer data) -> task<void>
+        auto result = session.receive({reinterpret_cast<const std::byte*>(input.data()), size});
+        auto send = [&](std::vector<std::byte> data) -> task<void>
         {
             if (!data.empty())
             {
@@ -117,7 +117,7 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
         {
             for (auto& octet : result.early_data)
             {
-                octet ^= 0xff;
+                octet ^= std::byte{0xff};
             }
             co_await send(
                 session.connected() ? session.write(result.early_data) : session.write_early_response(result.early_data)
@@ -149,7 +149,9 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
             }
             if (o.writes_first)
             {
-                co_await send(session.write(crypto::bytes(reinterpret_cast<const std::uint8_t*>("hello"), 5)));
+                co_await send(
+                    session.write(std::span<const std::byte>(reinterpret_cast<const std::byte*>("hello"), 5))
+                );
             }
             if (o.shuts_down)
             {
@@ -158,7 +160,7 @@ task<void> exchange(io_context& io, const options& o, tls::config& cfg, bool res
         }
         for (auto& octet : result.application)
         {
-            octet ^= 0xff;
+            octet ^= std::byte{0xff};
         }
         if (!result.application.empty())
         {
@@ -397,7 +399,7 @@ int main(int argc, char** argv)
             cfg.tickets = std::make_shared<tls::ticket_keys>();
             if (!o.expect_sni.empty())
             {
-                cfg.select_identity = [&](std::string_view sni, crypto::bytes)
+                cfg.select_identity = [&](std::string_view sni, std::span<const std::byte>)
                 {
                     if (sni != o.expect_sni)
                     {

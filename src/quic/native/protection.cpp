@@ -11,18 +11,56 @@ namespace
 {
 using crypto::cipher;
 using crypto::direction;
-constexpr std::array<std::uint8_t, 20> salt1{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
-                                             0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a};
-constexpr std::array<std::uint8_t, 20> salt2{0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93,
-                                             0x81, 0xbe, 0x6e, 0x26, 0x9d, 0xcb, 0xf9, 0xbd, 0x2e, 0xd9};
-constexpr std::array<std::uint8_t, 16>
-    retry_key1{0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e};
-constexpr std::array<std::uint8_t, 12>
-    retry_nonce1{0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb};
-constexpr std::array<std::uint8_t, 16>
-    retry_key2{0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2, 0x60, 0xfb, 0xcb, 0xce, 0xad, 0x7c, 0xcc, 0x92};
-constexpr std::array<std::uint8_t, 12>
-    retry_nonce2{0xd8, 0x69, 0x69, 0xbc, 0x2d, 0x7c, 0x6d, 0x99, 0x90, 0xef, 0xb0, 0x4a};
+constexpr auto salt1 = octets(
+    0x38,
+    0x76,
+    0x2c,
+    0xf7,
+    0xf5,
+    0x59,
+    0x34,
+    0xb3,
+    0x4d,
+    0x17,
+    0x9a,
+    0xe6,
+    0xa4,
+    0xc8,
+    0x0c,
+    0xad,
+    0xcc,
+    0xbb,
+    0x7f,
+    0x0a
+);
+constexpr auto salt2 = octets(
+    0x0d,
+    0xed,
+    0xe3,
+    0xde,
+    0xf7,
+    0x00,
+    0xa6,
+    0xdb,
+    0x81,
+    0x93,
+    0x81,
+    0xbe,
+    0x6e,
+    0x26,
+    0x9d,
+    0xcb,
+    0xf9,
+    0xbd,
+    0x2e,
+    0xd9
+);
+constexpr auto retry_key1 =
+    octets(0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e);
+constexpr auto retry_nonce1 = octets(0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb);
+constexpr auto retry_key2 =
+    octets(0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2, 0x60, 0xfb, 0xcb, 0xce, 0xad, 0x7c, 0xcc, 0x92);
+constexpr auto retry_nonce2 = octets(0xd8, 0x69, 0x69, 0xbc, 0x2d, 0x7c, 0x6d, 0x99, 0x90, 0xef, 0xb0, 0x4a);
 
 crypto::hash digest_for(cipher suite)
 {
@@ -71,17 +109,17 @@ protection protection::initial(std::uint32_t version, bytes destination, bool se
     return {version, cipher::aes_128_gcm, mode, secret, secret};
 }
 
-std::array<std::uint8_t, 12> protection::nonce(std::uint64_t number, std::uint32_t path_id) const
+std::array<std::byte, 12> protection::nonce(std::uint64_t number, std::uint32_t path_id) const
 {
-    std::array<std::uint8_t, 12> result{};
+    std::array<std::byte, 12> result{};
     std::copy(iv_.begin(), iv_.end(), result.begin());
     for (unsigned i = 0; i < 4; ++i)
     {
-        result[3 - i] ^= static_cast<std::uint8_t>(path_id >> (8 * i));
+        result[3 - i] ^= static_cast<std::byte>(path_id >> (8 * i));
     }
     for (std::size_t i = 0; i < 8; ++i)
     {
-        result[11 - i] ^= static_cast<std::uint8_t>(number >> (8 * i));
+        result[11 - i] ^= static_cast<std::byte>(number >> (8 * i));
     }
     return result;
 }
@@ -96,18 +134,13 @@ buffer protection::seal(buffer header, bytes payload, std::uint64_t number, std:
     return header;
 }
 
-void protection::seal(
-    std::span<std::uint8_t> packet,
-    std::size_t header_size,
-    std::uint64_t number,
-    std::uint32_t path_id
-)
+void protection::seal(std::span<std::byte> packet, std::size_t header_size, std::uint64_t number, std::uint32_t path_id)
 {
     if (packet.empty() || number > maximum)
     {
         throw std::logic_error("invalid QUIC packet protection input");
     }
-    const auto width = (packet.front() & 3U) + 1;
+    const auto width = (as_uint(packet.front()) & 3U) + 1;
     if (header_size <= width || header_size > packet.size() || packet.size() - header_size < 20 - width)
     {
         throw std::logic_error("invalid QUIC packet protection input");
@@ -115,7 +148,7 @@ void protection::seal(
     const auto offset = header_size - width;
     aead_.seal(nonce(number, path_id), packet.first(header_size), packet.subspan(header_size));
     const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
-    packet[0] ^= mask[0] & (packet[0] & 128 ? 15 : 31);
+    packet[0] ^= mask[0] & std::byte{(as_uint(packet[0]) & 128U) != 0 ? std::uint8_t{15} : std::uint8_t{31}};
     for (unsigned i = 0; i < width; ++i)
     {
         packet[offset + i] ^= mask[i + 1];
@@ -134,7 +167,9 @@ std::optional<plaintext> protection::open(
         return {};
     }
     const auto mask = hp_.mask(packet.subspan(offset + 4).first<16>());
-    const auto flags = static_cast<std::uint8_t>(packet[0] ^ (mask[0] & (packet[0] & 128 ? 15 : 31)));
+    const auto flags = static_cast<std::uint8_t>(
+        as_uint(packet[0]) ^ (as_uint(mask[0]) & ((as_uint(packet[0]) & 128U) != 0 ? 15U : 31U))
+    );
     const auto width = (flags & 3U) + 1;
     const auto header_size = offset + width;
     const auto body = packet.subspan(header_size);
@@ -145,12 +180,12 @@ std::optional<plaintext> protection::open(
     append(storage, body);
     append(storage, packet.first(header_size));
     auto aad = std::span(storage).subspan(body.size());
-    aad.front() = flags;
+    aad.front() = std::byte{flags};
     std::uint32_t truncated{};
     for (unsigned i = 0; i < width; ++i)
     {
         aad[offset + i] ^= mask[i + 1];
-        truncated = (truncated << 8) | aad[offset + i];
+        truncated = (truncated << 8) | as_uint(aad[offset + i]);
     }
     const auto number = recover_number(expected, truncated, width);
     if (number > maximum || !aead_.open(nonce(number, path_id), aad, std::span(storage).first(body.size())))

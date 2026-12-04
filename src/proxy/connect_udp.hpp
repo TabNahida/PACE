@@ -10,6 +10,13 @@ bool has_connect_udp_upgrade(const http::header_map& headers);
 
 inline constexpr std::size_t udp_payload_limit = 65507;
 
+// A received HTTP Datagram as characters, whatever container carries it.
+template <class Bytes>
+std::string_view datagram_view(const Bytes& bytes) noexcept
+{
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
 inline std::optional<std::string_view> udp_payload(std::string_view datagram)
 {
     const auto context = http::take_varint(datagram);
@@ -60,9 +67,10 @@ struct udp_association::masque_state
         {
             try
             {
-                if (const auto payload = udp_payload(*datagram))
+                if (const auto payload = udp_payload(datagram_view(*datagram)))
                 {
-                    co_return proxy::datagram{target, std::string(*payload)};
+                    const auto bytes = as_bytes(*payload);
+                    co_return proxy::datagram{target, {bytes.begin(), bytes.end()}};
                 }
             }
             catch (const http::capsule_error&)

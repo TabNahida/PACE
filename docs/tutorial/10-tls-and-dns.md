@@ -87,7 +87,7 @@ On the client, name the identity the handshake must verify:
 ```cpp
 auto connection = co_await pace::tls::connect(endpoint, "localhost", {.tls = &client_config});
 auto message = co_await pace::read_exact(connection, 25);
-std::cout << message;
+std::cout << pace::as_string_view(message);
 co_await connection.shutdown();
 ```
 

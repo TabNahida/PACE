@@ -22,6 +22,8 @@
 namespace
 {
 using namespace pace::crypto;
+using bytes = std::span<const std::byte>;
+using buffer = std::vector<std::byte>;
 
 using pace::test::hex;
 
@@ -73,7 +75,7 @@ TEST_CASE("Wycheproof AES-GCM and ChaCha20-Poly1305 with TLS nonce and tag sizes
         else
         {
             CHECK_FALSE(reader.open(nonce, aad, packet));
-            CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == 0; }));
+            CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == std::byte{0}; }));
         }
         ++count;
     }
@@ -82,7 +84,7 @@ TEST_CASE("Wycheproof AES-GCM and ChaCha20-Poly1305 with TLS nonce and tag sizes
 
 TEST_CASE("HKDF derives RFC 5869 and Wycheproof SHA-384 secrets")
 {
-    const auto prk = hkdf_extract(hash::sha256, hex("000102030405060708090a0b0c"), buffer(22, 0x0b));
+    const auto prk = hkdf_extract(hash::sha256, hex("000102030405060708090a0b0c"), buffer(22, std::byte{0x0b}));
     CHECK(std::ranges::equal(prk, hex("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")));
     CHECK(
         std::ranges::equal(
@@ -117,11 +119,11 @@ TEST_CASE("RFC 9001 initial key and AES and ChaCha header protection masks")
     // A reused protector gives every packet the same mask as a fresh one, whatever came before.
     for (auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
     {
-        const buffer key(key_size(algorithm), 0x5a);
+        const buffer key(key_size(algorithm), std::byte{0x5a});
         header_protection reused(algorithm, key);
         for (std::uint8_t i = 0; i < 4; ++i)
         {
-            const buffer packet_sample(16, static_cast<std::uint8_t>(i * 37 + 1));
+            const buffer packet_sample(16, static_cast<std::byte>(i * 37 + 1));
             const auto view = std::span(packet_sample).first<16>();
             CHECK(reused.mask(view) == header_mask(algorithm, key, view));
         }
@@ -149,7 +151,7 @@ TEST_CASE("TLS 1.3 AES-GCM writers rekey and TLS 1.2 reserves an alert record")
     constexpr std::uint64_t limit = std::uint64_t{1} << 24;
     for (auto algorithm : {cipher::aes_128_gcm, cipher::chacha20_poly1305})
     {
-        const buffer secret(32, 1);
+        const buffer secret(32, std::byte{1});
         auto writer = record_protection::tls13(algorithm, direction::encrypt, secret);
         auto reader = record_protection::tls13(algorithm, direction::decrypt, secret);
         CHECK_FALSE(writer.needs_rekey());
@@ -158,23 +160,28 @@ TEST_CASE("TLS 1.3 AES-GCM writers rekey and TLS 1.2 reserves an alert record")
         CHECK(writer.needs_rekey() == (algorithm == cipher::aes_128_gcm));
         record_test_access::advance(writer, limit / 2 - 1);
         record_test_access::advance(reader, limit / 2 - 1);
-        auto record = writer.seal(content_type::application, buffer{1});
+        auto record = writer.seal(content_type::application, pace::test::bytes_of(1));
         // A receiver keeps reading past 2^24 records from a peer that never sends KeyUpdate.
-        CHECK(reader.open(record).payload == buffer{1});
+        CHECK(reader.open(record).payload == pace::test::bytes_of(1));
         if (algorithm == cipher::aes_128_gcm)
         {
-            CHECK_THROWS_AS(writer.seal(content_type::application, buffer{1}), std::logic_error);
+            CHECK_THROWS_AS(writer.seal(content_type::application, pace::test::bytes_of(1)), std::logic_error);
         }
     }
-    auto tls12 = record_protection::tls12(cipher::aes_128_gcm, direction::encrypt, buffer(16, 2), buffer(4, 3));
+    auto tls12 = record_protection::tls12(
+        cipher::aes_128_gcm,
+        direction::encrypt,
+        buffer(16, std::byte{2}),
+        buffer(4, std::byte{3})
+    );
     record_test_access::advance(tls12, tls12_aes_gcm_record_limit - 2);
     CHECK_FALSE(tls12.needs_rekey());
     CHECK(tls12.can_write_before_close(1));
     CHECK_FALSE(tls12.can_write_before_close(2));
-    CHECK_NOTHROW(tls12.seal(content_type::application, buffer{1}));
-    CHECK_THROWS_AS(tls12.seal(content_type::application, buffer{1}), record_key_exhausted);
-    CHECK_NOTHROW(tls12.seal(content_type::alert, buffer{1, 0}));
-    CHECK_THROWS_AS(tls12.seal(content_type::alert, buffer{1, 0}), std::logic_error);
+    CHECK_NOTHROW(tls12.seal(content_type::application, pace::test::bytes_of(1)));
+    CHECK_THROWS_AS(tls12.seal(content_type::application, pace::test::bytes_of(1)), record_key_exhausted);
+    CHECK_NOTHROW(tls12.seal(content_type::alert, pace::test::bytes_of(1, 0)));
+    CHECK_THROWS_AS(tls12.seal(content_type::alert, pace::test::bytes_of(1, 0)), std::logic_error);
 }
 
 TEST_CASE("TLS 1.2 and 1.3 traffic epochs authenticate record boundaries, content and sequence")
@@ -191,19 +198,19 @@ TEST_CASE("TLS 1.2 and 1.3 traffic epochs authenticate record boundaries, conten
                     return record_protection::tls13(
                         algorithm,
                         mode,
-                        buffer(algorithm == cipher::aes_256_gcm ? 48 : 32, 1)
+                        buffer(algorithm == cipher::aes_256_gcm ? 48 : 32, std::byte{1})
                     );
                 }
                 return record_protection::tls12(
                     algorithm,
                     mode,
-                    buffer(key_size(algorithm), 2),
-                    buffer(algorithm == cipher::chacha20_poly1305 ? 12 : 4, 3)
+                    buffer(key_size(algorithm), std::byte{2}),
+                    buffer(algorithm == cipher::chacha20_poly1305 ? 12 : 4, std::byte{3})
                 );
             };
             auto writer = make_epoch(direction::encrypt);
             auto reader = make_epoch(direction::decrypt);
-            for (const auto& message : {buffer{}, buffer{0x42, 0}, buffer(16384, 0x63)})
+            for (const auto& message : {buffer{}, pace::test::bytes_of(0x42, 0), buffer(16384, std::byte{0x63})})
             {
                 auto record = writer.seal(content_type::application, message, tls13 && message.empty() ? 17 : 0);
                 auto result = reader.open(record);
@@ -212,9 +219,9 @@ TEST_CASE("TLS 1.2 and 1.3 traffic epochs authenticate record boundaries, conten
             }
             CHECK_THROWS_AS(writer.seal(content_type::application, buffer(16385)), std::invalid_argument);
             auto record = writer.seal(content_type::alert, hex("0100"));
-            record.back() ^= 1;
+            record.back() ^= std::byte{1};
             CHECK_THROWS_AS(reader.open(record), std::system_error);
-            record.back() ^= 1;
+            record.back() ^= std::byte{1};
             CHECK_THROWS_AS(reader.open(record), std::logic_error);
         }
     }
@@ -262,7 +269,7 @@ TEST_CASE("a TLS key share exports the classical private key that produced its o
         if (curve == group::x25519 || curve == group::x25519_mlkem768)
         {
             REQUIRE(local.size() == 32);
-            const auto derived = x25519_public(std::span<const std::uint8_t, 32>(local.data(), 32));
+            const auto derived = x25519_public(std::span<const std::byte, 32>(local.data(), 32));
             CHECK(std::equal(derived.begin(), derived.end(), offer.end() - 32));
             continue;
         }
@@ -311,7 +318,7 @@ TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
     };
     auto chain = certificates_from_pem(read("localhost-chain.pem"));
     auto key = read("localhost-key.pem");
-    auto key_bytes = bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
+    auto key_bytes = bytes(reinterpret_cast<const std::byte*>(key.data()), key.size());
     credentials server(chain, key_bytes);
     auto message = hex("abcd1234");
     auto sig = server.sign(signature::ecdsa_p256_sha256, message);
@@ -323,9 +330,9 @@ TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
         message,
         delegated.sign(signature::ecdsa_p256_sha256, message)
     ));
-    credentials broken(chain, [](signature, bytes) { return buffer{1}; });
+    credentials broken(chain, [](signature, bytes) { return pace::test::bytes_of(1); });
     CHECK_THROWS(broken.sign(signature::ecdsa_p256_sha256, message));
-    sig.back() ^= 1;
+    sig.back() ^= std::byte{1};
     CHECK_FALSE(verify_signature(chain.front(), signature::ecdsa_p256_sha256, message, sig));
     CHECK_FALSE(server.supports(signature::ecdsa_p384_sha384));
     CHECK_THROWS(credentials(certificates_from_pem(read("a.example.pem")), key_bytes));
@@ -345,11 +352,11 @@ TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
     CHECK_THROWS(trust.verify_server(chain, "localhost", hex("3000")));
     CHECK_NOTHROW(trust.verify_server(chain, "localhost"));
     auto invalid = chain;
-    invalid[1].push_back(0);
+    invalid[1].push_back(std::byte{0});
     CHECK_THROWS(trust.verify_server(invalid, "localhost"));
     CHECK_NOTHROW(trust.verify_server(chain, "localhost"));
     invalid = chain;
-    invalid.front().push_back(0);
+    invalid.front().push_back(std::byte{0});
     CHECK_THROWS(trust.verify_server(invalid, "localhost"));
 }
 
@@ -434,7 +441,7 @@ TEST_CASE("Android CA store drops the roots the user disabled and adds the user'
             const int size = i2d_X509(certificate.get(), nullptr);
             REQUIRE(size > 0);
             buffer der(static_cast<std::size_t>(size));
-            auto* out = der.data();
+            auto* out = reinterpret_cast<unsigned char*>(der.data());
             REQUIRE(i2d_X509(certificate.get(), &out) == size);
             result.push_back(std::move(der));
         }
@@ -472,11 +479,7 @@ TEST_CASE("Platform trust evaluation anchors chains its added roots do not, and 
         REQUIRE(input.good());
         return std::string(std::istreambuf_iterator<char>(input), {});
     };
-    auto bytes_of = [&](const char* name)
-    {
-        auto text = read(name);
-        return buffer(text.begin(), text.end());
-    };
+    auto bytes_of = [&](const char* name) { return pace::test::owned(read(name)); };
     const auto chain = certificates_from_pem(read("localhost-chain.pem"));
     // The test CA is no platform anchor, so the Security framework rejects the chain.
     const auto platform = detail::provider_access::platform_trust_store();
@@ -666,7 +669,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
 TEST_CASE("SHA-2 digests and the TLS 1.2 PRF match published vectors")
 {
     using namespace pace::crypto;
-    const buffer abc{'a', 'b', 'c'};
+    const auto abc = pace::test::bytes_of('a', 'b', 'c');
     CHECK(digest(hash::sha256, abc) == hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     CHECK(
         digest(hash::sha384, abc)
@@ -714,11 +717,7 @@ TEST_CASE("OCSP staples accept a good status and reject revoked or unrelated res
         REQUIRE(input.good());
         return std::string(std::istreambuf_iterator<char>(input), {});
     };
-    auto bytes_of = [&](const char* name)
-    {
-        auto text = read(name);
-        return buffer(text.begin(), text.end());
-    };
+    auto bytes_of = [&](const char* name) { return pace::test::owned(read(name)); };
     auto chain = certificates_from_pem(read("ocsp-localhost-chain.pem"));
     REQUIRE(chain.size() == 2);
     trust_store trust(false);
@@ -740,10 +739,10 @@ TEST_CASE("an encrypted PEM private key loads with its password only")
     };
     auto chain = certificates_from_pem(read("localhost-chain.pem"));
     const auto key = read("localhost-key-encrypted.pem");
-    const buffer encrypted(key.begin(), key.end());
+    const buffer encrypted = pace::test::owned(key);
     credentials unlocked(chain, encrypted, "pace-test-password");
     CHECK(unlocked.supports(signature::ecdsa_p256_sha256));
-    const buffer message{1, 2, 3};
+    const auto message = pace::test::bytes_of(1, 2, 3);
     CHECK(verify_signature(
         chain.front(),
         signature::ecdsa_p256_sha256,

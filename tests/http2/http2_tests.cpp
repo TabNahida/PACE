@@ -1131,7 +1131,7 @@ pace::task<void> tls_driver_client(
                 co_await io.sleep_for(2ms);
                 require(!finished, "TLS write did not block under backpressure");
                 require(staged.try_send(true) == pace::send_status::sent, "release TLS peer to read");
-                require(co_await pace::read_exact(relay, 2) == "ok", "TLS backpressure response");
+                require(pace::as_string_view(co_await pace::read_exact(relay, 2)) == "ok", "TLS backpressure response");
                 co_await group.join();
             }
         );
@@ -1509,7 +1509,7 @@ TEST_CASE("HTTP/2 streaming writer wakes when TCP EOF leaves it without response
                     std::string reply;
                     while (const auto count = co_await socket.read_some(buffer))
                     {
-                        reply.append(pace::as_text(std::span(buffer).first(count)));
+                        reply.append(pace::as_string_view(std::span(buffer).first(count)));
                     }
                     require(
                         reply.find(frame(3, 0, 1, std::string("\0\0\0\x02", 4))) != reply.npos,
@@ -3277,7 +3277,7 @@ TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both
                 {
                     auto tunnel = co_await writer.accept_tunnel();
                     const auto received = co_await pace::read_exact(tunnel, data.size());
-                    require(received == data, "large tunnel upload");
+                    require(pace::as_string_view(received) == data, "large tunnel upload");
                     co_await write(tunnel, received);
                     co_await tunnel.shutdown_write();
                 }
@@ -3295,7 +3295,10 @@ TEST_CASE("established HTTP/2 tunnels can exceed the streamed body limit in both
                     auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
                     co_await write(tunnel, data);
                     co_await tunnel.shutdown_write();
-                    require(co_await pace::read_exact(tunnel, data.size()) == data, "large tunnel download");
+                    require(
+                        pace::as_string_view(co_await pace::read_exact(tunnel, data.size())) == data,
+                        "large tunnel download"
+                    );
                     co_await client.close_gracefully();
                     group.cancel();
                 }

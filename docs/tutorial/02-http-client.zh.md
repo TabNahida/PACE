@@ -1,4 +1,4 @@
-<!-- source-hash: 684730422883 -->
+<!-- source-hash: 51d9e0b24d21 -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -96,13 +96,13 @@ HTTPS 使用系统信任根验证服务器证书，并核对 URL 中的主机名
 TCP 和 UDP 也有同类的直接调用。配合[第 5 章](05-tcp.zh.md)的 TCP 回显服务器：
 
 ```cpp
-auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, "ping", 4);
+auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 配合[第 6 章](06-udp.zh.md)的 UDP 回显服务器：
 
 ```cpp
-auto packet = pace::udp::exchange({"127.0.0.1", 9091}, "hello");
+auto packet = pace::udp::exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 if (packet.truncated)
 {
     throw std::runtime_error("UDP reply truncated");

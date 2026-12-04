@@ -34,7 +34,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     routes.post("/stream", stream_body);
     routes.mount("/", respond);
     pace::fuzz::feed_server(
-        pace::fuzz::as_text(data, size),
+        pace::fuzz::as_string_view(data, size),
         [&](pace::tcp::stream stream) { return pace::http::serve_connection(std::move(stream), routes, bounds); }
     );
     return 0;

@@ -16,7 +16,7 @@ export namespace pace
 {
 using ::pace::address_family;
 using ::pace::as_bytes;
-using ::pace::as_text;
+using ::pace::as_string_view;
 using ::pace::as_writable_bytes;
 using ::pace::byte_stream;
 using ::pace::client_options;

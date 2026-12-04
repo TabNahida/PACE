@@ -16,6 +16,12 @@ using namespace pace;
 using test::require;
 namespace h = pace::http;
 
+std::vector<std::byte> owned(std::string_view text)
+{
+    const auto view = pace::as_bytes(text);
+    return {view.begin(), view.end()};
+}
+
 h::request get(std::string host = {})
 {
     auto request = h::url_calls::get_request();
@@ -46,7 +52,7 @@ task<std::string> read_head(Stream& socket)
     while (!head.ends_with("\r\n\r\n"))
     {
         require(head.size() < 4096, "test HTTP response head limit");
-        head += co_await pace::read_exact(socket, 1);
+        head += pace::as_string_view(co_await pace::read_exact(socket, 1));
     }
     co_return head;
 }
@@ -258,7 +264,10 @@ TEST_CASE("HTTP/1 takeover receives bytes already read with the head")
                     const std::string next = "GET /next HTTP/1.1\r\nHost: local\r\n\r\n";
                     require(next.size() == 35, "test pipelined request length");
                     co_await pace::write(client, "GET /raw HTTP/1.1\r\nHost: local\r\n\r\n" + next);
-                    require(co_await client.read_exact(next.size()) == next, "raw takeover lost pipelined bytes");
+                    require(
+                        pace::as_string_view(co_await client.read_exact(next.size())) == next,
+                        "raw takeover lost pipelined bytes"
+                    );
                     group.cancel();
                 }
             );
@@ -317,7 +326,10 @@ TEST_CASE("reverse proxy relays custom Upgrade and an ordinary refusal")
                                 && head.find("X-Upstream-Hop") == std::string::npos,
                             "custom Upgrade response"
                         );
-                        require(co_await socket.read_exact(4) == "ping", "custom upgrade relay bytes");
+                        require(
+                            pace::as_string_view(co_await socket.read_exact(4)) == "ping",
+                            "custom upgrade relay bytes"
+                        );
                     }
                     {
                         auto socket = co_await tcp::connect(edge.local_endpoint());
@@ -331,7 +343,7 @@ TEST_CASE("reverse proxy relays custom Upgrade and an ordinary refusal")
                             head.starts_with("HTTP/1.1 403") && head.find("X-Reason: policy") != std::string::npos,
                             "refused Upgrade went into tunnel mode"
                         );
-                        require(co_await socket.read_exact(6) == "denied", "refusal body");
+                        require(pace::as_string_view(co_await socket.read_exact(6)) == "denied", "refusal body");
                     }
                     group.cancel();
                 }
@@ -516,7 +528,10 @@ TEST_CASE("HTTP/2 exposes a generic extended CONNECT and half closes its stream"
                     const auto data = co_await pace::read_exact(tunnel, 4);
                     co_await pace::write(tunnel, data);
                     co_await tunnel.shutdown_write();
-                    require(co_await pace::read_exact(tunnel, 4) == "more", "reading after sending END_STREAM");
+                    require(
+                        pace::as_string_view(co_await pace::read_exact(tunnel, 4)) == "more",
+                        "reading after sending END_STREAM"
+                    );
                 }
             );
             co_await with_task_group(
@@ -532,7 +547,10 @@ TEST_CASE("HTTP/2 exposes a generic extended CONNECT and half closes its stream"
                          .connect_protocol = "Echo-Test"}
                     );
                     co_await pace::write(tunnel, "echo");
-                    require(co_await pace::read_exact(tunnel, 4) == "echo", "extended CONNECT data");
+                    require(
+                        pace::as_string_view(co_await pace::read_exact(tunnel, 4)) == "echo",
+                        "extended CONNECT data"
+                    );
                     std::array<std::byte, 1> byte{};
                     require(co_await tunnel.read_some(byte) == 0, "HTTP/2 tunnel did not deliver peer END_STREAM");
                     co_await pace::write(tunnel, "more");
@@ -745,7 +763,7 @@ TEST_CASE("trusted PROXY headers carry client addresses and preserve v2 TLVs thr
                     {
                         require(
                             header->tlvs.size() == 1 && header->tlvs.front().type == 0xea
-                                && header->tlvs.front().value == std::string("ext\0", 4),
+                                && pace::as_string_view(header->tlvs.front().value) == std::string("ext\0", 4),
                             "TLV lost in forwarding"
                         );
                     }
@@ -764,7 +782,7 @@ TEST_CASE("trusted PROXY headers carry client addresses and preserve v2 TLVs thr
                     header announced{
                         .source = tcp::endpoint{"192.0.2.10", 54321},
                         .destination = tcp::endpoint{"198.51.100.2", 443},
-                        .tlvs = {{0xea, std::string("ext\0", 4)}}
+                        .tlvs = {{0xea, owned(std::string_view("ext\0", 4))}}
                     };
                     const auto v2_wire = encode(announced);
                     {
@@ -782,7 +800,7 @@ TEST_CASE("trusted PROXY headers carry client addresses and preserve v2 TLVs thr
                     }
                     {
                         auto stalled = co_await tcp::connect(v2.local_endpoint());
-                        co_await pace::write(stalled, v2_wire.substr(0, 8));
+                        co_await stalled.write_all(std::span(v2_wire).first(8));
                         std::array<std::byte, 1> byte{};
                         auto count = co_await with_deadline(deadline::after(1s), stalled.read_some(byte));
                         require(count == 0, "partial PROXY header did not hit its own deadline");
@@ -811,24 +829,27 @@ TEST_CASE("PROXY parser handles UNSPEC, LOCAL, malformed lengths and bytes after
 {
     using namespace pace::proxy_protocol;
     for (const auto& value :
-         {header{.tlvs = {{0xeb, "opaque"}}},
-          header{.local = true, .local_payload = std::string("a\0b", 3), .local_family = 0x21}})
+         {header{.tlvs = {{0xeb, owned("opaque")}}},
+          header{.local = true, .local_payload = owned(std::string_view("a\0b", 3)), .local_family = 0x21}})
     {
         const auto wire = encode(value);
         for (std::size_t prefix = 0; prefix < wire.size(); ++prefix)
         {
-            CHECK_FALSE(parse(std::string_view(wire).substr(0, prefix)));
+            CHECK_FALSE(parse(std::span(wire).first(prefix)));
         }
-        const auto parsed = parse(wire + "application");
+        auto extended = wire;
+        const auto application = pace::as_bytes("application");
+        extended.insert(extended.end(), application.begin(), application.end());
+        const auto parsed = parse(extended);
         REQUIRE(parsed);
         CHECK(parsed->consumed == wire.size());
         CHECK_FALSE(parsed->value.source);
         CHECK(encode(parsed->value) == wire);
         CHECK_THROWS_AS(parse(wire, wire.size() - 1), std::invalid_argument);
     }
-    CHECK_THROWS_AS(parse("PROXY TCP4 192.0.2.1 192.0.2.2 65536 3\r\n"), std::invalid_argument);
-    CHECK_THROWS_AS(parse("PROXY UNKNOWN\n"), std::invalid_argument);
-    CHECK_FALSE(parse("PROXY UNKNOWN extra\r\n")->value.source);
+    CHECK_THROWS_AS(parse(pace::as_bytes("PROXY TCP4 192.0.2.1 192.0.2.2 65536 3\r\n")), std::invalid_argument);
+    CHECK_THROWS_AS(parse(pace::as_bytes("PROXY UNKNOWN\n")), std::invalid_argument);
+    CHECK_FALSE(parse(pace::as_bytes("PROXY UNKNOWN extra\r\n"))->value.source);
 }
 
 #if defined(PACE_HAS_PROXY) && defined(PACE_HAS_HTTP_CLIENT)
@@ -1135,7 +1156,7 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
                 const auto metadata = upstream.proxy_header();
                 require(
                     upstream.remote_endpoint().address == "192.0.2.20" && metadata && metadata->tlvs.size() == 1
-                        && metadata->tlvs.front().value == "test",
+                        && pace::as_string_view(metadata->tlvs.front().value) == "test",
                     "SOCKS outbound PROXY metadata"
                 );
                 co_await pace::write(upstream, "origin");
@@ -1149,7 +1170,7 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
                     const header metadata{
                         .source = tcp::endpoint{"192.0.2.20", 49152},
                         .destination = socks.local_endpoint(),
-                        .tlvs = {{0xea, "test"}}
+                        .tlvs = {{0xea, {pace::as_bytes("test").begin(), pace::as_bytes("test").end()}}}
                     };
                     co_await pace::write(socket, encode(metadata));
                     proxy::stream client(std::move(socket));
@@ -1157,7 +1178,7 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
                     (void)co_await auth.negotiate(client, proxy::side::client, {}, proxy::command::connect);
                     (void)co_await proxy::request_command(client, proxy::command::connect, {peer.address, peer.port});
                     require(
-                        co_await pace::read_exact(client, 6) == "origin",
+                        pace::as_string_view(co_await pace::read_exact(client, 6)) == "origin",
                         "SOCKS CONNECT through PROXY listener failed"
                     );
                     group.cancel();
@@ -1224,11 +1245,17 @@ TEST_CASE("reverse proxy releases the request slot and gives upgraded tunnels in
                     {
                         co_await io.sleep_for(55ms);
                         co_await pace::write(first, "ping");
-                        require(co_await first.read_exact(4) == "ping", "request deadline closed an active tunnel");
+                        require(
+                            pace::as_string_view(co_await first.read_exact(4)) == "ping",
+                            "request deadline closed an active tunnel"
+                        );
                     }
                     co_await io.sleep_for(1100ms);
                     co_await pace::write(first, "pong");
-                    require(co_await first.read_exact(4) == "pong", "pool idle timeout closed a quiet tunnel");
+                    require(
+                        pace::as_string_view(co_await first.read_exact(4)) == "pong",
+                        "pool idle timeout closed a quiet tunnel"
+                    );
                     std::array<std::byte, 1> byte{};
                     require(
                         co_await with_deadline(deadline::after(3s), first.read_some(byte)) == 0,
@@ -1242,7 +1269,10 @@ TEST_CASE("reverse proxy releases the request slot and gives upgraded tunnels in
                     );
                     require((co_await read_head(total)).starts_with("HTTP/1.1 101"), "total limit upgrade failed");
                     co_await pace::write(total, "test");
-                    require(co_await total.read_exact(4) == "test", "tunnel closed before its total limit");
+                    require(
+                        pace::as_string_view(co_await total.read_exact(4)) == "test",
+                        "tunnel closed before its total limit"
+                    );
                     require(
                         co_await with_deadline(deadline::after(1s), total.read_some(byte)) == 0,
                         "tunnel total limit did not close the relay"
@@ -1341,12 +1371,18 @@ TEST_CASE("classic CONNECT uses the default virtual host or TLS SNI on HTTP/1 an
                 co_await pace::write(socket, request);
                 const auto head = co_await read_head(socket);
                 require(head.starts_with("HTTP/1.1 200"), "classic HTTP/1 CONNECT rejected");
-                require(co_await pace::read_exact(socket, expected.size()) == expected, "wrong HTTP/1 virtual host");
+                require(
+                    pace::as_string_view(co_await pace::read_exact(socket, expected.size())) == expected,
+                    "wrong HTTP/1 virtual host"
+                );
             };
             auto http2_connect = [](http2::connection& client, std::string_view expected) -> task<void>
             {
                 auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
-                require(co_await pace::read_exact(tunnel, expected.size()) == expected, "wrong HTTP/2 virtual host");
+                require(
+                    pace::as_string_view(co_await pace::read_exact(tunnel, expected.size())) == expected,
+                    "wrong HTTP/2 virtual host"
+                );
                 co_await tunnel.shutdown_write();
                 co_await client.close_gracefully();
             };
@@ -1475,7 +1511,10 @@ TEST_CASE("an incomplete PROXY header does not delay another accept")
                     const auto validate = [&]() -> task<void>
                     {
                         require((co_await read_head(next)).starts_with("HTTP/1.1 200"), "second peer not served");
-                        require(co_await next.read_exact(6) == "second", "PROXY reader consumed request data");
+                        require(
+                            pace::as_string_view(co_await next.read_exact(6)) == "second",
+                            "PROXY reader consumed request data"
+                        );
                     };
                     co_await with_deadline(deadline::after(500ms), validate());
                     group.cancel();
@@ -1579,7 +1618,7 @@ TEST_CASE("proxied HTTP/1 retires idle EOF and retries an idempotent exchange on
                     if (accepted == 3)
                     {
                         require(head.starts_with("POST / HTTP/1.1"), "POST did not get a fresh connection");
-                        require(co_await pace::read_exact(stream, 4) == "body", "POST body");
+                        require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "body", "POST body");
                     }
                     co_await pace::write(
                         stream,

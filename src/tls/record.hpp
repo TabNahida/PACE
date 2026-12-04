@@ -41,14 +41,14 @@ enum class content_type : std::uint8_t
 struct plaintext_record
 {
     content_type type;
-    crypto::buffer payload;
+    std::vector<std::byte> payload;
 };
 
 crypto::secret_buffer expand_label(
     crypto::hash algorithm,
-    crypto::bytes secret,
+    std::span<const std::byte> secret,
     std::string_view label,
-    crypto::bytes context,
+    std::span<const std::byte> context,
     std::size_t length
 );
 
@@ -60,15 +60,19 @@ public:
     static record_protection tls12(
         crypto::cipher algorithm,
         crypto::direction direction,
-        crypto::bytes key,
-        crypto::bytes iv
+        std::span<const std::byte> key,
+        std::span<const std::byte> iv
     );
-    static record_protection tls13(crypto::cipher algorithm, crypto::direction direction, crypto::bytes traffic_secret);
+    static record_protection tls13(
+        crypto::cipher algorithm,
+        crypto::direction direction,
+        std::span<const std::byte> traffic_secret
+    );
     ~record_protection();
     record_protection(record_protection&&) noexcept = default;
 
-    crypto::buffer seal(content_type type, crypto::bytes plaintext, std::size_t padding = 0);
-    plaintext_record open(crypto::bytes record);
+    std::vector<std::byte> seal(content_type type, std::span<const std::byte> plaintext, std::size_t padding = 0);
+    plaintext_record open(std::span<const std::byte> record);
     /// True once a TLS 1.3 AES-GCM write epoch is halfway to its confidentiality limit: send KeyUpdate.
     [[nodiscard]] bool needs_rekey() const noexcept;
     [[nodiscard]] bool can_write_before_close(std::size_t records) const noexcept;
@@ -78,15 +82,15 @@ private:
         record_version version,
         crypto::cipher algorithm,
         crypto::direction direction,
-        crypto::bytes key,
-        crypto::bytes iv
+        std::span<const std::byte> key,
+        std::span<const std::byte> iv
     );
     void check_epoch(crypto::direction direction) const;
     friend struct record_test_access;
     record_version version_;
     crypto::direction direction_;
     crypto::aead aead_;
-    std::array<std::uint8_t, 12> iv_{};
+    std::array<std::byte, 12> iv_{};
     bool explicit_nonce_;
     bool failed_ = false;
     std::uint64_t sequence_ = 0;

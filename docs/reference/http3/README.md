@@ -354,7 +354,8 @@ Set `.proxy = &chain` in the URL client limits to carry QUIC packets through SOC
 CONNECT-UDP. The tunnel must carry at least 1,200 bytes of UDP payload in each direction. [Proxy options](../proxy/README.md)
 
 `connection::open_datagrams(request)` opens an extended CONNECT that carries RFC 9297 HTTP Datagrams.
-Use `body_writer::accept_datagrams()` in the streaming handler. Both HTTP/3 engines negotiate
+Use `body_writer::accept_datagrams()` in the streaming handler. `datagram_tunnel::send(bytes)` takes a `std::span<const std::byte>`; `receive()` returns the next datagram as an
+owned `std::vector<std::byte>`, or `std::nullopt` at the end of the tunnel. Both HTTP/3 engines negotiate
 `SETTINGS_H3_DATAGRAM` with the peer when the QUIC transport supports DATAGRAM. Set
 `limits::enable_datagrams = false` to use capsules. Both sides can receive DATAGRAM capsules on the stream.
 `max_payload_size()` accounts for the Quarter Stream ID on QUIC DATAGRAM. Capsule parsing starts after

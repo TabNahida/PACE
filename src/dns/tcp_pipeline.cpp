@@ -99,7 +99,7 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
                     continue;
                 }
                 auto& request = *it->second;
-                auto reply = wire::decode_reply(packet, request.question, request.strict, false);
+                auto reply = wire::decode_reply(as_string_view(packet), request.question, request.strict, false);
                 if (!reply || (reply->flags & 0x0200))
                 {
                     request.failure = std::make_exception_ptr(std::system_error(10, error_category()));

@@ -66,15 +66,20 @@ std::string pem(const std::string& path)
     return {std::istreambuf_iterator<char>(input), {}};
 }
 
-unsigned u16(const crypto::buffer& b, std::size_t i)
+unsigned octet(const std::vector<std::byte>& b, std::size_t i)
 {
-    return (b.at(i) << 8) | b.at(i + 1);
+    return std::to_integer<unsigned>(b.at(i));
 }
 
-void check_server_hello(const crypto::buffer& flight, crypto::group group)
+unsigned u16(const std::vector<std::byte>& b, std::size_t i)
 {
-    require(flight.at(0) == 22 && flight.at(5) == 2);
-    std::size_t p = 44 + flight.at(43);
+    return (octet(b, i) << 8) | octet(b, i + 1);
+}
+
+void check_server_hello(const std::vector<std::byte>& flight, crypto::group group)
+{
+    require(octet(flight, 0) == 22 && octet(flight, 5) == 2);
+    std::size_t p = 44 + octet(flight, 43);
     require(u16(flight, p) == 0x1301);
     p += 3;
     const auto end = p + 2 + u16(flight, p);
@@ -115,14 +120,14 @@ struct pair_config
         auto key = pem("tests/certs/" + name + "-key.pem");
         sc.identity = std::make_shared<crypto::credentials>(
             crypto::certificates_from_pem(pem("tests/certs/" + name + ".pem")),
-            crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(key.data()), key.size())
         );
         cc.version = sc.version = tls::protocol_version::tls13;
         cc.key_exchange_group = sc.key_exchange_group = group;
         cc.tls13_cipher = sc.tls13_cipher = crypto::cipher::aes_128_gcm;
     }
 
-    phases once(crypto::buffer* first_hello = nullptr) const
+    phases once(std::vector<std::byte>* first_hello = nullptr) const
     {
         auto start = clock_type::now();
         clock_type::time_point hello_done, server_done, client_done;
@@ -179,7 +184,7 @@ int main(int argc, char** argv)
         alternate.emplace(selected, "a.example");
     }
     auto peer = [&](int i) -> const pair_config& { return alternate && i % 2 ? *alternate : pair; };
-    crypto::buffer hello;
+    std::vector<std::byte> hello;
     pair.once(&hello);
     for (int i = 1; i < 20; ++i)
     {

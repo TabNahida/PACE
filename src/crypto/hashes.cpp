@@ -1,4 +1,5 @@
 #include <pace/crypto/provider.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
 #include "crypto/update_context.hpp"
@@ -23,6 +24,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 using openssl::check;
@@ -48,9 +53,9 @@ void require_initialized(bool ready)
 }
 
 template <std::size_t output_size>
-std::array<std::uint8_t, output_size> fixed(bytes value)
+std::array<std::byte, output_size> fixed(bytes value)
 {
-    std::array<std::uint8_t, output_size> result{};
+    std::array<std::byte, output_size> result{};
     std::copy_n(value.begin(), output_size, result.begin());
     return result;
 }
@@ -77,7 +82,7 @@ secret_buffer expand_hmac(NewMac new_mac, std::size_t hash_length, bytes info, s
     secret_buffer previous;
     for (std::size_t offset = 0; offset < size; offset += hash_length)
     {
-        const auto counter = static_cast<std::uint8_t>(offset / hash_length + 1);
+        const auto counter = static_cast<std::byte>(offset / hash_length + 1);
         auto mac = new_mac();
         mac.update(previous);
         mac.update(info);
@@ -100,16 +105,16 @@ bool verify_tag(bytes computed, bytes tag, std::size_t tag_size)
 }
 
 template <std::size_t output_size>
-std::array<std::uint8_t, output_size> blake2s_mac(bytes key, bytes message)
+std::array<std::byte, output_size> blake2s_mac(bytes key, bytes message)
 {
     if (key.empty() || key.size() > 32)
     {
         throw std::invalid_argument("BLAKE2s MAC requires a key of 1 to 32 bytes");
     }
-    std::array<std::uint8_t, output_size> output{};
+    std::array<std::byte, output_size> output{};
 #ifdef OPENSSL_IS_AWSLC
     blake2s_state state{};
-    const cleanse guard({reinterpret_cast<std::uint8_t*>(&state), sizeof(state)});
+    const cleanse guard({reinterpret_cast<std::byte*>(&state), sizeof(state)});
     check(blake2s_init_key(&state, output_size, key.data(), key.size()) == 0);
     check(blake2s_update(&state, data(message), message.size()) == 0);
     check(blake2s_final(&state, output.data(), output.size()) == 0);
@@ -125,9 +130,9 @@ std::array<std::uint8_t, output_size> blake2s_mac(bytes key, bytes message)
     check(ctx != nullptr);
     std::size_t size = output_size;
     const OSSL_PARAM params[] = {OSSL_PARAM_construct_size_t(OSSL_MAC_PARAM_SIZE, &size), OSSL_PARAM_construct_end()};
-    check(EVP_MAC_init(ctx.get(), key.data(), key.size(), params));
+    check(EVP_MAC_init(ctx.get(), raw(key.data()), key.size(), params));
     check(EVP_MAC_update(ctx.get(), data(message), message.size()));
-    check(EVP_MAC_final(ctx.get(), output.data(), &size, output.size()));
+    check(EVP_MAC_final(ctx.get(), raw(output.data()), &size, output.size()));
     check(size == output_size);
 #endif
     return output;
@@ -190,7 +195,7 @@ struct hash_context::implementation
             {
                 if constexpr (!std::is_same_v<State, openssl::digest_ptr>)
                 {
-                    erase({reinterpret_cast<std::uint8_t*>(&value), sizeof(value)});
+                    erase({reinterpret_cast<std::byte*>(&value), sizeof(value)});
                 }
             },
             state
@@ -270,7 +275,7 @@ Output hash_context::finish_as()
     if (auto* ctx = std::get_if<openssl::digest_ptr>(&state->state))
     {
         unsigned int written{};
-        check(EVP_DigestFinal_ex(ctx->get(), output.data(), &written));
+        check(EVP_DigestFinal_ex(ctx->get(), raw(output.data()), &written));
         check(written == state->size);
         return output;
     }
@@ -281,12 +286,12 @@ Output hash_context::finish_as()
     }
     else if (auto* b2b = std::get_if<BLAKE2B_CTX>(&state->state))
     {
-        BLAKE2B256_Final(output.data(), b2b);
+        BLAKE2B256_Final(raw(output.data()), b2b);
     }
     else
 #endif
     {
-        blake3_hasher_finalize(&std::get<blake3_hasher>(state->state), output.data(), output.size());
+        blake3_hasher_finalize(&std::get<blake3_hasher>(state->state), raw(output.data()), output.size());
     }
     return output;
 }
@@ -306,7 +311,7 @@ struct hmac_context::implementation
         : inner(new_digest())
         , outer(new_digest())
     {
-        std::array<std::uint8_t, 128> storage{};
+        std::array<std::byte, 128> storage{};
         const cleanse guard(storage);
         const auto pad = std::span(storage).first(size);
         if (key.size() > size)
@@ -323,12 +328,12 @@ struct hmac_context::implementation
         }
         for (auto& byte : pad)
         {
-            byte ^= 0x36;
+            byte ^= std::byte{0x36};
         }
         inner.update(pad);
         for (auto& byte : pad)
         {
-            byte ^= 0x36 ^ 0x5c;
+            byte ^= std::byte{0x36 ^ 0x5c};
         }
         outer.update(pad);
     }
@@ -388,7 +393,9 @@ buffer digest(hash algorithm, bytes message)
     {
         buffer result(hash_size(algorithm));
         unsigned int size{};
-        check(EVP_Digest(data(message), message.size(), result.data(), &size, openssl::sha_md(algorithm), nullptr));
+        check(
+            EVP_Digest(data(message), message.size(), raw(result.data()), &size, openssl::sha_md(algorithm), nullptr)
+        );
         return result;
     }
     hash_context context(algorithm);
@@ -409,7 +416,7 @@ secret_buffer hmac(hash algorithm, bytes key, bytes message)
                 length(key.size()),
                 data(message),
                 message.size(),
-                result.data(),
+                raw(result.data()),
                 &size
             )
             != nullptr
@@ -442,7 +449,7 @@ secret_buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t 
     }
 #ifdef OPENSSL_IS_AWSLC
     check(HKDF_expand(
-        result.data(),
+        raw(result.data()),
         size,
         openssl::sha_md(algorithm),
         data(secret),
@@ -470,17 +477,17 @@ secret_buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t 
         OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<unsigned char*>(data(info)), info.size()),
         OSSL_PARAM_construct_end()
     };
-    check(EVP_KDF_derive(ctx.get(), result.data(), size, params));
+    check(EVP_KDF_derive(ctx.get(), raw(result.data()), size, params));
 #endif
     return result;
 }
 
-std::array<std::uint8_t, 16> blake2s_mac_128(bytes key, bytes message)
+std::array<std::byte, 16> blake2s_mac_128(bytes key, bytes message)
 {
     return blake2s_mac<16>(key, message);
 }
 
-std::array<std::uint8_t, 32> blake2s_mac_256(bytes key, bytes message)
+std::array<std::byte, 32> blake2s_mac_256(bytes key, bytes message)
 {
     return blake2s_mac<32>(key, message);
 }
@@ -489,10 +496,10 @@ secret_buffer blake3_derive_key(std::string_view context, bytes material, std::s
 {
     secret_buffer result(size);
     blake3_hasher hasher{};
-    const cleanse guard({reinterpret_cast<std::uint8_t*>(&hasher), sizeof(hasher)});
+    const cleanse guard({reinterpret_cast<std::byte*>(&hasher), sizeof(hasher)});
     blake3_hasher_init_derive_key_raw(&hasher, context.data(), context.size());
     blake3_hasher_update(&hasher, data(material), material.size());
-    blake3_hasher_finalize(&hasher, result.data(), result.size());
+    blake3_hasher_finalize(&hasher, raw(result.data()), result.size());
     return result;
 }
 
@@ -526,7 +533,7 @@ hmac_context legacy::new_hmac_sha1(bytes key)
     return hmac_context(key);
 }
 
-std::array<std::uint8_t, 20> legacy::sha1(bytes message)
+std::array<std::byte, 20> legacy::sha1(bytes message)
 {
     auto context = new_sha1();
     context.update(message);
@@ -535,7 +542,7 @@ std::array<std::uint8_t, 20> legacy::sha1(bytes message)
     return fixed<20>(output);
 }
 
-std::array<std::uint8_t, 16> legacy::md5(bytes message)
+std::array<std::byte, 16> legacy::md5(bytes message)
 {
     auto context = new_md5();
     context.update(message);
@@ -544,7 +551,7 @@ std::array<std::uint8_t, 16> legacy::md5(bytes message)
     return fixed<16>(output);
 }
 
-std::array<std::uint8_t, 20> legacy::hmac_sha1(bytes key, bytes message)
+std::array<std::byte, 20> legacy::hmac_sha1(bytes key, bytes message)
 {
     auto context = new_hmac_sha1(key);
     context.update(message);
@@ -588,7 +595,7 @@ secret_buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t
                salt_size,
                static_cast<int>(iterations),
                output_size,
-               output.data()
+               raw(output.data())
            ) != 1)
     {
         throw std::runtime_error("PBKDF2 failed");

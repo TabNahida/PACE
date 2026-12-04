@@ -191,7 +191,7 @@ bool connection_state::probe_path(path_validation& p, std::uint32_t id, bytes re
     path_validation::probe probe{};
     probe.sent = clock::now();
     crypto::random_bytes(probe.token);
-    buffer challenge{0x1a};
+    auto challenge = buffer_of(0x1a);
     wire::append(challenge, probe.token);
     wire::append(challenge, response);
     const auto size = send_probe({p.socket, p.peer, 0, id}, challenge);
@@ -208,7 +208,7 @@ void connection_state::path_frame(path_view route, const wire::frame& frame)
 {
     if (frame.type == 0x1a)
     {
-        buffer response{0x1b};
+        auto response = buffer_of(0x1b);
         wire::append(response, frame.data);
         // Validate both directions on a new tuple in the same datagram when credit permits.
         if (candidate && candidate->matches(route) && probe_path(*candidate, 0, response))
@@ -384,7 +384,7 @@ void connection_state::activate_path()
     }
     if (server())
     {
-        buffer frame{7};
+        auto frame = buffer_of(7);
         wire::vector(frame, owner->new_token(peer, version));
         enqueue(kind::application, std::move(frame));
     }
@@ -451,7 +451,7 @@ std::vector<udp::endpoint> connection::preferred_addresses() const
         auto add = [&](int family, const auto& bytes, std::uint16_t port)
         {
             std::array<char, INET6_ADDRSTRLEN> text{};
-            if (port && std::ranges::any_of(bytes, [](auto b) { return b != 0; })
+            if (port && std::ranges::any_of(bytes, [](auto b) { return b != std::byte{0}; })
                 && ::inet_ntop(family, bytes.data(), text.data(), text.size()))
             {
                 addresses.push_back(canonical({text.data(), port}));

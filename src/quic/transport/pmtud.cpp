@@ -212,7 +212,7 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
     const auto number = application_space(id).next;
     const auto cid_size = id ? paths.at(id).peer_ids.begin()->second.id.size() : destination.size();
     buffer payload(mtu.target - (1 + cid_size + 4 + 16));
-    payload.front() = 1; // PING followed by PADDING. Never carry retransmittable data in a probe.
+    payload.front() = std::byte{1}; // PING followed by PADDING. Never carry retransmittable data in a probe.
     if (!send_on<tracing>(id, payload, {}, packet_probe::mtu))
     {
         mtu.due = now + std::chrono::seconds(1);

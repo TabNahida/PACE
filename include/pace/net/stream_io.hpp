@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace pace
 {
@@ -31,13 +32,20 @@ concept byte_stream =
         { owner.context() } noexcept -> std::same_as<io_context&>;
     };
 
-/// Writes every byte of `bytes` with `stream.write_all`; the task owns the string across suspension, so it may be
+/// Writes every byte of `text` with `stream.write_all`; the task owns the string across suspension, so it may be
 /// stored or spawned. The stream is borrowed and must stay alive, unmoved and on its owning context until the task
 /// completes. Exceptions from write_all propagate. Counts as one write operation on the stream.
 template <byte_stream Stream>
-task<void> write(Stream& stream, std::string bytes)
+task<void> write(Stream& stream, std::string text)
 {
-    co_await stream.write_all(as_bytes(bytes));
+    co_await stream.write_all(as_bytes(text));
+}
+
+/// As above, for binary data: the task owns `bytes` across suspension.
+template <byte_stream Stream>
+task<void> write(Stream& stream, std::vector<std::byte> bytes)
+{
+    co_await stream.write_all(bytes);
 }
 
 /// Fills exactly `bytes` without consuming the following bytes. Throws std::system_error(connection_reset) on end
@@ -60,18 +68,22 @@ task<void> read_exact(Stream& stream, std::span<std::byte> bytes)
     }
 }
 
-/// Returns an owned string of exactly `size` bytes read from `stream`.
+/// Returns exactly `size` bytes read from `stream`, owned by the result.
 /// Throws std::length_error before allocating or reading when `size > maximum`, and
 /// std::system_error(connection_reset) on early EOF.
 template <byte_stream Stream>
-task<std::string> read_exact(Stream& stream, std::size_t size, std::size_t maximum = std::size_t{1024} * 1024)
+task<std::vector<std::byte>> read_exact(
+    Stream& stream,
+    std::size_t size,
+    std::size_t maximum = std::size_t{1024} * 1024
+)
 {
     if (size > maximum)
     {
         throw std::length_error("read_exact exceeds maximum");
     }
-    std::string bytes(size, '\0');
-    co_await read_exact(stream, as_writable_bytes(bytes));
+    std::vector<std::byte> bytes(size);
+    co_await read_exact(stream, std::span<std::byte>(bytes));
     co_return bytes;
 }
 } // namespace pace

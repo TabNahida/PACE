@@ -1,4 +1,5 @@
 #include <pace/crypto/ed25519.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/openssl.hpp"
 
 #include <algorithm>
@@ -7,6 +8,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 using key_ptr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
@@ -112,7 +117,7 @@ private:
     std::array<BIGNUM*, 9> scratch_{};
 };
 
-bool prime_order_key(std::span<const std::uint8_t, 32> encoded)
+bool prime_order_key(std::span<const std::byte, 32> encoded)
 {
     static const edwards_parameters params;
     const auto* prime = params.prime.get();
@@ -133,10 +138,10 @@ bool prime_order_key(std::span<const std::uint8_t, 32> encoded)
     auto* check_square = BN_CTX_get(ctx);
     openssl::check(check_square != nullptr);
 
-    std::array<std::uint8_t, 32> big_endian{};
+    std::array<std::byte, 32> big_endian{};
     std::ranges::reverse_copy(encoded, big_endian.begin());
-    big_endian.front() &= 0x7f;
-    openssl::check(BN_bin2bn(big_endian.data(), static_cast<int>(big_endian.size()), point.y) != nullptr);
+    big_endian.front() &= std::byte{0x7f};
+    openssl::check(BN_bin2bn(raw(big_endian.data()), static_cast<int>(big_endian.size()), point.y) != nullptr);
     if (BN_cmp(point.y, prime) >= 0)
     {
         return false;
@@ -185,49 +190,49 @@ bool prime_order_key(std::span<const std::uint8_t, 32> encoded)
     return !BN_is_zero(multiple.z) && BN_is_zero(multiple.x) && BN_cmp(multiple.y, multiple.z) == 0;
 }
 
-key_ptr seed_key(std::span<const std::uint8_t, 32> seed)
+key_ptr seed_key(std::span<const std::byte, 32> seed)
 {
-    key_ptr key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, seed.data(), seed.size()), EVP_PKEY_free);
+    key_ptr key(EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, raw(seed.data()), seed.size()), EVP_PKEY_free);
     openssl::check(key != nullptr);
     return key;
 }
 } // namespace
 
-std::array<std::uint8_t, 32> ed25519_public(std::span<const std::uint8_t, 32> seed)
+std::array<std::byte, 32> ed25519_public(std::span<const std::byte, 32> seed)
 {
     auto key = seed_key(seed);
-    std::array<std::uint8_t, 32> output{};
+    std::array<std::byte, 32> output{};
     auto size = output.size();
-    openssl::check(EVP_PKEY_get_raw_public_key(key.get(), output.data(), &size));
+    openssl::check(EVP_PKEY_get_raw_public_key(key.get(), raw(output.data()), &size));
     openssl::check(size == output.size());
     return output;
 }
 
-std::array<std::uint8_t, 64> ed25519_sign(std::span<const std::uint8_t, 32> seed, bytes message)
+std::array<std::byte, 64> ed25519_sign(std::span<const std::byte, 32> seed, bytes message)
 {
     auto key = seed_key(seed);
     auto ctx = openssl::new_digest();
     openssl::check(EVP_DigestSignInit(ctx.get(), nullptr, nullptr, nullptr, key.get()));
-    std::array<std::uint8_t, 64> output{};
+    std::array<std::byte, 64> output{};
     auto size = output.size();
-    openssl::check(EVP_DigestSign(ctx.get(), output.data(), &size, openssl::data(message), message.size()));
+    openssl::check(EVP_DigestSign(ctx.get(), raw(output.data()), &size, openssl::data(message), message.size()));
     openssl::check(size == output.size());
     return output;
 }
 
-bool ed25519_verify(std::span<const std::uint8_t, 32> public_key, bytes message, bytes proof)
+bool ed25519_verify(std::span<const std::byte, 32> public_key, bytes message, bytes proof)
 {
     if (proof.size() != 64 || !prime_order_key(public_key))
     {
         return false;
     }
     const key_ptr key(
-        EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, public_key.data(), public_key.size()),
+        EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, raw(public_key.data()), public_key.size()),
         EVP_PKEY_free
     );
     openssl::check(key != nullptr);
     auto ctx = openssl::new_digest();
     openssl::check(EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()));
-    return EVP_DigestVerify(ctx.get(), proof.data(), proof.size(), openssl::data(message), message.size()) == 1;
+    return EVP_DigestVerify(ctx.get(), raw(proof.data()), proof.size(), openssl::data(message), message.size()) == 1;
 }
 } // namespace pace::crypto

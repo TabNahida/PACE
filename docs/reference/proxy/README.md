@@ -69,8 +69,8 @@ Use `chain.append(url, authentication{method1, method2})` to select a policy for
 `gss_method` uses a host-based name such as `socks@proxy.example`, default initiator credentials and the server's
 acceptor credentials. Linux and BSD use the system GSS library, macOS uses GSS.framework, and Windows uses
 Kerberos SSPI. Choose authentication only (the clear-data extension), integrity, confidentiality or selective
-protection. The client requires the configured level. Selective mode calls `encrypt` for each outgoing record
-and encrypts by default. Protection applies to commands, replies, relayed bytes and UDP packets.
+protection. The client requires the configured level. Selective mode calls `encrypt` with the bytes of each outgoing
+record (`std::span<const std::byte>`) and encrypts by default. Protection applies to commands, replies, relayed bytes and UDP packets.
 TCP checks records in order. UDP ASSOCIATE accepts authenticated gaps and reordered packets within a replay
 window. POSIX clients request replay protection from the system GSS library. Windows clients use the SSPI
 Kerberos context option `ISC_REQ_CONFIDENTIALITY_ONLY` for UDP associations. SSPI authenticates each packet, and
@@ -106,8 +106,8 @@ least 64 pending writes. Cancelled waits release their place in the queue. `befo
 application-specific throttling. `report` receives the request, completed transfer counters and error.
 On Linux, unthrottled TCP relays use splice by default once buffered input has been delivered and both endpoints
 are plain TCP. TLS or GSS-protected streams use copying. Set `relay.splice = false` to use copying for all streams.
-`handoff` receives non-SOCKS TCP connections with the consumed first byte. Pass the socket and prefix to the
-four-argument HTTP/1 `serve_connection` overload. Negotiation starts before the first byte. The request phase
+`handoff` receives non-SOCKS TCP connections with the consumed first byte as an owned
+`std::vector<std::byte>`. Pass the socket and those bytes to the four-argument HTTP/1 `serve_connection` overload. Negotiation starts before the first byte. The request phase
 covers reading the command, setup (including any DNS lookup) and writing the reply. BIND uses its separate
 accept timeout after the first reply. Frame limits apply to reads and writes.
 
@@ -131,8 +131,9 @@ SOCKS5 options and authentication policy directly to `serve_gateway()`; it owns 
 
 ## Wire format and errors
 
-The protocol functions take and return wire bytes in strings. `frame_size` gives the next required prefix length
-without consuming input. `decode_udp` borrows its input payload. `reassembler::push` returns an owned datagram
+The protocol functions take wire bytes as `std::span<const std::byte>` and return them as
+`std::vector<std::byte>` (`encode_udp` returns one vector per fragment); credentials stay text. `frame_size` gives the next required prefix length
+without consuming input. `decode_udp` borrows its input payload as a span. `reassembler::push` returns an owned datagram
 when the sequence is complete. A gap, changed destination, expired deadline or size violation discards the queue.
 The timeout may be increased. The minimum is five seconds.
 

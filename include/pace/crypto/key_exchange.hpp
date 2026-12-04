@@ -20,7 +20,7 @@ enum class group : std::uint16_t
 
 struct exchange_result
 {
-    buffer share;
+    std::vector<std::byte> share;
     secret_buffer secret;
 };
 
@@ -30,9 +30,9 @@ public:
     explicit key_exchange(group named_group);
     ~key_exchange();
 
-    buffer offer() const;
-    secret_buffer finish(bytes server_share) const;
-    static exchange_result accept(group named_group, bytes client_share);
+    std::vector<std::byte> offer() const;
+    secret_buffer finish(std::span<const std::byte> server_share) const;
+    static exchange_result accept(group named_group, std::span<const std::byte> client_share);
 
 private:
     friend struct detail::provider_access;
@@ -61,15 +61,15 @@ public:
     ike_key_exchange(ike_key_exchange&&) noexcept;
     ike_key_exchange& operator=(ike_key_exchange&&) noexcept;
 
-    buffer offer() const;
-    secret_buffer finish(bytes peer_share) const;
+    std::vector<std::byte> offer() const;
+    secret_buffer finish(std::span<const std::byte> peer_share) const;
 
 private:
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };
 
-std::array<std::uint8_t, 32> x25519_public(std::span<const std::uint8_t, 32> private_key);
-secret_buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key);
+std::array<std::byte, 32> x25519_public(std::span<const std::byte, 32> private_key);
+secret_buffer x25519_shared(std::span<const std::byte, 32> private_key, std::span<const std::byte> public_key);
 } // namespace pace::crypto
 #endif

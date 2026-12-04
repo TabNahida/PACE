@@ -1,4 +1,5 @@
 #include <pace/crypto/provider.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/openssl.hpp"
 
 #include <algorithm>
@@ -18,6 +19,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 using openssl::check;
@@ -72,7 +77,7 @@ secret_buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, by
 #ifdef OPENSSL_IS_AWSLC
     check(CRYPTO_tls1_prf(
         openssl::sha_md(algorithm),
-        result.data(),
+        raw(result.data()),
         size,
         data(secret),
         secret.size(),
@@ -93,20 +98,20 @@ secret_buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, by
         length(label.size())
     ));
     check(EVP_PKEY_CTX_add1_tls1_prf_seed(ctx.get(), data(seed), length(seed.size())));
-    check(EVP_PKEY_derive(ctx.get(), result.data(), &size));
+    check(EVP_PKEY_derive(ctx.get(), raw(result.data()), &size));
 #endif
     return result;
 }
 
-void random_bytes(std::span<std::uint8_t> output)
+void random_bytes(std::span<std::byte> output)
 {
     if (!output.empty())
     {
-        check(RAND_bytes(output.data(), length(output.size())));
+        check(RAND_bytes(raw(output.data()), length(output.size())));
     }
 }
 
-void erase(std::span<std::uint8_t> data) noexcept
+void erase(std::span<std::byte> data) noexcept
 {
     if (!data.empty())
     {
@@ -198,12 +203,17 @@ struct aead::implementation
         {
             throw std::invalid_argument("invalid AEAD key size");
         }
-        check(
-            EVP_CipherInit_ex(ctx.get(), primitive(algorithm), nullptr, key.data(), nullptr, mode == direction::encrypt)
-        );
+        check(EVP_CipherInit_ex(
+            ctx.get(),
+            primitive(algorithm),
+            nullptr,
+            raw(key.data()),
+            nullptr,
+            mode == direction::encrypt
+        ));
     }
 
-    bool crypt(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet)
+    bool crypt(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
     {
         if (packet.size() < 16)
         {
@@ -214,21 +224,21 @@ struct aead::implementation
         const int size = length(payload.size());
         const int aad_size = length(aad.size());
         int written{};
-        check(EVP_CipherInit_ex(ctx.get(), nullptr, nullptr, nullptr, nonce.data(), -1));
+        check(EVP_CipherInit_ex(ctx.get(), nullptr, nullptr, nullptr, raw(nonce.data()), -1));
         if (mode == direction::decrypt)
         {
             check(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_TAG, 16, tag.data()));
         }
         if (aad_size)
         {
-            check(EVP_CipherUpdate(ctx.get(), nullptr, &written, aad.data(), aad_size));
+            check(EVP_CipherUpdate(ctx.get(), nullptr, &written, raw(aad.data()), aad_size));
         }
-        check(EVP_CipherUpdate(ctx.get(), packet.data(), &written, packet.data(), size));
+        check(EVP_CipherUpdate(ctx.get(), raw(packet.data()), &written, raw(packet.data()), size));
         if (written != size)
         {
             throw std::runtime_error("unexpected AEAD payload length");
         }
-        std::array<std::uint8_t, EVP_MAX_BLOCK_LENGTH> final{};
+        std::array<unsigned char, EVP_MAX_BLOCK_LENGTH> final{};
         if (EVP_CipherFinal_ex(ctx.get(), final.data(), &written) != 1)
         {
             if (mode == direction::decrypt)
@@ -253,7 +263,7 @@ aead::aead(cipher algorithm, direction mode, bytes key)
 aead::~aead() = default;
 aead::aead(aead&&) noexcept = default;
 
-void aead::seal(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet)
+void aead::seal(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
 {
     if (!impl_ || impl_->mode != direction::encrypt)
     {
@@ -262,7 +272,7 @@ void aead::seal(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<st
     impl_->crypt(nonce, aad, packet);
 }
 
-bool aead::open(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet)
+bool aead::open(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
 {
     if (!impl_ || impl_->mode != direction::decrypt)
     {
@@ -292,7 +302,7 @@ struct header_protection::implementation
 {
     cipher algorithm;
     cipher_ptr ctx{nullptr, EVP_CIPHER_CTX_free};
-    std::array<std::uint8_t, 32> key{};
+    std::array<std::byte, 32> key{};
 
     implementation(cipher selected, bytes secret)
         : algorithm(selected)
@@ -306,7 +316,7 @@ struct header_protection::implementation
         {
 #ifndef OPENSSL_IS_AWSLC
             ctx = new_cipher();
-            check(EVP_EncryptInit_ex(ctx.get(), EVP_chacha20(), nullptr, key.data(), nullptr));
+            check(EVP_EncryptInit_ex(ctx.get(), EVP_chacha20(), nullptr, raw(key.data()), nullptr));
 #endif
             // AWS-LC's CRYPTO_chacha_20 takes the key on every call and keeps no state.
         }
@@ -314,7 +324,7 @@ struct header_protection::implementation
         {
             ctx = new_cipher();
             const auto* ecb = selected == cipher::aes_128_gcm ? EVP_aes_128_ecb() : EVP_aes_256_ecb();
-            check(EVP_EncryptInit_ex(ctx.get(), ecb, nullptr, key.data(), nullptr));
+            check(EVP_EncryptInit_ex(ctx.get(), ecb, nullptr, raw(key.data()), nullptr));
             check(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
         }
     }
@@ -334,38 +344,46 @@ header_protection::~header_protection() = default;
 header_protection::header_protection(header_protection&&) noexcept = default;
 header_protection& header_protection::operator=(header_protection&&) noexcept = default;
 
-std::array<std::uint8_t, 5> header_protection::mask(std::span<const std::uint8_t, 16> sample)
+std::array<std::byte, 5> header_protection::mask(std::span<const std::byte, 16> sample)
 {
     if (!impl_)
     {
         throw std::logic_error("moved-from QUIC header protection");
     }
-    std::array<std::uint8_t, 16> block{};
+    std::array<std::byte, 16> block{};
     int written{};
     if (impl_->algorithm == cipher::chacha20_poly1305)
     {
 #ifdef OPENSSL_IS_AWSLC
-        const auto counter = std::uint32_t{sample[0]} | (std::uint32_t{sample[1]} << 8)
-                             | (std::uint32_t{sample[2]} << 16) | (std::uint32_t{sample[3]} << 24);
-        CRYPTO_chacha_20(block.data(), block.data(), block.size(), impl_->key.data(), sample.data() + 4, counter);
+        const auto counter =
+            std::to_integer<std::uint32_t>(sample[0]) | (std::to_integer<std::uint32_t>(sample[1]) << 8)
+            | (std::to_integer<std::uint32_t>(sample[2]) << 16) | (std::to_integer<std::uint32_t>(sample[3]) << 24);
+        CRYPTO_chacha_20(
+            raw(block.data()),
+            raw(block.data()),
+            block.size(),
+            raw(impl_->key.data()),
+            raw(sample.data() + 4),
+            counter
+        );
 #else
         // The sample is the 16-byte counter and nonce; the key stays set from construction.
-        check(EVP_EncryptInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, sample.data()));
-        check(EVP_EncryptUpdate(impl_->ctx.get(), block.data(), &written, block.data(), block.size()));
+        check(EVP_EncryptInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, raw(sample.data())));
+        check(EVP_EncryptUpdate(impl_->ctx.get(), raw(block.data()), &written, raw(block.data()), block.size()));
         check(std::cmp_equal(written, block.size()));
 #endif
     }
     else
     {
-        check(EVP_EncryptUpdate(impl_->ctx.get(), block.data(), &written, sample.data(), sample.size()));
+        check(EVP_EncryptUpdate(impl_->ctx.get(), raw(block.data()), &written, raw(sample.data()), sample.size()));
         check(std::cmp_equal(written, block.size()));
     }
-    std::array<std::uint8_t, 5> result{};
+    std::array<std::byte, 5> result{};
     std::copy_n(block.begin(), result.size(), result.begin());
     return result;
 }
 
-std::array<std::uint8_t, 5> header_mask(cipher algorithm, bytes key, std::span<const std::uint8_t, 16> sample)
+std::array<std::byte, 5> header_mask(cipher algorithm, bytes key, std::span<const std::byte, 16> sample)
 {
     return header_protection(algorithm, key).mask(sample);
 }

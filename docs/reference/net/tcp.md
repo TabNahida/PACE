@@ -13,7 +13,7 @@ request/reply helpers.
 
 Endpoints are numeric IPv4 or IPv6 addresses; there is no implicit name lookup. `tcp::stream` is a
 [`pace::byte_stream`](README.md#byte_stream): it reads and writes `std::byte` spans, so text goes through
-[`pace::as_bytes` and `pace::as_writable_bytes`](README.md#as_bytes-as_writable_bytes-and-as_text), and the generic
+[`pace::as_bytes` and `pace::as_writable_bytes`](README.md#as_bytes-as_writable_bytes-and-as_string_view), and the generic
 [`pace::write` and `pace::read_exact`](README.md#functions) helpers work on it. With `modules = true` the names are
 exported by `import pace.net;`.
 
@@ -53,7 +53,8 @@ pace::task<void> demo(pace::io_context& io)
     io.spawn(echo(co_await listener.accept()));
 
     co_await pace::write(client, "Hello, TCP!");
-    std::cout << co_await pace::read_exact(client, 11) << '\n';
+    const auto reply = co_await pace::read_exact(client, 11);
+    std::cout << pace::as_string_view(reply) << '\n';
     co_await client.close_gracefully();
 }
 
@@ -137,7 +138,7 @@ public:
     task<void> connect(endpoint endpoint, connect_options options = {});
     task<std::size_t> read_some(std::span<std::byte> buffer);
     task<void> read_exact(std::span<std::byte> buffer);
-    task<std::string> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
+    task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
     task<void> write_all(std::span<const std::byte> bytes);
     task<void> shutdown_write();
 
@@ -200,7 +201,7 @@ std::string_view received(buffer.data(), count);
 
 ```cpp
 task<void> read_exact(std::span<std::byte> buffer);
-task<std::string> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
+task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
 ```
 
 Members with the same behaviour as the free [`pace::read_exact`](README.md#read_exact): fill exactly the requested
@@ -361,8 +362,18 @@ explicit-context overload to create a listener before `io.run()`.
 ### `exchange` and `async_exchange`
 
 ```cpp
-task<std::string> async_exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options = {});
-std::string exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options = {});
+task<std::vector<std::byte>> async_exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options = {}
+);
+std::vector<std::byte> exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options = {}
+);
 ```
 
 One connection, one request, one reply of exactly `reply_size` bytes: connect to `peer`, write `request`, read
@@ -372,7 +383,9 @@ no pooling or reuse.
 - `reply_size` is an exact framing contract, not a maximum: fewer bytes followed by EOF is an error. `0` is allowed;
   the request is still sent.
 - `reply_size > options.max_reply_size.value_or(1024 * 1024)` throws `std::length_error` before connecting.
-- Request and reply strings may contain zero bytes.
+- `request` is binary; pass text as `pace::as_bytes("ping")`. `async_exchange` copies it before returning, so
+  the task does not borrow it. The reply is an owned `std::vector<std::byte>`; read text through
+  `pace::as_string_view(reply)`.
 - `async_exchange` inherits cancellation and deadlines. Set `options.timeout` or `options.deadline` to bound the entire exchange, including graceful close.
 - `exchange` runs on a fresh context with a 30 s default total timeout. Expiry reports `timed_out`. Calling it on a reactor thread throws `std::logic_error`.
 
@@ -421,7 +434,7 @@ the connection's task so one failing peer does not end the program.
 - Keep a stream or listener alive, and at the same address, while any of its operations is suspended. Closing
   resumes them, but destroying the object before they have finished is undefined behaviour.
 - Buffers passed to `read_some`, `read_exact` (span overload) and `write_all` are borrowed until the operation
-  completes, and so is the storage behind a `pace::as_bytes` or `pace::as_writable_bytes` view. `connect` and the helpers taking `std::string` own their arguments.
+  completes, and so is the storage behind a `pace::as_bytes` or `pace::as_writable_bytes` view. `connect` owns its arguments, and `exchange` and `async_exchange` copy their request.
 - Move a stream or listener only when no operation is outstanding. A move leaves the source without a handle (but
   still bound to its context); move assignment closes the destination's previous socket first.
 - An accepted stream belongs to the listener's context; there is no way to rebind it to another context.
@@ -466,7 +479,9 @@ the announced destination, V2 TLVs and opaque LOCAL payload. Call `prepare_proxy
 the metadata before reading or plan to use the socket directly. PACE's TLS and HTTP servers prepare headers
 before passing connection metadata to handlers.
 
-Include `<pace/net/proxy_protocol.hpp>` for `proxy_protocol::parse(bytes, maximum)` and `encode(header)`.
+Include `<pace/net/proxy_protocol.hpp>` for `proxy_protocol::parse(bytes, maximum)`, which takes a
+`std::span<const std::byte>`, and `encode(header)`, which returns a `std::vector<std::byte>`. TLV values and the
+opaque LOCAL payload are `std::vector<std::byte>` as well.
 The parser returns the header and number of bytes consumed, or an empty optional while input is incomplete.
 Malformed input throws `std::invalid_argument`. Use `forward(version, source, destination, previous)` to
 copy trusted metadata or build a header from socket endpoints, then write the encoded bytes before TLS or

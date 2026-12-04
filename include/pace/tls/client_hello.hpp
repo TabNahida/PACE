@@ -1,5 +1,7 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,7 +14,7 @@ struct client_hello_key_share
     /// Named group wire ID.
     std::uint16_t group = 0;
     /// The key exchange bytes, borrowed until the callback returns.
-    std::string_view key_exchange;
+    std::span<const std::byte> key_exchange;
 };
 
 /// Wire order and wire IDs. An absent SNI, ALPN or supported_versions extension
@@ -32,11 +34,11 @@ struct client_hello
     /// legacy_version field.
     std::uint16_t legacy_version = 0;
     /// legacy_session_id field.
-    std::string_view session_id;
+    std::span<const std::byte> session_id;
     /// The exact handshake message, including its four-byte handshake header.
-    std::string_view raw_message;
+    std::span<const std::byte> raw_message;
 };
 
 /// Parse a complete ClientHello handshake frame. Returned views borrow the supplied message.
-client_hello parse_client_hello(std::string_view message);
+client_hello parse_client_hello(std::span<const std::byte> message);
 } // namespace pace::tls

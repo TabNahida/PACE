@@ -12,6 +12,10 @@ namespace pace::tls
 namespace
 {
 using namespace crypto;
+using crypto::detail::buffer;
+using crypto::detail::buffer_of;
+using crypto::detail::bytes;
+using crypto::detail::octets;
 using namespace wire;
 enum class step
 {
@@ -65,7 +69,7 @@ bool rsa_scheme(signature s)
 
 buffer clear_record(content_type type, bytes payload)
 {
-    buffer out{static_cast<std::uint8_t>(type), 3, 3};
+    auto out = buffer_of(type, 3, 3);
     vector(out, 2, payload);
     return out;
 }
@@ -77,7 +81,7 @@ struct handshake12::implementation
     bool client;
     std::string peer_name, selected_alpn, sni;
     step state;
-    std::array<std::uint8_t, 32> client_random{}, server_random{};
+    std::array<std::byte, 32> client_random{}, server_random{};
     const suite12* suite{};
     signature scheme = signature::ecdsa_p256_sha256; // Chosen during negotiation.
     std::optional<key_exchange> key;
@@ -225,14 +229,14 @@ struct handshake12::implementation
 
     void finish_flight(buffer& out)
     {
-        append(out, clear_record(content_type::change_cipher_spec, buffer{1}));
+        append(out, clear_record(content_type::change_cipher_spec, buffer_of(1)));
         write_encrypted = true;
         emit(out, 20, finished(client));
     }
 
     void issue_ticket(buffer& out)
     {
-        buffer claims{12};
+        auto claims = buffer_of(12);
         append(claims, scope);
         integer(claims, 2, suite->id);
         auto now = ticket_time();
@@ -279,7 +283,7 @@ struct handshake12::implementation
         {
             throw std::logic_error("TLS client already started or unavailable");
         }
-        buffer body{3, 3};
+        auto body = buffer_of(3, 3);
         random_bytes(client_random);
         append(body, client_random);
         if (usable_tls12_ticket(configuration, peer_name, authentication))
@@ -294,7 +298,7 @@ struct handshake12::implementation
             integer(suites, 2, s.id);
         }
         vector(body, 2, suites);
-        append(body, buffer{1, 0});
+        append(body, buffer_of(1, 0));
         buffer ext;
         const bool ticket = configuration.on_ticket || !sid.empty();
         if (ticket)
@@ -302,7 +306,7 @@ struct handshake12::implementation
             extension(ext, 35, sid.empty() ? bytes{} : bytes(configuration.resume->identity));
         }
         extension(ext, 23, {});
-        extension(ext, 0xff01, buffer{0});
+        extension(ext, 0xff01, buffer_of(0));
         if (configuration.key_exchange_group)
         {
             algorithm_extension(ext, 10, std::span(&*configuration.key_exchange_group, 1));
@@ -314,13 +318,13 @@ struct handshake12::implementation
         algorithm_extension(ext, 13, sigs12);
         if (configuration.request_ocsp)
         {
-            extension(ext, 5, buffer{1, 0, 0, 0, 0});
+            extension(ext, 5, buffer_of(1, 0, 0, 0, 0));
         }
         offer_record_limit(ext, std::min<std::uint16_t>(16384, configuration.record_size_limit));
-        extension(ext, 11, buffer{1, 0});
+        extension(ext, 11, buffer_of(1, 0));
         if (!sni.empty())
         {
-            buffer name{0};
+            auto name = buffer_of(0);
             buffer names;
             vector(name, 2, text(sni));
             vector(names, 2, name);
@@ -398,7 +402,7 @@ struct handshake12::implementation
             reject("invalid TLS session ID");
         }
         auto suites = list16(in.vector(2));
-        if (!contains(in.vector(1), 0))
+        if (!contains(in.vector(1), std::byte{0}))
         {
             reject("TLS compression unsupported");
         }
@@ -453,7 +457,7 @@ struct handshake12::implementation
                         algorithms = list16(ext.vector(2));
                         break;
                     case 11:
-                        point_formats = contains(ext.vector(1), 0);
+                        point_formats = contains(ext.vector(1), std::byte{0});
                         if (!point_formats)
                         {
                             reject("unsupported TLS point format");
@@ -555,7 +559,7 @@ struct handshake12::implementation
         }
         buffer ext;
         extension(ext, 23, {});
-        extension(ext, 0xff01, buffer{0});
+        extension(ext, 0xff01, buffer_of(0));
         if (peer_limit)
         {
             offer_record_limit(
@@ -566,7 +570,7 @@ struct handshake12::implementation
         }
         if (point_formats)
         {
-            extension(ext, 11, buffer{1, 0});
+            extension(ext, 11, buffer_of(1, 0));
         }
         if (!configuration.alpn.empty() && !names.empty())
         {
@@ -592,17 +596,17 @@ struct handshake12::implementation
         {
             extension(ext, 5, {});
         }
-        buffer body{3, 3};
+        auto body = buffer_of(3, 3);
         random_bytes(server_random);
         if (configuration.version == protocol_version::automatic)
         {
-            constexpr std::array<std::uint8_t, 8> sentinel{'D', 'O', 'W', 'N', 'G', 'R', 'D', 1};
+            constexpr auto sentinel = octets('D', 'O', 'W', 'N', 'G', 'R', 'D', 1);
             std::ranges::copy(sentinel, server_random.end() - 8);
         }
         append(body, server_random);
         vector(body, 1, resumed ? bytes(sid) : bytes{});
         integer(body, 2, suite->id);
-        body.push_back(0);
+        body.push_back(std::byte{0});
         vector(body, 2, ext);
         emit(out, 2, body);
         if (resumed)
@@ -616,12 +620,12 @@ struct handshake12::implementation
         send_certificate(out, configuration.identity->chain());
         if (staple)
         {
-            body = {1};
+            body = {std::byte{1}};
             vector(body, 3, configuration.ocsp_staple);
             emit(out, 22, body);
         }
         key.emplace(*g);
-        body = {3};
+        body = {std::byte{3}};
         integer(body, 2, static_cast<std::uint16_t>(*g));
         vector(body, 1, key->offer());
         auto sig = configuration.identity->sign(scheme, signed_params(body));
@@ -630,7 +634,7 @@ struct handshake12::implementation
         emit(out, 12, body);
         if (requests_client_certificate(configuration))
         {
-            buffer types{rsa_sign, ecdsa_sign};
+            auto types = buffer_of(rsa_sign, ecdsa_sign);
             buffer algorithms;
             for (auto s : sigs12)
             {
@@ -656,7 +660,7 @@ struct handshake12::implementation
         if (configuration.version == protocol_version::automatic)
         {
             auto suffix = std::span(server_random).last<8>();
-            if (std::ranges::equal(suffix.first<7>(), text("DOWNGRD")) && suffix.back() <= 1)
+            if (std::ranges::equal(suffix.first<7>(), text("DOWNGRD")) && suffix.back() <= std::byte{1})
             {
                 reject("TLS downgrade detected", wire::alert_description::illegal_parameter);
             }
@@ -699,7 +703,7 @@ struct handshake12::implementation
                         reneg = ext.vector(1).empty();
                         break;
                     case 11:
-                        if (!contains(ext.vector(1), 0))
+                        if (!contains(ext.vector(1), std::byte{0}))
                         {
                             reject("invalid TLS point formats");
                         }

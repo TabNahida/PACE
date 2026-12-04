@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/crypto/certificates.hpp>
 #include <pace/crypto/key_exchange.hpp>
+#include "crypto/bytes.hpp"
 
 #include <chrono>
 #include <filesystem>

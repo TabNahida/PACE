@@ -25,9 +25,12 @@ task<void> relay_exchange(Left& left, Right& right, Client& client, Server& serv
             auto responder = group.spawn(
                 [&]() -> task<void>
                 {
-                    require((co_await read_exact(server, 4)) == "ping", "relay request header");
+                    require((pace::as_string_view(co_await read_exact(server, 4))) == "ping", "relay request header");
                     co_await server.write_all(as_bytes(reply));
-                    require((co_await read_exact(server, request.size())) == request, "relay binary request");
+                    require(
+                        (pace::as_string_view(co_await read_exact(server, request.size()))) == request,
+                        "relay binary request"
+                    );
                     std::array<std::byte, 1> byte{};
                     require((co_await server.read_some(byte)) == 0, "relay request EOF");
                     co_await server.write_all(as_bytes(reply));
@@ -36,9 +39,15 @@ task<void> relay_exchange(Left& left, Right& right, Client& client, Server& serv
             );
             co_await write(client, "ping");
             co_await client.write_all(as_bytes(request));
-            require((co_await read_exact(client, reply.size())) == reply, "relay response before request FIN");
+            require(
+                (pace::as_string_view(co_await read_exact(client, reply.size()))) == reply,
+                "relay response before request FIN"
+            );
             co_await client.shutdown_write();
-            require((co_await read_exact(client, reply.size())) == reply, "relay binary reply after FIN");
+            require(
+                (pace::as_string_view(co_await read_exact(client, reply.size()))) == reply,
+                "relay binary reply after FIN"
+            );
             std::array<std::byte, 1> byte{};
             require((co_await client.read_some(byte)) == 0, "relay reply EOF");
             co_await std::move(responder);

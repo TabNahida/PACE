@@ -10,7 +10,7 @@ std::string_view client_sni(const config& configuration, const std::string& peer
 bool peer_name_required(const config& configuration) noexcept;
 // Returns the selected server settings, or null when the default applies.
 const config* select_server_name(const config& configuration, std::string_view name);
-const config* select_hello_host(const config& configuration, crypto::bytes message);
+const config* select_hello_host(const config& configuration, std::span<const std::byte> message);
 config server_host_settings(const config& listener, const config& host);
 } // namespace pace::tls
 #endif

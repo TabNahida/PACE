@@ -9,10 +9,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     using namespace pace::crypto;
     try
     {
-        pace::tls::wire::reader input({data, size});
+        const auto* bytes = reinterpret_cast<const std::byte*>(data);
+        pace::tls::wire::reader input({bytes, size});
         certificate_chain chain;
-        buffer staple;
-        buffer delegation;
+        std::vector<std::byte> staple;
+        std::vector<std::byte> delegation;
         constexpr std::array<std::uint16_t, 1> ignored{0xca34};
         pace::tls::wire::read_certificate_message(input, {true, true, true, true, ignored}, chain, staple, &delegation);
         if (!chain.empty() && !delegation.empty())
@@ -45,7 +46,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     try
     {
         trust_store trust(false);
-        trust.verify_server({buffer(data, data + size)}, "localhost");
+        const auto* bytes = reinterpret_cast<const std::byte*>(data);
+        trust.verify_server({std::vector<std::byte>(bytes, bytes + size)}, "localhost");
     }
     catch (const std::runtime_error&)
     {

@@ -1,4 +1,4 @@
-<!-- source-hash: 7ff51abd1926 -->
+<!-- source-hash: d00df9756067 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -343,7 +343,8 @@ HTTP/2 流式应答可以在交换末尾发送确定的 trailer。例如，写�
 ## 数据报隧道
 
 对端启用 `SETTINGS_ENABLE_CONNECT_PROTOCOL` 后，`connection::open_datagrams(request)` 可以打开扩展 CONNECT。
-流式处理器用 `body_writer::accept_datagrams()` 接受隧道。HTTP/2 在请求流上用 DATAGRAM Capsule
+流式处理器用 `body_writer::accept_datagrams()` 接受隧道。 `datagram_tunnel::send(bytes)` 接受 `std::span<const std::byte>`；`receive()` 以自有的 `std::vector<std::byte>`
+返回下一个数据报，隧道结束时返回 `std::nullopt`。HTTP/2 在请求流上用 DATAGRAM Capsule
 承载 HTTP 数据报。DATAGRAM Capsule 的值最多 65,528 字节，未知类型会分段跳过。Capsule 格式有误时，
 `datagram_tunnel::receive()` 抛出 `http::protocol_error`，服务端用 `PROTOCOL_ERROR` 重置流。
 数据报处理器退出时，如果请求方向仍开着，HTTP/2 会用 `CANCEL` 重置流。见 [CONNECT-UDP](../../guides/connect-udp.zh.md)。

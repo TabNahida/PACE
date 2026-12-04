@@ -36,6 +36,15 @@
   `cancellation_registration`, `initialize_sockets` and, on Windows, `create_windows_socket`.
 - `io_context::local_state` and `runtime::shared_state` take a `unique_function` factory. `task<T>::awaiter`'s
   constructor is explicit.
+- Use `std::byte` for binary data in every module. Views are `std::span<const std::byte>`, owned bytes
+  `std::vector<std::byte>`, and `std::string` carries text only. `crypto::bytes` and `crypto::buffer` are removed, and
+  every crypto, TLS and QUIC signature, key, nonce, digest and `secret_buffer` uses `std::byte`. Owned reads
+  (`read_exact(size)`), `udp::packet::data`, the TCP, UDP and TLS `exchange` calls, PROXY protocol TLVs and payloads,
+  the ClientHello fields, `tls::stream` and HTTP/1 pre-read prefixes, QUIC early requests, HTTP datagrams, the SOCKS5
+  wire codecs, proxy handoffs and DNS TXT and SvcParam values move from strings to bytes. Calls that take bytes copy
+  them before returning their task. `pace::as_text` is renamed `pace::as_string_view`, and
+  `pace::write(stream, std::vector<std::byte>)` writes owned bytes. HTTP bodies and WebSocket messages keep
+  `std::string`. See the [migration guide](docs/migration/0.6-to-1.0.md#bytes).
 
 ## 1.0.0-beta.3 — 2026-12-04
 

@@ -1,4 +1,5 @@
 #include <pace/crypto/key_exchange.hpp>
+#include "crypto/bytes.hpp"
 #include "tls/ech_client.hpp"
 #include "tls/wire.hpp"
 
@@ -11,6 +12,9 @@ namespace pace::tls
 namespace
 {
 using namespace crypto;
+using crypto::detail::buffer;
+using crypto::detail::buffer_of;
+using crypto::detail::bytes;
 using namespace wire;
 constexpr std::uint16_t ech_type = 0xfe0d;
 constexpr std::uint16_t outer_extensions = 0xfd00;
@@ -43,7 +47,7 @@ bool public_name_ok(std::string_view name)
 
 buffer hpke_info(bytes config)
 {
-    buffer info{'t', 'l', 's', ' ', 'e', 'c', 'h', 0};
+    auto info = buffer_of('t', 'l', 's', ' ', 'e', 'c', 'h', 0);
     append(info, config);
     return info;
 }
@@ -80,7 +84,7 @@ struct hello
         if (padded)
         {
             padding = r.take(r.remaining());
-            if (!sid.empty() || !std::ranges::all_of(padding, [](auto c) { return c == 0; }))
+            if (!sid.empty() || !std::ranges::all_of(padding, [](auto c) { return c == std::byte{0}; }))
             {
                 reject("invalid encoded ClientHelloInner");
             }
@@ -110,7 +114,7 @@ buffer reconstruct(bytes decrypted, const hello& outer)
 {
     hello inner(decrypted, true);
     auto tag = inner.get(ech_type);
-    if (tag.size() != 1 || tag[0] != 1)
+    if (tag.size() != 1 || tag[0] != std::byte{1})
     {
         reject("missing inner ECH extension");
     }
@@ -178,16 +182,16 @@ buffer reconstruct(bytes decrypted, const hello& outer)
     {
         reject("ECH requires TLS 1.3");
     }
-    buffer message{1};
+    auto message = buffer_of(1);
     vector(message, 3, body);
     return message;
 }
 
 buffer outer_value(std::uint8_t id, std::uint16_t aead, bytes enc, bytes payload)
 {
-    buffer value{0, 0, 1};
+    auto value = buffer_of(0, 0, 1);
     integer(value, 2, aead);
-    value.push_back(id);
+    value.push_back(static_cast<std::byte>(id));
     vector(value, 2, enc);
     vector(value, 2, payload);
     return value;
@@ -233,7 +237,7 @@ std::optional<ech_parameters> select_ech(bytes encoded)
         }
         auto max = static_cast<std::uint8_t>(c.integer(1));
         auto name = c.vector(1);
-        std::string dns(name.begin(), name.end());
+        std::string dns(chars(name));
         bool mandatory = false;
         extensions(c, [&](auto t, bytes) { mandatory |= (t & 0x8000) != 0; });
         if (!selected && kem == 32 && pk.size() == 32 && suite && !mandatory && public_name_ok(dns))
@@ -250,7 +254,7 @@ ech_key::ech_key(
     std::uint8_t id,
     const std::string& public_name,
     std::uint8_t maximum_name_length,
-    std::span<const std::uint8_t, 32> private_key
+    std::span<const std::byte, 32> private_key
 )
     : id_(id)
 {
@@ -258,17 +262,17 @@ ech_key::ech_key(
     {
         throw std::invalid_argument("invalid ECH public name");
     }
-    buffer body{id, 0, 32};
+    auto body = buffer_of(id, 0, 32);
     vector(body, 2, x25519_public(private_key));
-    vector(body, 2, buffer{0, 1, 0, 1, 0, 1, 0, 3});
-    body.push_back(maximum_name_length);
+    vector(body, 2, buffer_of(0, 1, 0, 1, 0, 1, 0, 3));
+    body.push_back(static_cast<std::byte>(maximum_name_length));
     vector(body, 1, text(public_name));
     integer(body, 2, 0);
     extension(config_, ech_type, body);
     std::ranges::copy(private_key, private_key_.begin());
 }
 
-ech_key::ech_key(bytes encoded, std::span<const std::uint8_t, 32> private_key)
+ech_key::ech_key(bytes encoded, std::span<const std::byte, 32> private_key)
 {
     buffer list;
     vector(list, 2, encoded);
@@ -347,7 +351,7 @@ buffer grease_psk(bytes inner)
         buffer identity(identities.vector(2).size());
         random_bytes(identity);
         vector(fake_identities, 2, identity);
-        std::array<std::uint8_t, 4> age{};
+        std::array<std::byte, 4> age{};
         random_bytes(age);
         append(fake_identities, age);
         (void)identities.integer(4);
@@ -377,7 +381,7 @@ buffer ech_client::seal(bytes inner_body, std::size_t name_length, const outer_l
     buffer outer_ext;
     buffer inner_ext;
     // Keep the application protocol and private SNI exclusively in the encrypted hello.
-    buffer hostname{0};
+    auto hostname = buffer_of(0);
     vector(hostname, 2, text(config_.name));
     buffer names;
     vector(names, 2, hostname);
@@ -485,7 +489,7 @@ buffer grease_ech(std::uint16_t aead, std::uint8_t config_id, std::size_t payloa
 buffer grease_ech(std::size_t length)
 {
     std::array<std::uint8_t, 2> choice{};
-    random_bytes(choice);
+    random_bytes(std::as_writable_bytes(std::span(choice)));
     key_exchange ephemeral(group::x25519);
     buffer payload((length + 31) / 32 * 32 + 16);
     random_bytes(payload);
@@ -548,7 +552,7 @@ std::optional<buffer> ech_frontend::open(bytes client_hello)
     }
     buffer aad = copy(body);
     auto offset = ciphertext.data() - body.data();
-    std::fill_n(aad.begin() + offset, ciphertext.size(), 0);
+    std::fill_n(aad.begin() + offset, ciphertext.size(), std::byte{0});
     if (context_)
     {
         if (!enc.empty() || kdf != 1 || suite != aead_ || id != id_)

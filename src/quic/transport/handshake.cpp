@@ -144,7 +144,7 @@ void connection_state::start(std::string name)
                 remaining -= request.size();
                 ++early_stream_count;
                 auto s = new_stream(stream_type::bidirectional);
-                bytes rest(reinterpret_cast<const std::uint8_t*>(request.data()), request.size());
+                bytes rest(request);
                 while (!rest.empty())
                 {
                     auto chunk = rest.first(std::min(segment, rest.size()));
@@ -331,7 +331,7 @@ void connection_state::sync()
             early_expiry = clock::now() + 3 * pto(true);
             address_valid = true;
             enqueue(kind::application, control({0x1e}));
-            buffer frame{7};
+            auto frame = buffer_of(7);
             wire::vector(frame, owner->new_token(peer, version));
             enqueue(kind::application, std::move(frame));
         }
@@ -380,7 +380,7 @@ void connection_state::receive_crypto(kind level, const wire::frame& f)
     while (state.messages.size() - used >= 4)
     {
         const auto* p = state.messages.data() + used;
-        const auto size = 4 + (std::size_t{p[1]} << 16) + (std::size_t{p[2]} << 8) + p[3];
+        const auto size = 4 + (std::size_t{as_uint(p[1])} << 16) + (std::size_t{as_uint(p[2])} << 8) + as_uint(p[3]);
         if (size > limit)
         {
             throw wire::error(0xd, "oversized QUIC TLS message");

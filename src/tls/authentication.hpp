@@ -14,10 +14,10 @@ namespace pace::tls
 inline constexpr auto rsa_sign = std::uint8_t{1};
 inline constexpr auto ecdsa_sign = std::uint8_t{64};
 
-inline std::vector<crypto::buffer> certificate_authorities(crypto::bytes data)
+inline std::vector<std::vector<std::byte>> certificate_authorities(std::span<const std::byte> data)
 {
     wire::reader names(data);
-    std::vector<crypto::buffer> result;
+    std::vector<std::vector<std::byte>> result;
     while (!names.empty())
     {
         auto name = names.vector(2);
@@ -62,7 +62,7 @@ inline std::optional<client_certificate> choose_client_certificate(
                               ? ecdsa_sign
                               : rsa_sign;
         if (wire::contains(request.signature_algorithms, code)
-            && (!tls12 || wire::contains(request.certificate_types, type))
+            && (!tls12 || wire::contains(request.certificate_types, static_cast<std::byte>(type)))
             && crypto::detail::provider_access::can_sign(*identity, scheme, tls12))
         {
             return client_certificate{std::move(identity), scheme};
@@ -324,7 +324,7 @@ inline void verify_server_policy(
     const config& cfg,
     const crypto::certificate_chain& chain,
     std::string_view name,
-    crypto::bytes staple,
+    std::span<const std::byte> staple,
     X509* leaf,
     crypto::detail::verification_period* validity
 )
@@ -358,7 +358,7 @@ inline void verify_server_policy(
     }
 }
 
-inline std::string server_name(crypto::bytes extension)
+inline std::string server_name(std::span<const std::byte> extension)
 {
     wire::reader field(extension);
     wire::reader names(field.vector(2));
@@ -369,17 +369,17 @@ inline std::string server_name(crypto::bytes extension)
     }
     auto name = names.vector(2);
     names.end();
-    if (name.empty() || name.size() > 253 || std::ranges::find(name, 0) != name.end())
+    if (name.empty() || name.size() > 253 || std::ranges::find(name, std::byte{0}) != name.end())
     {
         wire::reject("invalid TLS server name");
     }
-    return {name.begin(), name.end()};
+    return std::string(wire::chars(name));
 }
 
 // An RFC 9345 delegated credential that a server's CertificateVerify must use.
 struct delegated_credential
 {
-    crypto::buffer public_key; // DER SubjectPublicKeyInfo.
+    std::vector<std::byte> public_key; // DER SubjectPublicKeyInfo.
     std::uint16_t scheme = 0;
 };
 
@@ -387,9 +387,9 @@ struct delegated_credential
 // are the client's signature_algorithms and `delegation` the schemes of its delegated_credentials extension;
 // `supported` are the schemes PACE verifies. Invalid credentials fail with illegal_parameter.
 inline delegated_credential verify_delegated_credential(
-    crypto::bytes credential,
+    std::span<const std::byte> credential,
     X509* leaf,
-    crypto::bytes leaf_der,
+    std::span<const std::byte> leaf_der,
     std::span<const std::uint16_t> signatures,
     std::span<const std::uint16_t> delegation,
     std::span<const crypto::signature> supported,
@@ -430,9 +430,9 @@ inline delegated_credential verify_delegated_credential(
     {
         wire::reject("expired or overlong TLS delegated credential", alert_description::illegal_parameter);
     }
-    crypto::buffer signed_content(64, 0x20);
+    std::vector<std::byte> signed_content(64, std::byte{0x20});
     wire::append(signed_content, wire::text("TLS, server delegated credentials"));
-    signed_content.push_back(0);
+    signed_content.push_back(std::byte{0});
     wire::append(signed_content, leaf_der);
     wire::append(signed_content, cred);
     wire::integer(signed_content, 2, algorithm);
@@ -449,7 +449,12 @@ inline delegated_credential verify_delegated_credential(
     return {wire::copy(public_key), scheme};
 }
 
-inline void log_secret(const config& cfg, std::string_view label, crypto::bytes random, crypto::bytes secret)
+inline void log_secret(
+    const config& cfg,
+    std::string_view label,
+    std::span<const std::byte> random,
+    std::span<const std::byte> secret
+)
 {
     if (!cfg.key_log)
     {
@@ -462,8 +467,8 @@ inline void log_secret(const config& cfg, std::string_view label, crypto::bytes 
         line.push_back(' ');
         for (auto b : field)
         {
-            line.push_back(hex[b >> 4]);
-            line.push_back(hex[b & 15]);
+            line.push_back(hex[std::to_integer<unsigned>(b) >> 4]);
+            line.push_back(hex[std::to_integer<unsigned>(b) & 15]);
         }
     }
     try
@@ -473,7 +478,7 @@ inline void log_secret(const config& cfg, std::string_view label, crypto::bytes 
     catch (...) // NOLINT(bugprone-empty-catch): diagnostic callbacks do not affect the handshake.
     {
     }
-    crypto::erase({reinterpret_cast<std::uint8_t*>(line.data()), line.size()});
+    crypto::erase({reinterpret_cast<std::byte*>(line.data()), line.size()});
 }
 } // namespace pace::tls
 #endif

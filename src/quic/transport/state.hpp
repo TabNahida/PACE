@@ -25,9 +25,12 @@
 
 namespace pace::quic::native
 {
+using wire::as_uint;
 using wire::buffer;
+using wire::buffer_of;
 using wire::bytes;
 using wire::kind;
+using wire::octets;
 using clock = cc::clock;
 using micros = std::chrono::microseconds;
 using stamp = clock::time_point;
@@ -322,7 +325,7 @@ struct path_validation
 
     struct probe
     {
-        std::array<std::uint8_t, 8> token{};
+        std::array<std::byte, 8> token{};
         bool padded{};
         stamp sent;
     };
@@ -453,7 +456,7 @@ struct engine : std::enable_shared_from_this<engine>
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
     std::deque<std::shared_ptr<connection_state>> pending;
     tls::ticket_keys tokens{std::chrono::seconds(30)};
-    std::array<std::uint8_t, 32> reset_key{};
+    std::array<std::byte, 32> reset_key{};
     std::size_t cid_length{};
     bool open = true, accepting{}, started{};
     engine(io_context&, udp::endpoint, std::shared_ptr<configuration>, policy_factory);
@@ -690,7 +693,7 @@ struct connection_state
     bool reading_datagram{};
     std::optional<std::uint64_t> blocked_at;
     std::array<std::optional<std::uint64_t>, 2> streams_blocked_at;
-    std::vector<std::string> early_requests;
+    std::vector<std::vector<std::byte>> early_requests;
     std::size_t early_stream_count{};
     bool finish_early_requests{};
     unsigned early_initial_retries{};

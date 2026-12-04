@@ -58,12 +58,12 @@ pace::task<void> client(pace::io_context& io, pace::tcp::endpoint endpoint, std:
     socket.set_no_delay();
     co_await pace::write(socket, message);
     auto response = co_await pace::read_exact(socket, message.size());
-    if (response != message)
+    if (pace::as_string_view(response) != message)
     {
         throw std::runtime_error("echo payload mismatch");
     }
     co_await socket.close_gracefully();
-    std::cout << "TCP echo verified: " << response << '\n';
+    std::cout << "TCP echo verified: " << pace::as_string_view(response) << '\n';
     io.stop();
 }
 

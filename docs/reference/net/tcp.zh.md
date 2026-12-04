@@ -1,4 +1,4 @@
-<!-- source-hash: eb7b7437b09a -->
+<!-- source-hash: ad9e28672313 -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -13,7 +13,7 @@
 
 端点是数字形式的 IPv4 或 IPv6 地址，不会隐式解析主机名。`tcp::stream` 是一个
 [`pace::byte_stream`](README.zh.md#byte_stream)：它以 `std::byte` span 读写，因此文本要经过
-[`pace::as_bytes` 和 `pace::as_writable_bytes`](README.zh.md#as_bytesas_writable_bytes-与-as_text)，通用的
+[`pace::as_bytes` 和 `pace::as_writable_bytes`](README.zh.md#as_bytesas_writable_bytes-与-as_string_view)，通用的
 [`pace::write` 和 `pace::read_exact`](README.zh.md#函数) 也可用于它。启用 `modules = true` 时，这些名字由
 `import pace.net;` 导出。
 
@@ -53,7 +53,8 @@ pace::task<void> demo(pace::io_context& io)
     io.spawn(echo(co_await listener.accept()));
 
     co_await pace::write(client, "Hello, TCP!");
-    std::cout << co_await pace::read_exact(client, 11) << '\n';
+    const auto reply = co_await pace::read_exact(client, 11);
+    std::cout << pace::as_string_view(reply) << '\n';
     co_await client.close_gracefully();
 }
 
@@ -136,7 +137,7 @@ public:
     task<void> connect(endpoint endpoint, connect_options options = {});
     task<std::size_t> read_some(std::span<std::byte> buffer);
     task<void> read_exact(std::span<std::byte> buffer);
-    task<std::string> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
+    task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
     task<void> write_all(std::span<const std::byte> bytes);
     task<void> shutdown_write();
 
@@ -192,7 +193,7 @@ std::string_view received(buffer.data(), count);
 
 ```cpp
 task<void> read_exact(std::span<std::byte> buffer);
-task<std::string> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
+task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
 ```
 
 行为与自由函数 [`pace::read_exact`](README.zh.md#read_exact) 相同的成员函数：恰好读满请求的长度而不消费后续字节；
@@ -341,8 +342,18 @@ listener listen(endpoint local, listen_options options = {});
 ### `exchange` 与 `async_exchange`
 
 ```cpp
-task<std::string> async_exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options = {});
-std::string exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options = {});
+task<std::vector<std::byte>> async_exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options = {}
+);
+std::vector<std::byte> exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options = {}
+);
 ```
 
 一个连接、一个请求、一个恰好 `reply_size` 字节的应答。连接到 `peer`，写出
@@ -350,7 +361,8 @@ std::string exchange(endpoint peer, std::string request, std::size_t reply_size,
 
 - `reply_size` 是精确的分帧约定，而不是上限：收到较少字节后遇到 EOF 属于错误。允许为 `0`，此时请求仍会发出。
 - `reply_size > options.max_reply_size.value_or(1024 * 1024)` 在连接之前抛出 `std::length_error`。
-- 请求和应答字符串可以包含零字节。
+- `request` 是二进制数据；文本以 `pace::as_bytes("ping")` 传入。`async_exchange` 在返回前复制它，因此任务不借用
+  它。应答是自有的 `std::vector<std::byte>`；文本通过 `pace::as_string_view(reply)` 读取。
 - `async_exchange` 继承调用者的取消和期限；`options.timeout` 和 `options.deadline` 可缩短整个操作（含关闭）的预算。
 - `exchange` 使用新建的 context，默认总超时为 30 秒。到期报告 `timed_out`。在反应器内阻塞调用会抛出 `std::logic_error`。
 
@@ -397,7 +409,7 @@ std::string exchange(endpoint peer, std::string request, std::size_t reply_size,
 - 只要流或监听器还有挂起的操作，就要保持它存活且地址不变。关闭会让这些操作恢复，但在它们结束之前销毁对象属于未
   定义行为。
 - 传给 `read_some`、`read_exact`（span 重载）和 `write_all` 的缓冲区在操作完成前一直被借用，`pace::as_bytes` 或
-  `pace::as_writable_bytes` 视图背后的存储也是如此。`connect` 以及接受 `std::string` 的辅助函数拥有自己的参数。
+  `pace::as_writable_bytes` 视图背后的存储也是如此。`connect` 拥有自己的参数，`exchange` 和 `async_exchange` 会复制请求。
 - 只在没有未完成操作时移动流或监听器。移动后源对象不再持有句柄（但仍绑定原上下文）；移动赋值会先关闭目标原有的
   套接字。
 - 接受得到的流属于监听器的上下文，无法重新绑定到其他上下文。
@@ -440,7 +452,9 @@ V1 TCP4、TCP6 与 V2 的 TCP 地址会成为 `stream.remote_endpoint()`。V1 UN
 原始载荷。若要在首次读取前取得这些信息，或直接使用套接字，请先调用 `prepare_proxy_header()`。
 PACE 的 TLS 和 HTTP 服务端在向处理器提供连接信息前会读取 PROXY 头部。
 
-包含 `<pace/net/proxy_protocol.hpp>` 后可调用 `proxy_protocol::parse(bytes, maximum)` 和 `encode(header)`。
+包含 `<pace/net/proxy_protocol.hpp>` 后可调用 `proxy_protocol::parse(bytes, maximum)`（参数为
+`std::span<const std::byte>`）和 `encode(header)`（返回 `std::vector<std::byte>`）。TLV 值和不透明的 LOCAL 载荷也是
+`std::vector<std::byte>`。
 解析器返回头部及消费字节数，输入尚未收齐时返回空 optional，格式错误则抛出 `std::invalid_argument`。
 用 `forward(version, source, destination, previous)` 复制可信信息，或根据套接字地址构造新头部。编码后，
 在 TLS 或应用数据之前发送。[边缘网关教程](../../tutorial/16-edge-gateway.zh.md)

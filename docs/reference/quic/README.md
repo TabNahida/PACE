@@ -22,7 +22,9 @@ and duplicate packet numbers are counted once for ECN feedback. Each stream hold
 first readable fragment directly and allocates a receive queue when another fragment needs to wait.
 
 Use [`tls::config`](../tls/README.md#configuration) for credentials, trust, ALPN, ECH, tickets and early data.
-Both peers must enable early data. Use `connection::connect_early` to send a replay-safe first request and
+Both peers must enable early data. Use `connection::connect_early(peer, name, request)` (the request is a
+`std::span<const std::byte>`, copied before the call returns; `connect_early_batch` takes a
+`std::vector<std::vector<std::byte>>`) to send a replay-safe first request and
 `stream::received_early_data()` to check its delivery on the server. Share a client `quic::transport_options`
 across connections to reuse address validation tokens. `transport_options::set_versions({0x6b3343cf, 1})`
 prefers v2 and allows v1.
@@ -295,7 +297,7 @@ pace::quic::basic_endpoint<routed> listen_routed(
 ```
 
 Construct the issuer with a routing configuration and a server ID, for example
-`pace::quic::cid::quic_lb issuer({0, 3, 8, key}, {0, 0, 7});`.
+`pace::quic::cid::quic_lb issuer({0, 3, 8, key}, {std::byte{0}, std::byte{0}, std::byte{7}});`.
 Install the next slot on the load balancer first, then call `issuer.rotate(next, server_id)`.
 All copies of the issuer use the new slot for future CIDs. Continue decoding the old slot while
 connections using it remain active. Live rotation preserves the total CID length and uses a fresh encryption key. If the nonce space
@@ -512,7 +514,7 @@ public:
 
 One stream of a connection. Move-only. A stream handle keeps its connection's state alive. A `quic::stream` is a
 [`pace::byte_stream`](../net/README.md#byte_stream): it reads and writes `std::byte` spans (text goes through
-[`pace::as_bytes` and `pace::as_writable_bytes`](../net/README.md#as_bytes-as_writable_bytes-and-as_text)), and
+[`pace::as_bytes` and `pace::as_writable_bytes`](../net/README.md#as_bytes-as_writable_bytes-and-as_string_view)), and
 `tls::stream` can run over a bidirectional one.
 
 - `id()` is the QUIC stream ID; `is_unidirectional()` and `is_local()` (this endpoint opened it) are derived from

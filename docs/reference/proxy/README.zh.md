@@ -1,4 +1,4 @@
-<!-- source-hash: b8e61b087730 -->
+<!-- source-hash: 65d8790b9cfd -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -60,7 +60,7 @@ HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 `gss_method` 接受形如 `socks@proxy.example` 的服务名，使用默认的发起方凭据和服务端的接收方凭据。
 Linux、BSD 使用系统 GSS 库，macOS 使用 GSS.framework，Windows 使用 Kerberos SSPI。
 可选择仅认证（明文数据扩展）、完整性、机密性或选择性保护。客户端要求对端采用指定级别。
-选择性模式通过 `encrypt` 决定每条出站记录是否加密，默认加密。保护范围包括命令、应答、中继字节流和 UDP 包。
+选择性模式以每条出站记录的字节（`std::span<const std::byte>`）调用 `encrypt`，决定是否加密，默认加密。保护范围包括命令、应答、中继字节流和 UDP 包。
 TCP 按顺序验证记录。UDP ASSOCIATE 在重放窗口内接受通过认证的跳号和乱序数据报。
 POSIX 客户端向系统 GSS 库请求重放保护。Windows 客户端为 UDP 关联使用 SSPI Kerberos 的
 `ISC_REQ_CONFIDENTIALITY_ONLY` 上下文选项，由 SSPI 验证每个数据报，再由 PACE 在重放窗口中检查序号。
@@ -90,7 +90,7 @@ TCP 中继会排队等待，每个连接的每个方向最多有一次待写入�
 `before_write` 可挂起以执行自定义限速。
 在 Linux 上，默认情况下，不限速的 TCP 中继在交付已缓冲的输入后，若两端都是明文 TCP 流，则使用 splice。
 TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可让所有流都使用复制转发。
-`report` 接收请求、传输完成后的字节计数和错误。`handoff` 接管非 SOCKS 的 TCP 连接及已读首字节。
+`report` 接收请求、传输完成后的字节计数和错误。`handoff` 接管非 SOCKS 的 TCP 连接及已读首字节（以 `std::vector<std::byte>` 交出所有权）。
 可将套接字与前缀交给四参数的 HTTP/1 `serve_connection` 重载。协商时限从读取首字节前开始计时；请求阶段涵盖读取
 命令、准备连接（包括 DNS 查询）和发送应答。BIND 在第一次应答后使用独立的等待时限。读写都受帧大小限制。
 
@@ -112,8 +112,8 @@ SOCKS5 选项和认证策略直接交给 `serve_gateway()`，由它负责协议�
 
 ## 线格式与错误
 
-协议函数通过字符串收发线上字节。`frame_size` 返回下一步所需的前缀长度，不消耗输入。
-`decode_udp` 借用输入中的载荷，`reassembler::push` 在序列完整时返回拥有载荷的数据报。
+协议函数以 `std::span<const std::byte>` 接收线上字节，以 `std::vector<std::byte>` 返回（`encode_udp` 每个分片一个 vector）；凭据仍是文本。`frame_size` 返回下一步所需的前缀长度，不消耗输入。
+`decode_udp` 以 span 借用输入中的载荷，`reassembler::push` 在序列完整时返回拥有载荷的数据报。
 遇到序号不连续、目标变更、超时或超出容量时丢弃整个队列。重组超时可调大，下限为五秒。
 
 `make_error_code(reply)` 按线上的顺序将九种应答映射为成功、I/O 错误、权限不足、网络不可达、主机不可达、

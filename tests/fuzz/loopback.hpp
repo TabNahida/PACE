@@ -28,7 +28,7 @@ namespace pace::fuzz
 // Upper bound on what a target sends or reads back, so one input stays fast.
 inline constexpr std::size_t max_reply_bytes = 256 * 1024;
 
-inline std::string_view as_text(const std::uint8_t* data, std::size_t size)
+inline std::string_view as_string_view(const std::uint8_t* data, std::size_t size)
 {
     return {reinterpret_cast<const char*>(data), size};
 }

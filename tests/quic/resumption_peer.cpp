@@ -27,7 +27,7 @@ pace::task<void> serve(quic::listener& listener)
     {
         auto peer = co_await listener.accept();
         auto stream = co_await peer.accept_stream();
-        require((co_await pace::read_exact(stream, 4)) == "ping", "invalid interop request");
+        require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "ping", "invalid interop request");
         require(
             stream.received_early_data() == (i == 1),
             "unexpected interop early-data delivery on connection " + std::to_string(i + 1)
@@ -64,9 +64,9 @@ pace::task<void> request(pace::io_context& io, pace::udp::endpoint remote)
     {
         cfg.resume = first;
         quic::connection peer(io, cfg, transport);
-        auto stream = co_await peer.connect_early(remote, "localhost", "ping");
+        auto stream = co_await peer.connect_early(remote, "localhost", pace::as_bytes("ping"));
         stream.finish_write();
-        require((co_await pace::read_exact(stream, 4)) == "pong", "invalid interop response");
+        require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "pong", "invalid interop response");
         require(
             peer.resumed() == (i != 0) && peer.early_data_accepted() == (i == 1),
             "unexpected client resumption result"
@@ -97,7 +97,7 @@ pace::task<void> expect_reset(pace::io_context& io, pace::tls::config settings, 
     quic::connection conn(io, settings);
     co_await conn.connect(remote, "localhost");
     auto ready = co_await conn.accept_stream();
-    require((co_await pace::read_exact(ready, 5)) == "ready", "missing reset synchronization");
+    require(pace::as_string_view(co_await pace::read_exact(ready, 5)) == "ready", "missing reset synchronization");
     co_await io.sleep_for(150ms);
     auto probe = [&]() -> pace::task<void>
     {

@@ -1,4 +1,5 @@
 #include <pace/crypto/provider.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
 #include "crypto/update_context.hpp"
@@ -9,6 +10,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 using openssl::check;
@@ -21,7 +26,7 @@ cipher_ptr aes_context(
     const EVP_CIPHER* aes128,
     const EVP_CIPHER* aes192,
     const EVP_CIPHER* aes256,
-    const std::uint8_t* iv = nullptr
+    const std::byte* iv = nullptr
 )
 {
     const auto* algorithm = key.size() == 16 ? aes128 : key.size() == 24 ? aes192 : key.size() == 32 ? aes256 : nullptr;
@@ -31,25 +36,25 @@ cipher_ptr aes_context(
     }
 
     auto ctx = openssl::new_cipher();
-    check(EVP_CipherInit_ex(ctx.get(), algorithm, nullptr, key.data(), iv, mode == direction::encrypt));
+    check(EVP_CipherInit_ex(ctx.get(), algorithm, nullptr, raw(key.data()), raw(iv), mode == direction::encrypt));
     check(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
     return ctx;
 }
 
-void aes_update(EVP_CIPHER_CTX* ctx, bytes input, std::span<std::uint8_t> output, int size)
+void aes_update(EVP_CIPHER_CTX* ctx, bytes input, std::span<std::byte> output, int size)
 {
     if (size != 0)
     {
         int written{};
-        check(EVP_CipherUpdate(ctx, output.data(), &written, input.data(), size));
+        check(EVP_CipherUpdate(ctx, raw(output.data()), &written, raw(input.data()), size));
         check(written == size);
     }
 }
 
-std::uint32_t load_le32(std::span<const std::uint8_t, 4> input)
+std::uint32_t load_le32(std::span<const std::byte, 4> input)
 {
-    return std::uint32_t{input[0]} | (std::uint32_t{input[1]} << 8) | (std::uint32_t{input[2]} << 16)
-           | (std::uint32_t{input[3]} << 24);
+    return std::to_integer<std::uint32_t>(input[0]) | (std::to_integer<std::uint32_t>(input[1]) << 8)
+           | (std::to_integer<std::uint32_t>(input[2]) << 16) | (std::to_integer<std::uint32_t>(input[3]) << 24);
 }
 
 void quarter_round(std::uint32_t& a, std::uint32_t& b, std::uint32_t& c, std::uint32_t& d)
@@ -66,13 +71,13 @@ void quarter_round(std::uint32_t& a, std::uint32_t& b, std::uint32_t& c, std::ui
 
 // draft-irtf-cfrg-xchacha-03 section 2.2: use the first and last rows of the state without feed-forward.
 void hchacha20(
-    std::span<const std::uint8_t, 32> key,
-    std::span<const std::uint8_t, 16> nonce,
-    std::span<std::uint8_t, 32> output
+    std::span<const std::byte, 32> key,
+    std::span<const std::byte, 16> nonce,
+    std::span<std::byte, 32> output
 )
 {
     std::array<std::uint32_t, 16> state{0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
-    const cleanse guard({reinterpret_cast<std::uint8_t*>(state.data()), sizeof(state)});
+    const cleanse guard(std::as_writable_bytes(std::span(state)));
     for (std::size_t i = 0; i < 8; ++i)
     {
         state[4 + i] = load_le32(key.subspan(i * 4).first<4>());
@@ -95,7 +100,7 @@ void hchacha20(
     for (std::size_t i = 0; i < output.size(); ++i)
     {
         const auto word = state[i < 16 ? i / 4 : i / 4 + 8];
-        output[i] = static_cast<std::uint8_t>(word >> ((i % 4) * 8));
+        output[i] = static_cast<std::byte>(word >> ((i % 4) * 8));
     }
 }
 } // namespace
@@ -118,13 +123,13 @@ aes_block::~aes_block() = default;
 aes_block::aes_block(aes_block&&) noexcept = default;
 aes_block& aes_block::operator=(aes_block&&) noexcept = default;
 
-std::array<std::uint8_t, 16> aes_block::operator()(std::span<const std::uint8_t, 16> input)
+std::array<std::byte, 16> aes_block::operator()(std::span<const std::byte, 16> input)
 {
     if (!impl_)
     {
         throw std::logic_error("moved-from AES block context");
     }
-    std::array<std::uint8_t, 16> output{};
+    std::array<std::byte, 16> output{};
     aes_update(impl_->ctx.get(), input, output, static_cast<int>(input.size()));
     return output;
 }
@@ -147,7 +152,7 @@ aes_cbc::~aes_cbc() = default;
 aes_cbc::aes_cbc(aes_cbc&&) noexcept = default;
 aes_cbc& aes_cbc::operator=(aes_cbc&&) noexcept = default;
 
-void aes_cbc::crypt(std::span<const std::uint8_t, 16> iv, std::span<std::uint8_t> input)
+void aes_cbc::crypt(std::span<const std::byte, 16> iv, std::span<std::byte> input)
 {
     if (!impl_)
     {
@@ -158,7 +163,7 @@ void aes_cbc::crypt(std::span<const std::uint8_t, 16> iv, std::span<std::uint8_t
         throw std::invalid_argument("AES CBC requires whole blocks");
     }
     const auto size = length(input.size());
-    check(EVP_CipherInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, iv.data(), -1));
+    check(EVP_CipherInit_ex(impl_->ctx.get(), nullptr, nullptr, nullptr, raw(iv.data()), -1));
     aes_update(impl_->ctx.get(), input, input, size);
 }
 
@@ -167,7 +172,7 @@ struct legacy::aes_cfb128::implementation
     cipher_ptr ctx;
 };
 
-legacy::aes_cfb128::aes_cfb128(bytes key, direction mode, std::span<const std::uint8_t, 16> iv)
+legacy::aes_cfb128::aes_cfb128(bytes key, direction mode, std::span<const std::byte, 16> iv)
     : impl_(
           std::make_unique<implementation>(
               aes_context(key, mode, EVP_aes_128_cfb128(), nullptr, EVP_aes_256_cfb128(), iv.data())
@@ -180,7 +185,7 @@ legacy::aes_cfb128::~aes_cfb128() = default;
 legacy::aes_cfb128::aes_cfb128(aes_cfb128&&) noexcept = default;
 legacy::aes_cfb128& legacy::aes_cfb128::operator=(aes_cfb128&&) noexcept = default;
 
-void legacy::aes_cfb128::update(std::span<std::uint8_t> input)
+void legacy::aes_cfb128::update(std::span<std::byte> input)
 {
     if (!impl_)
     {
@@ -193,9 +198,9 @@ void legacy::aes_cfb128::update(std::span<std::uint8_t> input)
 struct xchacha20_poly1305::implementation
 {
     direction mode;
-    std::array<std::uint8_t, 32> key_data{};
+    std::array<std::byte, 32> key_data{};
 
-    implementation(direction value, std::span<const std::uint8_t, 32> key)
+    implementation(direction value, std::span<const std::byte, 32> key)
         : mode(value)
     {
         std::copy(key.begin(), key.end(), key_data.begin());
@@ -209,12 +214,12 @@ struct xchacha20_poly1305::implementation
     implementation(const implementation&) = delete;
     implementation& operator=(const implementation&) = delete;
 
-    bool crypt(std::span<const std::uint8_t, 24> nonce, bytes aad, std::span<std::uint8_t> packet)
+    bool crypt(std::span<const std::byte, 24> nonce, bytes aad, std::span<std::byte> packet)
     {
-        std::array<std::uint8_t, 32> subkey{};
+        std::array<std::byte, 32> subkey{};
         const cleanse guard(subkey);
         hchacha20(key_data, nonce.first<16>(), subkey);
-        std::array<std::uint8_t, 12> derived_nonce{};
+        std::array<std::byte, 12> derived_nonce{};
         std::copy(nonce.last<8>().begin(), nonce.last<8>().end(), derived_nonce.begin() + 4);
         aead context(cipher::chacha20_poly1305, mode, subkey);
         if (mode == direction::encrypt)
@@ -226,7 +231,7 @@ struct xchacha20_poly1305::implementation
     }
 };
 
-xchacha20_poly1305::xchacha20_poly1305(direction mode, std::span<const std::uint8_t, 32> key)
+xchacha20_poly1305::xchacha20_poly1305(direction mode, std::span<const std::byte, 32> key)
     : impl_(std::make_unique<implementation>(mode, key))
 {
 }
@@ -235,7 +240,7 @@ xchacha20_poly1305::~xchacha20_poly1305() = default;
 xchacha20_poly1305::xchacha20_poly1305(xchacha20_poly1305&&) noexcept = default;
 xchacha20_poly1305& xchacha20_poly1305::operator=(xchacha20_poly1305&&) noexcept = default;
 
-void xchacha20_poly1305::seal(std::span<const std::uint8_t, 24> nonce, bytes aad, std::span<std::uint8_t> packet)
+void xchacha20_poly1305::seal(std::span<const std::byte, 24> nonce, bytes aad, std::span<std::byte> packet)
 {
     if (!impl_ || impl_->mode != direction::encrypt)
     {
@@ -250,7 +255,7 @@ void xchacha20_poly1305::seal(std::span<const std::uint8_t, 24> nonce, bytes aad
     impl_->crypt(nonce, aad, packet);
 }
 
-bool xchacha20_poly1305::open(std::span<const std::uint8_t, 24> nonce, bytes aad, std::span<std::uint8_t> packet)
+bool xchacha20_poly1305::open(std::span<const std::byte, 24> nonce, bytes aad, std::span<std::byte> packet)
 {
     if (!impl_ || impl_->mode != direction::decrypt)
     {

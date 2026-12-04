@@ -1,3 +1,4 @@
+#include <pace/net/buffer.hpp>
 #include <pace/proxy/protocol.hpp>
 
 #include <cstdlib>
@@ -5,7 +6,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
     using namespace pace::proxy;
-    std::string_view input(reinterpret_cast<const char*>(data), size);
+    std::span<const std::byte> input(reinterpret_cast<const std::byte*>(data), size);
     try
     {
         (void)frame_size(phase::response, input);

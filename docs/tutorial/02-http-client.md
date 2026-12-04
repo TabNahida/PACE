@@ -105,13 +105,13 @@ configure `tls::config` and pass it before the URL, as in `pace::http::get(trust
 TCP and UDP have the same kind of direct call. With the TCP echo server from [chapter 5](05-tcp.md):
 
 ```cpp
-auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, "ping", 4);
+auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 With the UDP echo server from [chapter 6](06-udp.md):
 
 ```cpp
-auto packet = pace::udp::exchange({"127.0.0.1", 9091}, "hello");
+auto packet = pace::udp::exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 if (packet.truncated)
 {
     throw std::runtime_error("UDP reply truncated");

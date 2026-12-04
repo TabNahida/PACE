@@ -53,11 +53,12 @@ pace::task<void> client(pace::quic::connection& connection, pace::udp::endpoint 
     stream.finish_write(); // Half-close this stream; the response still arrives.
     auto response = co_await pace::read_exact(stream, std::string_view("Hello over verified QUIC!\n").size());
     std::array<char, 1> trailing{};
-    if (response != "Hello over verified QUIC!\n" || co_await stream.read_some(pace::as_writable_bytes(trailing)))
+    if (pace::as_string_view(response) != "Hello over verified QUIC!\n"
+        || co_await stream.read_some(pace::as_writable_bytes(trailing)))
     {
         throw std::runtime_error("QUIC response mismatch or missing FIN");
     }
-    std::cout << response;
+    std::cout << pace::as_string_view(response);
     done.arrive();
 }
 

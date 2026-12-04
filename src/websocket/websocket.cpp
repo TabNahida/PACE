@@ -1409,7 +1409,7 @@ task<void> message_stream<T>::write_all(std::span<const std::byte> bytes)
     while (!bytes.empty())
     {
         const auto part = bytes.first(std::min(bytes.size(), s.ws.bounds.max_frame_bytes));
-        co_await s.frame(2, as_text(part));
+        co_await s.frame(2, as_string_view(part));
         bytes = bytes.subspan(part.size());
     }
 }

@@ -12,7 +12,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     try
     {
         const auto bytes = std::string_view(reinterpret_cast<const char*>(data), size);
-        if (const auto result = pace::proxy_protocol::parse(bytes))
+        if (const auto result = pace::proxy_protocol::parse(pace::as_bytes(bytes)))
         {
             const auto application = bytes.substr(result->consumed);
             using pace::net::classify_edge_protocol;

@@ -34,13 +34,13 @@ std::vector<crypto::group> fingerprint_groups(const client_hello_template& layou
 
 struct client_hello_draft
 {
-    std::span<std::uint8_t, 32> random;
-    crypto::buffer* session_id = nullptr;
+    std::span<std::byte, 32> random;
+    std::vector<std::byte>* session_id = nullptr;
     bool retry = false;
-    std::vector<std::pair<crypto::group, crypto::buffer>> shares;
+    std::vector<std::pair<crypto::group, std::vector<std::byte>>> shares;
     std::function<crypto::secret_buffer(crypto::group)> private_key;
     // The message with the current random and a zeroed session ID of the current length.
-    std::function<crypto::buffer()> serialize;
+    std::function<std::vector<std::byte>()> serialize;
 
     client_hello_builder builder()
     {

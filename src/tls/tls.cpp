@@ -13,19 +13,6 @@
 
 namespace pace::tls
 {
-namespace
-{
-crypto::bytes bytes(std::span<const std::byte> input) noexcept
-{
-    return {reinterpret_cast<const std::uint8_t*>(input.data()), input.size()};
-}
-
-std::string text(const crypto::buffer& input)
-{
-    return {input.begin(), input.end()};
-}
-} // namespace
-
 struct stream::implementation
 {
     std::optional<tcp::stream> socket;
@@ -35,12 +22,12 @@ struct stream::implementation
     std::optional<session> engine;
     std::optional<channel<bool>> output_ready;
     // `prefix` holds ciphertext read from the transport but not yet given to the session, from `prefix_offset`.
-    crypto::buffer prefix, pending, early;
+    std::vector<std::byte> prefix, pending, early;
     std::size_t offset = 0, prefix_offset = 0;
     bool in_handshake = false, reading = false, writing = false, relayed = false;
     bool handed_off = false, local_closed = false, output_busy = false, fatal_output = false, key_limit = false;
 
-    implementation(tcp::stream wire, config settings, std::string_view pre_read, role side)
+    implementation(tcp::stream wire, config settings, std::span<const std::byte> pre_read, role side)
         : socket(std::move(wire))
         , configuration(std::move(settings))
         , mode(side)
@@ -48,7 +35,7 @@ struct stream::implementation
     {
     }
 
-    implementation(std::unique_ptr<tls_transport> wire, config settings, std::string_view pre_read, role side)
+    implementation(std::unique_ptr<tls_transport> wire, config settings, std::span<const std::byte> pre_read, role side)
         : transport(std::move(wire))
         , configuration(std::move(settings))
         , mode(side)
@@ -169,7 +156,7 @@ struct stream::implementation
 
     // Seal and enqueue on the owning reactor. The gate preserves record order when
     // a read generates handshake records or an alert while a write is suspended.
-    task<void> send(crypto::buffer&& data)
+    task<void> send(std::vector<std::byte>&& data)
     {
         if (data.empty())
         {
@@ -210,14 +197,14 @@ struct stream::implementation
         }
     }
 
-    static auto enqueue(channel<crypto::buffer>& output, crypto::buffer&& data)
+    static auto enqueue(channel<std::vector<std::byte>>& output, std::vector<std::byte>&& data)
     {
         return output.send(std::move(data));
     }
 
-    crypto::bytes unread_prefix() const noexcept
+    std::span<const std::byte> unread_prefix() const noexcept
     {
-        return crypto::bytes(prefix).subspan(prefix_offset);
+        return std::span<const std::byte>(prefix).subspan(prefix_offset);
     }
 
     void clear_prefix() noexcept
@@ -231,13 +218,13 @@ struct stream::implementation
     // completed an application-data record.
     task<bool> receive(
         bool* waiting_for_input = nullptr,
-        channel<crypto::buffer>* output = nullptr,
-        crypto::buffer* deferred_flight = nullptr,
+        channel<std::vector<std::byte>>* output = nullptr,
+        std::vector<std::byte>* deferred_flight = nullptr,
         bool single_record = false
     )
     {
         std::array<std::byte, 5 + 16640> data; // NOLINT(cppcoreguidelines-pro-type-member-init): filled by read_some
-        crypto::bytes input = unread_prefix();
+        std::span<const std::byte> input = unread_prefix();
         const bool buffered = !input.empty();
         if (!buffered)
         {
@@ -250,7 +237,7 @@ struct stream::implementation
             {
                 wire::reject("TLS EOF before close_notify");
             }
-            input = bytes(std::span(data).first(count));
+            input = std::span<const std::byte>(data).first(count);
         }
         auto& session = protocol();
         session_output result;
@@ -348,7 +335,7 @@ struct stream::implementation
         engine.emplace(session::client(std::move(configuration), std::move(peer_name)));
     }
 
-    task<void> send_flights(channel<crypto::buffer>& output)
+    task<void> send_flights(channel<std::vector<std::byte>>& output)
     {
         while (auto flight = co_await output.receive())
         {
@@ -356,19 +343,19 @@ struct stream::implementation
         }
     }
 
-    void spawn_flight_writer(task_group& group, channel<crypto::buffer>& output)
+    void spawn_flight_writer(task_group& group, channel<std::vector<std::byte>>& output)
     {
         (void)group.spawn(send_flights(output));
     }
 
-    void spawn_alert_writer(task_group& group, crypto::buffer& alert)
+    void spawn_alert_writer(task_group& group, std::vector<std::byte>& alert)
     {
         (void)group.spawn(send(std::move(alert)));
     }
 
-    task<void> exchange_flights(crypto::buffer&& first)
+    task<void> exchange_flights(std::vector<std::byte>&& first)
     {
-        channel<crypto::buffer> output(context(), 1);
+        channel<std::vector<std::byte>> output(context(), 1);
         (void)output.try_send(std::move(first));
         std::exception_ptr read_error;
         co_await with_task_group(
@@ -401,13 +388,13 @@ struct stream::implementation
     }
 
     // The first flight is produced before reading ServerHello, which advances the encryption epoch.
-    task<void> start_early_exchange(crypto::buffer& first, crypto::bytes data)
+    task<void> start_early_exchange(std::vector<std::byte>& first, std::span<const std::byte> data)
     {
         wire::append(first, protocol().write_early(data));
         return exchange_flights(std::move(first));
     }
 
-    task<bool> complete_handshake(crypto::bytes early_data)
+    task<bool> complete_handshake(std::span<const std::byte> early_data)
     {
         auto& session = protocol();
         if (mode == role::client)
@@ -422,7 +409,7 @@ struct stream::implementation
         }
         while (!session.connected())
         {
-            crypto::buffer first;
+            std::vector<std::byte> first;
             (void)co_await receive(nullptr, nullptr, mode == role::server && duplex() ? &first : nullptr, true);
             if (!first.empty())
             {
@@ -453,7 +440,7 @@ stream::stream(tcp::stream transport, const config& configuration, role mode)
 {
 }
 
-stream::stream(tcp::stream transport, const config& configuration, std::string_view pre_read, role mode)
+stream::stream(tcp::stream transport, const config& configuration, std::span<const std::byte> pre_read, role mode)
     : impl_(std::make_unique<implementation>(std::move(transport), configuration, pre_read, mode))
     , context_(&impl_->context())
 {
@@ -462,7 +449,7 @@ stream::stream(tcp::stream transport, const config& configuration, std::string_v
 stream::stream(
     std::unique_ptr<tls_transport> transport,
     const config& configuration,
-    std::string_view pre_read,
+    std::span<const std::byte> pre_read,
     role mode
 )
     : impl_(std::make_unique<implementation>(std::move(transport), configuration, pre_read, mode))
@@ -605,7 +592,7 @@ client_hello_handoff<tcp::stream> stream::release_tcp()
     {
         throw std::logic_error("TLS TCP release requires an idle stream before handshake or after handoff");
     }
-    auto prefix = text(impl_->prefix);
+    auto prefix = std::move(impl_->prefix);
     client_hello_handoff<tcp::stream> result{std::move(*impl_->socket), std::move(prefix)};
     impl_.reset();
     return result;
@@ -613,7 +600,7 @@ client_hello_handoff<tcp::stream> stream::release_tcp()
 
 client_hello_handoff<std::unique_ptr<tls_transport>> stream::release_generic()
 {
-    auto prefix = text(impl_->prefix);
+    auto prefix = std::move(impl_->prefix);
     auto owner = std::move(impl_);
     return {std::move(owner->transport), std::move(prefix)};
 }
@@ -626,7 +613,7 @@ void stream::require_transport(bool tcp) const
     }
 }
 
-task<crypto::buffer> stream::detach_records()
+task<std::vector<std::byte>> stream::detach_records()
 {
     auto& current = state();
     implementation::operation op(current, current.in_handshake);
@@ -719,7 +706,7 @@ task<void> stream::handshake_impl(std::string peer_name, std::optional<std::stri
     (void)co_await perform_handshake(std::move(peer_name), std::move(server_name), allow_handoff, {});
 }
 
-task<bool> stream::try_early_handshake(std::string peer_name, crypto::bytes early_data)
+task<bool> stream::try_early_handshake(std::string peer_name, std::span<const std::byte> early_data)
 {
     auto& current = state();
     if (current.mode != role::client)
@@ -734,7 +721,7 @@ task<bool> stream::perform_handshake(
     std::string peer_name,
     std::optional<std::string> sni,
     bool allow_handoff,
-    crypto::bytes early_data
+    std::span<const std::byte> early_data
 )
 {
     auto& current = state();
@@ -808,7 +795,7 @@ task<bool> stream::perform_handshake(
                 }
                 if (rejected)
                 {
-                    crypto::buffer record{21, 3, 3, 0, 2, 2, static_cast<std::uint8_t>(alert)};
+                    auto record = crypto::detail::buffer_of(21, 3, 3, 0, 2, 2, alert);
                     co_await current.send(std::move(record));
                     wire::reject("TLS ClientHello rejected", alert);
                 }
@@ -825,7 +812,7 @@ task<bool> stream::perform_handshake(
     }
 }
 
-crypto::buffer stream::take_early_data()
+std::vector<std::byte> stream::take_early_data()
 {
     auto& current = state();
     if (!current.protocol().connected())
@@ -885,7 +872,7 @@ task<std::size_t> stream::read_impl(std::span<std::byte> buffer, bool relayed)
     }
 }
 
-task<std::optional<crypto::buffer>> stream::read_record()
+task<std::optional<std::vector<std::byte>>> stream::read_record()
 {
     auto& current = state();
     implementation::operation op(current, current.reading);
@@ -950,7 +937,7 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed)
                 wire::reject("TLS session failed during write");
             }
             const auto part = data.first(std::min<std::size_t>(data.size(), 16384));
-            co_await current.send(current.protocol().write(bytes(part)));
+            co_await current.send(current.protocol().write(part));
             data = data.subspan(part.size());
         }
     }
@@ -1132,10 +1119,12 @@ task<stream> connect(tcp::endpoint peer, std::string expected_name, client_optio
     co_return co_await start();
 }
 
-task<std::string> async_exchange(
+namespace
+{
+task<std::vector<std::byte>> exchange_owned(
     tcp::endpoint peer,
     std::string expected_name,
-    std::string request,
+    std::vector<std::byte> request,
     std::size_t reply_size,
     client_options options
 )
@@ -1157,11 +1146,29 @@ task<std::string> async_exchange(
     };
     co_return co_await start();
 }
+} // namespace
 
-std::string exchange(
+task<std::vector<std::byte>> async_exchange(
     tcp::endpoint peer,
     std::string expected_name,
-    std::string request,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options
+)
+{
+    return exchange_owned(
+        std::move(peer),
+        std::move(expected_name),
+        {request.begin(), request.end()},
+        reply_size,
+        std::move(options)
+    );
+}
+
+std::vector<std::byte> exchange(
+    tcp::endpoint peer,
+    std::string expected_name,
+    std::span<const std::byte> request,
     std::size_t reply_size,
     client_options options
 )
@@ -1169,15 +1176,7 @@ std::string exchange(
     auto budget = net::take_blocking_budget(options);
     return blocking_call(
         [&]
-        {
-            return async_exchange(
-                std::move(peer),
-                std::move(expected_name),
-                std::move(request),
-                reply_size,
-                std::move(options)
-            );
-        },
+        { return async_exchange(std::move(peer), std::move(expected_name), request, reply_size, std::move(options)); },
         std::move(budget)
     );
 }

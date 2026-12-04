@@ -209,7 +209,7 @@ void check_entry(config& configuration, const client_hello_template& layout, con
 grease_values grease_values::generate()
 {
     std::array<std::uint8_t, 7> seed{};
-    crypto::random_bytes(seed);
+    crypto::random_bytes(std::as_writable_bytes(std::span(seed)));
     auto value = [&](std::size_t i) { return static_cast<std::uint16_t>(((seed[i] & 0xf0) | 0x0a) * 0x0101); };
     grease_values result;
     result.cipher = value(0);
@@ -379,12 +379,12 @@ client_hello_builder::client_hello_builder(client_hello_draft& draft) noexcept
 {
 }
 
-std::span<const std::uint8_t, 32> client_hello_builder::random() const noexcept
+std::span<const std::byte, 32> client_hello_builder::random() const noexcept
 {
     return draft_->random;
 }
 
-std::span<const std::uint8_t> client_hello_builder::session_id() const noexcept
+std::span<const std::byte> client_hello_builder::session_id() const noexcept
 {
     return *draft_->session_id;
 }
@@ -397,13 +397,13 @@ void client_hello_draft::writable() const
     }
 }
 
-std::span<std::uint8_t, 32> client_hello_builder::mutable_random()
+std::span<std::byte, 32> client_hello_builder::mutable_random()
 {
     draft_->writable();
     return draft_->random;
 }
 
-std::span<std::uint8_t> client_hello_builder::mutable_session_id()
+std::span<std::byte> client_hello_builder::mutable_session_id()
 {
     draft_->writable();
     return *draft_->session_id;
@@ -435,7 +435,7 @@ std::vector<crypto::group> client_hello_builder::key_share_groups() const
     return result;
 }
 
-crypto::buffer client_hello_builder::key_share(crypto::group named_group) const
+std::vector<std::byte> client_hello_builder::key_share(crypto::group named_group) const
 {
     for (const auto& [candidate, share] : draft_->shares)
     {
@@ -453,7 +453,7 @@ crypto::secret_buffer client_hello_builder::ephemeral_private_key(crypto::group 
     return draft_->private_key(named_group);
 }
 
-crypto::buffer client_hello_builder::serialized_without_session_id() const
+std::vector<std::byte> client_hello_builder::serialized_without_session_id() const
 {
     return draft_->serialize();
 }
@@ -472,7 +472,7 @@ client_hello_extension entry(type kind, values list = {}, std::vector<std::strin
 
 client_hello_extension grease_extension(bool trailing)
 {
-    return {type::grease, {}, {}, trailing ? crypto::buffer{0} : crypto::buffer{}, 0};
+    return {type::grease, {}, {}, trailing ? std::vector<std::byte>{std::byte{0}} : std::vector<std::byte>{}, 0};
 }
 
 std::shared_ptr<const client_hello_template> share(client_hello_template layout)
@@ -508,22 +508,25 @@ values chromium_signatures()
 }
 
 // Trust anchor IDs of the Chrome 155 trust_anchors extension: a u16 list of u8-prefixed IDs.
-crypto::buffer chrome_155_trust_anchors()
+std::vector<std::byte> chrome_155_trust_anchors()
 {
-    crypto::buffer ids;
+    std::vector<std::byte> ids;
     auto add = [&](std::initializer_list<std::uint8_t> prefix, std::initializer_list<std::uint8_t> suffixes)
     {
         for (auto last : suffixes)
         {
-            ids.push_back(static_cast<std::uint8_t>(prefix.size() + 1));
-            ids.insert(ids.end(), prefix);
-            ids.push_back(last);
+            ids.push_back(static_cast<std::byte>(prefix.size() + 1));
+            for (auto octet : prefix)
+            {
+                ids.push_back(static_cast<std::byte>(octet));
+            }
+            ids.push_back(static_cast<std::byte>(last));
         }
     };
     add({0x82, 0xdf, 0x13, 0x02}, {0x01, 0x06, 0x0d, 0x0e, 0x0f, 0x12, 0x13, 0x14});
     add({0x83, 0x9a, 0x64, 0x8c, 0x9b, 0x2d, 0x01}, {0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x12, 0x13});
     add({0xd6, 0x79, 0x09}, {0x01, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x0f});
-    crypto::buffer body;
+    std::vector<std::byte> body;
     wire::vector(body, 2, ids);
     return body;
 }

@@ -1003,7 +1003,7 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
     const auto key = load("localhost-key.pem");
     sc.identity = std::make_shared<pace::crypto::credentials>(
         pace::crypto::certificates_from_pem(load("localhost.pem")),
-        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+        pace::as_bytes(key)
     );
     auto trust = std::make_shared<pace::crypto::trust_store>(false);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
@@ -1042,7 +1042,9 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
             cc.resume = ticket;
             const bool offered_early = static_cast<bool>(cc.resume);
             pace::quic::connection conn(io, cc);
-            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", request(method), 4s);
+            auto stream =
+                co_await conn
+                    .connect_early(listener.local_endpoint(), "localhost", pace::as_bytes(request(method)), 4s);
             stream.finish_write();
             auto controls = co_await raw_controls(conn);
             const auto response = co_await read_all(stream);
@@ -1091,7 +1093,7 @@ TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
     const auto key = load("localhost-key.pem");
     sc.identity = std::make_shared<pace::crypto::credentials>(
         pace::crypto::certificates_from_pem(load("localhost.pem")),
-        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+        pace::as_bytes(key)
     );
     sc.alpn = {"h3"};
     auto trust = std::make_shared<pace::crypto::trust_store>(false);
@@ -1385,7 +1387,7 @@ TEST_CASE("HTTP/3 extended CONNECT carries a byte stream and closes its write si
         std::string answer;
         while (const auto count = co_await tunnel.read_some(input))
         {
-            answer += pace::as_text(std::span(input).first(count));
+            answer += pace::as_string_view(std::span(input).first(count));
         }
         require(answer == "hello", "CONNECT byte stream mismatched");
         co_await client.close_gracefully();

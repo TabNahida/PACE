@@ -1,4 +1,5 @@
 #include <pace/dns/resolver.hpp>
+#include <pace/net/buffer.hpp>
 #include <pace/proxy/protocol.hpp>
 #include "proxy/endpoints.hpp"
 
@@ -33,6 +34,14 @@ unsigned octet(char value)
 {
     return static_cast<unsigned char>(value);
 }
+
+std::vector<std::byte> owned(std::string_view text)
+{
+    const auto bytes = as_bytes(text);
+    return {bytes.begin(), bytes.end()};
+}
+
+std::size_t frame_length(phase kind, std::string_view wire);
 
 void check_domain(std::string_view host)
 {
@@ -136,7 +145,7 @@ std::string encode_address(const address& dest)
 
 void require_frame(phase kind, std::string_view wire)
 {
-    if (wire.size() != frame_size(kind, wire))
+    if (wire.size() != frame_length(kind, wire))
     {
         malformed();
     }
@@ -213,7 +222,9 @@ reply to_reply(std::error_code error) noexcept
     return reply::failure;
 }
 
-std::size_t frame_size(phase kind, std::string_view wire)
+namespace
+{
+std::size_t frame_length(phase kind, std::string_view wire)
 {
     const auto version = kind == phase::credentials || kind == phase::auth_status || kind == phase::gss ? 1 : 5;
     if (!wire.empty() && wire.front() != version)
@@ -286,22 +297,30 @@ std::size_t frame_size(phase kind, std::string_view wire)
     }
     malformed();
 }
+} // namespace
 
-std::string greeting(std::string_view methods)
+std::size_t frame_size(phase kind, std::span<const std::byte> wire)
 {
-    if (methods.empty() || methods.size() > 255 || methods.find(static_cast<char>(255)) != std::string_view::npos)
+    return frame_length(kind, as_string_view(wire));
+}
+
+std::vector<std::byte> greeting(std::span<const std::byte> methods)
+{
+    const auto ids = as_string_view(methods);
+    if (ids.empty() || ids.size() > 255 || ids.find(static_cast<char>(255)) != std::string_view::npos)
     {
         malformed();
     }
-    return std::string{5, static_cast<char>(methods.size())}.append(methods);
+    return owned(std::string{5, static_cast<char>(ids.size())}.append(ids));
 }
 
-std::uint8_t select_method(std::string_view offer, std::string_view preference)
+std::uint8_t select_method(std::span<const std::byte> offer, std::span<const std::byte> preference)
 {
-    require_frame(phase::greeting, offer);
-    for (char method : preference)
+    const auto offered = as_string_view(offer);
+    require_frame(phase::greeting, offered);
+    for (char method : as_string_view(preference))
     {
-        if (offer.substr(2).find(method) != std::string_view::npos)
+        if (offered.substr(2).find(method) != std::string_view::npos)
         {
             return static_cast<std::uint8_t>(method);
         }
@@ -309,79 +328,87 @@ std::uint8_t select_method(std::string_view offer, std::string_view preference)
     return 255;
 }
 
-std::string encode_credentials(const credentials& value)
+std::vector<std::byte> encode_credentials(const credentials& value)
 {
     if (value.username.empty() || value.password.empty() || value.username.size() > 255 || value.password.size() > 255)
     {
         malformed();
     }
-    return std::string{1, static_cast<char>(value.username.size())} + value.username
-           + static_cast<char>(value.password.size()) + value.password;
+    return owned(
+        std::string{1, static_cast<char>(value.username.size())} + value.username
+        + static_cast<char>(value.password.size()) + value.password
+    );
 }
 
-credentials decode_credentials(std::string_view wire)
+credentials decode_credentials(std::span<const std::byte> wire)
 {
-    require_frame(phase::credentials, wire);
-    auto user = wire.substr(2, octet(wire[1]));
-    return {std::string(user), std::string(wire.substr(3 + user.size()))};
+    const auto text = as_string_view(wire);
+    require_frame(phase::credentials, text);
+    auto user = text.substr(2, octet(text[1]));
+    return {std::string(user), std::string(text.substr(3 + user.size()))};
 }
 
-std::string encode_request(command cmd, const address& target)
+std::vector<std::byte> encode_request(command cmd, const address& target)
 {
-    return std::string{5, static_cast<char>(cmd), 0} + encode_address(target);
+    return owned(std::string{5, static_cast<char>(cmd), 0} + encode_address(target));
 }
 
-std::string encode_reply(reply status, const address& bound)
+std::vector<std::byte> encode_reply(reply status, const address& bound)
 {
-    return std::string{5, static_cast<char>(status), 0} + encode_address(bound);
+    return owned(std::string{5, static_cast<char>(status), 0} + encode_address(bound));
 }
 
-request decode_request(std::string_view wire)
+request decode_request(std::span<const std::byte> wire)
 {
-    require_frame(phase::request, wire);
-    return {static_cast<command>(wire[1]), read_address(wire.substr(3))};
+    const auto text = as_string_view(wire);
+    require_frame(phase::request, text);
+    return {static_cast<command>(text[1]), read_address(text.substr(3))};
 }
 
-response decode_reply(std::string_view wire)
+response decode_reply(std::span<const std::byte> wire)
 {
-    require_frame(phase::response, wire);
-    return {static_cast<reply>(wire[1]), read_address(wire.substr(3))};
+    const auto text = as_string_view(wire);
+    require_frame(phase::response, text);
+    return {static_cast<reply>(text[1]), read_address(text.substr(3))};
 }
 
-udp_fragment decode_udp(std::string_view packet)
+udp_fragment decode_udp(std::span<const std::byte> packet)
 {
-    if (packet.size() < 4 || packet.size() > 65535 || packet[0] || packet[1] || octet(packet[2]) == 128)
+    const auto text = as_string_view(packet);
+    if (text.size() < 4 || text.size() > 65535 || text[0] || text[1] || octet(text[2]) == 128)
     {
         malformed();
     }
-    const auto field = packet.substr(3);
-    return {read_address(field), static_cast<std::uint8_t>(packet[2]), field.substr(address_size(field))};
+    const auto field = text.substr(3);
+    return {read_address(field), static_cast<std::uint8_t>(text[2]), as_bytes(field.substr(address_size(field)))};
 }
 
-std::vector<std::string> encode_udp(const address& target, std::string_view data, std::size_t mtu)
+std::vector<std::vector<std::byte>> encode_udp(const address& target, std::span<const std::byte> data, std::size_t mtu)
 {
+    auto text = as_string_view(data);
     const auto header = std::string(3, '\0') + encode_address(target);
-    if (mtu < header.size() || mtu > 65535 || data.size() > 65535)
+    if (mtu < header.size() || mtu > 65535 || text.size() > 65535)
     {
         throw std::length_error("invalid SOCKS5 datagram size");
     }
-    if (data.size() <= mtu - header.size())
+    if (text.size() <= mtu - header.size())
     {
-        return {header + std::string(data)};
+        return {owned(header + std::string(text))};
     }
     const auto chunk = mtu - header.size();
-    if (!chunk || data.size() > 127 * chunk)
+    if (!chunk || text.size() > 127 * chunk)
     {
         throw std::length_error("too many SOCKS5 fragments");
     }
-    std::vector<std::string> out;
-    while (!data.empty())
+    std::vector<std::vector<std::byte>> out;
+    while (!text.empty())
     {
-        auto& part = out.emplace_back(header);
-        part[2] = static_cast<char>(out.size() | (data.size() <= chunk ? 128U : 0U));
-        const auto n = std::min(data.size(), chunk);
-        part.append(data.substr(0, n));
-        data.remove_prefix(n);
+        auto part = header;
+        part[2] = static_cast<char>((out.size() + 1) | (text.size() <= chunk ? 128U : 0U));
+        const auto n = std::min(text.size(), chunk);
+        part.append(text.substr(0, n));
+        text.remove_prefix(n);
+        out.push_back(owned(part));
     }
     return out;
 }
@@ -414,7 +441,7 @@ std::optional<datagram> reassembler::push(const udp_fragment& fragment, clock::t
         {
             return {};
         }
-        return datagram{fragment.target, std::string(fragment.data)};
+        return datagram{fragment.target, {fragment.data.begin(), fragment.data.end()}};
     }
     const unsigned seq = fragment.sequence & 127U;
     if (seq == 1)
@@ -429,7 +456,7 @@ std::optional<datagram> reassembler::push(const udp_fragment& fragment, clock::t
         pending_.reset();
         return {};
     }
-    pending_->data.append(fragment.data);
+    pending_->data.insert(pending_->data.end(), fragment.data.begin(), fragment.data.end());
     ++next_;
     if ((fragment.sequence & 128U) != 0)
     {

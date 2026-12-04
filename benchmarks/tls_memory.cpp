@@ -64,14 +64,15 @@ struct Driver
         auto pem = [](const char* p)
         {
             auto b = file(p);
-            return std::string(b.begin(), b.end());
+            return std::string(reinterpret_cast<const char*>(b.data()), b.size());
         };
         auto trust = std::make_shared<crypto::trust_store>(false);
         trust->add_root(crypto::certificates_from_pem(pem("tests/certs/ca.pem")).front());
         cc.trust = trust;
+        const auto key = file("tests/certs/localhost-key.pem");
         sc.identity = std::make_shared<crypto::credentials>(
             crypto::certificates_from_pem(pem("tests/certs/localhost.pem")),
-            file("tests/certs/localhost-key.pem")
+            std::as_bytes(std::span(key))
         );
         cc.hybrid = sc.hybrid = hybrid;
         cc.version = sc.version = v12 ? tls::protocol_version::tls12 : tls::protocol_version::tls13;
@@ -85,11 +86,12 @@ struct Driver
         for (int n = 0; n < 5; ++n)
         {
             auto flight = s.receive(wire).outbound;
+            auto at = [&](size_t i) { return std::to_integer<unsigned>(flight.at(i)); };
             if (first)
             {
-                check(flight.at(0) == 22 && flight.at(5) == 2);
-                size_t pos = 44 + flight.at(43);
-                auto u16 = [&](size_t i) { return flight.at(i) * 256 + flight.at(i + 1); };
+                check(at(0) == 22 && at(5) == 2);
+                size_t pos = 44 + at(43);
+                auto u16 = [&](size_t i) { return at(i) * 256 + at(i + 1); };
                 check(u16(pos) == suite);
                 if (suite == 0x1301)
                 {
@@ -113,9 +115,9 @@ struct Driver
                     bool found = false;
                     for (size_t i = 0; i < flight.size(); i += 5 + u16(i + 3))
                     {
-                        if (flight.at(i) == 22 && flight.at(i + 5) == 12)
+                        if (at(i) == 22 && at(i + 5) == 12)
                         {
-                            check(flight.at(i + 9) == 3 && u16(i + 10) == group);
+                            check(at(i + 9) == 3 && u16(i + 10) == group);
                             found = true;
                         }
                     }

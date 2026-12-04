@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/crypto/provider.hpp>
+#include "crypto/bytes.hpp"
 
 #ifdef PACE_HAS_CRYPTO
 #include <bitset>
@@ -11,8 +12,12 @@
 
 namespace pace::tls::wire
 {
-using crypto::buffer;
-using crypto::bytes;
+using crypto::detail::as_uint;
+using crypto::detail::buffer;
+using crypto::detail::buffer_of;
+using crypto::detail::bytes;
+using crypto::detail::chars;
+using crypto::detail::octets;
 
 // TLS AlertDescription values used by both record protocols.
 enum class alert_description : std::uint8_t
@@ -75,7 +80,7 @@ public:
         std::uint32_t value{};
         for (auto byte : take(width))
         {
-            value = (value << 8) | byte;
+            value = (value << 8) | as_uint(byte);
         }
         return value;
     }
@@ -116,7 +121,7 @@ inline void integer(buffer& out, unsigned width, std::size_t value)
     while (width)
     {
         --width;
-        out.push_back(static_cast<std::uint8_t>(value >> (width * 8)));
+        out.push_back(static_cast<std::byte>(value >> (width * 8)));
     }
 }
 
@@ -158,7 +163,7 @@ void extensions(reader& message, Visit visit)
 
 inline bytes text(std::string_view value)
 {
-    return {reinterpret_cast<const std::uint8_t*>(value.data()), value.size()};
+    return {reinterpret_cast<const std::byte*>(value.data()), value.size()};
 }
 
 inline buffer copy(bytes input)

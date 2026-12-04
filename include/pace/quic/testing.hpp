@@ -16,7 +16,7 @@ class simulator
 public:
     using time = std::chrono::microseconds;
 
-    void send(time now, crypto::buffer packet, std::optional<time> delay)
+    void send(time now, std::vector<std::byte> packet, std::optional<time> delay)
     {
         if (delay)
         {
@@ -24,7 +24,7 @@ public:
         }
     }
 
-    std::optional<crypto::buffer> receive(time now)
+    std::optional<std::vector<std::byte>> receive(time now)
     {
         if (packets_.empty() || packets_.begin()->first > now)
         {
@@ -35,7 +35,7 @@ public:
     }
 
 private:
-    std::multimap<time, crypto::buffer> packets_;
+    std::multimap<time, std::vector<std::byte>> packets_;
 };
 } // namespace pace::quic::testing
 #endif

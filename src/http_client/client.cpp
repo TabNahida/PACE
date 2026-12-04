@@ -332,7 +332,7 @@ task<tls::stream> connect_secure(
     if (route)
     {
         auto tunnel = co_await route->connect({url.host, url.port});
-        secure.emplace(std::move(tunnel), trust, std::string_view{}, tls::role::client);
+        secure.emplace(std::move(tunnel), trust, std::span<const std::byte>{}, tls::role::client);
     }
     else
 #endif

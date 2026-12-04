@@ -64,7 +64,7 @@ task<void> client(std::filesystem::path certs, std::string authority, proxy::add
         try
         {
             const auto response = co_await with_deadline(deadline::after(250ms), tunnel.receive_from());
-            if (response.data != payload)
+            if (as_string_view(response.data) != payload)
             {
                 throw std::runtime_error("unexpected UDP echo");
             }

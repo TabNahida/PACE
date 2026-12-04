@@ -206,7 +206,7 @@ int main(int argc, char** argv)
         pace::tls::config native;
         native.identity = std::make_shared<pace::crypto::credentials>(
             pace::crypto::certificates_from_pem(load(certificate)),
-            pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(private_key.data()), private_key.size())
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(private_key.data()), private_key.size())
         );
         native.alpn = {"http/1.1"};
         native.tickets = std::make_shared<pace::tls::ticket_keys>();
@@ -215,7 +215,7 @@ int main(int argc, char** argv)
         {
             // The all-zero private key is public and only used by these loopback test peers.
             native.decryption_keys = {
-                std::make_shared<pace::tls::ech_key>(1, "public.example", 64, std::array<std::uint8_t, 32>{})
+                std::make_shared<pace::tls::ech_key>(1, "public.example", 64, std::array<std::byte, 32>{})
             };
             auto list = pace::tls::ech_config_list(native.decryption_keys);
             std::ofstream output(argv[2], std::ios::binary);
@@ -224,7 +224,7 @@ int main(int argc, char** argv)
             {
                 throw std::runtime_error("cannot write test ECHConfigList");
             }
-            native.select_identity = [identity = native.identity](std::string_view name, pace::crypto::bytes)
+            native.select_identity = [identity = native.identity](std::string_view name, std::span<const std::byte>)
             { return name == "localhost" ? identity : nullptr; };
             for (auto [name, suite] :
                  {std::pair{"native_ech_aes128", pace::crypto::cipher::aes_128_gcm},

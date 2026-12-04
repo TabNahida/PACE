@@ -179,7 +179,7 @@ struct client_hello_handoff
     Transport transport;
     /// Every byte already read in wire order, including the constructor prefix
     /// and any bytes read ahead after the ClientHello.
-    std::string pre_read;
+    std::vector<std::byte> pre_read;
 };
 
 /// The result of stream::detach().
@@ -189,7 +189,7 @@ struct detached_transport
     /// The original, still-open transport.
     Transport transport;
     /// Every byte read from the transport that TLS has not processed, in wire order.
-    crypto::buffer unread;
+    std::vector<std::byte> unread;
 };
 
 /// Move-only TLS over an owned byte stream. After the handshake, a full-duplex transport supports
@@ -203,7 +203,12 @@ public:
     stream(tcp::stream transport, const config& configuration, role mode = role::server);
     /// Copies TLS bytes already consumed from this TCP stream and replays them
     /// before reading from the socket. The prefix may end anywhere in a record.
-    stream(tcp::stream transport, const config& configuration, std::string_view pre_read, role mode = role::server);
+    stream(
+        tcp::stream transport,
+        const config& configuration,
+        std::span<const std::byte> pre_read,
+        role mode = role::server
+    );
 
     /// The transport must already be connected and ready for bidirectional I/O.
     /// Its close/reset must cancel pending operations on its owning reactor.
@@ -211,7 +216,12 @@ public:
     /// I/O can declare supports_concurrent_io() const noexcept returning false.
     template <byte_stream Transport>
     requires(!std::same_as<Transport, tcp::stream>)
-    stream(Transport transport, const config& configuration, std::string_view pre_read = {}, role mode = role::server)
+    stream(
+        Transport transport,
+        const config& configuration,
+        std::span<const std::byte> pre_read = {},
+        role mode = role::server
+    )
         : stream(std::make_unique<tls_transport_model<Transport>>(std::move(transport)), configuration, pre_read, mode)
     {
     }
@@ -245,9 +255,9 @@ public:
 
     /// Offer the complete buffer as 0-RTT if a ticket permits it, and report whether the peer accepted it.
     /// On false the caller can send the buffer after the handshake.
-    task<bool> try_early_handshake(std::string peer_name, crypto::bytes early_data);
+    task<bool> try_early_handshake(std::string peer_name, std::span<const std::byte> early_data);
     /// Accepted server-side 0-RTT bytes, removed from the stream.
-    crypto::buffer take_early_data();
+    std::vector<std::byte> take_early_data();
 
     /// Server only. Empty on a completed TLS handshake. On handoff this stream
     /// becomes moved-from and the caller owns the original, still-open transport
@@ -289,7 +299,7 @@ public:
     /// The plaintext of the next application-data record, possibly empty, or std::nullopt after a verified
     /// close_notify. Handshake records before it are processed; ciphertext after it stays unprocessed for detach().
     /// Throws std::logic_error while plaintext already decrypted for read_some is unread.
-    task<std::optional<crypto::buffer>> read_record();
+    task<std::optional<std::vector<std::byte>>> read_record();
     /// Encrypts and sends every byte. Completes once all ciphertext for this call was handed to the transport;
     /// the stream buffers no outbound records.
     task<void> write_all(std::span<const std::byte> data);
@@ -376,7 +386,12 @@ private:
     std::unique_ptr<implementation> impl_;
     // Kept outside impl_ so that a moved-from stream still answers context() (noexcept, as byte streams require).
     io_context* context_;
-    stream(std::unique_ptr<tls_transport> transport, const config& configuration, std::string_view pre_read, role mode);
+    stream(
+        std::unique_ptr<tls_transport> transport,
+        const config& configuration,
+        std::span<const std::byte> pre_read,
+        role mode
+    );
     friend struct pace::relay_access;
 
     class relay_view
@@ -409,7 +424,7 @@ private:
         std::string peer_name,
         std::optional<std::string> sni,
         bool allow_handoff,
-        crypto::bytes early_data
+        std::span<const std::byte> early_data
     );
     task<std::size_t> read_impl(std::span<std::byte> buffer, bool relayed);
     task<void> write_impl(std::span<const std::byte> data, bool relayed);
@@ -420,7 +435,7 @@ private:
     tls_transport* generic_transport() const noexcept;
     client_hello_handoff<std::unique_ptr<tls_transport>> release_generic();
     void require_transport(bool tcp) const;
-    task<crypto::buffer> detach_records();
+    task<std::vector<std::byte>> detach_records();
     tcp::stream release_detached_tcp();
 };
 
@@ -428,8 +443,8 @@ private:
 // Keep this object alive and unmoved while using the views returned by hello().
 struct inspected_hello
 {
-    crypto::buffer records;
-    std::string message;
+    std::vector<std::byte> records;
+    std::vector<std::byte> message;
 
     client_hello hello() const
     {
@@ -443,7 +458,7 @@ template <class Transport>
 requires requires(Transport& stream, std::span<std::byte> bytes) {
     { stream.read_some(bytes) } -> std::same_as<task<std::size_t>>;
 }
-task<inspected_hello> inspect_client_hello(Transport& transport, crypto::buffer pre_read = {})
+task<inspected_hello> inspect_client_hello(Transport& transport, std::vector<std::byte> pre_read = {})
 {
     inspected_hello result{std::move(pre_read), {}};
     std::size_t pos = 0;
@@ -472,22 +487,27 @@ task<inspected_hello> inspect_client_hello(Transport& transport, crypto::buffer 
     {
         co_await fill(pos + 5);
         auto& raw = result.records;
-        auto n = (std::size_t{raw[pos + 3]} << 8) | raw[pos + 4];
-        if (raw[pos] != 22 || raw[pos + 1] != 3 || raw[pos + 2] > 3 || !n || n > 16384)
+        auto n = (std::to_integer<std::size_t>(raw[pos + 3]) << 8) | std::to_integer<std::size_t>(raw[pos + 4]);
+        if (raw[pos] != std::byte{22} || raw[pos + 1] != std::byte{3} || raw[pos + 2] > std::byte{3} || !n || n > 16384)
         {
             throw std::invalid_argument("invalid ClientHello record");
         }
         pos += 5;
         co_await fill(pos + n);
-        result.message.append(reinterpret_cast<const char*>(raw.data() + pos), n);
+        result.message.insert(
+            result.message.end(),
+            raw.begin() + static_cast<std::ptrdiff_t>(pos),
+            raw.begin() + static_cast<std::ptrdiff_t>(pos + n)
+        );
         pos += n;
         if (result.message.size() < 4)
         {
             continue;
         }
-        const auto* h = reinterpret_cast<const unsigned char*>(result.message.data());
-        const auto length = 4 + (std::size_t{h[1]} << 16) + (std::size_t{h[2]} << 8) + h[3];
-        if (h[0] != 1 || length > 131072 || result.message.size() > length)
+        const auto& h = result.message;
+        const auto length = 4 + (std::to_integer<std::size_t>(h[1]) << 16) + (std::to_integer<std::size_t>(h[2]) << 8)
+                            + std::to_integer<std::size_t>(h[3]);
+        if (h[0] != std::byte{1} || length > 131072 || result.message.size() > length)
         {
             throw std::invalid_argument("invalid ClientHello frame");
         }
@@ -504,18 +524,19 @@ task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoin
 
 /// Opens a verified TLS connection. options.tls selects a borrowed configuration; null uses system trust.
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
-/// One request and an exactly framed reply over TLS. The budget includes handshake and shutdown.
-task<std::string> async_exchange(
+/// One request and an exactly framed reply over TLS. The budget includes handshake and shutdown. Copies `request`
+/// before returning, so the task does not borrow it.
+task<std::vector<std::byte>> async_exchange(
     tcp::endpoint peer,
     std::string expected_name,
-    std::string request,
+    std::span<const std::byte> request,
     std::size_t reply_size,
     client_options options = {}
 );
-std::string exchange(
+std::vector<std::byte> exchange(
     tcp::endpoint peer,
     std::string expected_name,
-    std::string request,
+    std::span<const std::byte> request,
     std::size_t reply_size,
     client_options options = {}
 );

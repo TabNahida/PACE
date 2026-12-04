@@ -62,7 +62,7 @@ std::size_t connection_state::initial_payload_limit() const
 
 void connection_state::fit_initial_frame(packet_space& s, const item& content)
 {
-    if (content->data.front() != 6 || pending_packet_size(kind::initial, content) <= base_mtu)
+    if (content->data.front() != std::byte{6} || pending_packet_size(kind::initial, content) <= base_mtu)
     {
         return;
     }
@@ -281,21 +281,22 @@ bool connection_state::send_packet(
         source,
         plan.token + plan.length + plan.protected_size
     );
-    packet.front() |= 3; // Four packet-number octets leave room for a header-protection sample even for PING.
+    packet.front() |=
+        std::byte{3}; // Four packet-number octets leave room for a header-protection sample even for PING.
     if (level == kind::application && sent_phase)
     {
-        packet.front() |= 4;
+        packet.front() |= std::byte{4};
     }
     if (remote.grease && (level == kind::application || level == kind::handshake))
     {
         // Use one independently generated bit per packet without a provider call for every header.
         if (!fixed_bit_remaining)
         {
-            crypto::random_bytes(fixed_bit_random);
+            crypto::random_bytes(std::as_writable_bytes(std::span(fixed_bit_random)));
             fixed_bit_remaining = static_cast<unsigned>(fixed_bit_random.size()) * 8;
         }
         const auto bit = --fixed_bit_remaining;
-        packet.front() ^= static_cast<std::uint8_t>(((fixed_bit_random[bit / 8] >> (bit % 8)) & 1) << 6);
+        packet.front() ^= static_cast<std::byte>(((fixed_bit_random[bit / 8] >> (bit % 8)) & 1) << 6);
     }
     if (level == kind::initial)
     {
@@ -559,7 +560,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             }
         }
     };
-    if (!local.grease && !(packet.front() & 0x40))
+    if (!local.grease && (as_uint(packet.front()) & 0x40) == 0)
     {
         dropped("invalid");
         return;

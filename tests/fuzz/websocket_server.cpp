@@ -25,7 +25,7 @@ constexpr std::string_view handshake = "GET /chat HTTP/1.1\r\n"
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
     std::string input(handshake);
-    input.append(pace::fuzz::as_text(data, size));
+    input.append(pace::fuzz::as_string_view(data, size));
     pace::websocket::limits bounds;
     bounds.max_message_bytes = 64 * 1024;
     pace::fuzz::feed_server(

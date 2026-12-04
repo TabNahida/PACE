@@ -1,4 +1,4 @@
-<!-- source-hash: fa6e96dcf91f -->
+<!-- source-hash: f6fe996bc288 -->
 # 6. UDP
 
 [English](06-udp.md) · [学习路线](README.zh.md) · [上一章：TCP](05-tcp.zh.md)
@@ -17,12 +17,12 @@ int main()
 {
     try
     {
-        auto packet = pace::udp::exchange({"127.0.0.1", 9091}, "Hello, UDP!");
+        auto packet = pace::udp::exchange({"127.0.0.1", 9091}, pace::as_bytes("Hello, UDP!"));
         if (packet.truncated)
         {
             throw std::runtime_error("UDP reply truncated");
         }
-        std::cout << packet.data << '\n';
+        std::cout << pace::as_string_view(packet.data) << '\n';
     }
     catch (const std::exception& error)
     {
@@ -34,7 +34,7 @@ int main()
 
 `exchange` 发送一个数据报，并返回来自同一地址和端口的第一个回复；其他发送方的数据报会被忽略。它阻塞当前线程，默认总预算为 30 秒，不需要任何事件循环设置。要改为两秒，包含 `<chrono>` 并把 `{.timeout = std::chrono::seconds(2)}` 作为第三个参数传入。
 
-结果拥有 `data`，并给出 `sender` 和 `truncated`。使用消息之前先检查 `truncated`：超出接收容量（默认 64 KiB）的字节已经丢失。空的 `data` 是一个合法的零长度数据报，并不表示流结束。不会自动重试。
+结果拥有 `data`（一个 `std::vector<std::byte>`，打印时经过 `pace::as_string_view`），并给出 `sender` 和 `truncated`。使用消息之前先检查 `truncated`：超出接收容量（默认 64 KiB）的字节已经丢失。空的 `data` 是一个合法的零长度数据报，并不表示流结束。不会自动重试。
 
 ## 提供 UDP 回显服务
 
@@ -52,7 +52,7 @@ pace::task<void> serve()
         auto packet = co_await socket.receive();
         if (!packet.truncated)
         {
-            co_await socket.send(std::move(packet.data), packet.sender);
+            co_await socket.send(packet.data, packet.sender);
         }
     }
 }
@@ -93,13 +93,13 @@ end
 对于不回复的服务：
 
 ```cpp
-auto sent = pace::udp::send({"127.0.0.1", 9091}, "notification");
+auto sent = pace::udp::send({"127.0.0.1", 9091}, pace::as_bytes("notification"));
 ```
 
 结果是本地 socket 接受的字节数，而不是送达回执。每次直接调用都使用一个新的 socket。在协程中，异步请求写作：
 
 ```cpp
-auto packet = co_await pace::udp::async_exchange({"127.0.0.1", 9091}, "hello");
+auto packet = co_await pace::udp::async_exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 ```
 
 异步形式默认继承调用者的期限。传入 `{.timeout = 2s}` 可设置总预算。要复用 socket 或接受来自其他地址的回复，就在协程中使用 `udp::open()` 或 `udp::bind()`，配合 `socket.send` 和 `socket.receive`，正如服务器所做的那样。

@@ -130,7 +130,7 @@ void algorithm_extension(buffer& extensions, std::uint16_t type, const auto& alg
 
 inline buffer framed(std::uint8_t type, bytes body)
 {
-    buffer message{type};
+    auto message = buffer_of(type);
     vector(message, 3, body);
     return message;
 }

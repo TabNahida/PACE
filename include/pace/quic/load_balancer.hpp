@@ -16,13 +16,13 @@ public:
         unsigned rotation,
         std::size_t server_id_size,
         std::size_t nonce_size,
-        crypto::bytes key = {},
+        std::span<const std::byte> key = {},
         bool encode_length = true
     );
     unsigned rotation() const noexcept;
     std::size_t cid_size() const noexcept;
-    crypto::buffer encode(crypto::bytes server_id, crypto::bytes nonce) const;
-    std::optional<crypto::buffer> decode(crypto::bytes cid) const;
+    std::vector<std::byte> encode(std::span<const std::byte> server_id, std::span<const std::byte> nonce) const;
+    std::optional<std::vector<std::byte>> decode(std::span<const std::byte> cid) const;
 
 private:
     friend class quic_lb;
@@ -34,10 +34,10 @@ private:
 class quic_lb
 {
 public:
-    quic_lb(lb_config config, crypto::buffer server_id);
-    crypto::buffer operator()() const;
+    quic_lb(lb_config config, std::vector<std::byte> server_id);
+    std::vector<std::byte> operator()() const;
     // Keep the wire CID length stable on a live listener. Subsequent issues use the new slot.
-    void rotate(lb_config next, crypto::buffer server_id);
+    void rotate(lb_config next, std::vector<std::byte> server_id);
 
 private:
     struct state;

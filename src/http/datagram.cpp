@@ -12,7 +12,7 @@ struct datagram_tunnel::state
     tunnel stream;
     std::shared_ptr<datagram_inbox> inbox;
     capsule_parser parser;
-    std::deque<std::string> pending;
+    std::deque<std::vector<std::byte>> pending;
     bool sending = false, receiving = false;
 
     state(tunnel value, std::shared_ptr<datagram_inbox> incoming)
@@ -135,7 +135,7 @@ task<bool> datagram_tunnel::send(std::span<const std::byte> bytes)
     co_return true;
 }
 
-task<std::optional<std::string>> datagram_tunnel::receive()
+task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
 {
     if (!state_)
     {
@@ -184,7 +184,8 @@ task<std::optional<std::string>> datagram_tunnel::receive()
                 {
                     if (state_->pending.size() < 16)
                     {
-                        state_->pending.push_back(std::move(bytes));
+                        const auto payload = as_bytes(bytes);
+                        state_->pending.emplace_back(payload.begin(), payload.end());
                     }
                 }
             );

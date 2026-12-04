@@ -479,7 +479,8 @@ task<https_routes> https_services(dns::resolver& lookup, const destination& url,
         hints.insert(hints.end(), std::make_move_iterator(ipv4.begin()), std::make_move_iterator(ipv4.end()));
         routes.services.push_back(
             {std::move(endpoint),
-             std::string(binding.ech().value_or("")),
+             binding.ech() ? std::vector<std::byte>(binding.ech()->begin(), binding.ech()->end())
+                           : std::vector<std::byte>{},
              {},
              std::move(hints),
              *mandatory_ech,
@@ -524,7 +525,7 @@ task<https_routes> discover_routes(
     co_return https_routes{};
 }
 
-tls::config quic_trust(const pool_options& options, std::string_view ech)
+tls::config quic_trust(const pool_options& options, std::span<const std::byte> ech)
 {
     tls::config settings;
     if (options.http3_tls)

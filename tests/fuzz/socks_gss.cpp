@@ -1,3 +1,4 @@
+#include <pace/net/buffer.hpp>
 #include <pace/proxy/protocol.hpp>
 #include "proxy/gss_token.hpp"
 
@@ -12,7 +13,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         for (std::size_t offset = 0; offset < input.size();)
         {
             auto remaining = input.substr(offset);
-            auto size = frame_size(phase::gss, remaining);
+            auto size = frame_size(phase::gss, pace::as_bytes(remaining));
             if (size > remaining.size())
             {
                 break;

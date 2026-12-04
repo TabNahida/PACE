@@ -2325,12 +2325,14 @@ task<response> async_fetch(
             configuration.max_early_data = 0;
         }
         tls::stream stream(std::move(socket), configuration, tls::role::client);
-        auto early = crypto::bytes(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size());
+        const auto early = pace::as_bytes(encoded);
         bool accepted;
         try
         {
-            accepted =
-                co_await stream.try_early_handshake(peer_name, configuration.max_early_data ? early : crypto::bytes{});
+            accepted = co_await stream.try_early_handshake(
+                peer_name,
+                configuration.max_early_data ? early : std::span<const std::byte>{}
+            );
         }
         catch (const tls::ech_retry& retry)
         {
@@ -2460,9 +2462,19 @@ task<void> serve_connection(tcp::stream stream, server_handler handle, server_op
     return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options));
 }
 
-task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options, std::string pre_read)
+task<void> serve_connection(
+    tcp::stream stream,
+    server_handler handle,
+    server_options options,
+    std::span<const std::byte> pre_read
+)
 {
-    return serve_tcp_connection(std::move(stream), std::move(handle), std::move(options), std::move(pre_read));
+    return serve_tcp_connection(
+        std::move(stream),
+        std::move(handle),
+        std::move(options),
+        std::string(as_string_view(pre_read))
+    );
 }
 
 task<void> serve(io_context& context, tcp::endpoint endpoint, handler handle, limits bounds)

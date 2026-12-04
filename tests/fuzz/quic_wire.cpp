@@ -4,7 +4,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* input, std::size_t size)
 {
     using namespace pace::quic::wire;
-    const bytes data(input, size);
+    const bytes data(reinterpret_cast<const std::byte*>(input), size);
     try
     {
         (void)inspect(data, 8);

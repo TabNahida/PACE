@@ -22,7 +22,7 @@ std::uint64_t reader::integer(unsigned width)
     std::uint64_t value{};
     for (auto byte : take(width))
     {
-        value = (value << 8) | byte;
+        value = (value << 8) | as_uint(byte);
     }
     return value;
 }
@@ -39,7 +39,7 @@ void integer(buffer& out, unsigned width, std::uint64_t value)
     while (width)
     {
         --width;
-        out.push_back(static_cast<std::uint8_t>(value >> (8 * width)));
+        out.push_back(static_cast<std::byte>(value >> (8 * width)));
     }
 }
 
@@ -53,7 +53,7 @@ void varint(buffer& out, std::uint64_t value)
     const auto tag = std::countr_zero(width);
     const auto pos = out.size();
     integer(out, width, value);
-    out[pos] |= static_cast<std::uint8_t>(tag << 6);
+    out[pos] |= static_cast<std::byte>(tag << 6);
 }
 
 void append(buffer& out, bytes value)
@@ -128,13 +128,13 @@ buffer prefix(kind type, std::uint32_t version, bytes destination, bytes source,
     if (type == kind::application)
     {
         out.reserve(1 + destination.size() + tail_capacity);
-        out.push_back(0x40);
+        out.push_back(std::byte{0x40});
         append(out, destination);
         return out;
     }
     const auto code = (static_cast<unsigned>(type) + (version == v2 ? 1 : 0)) & 3;
     out.reserve(7 + destination.size() + source.size() + tail_capacity);
-    out.push_back(static_cast<std::uint8_t>(0xc0 | (code << 4)));
+    out.push_back(static_cast<std::byte>(0xc0 | (code << 4)));
     integer(out, 4, version);
     integer(out, 1, destination.size());
     append(out, destination);

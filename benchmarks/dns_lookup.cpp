@@ -23,15 +23,15 @@ pace::task<void> serve(pace::udp::socket& socket, unsigned ttl, unsigned& querie
         for (;;)
         {
             const auto packet = co_await socket.receive(4096);
-            const auto& query = packet.data;
+            const auto query = pace::as_string_view(packet.data);
             // This fixture accepts exactly the benchmark's single uncompressed IN A question.
             auto end = query.find('\0', 12);
-            if (end == std::string::npos || end + 5 > query.size()
+            if (end == std::string_view::npos || end + 5 > query.size()
                 || query.substr(end + 1, 4) != std::string("\0\1\0\1", 4))
             {
                 throw std::runtime_error("unexpected benchmark question");
             }
-            std::string response = query.substr(0, end + 5);
+            std::string response(query.substr(0, end + 5));
             response[2] = static_cast<char>(0x81);
             response[3] = static_cast<char>(0x80);
             response[7] = 1;

@@ -303,7 +303,7 @@ struct udp_session
         }
         auto& socket = outbound(family, group);
         co_await socket.send_to(
-            as_bytes(data.data),
+            data.data,
             {host, route.target.port},
             {.interface_index = choice.socket.interface_index.value_or(interface_index)}
         );
@@ -339,7 +339,7 @@ struct udp_session
                         assembly = {};
                     }
                     co_await send_packet(
-                        {std::move(fragment.target), std::string(fragment.data)},
+                        {std::move(fragment.target), {fragment.data.begin(), fragment.data.end()}},
                         group,
                         packet.sender
                     );
@@ -415,7 +415,7 @@ task<void> serve_connection(
     std::string prefix;
     if (port)
     {
-        prefix = co_await with_deadline(accepted, socket.read_exact(1));
+        prefix = std::string(as_string_view(co_await with_deadline(accepted, socket.read_exact(1))));
         if (net::classify_edge_protocol(prefix) != net::edge_protocol::socks5)
         {
             co_await port->dispatch(std::move(socket), std::move(prefix), accepted);
@@ -431,10 +431,12 @@ task<void> serve_connection(
     if (!port && options.handoff)
     {
         const auto negotiation = deadline::after(limits.negotiation);
-        prefix = co_await with_deadline(earlier(expires, negotiation), socket.read_exact(1));
+        prefix =
+            std::string(as_string_view(co_await with_deadline(earlier(expires, negotiation), socket.read_exact(1))));
         if (net::classify_edge_protocol(prefix) != net::edge_protocol::socks5)
         {
-            co_await options.handoff(std::move(socket), std::move(prefix));
+            const auto consumed = as_bytes(prefix);
+            co_await options.handoff(std::move(socket), std::vector<std::byte>(consumed.begin(), consumed.end()));
             co_return;
         }
         limits.negotiation = std::chrono::floor<std::chrono::milliseconds>(negotiation.time() - deadline::clock::now());
@@ -446,7 +448,7 @@ task<void> serve_connection(
         downstream = socket.local_endpoint();
         proxy_header = socket.proxy_header();
     }
-    stream control(std::move(socket), std::move(prefix));
+    stream control(std::move(socket), as_bytes(prefix));
     access_request req{control.peer_endpoint(), {}, command::connect, {}};
     req.source.address = normalize_host(std::move(req.source.address));
     if (parse_ip(req.source.address).family == AF_INET)

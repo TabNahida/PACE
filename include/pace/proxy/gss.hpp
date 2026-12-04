@@ -19,7 +19,7 @@ struct gss_method
     std::string service;
     protection level = protection::confidentiality;
     /// With selective protection, choose encryption for each outgoing application record.
-    std::function<bool(std::string_view)> encrypt{};
+    std::function<bool(std::span<const std::byte>)> encrypt{};
     task<std::string> authenticate(stream& conn, side role, std::size_t maximum, command cmd = command::connect) const;
 };
 } // namespace pace::proxy

@@ -204,14 +204,17 @@ pace::task<void> tests()
                     }
                     require(timeout, "UDP local timeout");
                     auto packet = co_await receiver.receive();
-                    require(packet.data == "still alive", "cancelled UDP socket remains reusable");
+                    require(
+                        pace::as_string_view(packet.data) == "still alive",
+                        "cancelled UDP socket remains reusable"
+                    );
                 }
             );
             auto send = group.spawn(
                 [&]() -> pace::task<void>
                 {
                     co_await pace::sleep_for(15ms);
-                    co_await sender.send("still alive", receiver.local_endpoint());
+                    co_await sender.send(pace::as_bytes("still alive"), receiver.local_endpoint());
                 }
             );
             co_await std::move(timed);

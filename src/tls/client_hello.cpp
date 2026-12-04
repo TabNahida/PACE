@@ -1,3 +1,4 @@
+#include <pace/net/buffer.hpp>
 #include <pace/tls/client_hello.hpp>
 
 #include <bitset>
@@ -102,7 +103,7 @@ void parse_extension(client_hello& hello, std::uint16_t type, hello_fields value
                 {
                     throw std::invalid_argument("empty TLS ClientHello key share");
                 }
-                hello.key_shares.push_back({group, key});
+                hello.key_shares.push_back({group, as_bytes(key)});
             }
             break;
         }
@@ -112,9 +113,9 @@ void parse_extension(client_hello& hello, std::uint16_t type, hello_fields value
 }
 } // namespace
 
-client_hello parse_client_hello(std::string_view message)
+client_hello parse_client_hello(std::span<const std::byte> message)
 {
-    hello_fields fields{message};
+    hello_fields fields{as_string_view(message)};
     if (fields.u8() != 1)
     {
         throw std::invalid_argument("expected TLS ClientHello");
@@ -129,7 +130,7 @@ client_hello parse_client_hello(std::string_view message)
     hello.raw_message = message;
     hello.legacy_version = fields.u16();
     fields.take(32);
-    hello.session_id = fields.vector(1).bytes;
+    hello.session_id = as_bytes(fields.vector(1).bytes);
     auto ciphers = fields.vector(2);
     if (hello.session_id.size() > 32 || ciphers.bytes.empty())
     {

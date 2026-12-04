@@ -1,3 +1,4 @@
+#include <pace/net/buffer.hpp>
 #include <pace/proxy/protocol.hpp>
 
 #include <cstdlib>
@@ -20,7 +21,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             {
                 break;
             }
-            auto complete = queue.push({{"127.0.0.1", 53}, seq, input.substr(0, len)}, now);
+            auto complete = queue.push({{"127.0.0.1", 53}, seq, pace::as_bytes(input.substr(0, len))}, now);
             if (complete && complete->data.size() > 2048)
             {
                 std::abort();

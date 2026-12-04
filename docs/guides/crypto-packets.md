@@ -13,8 +13,8 @@ the negotiated protocol's IV generation rules.
 
 bool open_esp_payload(
     pace::crypto::aes_cbc& decryptor,
-    pace::crypto::bytes mac_key,
-    std::span<std::uint8_t> packet
+    std::span<const std::byte> mac_key,
+    std::span<std::byte> packet
 )
 {
     constexpr std::size_t header_size = 8;

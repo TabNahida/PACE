@@ -19,6 +19,17 @@ using namespace pace;
 using namespace pace::proxy;
 using namespace std::chrono_literals;
 
+std::vector<std::byte> bytes_of(std::string_view text)
+{
+    const auto bytes = pace::as_bytes(text);
+    return {bytes.begin(), bytes.end()};
+}
+
+std::string text_of(std::span<const std::byte> bytes)
+{
+    return std::string(pace::as_string_view(bytes));
+}
+
 address proxy_address(const tcp::endpoint& ep)
 {
     return {ep.address, ep.port};
@@ -59,17 +70,17 @@ TEST_CASE("all SOCKS5 replies survive wire and error-category conversion")
 
 TEST_CASE("SOCKS5 framing rejects truncated and malformed fields")
 {
-    CHECK(select_method(greeting(std::string{0, 2}), std::string{2, 0}) == 2);
-    CHECK(select_method(greeting(std::string{0}), std::string{2}) == 255);
-    CHECK_THROWS_AS(decode_credentials(std::string{1, 1, 'u', 0}), std::system_error);
-    CHECK_THROWS_AS(decode_request(std::string{5, 1, 0, 3, 1, 0, 0, 0}), std::system_error);
-    CHECK_THROWS_AS(decode_request(std::string{5, 4, 0, 1}), std::system_error);
+    CHECK(select_method(greeting(bytes_of(std::string{0, 2})), bytes_of(std::string{2, 0})) == 2);
+    CHECK(select_method(greeting(bytes_of(std::string{0})), bytes_of(std::string{2})) == 255);
+    CHECK_THROWS_AS(decode_credentials(bytes_of(std::string{1, 1, 'u', 0})), std::system_error);
+    CHECK_THROWS_AS(decode_request(bytes_of(std::string{5, 1, 0, 3, 1, 0, 0, 0})), std::system_error);
+    CHECK_THROWS_AS(decode_request(bytes_of(std::string{5, 4, 0, 1})), std::system_error);
     for (auto host : {"192.0.2.1", "2001:db8::2", "proxy.example"})
     {
         auto encoded = encode_request(command::bind, {host, 8080});
         for (std::size_t i = 0; i < encoded.size(); ++i)
         {
-            auto prefix = std::string_view(encoded).substr(0, i);
+            auto prefix = std::span<const std::byte>(encoded).first(i);
             CHECK(frame_size(phase::request, prefix) > i);
             CHECK_THROWS_AS(decode_request(prefix), std::system_error);
         }
@@ -84,7 +95,7 @@ TEST_CASE("UDP fragment queues enforce the five second deadline, sequence, desti
 {
     address peer{"127.0.0.1", 53};
     auto now = reassembler::clock::now();
-    auto frames = encode_udp(peer, "abcdef", 12);
+    auto frames = encode_udp(peer, pace::as_bytes("abcdef"), 12);
     REQUIRE(frames.size() == 3);
     reassembler queue(6);
     auto push = [&](std::size_t i, auto time) { return queue.push(decode_udp(frames[i]), time); };
@@ -98,12 +109,15 @@ TEST_CASE("UDP fragment queues enforce the five second deadline, sequence, desti
     CHECK_FALSE(push(1, now));
     auto complete = push(2, now + 4999ms);
     REQUIRE(complete);
-    CHECK(complete->data == "abcdef");
-    CHECK_FALSE(queue.push({peer, 1, "12345"}, now));
-    CHECK_FALSE(queue.push({peer, 130, "67"}, now));
-    CHECK_FALSE(queue.push({peer, 1, "1"}, now));
-    CHECK_FALSE(queue.push({{"::1", 53}, 130, "2"}, now));
-    CHECK_THROWS_AS(decode_udp(std::string{0, 0, static_cast<char>(128), 1, 0, 0, 0, 0, 0, 0}), std::system_error);
+    CHECK(text_of(complete->data) == "abcdef");
+    CHECK_FALSE(queue.push({peer, 1, pace::as_bytes("12345")}, now));
+    CHECK_FALSE(queue.push({peer, 130, pace::as_bytes("67")}, now));
+    CHECK_FALSE(queue.push({peer, 1, pace::as_bytes("1")}, now));
+    CHECK_FALSE(queue.push({{"::1", 53}, 130, pace::as_bytes("2")}, now));
+    CHECK_THROWS_AS(
+        decode_udp(bytes_of(std::string{0, 0, static_cast<char>(128), 1, 0, 0, 0, 0, 0, 0})),
+        std::system_error
+    );
 }
 
 TEST_CASE("two SOCKS hops forward CONNECT and BIND checks the incoming peer")
@@ -122,7 +136,7 @@ TEST_CASE("two SOCKS hops forward CONNECT and BIND checks the incoming peer")
                     auto client = co_await path.connect(proxy_address(origin.local_endpoint()));
                     auto server = co_await origin.accept();
                     co_await pace::write(client, "request");
-                    CHECK(co_await server.read_exact(7) == "request");
+                    CHECK(text_of(co_await server.read_exact(7)) == "request");
                     co_await server.shutdown_write();
                     std::array<std::byte, 1> eof{};
                     CHECK(co_await client.read_some(eof) == 0);
@@ -131,7 +145,7 @@ TEST_CASE("two SOCKS hops forward CONNECT and BIND checks the incoming peer")
                     auto accepted = co_await receive_reply(bound.transport);
                     CHECK(accepted.port == peer.local_endpoint().port);
                     co_await pace::write(peer, "bind");
-                    CHECK(co_await pace::read_exact(bound.transport, 4) == "bind");
+                    CHECK(text_of(co_await pace::read_exact(bound.transport, 4)) == "bind");
                     auto reject = co_await open(proxy, command::bind, {"127.0.0.2", 0});
                     auto unexpected = co_await dial(reject.bound);
                     std::error_code code;
@@ -181,10 +195,10 @@ TEST_CASE("UDP associations relay fragments and release their port on control EO
                         == payload.size()
                     );
                     auto incoming = co_await peer.receive();
-                    CHECK(incoming.data == payload);
-                    co_await peer.send("response", incoming.sender);
+                    CHECK(text_of(incoming.data) == payload);
+                    co_await peer.send(pace::as_bytes("response"), incoming.sender);
                     auto response = co_await association.receive_from();
-                    CHECK(response.data == "response");
+                    CHECK(text_of(response.data) == "response");
                     CHECK(response.target.port == peer.local_endpoint().port);
                     association.close();
                     while (!released)
@@ -333,10 +347,16 @@ TEST_CASE("UDP source filtering and idle expiry isolate simultaneous association
                     auto b = co_await open(proxy_address(listener.local_endpoint()), command::udp_associate, {});
                     CHECK(a.bound.port != b.bound.port);
                     auto target = address{"127.0.0.1", echo.local_endpoint().port};
-                    co_await other.send(encode_udp(target, "bad").front(), {a.bound.host, a.bound.port});
-                    co_await legitimate.send(encode_udp(target, "allowed").front(), {a.bound.host, a.bound.port});
+                    co_await other.send(
+                        encode_udp(target, pace::as_bytes("bad")).front(),
+                        {a.bound.host, a.bound.port}
+                    );
+                    co_await legitimate.send(
+                        encode_udp(target, pace::as_bytes("allowed")).front(),
+                        {a.bound.host, a.bound.port}
+                    );
                     auto data = co_await echo.receive();
-                    CHECK(data.data == "allowed");
+                    CHECK(text_of(data.data) == "allowed");
                     auto association = co_await udp_association::attach(std::move(b));
                     auto finished = co_await as_result(association.receive_from());
                     CHECK_FALSE(finished);
@@ -351,7 +371,7 @@ task<tcp::stream> raw_socks(const tcp::endpoint& peer)
 {
     auto client = co_await tcp::connect(peer);
     co_await pace::write(client, std::string{5, 1, 0});
-    CHECK(co_await client.read_exact(2) == std::string{5, 0});
+    CHECK(text_of(co_await client.read_exact(2)) == std::string{5, 0});
     co_return client;
 }
 
@@ -368,7 +388,7 @@ TEST_CASE("SOCKS relay unwraps TCP after replaying buffered input")
             stream wrapped(std::move(socket), "replayed");
             CHECK(relay_access::splice_socket(wrapped, true) == nullptr);
             CHECK(relay_access::splice_socket(wrapped, false) == nullptr);
-            CHECK(co_await pace::read_exact(wrapped, 8) == "replayed");
+            CHECK(text_of(co_await pace::read_exact(wrapped, 8)) == "replayed");
             auto* raw = relay_access::splice_socket(wrapped, true);
             REQUIRE(raw);
             CHECK(raw->native_handle() == fd);
@@ -492,9 +512,9 @@ TEST_CASE("orphan and denied datagrams cannot pin a provisional UDP source")
                     const auto bound = decode_reply(co_await client.read_exact(10)).bound;
                     const udp::endpoint relay{bound.host, bound.port};
 
-                    auto parts = encode_udp(allowed, "fragmented", 14);
+                    auto parts = encode_udp(allowed, pace::as_bytes("fragmented"), 14);
                     co_await other.send(parts.back(), relay);
-                    co_await other.send(encode_udp({"127.0.0.1", 0}, "denied").front(), relay);
+                    co_await other.send(encode_udp({"127.0.0.1", 0}, pace::as_bytes("denied")).front(), relay);
                     for (unsigned i = 0; i < 100 && !denied; ++i)
                     {
                         co_await io.sleep_for(1ms);
@@ -505,13 +525,16 @@ TEST_CASE("orphan and denied datagrams cannot pin a provisional UDP source")
                         co_await legitimate.send(part, relay);
                     }
                     auto forwarded = co_await with_deadline(deadline::after(500ms), echo.receive());
-                    CHECK(forwarded.data == "fragmented");
-                    co_await echo.send("reply", forwarded.sender);
+                    CHECK(text_of(forwarded.data) == "fragmented");
+                    co_await echo.send(pace::as_bytes("reply"), forwarded.sender);
                     auto answer = co_await with_deadline(deadline::after(500ms), legitimate.receive());
-                    CHECK(decode_udp(answer.data).data == "reply");
-                    co_await other.send(encode_udp(allowed, "wrong source").front(), relay);
-                    co_await legitimate.send(encode_udp(allowed, "pinned source").front(), relay);
-                    CHECK((co_await with_deadline(deadline::after(500ms), echo.receive())).data == "pinned source");
+                    CHECK(text_of(decode_udp(answer.data).data) == "reply");
+                    co_await other.send(encode_udp(allowed, pace::as_bytes("wrong source")).front(), relay);
+                    co_await legitimate.send(encode_udp(allowed, pace::as_bytes("pinned source")).front(), relay);
+                    CHECK(
+                        text_of((co_await with_deadline(deadline::after(500ms), echo.receive())).data)
+                        == "pinned source"
+                    );
                     group.cancel();
                 }
             );
@@ -543,12 +566,12 @@ TEST_CASE("an already bound UDP socket can use its declared endpoint")
                     auto relay = udp::endpoint{ctl.bound.host, ctl.bound.port};
                     auto association = co_await udp_association::attach(std::move(ctl), std::move(client));
                     CHECK(association.local_endpoint().port == local.port);
-                    co_await other.send(encode_udp(target, "wrong port").front(), relay);
+                    co_await other.send(encode_udp(target, pace::as_bytes("wrong port")).front(), relay);
                     // The policy rewrite must apply to UDP destinations but not source admission.
                     // Use an echo socket on the rewritten port to observe which source was admitted.
                     co_await association.send_to(as_bytes("declared port"), target);
                     auto packet = co_await with_deadline(deadline::after(500ms), other.receive());
-                    CHECK(packet.data == "declared port");
+                    CHECK(text_of(packet.data) == "declared port");
                     group.cancel();
                 }
             );
@@ -624,21 +647,25 @@ TEST_CASE("cancelled UDP writes return their rate limit reservations")
                     auto next = co_await open(proxy, command::udp_associate, {});
                     auto target = address{"127.0.0.1", echo.local_endpoint().port};
                     co_await sender.send(
-                        encode_udp({"127.0.0.1", unused.local_endpoint().port}, std::string(240, 'x')).front(),
+                        encode_udp({"127.0.0.1", unused.local_endpoint().port}, pace::as_bytes(std::string(240, 'x')))
+                            .front(),
                         {pending.bound.host, pending.bound.port}
                     );
                     co_await with_deadline(
                         deadline::after(500ms),
                         [&]() -> task<void> { (void)co_await started.receive(); }
                     );
-                    co_await sender.send(encode_udp(target, "y").front(), {next.bound.host, next.bound.port});
+                    co_await sender.send(
+                        encode_udp(target, pace::as_bytes("y")).front(),
+                        {next.bound.host, next.bound.port}
+                    );
                     pending.transport.close();
                     co_await with_deadline(
                         deadline::after(500ms),
                         [&]() -> task<void> { (void)co_await released.receive(); }
                     );
                     const auto result = co_await with_deadline(deadline::after(500ms), echo.receive());
-                    CHECK(result.data == "y");
+                    CHECK(text_of(result.data) == "y");
                     group.cancel();
                 }
             );
@@ -683,17 +710,17 @@ TEST_CASE("the per-user rate limiter queues TCP writes while dropping excess UDP
                         co_await pace::write(clients[i], "x");
                     }
                     co_await io.sleep_for(20ms);
-                    co_await sender.send(encode_udp(udp_target, "excess").front(), udp_relay);
+                    co_await sender.send(encode_udp(udp_target, pace::as_bytes("excess")).front(), udp_relay);
 
                     const auto expires = deadline::after(10s);
-                    CHECK(co_await with_deadline(expires, accepts.front().read_exact(head.size())) == head);
+                    CHECK(text_of(co_await with_deadline(expires, accepts.front().read_exact(head.size()))) == head);
                     for (std::size_t i = 1; i < accepts.size(); ++i)
                     {
                         INFO(i);
-                        CHECK(co_await with_deadline(expires, accepts[i].read_exact(1)) == "x");
+                        CHECK(text_of(co_await with_deadline(expires, accepts[i].read_exact(1))) == "x");
                     }
-                    co_await sender.send(encode_udp(udp_target, "after backlog").front(), udp_relay);
-                    CHECK((co_await with_deadline(expires, receiver.receive())).data == "after backlog");
+                    co_await sender.send(encode_udp(udp_target, pace::as_bytes("after backlog")).front(), udp_relay);
+                    CHECK(text_of((co_await with_deadline(expires, receiver.receive())).data) == "after backlog");
                     group.cancel();
                 }
             );
@@ -710,7 +737,7 @@ TEST_CASE("shared-port negotiation includes the first byte and its elapsed time"
             server_options options;
             options.limits.negotiation = 240ms;
             options.handshake_timeout = 2s;
-            options.handoff = [](tcp::stream, std::string) -> task<void> { co_return; };
+            options.handoff = [](tcp::stream, std::vector<std::byte>) -> task<void> { co_return; };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -784,7 +811,7 @@ TEST_CASE("nested UDP uses one fragmentation layer and rejects impossible sends"
                     // Three IPv4 headers consume 30 bytes, leaving 10 bytes in each 40-byte packet.
                     const std::string payload(29, 'x');
                     CHECK(co_await udp.send_to(as_bytes(payload), target, 40) == payload.size());
-                    CHECK((co_await with_deadline(deadline::after(500ms), echo.receive())).data == payload);
+                    CHECK(text_of((co_await with_deadline(deadline::after(500ms), echo.receive())).data) == payload);
                     CHECK(outbound == 6);
                     for (auto [bytes, mtu] : {std::pair{1U, 30U}, {128U, 31U}})
                     {
@@ -864,10 +891,10 @@ TEST_CASE("NO_PROXY matches numeric addresses by value and DNS suffixes by label
 
 task<void> read_http_head(tcp::stream& peer)
 {
-    auto head = co_await peer.read_exact(4);
+    auto head = text_of(co_await peer.read_exact(4));
     while (head != "\r\n\r\n")
     {
-        head = head.substr(1) + co_await peer.read_exact(1);
+        head = head.substr(1) + text_of(co_await peer.read_exact(1));
     }
 }
 
@@ -905,7 +932,7 @@ TEST_CASE("HTTP CONNECT validates each complete response head and preserves tunn
                         INFO(line);
                         (void)group.spawn(send_head(std::string(line) + "\r\n\r\nz"));
                         auto tunnel = co_await route.connect(target);
-                        CHECK(co_await pace::read_exact(tunnel, 1) == "z");
+                        CHECK(text_of(co_await pace::read_exact(tunnel, 1)) == "z");
                     }
                     for (const auto& malformed : bad)
                     {
@@ -915,14 +942,14 @@ TEST_CASE("HTTP CONNECT validates each complete response head and preserves tunn
                     }
                     (void)group.spawn(send_head(exact + "z"));
                     auto tunnel = co_await route.connect(target);
-                    CHECK(co_await pace::read_exact(tunnel, 1) == "z");
+                    CHECK(text_of(co_await pace::read_exact(tunnel, 1)) == "z");
                     const auto payload = "tunnel data" + std::string(2048, '\0');
                     const auto interim_and_final = "HTTP/1.1 100 Continue\r\n\r\n" + prefix;
                     // Split the final head delimiter across two reads when the socket has the whole response ready.
                     const auto padded = interim_and_final + std::string(1022 - interim_and_final.size(), 'a');
                     (void)group.spawn(send_head(padded + "\r\n\r\n" + payload));
                     auto buffered = co_await route.connect(target);
-                    CHECK(co_await pace::read_exact(buffered, payload.size()) == payload);
+                    CHECK(text_of(co_await pace::read_exact(buffered, payload.size())) == payload);
                     (void)group.spawn(send_head("HTTP/1.1 100 Continue\r\n\r\n" + exact));
                     const auto too_large = co_await as_result(route.connect(target));
                     CHECK(too_large.error() == std::errc::message_size);
@@ -1059,7 +1086,7 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
                     const address target{"127.0.0.1", origin.local_endpoint().port};
                     const udp::endpoint relay{binding.bound.host, binding.bound.port};
                     auto record = [&](std::string_view payload)
-                    { return binding.transport.protect_packet(encode_udp(target, payload).front()); };
+                    { return binding.transport.protect_packet(encode_udp(target, pace::as_bytes(payload)).front()); };
                     (void)record("lost");
                     auto earlier = record("reordered");
                     auto later = record("ahead of gap");
@@ -1072,19 +1099,19 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
                     for (const auto* expected : {"ahead of gap", "reordered", "fresh"})
                     {
                         auto data = co_await with_deadline(deadline::after(900ms), origin.receive());
-                        CHECK(data.data == expected);
+                        CHECK(text_of(data.data) == expected);
                         proxy_source = data.sender;
                     }
 
                     for (const auto* payload : {"discarded reply", "early reply", "late reply"})
                     {
-                        co_await origin.send(payload, *proxy_source);
+                        co_await origin.send(pace::as_bytes(payload), *proxy_source);
                     }
                     (void)co_await with_deadline(deadline::after(900ms), client.receive());
                     auto early = co_await with_deadline(deadline::after(900ms), client.receive());
                     auto late = co_await with_deadline(deadline::after(900ms), client.receive());
-                    CHECK(decode_udp(binding.transport.unprotect_packet(late.data)).data == "late reply");
-                    CHECK(decode_udp(binding.transport.unprotect_packet(early.data)).data == "early reply");
+                    CHECK(text_of(decode_udp(binding.transport.unprotect_packet(late.data)).data) == "late reply");
+                    CHECK(text_of(decode_udp(binding.transport.unprotect_packet(early.data)).data) == "early reply");
                     CHECK_THROWS_AS(binding.transport.unprotect_packet(late.data), std::system_error);
 
                     auto tcp_origin = tcp::listen(io, {"127.0.0.1", 0});
@@ -1095,7 +1122,7 @@ TEST_CASE("Kerberos protected UDP tolerates gaps and reordering and rejects repl
                         kerberos
                     );
                     auto accepted = co_await tcp_origin.accept();
-                    (void)connected.transport.protect_packet("skip a protected sequence number");
+                    (void)connected.transport.protect_packet(pace::as_bytes("skip a protected sequence number"));
                     co_await pace::write(connected.transport, "must be rejected on TCP");
                     std::array<std::byte, 32> bytes{};
                     CHECK(co_await with_deadline(deadline::after(900ms), accepted.read_some(bytes)) == 0);
@@ -1123,7 +1150,7 @@ TEST_CASE("Kerberos authentication sends no frame larger than auth_bytes")
                         [&]() -> task<void>
                         {
                             auto socket = co_await listener.accept();
-                            CHECK(co_await socket.read_exact(3) == std::string{5, 1, 1});
+                            CHECK(text_of(co_await socket.read_exact(3)) == std::string{5, 1, 1});
                             co_await pace::write(socket, std::string{5, 1});
                             std::array<std::byte, 4> bytes{};
                             CHECK(co_await with_deadline(deadline::after(900ms), socket.read_some(bytes)) == 0);
@@ -1160,13 +1187,13 @@ TEST_CASE("HTTP and SOCKS5 share a listener and both hostname modes reach HTTP")
                 return access_decision{.target = address{"127.0.0.1", req.target.port}};
             };
             options.authorize_endpoint = [](const access_request&) { return true; };
-            options.handoff = [](tcp::stream socket, std::string prefix)
+            options.handoff = [](tcp::stream socket, std::vector<std::byte> prefix) -> task<void>
             {
-                return http::serve_connection(
+                co_await http::serve_connection(
                     std::move(socket),
                     [](http::request request) -> task<http::server_response> { co_return http::text(request.target); },
                     {},
-                    std::move(prefix)
+                    prefix
                 );
             };
             auto port = std::to_string(listener.local_endpoint().port);
@@ -1222,7 +1249,7 @@ TEST_CASE("HTTPS CONNECT over a SOCKS hop verifies proxy identity and preserves 
                             std::string head;
                             while (!head.ends_with("\r\n\r\n"))
                             {
-                                head += co_await pace::read_exact(secure, 1);
+                                head += text_of(co_await pace::read_exact(secure, 1));
                             }
                             CHECK(head.starts_with("CONNECT [2001:db8::1]:443 HTTP/1.1\r\n"));
                             CHECK(head.find("Proxy-Authorization: Basic YTpi\r\n") != std::string::npos);
@@ -1230,7 +1257,7 @@ TEST_CASE("HTTPS CONNECT over a SOCKS hop verifies proxy identity and preserves 
                         }
                     );
                     auto socket = co_await tcp::connect("2001:db8::1", 443, {.proxy = path});
-                    CHECK(co_await pace::read_exact(socket, 5) == "hello");
+                    CHECK(text_of(co_await pace::read_exact(socket, 5)) == "hello");
                     group.cancel();
                 }
             );
@@ -1307,7 +1334,7 @@ TEST_CASE("cancelling TLS over SOCKS preserves ciphertext already arriving on io
                     [&]() -> task<void>
                     {
                         auto socket = co_await socks.accept();
-                        CHECK(co_await socket.read_exact(3) == std::string{5, 1, 0});
+                        CHECK(text_of(co_await socket.read_exact(3)) == std::string{5, 1, 0});
                         co_await pace::write(socket, std::string{5, 0});
                         CHECK(decode_request(co_await socket.read_exact(10)).cmd == command::connect);
                         co_await pace::write(socket, encode_reply(reply::success, {"127.0.0.1", 443}));
@@ -1342,7 +1369,7 @@ TEST_CASE("cancelling TLS over SOCKS preserves ciphertext already arriving on io
                 REQUIRE_FALSE(canceled);
                 CHECK(canceled.error() == std::errc::operation_canceled);
                 REQUIRE(client.is_open());
-                CHECK(co_await pace::read_exact(client, 24) == "first application record");
+                CHECK(text_of(co_await pace::read_exact(client, 24)) == "first application record");
                 co_await finished.send(true);
             }
         );
@@ -1376,7 +1403,7 @@ TEST_CASE("origin TLS verifies its own identity over HTTP CONNECT")
                             std::string head;
                             while (!head.ends_with("\r\n\r\n"))
                             {
-                                head += co_await socket.read_exact(1);
+                                head += text_of(co_await socket.read_exact(1));
                             }
                             CHECK(head.starts_with("CONNECT localhost:443 HTTP/1.1\r\n"));
                             co_await pace::write(socket, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n");
@@ -1389,7 +1416,7 @@ TEST_CASE("origin TLS verifies its own identity over HTTP CONNECT")
                         "localhost",
                         {.proxy = route, .client = {.tls = &trust}}
                     );
-                    CHECK(co_await pace::read_exact(client, 6) == "origin");
+                    CHECK(text_of(co_await pace::read_exact(client, 6)) == "origin");
                 }
             );
         }

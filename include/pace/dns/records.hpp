@@ -1,7 +1,9 @@
 #pragma once
 #ifdef PACE_HAS_DNS
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -37,7 +39,7 @@ struct service_location
 struct service_parameter
 {
     std::uint16_t key;
-    std::string value; ///< Binary SvcParamValue in network byte order (RFC 9460).
+    std::vector<std::byte> value; ///< Binary SvcParamValue in network byte order (RFC 9460).
 };
 
 struct service_binding
@@ -53,16 +55,17 @@ struct service_binding
     std::vector<std::string> ipv4hint() const;
     std::vector<std::string> ipv6hint() const;
     /// The binary ECHConfigList including its length prefix. Borrows from this record.
-    std::optional<std::string_view> ech() const;
+    std::optional<std::span<const std::byte>> ech() const;
 };
 
-/// Address and domain-name RDATA use presentation text. TXT retains individual binary strings.
+/// Address and domain-name RDATA use presentation text. TXT retains its character-strings as binary bytes.
 struct record
 {
     std::string owner;
     record_type type;
     std::uint32_t ttl;
-    std::variant<std::string, std::vector<std::string>, mail_exchange, service_location, service_binding> data;
+    std::variant<std::string, std::vector<std::vector<std::byte>>, mail_exchange, service_location, service_binding>
+        data;
 
     /// Accessors borrow the matching RDATA or return nullptr for another record type.
     const std::string* as_address() const noexcept
@@ -75,9 +78,9 @@ struct record
         return type == record_type::cname || type == record_type::ptr ? std::get_if<std::string>(&data) : nullptr;
     }
 
-    const std::vector<std::string>* as_txt() const noexcept
+    const std::vector<std::vector<std::byte>>* as_txt() const noexcept
     {
-        return type == record_type::txt ? std::get_if<std::vector<std::string>>(&data) : nullptr;
+        return type == record_type::txt ? std::get_if<std::vector<std::vector<std::byte>>>(&data) : nullptr;
     }
 
     const mail_exchange* as_mx() const noexcept

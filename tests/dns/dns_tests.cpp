@@ -64,6 +64,11 @@ using namespace std::chrono_literals;
 
 using pace::test::require;
 
+std::string text_of(std::span<const std::byte> bytes)
+{
+    return std::string(pace::as_string_view(bytes));
+}
+
 unsigned get16(std::string_view data, std::size_t offset)
 {
     return static_cast<unsigned char>(data[offset]) * 256 + static_cast<unsigned char>(data[offset + 1]);
@@ -767,8 +772,8 @@ TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
         std::vector<std::string> replies;
         for (int i = 0; i < 2; ++i)
         {
-            auto header = co_await stream.read_exact(2);
-            auto question = co_await stream.read_exact(get16(header, 0));
+            auto header = text_of(co_await stream.read_exact(2));
+            auto question = text_of(co_await stream.read_exact(get16(header, 0)));
             std::string name;
             unsigned type = 0;
             auto answer = make_reply(question, name, type);
@@ -822,8 +827,8 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
     bool sent = false, canceled = false;
     auto read_frame = [](pace::tcp::stream& stream) -> pace::task<std::string>
     {
-        auto prefix = co_await stream.read_exact(2);
-        co_return co_await stream.read_exact(get16(prefix, 0));
+        auto prefix = text_of(co_await stream.read_exact(2));
+        co_return text_of(co_await stream.read_exact(get16(prefix, 0)));
     };
     auto peer = [&]() -> pace::task<void>
     {
@@ -906,8 +911,8 @@ TEST_CASE("A stalled TCP pipeline is replaced while another query is waiting")
     {
         auto stalled = co_await listener.accept();
         auto stream = co_await listener.accept();
-        auto prefix = co_await stream.read_exact(2);
-        auto packet = co_await stream.read_exact(get16(prefix, 0));
+        auto prefix = text_of(co_await stream.read_exact(2));
+        auto packet = text_of(co_await stream.read_exact(get16(prefix, 0)));
         std::string name;
         unsigned type = 0;
         auto answer = make_reply(packet, name, type);
@@ -967,8 +972,8 @@ TEST_CASE("TCP bounds sent IDs abandoned by cancellation while a waiter remains"
     pace::channel<bool> first_sent(io, 1);
     auto read_frame = [](pace::tcp::stream& stream) -> pace::task<std::string>
     {
-        const auto length = get16(co_await stream.read_exact(2), 0);
-        co_return co_await stream.read_exact(length);
+        const auto length = get16(text_of(co_await stream.read_exact(2)), 0);
+        co_return text_of(co_await stream.read_exact(length));
     };
     auto peer = [&]() -> pace::task<void>
     {
@@ -1044,11 +1049,11 @@ TEST_CASE("Uncached UDP queries refresh their ID, source port and question case"
         for (unsigned i = 0; i < 8; ++i)
         {
             auto packet = co_await server.receive(1232);
-            ids.insert(get16(packet.data, 0));
+            ids.insert(get16(text_of(packet.data), 0));
             ports.insert(packet.sender.port);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             spellings.insert(reply.substr(12, dns_name(name).size()));
             co_await server.send_to(pace::as_bytes(reply), packet.sender);
         }
@@ -1129,11 +1134,11 @@ TEST_CASE("UDP retries and discards responses from a different port, ID, name, c
         ++queries;
         std::string name;
         unsigned type = 0;
-        auto valid = make_reply(packet.data, name, type);
+        auto valid = make_reply(text_of(packet.data), name, type);
         auto wrong = valid;
         wrong.back() = 1;
         co_await other.send_to(pace::as_bytes(wrong), packet.sender);
-        co_await server.send_to(pace::as_bytes(packet.data), packet.sender); // Echoed query, QR clear.
+        co_await server.send_to(packet.data, packet.sender); // Echoed query, QR clear.
         co_await server.send_to(pace::as_bytes(std::string_view(valid).substr(0, 13)), packet.sender);
         auto extra_question = valid;
         extra_question[5] = 2;
@@ -1177,7 +1182,7 @@ TEST_CASE("A CNAME can lead into another packet but a cycle fails")
             auto packet = co_await server.receive(1232);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             if (name != "target.test")
             {
                 reply.resize(12 + dns_name(name).size() + 4);
@@ -1229,7 +1234,7 @@ TEST_CASE("The cache caps positive TTLs and scopes NODATA to its query type")
                 ++queries;
                 std::string name;
                 unsigned type = 0;
-                auto reply = make_reply(packet.data, name, type);
+                auto reply = make_reply(text_of(packet.data), name, type);
                 if (type == 28)
                 {
                     reply.resize(12 + dns_name(name).size() + 4);
@@ -1295,7 +1300,7 @@ TEST_CASE("A cached address TTL is bounded by its alias and the reader's cap")
         auto packet = co_await server.receive(1232);
         std::string name;
         unsigned type = 0;
-        auto reply = make_reply(packet.data, name, type);
+        auto reply = make_reply(text_of(packet.data), name, type);
         // The CNAME has 10 seconds and the inline A record has 60.
         reply[12 + dns_name(name).size() + 4 + 9] = 10;
         co_await server.send_to(pace::as_bytes(reply), packet.sender);
@@ -1331,7 +1336,7 @@ TEST_CASE("NXDOMAIN after a CNAME belongs to the terminal name")
             auto packet = co_await server.receive(1232);
             ++queries;
             const std::string name = "alias.test";
-            auto reply = packet.data.substr(0, 12 + dns_name(name).size() + 4);
+            auto reply = text_of(packet.data).substr(0, 12 + dns_name(name).size() + 4);
             reply[2] = static_cast<char>(0x81);
             reply[3] = static_cast<char>(0x83);
             reply[7] = reply[9] = 1;
@@ -1393,7 +1398,7 @@ TEST_CASE("Canceling the first resolver leaves a joined lookup alive")
         }
         std::string name;
         unsigned type = 0;
-        auto reply = make_reply(packet.data, name, type);
+        auto reply = make_reply(text_of(packet.data), name, type);
         co_await server.send_to(pace::as_bytes(reply), packet.sender);
         co_await nameserver(server, queries);
     };
@@ -1442,7 +1447,7 @@ TEST_CASE("A subscriber deadline leaves a shared runtime query alive")
         }
         std::string name;
         unsigned type = 0;
-        auto reply = make_reply(packet.data, name, type);
+        auto reply = make_reply(text_of(packet.data), name, type);
         co_await server.send_to(pace::as_bytes(reply), packet.sender);
         co_await nameserver(server, queries);
     };
@@ -1505,7 +1510,7 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
             {
                 std::string name;
                 unsigned type = 0;
-                auto reply = make_reply(packet.data, name, type);
+                auto reply = make_reply(text_of(packet.data), name, type);
                 if (type == expected)
                 {
                     const auto rr = reply.substr(12 + dns_name(name).size() + 4);
@@ -1589,7 +1594,7 @@ TEST_CASE("Happy Eyeballs gives pending AAAA a resolution delay before dialing I
             auto packet = co_await server.receive(1232);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             if (type == 1)
             {
                 a_reply = std::move(reply);
@@ -1929,7 +1934,10 @@ TEST_CASE("DNS decodes typed RDATA and bounds each field by RDLENGTH")
     CHECK(srv.as_srv()->target == "A.test");
     auto text = decode(record_type::txt, std::string_view("\x02hi\x01\0\0", 6));
     REQUIRE(text.as_txt());
-    CHECK(*text.as_txt() == std::vector<std::string>{"hi", std::string(1, '\0'), ""});
+    REQUIRE(text.as_txt()->size() == 3);
+    CHECK(text_of(text.as_txt()->at(0)) == "hi");
+    CHECK(text_of(text.as_txt()->at(1)) == std::string(1, '\0'));
+    CHECK(text.as_txt()->at(2).empty());
 
     CHECK_THROWS_AS(decode(record_type::a, "abc"), std::system_error);
     CHECK_THROWS_AS(decode(record_type::aaaa, std::string(17, 'a')), std::system_error);
@@ -1976,12 +1984,13 @@ TEST_CASE("DNS HTTPS and SVCB preserve unknown parameters and expose typed servi
         REQUIRE(binding);
         CHECK(binding->priority == 1);
         CHECK(binding->target == "Alt.Pace.Test");
-        CHECK(binding->parameters.back().value == "private");
+        CHECK(text_of(binding->parameters.back().value) == "private");
         CHECK(binding->alpn() == std::vector<std::string>{"h3", "h2"});
         CHECK(binding->port() == 8443);
         CHECK(binding->ipv4hint() == std::vector<std::string>{"192.0.2.66"});
         CHECK(binding->ipv6hint() == std::vector<std::string>{"2001:db8::1"});
-        CHECK(binding->ech() == ech);
+        REQUIRE(binding->ech());
+        CHECK(text_of(*binding->ech()) == ech);
 
         auto alias_data = std::string(2, '\0') + dns_name("alias.test");
         alias_data += '\xff';
@@ -2000,7 +2009,7 @@ TEST_CASE("DNS HTTPS and SVCB preserve unknown parameters and expose typed servi
         CHECK(empty->ipv6hint().empty());
         CHECK_FALSE(empty->ech());
 
-        const auto bad_params = std::vector<service_parameter>{
+        const auto bad_params = std::vector<std::pair<unsigned, std::string>>{
             {0, std::string("\0\x03", 2)}, // mandatory key missing
             {0, std::string("\0\0", 2)},   // mandatory cannot list itself
             {1, ""},
@@ -2265,7 +2274,7 @@ TEST_CASE("A CNAME into onion is rejected before accepting an inline address or 
             auto packet = co_await server.receive(1232);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             questions.push_back(name);
             if (name == "inline.test" || name == "follow.test")
             {
@@ -2318,7 +2327,7 @@ TEST_CASE("A usable address survives a stalled family while another subscriber k
             ++questions;
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             if (type == 1)
             {
                 co_await server.send_to(pace::as_bytes(reply), packet.sender);
@@ -2332,7 +2341,7 @@ TEST_CASE("A usable address survives a stalled family while another subscriber k
         REQUIRE(delayed.has_value());
         std::string name;
         unsigned type = 0;
-        auto reply = make_reply(delayed.value().data, name, type);
+        auto reply = make_reply(text_of(delayed.value().data), name, type);
         co_await server.send_to(pace::as_bytes(reply), delayed.value().sender);
     };
     auto client = [&]() -> pace::task<void>
@@ -2374,7 +2383,7 @@ TEST_CASE("A cached IPv6 answer leaves a slow IPv4 cache refresh running after t
             ++questions;
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             if (type == 1)
             {
                 // The first dual-stack lookup must return before IPv4 can answer.
@@ -2420,8 +2429,8 @@ TEST_CASE("EDNS FORMERR gets one plain retry on the same server")
             auto packet = co_await server.receive(1232);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
-            auto count = get16(packet.data, 10);
+            auto reply = make_reply(text_of(packet.data), name, type);
+            auto count = get16(text_of(packet.data), 10);
             extensions.push_back(count);
             if (count || name == "reject.test")
             {
@@ -2474,7 +2483,7 @@ TEST_CASE("An alias TTL can expire before the terminal response arrives")
             auto packet = co_await server.receive(1232);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             if (name == "start.test")
             {
                 ++aliases;
@@ -2540,7 +2549,7 @@ TEST_CASE("Happy Eyeballs races only addresses of the first resolving search can
             auto packet = co_await server.receive(1232);
             std::string name;
             unsigned type = 0;
-            auto reply = make_reply(packet.data, name, type);
+            auto reply = make_reply(text_of(packet.data), name, type);
             questions.push_back(name);
             if (name == "db.empty.test" || (name == "db.corp.test" && type == 28))
             {
@@ -2610,8 +2619,8 @@ TEST_CASE("A queued TCP cancellation skips the frame and releases its transactio
         auto stream = co_await listener.accept();
         for (;;)
         {
-            auto prefix = co_await stream.read_exact(2);
-            auto packet = co_await stream.read_exact(get16(prefix, 0));
+            auto prefix = text_of(co_await stream.read_exact(2));
+            auto packet = text_of(co_await stream.read_exact(get16(prefix, 0)));
             std::string name;
             unsigned type = 0;
             auto reply = make_reply(packet, name, type);
@@ -2680,8 +2689,8 @@ TEST_CASE("A TCP negative and UDP positives for the same name coexist in the cac
         auto stream = co_await listener.accept();
         for (;;)
         {
-            auto prefix = co_await stream.read_exact(2);
-            auto packet = co_await stream.read_exact(get16(prefix, 0));
+            auto prefix = text_of(co_await stream.read_exact(2));
+            auto packet = text_of(co_await stream.read_exact(get16(prefix, 0)));
             ++tcp;
             auto reply = packet.substr(0, 12 + dns_name("split.test").size() + 4);
             reply[2] = static_cast<char>(0x81);
@@ -2816,7 +2825,7 @@ pace::tls::config dot_identity()
     return {
         .identity = std::make_shared<pace::crypto::credentials>(
             pace::crypto::certificates_from_pem(dot_fixture("localhost-chain.pem")),
-            pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(pem.data()), pem.size())
+            pace::as_bytes(pem)
         )
     };
 }
@@ -2842,8 +2851,8 @@ TEST_CASE("opportunistic DoH and DoQ retries omit client credentials")
 
 pace::task<void> dot_reply(dot_stream& stream, std::optional<unsigned> keepalive = {}, bool malformed = false)
 {
-    const auto prefix = co_await pace::read_exact(stream, 2);
-    const auto request = co_await pace::read_exact(stream, get16(prefix, 0));
+    const auto prefix = text_of(co_await pace::read_exact(stream, 2));
+    const auto request = text_of(co_await pace::read_exact(stream, get16(prefix, 0)));
     std::string name;
     unsigned type = 0;
     auto reply = make_reply(request, name, type);
@@ -3053,7 +3062,10 @@ TEST_CASE("Opportunistic DoT only falls back after TLS establishment fails and h
         }
         else
         {
-            require((co_await socket.read_exact(1)).front() == '\x16', "DoT port received something other than TLS");
+            require(
+                (co_await socket.read_exact(1)).front() == std::byte{0x16},
+                "DoT port received something other than TLS"
+            );
             try
             {
                 co_await io.sleep_for(2s);
@@ -3564,8 +3576,8 @@ namespace
 {
 pace::task<void> serve_doq(pace::quic::stream& stream, bool bad_id, unsigned& early, bool finish = true)
 {
-    const auto prefix = co_await pace::read_exact(stream, 2);
-    const auto query = co_await pace::read_exact(stream, get16(prefix, 0));
+    const auto prefix = text_of(co_await pace::read_exact(stream, 2));
+    const auto query = text_of(co_await pace::read_exact(stream, get16(prefix, 0)));
     std::array<std::byte, 1> extra{};
     require(co_await stream.read_some(extra) == 0, "DoQ did not finish its query stream");
     std::string name;

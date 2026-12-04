@@ -121,13 +121,13 @@ struct stream::implementation
     }
 };
 
-stream::stream(tcp::stream socket, std::string pre_read)
+stream::stream(tcp::stream socket, std::span<const std::byte> pre_read)
     : io_(&socket.context())
 {
     auto local = socket.local_endpoint();
     auto peer = socket.remote_endpoint();
     impl_ = std::make_unique<implementation>(std::move(socket), std::move(local), std::move(peer), true);
-    impl_->pending = std::move(pre_read);
+    impl_->pending = as_string_view(pre_read);
 }
 
 stream::stream(http::tunnel transport, tcp::endpoint local, tcp::endpoint peer)
@@ -257,14 +257,26 @@ task<void> stream::shutdown_write()
     return std::visit([](auto& inner) { return inner.shutdown_write(); }, impl_->socket);
 }
 
-std::string stream::protect_packet(std::string_view plain)
+std::vector<std::byte> stream::protect_packet(std::span<const std::byte> plain)
 {
-    return impl_->wrap ? impl_->wrap(plain) : std::string(plain);
+    if (!impl_->wrap)
+    {
+        return {plain.begin(), plain.end()};
+    }
+    const auto wire = impl_->wrap(as_string_view(plain));
+    const auto bytes = as_bytes(wire);
+    return {bytes.begin(), bytes.end()};
 }
 
-std::string stream::unprotect_packet(std::string_view wire)
+std::vector<std::byte> stream::unprotect_packet(std::span<const std::byte> wire)
 {
-    return impl_->unwrap ? impl_->unwrap(wire, true) : std::string(wire);
+    if (!impl_->unwrap)
+    {
+        return {wire.begin(), wire.end()};
+    }
+    const auto plain = impl_->unwrap(as_string_view(wire), true);
+    const auto bytes = as_bytes(plain);
+    return {bytes.begin(), bytes.end()};
 }
 
 std::size_t stream::packet_capacity(std::size_t mtu) const
@@ -341,7 +353,7 @@ task<std::size_t> stream::read_impl(std::span<std::byte> bytes, bool interruptib
             {
                 throw std::system_error(std::make_error_code(std::errc::protocol_error));
             }
-            record.resize(frame_size(phase::gss, record));
+            record.resize(frame_size(phase::gss, as_bytes(record)));
             co_await state.read_exact(as_writable_bytes(record).subspan(4), interruptible);
             state.pending = state.unwrap(record, false);
             state.offset = 0;
@@ -411,9 +423,9 @@ task<void> stream::start_proxy_tls(std::string peer, const tls::config* trust, b
 #endif
 }
 
-task<std::string> read_frame(stream& transport, phase kind, std::size_t maximum)
+task<std::vector<std::byte>> read_frame(stream& transport, phase kind, std::size_t maximum)
 {
-    std::string wire;
+    std::vector<std::byte> wire;
     for (;;)
     {
         auto size = frame_size(kind, wire);
@@ -427,7 +439,7 @@ task<std::string> read_frame(stream& transport, phase kind, std::size_t maximum)
         }
         auto offset = wire.size();
         wire.resize(size);
-        co_await pace::read_exact(transport, as_writable_bytes(wire).subspan(offset));
+        co_await pace::read_exact(transport, std::span<std::byte>(wire).subspan(offset));
     }
 }
 } // namespace pace::proxy

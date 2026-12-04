@@ -1,6 +1,7 @@
 #include "dns/wire.hpp"
 
 #include <pace/dns/resolver.hpp>
+#include <pace/net/buffer.hpp>
 #include <pace/runtime/ascii.hpp>
 #include "net/socket_address.hpp"
 #include "runtime/random_bytes.hpp"
@@ -103,7 +104,7 @@ std::vector<std::string> address_hints(const service_binding& binding, bool ipv4
     std::vector<std::string> result;
     if (const auto* param = find_parameter(binding, ipv4 ? svc_key::ipv4hint : svc_key::ipv6hint))
     {
-        std::string_view bytes(param->value);
+        std::string_view bytes = as_string_view(param->value);
         const std::size_t width = ipv4 ? 4 : 16;
         check_hint_size(bytes, width);
         for (; !bytes.empty(); bytes.remove_prefix(width))
@@ -141,8 +142,10 @@ void check_ech(std::string_view bytes)
 
 void validate_parameters(const service_binding& binding)
 {
-    for (const auto& [key, bytes] : binding.parameters)
+    for (const auto& parameter : binding.parameters)
     {
+        const auto key = parameter.key;
+        const auto bytes = as_string_view(parameter.value);
         switch (key)
         {
             case svc_key::mandatory:
@@ -203,7 +206,7 @@ std::vector<std::string> service_binding::alpn() const
     std::vector<std::string> ids;
     if (const auto* param = find_parameter(*this, svc_key::alpn))
     {
-        read_alpn(param->value, [&ids](std::string_view id) { ids.emplace_back(id); });
+        read_alpn(as_string_view(param->value), [&ids](std::string_view id) { ids.emplace_back(id); });
     }
     return ids;
 }
@@ -216,7 +219,7 @@ std::optional<std::uint16_t> service_binding::port() const
         {
             wire::malformed();
         }
-        return parameter_word(param->value);
+        return parameter_word(as_string_view(param->value));
     }
     return {};
 }
@@ -231,12 +234,12 @@ std::vector<std::string> service_binding::ipv6hint() const
     return address_hints(*this, false);
 }
 
-std::optional<std::string_view> service_binding::ech() const
+std::optional<std::span<const std::byte>> service_binding::ech() const
 {
     if (const auto* param = find_parameter(*this, svc_key::ech))
     {
-        check_ech(param->value);
-        return param->value;
+        check_ech(as_string_view(param->value));
+        return std::span<const std::byte>(param->value);
     }
     return {};
 }
@@ -609,10 +612,11 @@ void decode_data(reader& r, record& rr)
             break;
         case record_type::txt:
         {
-            auto& text = rr.data.emplace<std::vector<std::string>>();
+            auto& strings = rr.data.emplace<std::vector<std::vector<std::byte>>>();
             do
             {
-                text.emplace_back(r.take(r.byte()));
+                const auto value = as_bytes(r.take(r.byte()));
+                strings.emplace_back(value.begin(), value.end());
             } while (r.pos < r.end);
             break;
         }
@@ -631,7 +635,8 @@ void decode_data(reader& r, record& rr)
                 {
                     malformed();
                 }
-                binding.parameters.push_back({key, std::string(r.take(r.u16()))});
+                const auto value = as_bytes(r.take(r.u16()));
+                binding.parameters.push_back({key, {value.begin(), value.end()}});
             }
             validate_parameters(binding);
             rr.data = std::move(binding);

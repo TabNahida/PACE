@@ -171,12 +171,12 @@ void huffman()
 
 void tls_records(crypto::cipher cipher, std::string_view name)
 {
-    std::array<std::uint8_t, 32> secret{};
+    std::array<std::byte, 32> secret{};
     auto seal = tls::record_protection::tls13(cipher, crypto::direction::encrypt, secret);
     auto open = tls::record_protection::tls13(cipher, crypto::direction::decrypt, secret);
     for (const std::size_t size : {64, 1024, 16384})
     {
-        crypto::buffer input(size, 0xf5);
+        std::vector<std::byte> input(size, std::byte{0xf5});
         measure(
             name,
             size,
@@ -188,7 +188,8 @@ void tls_records(crypto::cipher cipher, std::string_view name)
                 {
                     throw std::runtime_error("TLS record round trip failed");
                 }
-                return plain.payload.front() + plain.payload.back();
+                return std::to_integer<unsigned>(plain.payload.front())
+                       + std::to_integer<unsigned>(plain.payload.back());
             }
         );
     }
@@ -196,14 +197,14 @@ void tls_records(crypto::cipher cipher, std::string_view name)
 
 void quic_packets()
 {
-    std::array<std::uint8_t, 32> secret{};
+    std::array<std::byte, 32> secret{};
     using namespace quic::wire;
     for (const unsigned count : {1, 3})
     {
         constexpr std::size_t offset = 9;
         protection seal(v1, crypto::cipher::aes_128_gcm, crypto::direction::encrypt, secret, secret);
         protection open(v1, crypto::cipher::aes_128_gcm, crypto::direction::decrypt, secret, secret);
-        buffer data(count == 1 ? 1152 : 384, 0xec);
+        buffer data(count == 1 ? 1152 : 384, std::byte{0xec});
         measure(
             "quic-aes128-seal-open",
             count,
@@ -214,10 +215,10 @@ void quic_packets()
                 {
                     const auto number = datagram * count + i;
                     buffer header(offset + 4);
-                    header[0] = 0x43;
+                    header[0] = std::byte{0x43};
                     for (unsigned octet = 0; octet < 4; ++octet)
                     {
-                        header[offset + 3 - octet] = static_cast<std::uint8_t>(number >> (octet * 8));
+                        header[offset + 3 - octet] = static_cast<std::byte>(number >> (octet * 8));
                     }
                     auto packet = seal.seal(std::move(header), data, number);
                     auto plain = open.open(packet, offset, number);
@@ -225,7 +226,8 @@ void quic_packets()
                     {
                         throw std::runtime_error("QUIC packet round trip failed");
                     }
-                    checksum += plain->payload.front() + plain->payload.back();
+                    checksum += std::to_integer<std::size_t>(plain->payload.front())
+                                + std::to_integer<std::size_t>(plain->payload.back());
                 }
                 return checksum;
             }

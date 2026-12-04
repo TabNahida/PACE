@@ -37,26 +37,34 @@ struct ech_split_access
         ech_keys keys,
         Route route,
         relay_options options,
-        crypto::buffer pre_read,
+        std::vector<std::byte> pre_read,
         deadline handshake_deadline
     );
 
     // RFC 8446 section 4.1.3: the ServerHello.random of a HelloRetryRequest.
-    static constexpr std::array<std::uint8_t, 32> retry_random{0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
-                                                               0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
-                                                               0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e,
-                                                               0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+    static constexpr std::array<std::byte, 32> retry_random{
+        std::byte{0xcf}, std::byte{0x21}, std::byte{0xad}, std::byte{0x74}, std::byte{0xe5}, std::byte{0x9a},
+        std::byte{0x61}, std::byte{0x11}, std::byte{0xbe}, std::byte{0x1d}, std::byte{0x8c}, std::byte{0x02},
+        std::byte{0x1e}, std::byte{0x65}, std::byte{0xb8}, std::byte{0x91}, std::byte{0xc2}, std::byte{0xa2},
+        std::byte{0x11}, std::byte{0x16}, std::byte{0x7a}, std::byte{0xbb}, std::byte{0x8c}, std::byte{0x5e},
+        std::byte{0x07}, std::byte{0x9e}, std::byte{0x09}, std::byte{0xe2}, std::byte{0xc8}, std::byte{0xa8},
+        std::byte{0x33}, std::byte{0x9c}
+    };
 
     // A handshake message as plaintext handshake records of at most 2^14 bytes.
-    static crypto::buffer records(crypto::bytes message)
+    static std::vector<std::byte> records(std::span<const std::byte> message)
     {
-        crypto::buffer out;
+        std::vector<std::byte> out;
         while (!message.empty())
         {
             const auto size = std::min<std::size_t>(message.size(), 16384);
             out.insert(
                 out.end(),
-                {22, 3, 3, static_cast<std::uint8_t>(size >> 8), static_cast<std::uint8_t>(size & 0xff)}
+                {std::byte{22},
+                 std::byte{3},
+                 std::byte{3},
+                 static_cast<std::byte>(size >> 8),
+                 static_cast<std::byte>(size & 0xff)}
             );
             out.insert(out.end(), message.begin(), message.begin() + static_cast<std::ptrdiff_t>(size));
             message = message.subspan(size);
@@ -64,20 +72,20 @@ struct ech_split_access
         return out;
     }
 
-    static std::string text(crypto::bytes value)
+    static std::size_t octet(std::byte value) noexcept
     {
-        return {reinterpret_cast<const char*>(value.data()), value.size()};
+        return std::to_integer<std::size_t>(value);
     }
 };
 
 /// Reads one plaintext record from `from`, writes it unchanged to `to` and returns it.
 template <byte_stream From, byte_stream To>
-task<crypto::buffer> forward_tls_record(From& from, To& to)
+task<std::vector<std::byte>> forward_tls_record(From& from, To& to)
 {
-    crypto::buffer record(5);
+    std::vector<std::byte> record(5);
     co_await pace::read_exact(from, std::as_writable_bytes(std::span(record)));
-    const auto size = (std::size_t{record[3]} << 8) | record[4];
-    if (record[1] != 3 || size == 0 || size > 16384 + 256)
+    const auto size = (ech_split_access::octet(record[3]) << 8) | ech_split_access::octet(record[4]);
+    if (record[1] != std::byte{3} || size == 0 || size > 16384 + 256)
     {
         throw std::invalid_argument("invalid TLS record from the ECH backend");
     }
@@ -93,19 +101,16 @@ task<relay_result> ech_split_access::serve(
     ech_keys keys,
     Route route,
     relay_options options,
-    crypto::buffer pre_read,
+    std::vector<std::byte> pre_read,
     deadline handshake_deadline
 )
 {
     auto inspection = inspect_client_hello(client, std::move(pre_read));
     auto hello = co_await with_deadline(handshake_deadline, std::move(inspection));
     ech_frontend frontend(std::move(keys));
-    auto inner =
-        frontend.open(crypto::bytes(reinterpret_cast<const std::uint8_t*>(hello.message.data()), hello.message.size()));
+    auto inner = frontend.open(hello.message);
     ech_route target{
-        .server_name = std::string(
-            inner ? parse_client_hello(ech_split_access::text(*inner)).server_name : hello.hello().server_name
-        ),
+        .server_name = std::string(inner ? parse_client_hello(*inner).server_name : hello.hello().server_name),
         .ech_accepted = inner.has_value()
     };
     auto backend = co_await with_deadline(handshake_deadline, route(std::as_const(target)));
@@ -126,11 +131,11 @@ task<relay_result> ech_split_access::serve(
     const auto first = ech_split_access::records(*inner);
     co_await with_deadline(handshake_deadline, backend.write_all(std::as_bytes(std::span(first))));
     // The backend's first handshake message is a ServerHello or a HelloRetryRequest.
-    crypto::buffer reply;
+    std::vector<std::byte> reply;
     for (;;)
     {
         auto record = co_await with_deadline(handshake_deadline, forward_tls_record(backend, client));
-        if (record[0] != 22)
+        if (record[0] != std::byte{22})
         {
             throw std::invalid_argument("ECH backend did not answer with a handshake record");
         }
@@ -139,8 +144,10 @@ task<relay_result> ech_split_access::serve(
         {
             continue;
         }
-        const auto size = 4 + ((std::size_t{reply[1]} << 16) | (std::size_t{reply[2]} << 8) | reply[3]);
-        if (reply[0] != 2 || size > 131072 || reply.size() > size)
+        const auto size = 4
+                          + ((ech_split_access::octet(reply[1]) << 16) | (ech_split_access::octet(reply[2]) << 8)
+                             | ech_split_access::octet(reply[3]));
+        if (reply[0] != std::byte{2} || size > 131072 || reply.size() > size)
         {
             throw std::invalid_argument("invalid ServerHello from the ECH backend");
         }
@@ -150,7 +157,7 @@ task<relay_result> ech_split_access::serve(
         }
     }
     const bool retry =
-        reply.size() >= 38 && reply[0] == 2
+        reply.size() >= 38 && reply[0] == std::byte{2}
         && std::equal(ech_split_access::retry_random.begin(), ech_split_access::retry_random.end(), reply.begin() + 6);
     if (retry)
     {
@@ -158,21 +165,21 @@ task<relay_result> ech_split_access::serve(
         // A single compatibility ChangeCipherSpec can also precede the second ClientHello.
         std::size_t budget = std::size_t{1024} * 1024;
         bool changed_cipher = false;
-        crypto::buffer pending(5);
+        std::vector<std::byte> pending(5);
         for (;;)
         {
             co_await with_deadline(
                 handshake_deadline,
                 pace::read_exact(client, std::as_writable_bytes(std::span(pending)))
             );
-            if (pending[0] == 22)
+            if (pending[0] == std::byte{22})
             {
                 break;
             }
-            const auto size = (std::size_t{pending[3]} << 8) | pending[4];
-            const bool change = pending[0] == 20 && size == 1 && !changed_cipher;
-            const bool early = pending[0] == 23 && size > 0 && size <= 16384 + 256;
-            if (pending[1] != 3 || pending[2] != 3 || (!change && !early) || size + 5 > budget)
+            const auto size = (ech_split_access::octet(pending[3]) << 8) | ech_split_access::octet(pending[4]);
+            const bool change = pending[0] == std::byte{20} && size == 1 && !changed_cipher;
+            const bool early = pending[0] == std::byte{23} && size > 0 && size <= 16384 + 256;
+            if (pending[1] != std::byte{3} || pending[2] != std::byte{3} || (!change && !early) || size + 5 > budget)
             {
                 throw std::invalid_argument("invalid record before the second ECH ClientHello");
             }
@@ -183,7 +190,7 @@ task<relay_result> ech_split_access::serve(
             );
             if (change)
             {
-                if (pending.back() != 1)
+                if (pending.back() != std::byte{1})
                 {
                     throw std::invalid_argument("invalid ChangeCipherSpec in an ECH retry");
                 }
@@ -195,9 +202,7 @@ task<relay_result> ech_split_access::serve(
         }
         auto inspection = inspect_client_hello(client, std::move(pending));
         auto second = co_await with_deadline(handshake_deadline, std::move(inspection));
-        auto second_inner = frontend.open(
-            crypto::bytes(reinterpret_cast<const std::uint8_t*>(second.message.data()), second.message.size())
-        );
+        auto second_inner = frontend.open(second.message);
         if (!second_inner)
         {
             throw std::invalid_argument("second ClientHello does not continue the accepted ECH handshake");

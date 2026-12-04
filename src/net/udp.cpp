@@ -1039,7 +1039,7 @@ void socket::close() noexcept
     }
 }
 
-static task<packet> exchange_datagram(endpoint peer, std::string request, std::size_t capacity)
+static task<packet> exchange_datagram(endpoint peer, std::vector<std::byte> request, std::size_t capacity)
 {
     if (capacity == 0)
     {
@@ -1057,12 +1057,12 @@ static task<packet> exchange_datagram(endpoint peer, std::string request, std::s
     const auto expected = net::socket_endpoint<endpoint>(native.data(), native.length);
     auto& io = this_context();
     socket connection(io, native.family());
-    co_await connection.send(std::move(request), std::move(peer));
-    std::string data(capacity, '\0');
+    co_await connection.send_to(request, peer);
+    std::vector<std::byte> data(capacity);
     unsigned skipped = 0;
     for (;;)
     {
-        auto reply = co_await connection.receive_from(as_writable_bytes(data));
+        auto reply = co_await connection.receive_from(data);
         if (reply.sender.address == expected.address && reply.sender.port == expected.port
             && reply.sender.family == expected.family && reply.sender.scope_id == expected.scope_id)
         {
@@ -1078,9 +1078,17 @@ static task<packet> exchange_datagram(endpoint peer, std::string request, std::s
 }
 
 // Out of line: GCC 16 cannot merge inline coroutine bodies reached from two named modules.
-task<std::size_t> socket::send(std::string bytes, endpoint destination)
+namespace
 {
-    co_return co_await send_to(as_bytes(bytes), std::move(destination));
+task<std::size_t> send_owned(socket& target, std::vector<std::byte> bytes, endpoint destination)
+{
+    co_return co_await target.send_to(bytes, std::move(destination));
+}
+} // namespace
+
+task<std::size_t> socket::send(std::span<const std::byte> bytes, endpoint destination)
+{
+    return send_owned(*this, std::vector<std::byte>(bytes.begin(), bytes.end()), std::move(destination));
 }
 
 task<packet> socket::receive(std::size_t capacity)
@@ -1095,36 +1103,40 @@ task<packet> socket::receive(std::size_t capacity)
     }
     packet result;
     result.data.resize(capacity);
-    auto received = co_await receive_from(as_writable_bytes(result.data));
+    auto received = co_await receive_from(result.data);
     result.data.resize(received.size);
     result.sender = std::move(received.sender);
     result.truncated = received.truncated;
     co_return result;
 }
 
-task<packet> async_exchange(endpoint peer, std::string request, client_options options)
+task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options)
 {
-    auto work = exchange_datagram(std::move(peer), std::move(request), options.max_reply_size.value_or(65536));
+    auto work = exchange_datagram(
+        std::move(peer),
+        std::vector<std::byte>(request.begin(), request.end()),
+        options.max_reply_size.value_or(65536)
+    );
     co_return co_await net::client_operation(options, std::move(work));
 }
 
-packet exchange(endpoint peer, std::string request, client_options options)
+packet exchange(endpoint peer, std::span<const std::byte> request, client_options options)
 {
     auto budget = net::take_blocking_budget(options);
     return blocking_call(
-        [&] { return async_exchange(std::move(peer), std::move(request), std::move(options)); },
+        [&] { return async_exchange(std::move(peer), request, std::move(options)); },
         std::move(budget)
     );
 }
 
-std::size_t send(endpoint peer, std::string message, client_options options)
+std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options)
 {
     auto budget = net::take_blocking_budget(options);
     return blocking_call(
         [&]() -> task<std::size_t>
         {
             auto socket = open();
-            co_return co_await socket.send(std::move(message), std::move(peer));
+            co_return co_await socket.send_to(message, std::move(peer));
         },
         std::move(budget)
     );

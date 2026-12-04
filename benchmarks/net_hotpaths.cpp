@@ -115,8 +115,11 @@ pace::task<double> udp_time(pace::io_context& io, std::size_t iterations)
         {
             started = clock_type::now();
         }
-        const auto result = co_await pace::udp::async_exchange(target, "x", {.context = &io});
-        require(result.data == "reply" && !result.truncated && result.sender.port == target.port, "bad UDP exchange");
+        const auto result = co_await pace::udp::async_exchange(target, pace::as_bytes("x"), {.context = &io});
+        require(
+            pace::as_string_view(result.data) == "reply" && !result.truncated && result.sender.port == target.port,
+            "bad UDP exchange"
+        );
     }
     co_return std::chrono::duration<double, std::nano>(clock_type::now() - started).count() / iterations;
 }
@@ -164,7 +167,7 @@ pace::task<double> relay_time(pace::io_context& io, std::string_view workload, s
                 co_await server.read_exact(received);
             }
             elapsed = clock_type::now() - started;
-            require(pace::as_text(received) == payload, "bad relay data");
+            require(pace::as_string_view(received) == payload, "bad relay data");
             co_await client.shutdown_write();
             co_await server.shutdown_write();
         }

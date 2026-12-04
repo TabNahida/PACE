@@ -1,4 +1,4 @@
-<!-- source-hash: 4a7c94d2bd93 -->
+<!-- source-hash: 207d68ca37d8 -->
 # 密码学
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,9 +9,11 @@ QUIC 和 HTTP/3 也会启用它。`crypto = "openssl"` 和 `crypto = "aws-lc"` �
 
 ## 类型和所有权
 
-`bytes` 是只读的 `std::uint8_t` span。`buffer` 是 `std::vector<std::uint8_t>`，用于存放报文、摘要等普通字节数据。
+与 PACE 其他部分一样，二进制数据使用 `std::byte`。输入为 `std::span<const std::byte>`（定长的密钥、nonce 和种子为
+`std::span<const std::byte, N>`），结果为 `std::vector<std::byte>` 或 `std::array<std::byte, N>`，用于存放报文、
+摘要等普通字节数据。标签、口令等文本请通过 `<pace/net/buffer.hpp>` 的 `pace::as_bytes("text")` 传入。
 `secret_buffer` 持有 HMAC、HKDF、PBKDF2、BLAKE3 密钥派生、TLS PRF、HPKE 导出以及 TLS、IKE 和 X25519 密钥交换的共享密钥。
-它提供 `data()`、`size()`、`empty()` 和迭代访问。可直接将它传给 `bytes` 参数，
+它存放 `std::byte`，提供 `data()`、`size()`、`empty()` 和迭代访问。可直接将它传给 `std::span<const std::byte>` 参数，
 也可用 `std::span(secret)` 获取可修改缓冲区的可写视图。
 
 `resize(size)`、`clear()`、`assign(bytes)` 和复制赋值会擦除保留空间中不再使用的字节。

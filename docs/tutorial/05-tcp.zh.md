@@ -1,4 +1,4 @@
-<!-- source-hash: 8d9934b4e8a8 -->
+<!-- source-hash: 1049b3896d08 -->
 # 5. TCP
 
 [English](05-tcp.md) · [学习路线](README.zh.md) · [上一章：任务与定时器](04-tasks-and-timers.zh.md)
@@ -17,8 +17,8 @@ int main()
 {
     try
     {
-        auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, "ping", 4);
-        std::cout << reply << '\n';
+        auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
+        std::cout << pace::as_string_view(reply) << '\n';
     }
     catch (const std::exception& error)
     {
@@ -28,7 +28,7 @@ int main()
 }
 ```
 
-`exchange` 建立连接，写出完整请求，恰好读取四个字节，然后关闭连接。它返回一个自有的字符串，并阻塞当前线程，默认总预算为 30 秒。不需要 `run` 或协程。要换一个预算，包含 `<chrono>` 并把 `{.timeout = std::chrono::seconds(2)}` 作为第四个参数传入。
+`exchange` 建立连接，写出完整请求，恰好读取四个字节，然后关闭连接。请求和应答都是字节：`pace::as_bytes` 把文本看作字节，`pace::as_string_view` 把应答（自有的 `std::vector<std::byte>`）看作文本以便打印。调用会阻塞当前线程，默认总预算为 30 秒。不需要 `run` 或协程。要换一个预算，包含 `<chrono>` 并把 `{.timeout = std::chrono::seconds(2)}` 作为第四个参数传入。
 
 TCP 传递的是字节流，**不是消息**。最后一个参数是回复的确切长度，而不是上限。PACE 会在短读之后继续读取，如果对端在四个字节到齐前关闭则抛出异常。双方必须就消息如何分帧达成一致。
 
@@ -101,7 +101,7 @@ end
 在正在运行的协程中，同样的一次性交换写作：
 
 ```cpp
-auto reply = co_await pace::tcp::async_exchange({"127.0.0.1", 9090}, "ping", 4);
+auto reply = co_await pace::tcp::async_exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 要在一个连接上进行多次交换，就自己保留 socket：
@@ -113,7 +113,7 @@ auto reply = co_await pace::read_exact(socket, 4);
 co_await socket.close_gracefully();
 ```
 
-`pace::write` 在等待期间拥有它的字符串。`read_exact` 返回自有的字符串，除非传入更大的上限，否则拒绝超过 1 MiB 的长度。socket 的生命周期不能超过它的上下文。异步调用不附加阻塞调用的 30 秒预算。
+`pace::write` 在等待期间拥有它的字符串。`read_exact` 返回自有的字节（`std::vector<std::byte>`），除非传入更大的上限，否则拒绝超过 1 MiB 的长度。socket 的生命周期不能超过它的上下文。异步调用不附加阻塞调用的 30 秒预算。
 
 配套程序 `xmake run tutorial_tcp`（[源码](../../examples/tutorial_tcp.cpp)）在一个进程里运行完整的回显服务器和客户端，输出 `TCP echo verified: Hello from PACE`。它的回显循环用 `read_some` 读入可复用的缓冲区，再把收到的内容写回：
 

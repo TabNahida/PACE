@@ -3,6 +3,7 @@
 // ServerKeyExchange signatures.
 #include <pace/tls/fingerprint.hpp>
 #include <pace/tls/session.hpp>
+#include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
@@ -25,6 +26,8 @@
 namespace
 {
 using namespace pace::crypto;
+using bytes = std::span<const std::byte>;
+using buffer = std::vector<std::byte>;
 using namespace pace::tls;
 using wire::alert_description;
 
@@ -64,7 +67,7 @@ buffer der(T* value, Encode encode)
     const int size = encode(value, nullptr);
     REQUIRE(size > 0);
     buffer result(static_cast<std::size_t>(size));
-    auto* out = result.data();
+    auto* out = reinterpret_cast<std::uint8_t*>(result.data());
     REQUIRE(encode(value, &out) == size);
     return result;
 }
@@ -90,9 +93,27 @@ buffer sign_sha256(EVP_PKEY* key, bytes message)
     const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     REQUIRE(EVP_DigestSignInit(context.get(), nullptr, EVP_sha256(), nullptr, key) == 1);
     std::size_t size = 0;
-    REQUIRE(EVP_DigestSign(context.get(), nullptr, &size, message.data(), message.size()) == 1);
+    REQUIRE(
+        EVP_DigestSign(
+            context.get(),
+            nullptr,
+            &size,
+            reinterpret_cast<const unsigned char*>(message.data()),
+            message.size()
+        )
+        == 1
+    );
     buffer result(size);
-    REQUIRE(EVP_DigestSign(context.get(), result.data(), &size, message.data(), message.size()) == 1);
+    REQUIRE(
+        EVP_DigestSign(
+            context.get(),
+            reinterpret_cast<unsigned char*>(result.data()),
+            &size,
+            reinterpret_cast<const unsigned char*>(message.data()),
+            message.size()
+        )
+        == 1
+    );
     result.resize(size);
     return result;
 }
@@ -150,7 +171,7 @@ certificate_ptr make_leaf(EVP_PKEY* key, std::time_t not_before, leaf_options op
             ASN1_OCTET_STRING_new(),
             ASN1_OCTET_STRING_free
         );
-        constexpr std::array<std::uint8_t, 2> null_value{5, 0};
+        constexpr std::array<unsigned char, 2> null_value{5, 0};
         REQUIRE(ASN1_OCTET_STRING_set(value.get(), null_value.data(), null_value.size()) == 1);
         auto* extension = X509_EXTENSION_create_by_OBJ(nullptr, oid.get(), 0, value.get());
         REQUIRE(extension);
@@ -176,16 +197,16 @@ buffer make_credential(X509* leaf, EVP_PKEY* leaf_key, EVP_PKEY* credential_key,
     wire::integer(cred, 4, options.valid_time);
     wire::integer(cred, 2, options.scheme);
     wire::vector(cred, 3, public_der(credential_key));
-    buffer content(64, 0x20);
+    buffer content(64, std::byte{0x20});
     wire::append(content, wire::text("TLS, server delegated credentials"));
-    content.push_back(0);
+    content.push_back(std::byte{0});
     wire::append(content, certificate_der(leaf));
     wire::append(content, cred);
     wire::integer(content, 2, 0x0403);
     auto proof = sign_sha256(leaf_key, content);
     if (options.corrupt)
     {
-        proof[proof.size() / 2] ^= 1;
+        proof[proof.size() / 2] ^= std::byte{1};
     }
     buffer result = cred;
     wire::integer(result, 2, 0x0403);
@@ -260,9 +281,9 @@ void run(handshake13& client, config server_settings, const server_rewrite& rewr
     {
         wire::append(transcript, *message);
     }
-    buffer content(64, 0x20);
+    buffer content(64, std::byte{0x20});
     wire::append(content, wire::text("TLS 1.3, server CertificateVerify"));
-    content.push_back(0);
+    content.push_back(std::byte{0});
     wire::append(content, digest(hash::sha256, transcript));
     buffer verify_body;
     wire::integer(verify_body, 2, 0x0403);
@@ -409,13 +430,13 @@ TEST_CASE("a delegated credential needs a leaf with DelegationUsage and digitalS
 TEST_CASE("a client ignores answers to extensions it sent without interpreting them")
 {
     const server_pki pki;
-    const client_hello_extension anchors{extension_type::trust_anchors, {}, {}, {0, 3, 2, 1, 2}, 0};
+    const client_hello_extension anchors{extension_type::trust_anchors, {}, {}, pace::test::bytes_of(0, 3, 2, 1, 2), 0};
     // draft-ietf-tls-trust-anchor-ids: the server lists its anchors in EncryptedExtensions and marks the
     // matching chain with an empty extension in the leaf entry.
     {
         auto handshake = handshake13::client(client_settings(chrome_template({anchors})), "localhost");
         server_rewrite rewrite;
-        rewrite.encrypted_extensions = {{0xca34, buffer{0, 3, 2, 1, 2}}};
+        rewrite.encrypted_extensions = {{0xca34, pace::test::bytes_of(0, 3, 2, 1, 2)}};
         rewrite.leaf_extensions = {{0xca34, buffer{}}};
         rewrite.verify_key = pki.key.get();
         CHECK_FALSE(alert_of([&] { run(handshake, pki.settings(), rewrite); }).has_value());
@@ -429,7 +450,7 @@ TEST_CASE("a client ignores answers to extensions it sent without interpreting t
         return alert_of([&] { run(handshake, pki.settings(), rewrite); });
     };
     CHECK(
-        alert(chrome_template(), {.encrypted_extensions = {{0xca34, buffer{0, 0}}}})
+        alert(chrome_template(), {.encrypted_extensions = {{0xca34, pace::test::bytes_of(0, 0)}}})
         == alert_description::unsupported_extension
     );
     CHECK(alert(chrome_template(), {.leaf_extensions = {{0xca34, {}}}}) == alert_description::unsupported_extension);
@@ -448,7 +469,7 @@ TEST_CASE("a client rejects a CompressedCertificate it did not solicit")
         buffer body;
         wire::integer(body, 2, codec);
         wire::integer(body, 3, 100);
-        wire::vector(body, 3, buffer{1, 2, 3, 4});
+        wire::vector(body, 3, pace::test::bytes_of(1, 2, 3, 4));
         server_rewrite rewrite{.certificate = wire::framed(25, body), .verify_key = pki.key.get()};
         return alert_of([&] { run(handshake, pki.settings(), rewrite); });
     };
@@ -484,9 +505,9 @@ TEST_CASE("a server compresses its certificate with its first configured codec t
             auto server = handshake13::server(server_settings);
             auto flight = server.receive(hello.level, hello.data);
             REQUIRE(flight.size() == 5);
-            REQUIRE(flight[2].data[0] == 25);
+            REQUIRE(flight[2].data[0] == std::byte{25});
             const auto expected = list.size() == 1 ? codec : compiled_codecs.front();
-            CHECK(((flight[2].data[4] << 8) | flight[2].data[5]) == expected);
+            CHECK(((pace::test::octet(flight[2].data[4]) << 8) | pace::test::octet(flight[2].data[5])) == expected);
             for (const auto& message : flight)
             {
                 (void)client.receive(message.level, message.data);
@@ -524,10 +545,10 @@ TEST_CASE("a client without a template accepts any TLS 1.2 ServerKeyExchange sch
     {
         const auto type = static_cast<std::uint16_t>(extensions.integer(2));
         const auto value = extensions.vector(2);
-        wire::extension(list, type, type == 13 ? bytes(buffer{0, 2, 4, 1}) : value);
+        wire::extension(list, type, type == 13 ? bytes(pace::test::bytes_of(0, 2, 4, 1)) : value);
     }
     wire::vector(body, 2, list);
-    buffer edited{22, record[1], record[2]};
+    auto edited = pace::test::bytes_of(22, record[1], record[2]);
     wire::vector(edited, 2, wire::framed(1, body));
     const auto reply = server.receive(edited);
     CHECK_NOTHROW((void)client.receive(reply.outbound));

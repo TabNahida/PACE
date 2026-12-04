@@ -47,7 +47,8 @@ int main(int argc, char** argv)
             {
                 throw std::runtime_error("empty ECH list");
             }
-            cfg.ech_configs.assign(list.begin(), list.end());
+            const auto bytes = pace::as_bytes(list);
+            cfg.ech_configs.assign(bytes.begin(), bytes.end());
         }
         bool trace = argc == 7;
         if (trace && std::string_view(argv[6]) != "--cloudflare-trace")

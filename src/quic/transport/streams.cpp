@@ -384,7 +384,7 @@ void connection_state::send_stream(stream_buffer& s, bytes data, bool fin, kind 
         if (!last.latest_packet && !last.done && last.bytes && last.stream.lock().get() == &s
             && last.offset + last.bytes == s.total)
         {
-            last.data.front() |= 1;
+            last.data.front() |= std::byte{1};
             last.fin = s.finish = true;
             return;
         }
@@ -522,7 +522,7 @@ std::size_t write(stream_state& state, std::span<const std::byte> in)
     );
     if (n)
     {
-        c.send_stream(s, {reinterpret_cast<const std::uint8_t*>(in.data()), static_cast<std::size_t>(n)}, false);
+        c.send_stream(s, {reinterpret_cast<const std::byte*>(in.data()), static_cast<std::size_t>(n)}, false);
     }
     else if (!in.empty())
     {

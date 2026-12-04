@@ -2263,7 +2263,7 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                         std::array<std::byte, 1024> bytes{};
                         while (const auto size = co_await socket.read_some(bytes))
                         {
-                            reply.append(pace::as_text(std::span(bytes).first(size)));
+                            reply.append(pace::as_string_view(std::span(bytes).first(size)));
                         }
                         co_return reply;
                     };
@@ -2318,7 +2318,7 @@ TEST_CASE("HTTP/1 early streaming rejection closes gracefully with an unfinished
                     {
                         const auto count = co_await peer.read_some(bytes);
                         require(count != 0, "connection closed before rejection");
-                        wire.append(pace::as_text(std::span(bytes).first(count)));
+                        wire.append(pace::as_string_view(std::span(bytes).first(count)));
                     }
                     require(wire.find("Connection: close\r\n") != wire.npos, "rejection advertised keep-alive");
                     const std::string tail(32768, 'x');
@@ -2326,7 +2326,7 @@ TEST_CASE("HTTP/1 early streaming rejection closes gracefully with an unfinished
                     co_await peer.shutdown_write();
                     while (const auto count = co_await peer.read_some(bytes))
                     {
-                        wire.append(pace::as_text(std::span(bytes).first(count)));
+                        wire.append(pace::as_string_view(std::span(bytes).first(count)));
                     }
                     require(wire.ends_with("stop"), "peer did not receive a complete rejection followed by EOF");
                     listener.close();

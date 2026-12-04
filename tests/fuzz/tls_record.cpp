@@ -6,9 +6,9 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size)
 {
     using namespace pace;
-    const crypto::bytes input(data, size);
+    const std::span<const std::byte> input(reinterpret_cast<const std::byte*>(data), size);
     // Test both untrusted ciphertext and authenticated inner framing with a fixed test traffic secret.
-    const std::array<std::uint8_t, 32> secret{};
+    const std::array<std::byte, 32> secret{};
     const auto algorithm = crypto::cipher::aes_128_gcm;
     try
     {
@@ -24,7 +24,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         auto iv = tls::expand_label(crypto::hash::sha256, secret, "iv", {}, 12);
         crypto::aead aead(algorithm, crypto::direction::encrypt, key);
         const auto length = input.size() + 16;
-        crypto::buffer record{23, 3, 3, static_cast<std::uint8_t>(length >> 8), static_cast<std::uint8_t>(length)};
+        std::vector<std::byte> record{
+            std::byte{23},
+            std::byte{3},
+            std::byte{3},
+            static_cast<std::byte>(length >> 8),
+            static_cast<std::byte>(length)
+        };
         record.insert(record.end(), input.begin(), input.end());
         record.resize(record.size() + 16);
         aead.seal(std::span(iv).first<12>(), std::span(record).first(5), std::span(record).subspan(5));

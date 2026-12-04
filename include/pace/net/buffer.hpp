@@ -26,7 +26,7 @@ inline std::span<std::byte> as_writable_bytes(std::string& text) noexcept
 }
 
 /// Views bytes as text, for parsing what was read; no copy. The view borrows `bytes`.
-inline std::string_view as_text(std::span<const std::byte> bytes) noexcept
+inline std::string_view as_string_view(std::span<const std::byte> bytes) noexcept
 {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }

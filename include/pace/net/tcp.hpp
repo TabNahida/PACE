@@ -118,7 +118,7 @@ public:
     task<void> read_exact(std::span<std::byte> buffer);
     /// Owned convenience result with a pre-allocation bound (1 MiB by default); throws std::length_error
     /// before allocating when `size > maximum`.
-    task<std::string> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
+    task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
     /// Completes when the OS has accepted every byte of `bytes`, which stay borrowed until then. One write may be
     /// outstanding (std::logic_error otherwise). Text: `write_all(pace::as_bytes(text))`.
     task<void> write_all(std::span<const std::byte> bytes);
@@ -183,7 +183,7 @@ private:
         connect_options options,
         std::span<const std::byte> first_write = {}
     );
-    friend task<std::string> async_exchange(endpoint, std::string, std::size_t, client_options);
+    friend struct exchange_access;
     task<std::size_t> read_interruptible(std::span<std::byte> buffer);
     template <bool Report>
     task<result_access::value<Report, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
@@ -303,13 +303,19 @@ inline listener listen(endpoint local, listen_options options = {})
     return listen(this_context(), std::move(local), options);
 }
 
-/// Sends one request and reads an exactly framed reply bounded by options.max_reply_size.
-task<std::string> async_exchange(
+/// Sends one request and reads an exactly framed reply bounded by options.max_reply_size. Copies `request`
+/// before returning, so the task does not borrow it.
+task<std::vector<std::byte>> async_exchange(
     endpoint peer,
-    std::string request,
+    std::span<const std::byte> request,
     std::size_t reply_size,
     client_options options = {}
 );
 /// Blocking exchange on a fresh context, with a default total timeout of 30 seconds.
-std::string exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options = {});
+std::vector<std::byte> exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options = {}
+);
 } // namespace pace::tcp

@@ -1,4 +1,4 @@
-<!-- source-hash: 2d7277fbb403 -->
+<!-- source-hash: 88b01acec051 -->
 # 架构与执行契约
 
 [English](architecture.md) · [原理阐释](README.zh.md)
@@ -195,11 +195,13 @@ socket 错误以 `std::system_error` 报告。Linux 在每次发送时抑制 `SI
 TCP、TLS 与 QUIC 流共用一套以字节为单位的接口，由 [`pace::byte_stream`](../reference/net/README.zh.md#byte_stream)
 概念命名：`read_some(std::span<std::byte>)`、`write_all(std::span<const std::byte>)`、`shutdown_write()`、`close()`
 和 `context()`。传输层承载的是字节而不是文本，流的边界如实表达这一点，每个操作也只有一个重载，而不是 `char` 与
-`std::byte` 两套并行的形式。文本经由零拷贝视图（`pace::as_bytes`、`pace::as_writable_bytes`、`pace::as_text`）跨过
+`std::byte` 两套并行的形式。文本经由零拷贝视图（`pace::as_bytes`、`pace::as_writable_bytes`、`pace::as_string_view`）跨过
 边界，编译后只是一次指针转换；协议解析器（HTTP/1、WebSocket）内部仍然按字符工作。与旧接口成对交替测量，TCP 回显、
 WebSocket 帧、HTTP/1 以及基于 TLS 的 HTTP/1 的差异都在 1% 以内。由于 `tls::stream` 接受任何字节流作为传输层，自身
 也是字节流，同一套 TLS 代码可以运行在 TCP、QUIC 流或另一个 TLS 流之上；满足该概念的应用适配器无需额外胶水代码，
-就能与 `pace::write`、`pace::read_exact` 和 TLS 配合使用。
+就能与 `pace::write`、`pace::read_exact` 和 TLS 配合使用。这一规则不限于流：所有承载二进制数据的接口（密码学、
+TLS 记录、数据报、PROXY 与 SOCKS 线格式、DNS RDATA）都接受 `std::span<const std::byte>`、返回
+`std::vector<std::byte>`，`std::string` 只用于文本。
 
 `co_await stream.close_gracefully()` 先半关闭发送方向，然后排空对端输入，直到遇到 EOF、100 ms 期限或丢弃了
 64 KiB 数据为止。两个上限都可以配置。等待对端时使用可取消的定时器，不会阻塞反应器。该操作总会释放 socket，

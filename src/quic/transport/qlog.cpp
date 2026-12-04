@@ -92,8 +92,8 @@ std::string hex(bytes data)
     out.reserve(data.size() * 2);
     for (auto b : data)
     {
-        out += digits[b >> 4];
-        out += digits[b & 15];
+        out += digits[as_uint(b) >> 4];
+        out += digits[as_uint(b) & 15];
     }
     return out;
 }
@@ -236,7 +236,7 @@ void error_code(object& data, std::string_view field, std::uint64_t code, bool a
     }
     else if (!app && code >= 0x100 && code <= 0x1ff)
     {
-        std::array low{static_cast<std::uint8_t>(code)};
+        std::array low{static_cast<std::byte>(code)};
         data.string(field, "crypto_error_0x1" + hex(low));
     }
     else
@@ -614,7 +614,7 @@ void qlog_trace::packet(
                 auto f = wire::read_frame(reader, level);
                 if (f.type == 0)
                 {
-                    auto end = std::ranges::find_if(reader.rest, [](auto b) { return b != 0; });
+                    auto end = std::ranges::find_if(reader.rest, [](auto b) { return b != std::byte{0}; });
                     reader.rest = reader.rest.subspan(static_cast<std::size_t>(end - reader.rest.begin()));
                 }
                 if (frames.size() > 1)

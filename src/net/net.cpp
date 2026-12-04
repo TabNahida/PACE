@@ -1306,9 +1306,39 @@ task<result<stream>> connect(as_result_t, endpoint destination, client_options o
     );
 }
 
-task<std::string> async_exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options)
+struct exchange_access
 {
-    std::string first_write;
+    static task<std::vector<std::byte>> run(
+        endpoint peer,
+        std::vector<std::byte> request,
+        std::size_t reply_size,
+        client_options options
+    );
+};
+
+task<std::vector<std::byte>> async_exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options
+)
+{
+    return exchange_access::run(
+        std::move(peer),
+        std::vector<std::byte>(request.begin(), request.end()),
+        reply_size,
+        std::move(options)
+    );
+}
+
+task<std::vector<std::byte>> exchange_access::run(
+    endpoint peer,
+    std::vector<std::byte> request,
+    std::size_t reply_size,
+    client_options options
+)
+{
+    std::vector<std::byte> first_write;
     if (options.transport.socket.fast_open)
     {
         first_write.swap(request);
@@ -1316,7 +1346,7 @@ task<std::string> async_exchange(endpoint peer, std::string request, std::size_t
     auto dial = [&]() -> task<stream>
     {
         stream client(this_context());
-        co_await client.connect_impl<false>(std::move(peer), std::move(options.transport), as_bytes(first_write));
+        co_await client.connect_impl<false>(std::move(peer), std::move(options.transport), first_write);
         co_return std::move(client);
     };
     auto connection = dial();
@@ -1329,11 +1359,16 @@ task<std::string> async_exchange(endpoint peer, std::string request, std::size_t
     co_return co_await net::client_operation(options, std::move(work));
 }
 
-std::string exchange(endpoint peer, std::string request, std::size_t reply_size, client_options options)
+std::vector<std::byte> exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    std::size_t reply_size,
+    client_options options
+)
 {
     auto budget = net::take_blocking_budget(options);
     return blocking_call(
-        [&] { return async_exchange(std::move(peer), std::move(request), reply_size, std::move(options)); },
+        [&] { return async_exchange(std::move(peer), request, reply_size, std::move(options)); },
         std::move(budget)
     );
 }
@@ -1354,14 +1389,14 @@ task<void> stream::read_exact(std::span<std::byte> buffer)
     }
 }
 
-task<std::string> stream::read_exact(std::size_t size, std::size_t maximum)
+task<std::vector<std::byte>> stream::read_exact(std::size_t size, std::size_t maximum)
 {
     if (size > maximum)
     {
         throw std::length_error("read_exact exceeds maximum");
     }
-    std::string buffer(size, '\0');
-    co_await read_exact(as_writable_bytes(buffer));
+    std::vector<std::byte> buffer(size);
+    co_await read_exact(std::span<std::byte>(buffer));
     co_return buffer;
 }
 

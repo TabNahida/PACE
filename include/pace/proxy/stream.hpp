@@ -18,7 +18,8 @@ namespace pace::proxy
 class stream
 {
 public:
-    explicit stream(tcp::stream socket, std::string pre_read = {});
+    /// Replays a copy of `pre_read` before reading from `socket`.
+    explicit stream(tcp::stream socket, std::span<const std::byte> pre_read = {});
     ~stream();
     stream(stream&&) noexcept;
     stream& operator=(stream&&) noexcept;
@@ -39,8 +40,8 @@ public:
     task<void> start_tls(std::string peer, const tls::config* trust = nullptr);
     /// RFC 1961 protection for datagrams attached to this control stream.
     std::size_t packet_capacity(std::size_t mtu) const;
-    std::string protect_packet(std::string_view plain);
-    std::string unprotect_packet(std::string_view wire);
+    std::vector<std::byte> protect_packet(std::span<const std::byte> plain);
+    std::vector<std::byte> unprotect_packet(std::span<const std::byte> wire);
 
 private:
     friend class chain;
@@ -69,5 +70,5 @@ private:
     );
 };
 
-task<std::string> read_frame(stream& transport, phase kind, std::size_t maximum = 65539);
+task<std::vector<std::byte>> read_frame(stream& transport, phase kind, std::size_t maximum = 65539);
 } // namespace pace::proxy

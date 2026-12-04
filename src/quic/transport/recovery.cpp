@@ -167,7 +167,7 @@ buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, 
     wire::varint(result, static_cast<std::uint64_t>(delay) / 8);
     // At most 64 ranges are retained, so the additional range count takes one byte.
     const auto range_count = result.size();
-    result.push_back(0);
+    result.push_back(std::byte{0});
     wire::varint(result, it->second - it->first);
     const bool limited = limit != std::numeric_limits<std::size_t>::max();
     std::size_t ecn_size = 0;
@@ -189,7 +189,7 @@ buffer packet_space::ack_frame(stamp now, std::optional<std::uint32_t> path_id, 
         }
         wire::varint(result, gap);
         wire::varint(result, length);
-        ++result[range_count];
+        result[range_count] = static_cast<std::byte>(as_uint(result[range_count]) + 1);
         previous = it->first;
     }
     if (report)
@@ -323,7 +323,7 @@ item packet_space::outstanding_payload(kind level) const
         {
             if (const auto probe = probe_payload(data);
                 probe && !probe->data.empty()
-                && (level == kind::application ? probe->carries_stream_data() : probe->data.front() == 6))
+                && (level == kind::application ? probe->carries_stream_data() : probe->data.front() == std::byte{6}))
             {
                 return data;
             }

@@ -1,6 +1,6 @@
 #pragma once
-
 #include <pace/crypto/provider.hpp>
+#include "crypto/bytes.hpp"
 
 #include <climits>
 #include <stdexcept>
@@ -65,9 +65,9 @@ inline digest_ptr new_digest()
 }
 
 // Some provider APIs interpret a null pointer as a request to reuse a key.
-inline const std::uint8_t* data(bytes input)
+inline const unsigned char* data(detail::bytes input)
 {
-    static constexpr std::uint8_t empty{};
-    return input.empty() ? &empty : input.data();
+    static constexpr unsigned char empty{};
+    return input.empty() ? &empty : detail::raw(input.data());
 }
 } // namespace pace::crypto::openssl

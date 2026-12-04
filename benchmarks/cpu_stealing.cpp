@@ -25,7 +25,7 @@ struct alignas(64) partition
 
 void measure(bool skew, bool steal)
 {
-    const pace::crypto::buffer body(large_body, 0x44);
+    const std::vector<std::byte> body(large_body, std::byte{0x44});
     std::vector<partition> lanes(workers);
     std::vector<std::jthread> threads;
     threads.reserve(workers);
@@ -49,9 +49,9 @@ void measure(bool skew, bool steal)
                             const bool large = skew ? lane == 0 : item % 4 == 0;
                             const auto digest = pace::crypto::digest(
                                 pace::crypto::hash::sha256,
-                                pace::crypto::bytes(body).first(large ? large_body : small_body)
+                                std::span<const std::byte>(body).first(large ? large_body : small_body)
                             );
-                            sum += digest.front();
+                            sum += std::to_integer<std::uint64_t>(digest.front());
                         }
                     }
                 };

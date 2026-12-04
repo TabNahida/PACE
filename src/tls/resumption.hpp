@@ -19,7 +19,7 @@ inline std::uint64_t ticket_time()
     );
 }
 
-inline const crypto::buffer& empty_transcript_hash(crypto::hash hash)
+inline const std::vector<std::byte>& empty_transcript_hash(crypto::hash hash)
 {
     if (hash == crypto::hash::sha384)
     {
@@ -32,9 +32,9 @@ inline const crypto::buffer& empty_transcript_hash(crypto::hash hash)
 
 inline crypto::secret_buffer psk_binder(
     crypto::hash hash,
-    crypto::bytes early,
-    crypto::bytes previous,
-    crypto::bytes truncated
+    std::span<const std::byte> early,
+    std::span<const std::byte> previous,
+    std::span<const std::byte> truncated
 )
 {
     const auto n = crypto::hash_size(hash);
@@ -53,16 +53,16 @@ inline crypto::secret_buffer psk_binder(
 
 struct offered_identity
 {
-    crypto::bytes identity, binder;
+    std::span<const std::byte> identity, binder;
     std::uint32_t age;
 };
 
 struct psk_offer
 {
     std::vector<offered_identity> entries;
-    crypto::bytes truncated;
+    std::span<const std::byte> truncated;
 
-    void parse(crypto::bytes message, crypto::bytes extension)
+    void parse(std::span<const std::byte> message, std::span<const std::byte> extension)
     {
         wire::reader ext(extension);
         wire::reader ids(ext.vector(2));
@@ -97,7 +97,7 @@ struct ticket_verification
         std::weak_ptr<const crypto::trust_store> trust;
         const crypto::trust_store* store;
         std::uint64_t version;
-        std::optional<std::array<std::uint8_t, 32>> certificate_pin, spki_pin;
+        std::optional<std::array<std::byte, 32>> certificate_pin, spki_pin;
         bool insecure, ocsp;
 
         explicit policy(const config& cfg)
@@ -162,7 +162,7 @@ public:
         const config& cfg,
         const crypto::certificate_chain& chain,
         std::string_view name,
-        crypto::bytes staple,
+        std::span<const std::byte> staple,
         X509* leaf
     )
     {
@@ -237,17 +237,14 @@ inline bool usable_tls12_ticket(const config& cfg, std::string_view name, resuma
            && authentication.verify_ticket(cfg);
 }
 
-inline crypto::buffer resumption_scope(std::string_view sni, std::string_view alpn, const config& cfg, bool inner)
+inline std::vector<std::byte> resumption_scope(
+    std::string_view sni,
+    std::string_view alpn,
+    const config& cfg,
+    bool inner
+)
 {
-    crypto::buffer scope{
-        'T',
-        'L',
-        'S',
-        1,
-        3,
-        static_cast<std::uint8_t>(inner),
-        static_cast<std::uint8_t>(cfg.quic_parameters.has_value())
-    };
+    auto scope = crypto::detail::buffer_of('T', 'L', 'S', 1, 3, inner, cfg.quic_parameters.has_value());
     wire::vector(scope, 2, wire::text(sni));
     wire::vector(scope, 1, wire::text(alpn));
     wire::append(scope, crypto::digest(crypto::hash::sha256, cfg.identity->chain().front()));

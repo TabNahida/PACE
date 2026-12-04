@@ -1,4 +1,4 @@
-<!-- source-hash: ba33d6baa153 -->
+<!-- source-hash: 28c26169ff8a -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -76,7 +76,7 @@ co_await connection.shutdown();
 ```cpp
 auto connection = co_await pace::tls::connect(endpoint, "localhost", {.tls = &client_config});
 auto message = co_await pace::read_exact(connection, 25);
-std::cout << message;
+std::cout << pace::as_string_view(message);
 co_await connection.shutdown();
 ```
 

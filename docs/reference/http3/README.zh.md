@@ -1,4 +1,4 @@
-<!-- source-hash: 049b66245aaa -->
+<!-- source-hash: 7f980670ed7f -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -323,7 +323,8 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 隧道两个方向的 UDP 载荷上限都须达到 1200 字节。[代理选项](../proxy/README.zh.md)
 
 `connection::open_datagrams(request)` 打开承载 RFC 9297 HTTP 数据报的扩展 CONNECT。
-在流式处理器中用 `body_writer::accept_datagrams()` 接受隧道。在 QUIC 传输支持 DATAGRAM 时，
+在流式处理器中用 `body_writer::accept_datagrams()` 接受隧道。 `datagram_tunnel::send(bytes)` 接受 `std::span<const std::byte>`；`receive()` 以自有的 `std::vector<std::byte>`
+返回下一个数据报，隧道结束时返回 `std::nullopt`。在 QUIC 传输支持 DATAGRAM 时，
 两套 HTTP/3 引擎都与对端协商 `SETTINGS_H3_DATAGRAM`。将 `limits::enable_datagrams` 设为 `false`
 可使用 Capsule。双方都可以在请求流上接收 DATAGRAM Capsule。`max_payload_size()` 已扣除 QUIC DATAGRAM 中
 四分之一流 ID 的长度。CONNECT 响应成功后才开始解析 Capsule。如果扩展要求通告 `Capsule-Protocol`，

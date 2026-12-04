@@ -28,7 +28,7 @@ inline task<void> udp_echo(udp::socket& socket)
     for (;;)
     {
         auto packet = co_await socket.receive();
-        co_await socket.send(std::move(packet.data), packet.sender);
+        co_await socket.send(packet.data, packet.sender);
     }
 }
 
@@ -37,7 +37,7 @@ inline task<void> answer_dns(udp::socket& socket)
     for (;;)
     {
         auto packet = co_await socket.receive();
-        co_await socket.send(dns_reply(std::move(packet.data)), packet.sender);
+        co_await socket.send(as_bytes(dns_reply(std::string(as_string_view(packet.data)))), packet.sender);
     }
 }
 
@@ -110,7 +110,7 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
                 std::string data("echo\0", 5);
                 test::require(co_await session.send_to(as_bytes(data), mapped) == data.size(), "send echo");
                 const auto reply = co_await session.receive_from();
-                test::require(reply.target == mapped && reply.data == data, "receive echo");
+                test::require(reply.target == mapped && as_string_view(reply.data) == data, "receive echo");
                 try
                 {
                     std::string oversized(session.max_payload_size() + 1, 'x');

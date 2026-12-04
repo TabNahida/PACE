@@ -38,11 +38,11 @@ pace::task<void> hello()
 {
     auto receiver = pace::udp::bind({"127.0.0.1", 0});
     auto sender = pace::udp::open();
-    co_await sender.send("Hello, UDP!", receiver.local_endpoint());
+    co_await sender.send(pace::as_bytes("Hello, UDP!"), receiver.local_endpoint());
 
     auto packet = co_await receiver.receive();
-    std::cout << packet.data << '\n';
-    co_await receiver.send("reply", packet.sender);
+    std::cout << pace::as_string_view(packet.data) << '\n';
+    co_await receiver.send(pace::as_bytes("reply"), packet.sender);
 }
 
 int main()
@@ -111,7 +111,7 @@ buffer: its remainder has been discarded, and the next receive starts with the n
 ```cpp
 struct packet
 {
-    std::string data;
+    std::vector<std::byte> data;
     endpoint sender;
     bool truncated = false;
 };
@@ -141,7 +141,7 @@ public:
     void set_dont_fragment(bool enabled = true);
     task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
     task<datagram> receive_from(std::span<std::byte> buffer);
-    task<std::size_t> send(std::string bytes, endpoint destination);
+    task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
     task<packet> receive(std::size_t capacity = 65536);
     void close() noexcept;
 
@@ -179,11 +179,11 @@ while a send or receive is outstanding throws `std::logic_error`. Synchronous; m
 
 ```cpp
 task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
-task<std::size_t> send(std::string bytes, endpoint destination);
+task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
 ```
 
 Sends one datagram and returns its size. `send_to` borrows the bytes until it completes; pass text as
-`send_to(pace::as_bytes(text), destination)`. `send` owns its string. An empty payload sends an empty datagram. A payload larger than 65,507 bytes, or one the OS accepts only in part,
+`send_to(pace::as_bytes(text), destination)`. `send` copies the bytes before returning, so they need not outlive the call. An empty payload sends an empty datagram. A payload larger than 65,507 bytes, or one the OS accepts only in part,
 throws `std::system_error` with `std::errc::message_size`; the path MTU may make the useful limit much smaller.
 Completion means the local socket accepted the datagram, not that it was delivered.
 
@@ -243,15 +243,16 @@ Both functions create a socket synchronously. Before running the context, use `o
 ### `exchange` and `async_exchange`
 
 ```cpp
-task<packet> async_exchange(endpoint peer, std::string request, client_options options = {});
-packet exchange(endpoint peer, std::string request, client_options options = {});
+task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
+packet exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
 ```
 
 Sends `request` as one datagram from a fresh socket of the peer's family, then returns the first reply that comes
 from the same IP address, port, family and IPv6 scope (compared after canonicalizing the address). Datagrams from
 other senders are dropped and do not extend any deadline. This filtering is not authentication, not correlation by
 request ID, and not retransmission: a lost request or reply is only noticed through a deadline. Services that reply
-from a different address or port, and broadcast or multicast, need a `socket`.
+from a different address or port, and broadcast or multicast, need a `socket`. Pass text as
+`pace::as_bytes("hello")`; `async_exchange` copies the request before returning, so the task does not borrow it.
 
 - `options.max_reply_size` must be between 1 and 65536 bytes (`std::invalid_argument` for zero, `std::length_error` above), and
   `peer.port` must be nonzero (`std::invalid_argument`); both are checked before sending.
@@ -262,7 +263,7 @@ from a different address or port, and broadcast or multicast, need a `socket`.
 ### `send`
 
 ```cpp
-std::size_t send(endpoint peer, std::string message, client_options options = {});
+std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options = {});
 ```
 
 Blocking: sends one datagram from a fresh socket on a fresh context and returns the byte count accepted by the local

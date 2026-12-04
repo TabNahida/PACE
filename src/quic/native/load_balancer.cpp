@@ -1,5 +1,6 @@
 #include <pace/crypto/provider.hpp>
 #include <pace/quic/load_balancer.hpp>
+#include "crypto/bytes.hpp"
 
 #include <algorithm>
 #include <mutex>
@@ -12,14 +13,15 @@ namespace pace::quic::cid
 namespace
 {
 using crypto::aes_block;
-using crypto::buffer;
-using crypto::bytes;
 using crypto::direction;
-using block = std::array<std::uint8_t, 16>;
+using crypto::detail::as_uint;
+using crypto::detail::buffer;
+using crypto::detail::bytes;
+using block = std::array<std::byte, 16>;
 
 // draft-ietf-quic-load-balancers-22 section 5.4.2. The halves overlap by a nibble
 // for odd lengths. Each pass XORs only its own half, so reversing pass order decrypts.
-void permute(std::span<std::uint8_t> data, const block& key, direction mode)
+void permute(std::span<std::byte> data, const block& key, direction mode)
 {
     if (data.size() == 16)
     {
@@ -44,25 +46,25 @@ void permute(std::span<std::uint8_t> data, const block& key, direction mode)
         {
             if (from_left)
             {
-                input[half - 1] &= 0xf0;
+                input[half - 1] &= std::byte{0xf0};
             }
             else
             {
-                input[0] &= 0x0f;
+                input[0] &= std::byte{0x0f};
             }
         }
-        input[14] = static_cast<std::uint8_t>(data.size());
-        input[15] = static_cast<std::uint8_t>(pass);
+        input[14] = static_cast<std::byte>(data.size());
+        input[15] = static_cast<std::byte>(pass);
         auto mask = cipher(input);
         if (odd)
         {
             if (from_left)
             {
-                mask[0] &= 0x0f;
+                mask[0] &= std::byte{0x0f};
             }
             else
             {
-                mask[half - 1] &= 0xf0;
+                mask[half - 1] &= std::byte{0xf0};
             }
         }
         auto target = from_left ? right : left;
@@ -145,14 +147,14 @@ buffer lb_config::encode(bytes server_id, bytes nonce) const
     buffer result(cid_size());
     if (params_->encode_length)
     {
-        result.front() = static_cast<std::uint8_t>(result.size() - 1);
+        result.front() = static_cast<std::byte>(result.size() - 1);
     }
     else
     {
         crypto::random_bytes(std::span(result).first(1));
-        result.front() &= 31;
+        result.front() &= std::byte{31};
     }
-    result.front() |= static_cast<std::uint8_t>(rotation() << 5);
+    result.front() |= static_cast<std::byte>(rotation() << 5);
     auto payload = std::span(result).subspan(1);
     std::ranges::copy(nonce, std::ranges::copy(server_id, payload.begin()).out);
     if (params_->key)
@@ -164,8 +166,8 @@ buffer lb_config::encode(bytes server_id, bytes nonce) const
 
 std::optional<buffer> lb_config::decode(bytes cid) const
 {
-    if (cid.size() < cid_size() || cid.size() > 20 || (cid.front() >> 5) != rotation()
-        || (params_->encode_length && (cid.front() & 31U) + 1 != cid.size()))
+    if (cid.size() < cid_size() || cid.size() > 20 || (as_uint(cid.front()) >> 5) != rotation()
+        || (params_->encode_length && (as_uint(cid.front()) & 31U) + 1 != cid.size()))
     {
         return std::nullopt;
     }
@@ -224,9 +226,9 @@ struct quic_lb::state
                 crypto::random_bytes(cid);
                 if (config.params_->encode_length)
                 {
-                    cid.front() = static_cast<std::uint8_t>(cid.size() - 1);
+                    cid.front() = static_cast<std::byte>(cid.size() - 1);
                 }
-                cid.front() |= 0xe0; // Reserved slot requests fallback routing.
+                cid.front() |= std::byte{0xe0}; // Reserved slot requests fallback routing.
                 return cid;
             }
             buffer nonce = next;
@@ -238,7 +240,8 @@ struct quic_lb::state
             auto result = config.encode(server_id, nonce);
             for (auto& byte : std::views::reverse(next))
             {
-                if (++byte != 0)
+                byte = static_cast<std::byte>(as_uint(byte) + 1);
+                if (byte != std::byte{0})
                 {
                     break;
                 }

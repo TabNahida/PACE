@@ -48,13 +48,13 @@ pace::task<void> client(
     {
         throw std::runtime_error("extra TLS response bytes");
     }
-    if (received != "Hello over verified TLS!\n")
+    if (pace::as_string_view(received) != "Hello over verified TLS!\n")
     {
         throw std::runtime_error("TLS payload mismatch");
     }
     // read_some returned authenticated close_notify, not bare TCP EOF.
     co_await connection.shutdown();
-    std::cout << received;
+    std::cout << pace::as_string_view(received);
     done.finish();
 }
 

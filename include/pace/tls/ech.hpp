@@ -17,24 +17,24 @@ public:
         std::uint8_t id,
         const std::string& public_name,
         std::uint8_t maximum_name_length,
-        std::span<const std::uint8_t, 32> private_key
+        std::span<const std::byte, 32> private_key
     );
     // Import a provisioned ECHConfig exactly as distributed, validating its X25519 public key.
-    ech_key(crypto::bytes encoded, std::span<const std::uint8_t, 32> private_key);
+    ech_key(std::span<const std::byte> encoded, std::span<const std::byte, 32> private_key);
     ~ech_key();
     ech_key(const ech_key&) = delete;
     ech_key& operator=(const ech_key&) = delete;
-    crypto::bytes encoded() const noexcept;
+    std::span<const std::byte> encoded() const noexcept;
 
 private:
     friend class ech_frontend;
-    std::array<std::uint8_t, 32> private_key_{};
+    std::array<std::byte, 32> private_key_{};
     std::uint8_t id_, suites_ = (1 << 1) | (1 << 3);
-    crypto::buffer config_;
+    std::vector<std::byte> config_;
 };
 
 using ech_keys = std::vector<std::shared_ptr<const ech_key>>;
-crypto::buffer ech_config_list(const ech_keys& keys);
+std::vector<std::byte> ech_config_list(const ech_keys& keys);
 
 // One instance per connection. A split frontend forwards the returned complete ClientHelloInner
 // to its TLS backend and retains this object until the HelloRetryRequest exchange is complete.
@@ -42,7 +42,7 @@ class ech_frontend
 {
 public:
     explicit ech_frontend(ech_keys keys);
-    std::optional<crypto::buffer> open(crypto::bytes client_hello);
+    std::optional<std::vector<std::byte>> open(std::span<const std::byte> client_hello);
 
 private:
     ech_keys keys_;
@@ -55,11 +55,11 @@ private:
 class ech_retry : public std::runtime_error
 {
 public:
-    explicit ech_retry(crypto::buffer authenticated_configs);
-    const crypto::buffer& configs() const noexcept;
+    explicit ech_retry(std::vector<std::byte> authenticated_configs);
+    const std::vector<std::byte>& configs() const noexcept;
 
 private:
-    crypto::buffer configs_;
+    std::vector<std::byte> configs_;
 };
 } // namespace pace::tls
 #endif

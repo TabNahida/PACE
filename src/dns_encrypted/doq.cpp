@@ -180,7 +180,7 @@ struct doq_driver
         const udp::endpoint peer{endpoint.address, endpoint.port, endpoint.family, endpoint.scope_id};
         if (configure_early && safe && settings.max_early_data && settings.resume)
         {
-            std::vector<std::string> queries{frame};
+            std::vector<std::vector<std::byte>> queries{{as_bytes(frame).begin(), as_bytes(frame).end()}};
             auto streams = co_await connection
                                ->connect_early_batch(peer, name, std::move(queries), std::chrono::seconds(10), true);
             if (!streams.empty())

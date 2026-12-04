@@ -11,7 +11,7 @@ namespace pace::http
 struct service_route
 {
     http_url::destination endpoint;
-    std::string ech;
+    std::vector<std::byte> ech;
     std::string alt_used;
     std::vector<std::string> hints;
     bool require_ech = false;
@@ -68,7 +68,7 @@ struct https_routes
 };
 
 task<https_routes> discover_routes(io_context&, const http_url::destination&, const pool_options&);
-tls::config quic_trust(const pool_options& options, std::string_view ech = {});
+tls::config quic_trust(const pool_options& options, std::span<const std::byte> ech = {});
 task<quic::connection> connect_service(
     io_context&,
     const http_url::destination&,

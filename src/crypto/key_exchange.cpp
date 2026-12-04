@@ -1,4 +1,5 @@
 #include <pace/crypto/key_exchange.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/ike_vectors.hpp"
 #include "crypto/modp.hpp"
@@ -19,6 +20,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 using key_ptr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
@@ -98,12 +103,13 @@ buffer public_bytes(EVP_PKEY* key)
         auto release = [](unsigned char* p) { OPENSSL_free(p); };
         std::unique_ptr<unsigned char, decltype(release)> owner(output, release);
         need(size != 0);
-        return {output, output + size};
+        const auto* first = reinterpret_cast<const std::byte*>(output);
+        return {first, first + size};
     }
     std::size_t size{};
     need(EVP_PKEY_get_raw_public_key(key, nullptr, &size) == 1);
     buffer output(size);
-    need(EVP_PKEY_get_raw_public_key(key, output.data(), &size) == 1);
+    need(EVP_PKEY_get_raw_public_key(key, raw(output.data()), &size) == 1);
     return output;
 }
 
@@ -113,15 +119,15 @@ secret_buffer agree(EVP_PKEY* local, bytes remote)
     if (EVP_PKEY_id(local) == EVP_PKEY_EC)
     {
         const std::size_t size = EVP_PKEY_bits(local) == 256 ? 65 : 97;
-        need(remote.size() == size && remote.front() == 4);
+        need(remote.size() == size && remote.front() == std::byte{4});
         peer = key(EVP_PKEY_new());
         need(EVP_PKEY_copy_parameters(peer.get(), local) == 1);
-        need(EVP_PKEY_set1_tls_encodedpoint(peer.get(), remote.data(), remote.size()) == 1);
+        need(EVP_PKEY_set1_tls_encodedpoint(peer.get(), raw(remote.data()), remote.size()) == 1);
     }
     else
     {
         need(remote.size() == 32);
-        peer = key(EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, remote.data(), remote.size()));
+        peer = key(EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, raw(remote.data()), remote.size()));
     }
     auto context = ctx(EVP_PKEY_CTX_new(local, nullptr));
     need(EVP_PKEY_derive_init(context.get()) == 1);
@@ -129,7 +135,7 @@ secret_buffer agree(EVP_PKEY* local, bytes remote)
     std::size_t size{};
     need(EVP_PKEY_derive(context.get(), nullptr, &size) == 1);
     secret_buffer output(size);
-    if (EVP_PKEY_derive(context.get(), output.data(), &size) != 1)
+    if (EVP_PKEY_derive(context.get(), raw(output.data()), &size) != 1)
     {
         erase(output);
         throw std::runtime_error("key exchange failed");
@@ -141,10 +147,10 @@ secret_buffer agree(EVP_PKEY* local, bytes remote)
 exchange_result encapsulate(bytes public_key)
 {
 #ifdef OPENSSL_IS_AWSLC
-    auto peer = key(EVP_PKEY_kem_new_raw_public_key(NID_MLKEM768, public_key.data(), public_key.size()));
+    auto peer = key(EVP_PKEY_kem_new_raw_public_key(NID_MLKEM768, raw(public_key.data()), public_key.size()));
 #else
     auto peer =
-        key(EVP_PKEY_new_raw_public_key_ex(nullptr, "ML-KEM-768", nullptr, public_key.data(), public_key.size()));
+        key(EVP_PKEY_new_raw_public_key_ex(nullptr, "ML-KEM-768", nullptr, raw(public_key.data()), public_key.size()));
 #endif
     auto context = ctx(EVP_PKEY_CTX_new(peer.get(), nullptr));
 #ifndef OPENSSL_IS_AWSLC
@@ -153,7 +159,10 @@ exchange_result encapsulate(bytes public_key)
     exchange_result result{buffer(1088), secret_buffer(32)};
     auto ct_size = result.share.size();
     auto ss_size = result.secret.size();
-    need(EVP_PKEY_encapsulate(context.get(), result.share.data(), &ct_size, result.secret.data(), &ss_size) == 1);
+    need(
+        EVP_PKEY_encapsulate(context.get(), raw(result.share.data()), &ct_size, raw(result.secret.data()), &ss_size)
+        == 1
+    );
     need(ct_size == result.share.size() && ss_size == result.secret.size());
     return result;
 }
@@ -166,7 +175,9 @@ secret_buffer decapsulate(EVP_PKEY* private_key, bytes ciphertext)
 #endif
     secret_buffer output(32);
     auto size = output.size();
-    need(EVP_PKEY_decapsulate(context.get(), output.data(), &size, ciphertext.data(), ciphertext.size()) == 1);
+    need(
+        EVP_PKEY_decapsulate(context.get(), raw(output.data()), &size, raw(ciphertext.data()), ciphertext.size()) == 1
+    );
     need(size == output.size());
     return output;
 }
@@ -240,7 +251,7 @@ secret_buffer key_exchange::private_key() const
         std::size_t size{};
         need(EVP_PKEY_get_raw_private_key(local, nullptr, &size) == 1);
         secret_buffer output(size);
-        need(EVP_PKEY_get_raw_private_key(local, output.data(), &size) == 1 && size == output.size());
+        need(EVP_PKEY_get_raw_private_key(local, raw(output.data()), &size) == 1 && size == output.size());
         return output;
     }
     const auto width = static_cast<std::size_t>((EVP_PKEY_bits(local) + 7) / 8);
@@ -248,13 +259,13 @@ secret_buffer key_exchange::private_key() const
     const auto* scalar = EC_KEY_get0_private_key(EVP_PKEY_get0_EC_KEY(local));
     need(scalar != nullptr);
 #else
-    BIGNUM* raw = nullptr;
-    need(EVP_PKEY_get_bn_param(local, OSSL_PKEY_PARAM_PRIV_KEY, &raw) == 1);
-    const std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> owner(raw, BN_clear_free);
+    BIGNUM* number = nullptr;
+    need(EVP_PKEY_get_bn_param(local, OSSL_PKEY_PARAM_PRIV_KEY, &number) == 1);
+    const std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> owner(number, BN_clear_free);
     const auto* scalar = owner.get();
 #endif
     secret_buffer output(width);
-    need(BN_bn2binpad(scalar, output.data(), static_cast<int>(width)) == static_cast<int>(width));
+    need(BN_bn2binpad(scalar, raw(output.data()), static_cast<int>(width)) == static_cast<int>(width));
     return output;
 }
 
@@ -274,18 +285,20 @@ exchange_result key_exchange::accept(group named_group, bytes client_share)
     return result;
 }
 
-std::array<std::uint8_t, 32> x25519_public(std::span<const std::uint8_t, 32> private_key)
+std::array<std::byte, 32> x25519_public(std::span<const std::byte, 32> private_key)
 {
-    auto local = key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, private_key.data(), private_key.size()));
-    std::array<std::uint8_t, 32> output{};
+    auto local =
+        key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, raw(private_key.data()), private_key.size()));
+    std::array<std::byte, 32> output{};
     auto size = output.size();
-    need(EVP_PKEY_get_raw_public_key(local.get(), output.data(), &size) == 1 && size == output.size());
+    need(EVP_PKEY_get_raw_public_key(local.get(), raw(output.data()), &size) == 1 && size == output.size());
     return output;
 }
 
-secret_buffer x25519_shared(std::span<const std::uint8_t, 32> private_key, bytes public_key)
+secret_buffer x25519_shared(std::span<const std::byte, 32> private_key, bytes public_key)
 {
-    auto local = key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, private_key.data(), private_key.size()));
+    auto local =
+        key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, raw(private_key.data()), private_key.size()));
     return agree(local.get(), public_key);
 }
 
@@ -299,7 +312,7 @@ key_ptr import_ec_private_key(group named_group, bytes private_scalar)
     }
     const int curve = named_group == group::p256 ? NID_X9_62_prime256v1 : NID_secp384r1;
     std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> scalar(
-        BN_bin2bn(private_scalar.data(), static_cast<int>(private_scalar.size()), nullptr),
+        BN_bin2bn(raw(private_scalar.data()), static_cast<int>(private_scalar.size()), nullptr),
         BN_clear_free
     );
     need(scalar != nullptr);
@@ -379,7 +392,7 @@ struct exponent_deleter
 {
     std::size_t size;
 
-    void operator()(std::uint8_t* exponent) const noexcept
+    void operator()(std::byte* exponent) const noexcept
     {
 #ifdef OPENSSL_IS_AWSLC
         erase({exponent, size});
@@ -390,7 +403,7 @@ struct exponent_deleter
     }
 };
 
-using exponent_ptr = std::unique_ptr<std::uint8_t, exponent_deleter>;
+using exponent_ptr = std::unique_ptr<std::byte, exponent_deleter>;
 
 exponent_ptr new_exponent(std::size_t size)
 {
@@ -401,7 +414,7 @@ exponent_ptr new_exponent(std::size_t size)
     auto* storage = OPENSSL_secure_malloc(size);
 #endif
     need(storage != nullptr);
-    return exponent_ptr(static_cast<std::uint8_t*>(storage), exponent_deleter{size});
+    return exponent_ptr(static_cast<std::byte*>(storage), exponent_deleter{size});
 }
 
 class modp_exchange
@@ -415,13 +428,14 @@ public:
         {
             // A fixed-width exponent with 256 bits of randomness.
             random_bytes(exponent.subspan(1));
-            exponent.front() = 1;
+            exponent.front() = std::byte{1};
         }
         else
         {
             const auto check_exponent = new_number();
             need(
-                BN_bin2bn(fixed_private.data(), static_cast<int>(fixed_private.size()), check_exponent.get()) != nullptr
+                BN_bin2bn(raw(fixed_private.data()), static_cast<int>(fixed_private.size()), check_exponent.get())
+                != nullptr
             );
             need(
                 BN_cmp(check_exponent.get(), BN_value_one()) > 0
@@ -446,7 +460,7 @@ public:
         const auto peer = new_number();
         const auto subgroup_check = new_number();
         const auto& params = group14();
-        need(context && BN_bin2bn(share.data(), static_cast<int>(share.size()), peer.get()) != nullptr);
+        need(context && BN_bin2bn(raw(share.data()), static_cast<int>(share.size()), peer.get()) != nullptr);
         need(BN_cmp(peer.get(), BN_value_one()) > 0 && BN_cmp(peer.get(), params.upper_bound.get()) < 0);
         need(
             BN_mod_exp_mont(
@@ -495,7 +509,7 @@ secret_buffer agree_ike_ec(EVP_PKEY* local, bytes peer_share)
     const std::size_t coordinate_size = EVP_PKEY_bits(local) == 256 ? 32 : 48;
     need(peer_share.size() == 2 * coordinate_size);
     // IKE uses fixed-width coordinates directly. Adapt to the provider's uncompressed point parser.
-    std::array<std::uint8_t, 97> point{4};
+    std::array<std::byte, 97> point{std::byte{4}};
     std::copy(peer_share.begin(), peer_share.end(), point.begin() + 1);
     auto secret = agree(local, bytes(point).first(1 + peer_share.size()));
     if (secret.size() != coordinate_size)
@@ -546,7 +560,7 @@ buffer ike_key_exchange::offer() const
     }
     auto point = public_bytes(impl_->ec.get());
     const std::size_t expected = EVP_PKEY_bits(impl_->ec.get()) == 256 ? 65 : 97;
-    need(point.size() == expected && point.front() == 4);
+    need(point.size() == expected && point.front() == std::byte{4});
     return {point.begin() + 1, point.end()};
 }
 

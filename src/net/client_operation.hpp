@@ -46,9 +46,9 @@ inline blocking_options take_blocking_budget(client_options& options)
 }
 
 template <class Stream>
-task<std::string> exchange_bytes(
+task<std::vector<std::byte>> exchange_bytes(
     task<Stream> connection,
-    std::string request,
+    std::vector<std::byte> request,
     std::size_t reply_size,
     std::size_t maximum
 )

@@ -22,11 +22,13 @@
 namespace
 {
 using namespace pace::crypto;
+using bytes = std::span<const std::byte>;
+using buffer = std::vector<std::byte>;
 using pace::test::hex;
 
 bytes as_bytes(std::string_view text)
 {
-    return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+    return {reinterpret_cast<const std::byte*>(text.data()), text.size()};
 }
 
 buffer sequence(std::size_t size)
@@ -34,7 +36,7 @@ buffer sequence(std::size_t size)
     buffer result(size);
     for (std::size_t i = 0; i < size; ++i)
     {
-        result[i] = static_cast<std::uint8_t>(i % 251);
+        result[i] = static_cast<std::byte>(i % 251);
     }
     return result;
 }
@@ -56,7 +58,7 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
     CHECK(digest(hash::sha512, abc) == expected_sha512);
 
     const auto message = as_bytes("Hi There");
-    const buffer key(20, 0x0b);
+    const buffer key(20, std::byte{0x0b});
     const auto expected_mac =
         hex("87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cde"
             "daa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854");
@@ -66,7 +68,7 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
     CHECK(std::ranges::equal(mac.finish(), expected_mac)); // RFC 4231 case 1
     CHECK_THROWS_AS(mac.update({}), std::logic_error);
     CHECK(std::ranges::equal(hmac(hash::sha512, key, message), expected_mac));
-    auto long_mac = hmac_context(hash::sha512, buffer(131, 0xaa));
+    auto long_mac = hmac_context(hash::sha512, buffer(131, std::byte{0xaa}));
     long_mac.update(as_bytes("Test Using Larger Than Block-Size Key - Hash Key First"));
     CHECK(
         std::ranges::equal(
@@ -100,7 +102,7 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
 TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves embedded zeroes")
 {
     const auto info = hex("f0f1f2f3f4f5f6f7f8f9");
-    const auto prk = legacy::hkdf_extract_sha1(hex("000102030405060708090a0b0c"), buffer(11, 0x0b));
+    const auto prk = legacy::hkdf_extract_sha1(hex("000102030405060708090a0b0c"), buffer(11, std::byte{0x0b}));
     CHECK(std::ranges::equal(prk, hex("9b6c18c432a7bf8f0e71c8eb88f4b30baa2ba243"))); // RFC 5869 A.4
     CHECK(
         std::ranges::equal(
@@ -172,14 +174,14 @@ TEST_CASE("Derived key results own their secret storage")
 {
     auto prk = hkdf_extract(hash::sha256, {}, as_bytes("temporary input"));
     static_assert(std::same_as<decltype(prk), secret_buffer>);
-    static_assert(std::same_as<buffer, std::vector<std::uint8_t>>);
+    static_assert(std::same_as<buffer, std::vector<std::byte>>);
     auto output = hkdf_expand(hash::sha256, prk, {}, 32);
     static_assert(std::same_as<decltype(output), secret_buffer>);
     const auto copy = output;
     output.resize(64);
     CHECK(std::ranges::equal(bytes(output).first(32), copy));
     erase(output);
-    CHECK(std::ranges::all_of(output, [](auto byte) { return byte == 0; }));
+    CHECK(std::ranges::all_of(output, [](auto byte) { return byte == std::byte{0}; }));
     const auto moved = std::move(prk);
     CHECK(hkdf_expand(hash::sha256, moved, {}, 32) == copy);
     CHECK(hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, {}, as_bytes("temporary input")), {}, 32) == copy);
@@ -193,7 +195,7 @@ TEST_CASE("Secret buffer mutations wipe bytes in retained storage")
     // These bytes stay live through in-place mutations. Observe the tail before growing again.
     const auto retained = bytes(secret);
     const auto tail_is_wiped = [&]
-    { return std::ranges::all_of(retained.subspan(secret.size()), [](auto byte) { return byte == 0; }); };
+    { return std::ranges::all_of(retained.subspan(secret.size()), [](auto byte) { return byte == std::byte{0}; }); };
 
     secret.resize(4);
     REQUIRE(secret.data() == retained.data());
@@ -201,7 +203,7 @@ TEST_CASE("Secret buffer mutations wipe bytes in retained storage")
     CHECK(tail_is_wiped());
 
     secret.resize(original.size());
-    CHECK(std::ranges::all_of(bytes(secret).subspan(4), [](auto byte) { return byte == 0; }));
+    CHECK(std::ranges::all_of(bytes(secret).subspan(4), [](auto byte) { return byte == std::byte{0}; }));
     secret.assign(original);
     secret.clear();
     REQUIRE(secret.data() == retained.data());
@@ -254,13 +256,13 @@ TEST_CASE("Native BLAKE2s verifies the exact tag length")
         CHECK(verify(key, message, known_tag));
         CHECK_FALSE(verify(key, message, {}));
         CHECK_FALSE(verify(key, message, bytes(known_tag).first(known_tag.size() - 1)));
-        known_tag.front() ^= 1;
+        known_tag.front() ^= std::byte{1};
         CHECK_FALSE(verify(key, message, known_tag));
-        known_tag.front() ^= 1;
-        known_tag.back() ^= 1;
+        known_tag.front() ^= std::byte{1};
+        known_tag.back() ^= std::byte{1};
         CHECK_FALSE(verify(key, message, known_tag));
-        known_tag.back() ^= 1;
-        known_tag.push_back(0);
+        known_tag.back() ^= std::byte{1};
+        known_tag.push_back(std::byte{0});
         CHECK_FALSE(verify(key, message, known_tag));
     };
     test_size(verify_blake2s_mac_128, hex("f1efa90d2547036841ecd3627fafbc36"));
@@ -300,13 +302,13 @@ TEST_CASE("Oversized XChaCha inputs leave the packet untouched and CFB size erro
     REQUIRE(region != MAP_FAILED);
     const auto unmap = [](std::uint8_t* address) { munmap(address, size + 16); };
     const std::unique_ptr<std::uint8_t, decltype(unmap)> mapping(region, unmap);
-    const std::span large(region, size);
-    const std::span large_packet(region, size + 16);
-    const std::array<std::uint8_t, 32> key{};
-    const std::array<std::uint8_t, 24> nonce{};
+    const std::span large(reinterpret_cast<std::byte*>(region), size);
+    const std::span large_packet(reinterpret_cast<std::byte*>(region), size + 16);
+    const std::array<std::byte, 32> key{};
+    const std::array<std::byte, 24> nonce{};
     xchacha20_poly1305 writer(direction::encrypt, key);
     xchacha20_poly1305 reader(direction::decrypt, key);
-    buffer packet(17, 0x5a);
+    buffer packet(17, std::byte{0x5a});
     const auto plaintext = packet;
     CHECK_THROWS_AS(writer.seal(nonce, large, packet), std::length_error);
     CHECK_THROWS_AS(writer.seal(nonce, {}, large_packet), std::length_error);
@@ -435,7 +437,7 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
         CHECK(packet == message);
         CHECK_THROWS_AS(cbc_writer.crypt(iv, std::span(packet).first(15)), std::invalid_argument);
         auto fresh_iv = sequence(16);
-        fresh_iv.front() ^= 0x71; // A distinct fixture IV for the second encryption.
+        fresh_iv.front() ^= std::byte{0x71}; // A distinct fixture IV for the second encryption.
         const auto second_iv = bytes(fresh_iv).first<16>();
         auto second_expected = message;
         aes_cbc(key, direction::encrypt).crypt(second_iv, second_expected);
@@ -480,8 +482,8 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
 
 TEST_CASE("ESP-style HMAC gates CBC decryption and uses the negotiated tag length")
 {
-    const buffer key(16, 1), mac_key(32, 2), message(16, 3);
-    const std::array<std::uint8_t, 16> iv{};
+    const buffer key(16, std::byte{1}), mac_key(32, std::byte{2}), message(16, std::byte{3});
+    const std::array<std::byte, 16> iv{};
     aes_cbc writer(key, direction::encrypt);
     aes_cbc reader(key, direction::decrypt);
     auto payload = message;
@@ -496,10 +498,10 @@ TEST_CASE("ESP-style HMAC gates CBC decryption and uses the negotiated tag lengt
         CHECK_FALSE(verify_hmac(algorithm, mac_key, authenticated, tag.first(1), tag_length));
         CHECK_FALSE(verify_hmac(algorithm, mac_key, authenticated, {}, 0));
         auto modified = authenticated;
-        modified.front() ^= 1;
+        modified.front() ^= std::byte{1};
         CHECK_FALSE(verify_hmac(algorithm, mac_key, modified, tag, tag_length));
         modified = authenticated;
-        modified.back() ^= 1;
+        modified.back() ^= std::byte{1};
         CHECK_FALSE(verify_hmac(algorithm, mac_key, modified, tag, tag_length));
         auto decrypted = payload;
         REQUIRE(verify_hmac(algorithm, mac_key, authenticated, tag, tag_length));
@@ -510,7 +512,7 @@ TEST_CASE("ESP-style HMAC gates CBC decryption and uses the negotiated tag lengt
     const auto sha1_tag = bytes(full_sha1).first(12);
     CHECK(legacy::verify_hmac_sha1(mac_key, authenticated, sha1_tag, 12));
     CHECK_FALSE(legacy::verify_hmac_sha1(mac_key, authenticated, sha1_tag, 13));
-    authenticated.back() ^= 1;
+    authenticated.back() ^= std::byte{1};
     CHECK_FALSE(legacy::verify_hmac_sha1(mac_key, authenticated, sha1_tag, 12));
 }
 
@@ -545,7 +547,7 @@ TEST_CASE("Wycheproof raw AES CBC and XChaCha20-Poly1305, including the XChaCha 
             auto plaintext = read();
             auto ciphertext = read();
             const auto padding = 16 - plaintext.size() % 16;
-            plaintext.insert(plaintext.end(), padding, static_cast<std::uint8_t>(padding));
+            plaintext.insert(plaintext.end(), padding, static_cast<std::byte>(padding));
             auto encrypted = plaintext;
             aes_cbc(key, direction::encrypt).crypt(bytes(iv).first<16>(), encrypted);
             CHECK(encrypted == ciphertext);
@@ -579,7 +581,7 @@ TEST_CASE("Wycheproof raw AES CBC and XChaCha20-Poly1305, including the XChaCha 
             else
             {
                 CHECK_FALSE(reader.open(nonce, aad, packet));
-                CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == 0; }));
+                CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == std::byte{0}; }));
             }
             ++xchacha_count;
         }
@@ -587,8 +589,8 @@ TEST_CASE("Wycheproof raw AES CBC and XChaCha20-Poly1305, including the XChaCha 
     CHECK(cbc_count == 48);
     CHECK(xchacha_count > 300);
 
-    const std::array<std::uint8_t, 32> key{};
-    const std::array<std::uint8_t, 24> nonce{};
+    const std::array<std::byte, 32> key{};
+    const std::array<std::byte, 24> nonce{};
     buffer packet(15);
     xchacha20_poly1305 writer(direction::encrypt, key);
     xchacha20_poly1305 reader(direction::decrypt, key);
@@ -600,11 +602,11 @@ TEST_CASE("Wycheproof raw AES CBC and XChaCha20-Poly1305, including the XChaCha 
 
 TEST_CASE("XChaCha verifies the next nonce after an authentication failure")
 {
-    std::array<std::uint8_t, 32> key{};
-    std::array<std::uint8_t, 24> first_nonce{};
-    key.front() = 18;
+    std::array<std::byte, 32> key{};
+    std::array<std::byte, 24> first_nonce{};
+    key.front() = std::byte{18};
     auto second_nonce = first_nonce;
-    second_nonce.front() = 1; // Change the HChaCha20 input while keeping the IETF nonce suffix.
+    second_nonce.front() = std::byte{1}; // Change the HChaCha20 input while keeping the IETF nonce suffix.
     const auto aad = as_bytes("header");
     const auto plaintext = sequence(67);
     auto packet = plaintext;
@@ -616,9 +618,9 @@ TEST_CASE("XChaCha verifies the next nonce after an authentication failure")
     second.resize(second.size() + 16);
     writer.seal(second_nonce, aad, second);
     CHECK(second != packet);
-    packet.back() ^= 1;
+    packet.back() ^= std::byte{1};
     CHECK_FALSE(reader.open(first_nonce, aad, packet));
-    CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == 0; }));
+    CHECK(std::ranges::all_of(packet, [](auto byte) { return byte == std::byte{0}; }));
     REQUIRE(reader.open(second_nonce, aad, second));
     CHECK(std::ranges::equal(bytes(second).first(plaintext.size()), plaintext));
 }
@@ -756,18 +758,18 @@ TEST_CASE("RFC 3526 group 14 fixed exponents and peer subgroup validation")
     CHECK(std::ranges::equal(result.secret, expected_secret));
 
     buffer element(256);
-    element.back() = 4;
+    element.back() = std::byte{4};
     auto zero_padded_public = buffer(256);
-    zero_padded_public.back() = 4;
+    zero_padded_public.back() = std::byte{4};
     auto zero_padded_shared = buffer(256);
-    zero_padded_shared.back() = 16;
+    zero_padded_shared.back() = std::byte{16};
     const auto padded = ike_vectors::modp2048(hex("02"), element);
     CHECK(padded.share == zero_padded_public);
     CHECK(std::ranges::equal(padded.secret, zero_padded_shared));
 
-    element.back() = 1;
+    element.back() = std::byte{1};
     CHECK_THROWS(ike_vectors::modp2048(scalar, element));
-    element.back() = 11; // In the valid numeric range, outside the order-q subgroup.
+    element.back() = std::byte{11}; // In the valid numeric range, outside the order-q subgroup.
     CHECK_THROWS(ike_vectors::modp2048(scalar, element));
 }
 
@@ -816,7 +818,7 @@ TEST_CASE("The wireguard-go reference handshake reproduces transcript, MACs and 
     };
     const auto seal = [](bytes key, bytes aad, bytes plaintext)
     {
-        const std::array<std::uint8_t, 12> nonce{};
+        const std::array<std::byte, 12> nonce{};
         buffer packet(plaintext.begin(), plaintext.end());
         packet.resize(packet.size() + 16);
         aead(cipher::chacha20_poly1305, direction::encrypt, key).seal(nonce, aad, packet);

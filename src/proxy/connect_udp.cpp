@@ -229,7 +229,7 @@ struct udp_relay
     {
         while (auto incoming = co_await tunnel.receive())
         {
-            const auto payload = udp_payload(*incoming);
+            const auto payload = udp_payload(datagram_view(*incoming));
             if (payload && payload->size() <= udp_payload_limit)
             {
                 try
@@ -256,7 +256,7 @@ struct udp_relay
             if (!incoming.truncated && incoming.sender.address == target.address && incoming.sender.port == target.port
                 && incoming.data.size() <= udp_limit(tunnel))
             {
-                if (co_await send_udp(tunnel, as_bytes(incoming.data)))
+                if (co_await send_udp(tunnel, incoming.data))
                 {
                     last_activity = clock::now();
                 }

@@ -191,8 +191,14 @@ task<void> serve(tcp::listener& listener, handler handle, server_options options
 
 /// serve_connection with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
-/// Replays a prefix consumed by a shared-port listener before reading the socket.
-task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options, std::string pre_read);
+/// Replays a prefix consumed by a shared-port listener before reading the socket. Copies `pre_read` before
+/// returning.
+task<void> serve_connection(
+    tcp::stream stream,
+    server_handler handle,
+    server_options options,
+    std::span<const std::byte> pre_read
+);
 /// serve with admission, per-request body limits, deadlines and streamed responses.
 task<void> serve(tcp::listener& listener, server_handler handle, server_options options = {});
 

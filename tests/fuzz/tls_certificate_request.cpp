@@ -8,7 +8,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     try
     {
-        pace::tls::wire::reader request({data + 1, size - 1});
+        pace::tls::wire::reader request({reinterpret_cast<const std::byte*>(data) + 1, size - 1});
         if (data[0] & 1)
         {
             (void)pace::tls::wire::read_certificate_request13(request);

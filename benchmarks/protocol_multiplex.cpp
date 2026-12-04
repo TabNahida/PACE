@@ -338,7 +338,7 @@ pace::task<void> tcp_client(pace::tcp::endpoint endpoint, run_state& state)
                 result.reserve(pending.size());
                 for (auto& reply : pending)
                 {
-                    auto response = co_await reply;
+                    auto response = co_await std::move(reply);
                     result.push_back(std::move(response));
                 }
                 co_return result;
@@ -425,7 +425,7 @@ pace::task<void> h3_client(pace::udp::endpoint endpoint, const pace::tls::config
                 result.reserve(pending.size());
                 for (auto& reply : pending)
                 {
-                    result.push_back(co_await reply);
+                    result.push_back(co_await std::move(reply));
                 }
                 co_return result;
             }

@@ -52,7 +52,10 @@ task<void> tls_duplex_echo(Stream& client, Stream& server)
                 auto reader = group.spawn(
                     [&]() -> task<void>
                     {
-                        require(co_await read_exact(client, payload.size()) == payload, "wrong duplex TLS echo");
+                        require(
+                            pace::as_string_view(co_await read_exact(client, payload.size())) == payload,
+                            "wrong duplex TLS echo"
+                        );
                         std::array<std::byte, 1> eof{};
                         require(co_await client.read_some(eof) == 0, "missing TLS close_notify");
                     }

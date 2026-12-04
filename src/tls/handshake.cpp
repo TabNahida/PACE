@@ -1,4 +1,5 @@
 #include <pace/tls/handshake.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "tls/certificate_compression.hpp"
 #include "tls/configuration.hpp"
@@ -23,6 +24,10 @@ namespace pace::tls
 namespace
 {
 using namespace crypto;
+using crypto::detail::buffer;
+using crypto::detail::buffer_of;
+using crypto::detail::bytes;
+using crypto::detail::octets;
 using namespace wire;
 using flight = std::vector<handshake_message>;
 
@@ -43,9 +48,40 @@ enum class phase
     failed
 };
 
-constexpr std::array<std::uint8_t, 32> retry_random{0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c,
-                                                    0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
-                                                    0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+constexpr auto retry_random = octets(
+    0xcf,
+    0x21,
+    0xad,
+    0x74,
+    0xe5,
+    0x9a,
+    0x61,
+    0x11,
+    0xbe,
+    0x1d,
+    0x8c,
+    0x02,
+    0x1e,
+    0x65,
+    0xb8,
+    0x91,
+    0xc2,
+    0xa2,
+    0x11,
+    0x16,
+    0x7a,
+    0xbb,
+    0x8c,
+    0x5e,
+    0x07,
+    0x9e,
+    0x09,
+    0xe2,
+    0xc8,
+    0xa8,
+    0x33,
+    0x9c
+);
 constexpr std::array default_suites{cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305};
 constexpr std::array signatures{
     signature::ed25519,
@@ -114,11 +150,11 @@ void split_extensions(bytes block, std::vector<std::pair<std::uint16_t, buffer>>
 
 buffer render(const hello_plan& plan, bytes random, bytes session_id)
 {
-    buffer body{3, 3};
+    auto body = buffer_of(3, 3);
     append(body, random);
     vector(body, 1, session_id);
     vector(body, 2, plan.ciphers);
-    append(body, buffer{1, 0});
+    append(body, buffer_of(1, 0));
     std::size_t size = 0;
     bool padded = false;
     for (const auto& [type, value] : plan.extensions)
@@ -167,7 +203,7 @@ std::size_t uniform(std::size_t bound)
     for (;;)
     {
         std::uint32_t value{};
-        random_bytes({reinterpret_cast<std::uint8_t*>(&value), sizeof(value)});
+        random_bytes({reinterpret_cast<std::byte*>(&value), sizeof(value)});
         if (value < limit)
         {
             return value % bound;
@@ -179,7 +215,7 @@ std::size_t uniform(std::size_t bound)
 struct handshake13::implementation
 {
     transport_parameters_callback negotiate_parameters;
-    std::function<crypto::buffer()> issued_ticket_parameters;
+    std::function<std::vector<std::byte>()> issued_ticket_parameters;
     config configuration;
     std::string peer_name;
     bool client_side;
@@ -198,7 +234,7 @@ struct handshake13::implementation
     bool ech_inner = false, ech_rejected = false, saw_ech = false;
     buffer outer_hello, grease, retry_configs;
     buffer session_id;
-    std::array<std::uint8_t, 32> client_random{};
+    std::array<std::byte, 32> client_random{};
     std::uint16_t peer_limit = 0, grease_id = 0;
     // RFC 8701 values for one connection, kept for a second ClientHello: cipher suite, group, signature scheme,
     // version and PSK mode. Peers must ignore them; a server that selects one is rejected because the lists
@@ -483,7 +519,10 @@ struct handshake13::implementation
         check_digest(snapshot && EVP_MD_CTX_copy_ex(snapshot.get(), running_hash.get()) == 1);
         buffer result(hash_size(algorithm()));
         unsigned int length{};
-        check_digest(EVP_DigestFinal_ex(snapshot.get(), result.data(), &length) == 1 && length == result.size());
+        check_digest(
+            EVP_DigestFinal_ex(snapshot.get(), crypto::detail::raw(result.data()), &length) == 1
+            && length == result.size()
+        );
         return result;
     }
 
@@ -523,7 +562,7 @@ struct handshake13::implementation
     {
         auto compute = [](hash h)
         {
-            buffer zeros(hash_size(h), 0);
+            buffer zeros(hash_size(h));
             return expand_label(h, hkdf_extract(h, zeros, zeros), "derived", empty_transcript_hash(h), zeros.size());
         };
         if (md == hash::sha384)
@@ -539,7 +578,7 @@ struct handshake13::implementation
     {
         cleanse clean_shared(shared);
         start_transcript_hash();
-        buffer zeros(hash_size(algorithm()), 0);
+        buffer zeros(hash_size(algorithm()));
         const auto& empty = empty_transcript_hash(algorithm());
         secret_buffer hs;
         if (resumed)
@@ -595,9 +634,9 @@ struct handshake13::implementation
 
     buffer signed_message(bool from_client) const
     {
-        buffer result(64, 0x20);
+        buffer result(64, std::byte{0x20});
         append(result, text(from_client ? "TLS 1.3, client CertificateVerify" : "TLS 1.3, server CertificateVerify"));
-        result.push_back(0);
+        result.push_back(std::byte{0});
         append(result, transcript_hash());
         return result;
     }
@@ -607,7 +646,7 @@ struct handshake13::implementation
         buffer input = transcript;
         auto before = input.size();
         append(input, message);
-        std::fill_n(input.begin() + static_cast<std::ptrdiff_t>(before + offset), 8, 0);
+        std::fill_n(input.begin() + static_cast<std::ptrdiff_t>(before + offset), 8, std::byte{0});
         auto secret = hkdf_extract(algorithm(), {}, client_random);
         cleanse guard(secret);
         return expand_label(
@@ -785,11 +824,11 @@ struct handshake13::implementation
 
     handshake_message issue_ticket()
     {
-        std::array<std::uint8_t, 8> nonce{};
+        std::array<std::byte, 8> nonce{};
         random_bytes(nonce);
         std::uint32_t age_add{};
-        random_bytes({reinterpret_cast<std::uint8_t*>(&age_add), sizeof(age_add)});
-        buffer claims{13};
+        random_bytes({reinterpret_cast<std::byte*>(&age_add), sizeof(age_add)});
+        auto claims = buffer_of(13);
         append(claims, scope);
         integer(claims, 2, suite_id(negotiated()));
         auto now = ticket_time();
@@ -890,7 +929,7 @@ struct handshake13::implementation
         {
             auto local = ephemeral_private(g);
             cleanse clean(local);
-            return x25519_shared(std::span<const std::uint8_t, 32>(local.data(), 32), remote);
+            return x25519_shared(std::span<const std::byte, 32>(local.data(), 32), remote);
         }
         return shares.at(g)->finish(remote);
     }
@@ -934,7 +973,7 @@ struct handshake13::implementation
                     if (is_grease(value))
                     {
                         integer(keys, 2, template_grease.group);
-                        vector(keys, 2, buffer{0});
+                        vector(keys, 2, buffer_of(0));
                         continue;
                     }
                     const auto g = static_cast<group>(value);
@@ -948,7 +987,7 @@ struct handshake13::implementation
             {
                 // A GREASE key share with a one-byte value; a second ClientHello carries only the requested group.
                 integer(keys, 2, grease_group);
-                vector(keys, 2, buffer{0});
+                vector(keys, 2, buffer_of(0));
             }
             for (auto g : groups)
             {
@@ -1003,12 +1042,12 @@ struct handshake13::implementation
                 extension(extensions, 35, tls12_ticket_offered ? bytes(configuration.resume->identity) : bytes{});
             }
             extension(extensions, 23, {});
-            extension(extensions, 0xff01, buffer{0});
-            extension(extensions, 11, buffer{1, 0});
+            extension(extensions, 0xff01, buffer_of(0));
+            extension(extensions, 11, buffer_of(1, 0));
         }
         if (configuration.request_ocsp)
         {
-            extension(extensions, 5, buffer{1, 0, 0, 0, 0});
+            extension(extensions, 5, buffer_of(1, 0, 0, 0, 0));
         }
         algorithm_extension(extensions, 10, groups, grease_group);
         algorithm_extension(extensions, 13, signatures, grease_signature);
@@ -1028,7 +1067,7 @@ struct handshake13::implementation
         }
         offer_record_limit(extensions, configuration.record_size_limit);
         extension(extensions, grease_id, {});
-        extension(extensions, 45, buffer{2, grease_psk_mode, 1});
+        extension(extensions, 45, buffer_of(2, grease_psk_mode, 1));
         extension(extensions, 51, key_list);
         if (!cookie.empty())
         {
@@ -1038,7 +1077,7 @@ struct handshake13::implementation
         }
         if (!offered_sni.empty())
         {
-            buffer hostname{0};
+            auto hostname = buffer_of(0);
             vector(hostname, 2, text(offered_sni));
             buffer names;
             vector(names, 2, hostname);
@@ -1052,7 +1091,7 @@ struct handshake13::implementation
         split_extensions(extensions, plan.extensions);
         if (ech)
         {
-            plan.extensions.emplace_back(0xfe0d, buffer{1});
+            plan.extensions.emplace_back(0xfe0d, buffer_of(1));
         }
         else
         {
@@ -1143,7 +1182,7 @@ struct handshake13::implementation
                 case extension_type::server_name:
                     if (!in.sni.empty())
                     {
-                        buffer hostname{0};
+                        auto hostname = buffer_of(0);
                         vector(hostname, 2, text(in.sni));
                         buffer names;
                         vector(names, 2, hostname);
@@ -1155,13 +1194,13 @@ struct handshake13::implementation
                     out.emplace_back(type, buffer{});
                     break;
                 case extension_type::renegotiation_info:
-                    out.emplace_back(type, buffer{0});
+                    out.emplace_back(type, buffer_of(0));
                     break;
                 case extension_type::ec_point_formats:
-                    out.emplace_back(type, buffer{1, 0});
+                    out.emplace_back(type, buffer_of(1, 0));
                     break;
                 case extension_type::status_request:
-                    out.emplace_back(type, buffer{1, 0, 0, 0, 0});
+                    out.emplace_back(type, buffer_of(1, 0, 0, 0, 0));
                     break;
                 case extension_type::session_ticket:
                     out.emplace_back(type, tls12_ticket_offered ? copy(configuration.resume->identity) : buffer{});
@@ -1192,7 +1231,7 @@ struct handshake13::implementation
                     buffer modes;
                     for (auto mode : entry.values)
                     {
-                        modes.push_back(is_grease(mode) ? g.psk_mode : static_cast<std::uint8_t>(mode));
+                        modes.push_back(static_cast<std::byte>(is_grease(mode) ? g.psk_mode : mode));
                     }
                     buffer body;
                     vector(body, 1, modes);
@@ -1353,7 +1392,7 @@ struct handshake13::implementation
                 random_bytes(session_id);
             }
             std::array<std::uint8_t, 6> random{};
-            random_bytes(random);
+            random_bytes(std::as_writable_bytes(std::span(random)));
             auto value = [&](std::size_t i) { return static_cast<std::uint16_t>(0x0a0a + 0x1010 * (random[i] & 15)); };
             grease_suite = value(0);
             grease_group = value(1);
@@ -1373,7 +1412,7 @@ struct handshake13::implementation
                 if (!ech && template_entry(*layout, extension_type::encrypted_client_hello))
                 {
                     std::array<std::uint8_t, 3> choice{};
-                    random_bytes(choice);
+                    random_bytes(std::as_writable_bytes(std::span(choice)));
                     const auto& aeads = layout->grease_ech_aeads;
                     const auto& sizes = layout->grease_ech_payload_lengths;
                     grease = grease_ech(
@@ -1396,7 +1435,7 @@ struct handshake13::implementation
         offer_resumption();
         const auto psk = offered_psk ? psk_value() : buffer{};
         state = phase::server_hello;
-        const buffer inner_marker{1};
+        const auto inner_marker = buffer_of(1);
         const auto plan = layout ? template_plan(
                                        {offered_sni,
                                         key_list,
@@ -1461,7 +1500,7 @@ struct handshake13::implementation
         session_id = copy(hello.vector(1));
         auto offered = list16(hello.vector(2));
         if (session_id.size() > 32 || (configuration.quic_parameters && !session_id.empty())
-            || !equal(hello.vector(1), buffer{0}))
+            || !equal(hello.vector(1), buffer_of(0)))
         {
             reject("invalid TLS 1.3 legacy parameters");
         }
@@ -1521,7 +1560,7 @@ struct handshake13::implementation
                         peer_limit = record_limit(value, 16385, true);
                         return;
                     case 20:
-                        if (!contains(ext.vector(1), 0))
+                        if (!contains(ext.vector(1), std::byte{0}))
                         {
                             reject("server requires X.509");
                         }
@@ -1544,7 +1583,7 @@ struct handshake13::implementation
                         list16(ext.vector(2));
                         break;
                     case 21:
-                        if (!std::ranges::all_of(value, [](auto octet) { return octet == 0; }))
+                        if (!std::ranges::all_of(value, [](auto octet) { return octet == std::byte{0}; }))
                         {
                             reject("invalid TLS padding");
                         }
@@ -1564,7 +1603,7 @@ struct handshake13::implementation
                         {
                             reject("empty ECH extension");
                         }
-                        if (value.front() == 1)
+                        if (value.front() == std::byte{1})
                         {
                             if (value.size() != 1 || (!ech_inner && !configuration.ech_backend))
                             {
@@ -1572,7 +1611,7 @@ struct handshake13::implementation
                             }
                             ech_inner = true;
                         }
-                        else if (value.front() != 0)
+                        else if (value.front() != std::byte{0})
                         {
                             reject("unknown ECH payload");
                         }
@@ -1594,7 +1633,7 @@ struct handshake13::implementation
                         offer.parse(message, value);
                         return;
                     case 45:
-                        dhe = contains(ext.vector(1), 1);
+                        dhe = contains(ext.vector(1), std::byte{1});
                         ticket_requested = dhe;
                         break;
                     case 42:
@@ -1684,14 +1723,14 @@ struct handshake13::implementation
             first_hello_identity = digest(hash::sha256, stable);
             record(message);
             retry_transcript();
-            buffer hrr{3, 3};
+            auto hrr = buffer_of(3, 3);
             append(hrr, retry_random);
             vector(hrr, 1, session_id);
             integer(hrr, 2, suite_id(negotiated()));
-            hrr.push_back(0);
+            hrr.push_back(std::byte{0});
             buffer exts;
             buffer selected;
-            extension(exts, 43, buffer{3, 4});
+            extension(exts, 43, buffer_of(3, 4));
             integer(selected, 2, static_cast<std::uint16_t>(*requested));
             extension(exts, 51, selected);
             // The client must echo this cookie, which proves that the second ClientHello answers this one.
@@ -1759,22 +1798,22 @@ struct handshake13::implementation
         }
         auto agreement = key_exchange::accept(*g, keys.at(*g));
         record(message);
-        buffer body{3, 3};
-        std::array<std::uint8_t, 32> random{};
+        auto body = buffer_of(3, 3);
+        std::array<std::byte, 32> random{};
         random_bytes(random);
         append(body, random);
         vector(body, 1, session_id);
         integer(body, 2, suite_id(negotiated()));
-        body.push_back(0);
+        body.push_back(std::byte{0});
         buffer ext;
         buffer key;
-        extension(ext, 43, buffer{3, 4});
+        extension(ext, 43, buffer_of(3, 4));
         integer(key, 2, static_cast<std::uint16_t>(*g));
         vector(key, 2, agreement.share);
         extension(ext, 51, key);
         if (resumed)
         {
-            extension(ext, 41, buffer{0, 0});
+            extension(ext, 41, buffer_of(0, 0));
         }
         vector(body, 2, ext);
         if (ech_inner)
@@ -1826,7 +1865,7 @@ struct handshake13::implementation
                 buffer request_extensions;
                 algorithm_extension(request_extensions, 13, signatures);
                 certificate_signature_extension(request_extensions);
-                body = {0}; // The initial handshake uses an empty request context.
+                body = {std::byte{0}}; // The initial handshake uses an empty request context.
                 vector(body, 2, request_extensions);
                 result.push_back(emit(encryption_level::handshake, 13, body));
             }
@@ -1838,13 +1877,13 @@ struct handshake13::implementation
                 if (status_requested && &cert == &configuration.identity->chain().front()
                     && !configuration.ocsp_staple.empty())
                 {
-                    buffer status{1};
+                    auto status = buffer_of(1);
                     vector(status, 3, configuration.ocsp_staple);
                     extension(cert_ext, 5, status);
                 }
                 vector(chain, 2, cert_ext);
             }
-            body = {0};
+            body = {std::byte{0}};
             vector(body, 3, chain);
             if (compress_certificate)
             {
@@ -2412,7 +2451,7 @@ handshake13 handshake13::server(config configuration, transport_parameters_callb
 handshake13 handshake13::server(
     config configuration,
     transport_parameters_callback negotiate,
-    std::function<crypto::buffer()> issued_ticket_parameters
+    std::function<std::vector<std::byte>()> issued_ticket_parameters
 )
 {
     auto impl = std::make_unique<implementation>(std::move(configuration), false, std::string{});
@@ -2519,7 +2558,7 @@ crypto::cipher handshake13::cipher_suite() const
     throw std::logic_error("no negotiated TLS cipher");
 }
 
-crypto::bytes handshake13::traffic_secret(encryption_level level, crypto::direction direction) const
+std::span<const std::byte> handshake13::traffic_secret(encryption_level level, crypto::direction direction) const
 {
     if (impl_->state == phase::failed || level == encryption_level::initial)
     {
@@ -2564,16 +2603,16 @@ const crypto::certificate_chain& handshake13::peer_certificates() const noexcept
     return connected() ? impl_->peer_chain : empty;
 }
 
-std::optional<crypto::bytes> handshake13::received_quic_parameters() const noexcept
+std::optional<std::span<const std::byte>> handshake13::received_quic_parameters() const noexcept
 {
     if (!impl_->remote_parameters || impl_->state == phase::failed)
     {
         return std::nullopt;
     }
-    return crypto::bytes(*impl_->remote_parameters);
+    return std::span<const std::byte>(*impl_->remote_parameters);
 }
 
-crypto::bytes handshake13::peer_quic_parameters() const
+std::span<const std::byte> handshake13::peer_quic_parameters() const
 {
     if (!connected())
     {

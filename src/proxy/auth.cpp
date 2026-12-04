@@ -1,5 +1,7 @@
 #include <pace/proxy/auth.hpp>
 
+#include <algorithm>
+
 namespace pace::proxy
 {
 namespace
@@ -19,7 +21,7 @@ task<void> send_pair(stream& conn, char version, char status, std::size_t maximu
 }
 } // namespace
 
-task<std::uint8_t> negotiate_method(stream& conn, side role, const std::string& ids, std::size_t maximum)
+task<std::uint8_t> negotiate_method(stream& conn, side role, std::span<const std::byte> ids, std::size_t maximum)
 {
     std::uint8_t selected = 255;
     if (role == side::server)
@@ -46,9 +48,9 @@ task<std::uint8_t> negotiate_method(stream& conn, side role, const std::string& 
         }
         co_await pace::write(conn, std::move(wire));
         auto selection = co_await read_frame(conn, phase::selection, maximum);
-        selected = static_cast<std::uint8_t>(selection[1]);
+        selected = std::to_integer<std::uint8_t>(selection[1]);
     }
-    if (selected == 255 || ids.find(static_cast<char>(selected)) == std::string_view::npos)
+    if (selected == 255 || std::ranges::find(ids, static_cast<std::byte>(selected)) == ids.end())
     {
         denied();
     }
@@ -66,7 +68,7 @@ task<std::string> password_method::authenticate(stream& conn, side role, std::si
         }
         co_await pace::write(conn, std::move(wire));
         auto status = co_await read_frame(conn, phase::auth_status, maximum);
-        if (status[1])
+        if (status[1] != std::byte{0})
         {
             denied();
         }

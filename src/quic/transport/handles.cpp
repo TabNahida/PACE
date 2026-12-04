@@ -281,28 +281,48 @@ task<void> connection::connect(udp::endpoint peer, std::string name, std::chrono
     }
 }
 
-task<stream> connection::connect_early(
+namespace
+{
+task<stream> connect_early_owned(
+    connection& owner,
     udp::endpoint peer,
     std::string name,
-    std::string request,
+    std::vector<std::byte> request,
     std::chrono::milliseconds timeout
 )
 {
-    std::vector<std::string> requests{request};
-    auto streams = co_await connect_early_batch(std::move(peer), std::move(name), std::move(requests), timeout);
+    std::vector<std::vector<std::byte>> requests{request};
+    auto streams = co_await owner.connect_early_batch(std::move(peer), std::move(name), std::move(requests), timeout);
     if (!streams.empty())
     {
         co_return std::move(streams.front());
     }
-    auto result = co_await open_stream();
-    co_await result.write_all(as_bytes(request));
+    auto result = co_await owner.open_stream();
+    co_await result.write_all(request);
     co_return result;
+}
+} // namespace
+
+task<stream> connection::connect_early(
+    udp::endpoint peer,
+    std::string name,
+    std::span<const std::byte> request,
+    std::chrono::milliseconds timeout
+)
+{
+    return connect_early_owned(
+        *this,
+        std::move(peer),
+        std::move(name),
+        std::vector<std::byte>(request.begin(), request.end()),
+        timeout
+    );
 }
 
 task<std::vector<stream>> connection::connect_early_batch(
     udp::endpoint peer,
     std::string name,
-    std::vector<std::string> requests,
+    std::vector<std::vector<std::byte>> requests,
     std::chrono::milliseconds timeout
 )
 {
@@ -312,7 +332,7 @@ task<std::vector<stream>> connection::connect_early_batch(
 task<std::vector<stream>> connection::connect_early_batch(
     udp::endpoint peer,
     std::string name,
-    std::vector<std::string> requests,
+    std::vector<std::vector<std::byte>> requests,
     std::chrono::milliseconds timeout,
     bool finish_requests
 )
@@ -472,8 +492,8 @@ void connection::send_datagram(std::span<const std::byte> data)
     }
     auto frame = std::make_shared<transmission>();
     frame->unreliable = true;
-    frame->data.push_back(0x30);
-    wire::append(frame->data, {reinterpret_cast<const std::uint8_t*>(data.data()), data.size()});
+    frame->data.push_back(std::byte{0x30});
+    wire::append(frame->data, {reinterpret_cast<const std::byte*>(data.data()), data.size()});
     state_->space(kind::application).pending.push_back(std::move(frame));
     ++state_->queued_datagrams;
     state_->schedule();
@@ -609,7 +629,7 @@ listener::listener(
     {
         throw std::invalid_argument("QUIC owns its TLS transport parameters");
     }
-    settings.quic_parameters = crypto::buffer{0};
+    settings.quic_parameters = std::vector<std::byte>{std::byte{0}};
     (void)tls::handshake13::server(std::move(settings));
     state_ = std::make_shared<engine>(io, std::move(local), std::move(config), std::move(factory));
     state_->start();

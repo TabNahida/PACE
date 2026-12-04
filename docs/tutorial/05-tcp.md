@@ -18,8 +18,8 @@ int main()
 {
     try
     {
-        auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, "ping", 4);
-        std::cout << reply << '\n';
+        auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
+        std::cout << pace::as_string_view(reply) << '\n';
     }
     catch (const std::exception& error)
     {
@@ -29,8 +29,9 @@ int main()
 }
 ```
 
-`exchange` connects, writes the whole request, reads exactly four bytes and closes the connection. It returns an
-owned string and blocks this thread, with a total budget of 30 seconds by default. No `run` or coroutine is needed.
+`exchange` connects, writes the whole request, reads exactly four bytes and closes the connection. Requests and
+replies are bytes: `pace::as_bytes` views the text as bytes, and `pace::as_string_view` views the reply, an owned
+`std::vector<std::byte>`, as text for printing. The call blocks this thread, with a total budget of 30 seconds by default. No `run` or coroutine is needed.
 For a different budget, include `<chrono>` and pass `{.timeout = std::chrono::seconds(2)}` as the fourth argument.
 
 TCP delivers a stream of bytes, **not messages**. The last argument is the exact length of the reply, not a maximum
@@ -113,7 +114,7 @@ its timeout.
 Inside a running coroutine, the same one-shot exchange is:
 
 ```cpp
-auto reply = co_await pace::tcp::async_exchange({"127.0.0.1", 9090}, "ping", 4);
+auto reply = co_await pace::tcp::async_exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 For several exchanges on one connection, keep the socket yourself:
@@ -125,7 +126,8 @@ auto reply = co_await pace::read_exact(socket, 4);
 co_await socket.close_gracefully();
 ```
 
-`pace::write` owns its string while it waits. `read_exact` returns an owned string and refuses lengths above 1 MiB
+`pace::write` owns its string while it waits. `read_exact` returns owned bytes (`std::vector<std::byte>`) and refuses
+lengths above 1 MiB
 unless you pass a larger maximum. The socket must not outlive its context. The async calls do not add the 30-second
 budget of the blocking call.
 

@@ -21,8 +21,6 @@ using ::pace::crypto::aes_cbc;
 using ::pace::crypto::blake2s_mac_128;
 using ::pace::crypto::blake2s_mac_256;
 using ::pace::crypto::blake3_derive_key;
-using ::pace::crypto::buffer;
-using ::pace::crypto::bytes;
 using ::pace::crypto::certificate_chain;
 using ::pace::crypto::certificates_from_pem;
 using ::pace::crypto::cipher;

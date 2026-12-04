@@ -43,7 +43,7 @@ struct password_method
 
 using authenticator = std::function<task<std::string>(stream&, side, handshake_limits)>;
 
-task<std::uint8_t> negotiate_method(stream& conn, side role, const std::string& ids, std::size_t maximum);
+task<std::uint8_t> negotiate_method(stream& conn, side role, std::span<const std::byte> ids, std::size_t maximum);
 
 /// Server preference follows constructor order. Own the policy while negotiations are in progress.
 template <authentication_method... Methods>
@@ -64,7 +64,7 @@ public:
         command cmd = command::connect
     ) const
     {
-        const std::string ids{static_cast<char>(Methods::id)...};
+        const std::array<std::byte, sizeof...(Methods)> ids{static_cast<std::byte>(Methods::id)...};
         auto selected = co_await with_deadline(
             deadline::after(limits.negotiation),
             negotiate_method(conn, role, ids, limits.greeting_bytes)

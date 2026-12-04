@@ -1,7 +1,9 @@
 #pragma once
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -50,19 +52,19 @@ enum class phase
 };
 /// Minimum prefix needed for the next decoding step, or total frame size once known.
 /// Malformed fields throw std::system_error. Extra bytes belong to the next frame.
-std::size_t frame_size(phase kind, std::string_view wire);
+std::size_t frame_size(phase kind, std::span<const std::byte> wire);
 
 struct credentials
 {
     std::string username, password;
 };
 
-std::string greeting(std::string_view methods);
-std::uint8_t select_method(std::string_view offer, std::string_view preference);
-std::string encode_credentials(const credentials& value);
-credentials decode_credentials(std::string_view wire);
-std::string encode_request(command cmd, const address& target);
-std::string encode_reply(reply status, const address& bound);
+std::vector<std::byte> greeting(std::span<const std::byte> methods);
+std::uint8_t select_method(std::span<const std::byte> offer, std::span<const std::byte> preference);
+std::vector<std::byte> encode_credentials(const credentials& value);
+credentials decode_credentials(std::span<const std::byte> wire);
+std::vector<std::byte> encode_request(command cmd, const address& target);
+std::vector<std::byte> encode_reply(reply status, const address& bound);
 
 struct request
 {
@@ -76,23 +78,27 @@ struct response
     address bound;
 };
 
-request decode_request(std::string_view wire);
-response decode_reply(std::string_view wire);
+request decode_request(std::span<const std::byte> wire);
+response decode_reply(std::span<const std::byte> wire);
 
 struct udp_fragment
 {
     address target;
     std::uint8_t sequence{};
-    std::string_view data;
+    std::span<const std::byte> data;
 };
 
-udp_fragment decode_udp(std::string_view packet);
-std::vector<std::string> encode_udp(const address& target, std::string_view data, std::size_t mtu = 65535);
+udp_fragment decode_udp(std::span<const std::byte> packet);
+std::vector<std::vector<std::byte>> encode_udp(
+    const address& target,
+    std::span<const std::byte> data,
+    std::size_t mtu = 65535
+);
 
 struct datagram
 {
     address target;
-    std::string data;
+    std::vector<std::byte> data;
 };
 
 /// One fragment queue per association and direction. Supply a monotonic clock for deterministic expiry.

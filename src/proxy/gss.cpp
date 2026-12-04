@@ -15,7 +15,7 @@ std::string frame(char type, const std::string& token, std::size_t maximum = 655
 
 std::string payload(std::string_view wire, char type)
 {
-    if (wire.size() < 4 || wire[1] != type || wire.size() != frame_size(phase::gss, wire))
+    if (wire.size() < 4 || wire[1] != type || wire.size() != frame_size(phase::gss, as_bytes(wire)))
     {
         throw std::system_error(make_error_code(reply::denied));
     }
@@ -29,7 +29,7 @@ task<void> establish(gss_context& ctx, stream& conn, side role, std::size_t maxi
     {
         if (role == side::server)
         {
-            token = payload(co_await read_frame(conn, phase::gss, maximum), 1);
+            token = payload(as_string_view(co_await read_frame(conn, phase::gss, maximum)), 1);
         }
         auto [done, out] = ctx.step(std::exchange(token, {}));
         if (!out.empty() || role == side::server)
@@ -37,7 +37,7 @@ task<void> establish(gss_context& ctx, stream& conn, side role, std::size_t maxi
             co_await pace::write(conn, frame(1, out, maximum));
             if (role == side::client)
             {
-                token = payload(co_await read_frame(conn, phase::gss, maximum), 1);
+                token = payload(as_string_view(co_await read_frame(conn, phase::gss, maximum)), 1);
                 if (done && !token.empty())
                 {
                     throw std::system_error(make_error_code(reply::denied));
@@ -117,7 +117,8 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
     {
         co_await send();
     }
-    auto [encrypted, data] = ctx->unwrap(payload(co_await read_frame(conn, phase::gss, maximum), 2));
+    auto frame_bytes = co_await read_frame(conn, phase::gss, maximum);
+    auto [encrypted, data] = ctx->unwrap(payload(as_string_view(frame_bytes), 2));
     if (encrypted || data.size() != 1 || static_cast<unsigned char>(data.front()) > 3)
     {
         throw std::system_error(make_error_code(reply::denied));
@@ -136,7 +137,7 @@ task<std::string> gss_method::authenticate(stream& conn, side role, std::size_t 
             [ctx, mode = level, select = encrypt](std::string_view plain)
             {
                 bool conf = mode == protection::confidentiality
-                            || (mode == protection::selective && (!select || select(plain)));
+                            || (mode == protection::selective && (!select || select(as_bytes(plain))));
                 return frame(3, ctx->wrap(std::string(plain), conf));
             },
             [ctx, mode = level](std::string_view wire, bool datagram)

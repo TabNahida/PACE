@@ -1,4 +1,5 @@
 #include <pace/tls/session.hpp>
+#include "crypto/bytes.hpp"
 #include "tls/configuration.hpp"
 #include "tls/fingerprint.hpp"
 #include "tls/handshake12.hpp"
@@ -13,6 +14,10 @@ namespace pace::tls
 namespace
 {
 using namespace crypto;
+using crypto::detail::as_uint;
+using crypto::detail::buffer;
+using crypto::detail::buffer_of;
+using crypto::detail::bytes;
 using namespace wire;
 
 class traffic_epoch
@@ -74,7 +79,7 @@ private:
 
 void plaintext_record_out(buffer& output, bytes payload)
 {
-    output.push_back(static_cast<std::uint8_t>(content_type::handshake));
+    output.push_back(static_cast<std::byte>(content_type::handshake));
     integer(output, 2, 0x0303);
     vector(output, 2, payload);
 }
@@ -176,7 +181,7 @@ struct session::implementation
     {
         if (!sent_ccs)
         {
-            append(output, buffer{20, 3, 3, 0, 1, 1});
+            append(output, buffer_of(20, 3, 3, 0, 1, 1));
             sent_ccs = true;
         }
     }
@@ -282,8 +287,7 @@ struct session::implementation
 
     buffer update(bool request)
     {
-        auto result =
-            write.protection().seal(content_type::handshake, buffer{24, 0, 0, 1, static_cast<std::uint8_t>(request)});
+        auto result = write.protection().seal(content_type::handshake, buffer_of(24, 0, 0, 1, request));
         write.update();
         return result;
     }
@@ -325,7 +329,8 @@ struct session::implementation
         bytes pending = partial_handshake;
         while (pending.size() >= 4)
         {
-            const std::size_t size = 4 + (std::size_t{pending[1]} << 16) + (std::size_t{pending[2]} << 8) + pending[3];
+            const std::size_t size = 4 + (std::size_t{as_uint(pending[1])} << 16)
+                                     + (std::size_t{as_uint(pending[2])} << 8) + as_uint(pending[3]);
             if (size > std::size_t{2} * 1024 * 1024)
             {
                 reject("TLS handshake message too large");
@@ -336,7 +341,7 @@ struct session::implementation
             }
             const auto message = pending.first(size);
             pending = pending.subspan(size);
-            const auto type = message.front();
+            const auto type = as_uint(message.front());
             if (type == 1)
             {
                 saw_hello = true;
@@ -387,12 +392,12 @@ struct session::implementation
                     {
                         reject("malformed TLS KeyUpdate");
                     }
-                    if (message[4] > 1)
+                    if (as_uint(message[4]) > 1)
                     {
                         reject("invalid TLS KeyUpdate request", wire::alert_description::illegal_parameter);
                     }
                     read.update();
-                    if (message[4] && !local_close)
+                    if (message[4] != std::byte{0} && !local_close)
                     {
                         update_requested = true;
                     }
@@ -447,11 +452,11 @@ struct session::implementation
             for (const auto& next : flight)
             {
                 emit(outbound, next);
-                if (!client_side && next.level == encryption_level::handshake && next.data.front() == 20)
+                if (!client_side && next.level == encryption_level::handshake && next.data.front() == std::byte{20})
                 {
                     write.install(*engine, encryption_level::application);
                 }
-                if (!client_side && next.level == encryption_level::initial && next.data.front() == 2)
+                if (!client_side && next.level == encryption_level::initial && next.data.front() == std::byte{2})
                 {
                     compatibility_ccs(outbound);
                 }
@@ -492,7 +497,8 @@ struct session::implementation
             return;
         } // RFC 8446 section 6.1
         if (!tls12 && type == content_type::change_cipher_spec && saw_hello && partial_handshake.empty() && !connected()
-            && payload.size() == 1 && payload.front() == 1 && record[1] == 3 && record[2] == 3)
+            && payload.size() == 1 && payload.front() == std::byte{1} && record[1] == std::byte{3}
+            && record[2] == std::byte{3})
         {
             return;
         }
@@ -537,7 +543,10 @@ struct session::implementation
             type = inner.type;
             payload = decoded;
         }
-        else if (record[1] != 3 || (record[2] != 3 && (saw_hello || client_side || type != content_type::handshake)))
+        else if (
+            record[1] != std::byte{3}
+            || (record[2] != std::byte{3} && (saw_hello || client_side || type != content_type::handshake))
+        )
         {
             reject("invalid plaintext TLS record version");
         }
@@ -553,7 +562,7 @@ struct session::implementation
         switch (type)
         {
             case content_type::change_cipher_spec:
-                if (!tls12 || payload.size() != 1 || payload[0] != 1)
+                if (!tls12 || payload.size() != 1 || payload[0] != std::byte{1})
                 {
                     reject("invalid TLS ChangeCipherSpec", wire::alert_description::unexpected_message);
                 }
@@ -575,7 +584,7 @@ struct session::implementation
                 {
                     reject("malformed TLS alert");
                 }
-                if (payload[1] != 0 || !connected())
+                if (payload[1] != std::byte{0} || !connected())
                 {
                     peer_fatal = true;
                     reject("TLS peer alert");
@@ -623,14 +632,14 @@ struct session::implementation
         }
         try
         {
-            buffer payload{2, static_cast<std::uint8_t>(description)};
+            auto payload = buffer_of(2, description);
             if (tls12 || write.installed())
             {
                 append(prefix, protect(content_type::alert, payload));
             }
             else
             {
-                append(prefix, buffer{21, 3, 3, 0, 2});
+                append(prefix, buffer_of(21, 3, 3, 0, 2));
                 append(prefix, payload);
             }
             pending_alert = std::move(prefix);
@@ -642,7 +651,7 @@ struct session::implementation
 
     std::size_t record_size(bytes header) const
     {
-        const auto size = (std::size_t{header[3]} << 8) + header[4];
+        const auto size = (std::size_t{as_uint(header[3])} << 8) + as_uint(header[4]);
         if (size > (protected_input() ? 16640u : 16384u))
         {
             reject("TLS record overflow", wire::alert_description::record_overflow);
@@ -997,7 +1006,7 @@ buffer session::close_notify()
         return {};
     }
     impl_->local_close = true;
-    return impl_->protect(content_type::alert, buffer{1, 0});
+    return impl_->protect(content_type::alert, buffer_of(1, 0));
 }
 
 detached_session session::detach()

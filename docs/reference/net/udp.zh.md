@@ -1,4 +1,4 @@
-<!-- source-hash: a4eaf95b5c8d -->
+<!-- source-hash: 38f36411c093 -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -39,11 +39,11 @@ pace::task<void> hello()
 {
     auto receiver = pace::udp::bind({"127.0.0.1", 0});
     auto sender = pace::udp::open();
-    co_await sender.send("Hello, UDP!", receiver.local_endpoint());
+    co_await sender.send(pace::as_bytes("Hello, UDP!"), receiver.local_endpoint());
 
     auto packet = co_await receiver.receive();
-    std::cout << packet.data << '\n';
-    co_await receiver.send("reply", packet.sender);
+    std::cout << pace::as_string_view(packet.data) << '\n';
+    co_await receiver.send(pace::as_bytes("reply"), packet.sender);
 }
 
 int main()
@@ -109,7 +109,7 @@ struct datagram
 ```cpp
 struct packet
 {
-    std::string data;
+    std::vector<std::byte> data;
     endpoint sender;
     bool truncated = false;
 };
@@ -138,7 +138,7 @@ public:
     void set_dont_fragment(bool enabled = true);
     task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
     task<datagram> receive_from(std::span<std::byte> buffer);
-    task<std::size_t> send(std::string bytes, endpoint destination);
+    task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
     task<packet> receive(std::size_t capacity = 65536);
     void close() noexcept;
 
@@ -176,11 +176,11 @@ void bind(endpoint local, bind_options options = {});
 
 ```cpp
 task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
-task<std::size_t> send(std::string bytes, endpoint destination);
+task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
 ```
 
 发送一个数据报并返回其大小。`send_to` 在完成前借用这些字节；文本写作 `send_to(pace::as_bytes(text), destination)`。
-`send` 拥有自己的字符串。空载荷会发送一个空数据报。
+`send` 在返回前复制这些字节，因此它们不必在调用之后继续存活。空载荷会发送一个空数据报。
 载荷超过 65,507 字节，或操作系统只接受了一部分时，抛出错误码为 `std::errc::message_size` 的 `std::system_error`；
 路径 MTU 可能使实际可用的上限小得多。完成表示本地套接字接受了该数据报，不表示已经送达。
 
@@ -237,14 +237,14 @@ socket bind(endpoint local, bind_options options = {});
 ### `exchange` 与 `async_exchange`
 
 ```cpp
-task<packet> async_exchange(endpoint peer, std::string request, client_options options = {});
-packet exchange(endpoint peer, std::string request, client_options options = {});
+task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
+packet exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
 ```
 
 从一个与对端地址族相同的新套接字把 `request` 作为一个数据报发出，然后返回第一个来自相同 IP 地址、端口、地址族和
 IPv6 作用域的应答（地址规范化后比较）。其他发送方的数据报会被丢弃，且不会延长任何截止时间。这种过滤不是认证，不按
 请求 ID 关联，也不重传：请求或应答丢失只能通过截止时间发现。从不同地址或端口应答的服务，以及广播和组播，需要使用
-`socket`。
+`socket`。文本以 `pace::as_bytes("hello")` 传入；`async_exchange` 在返回前复制请求，因此任务不借用它。
 
 - `options.max_reply_size` 必须在 1 到 65536 字节之间（为零抛出 `std::invalid_argument`，超出抛出 `std::length_error`），
   `peer.port` 必须非零（`std::invalid_argument`）；两者都在发送之前检查。
@@ -255,7 +255,7 @@ IPv6 作用域的应答（地址规范化后比较）。其他发送方的数据
 ### `send`
 
 ```cpp
-std::size_t send(endpoint peer, std::string message, client_options options = {});
+std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options = {});
 ```
 
 阻塞调用：在新建的上下文上从一个新套接字发送一个数据报，返回本地套接字接受的字节数。它不等待、也不证明送达。

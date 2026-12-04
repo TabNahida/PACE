@@ -1,4 +1,5 @@
 #include <pace/crypto/certificates.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/provider_access.hpp"
 
@@ -48,6 +49,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 template <auto release, typename T>
@@ -75,9 +80,9 @@ auto decode(bytes input)
     {
         throw std::invalid_argument("invalid DER size");
     }
-    const auto* ptr = input.data();
+    const auto* ptr = raw(input.data());
     auto result = own<release>(parse(nullptr, &ptr, static_cast<long>(input.size())));
-    check(ptr == input.data() + input.size());
+    check(ptr == raw(input.data()) + input.size());
     return result;
 }
 
@@ -98,7 +103,7 @@ template <auto parse, auto release>
 auto decode_peer(bytes input)
 {
     require_certificate(!input.empty() && input.size() <= LONG_MAX, "invalid certificate or OCSP DER size");
-    const auto* ptr = input.data();
+    const auto* ptr = raw(input.data());
     ERR_clear_error();
     auto* decoded = parse(nullptr, &ptr, static_cast<long>(input.size()));
     if (!decoded && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
@@ -107,7 +112,7 @@ auto decode_peer(bytes input)
     }
     require_certificate(decoded != nullptr, "invalid certificate or OCSP DER");
     auto result = own<release>(decoded);
-    require_certificate(ptr == input.data() + input.size(), "trailing certificate or OCSP DER data");
+    require_certificate(ptr == raw(input.data()) + input.size(), "trailing certificate or OCSP DER data");
     return result;
 }
 
@@ -116,7 +121,7 @@ buffer der(X509* certificate)
     const int size = i2d_X509(certificate, nullptr);
     check(size > 0);
     buffer output(static_cast<std::size_t>(size));
-    auto* ptr = output.data();
+    auto* ptr = raw(output.data());
     check(i2d_X509(certificate, &ptr) == size);
     return output;
 }
@@ -125,7 +130,7 @@ buffer der(X509* certificate)
 auto load_private(bytes input, const std::string* password = nullptr)
 {
     constexpr std::string_view prefix = "-----BEGIN ";
-    if (input.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), input.begin()))
+    if (detail::chars(input).starts_with(prefix))
     {
         check(input.size() <= INT_MAX);
         auto bio = own<BIO_free>(BIO_new_mem_buf(input.data(), static_cast<int>(input.size())));
@@ -282,7 +287,7 @@ void keep_directory(root_list& roots, const std::filesystem::path& directory)
 buffer certificate_bytes(SecCertificateRef certificate)
 {
     auto data = own<CFRelease>(SecCertificateCopyData(certificate));
-    const auto* begin = CFDataGetBytePtr(data.get());
+    const auto* begin = reinterpret_cast<const std::byte*>(CFDataGetBytePtr(data.get()));
     return {begin, begin + CFDataGetLength(data.get())};
 }
 
@@ -315,7 +320,7 @@ root_list platform_path(const certificate_chain& chain, std::string_view peer_na
         for (const auto& entry : list)
         {
             require_certificate(entry.size() <= LONG_MAX, "invalid certificate DER size");
-            auto data = own<CFRelease>(CFDataCreate(nullptr, entry.data(), static_cast<CFIndex>(entry.size())));
+            auto data = own<CFRelease>(CFDataCreate(nullptr, raw(entry.data()), static_cast<CFIndex>(entry.size())));
             const std::unique_ptr<const void, decltype(&CFRelease)> certificate(
                 SecCertificateCreateWithData(nullptr, data.get()),
                 CFRelease
@@ -459,7 +464,7 @@ root_list system_roots()
             );
             if (!is_denied(der))
             {
-                keep_root(roots, der.data(), der.size());
+                keep_root(roots, raw(der.data()), der.size());
             }
         }
     }
@@ -467,7 +472,7 @@ root_list system_roots()
     {
         if (!is_denied(der))
         {
-            keep_root(roots, der.data(), der.size());
+            keep_root(roots, raw(der.data()), der.size());
         }
     }
 #elif defined(_WIN32)
@@ -750,7 +755,14 @@ buffer read_pem_file(const std::string& path)
     {
         throw std::system_error(std::make_error_code(std::errc::protocol_error), "TLS credential file: " + path);
     }
-    return {std::istreambuf_iterator<char>(file), {}};
+    buffer output;
+    std::array<char, 4096> chunk{};
+    const cleanse wipe(std::as_writable_bytes(std::span(chunk)));
+    while (file.read(chunk.data(), chunk.size()) || file.gcount() > 0)
+    {
+        detail::append(output, detail::text({chunk.data(), static_cast<std::size_t>(file.gcount())}));
+    }
+    return output;
 }
 
 certificate_chain read_certificates(const std::string& path)
@@ -758,7 +770,7 @@ certificate_chain read_certificates(const std::string& path)
     const auto pem = read_pem_file(path);
     try
     {
-        return certificates_from_pem({reinterpret_cast<const char*>(pem.data()), pem.size()});
+        return certificates_from_pem(detail::chars(pem));
     }
     catch (const std::exception& error)
     {
@@ -923,9 +935,9 @@ buffer detail::provider_access::sign(const credentials& identity, signature sche
     }
     auto ctx = signature_context(impl.key.get(), params, true);
     std::size_t size{};
-    check(EVP_DigestSign(ctx.get(), nullptr, &size, message.data(), message.size()) == 1);
+    check(EVP_DigestSign(ctx.get(), nullptr, &size, raw(message.data()), message.size()) == 1);
     buffer output(size);
-    check(EVP_DigestSign(ctx.get(), output.data(), &size, message.data(), message.size()) == 1);
+    check(EVP_DigestSign(ctx.get(), raw(output.data()), &size, raw(message.data()), message.size()) == 1);
     output.resize(size);
     return output;
 }
@@ -1053,7 +1065,7 @@ buffer detail::provider_access::public_key_digest(X509* leaf)
     auto size = i2d_X509_PUBKEY(key, nullptr);
     check(size > 0);
     buffer encoded(static_cast<std::size_t>(size));
-    auto* p = encoded.data();
+    auto* p = raw(encoded.data());
     check(i2d_X509_PUBKEY(key, &p) == size);
     return digest(hash::sha256, encoded);
 }
@@ -1068,9 +1080,14 @@ bool verify_with_key(EVP_PKEY* key, signature scheme, bytes message, bytes signa
         return false;
     }
     auto ctx = signature_context(key, params, false);
-    const bool valid =
-        EVP_DigestVerify(ctx.get(), signature_bytes.data(), signature_bytes.size(), message.data(), message.size())
-        == 1;
+    const bool valid = EVP_DigestVerify(
+                           ctx.get(),
+                           raw(signature_bytes.data()),
+                           signature_bytes.size(),
+                           raw(message.data()),
+                           message.size()
+                       )
+                       == 1;
     ERR_clear_error();
     return valid;
 }
@@ -1097,7 +1114,7 @@ bool detail::verify_peer_spki_signature(bytes spki, signature scheme, bytes mess
     EVP_PKEY* parsed = nullptr;
     if (!spki.empty() && spki.size() <= LONG_MAX)
     {
-        const auto* ptr = spki.data();
+        const auto* ptr = raw(spki.data());
         ERR_clear_error();
         parsed = d2i_PUBKEY(nullptr, &ptr, static_cast<long>(spki.size()));
         if (!parsed && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
@@ -1105,7 +1122,7 @@ bool detail::verify_peer_spki_signature(bytes spki, signature scheme, bytes mess
             throw std::bad_alloc();
         }
         ERR_clear_error();
-        if (parsed && ptr != spki.data() + spki.size())
+        if (parsed && ptr != raw(spki.data()) + spki.size())
         {
             EVP_PKEY_free(parsed);
             parsed = nullptr;

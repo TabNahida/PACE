@@ -407,7 +407,7 @@ struct engine_access
                        const udp::packet_info* source,
                        udp::send_check check)
                     { return static_cast<port*>(p)->send(data, std::move(to), ect0, source, check); },
-                    [](void* p, crypto::buffer& data)
+                    [](void* p, std::vector<std::byte>& data)
                     {
                         auto& s = *static_cast<port*>(p);
                         if constexpr (!tracing)
@@ -416,7 +416,7 @@ struct engine_access
                         }
                         return s.transform.encode(data);
                     },
-                    [](void* p, crypto::buffer& data)
+                    [](void* p, std::vector<std::byte>& data)
                     {
                         auto& s = *static_cast<port*>(p);
                         if constexpr (!tracing)

@@ -1,5 +1,6 @@
 #include <pace/crypto/hpke.hpp>
 #include <pace/crypto/key_exchange.hpp>
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 
 #include <algorithm>
@@ -11,19 +12,22 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+
 namespace
 {
-constexpr std::array<std::uint8_t, 5> kem_suite{'K', 'E', 'M', 0, 0x20};
+constexpr auto kem_suite = detail::octets('K', 'E', 'M', 0, 0x20);
 
 auto suite_id(cipher algorithm)
 {
-    std::array<std::uint8_t, 10> suite{'H', 'P', 'K', 'E', 0, 0x20, 0, 1, 0, 1};
+    auto suite = detail::octets('H', 'P', 'K', 'E', 0, 0x20, 0, 1, 0, 1);
     switch (algorithm)
     {
         case cipher::aes_128_gcm:
             break;
         case cipher::chacha20_poly1305:
-            suite.back() = 3;
+            suite.back() = std::byte{3};
             break;
         default:
             throw std::invalid_argument("unsupported HPKE AEAD");
@@ -37,9 +41,9 @@ buffer labeled(bytes suite, std::string_view label, bytes input, bytes prefix = 
     buffer output;
     output.reserve(prefix.size() + version.size() + suite.size() + label.size() + input.size());
     output.insert(output.end(), prefix.begin(), prefix.end());
-    output.insert(output.end(), version.begin(), version.end());
+    detail::append(output, detail::text(version));
     output.insert(output.end(), suite.begin(), suite.end());
-    output.insert(output.end(), label.begin(), label.end());
+    detail::append(output, detail::text(label));
     output.insert(output.end(), input.begin(), input.end());
     return output;
 }
@@ -57,16 +61,16 @@ secret_buffer expand(bytes suite, bytes secret, std::string_view label, bytes in
     {
         throw std::length_error("HPKE output exceeds HKDF limit");
     }
-    std::array<std::uint8_t, 2> length{static_cast<std::uint8_t>(size >> 8), static_cast<std::uint8_t>(size)};
+    std::array<std::byte, 2> length{static_cast<std::byte>(size >> 8), static_cast<std::byte>(size)};
     return hkdf_expand(hash::sha256, secret, labeled(suite, label, info, length), size);
 }
 } // namespace
 
 struct hpke::implementation
 {
-    std::array<std::uint8_t, 10> suite;
-    std::array<std::uint8_t, 32> enc{};
-    std::array<std::uint8_t, 12> nonce{};
+    std::array<std::byte, 10> suite;
+    std::array<std::byte, 32> enc{};
+    std::array<std::byte, 12> nonce{};
     secret_buffer exporter;
     std::unique_ptr<aead> traffic;
     bool exhausted = false;
@@ -85,7 +89,7 @@ struct hpke::implementation
         cleanse clean_eae(eae);
         auto shared = expand(kem_suite, eae, "shared_secret", kem_context, 32);
         cleanse clean_shared(shared);
-        buffer context{0}; // mode_base
+        buffer context{std::byte{0}}; // mode_base
         for (const auto& field : {extract(suite, {}, "psk_id_hash", {}), extract(suite, {}, "info_hash", info)})
         {
             context.insert(context.end(), field.begin(), field.end());
@@ -107,7 +111,7 @@ struct hpke::implementation
         erase(nonce);
     }
 
-    std::array<std::uint8_t, 12> sequence{};
+    std::array<std::byte, 12> sequence{};
 
     auto next_nonce() const
     {
@@ -125,9 +129,10 @@ struct hpke::implementation
 
     void advance()
     {
-        for (unsigned char& i : std::views::reverse(sequence))
+        for (std::byte& i : std::views::reverse(sequence))
         {
-            if (++i != 0)
+            i = static_cast<std::byte>(detail::as_uint(i) + 1);
+            if (i != std::byte{0})
             {
                 return;
             }
@@ -154,7 +159,7 @@ hpke hpke::sender(cipher algorithm, bytes recipient_public, bytes info)
     return hpke(std::make_unique<implementation>(algorithm, direction::encrypt, enc, recipient_public, dh, info));
 }
 
-hpke hpke::recipient(cipher algorithm, std::span<const std::uint8_t, 32> private_key, bytes encapsulated, bytes info)
+hpke hpke::recipient(cipher algorithm, std::span<const std::byte, 32> private_key, bytes encapsulated, bytes info)
 {
     auto pk = x25519_public(private_key);
     auto dh = x25519_shared(private_key, encapsulated);
@@ -162,7 +167,7 @@ hpke hpke::recipient(cipher algorithm, std::span<const std::uint8_t, 32> private
     return hpke(std::make_unique<implementation>(algorithm, direction::decrypt, encapsulated, pk, dh, info));
 }
 
-std::array<std::uint8_t, 32> hpke::encapsulated_key() const
+std::array<std::byte, 32> hpke::encapsulated_key() const
 {
     return impl_->enc;
 }

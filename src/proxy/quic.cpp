@@ -42,7 +42,7 @@ task<void> receive_quic_packets(
         auto packet = co_await association.receive_from();
         if (packet.target.port == peer.port)
         {
-            transport.inject(as_bytes(packet.data), peer);
+            transport.inject(packet.data, peer);
         }
     }
 }

@@ -12,10 +12,7 @@
 
 namespace pace::crypto
 {
-using bytes = std::span<const std::uint8_t>;
-using buffer = std::vector<std::uint8_t>;
-
-void erase(std::span<std::uint8_t> data) noexcept;
+void erase(std::span<std::byte> data) noexcept;
 
 template <typename T>
 struct secret_allocator
@@ -36,7 +33,7 @@ struct secret_allocator
 
     void deallocate(T* storage, std::size_t count) noexcept
     {
-        erase({reinterpret_cast<std::uint8_t*>(storage), count * sizeof(T)});
+        erase({reinterpret_cast<std::byte*>(storage), count * sizeof(T)});
         std::allocator<T>{}.deallocate(storage, count);
     }
 
@@ -55,12 +52,12 @@ public:
     secret_buffer& operator=(const secret_buffer& other);
     secret_buffer& operator=(secret_buffer&& other) noexcept;
 
-    std::uint8_t* data() noexcept
+    std::byte* data() noexcept
     {
         return storage_.data();
     }
 
-    const std::uint8_t* data() const noexcept
+    const std::byte* data() const noexcept
     {
         return storage_.data();
     }
@@ -75,34 +72,34 @@ public:
         return size_ == 0;
     }
 
-    std::uint8_t* begin() noexcept
+    std::byte* begin() noexcept
     {
         return data();
     }
 
-    const std::uint8_t* begin() const noexcept
+    const std::byte* begin() const noexcept
     {
         return data();
     }
 
-    std::uint8_t* end() noexcept
+    std::byte* end() noexcept
     {
         return data() + size_;
     }
 
-    const std::uint8_t* end() const noexcept
+    const std::byte* end() const noexcept
     {
         return data() + size_;
     }
 
     void resize(std::size_t size);
     void clear() noexcept;
-    void assign(bytes input);
+    void assign(std::span<const std::byte> input);
     bool operator==(const secret_buffer& other) const noexcept;
 
 private:
     // Keep retained bytes alive and zeroed past the logical end.
-    std::vector<std::uint8_t, secret_allocator<std::uint8_t>> storage_;
+    std::vector<std::byte, secret_allocator<std::byte>> storage_;
     std::size_t size_ = 0;
 };
 
@@ -129,13 +126,24 @@ enum class direction
 
 std::size_t hash_size(hash algorithm);
 std::size_t key_size(cipher algorithm);
-buffer digest(hash algorithm, bytes message);
-secret_buffer hmac(hash algorithm, bytes key, bytes message);
-secret_buffer hkdf_extract(hash algorithm, bytes salt, bytes input);
+std::vector<std::byte> digest(hash algorithm, std::span<const std::byte> message);
+secret_buffer hmac(hash algorithm, std::span<const std::byte> key, std::span<const std::byte> message);
+secret_buffer hkdf_extract(hash algorithm, std::span<const std::byte> salt, std::span<const std::byte> input);
 // HKDF expand accepts up to 32 KiB of info, including for SHA-1.
-secret_buffer hkdf_expand(hash algorithm, bytes secret, bytes info, std::size_t size);
-secret_buffer tls12_prf(hash algorithm, bytes secret, std::string_view label, bytes seed, std::size_t size);
-void random_bytes(std::span<std::uint8_t> output);
+secret_buffer hkdf_expand(
+    hash algorithm,
+    std::span<const std::byte> secret,
+    std::span<const std::byte> info,
+    std::size_t size
+);
+secret_buffer tls12_prf(
+    hash algorithm,
+    std::span<const std::byte> secret,
+    std::string_view label,
+    std::span<const std::byte> seed,
+    std::size_t size
+);
+void random_bytes(std::span<std::byte> output);
 
 class hash_context;
 class hmac_context;
@@ -144,7 +152,7 @@ namespace legacy
 {
 hash_context new_sha1();
 hash_context new_md5();
-hmac_context new_hmac_sha1(bytes key);
+hmac_context new_hmac_sha1(std::span<const std::byte> key);
 } // namespace legacy
 
 // finish() and provider update failure consume a hash or HMAC context.
@@ -156,8 +164,8 @@ public:
     hash_context(hash_context&&) noexcept;
     hash_context& operator=(hash_context&&) noexcept;
 
-    void update(bytes input);
-    buffer finish();
+    void update(std::span<const std::byte> input);
+    std::vector<std::byte> finish();
 
 private:
     enum class legacy_hash
@@ -180,41 +188,65 @@ private:
 class hmac_context
 {
 public:
-    hmac_context(hash algorithm, bytes key);
+    hmac_context(hash algorithm, std::span<const std::byte> key);
     ~hmac_context();
     hmac_context(hmac_context&&) noexcept;
     hmac_context& operator=(hmac_context&&) noexcept;
 
-    void update(bytes input);
+    void update(std::span<const std::byte> input);
     secret_buffer finish();
 
 private:
-    friend hmac_context legacy::new_hmac_sha1(bytes key);
-    explicit hmac_context(bytes sha1_key);
+    friend hmac_context legacy::new_hmac_sha1(std::span<const std::byte> key);
+    explicit hmac_context(std::span<const std::byte> sha1_key);
 
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };
 
-std::array<std::uint8_t, 16> blake2s_mac_128(bytes key, bytes message);
-std::array<std::uint8_t, 32> blake2s_mac_256(bytes key, bytes message);
+std::array<std::byte, 16> blake2s_mac_128(std::span<const std::byte> key, std::span<const std::byte> message);
+std::array<std::byte, 32> blake2s_mac_256(std::span<const std::byte> key, std::span<const std::byte> message);
 // Verify only a tag of the selected native length.
-[[nodiscard]] bool verify_blake2s_mac_128(bytes key, bytes message, bytes tag);
-[[nodiscard]] bool verify_blake2s_mac_256(bytes key, bytes message, bytes tag);
-secret_buffer blake3_derive_key(std::string_view context, bytes material, std::size_t size);
+[[nodiscard]] bool verify_blake2s_mac_128(
+    std::span<const std::byte> key,
+    std::span<const std::byte> message,
+    std::span<const std::byte> tag
+);
+[[nodiscard]] bool verify_blake2s_mac_256(
+    std::span<const std::byte> key,
+    std::span<const std::byte> message,
+    std::span<const std::byte> tag
+);
+secret_buffer blake3_derive_key(std::string_view context, std::span<const std::byte> material, std::size_t size);
 
 // Pass the protocol's tag size explicitly. An empty tag or a length mismatch fails verification.
-[[nodiscard]] bool verify_hmac(hash algorithm, bytes key, bytes message, bytes tag, std::size_t tag_size);
+[[nodiscard]] bool verify_hmac(
+    hash algorithm,
+    std::span<const std::byte> key,
+    std::span<const std::byte> message,
+    std::span<const std::byte> tag,
+    std::size_t tag_size
+);
 
 namespace legacy
 {
-std::array<std::uint8_t, 20> sha1(bytes message);
-std::array<std::uint8_t, 16> md5(bytes message);
-std::array<std::uint8_t, 20> hmac_sha1(bytes key, bytes message);
-[[nodiscard]] bool verify_hmac_sha1(bytes key, bytes message, bytes tag, std::size_t tag_size);
-secret_buffer hkdf_extract_sha1(bytes salt, bytes input);
-secret_buffer hkdf_expand_sha1(bytes secret, bytes info, std::size_t size);
-secret_buffer pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterations, std::size_t size);
+std::array<std::byte, 20> sha1(std::span<const std::byte> message);
+std::array<std::byte, 16> md5(std::span<const std::byte> message);
+std::array<std::byte, 20> hmac_sha1(std::span<const std::byte> key, std::span<const std::byte> message);
+[[nodiscard]] bool verify_hmac_sha1(
+    std::span<const std::byte> key,
+    std::span<const std::byte> message,
+    std::span<const std::byte> tag,
+    std::size_t tag_size
+);
+secret_buffer hkdf_extract_sha1(std::span<const std::byte> salt, std::span<const std::byte> input);
+secret_buffer hkdf_expand_sha1(std::span<const std::byte> secret, std::span<const std::byte> info, std::size_t size);
+secret_buffer pbkdf2_hmac_sha1(
+    std::span<const std::byte> password,
+    std::span<const std::byte> salt,
+    std::uint32_t iterations,
+    std::size_t size
+);
 } // namespace legacy
 
 // One traffic key and direction per context. The caller supplies a fresh 96-bit nonce for every seal.
@@ -222,11 +254,15 @@ secret_buffer pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterati
 class aead
 {
 public:
-    aead(cipher algorithm, direction mode, bytes key);
+    aead(cipher algorithm, direction mode, std::span<const std::byte> key);
     ~aead();
     aead(aead&&) noexcept;
-    void seal(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet);
-    [[nodiscard]] bool open(std::span<const std::uint8_t, 12> nonce, bytes aad, std::span<std::uint8_t> packet);
+    void seal(std::span<const std::byte, 12> nonce, std::span<const std::byte> aad, std::span<std::byte> packet);
+    [[nodiscard]] bool open(
+        std::span<const std::byte, 12> nonce,
+        std::span<const std::byte> aad,
+        std::span<std::byte> packet
+    );
 
 private:
     struct implementation;
@@ -237,12 +273,12 @@ private:
 class aes_block
 {
 public:
-    aes_block(bytes key, direction mode);
+    aes_block(std::span<const std::byte> key, direction mode);
     ~aes_block();
     aes_block(aes_block&&) noexcept;
     aes_block& operator=(aes_block&&) noexcept;
 
-    std::array<std::uint8_t, 16> operator()(std::span<const std::uint8_t, 16> input);
+    std::array<std::byte, 16> operator()(std::span<const std::byte, 16> input);
 
 private:
     struct implementation;
@@ -254,12 +290,12 @@ private:
 class aes_cbc
 {
 public:
-    aes_cbc(bytes key, direction mode);
+    aes_cbc(std::span<const std::byte> key, direction mode);
     ~aes_cbc();
     aes_cbc(aes_cbc&&) noexcept;
     aes_cbc& operator=(aes_cbc&&) noexcept;
 
-    void crypt(std::span<const std::uint8_t, 16> iv, std::span<std::uint8_t> input);
+    void crypt(std::span<const std::byte, 16> iv, std::span<std::byte> input);
 
 private:
     struct implementation;
@@ -273,12 +309,12 @@ namespace legacy
 class aes_cfb128
 {
 public:
-    aes_cfb128(bytes key, direction mode, std::span<const std::uint8_t, 16> iv);
+    aes_cfb128(std::span<const std::byte> key, direction mode, std::span<const std::byte, 16> iv);
     ~aes_cfb128();
     aes_cfb128(aes_cfb128&&) noexcept;
     aes_cfb128& operator=(aes_cfb128&&) noexcept;
 
-    void update(std::span<std::uint8_t> input);
+    void update(std::span<std::byte> input);
 
 private:
     struct implementation;
@@ -291,13 +327,17 @@ private:
 class xchacha20_poly1305
 {
 public:
-    xchacha20_poly1305(direction mode, std::span<const std::uint8_t, 32> key);
+    xchacha20_poly1305(direction mode, std::span<const std::byte, 32> key);
     ~xchacha20_poly1305();
     xchacha20_poly1305(xchacha20_poly1305&&) noexcept;
     xchacha20_poly1305& operator=(xchacha20_poly1305&&) noexcept;
 
-    void seal(std::span<const std::uint8_t, 24> nonce, bytes aad, std::span<std::uint8_t> packet);
-    [[nodiscard]] bool open(std::span<const std::uint8_t, 24> nonce, bytes aad, std::span<std::uint8_t> packet);
+    void seal(std::span<const std::byte, 24> nonce, std::span<const std::byte> aad, std::span<std::byte> packet);
+    [[nodiscard]] bool open(
+        std::span<const std::byte, 24> nonce,
+        std::span<const std::byte> aad,
+        std::span<std::byte> packet
+    );
 
 private:
     struct implementation;
@@ -308,12 +348,12 @@ private:
 class header_protection
 {
 public:
-    header_protection(cipher algorithm, bytes key);
+    header_protection(cipher algorithm, std::span<const std::byte> key);
     ~header_protection();
     header_protection(header_protection&&) noexcept;
     header_protection& operator=(header_protection&&) noexcept;
     // The sample starts four bytes after the start of the packet number.
-    std::array<std::uint8_t, 5> mask(std::span<const std::uint8_t, 16> sample);
+    std::array<std::byte, 5> mask(std::span<const std::byte, 16> sample);
 
 private:
     struct implementation;
@@ -321,6 +361,10 @@ private:
 };
 
 // One-off form of header_protection::mask.
-std::array<std::uint8_t, 5> header_mask(cipher algorithm, bytes key, std::span<const std::uint8_t, 16> sample);
+std::array<std::byte, 5> header_mask(
+    cipher algorithm,
+    std::span<const std::byte> key,
+    std::span<const std::byte, 16> sample
+);
 } // namespace pace::crypto
 #endif

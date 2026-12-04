@@ -1,4 +1,4 @@
-<!-- source-hash: fb5ea6de589f -->
+<!-- source-hash: 827d08e302a1 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -20,7 +20,8 @@ PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端�
 每条流直接持有首个可读片段的缓冲区，第二个片段需要等待时才分配接收队列。
 
 用 [`tls::config`](../tls/README.zh.md) 配置证书、信任根、ALPN、ECH、票据和早期数据。
-两端须启用早期数据。客户端可用 `connection::connect_early` 发送可安全重放的首个请求，服务端可用
+两端须启用早期数据。客户端可用 `connection::connect_early(peer, name, request)`（请求为 `std::span<const std::byte>`，
+在调用返回前复制；`connect_early_batch` 接受 `std::vector<std::vector<std::byte>>`）发送可安全重放的首个请求，服务端可用
 `stream::received_early_data()` 判断是否收到了早期数据。多次连接共用 `quic::transport_options` 可复用地址验证令牌。
 `transport_options::set_versions({0x6b3343cf, 1})` 优先选择 v2，也允许 v1。
 使用 `set_versions({0x6b3343cf, 1}, 1)` 可用 v1 发送首个 Initial，同时向服务端声明优先协商 v2。
@@ -244,7 +245,7 @@ pace::quic::basic_endpoint<routed> listen_routed(
 }
 ```
 
-可用 `pace::quic::cid::quic_lb issuer({0, 3, 8, key}, {0, 0, 7});` 指定路由配置和服务器 ID。
+可用 `pace::quic::cid::quic_lb issuer({0, 3, 8, key}, {std::byte{0}, std::byte{0}, std::byte{7}});` 指定路由配置和服务器 ID。
 轮换时先在负载均衡器安装新配置，再调用 `issuer.rotate(next, server_id)`。共享该签发器的监听器随后用新编号签发 CID。
 仍有连接使用旧 CID 时，负载均衡器要保留旧配置。在线轮换保持 CID 总长度，加密模式使用新密钥。nonce 空间耗尽后，签发器使用保留编号 7 生成随机 CID，由负载均衡器执行回退路由。进程重启后创建新的签发器时，应使用新的密钥和编号。
 需要跨重启沿用同一配置时，可从持久化存储分配唯一 nonce，交给 `lb_config::encode(server_id, nonce)`。明文模式要求 nonce 之间无法关联。
@@ -447,7 +448,7 @@ public:
 
 连接中的一个流。只能移动。流句柄会让其连接的状态保持存活。`quic::stream` 是一个
 [`pace::byte_stream`](../net/README.zh.md#byte_stream)：它以 `std::byte` span 读写（文本经过
-[`pace::as_bytes` 和 `pace::as_writable_bytes`](../net/README.zh.md#as_bytesas_writable_bytes-与-as_text)），
+[`pace::as_bytes` 和 `pace::as_writable_bytes`](../net/README.zh.md#as_bytesas_writable_bytes-与-as_string_view)），
 `tls::stream` 也可以运行在双向的 `quic::stream` 之上。
 
 - `id()` 是 QUIC 流 ID；`is_unidirectional()` 和 `is_local()`（由本端打开）由它推导。`context()` 是所属的

@@ -56,7 +56,7 @@ struct client_hello_extension
     /// ALPN or ALPS protocols.
     std::vector<std::string> protocols;
     /// The body of a GREASE or send-only extension, or the client's ALPS settings.
-    crypto::buffer data;
+    std::vector<std::byte> data;
     /// For `record_size_limit`: the limit to send, or 0 to send `config::record_size_limit`.
     std::uint16_t record_size_limit = 0;
 };
@@ -87,14 +87,14 @@ public:
     ~client_hello_builder() = default;
 
     /// ClientHello.random.
-    std::span<const std::uint8_t, 32> random() const noexcept;
+    std::span<const std::byte, 32> random() const noexcept;
     /// legacy_session_id at its current length.
-    std::span<const std::uint8_t> session_id() const noexcept;
+    std::span<const std::byte> session_id() const noexcept;
     /// ClientHello.random for writing. Throws std::logic_error after a HelloRetryRequest, where RFC 8446
     /// requires the first ClientHello's value.
-    std::span<std::uint8_t, 32> mutable_random();
+    std::span<std::byte, 32> mutable_random();
     /// legacy_session_id for writing. Throws std::logic_error after a HelloRetryRequest.
-    std::span<std::uint8_t> mutable_session_id();
+    std::span<std::byte> mutable_session_id();
     /// Set the session ID length, at most 32 bytes. Added bytes are zero. Throws std::logic_error after a
     /// HelloRetryRequest.
     void resize_session_id(std::size_t size);
@@ -104,14 +104,14 @@ public:
     /// Groups that carry a key share, in wire order, without GREASE.
     std::vector<crypto::group> key_share_groups() const;
     /// The key_exchange bytes sent for a group.
-    crypto::buffer key_share(crypto::group named_group) const;
+    std::vector<std::byte> key_share(crypto::group named_group) const;
     /// The ephemeral classical private key for a group with a key share: the X25519 scalar (for
     /// x25519_mlkem768, its X25519 component) or the big-endian P-256 or P-384 scalar. Throws
     /// std::invalid_argument for a group without a key share.
     crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
     /// The handshake message with its four-byte header as it will be sent, with the session ID bytes zeroed
     /// and any PSK binders zero.
-    crypto::buffer serialized_without_session_id() const;
+    std::vector<std::byte> serialized_without_session_id() const;
 
 private:
     friend struct client_hello_draft;

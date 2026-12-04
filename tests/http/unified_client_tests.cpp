@@ -580,7 +580,7 @@ pace::task<void> read_request_head(pace::tcp::stream& socket)
     {
         const auto count = co_await socket.read_some(buffer);
         require(count != 0, "pool closed before sending a request");
-        head.append(pace::as_text(std::span(buffer).first(count)));
+        head.append(pace::as_string_view(std::span(buffer).first(count)));
     }
 }
 
@@ -1708,14 +1708,14 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             pace::tls::config native;
             native.identity = std::make_shared<pace::crypto::credentials>(
                 pace::crypto::certificates_from_pem(load("a.example.pem")),
-                pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
+                pace::as_bytes(key)
             );
             native.alpn = {"h3"};
             native.decryption_keys = {
-                std::make_shared<pace::tls::ech_key>(17, "public.example", 64, std::array<std::uint8_t, 32>{})
+                std::make_shared<pace::tls::ech_key>(17, "public.example", 64, std::array<std::byte, 32>{})
             };
             const auto configs = pace::tls::ech_config_list(native.decryption_keys);
-            ech.assign(configs.begin(), configs.end());
+            ech = std::string(pace::as_string_view(configs));
             const pace::tls::config security = native;
             auto trust = std::make_shared<pace::crypto::trust_store>(false);
             trust->add_root(pace::crypto::certificates_from_pem(load("sni-ca.pem")).front());

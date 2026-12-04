@@ -11,8 +11,8 @@ namespace
 {
 buffer address_token(const udp::endpoint& peer, std::uint32_t version)
 {
-    buffer out(peer.address.begin(), peer.address.end());
-    out.push_back(0);
+    auto out = crypto::detail::copy(crypto::detail::text(peer.address));
+    out.push_back(std::byte{0});
     wire::integer(out, 4, peer.scope_id);
     wire::integer(out, 2, peer.port);
     wire::integer(out, 4, version);
@@ -44,7 +44,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                            const udp::endpoint& peer,
                            const udp::packet_info& info)
         {
-            auto bytes = std::span(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
+            auto bytes = std::span(reinterpret_cast<const std::byte*>(payload.data()), payload.size());
             buffer data(bytes.begin(), bytes.end());
             if (port.decode(port.state.get(), data))
             {
@@ -497,7 +497,7 @@ void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, cons
     {
         return;
     }
-    const auto* input = reinterpret_cast<const std::uint8_t*>(payload.data());
+    const auto* input = reinterpret_cast<const std::byte*>(payload.data());
     buffer data(input, input + payload.size());
     if (!port.decode(port.state.get(), data))
     {
@@ -726,7 +726,7 @@ buffer engine::new_token(const udp::endpoint& peer, std::uint32_t version)
 {
     auto bound = peer;
     bound.port = 0;
-    buffer contents{1};
+    auto contents = buffer_of(1);
     wire::append(contents, address_token(bound, version));
     wire::integer(contents, 8, seconds_now());
     return tokens.seal(contents);
@@ -923,7 +923,7 @@ void engine::receive(
             {
                 buffer reset(std::min<std::size_t>(packet.size() - 1, 42) - 16);
                 crypto::random_bytes(reset);
-                reset[0] = (reset[0] & 0x3f) | 0x40;
+                reset[0] = (reset[0] & std::byte{0x3f}) | std::byte{0x40};
                 wire::append(reset, reset_token(id));
                 send(peer, std::move(reset), nullptr, false, false, {}, 0, arrival);
                 return;
@@ -981,7 +981,7 @@ void engine::receive(
             }
             // RFC 9287: a client may clear the fixed bit only when it returns a NEW_TOKEN from a
             // server that advertised grease_quic_bit, which this server always does.
-            if (!(packet.front() & 0x40) && !from_new_token)
+            if ((as_uint(packet.front()) & 0x40) == 0 && !from_new_token)
             {
                 return;
             }
@@ -992,7 +992,7 @@ void engine::receive(
             if (!validated && config->retry)
             {
                 auto scid = cid();
-                buffer contents{0};
+                auto contents = buffer_of(0);
                 wire::append(contents, address_token(peer, h.version));
                 wire::integer(contents, 8, seconds_now());
                 wire::vector(contents, id);

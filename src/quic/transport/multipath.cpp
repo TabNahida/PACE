@@ -444,7 +444,7 @@ void connection_state::extra_challenge(path_view route, const wire::frame& f)
     auto& v = p.validation;
     if (f.type == 0x1a)
     {
-        buffer response{0x1b};
+        auto response = buffer_of(0x1b);
         wire::append(response, f.data);
         send_probe(route, response);
         probe_path(v, route.path_id);

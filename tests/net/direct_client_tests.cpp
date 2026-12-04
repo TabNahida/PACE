@@ -71,16 +71,16 @@ pace::task<void> tcp_reply(pace::tcp::listener& listener, bool early_eof = false
 {
     auto socket = co_await listener.accept();
     auto request = co_await pace::read_exact(socket, 3);
-    require(request == std::string("a\0b", 3), "TCP request bytes changed");
+    require(pace::as_string_view(request) == std::string_view("a\0b", 3), "TCP request bytes changed");
     if (stall)
     {
         co_await pace::sleep_for(5s);
     }
-    co_await pace::write(socket, request.substr(0, 1));
+    co_await socket.write_all(std::span(request).first(1));
     if (!early_eof)
     {
         co_await pace::yield();
-        co_await pace::write(socket, request.substr(1));
+        co_await socket.write_all(std::span(request).subspan(1));
     }
     socket.close();
     listener.context().stop();
@@ -89,17 +89,17 @@ pace::task<void> tcp_reply(pace::tcp::listener& listener, bool early_eof = false
 pace::task<void> udp_reply(pace::udp::socket& socket, std::string reply)
 {
     auto request = co_await socket.receive();
-    require(request.data == "hello", "UDP request changed");
+    require(pace::as_string_view(request.data) == "hello", "UDP request changed");
     auto unrelated = pace::udp::open();
-    co_await unrelated.send("wrong sender", request.sender);
+    co_await unrelated.send(pace::as_bytes("wrong sender"), request.sender);
     co_await pace::sleep_for(2ms);
-    co_await socket.send(std::move(reply), request.sender);
+    co_await socket.send(pace::as_bytes(reply), request.sender);
     socket.context().stop();
 }
 
 pace::task<void> udp_collect(pace::udp::socket& socket, std::string& received)
 {
-    received = (co_await socket.receive()).data;
+    received = std::string(pace::as_string_view((co_await socket.receive()).data));
     socket.context().stop();
 }
 #ifdef PACE_HAS_HTTP1
@@ -131,9 +131,10 @@ TEST_CASE("blocking and async TCP exchange return a fragmented binary reply")
         CAPTURE(async);
         peer<pace::tcp::listener> server;
         server.start(tcp_reply(server.socket));
-        auto reply = async ? pace::run(pace::tcp::async_exchange(server.endpoint, std::string("a\0b", 3), 3))
-                           : pace::tcp::exchange(server.endpoint, std::string("a\0b", 3), 3);
-        require(reply == std::string("a\0b", 3), "TCP fragmented binary reply");
+        auto reply =
+            async ? pace::run(pace::tcp::async_exchange(server.endpoint, pace::as_bytes(std::string("a\0b", 3)), 3))
+                  : pace::tcp::exchange(server.endpoint, pace::as_bytes(std::string("a\0b", 3)), 3);
+        require(pace::as_string_view(reply) == std::string_view("a\0b", 3), "TCP fragmented binary reply");
         require(!pace::io_context::current(), "blocking client leaked context");
         server.join();
     }
@@ -146,7 +147,7 @@ TEST_CASE("TCP exchange reports a premature EOF as connection reset")
     bool failed = false;
     try
     {
-        (void)pace::tcp::exchange(server.endpoint, std::string("a\0b", 3), 3);
+        (void)pace::tcp::exchange(server.endpoint, pace::as_bytes(std::string("a\0b", 3)), 3);
     }
     catch (const std::system_error& e)
     {
@@ -163,7 +164,7 @@ TEST_CASE("TCP exchange enforces its total deadline")
     bool expired = false;
     try
     {
-        (void)pace::tcp::exchange(server.endpoint, std::string("a\0b", 3), 3, {.timeout = 50ms});
+        (void)pace::tcp::exchange(server.endpoint, pace::as_bytes(std::string("a\0b", 3)), 3, {.timeout = 50ms});
     }
     catch (const std::system_error& e)
     {
@@ -175,7 +176,10 @@ TEST_CASE("TCP exchange enforces its total deadline")
 
 TEST_CASE("TCP exchange rejects an oversized reply bound before connecting")
 {
-    CHECK_THROWS_AS((void)pace::tcp::exchange({"127.0.0.1", 1}, "", 10, {.max_reply_size = 9}), std::length_error);
+    CHECK_THROWS_AS(
+        (void)pace::tcp::exchange({"127.0.0.1", 1}, pace::as_bytes(""), 10, {.max_reply_size = 9}),
+        std::length_error
+    );
 }
 
 TEST_CASE("UDP exchange filters other senders and truncates to capacity")
@@ -186,9 +190,9 @@ TEST_CASE("UDP exchange filters other senders and truncates to capacity")
         peer<pace::udp::socket> server;
         const auto endpoint = server.endpoint;
         server.start(udp_reply(server.socket, "reply"));
-        auto reply = pace::udp::exchange(endpoint, "hello", {.max_reply_size = capacity});
+        auto reply = pace::udp::exchange(endpoint, pace::as_bytes("hello"), {.max_reply_size = capacity});
         require(
-            reply.data == (capacity == 3 ? "rep" : "reply") && reply.truncated == (capacity == 3),
+            pace::as_string_view(reply.data) == (capacity == 3 ? "rep" : "reply") && reply.truncated == (capacity == 3),
             "UDP filtering/truncation"
         );
         require(reply.sender.port == endpoint.port, "UDP source changed");
@@ -200,7 +204,10 @@ TEST_CASE("async UDP exchange returns an empty reply")
 {
     peer<pace::udp::socket> server;
     server.start(udp_reply(server.socket, ""));
-    require(pace::run(pace::udp::async_exchange(server.endpoint, "hello")).data.empty(), "empty UDP reply");
+    require(
+        pace::run(pace::udp::async_exchange(server.endpoint, pace::as_bytes("hello"))).data.empty(),
+        "empty UDP reply"
+    );
     server.join();
 }
 
@@ -209,7 +216,7 @@ TEST_CASE("UDP send delivers binary data and reports the byte count")
     peer<pace::udp::socket> server;
     std::string received;
     server.start(udp_collect(server.socket, received));
-    require(pace::udp::send(server.endpoint, std::string("a\0b", 3)) == 3, "UDP send byte count");
+    require(pace::udp::send(server.endpoint, pace::as_bytes(std::string("a\0b", 3))) == 3, "UDP send byte count");
     server.join();
     require(received == std::string("a\0b", 3), "UDP send binary data");
 }
@@ -220,7 +227,7 @@ TEST_CASE("UDP exchange times out on a silent peer and rejects invalid timeouts"
     bool expired = false;
     try
     {
-        (void)pace::udp::exchange(silent.endpoint, "hello", {.timeout = 20ms});
+        (void)pace::udp::exchange(silent.endpoint, pace::as_bytes("hello"), {.timeout = 20ms});
     }
     catch (const std::system_error& e)
     {
@@ -230,7 +237,10 @@ TEST_CASE("UDP exchange times out on a silent peer and rejects invalid timeouts"
     for (auto timeout : {0ms, -1ms})
     {
         CAPTURE(timeout.count());
-        CHECK_THROWS_AS((void)pace::udp::send(silent.endpoint, "", {.timeout = timeout}), std::invalid_argument);
+        CHECK_THROWS_AS(
+            (void)pace::udp::send(silent.endpoint, pace::as_bytes(""), {.timeout = timeout}),
+            std::invalid_argument
+        );
     }
 }
 
@@ -242,7 +252,7 @@ TEST_CASE("blocking clients are rejected inside a reactor")
             unsigned rejected = 0;
             try
             {
-                (void)pace::tcp::exchange({"127.0.0.1", 1}, "", 0);
+                (void)pace::tcp::exchange({"127.0.0.1", 1}, pace::as_bytes(""), 0);
             }
             catch (const std::logic_error&)
             {
@@ -250,7 +260,7 @@ TEST_CASE("blocking clients are rejected inside a reactor")
             }
             try
             {
-                (void)pace::udp::exchange({"127.0.0.1", 1}, "");
+                (void)pace::udp::exchange({"127.0.0.1", 1}, pace::as_bytes(""));
             }
             catch (const std::logic_error&)
             {
@@ -258,7 +268,7 @@ TEST_CASE("blocking clients are rejected inside a reactor")
             }
             try
             {
-                (void)pace::udp::send({"127.0.0.1", 1}, "");
+                (void)pace::udp::send({"127.0.0.1", 1}, pace::as_bytes(""));
             }
             catch (const std::logic_error&)
             {
@@ -367,25 +377,34 @@ TEST_CASE("async client options check the context, cancellation and earliest dea
             );
             auto silent = pace::udp::bind({"127.0.0.1", 0});
             auto timeout = co_await pace::as_result(
-                pace::udp::async_exchange(silent.local_endpoint(), "q", {.context = &io, .timeout = 10ms})
+                pace::udp::async_exchange(
+                    silent.local_endpoint(),
+                    pace::as_bytes("q"),
+                    {.context = &io, .timeout = 10ms}
+                )
             );
             require(timeout.error() == std::errc::timed_out, "async UDP timeout");
             auto expired = co_await pace::as_result(
                 pace::udp::async_exchange(
                     silent.local_endpoint(),
-                    "q",
+                    pace::as_bytes("q"),
                     {.timeout = 1s, .deadline = pace::deadline::after(0ms)}
                 )
             );
             require(expired.error() == std::errc::timed_out, "absolute deadline ignored");
             auto parent = co_await pace::with_deadline(
                 pace::deadline::after(5ms),
-                pace::as_result(pace::udp::async_exchange(silent.local_endpoint(), "q", {.timeout = 1s}))
+                pace::as_result(
+                    pace::udp::async_exchange(silent.local_endpoint(), pace::as_bytes("q"), {.timeout = 1s})
+                )
             );
             require(parent.error() == std::errc::timed_out, "client extended the parent deadline");
         }
     );
-    CHECK_THROWS_AS((void)pace::udp::exchange({"127.0.0.1", 1}, "", {.context = &other}), std::invalid_argument);
+    CHECK_THROWS_AS(
+        (void)pace::udp::exchange({"127.0.0.1", 1}, pace::as_bytes(""), {.context = &other}),
+        std::invalid_argument
+    );
 }
 
 TEST_CASE("TCP client options carry a move-only hook and enforce the reply bound before connecting")
@@ -400,10 +419,14 @@ TEST_CASE("TCP client options carry a move-only hook and enforce the reply bound
         { calls += *owned; };
         return options;
     };
-    CHECK_THROWS_AS((void)pace::tcp::exchange(server.endpoint, "", 4, settings()), std::length_error);
+    CHECK_THROWS_AS((void)pace::tcp::exchange(server.endpoint, pace::as_bytes(""), 4, settings()), std::length_error);
     require(calls == 0, "TCP limit checked after opening connection");
     const auto request = std::string("a\0b", 3);
-    require(pace::tcp::exchange(server.endpoint, request, 3, settings()) == request && calls == 1, "TCP options hook");
+    require(
+        pace::as_string_view(pace::tcp::exchange(server.endpoint, pace::as_bytes(request), 3, settings())) == request
+            && calls == 1,
+        "TCP options hook"
+    );
     server.join();
 }
 
@@ -436,9 +459,17 @@ TEST_CASE("TLS client options bound a verified binary exchange and a stalled han
         pace::client_options options{.timeout = 2s, .max_reply_size = 3, .tls = &trust};
         options.transport.pre_connect = [&](pace::native_socket_type) { connected = true; };
         auto reply =
-            async ? pace::run(pace::tls::async_exchange(server.endpoint, "localhost", payload, 3, std::move(options)))
-                  : pace::tls::exchange(server.endpoint, "localhost", payload, 3, std::move(options));
-        require(reply == payload && connected, "TLS options were lost in the exchange");
+            async ? pace::run(
+                        pace::tls::async_exchange(
+                            server.endpoint,
+                            "localhost",
+                            pace::as_bytes(payload),
+                            3,
+                            std::move(options)
+                        )
+                    )
+                  : pace::tls::exchange(server.endpoint, "localhost", pace::as_bytes(payload), 3, std::move(options));
+        require(pace::as_string_view(reply) == payload && connected, "TLS options were lost in the exchange");
         server.join();
     }
     peer<pace::tcp::listener> mismatch;
@@ -451,14 +482,22 @@ TEST_CASE("TLS client options bound a verified binary exchange and a stalled han
     mismatch.start(accept_tls());
     auto denied = pace::run(
         pace::as_result(
-            pace::tls::async_exchange(mismatch.endpoint, "wrong.example", "", 0, {.timeout = 2s, .tls = &trust})
+            pace::tls::async_exchange(
+                mismatch.endpoint,
+                "wrong.example",
+                pace::as_bytes(""),
+                0,
+                {.timeout = 2s, .tls = &trust}
+            )
         )
     );
     require(denied.error() == std::errc::protocol_error, "TLS client options bypassed peer name verification");
     mismatch.join();
     peer<pace::tcp::listener> silent;
     CHECK_THROWS_AS(
-        (void)pace::tls::exchange(silent.endpoint, "localhost", "", 4, {.max_reply_size = 3, .tls = &trust}),
+        (
+            void
+        )pace::tls::exchange(silent.endpoint, "localhost", pace::as_bytes(""), 4, {.max_reply_size = 3, .tls = &trust}),
         std::length_error
     );
     auto expired =

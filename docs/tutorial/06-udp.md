@@ -17,12 +17,12 @@ int main()
 {
     try
     {
-        auto packet = pace::udp::exchange({"127.0.0.1", 9091}, "Hello, UDP!");
+        auto packet = pace::udp::exchange({"127.0.0.1", 9091}, pace::as_bytes("Hello, UDP!"));
         if (packet.truncated)
         {
             throw std::runtime_error("UDP reply truncated");
         }
-        std::cout << packet.data << '\n';
+        std::cout << pace::as_string_view(packet.data) << '\n';
     }
     catch (const std::exception& error)
     {
@@ -37,7 +37,8 @@ from other senders are ignored. It blocks this thread, with a total budget of 30
 event-loop setup. For two seconds, include `<chrono>` and pass `{.timeout = std::chrono::seconds(2)}` as the third
 argument.
 
-The result owns `data` and reports `sender` and `truncated`. Check `truncated` before using the message: the bytes
+The result owns `data`, a `std::vector<std::byte>` (print it through `pace::as_string_view`), and reports `sender`
+and `truncated`. Check `truncated` before using the message: the bytes
 beyond the receive capacity (64 KiB by default) are lost. An empty `data` is a valid zero-length datagram, not an end
 of stream. Nothing is retried automatically.
 
@@ -57,7 +58,7 @@ pace::task<void> serve()
         auto packet = co_await socket.receive();
         if (!packet.truncated)
         {
-            co_await socket.send(std::move(packet.data), packet.sender);
+            co_await socket.send(packet.data, packet.sender);
         }
     }
 }
@@ -102,14 +103,14 @@ the operating system reports an unreachable port, you see a connection error or,
 For a service that sends no reply:
 
 ```cpp
-auto sent = pace::udp::send({"127.0.0.1", 9091}, "notification");
+auto sent = pace::udp::send({"127.0.0.1", 9091}, pace::as_bytes("notification"));
 ```
 
 The result is the number of bytes the local socket accepted, not a delivery receipt. Each direct call uses a fresh
 socket. Inside a coroutine, the async request is:
 
 ```cpp
-auto packet = co_await pace::udp::async_exchange({"127.0.0.1", 9091}, "hello");
+auto packet = co_await pace::udp::async_exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 ```
 
 The async form inherits the caller’s deadline by default. Pass `{.timeout = 2s}` to set a total budget. To reuse a socket or accept replies from other addresses, use `udp::open()` or

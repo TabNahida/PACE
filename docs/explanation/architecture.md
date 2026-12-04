@@ -171,11 +171,13 @@ TCP, TLS and QUIC streams share one interface, in bytes, named by the
 `write_all(std::span<const std::byte>)`, `shutdown_write()`, `close()` and `context()`. A transport carries bytes, not
 text, so the stream boundary says so, and there is a single overload per operation instead of parallel `char` and
 `std::byte` forms. Text crosses the boundary through zero-copy views (`pace::as_bytes`, `pace::as_writable_bytes`,
-`pace::as_text`), which compile to a pointer cast; the protocol parsers (HTTP/1, WebSocket) keep working on characters
+`pace::as_string_view`), which compile to a pointer cast; the protocol parsers (HTTP/1, WebSocket) keep working on characters
 internally. Paired runs against the earlier interface kept TCP echo, WebSocket frames, HTTP/1
 and HTTP/1 over TLS within 1%. Because `tls::stream` takes any byte stream as its transport and is one itself, the
 same TLS code runs over TCP, over a QUIC stream or over another TLS stream, and an application adapter that models
-the concept works with `pace::write`, `pace::read_exact` and TLS without further glue.
+the concept works with `pace::write`, `pace::read_exact` and TLS without further glue. The same rule holds beyond
+streams: every API that carries binary data (crypto, TLS records, datagrams, PROXY and SOCKS wire, DNS RDATA) takes
+`std::span<const std::byte>` and returns `std::vector<std::byte>`, and `std::string` is kept for text.
 
 `co_await stream.close_gracefully()` half-closes the send side, then drains peer input until EOF, a 100 ms deadline, or 64 KiB of discarded data. Both bounds are configurable. A cancellable timer avoids blocking the reactor while waiting for the peer. The operation always releases the socket, including on cancellation or error, and requires that no other socket operation is outstanding. HTTP uses this bounded close after its final response so unread rejected-request bytes do not immediately reset the connection. Reaching either bound can still terminate a noncooperating peer before an orderly close; this is a shutdown bound, not a request timeout.
 

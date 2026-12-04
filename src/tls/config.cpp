@@ -106,7 +106,7 @@ const config* select_server_name(const config& configuration, std::string_view n
     return nullptr;
 }
 
-const config* select_hello_host(const config& configuration, crypto::bytes message)
+const config* select_hello_host(const config& configuration, std::span<const std::byte> message)
 {
     if (configuration.server_names.empty() && configuration.missing_sni == sni_policy::use_default
         && configuration.unknown_sni == sni_policy::use_default)
@@ -115,7 +115,7 @@ const config* select_hello_host(const config& configuration, crypto::bytes messa
     }
     try
     {
-        auto hello = parse_client_hello({reinterpret_cast<const char*>(message.data()), message.size()});
+        auto hello = parse_client_hello(message);
         return select_server_name(configuration, hello.server_name);
     }
     catch (const std::invalid_argument& error)

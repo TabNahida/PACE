@@ -101,23 +101,23 @@ task<void> exercise(address proxy, Auth auth, address origin, bool bind_udp, boo
     auto accepted = co_await receive_reply(bound.transport);
     expect(accepted.port == incoming.local_endpoint().port);
     co_await pace::write(incoming, "incoming");
-    expect(co_await pace::read_exact(bound.transport, 8) == "incoming");
+    expect(pace::as_string_view(co_await pace::read_exact(bound.transport, 8)) == "incoming");
     std::cerr << "SOCKS5 UDP ASSOCIATE\n";
     auto association = co_await udp_association::attach(co_await open(proxy, command::udp_associate, {}, auth));
     udp::socket echo(this_context(), {client_host, 0});
     const address target{client_host, echo.local_endpoint().port};
     (void)co_await association.send_to(as_bytes("datagram"), target);
     auto packet = co_await echo.receive();
-    expect(packet.data == "datagram");
-    co_await echo.send("returned", packet.sender);
+    expect(as_string_view(packet.data) == "datagram");
+    co_await echo.send(as_bytes("returned"), packet.sender);
     auto answer = co_await association.receive_from();
-    expect(answer.data == "returned" && answer.target.port == echo.local_endpoint().port);
+    expect(as_string_view(answer.data) == "returned" && answer.target.port == echo.local_endpoint().port);
     if (fragments)
     {
         std::string large(2048, 'x');
         co_await association.send_to(as_bytes(large), target, 256);
         auto reassembled = co_await echo.receive();
-        expect(reassembled.data == large);
+        expect(as_string_view(reassembled.data) == large);
     }
 }
 
@@ -194,7 +194,7 @@ task<void> peer(std::span<char*> args)
         auto assoc = co_await udp_association::attach(co_await open({args[2], port}, command::udp_associate, {}));
         (void)co_await assoc.send_to(as_bytes("behind NAT"), {"127.0.0.1", 45432}, 13);
         auto result = co_await assoc.receive_from();
-        expect(result.data == "behind NAT" && result.target == address{"127.0.0.1", 45432});
+        expect(as_string_view(result.data) == "behind NAT" && result.target == address{"127.0.0.1", 45432});
         co_return;
     }
     if (mode == "server" || mode == "nat-server")

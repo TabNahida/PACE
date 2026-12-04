@@ -195,7 +195,6 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         }
         co_return (co_await send_udp(association->tunnel, bytes)) ? bytes.size() : 0;
     }
-    const std::string_view data{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
     if (state_->resolve_local && !numeric(target.host))
     {
         auto hosts = co_await resolve_addresses(target.host);
@@ -207,7 +206,7 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
     }
     mtu = std::min<std::size_t>(mtu, 65507);
     auto capacity = mtu;
-    std::vector<std::string> headers;
+    std::vector<std::vector<std::byte>> headers;
     for (std::size_t i = 0; i + 1 < state_->controls.size(); ++i)
     {
         capacity = state_->controls[i].transport.packet_capacity(capacity);
@@ -220,7 +219,7 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         headers.push_back(std::move(header.front()));
     }
     auto& last = state_->controls.back().transport;
-    auto packets = encode_udp(target, data, last.packet_capacity(capacity));
+    auto packets = encode_udp(target, bytes, last.packet_capacity(capacity));
     constexpr std::size_t max_wire_bytes = std::size_t{1024} * 1024;
     if (packets.size() * mtu > max_wire_bytes)
     {
@@ -232,14 +231,14 @@ task<std::size_t> udp_association::send_to(std::span<const std::byte> bytes, add
         for (std::size_t i = headers.size(); i > 0; --i)
         {
             auto packet = headers[i - 1];
-            packet += wire;
+            packet.insert(packet.end(), wire.begin(), wire.end());
             wire = state_->controls[i - 1].transport.protect_packet(packet);
         }
         if (wire.size() > mtu)
         {
             throw std::length_error("protected SOCKS5 packet exceeds MTU");
         }
-        co_await state_->socket.send(std::move(wire), state_->relay);
+        co_await state_->socket.send_to(wire, state_->relay);
     }
     co_return bytes.size();
 }

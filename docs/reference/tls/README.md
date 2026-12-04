@@ -126,7 +126,10 @@ The listener sets the wire parameters required before choosing a host, including
 
 A stream server's `on_client_hello` runs on its reactor once, on the first wire ClientHello before writing any
 TLS bytes. The `client_hello` contains borrowed views of the raw handshake frame, SNI, offered ALPN,
-versions, cipher suites and key shares, in wire order. A thrown callback rejects the handshake.
+versions, cipher suites and key shares, in wire order. Binary fields (`raw_message`, `session_id` and each key
+share's `key_exchange`) are `std::span<const std::byte>`; SNI and ALPN names are `std::string_view`.
+`parse_client_hello(message)` parses a complete handshake frame given as a `std::span<const std::byte>`. A thrown
+callback rejects the handshake.
 
 | `client_hello_action` | Effect |
 |:--|:--|
@@ -135,8 +138,8 @@ versions, cipher suites and key shares, in wire order. A thrown callback rejects
 | `reject()` | Send a fatal handshake alert |
 | `handoff()` | Pause for `handshake_with_handoff<Transport>()` without sending TLS bytes |
 
-A handoff returns the original transport and a string containing every byte already read, including the
-constructor prefix. When continuing with a TLS handshake on another stream, pass the string as `pre_read`.
+A handoff returns the original transport and a `std::vector<std::byte>` holding every byte already read, including
+the constructor prefix. When continuing with a TLS handshake on another stream, pass those bytes as `pre_read`.
 Use `inspect_client_hello` when borrowing a transport for inspection and routing it yourself.
 
 ### Browser ClientHello fingerprints
@@ -262,16 +265,16 @@ with the new key share. A QUIC configuration or one with `version = tls12` throw
 client is created. The `client_hello_builder` is valid during the call:
 
 ```cpp
-std::span<const std::uint8_t, 32> random() const noexcept;
-std::span<const std::uint8_t> session_id() const noexcept;
-std::span<std::uint8_t, 32> mutable_random();      // not after a HelloRetryRequest
-std::span<std::uint8_t> mutable_session_id();      // not after a HelloRetryRequest
+std::span<const std::byte, 32> random() const noexcept;
+std::span<const std::byte> session_id() const noexcept;
+std::span<std::byte, 32> mutable_random();         // not after a HelloRetryRequest
+std::span<std::byte> mutable_session_id();         // not after a HelloRetryRequest
 void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
 bool hello_retry() const noexcept;
 std::vector<crypto::group> key_share_groups() const;
-crypto::buffer key_share(crypto::group named_group) const;
+std::vector<std::byte> key_share(crypto::group named_group) const;
 crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
-crypto::buffer serialized_without_session_id() const;
+std::vector<std::byte> serialized_without_session_id() const;
 ```
 
 Changes to the random and the session ID are part of the transcript and the sent message. RFC 8446 requires the
@@ -301,13 +304,13 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
     if (hello.hello_retry()) {
         return; // the token stays bound to the first ClientHello, whose session ID is repeated
     }
-    constexpr std::array<std::uint8_t, 7> info{'R', 'E', 'A', 'L', 'I', 'T', 'Y'};
+    const auto info = pace::as_bytes("REALITY");
     auto own = hello.ephemeral_private_key(group::x25519);
-    auto shared = x25519_shared(std::span<const std::uint8_t, 32>(own.data(), 32), server_public);
+    auto shared = x25519_shared(std::span<const std::byte, 32>(own.data(), 32), server_public);
     auto key = hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, hello.random().first(20), shared), info, 32);
     hello.resize_session_id(32);
     auto aad = hello.serialized_without_session_id();
-    buffer packet = token_bytes(); // 16 bytes, followed by room for the tag
+    std::vector<std::byte> packet = token_bytes(); // 16 bytes, followed by room for the tag
     packet.resize(32);
     aead(cipher::aes_256_gcm, direction::encrypt, key).seal(hello.random().last<12>(), aad, packet);
     std::ranges::copy(packet, hello.mutable_session_id().begin());
@@ -349,8 +352,8 @@ outbound buffer.
 
 ### Custom transports
 
-Pass any owned `byte_stream` to the stream constructor. Use `pre_read` for TLS record bytes already
-consumed from that transport. An adapter that serializes I/O declares
+Pass any owned `byte_stream` to the stream constructor. Use `pre_read` (a `std::span<const std::byte>`, copied)
+for TLS record bytes already consumed from that transport. An adapter that serializes I/O declares
 `supports_concurrent_io() const noexcept` and returns false. A custom transport may provide
 `shutdown(std::chrono::milliseconds)` for cleanup after the TLS shutdown. With a full-duplex transport,
 `pace::relay` carries both directions and forwards TLS half-closes.
@@ -374,7 +377,7 @@ moved-from. `Transport` defaults to `tcp::stream` and must match the type passed
 
 ```cpp
 co_await pace::write(secure, switch_command); // on the transport when write_all completes
-std::optional<pace::crypto::buffer> record;
+std::optional<std::vector<std::byte>> record;
 while ((record = co_await secure.read_record()) && !is_switch(*record))
 {
     handle(*record);
@@ -387,10 +390,11 @@ auto [socket, unread] = co_await secure.detach();
 ```cpp
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
 task<stream> accept(tcp::stream transport, const config& configuration);
-task<std::string> async_exchange(tcp::endpoint peer, std::string expected_name, std::string request,
-                                 std::size_t reply_size, client_options options = {});
-std::string exchange(tcp::endpoint peer, std::string expected_name, std::string request,
-                     std::size_t reply_size, client_options options = {});
+task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expected_name,
+                                            std::span<const std::byte> request, std::size_t reply_size,
+                                            client_options options = {});
+std::vector<std::byte> exchange(tcp::endpoint peer, std::string expected_name, std::span<const std::byte> request,
+                                std::size_t reply_size, client_options options = {});
 ```
 
 `connect` verifies `expected_name` on the running context. Pass `{.tls = &configuration}` for custom settings.

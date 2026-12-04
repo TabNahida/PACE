@@ -236,11 +236,12 @@ public:
         std::chrono::milliseconds timeout = std::chrono::seconds(10)
     );
     /// Send a replay-safe first request on a bidirectional stream. Returns after authentication.
-    /// If early data is unavailable or rejected, send the request once with 1-RTT keys.
+    /// If early data is unavailable or rejected, send the request once with 1-RTT keys. Copies `request` before
+    /// returning.
     task<stream> connect_early(
         udp::endpoint peer,
         std::string expected_name,
-        std::string request,
+        std::span<const std::byte> request,
         std::chrono::milliseconds timeout = std::chrono::seconds(10)
     );
     /// Offer one replay-safe request per bidirectional stream. Returns the accepted prefix, in order.
@@ -248,14 +249,14 @@ public:
     task<std::vector<stream>> connect_early_batch(
         udp::endpoint peer,
         std::string expected_name,
-        std::vector<std::string> requests,
+        std::vector<std::vector<std::byte>> requests,
         std::chrono::milliseconds timeout = std::chrono::seconds(10)
     );
     /// With finish_requests, send FIN with the last bytes of each early request.
     task<std::vector<stream>> connect_early_batch(
         udp::endpoint peer,
         std::string expected_name,
-        std::vector<std::string> requests,
+        std::vector<std::vector<std::byte>> requests,
         std::chrono::milliseconds timeout,
         bool finish_requests
     );

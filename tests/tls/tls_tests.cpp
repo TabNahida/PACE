@@ -1,6 +1,7 @@
 #include <pace/quic/connection.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/tls/stream.hpp>
+#include "crypto/hex.hpp"
 #include "runtime/reactor_signal.hpp"
 #include "support/relay_exchange.hpp"
 #include "support/tls_duplex.hpp"
@@ -46,12 +47,12 @@ enum class replay_prefix
 
 pace::task<std::string> read_client_hello_prefix(pace::tcp::stream& socket, replay_prefix replay)
 {
-    std::string prefix = co_await socket.read_exact(5);
+    std::string prefix = pace::test::text(co_await socket.read_exact(5));
     require(prefix[0] == '\x16', "expected TLS handshake record");
     const auto record_size = (static_cast<unsigned char>(prefix[3]) << 8) | static_cast<unsigned char>(prefix[4]);
     require(record_size > 4 && record_size <= 16384, "unexpected ClientHello record size");
     const bool complete = replay == replay_prefix::complete_hello;
-    prefix += co_await socket.read_exact(complete ? record_size : record_size / 2);
+    prefix += pace::as_string_view(co_await socket.read_exact(complete ? record_size : record_size / 2));
     require(prefix[5] == '\x01', "expected ClientHello message");
     if (complete)
     {
@@ -76,7 +77,7 @@ pace::task<void> echo_server(
     {
         prefix = co_await read_client_hello_prefix(transport, replay);
     }
-    pace::tls::stream socket(std::move(transport), config, prefix);
+    pace::tls::stream socket(std::move(transport), config, pace::as_bytes(prefix));
     std::string{}.swap(prefix); // The TLS stream owns its copy before the handshake starts.
     co_await socket.handshake();
     require(socket.selected_protocol() == "h2", "server ALPN preference was not selected");
@@ -1081,9 +1082,9 @@ void independent_client_sni(const std::filesystem::path& fixtures, bool starttls
     );
 }
 
-std::array<std::uint8_t, 32> decode_pin(std::string_view hex)
+std::array<std::byte, 32> decode_pin(std::string_view hex)
 {
-    std::array<std::uint8_t, 32> pin{};
+    std::array<std::byte, 32> pin{};
     require(hex.size() == 2 * pin.size(), "invalid test pin length");
     for (auto& byte : pin)
     {
@@ -1091,13 +1092,13 @@ std::array<std::uint8_t, 32> decode_pin(std::string_view hex)
         const auto end = hex.data() + 2;
         const auto result = std::from_chars(hex.data(), end, value, 16);
         require(result.ec == std::errc{} && result.ptr == end, "invalid test pin hex");
-        byte = static_cast<std::uint8_t>(value);
+        byte = static_cast<std::byte>(value);
         hex.remove_prefix(2);
     }
     return pin;
 }
 
-pace::crypto::buffer fixture_der(const std::filesystem::path& path)
+std::vector<std::byte> fixture_der(const std::filesystem::path& path)
 {
     const auto pem = read_file(path);
     std::unique_ptr<BIO, decltype(&BIO_free)> input(
@@ -1115,7 +1116,7 @@ pace::crypto::buffer fixture_der(const std::filesystem::path& path)
     std::string der(static_cast<std::size_t>(size), '\0');
     auto* output = reinterpret_cast<unsigned char*>(der.data());
     require(i2d_X509(certificate.get(), &output) == size, "encode test DER certificate");
-    return {der.begin(), der.end()};
+    return pace::test::owned(der);
 }
 
 void client_verification_modes(const std::filesystem::path& fixtures)
@@ -1157,7 +1158,7 @@ void client_verification_modes(const std::filesystem::path& fixtures)
 
         auto bad_pin = make_client();
         pace::tls::load_verify_file(bad_pin, (fixtures / "ca.pem").string());
-        pin.front() ^= 1;
+        pin.front() ^= std::byte{1};
         (spki ? bad_pin.spki_pin : bad_pin.certificate_pin) = pin;
         handshake_group(server, bad_pin, {{"localhost", "", false}}, false);
     }
@@ -1251,11 +1252,11 @@ client_hello_fixture fragmented_client_hello()
     configuration.alpn = {"h2", "http/1.1"};
     auto client = pace::tls::session::client(configuration, "Route.example");
     const auto record = client.start();
-    require(record.size() > 48 && record[0] == 22 && record[5] == 1, "expected one ClientHello");
-    client_hello_fixture result{std::string(record.begin() + 5, record.end()), {}};
+    require(record.size() > 48 && record[0] == std::byte{22} && record[5] == std::byte{1}, "expected one ClientHello");
+    client_hello_fixture result{pace::test::text(std::span(record).subspan(5)), {}};
     auto add_record = [&](std::string_view payload)
     {
-        result.wire.append(record.begin(), record.begin() + 3);
+        result.wire.append(pace::as_string_view(std::span(record).first(3)));
         result.wire.push_back(static_cast<char>(payload.size() >> 8));
         result.wire.push_back(static_cast<char>(payload.size() & 0xff));
         result.wire.append(payload);
@@ -1348,7 +1349,7 @@ public:
 
     pace::task<void> write_all(std::span<const std::byte> data)
     {
-        auto bytes = pace::as_text(data);
+        auto bytes = pace::as_string_view(data);
         auto& queue = state_->inbound[1 - side_];
         const auto capacity = state_->capacity;
         while (!bytes.empty())
@@ -1398,11 +1399,12 @@ pace::task<void> check_handoff(
     require(result && !stream.is_open() && result->transport.is_open(), "ClientHello handoff lost the transport");
     auto& [socket, pre_read] = *result;
     require(
-        wire.starts_with(pre_read) && pre_read.size() >= expected_captured,
+        wire.starts_with(pace::as_string_view(pre_read)) && pre_read.size() >= expected_captured,
         "handoff changed or lost consumed wire bytes"
     );
-    pre_read += co_await pace::read_exact(socket, wire.size() - pre_read.size());
-    require(pre_read == wire, "handoff dropped or duplicated wire bytes");
+    const auto rest = co_await pace::read_exact(socket, wire.size() - pre_read.size());
+    pre_read.insert(pre_read.end(), rest.begin(), rest.end());
+    require(pace::as_string_view(pre_read) == wire, "handoff dropped or duplicated wire bytes");
     co_await socket.write_all(pace::as_bytes("routed"));
     socket.close();
     done.arrive();
@@ -1412,7 +1414,10 @@ template <class Transport>
 pace::task<void> handoff_peer(Transport socket, std::string_view wire, finished& done)
 {
     co_await socket.write_all(pace::as_bytes(wire));
-    require((co_await pace::read_exact(socket, 6)) == "routed", "TLS wrote bytes before handing off the connection");
+    require(
+        pace::as_string_view(co_await pace::read_exact(socket, 6)) == "routed",
+        "TLS wrote bytes before handing off the connection"
+    );
     socket.close();
     done.arrive();
 }
@@ -1430,15 +1435,16 @@ void client_hello_handoffs()
         ++calls;
         const std::array<std::string_view, 2> protocols{"h2", "http/1.1"};
         const auto sid_size = static_cast<unsigned char>(fixture.message[38]);
-        fields_match = hello.raw_message == fixture.message && hello.server_name == "Route.example"
-                       && std::ranges::equal(hello.alpn_protocols, protocols) && hello.legacy_version == 0x0303
-                       && std::ranges::find(hello.supported_versions, 0x0304) != hello.supported_versions.end()
-                       && std::ranges::find(hello.cipher_suites, 0x1301) != hello.cipher_suites.end()
-                       && std::ranges::any_of(
-                           hello.key_shares,
-                           [](const auto& key) { return key.group == 0x001d && key.key_exchange.size() == 32; }
-                       )
-                       && hello.session_id == std::string_view(fixture.message).substr(39, sid_size);
+        fields_match =
+            pace::as_string_view(hello.raw_message) == fixture.message && hello.server_name == "Route.example"
+            && std::ranges::equal(hello.alpn_protocols, protocols) && hello.legacy_version == 0x0303
+            && std::ranges::find(hello.supported_versions, 0x0304) != hello.supported_versions.end()
+            && std::ranges::find(hello.cipher_suites, 0x1301) != hello.cipher_suites.end()
+            && std::ranges::any_of(
+                hello.key_shares,
+                [](const auto& key) { return key.group == 0x001d && key.key_exchange.size() == 32; }
+            )
+            && pace::as_string_view(hello.session_id) == std::string_view(fixture.message).substr(39, sid_size);
         return client_hello_action::handoff();
     };
     // Exercise TCP with no prefix, a prefix ending mid-record, and a prefix
@@ -1503,7 +1509,7 @@ pace::task<void> transport_echo_exchange(pace::tls::stream& stream, finished& do
 {
     require(stream.selected_protocol() == "test-echo", "server generic TLS ALPN mismatch");
     const auto bytes = co_await pace::read_exact(stream, transport_payload_size);
-    co_await stream.write_all(pace::as_bytes(bytes));
+    co_await stream.write_all(bytes);
     co_await stream.shutdown(2s);
     require(!stream.is_open(), "generic TLS server shutdown did not close the stream");
     done.arrive();
@@ -1525,7 +1531,10 @@ pace::task<void> transport_echo_client(pace::tls::stream stream, finished& done)
         bytes[i] = static_cast<char>(i * 31 % 251);
     }
     co_await stream.write_all(pace::as_bytes(bytes));
-    require((co_await pace::read_exact(stream, bytes.size())) == bytes, "generic TLS echo changed the payload");
+    require(
+        pace::as_string_view(co_await pace::read_exact(stream, bytes.size())) == bytes,
+        "generic TLS echo changed the payload"
+    );
     std::array<char, 1> tail{};
     require(
         (co_await stream.read_some(pace::as_writable_bytes(tail))) == 0,
@@ -1550,7 +1559,7 @@ void client_hello_handoff_roundtrip(const transport_contexts& contexts)
     {
         auto socket = co_await listener.accept();
         auto prefix = co_await read_client_hello_prefix(socket, replay_prefix::mid_record);
-        stream first(std::move(socket), router, prefix);
+        stream first(std::move(socket), router, pace::as_bytes(prefix));
         auto result = co_await first.handshake_with_handoff();
         require(result.has_value(), "TLS handshake consumed a routed connection");
         stream upstream(std::move(result->transport), termination, result->pre_read);
@@ -1576,7 +1585,7 @@ pace::task<void> pipe_echo_server(pipe_stream<HasShutdown> transport, const pace
     std::array<char, 7> prefix{};
     co_await pace::read_exact(transport, pace::as_writable_bytes(prefix));
     co_await transport_echo_server(
-        pace::tls::stream(std::move(transport), config, std::string_view(prefix.data(), prefix.size())),
+        pace::tls::stream(std::move(transport), config, pace::as_bytes(std::string_view(prefix.data(), prefix.size()))),
         done
     );
 }
@@ -1617,7 +1626,10 @@ pace::task<void> withhold_transport_shutdown(pace::tls::stream stream)
 pace::task<void> shutdown_memory_client(pace::tls::stream stream, bool& finished)
 {
     co_await stream.handshake("localhost");
-    require((co_await pace::read_exact(stream, 5)) == "ready", "in-memory peer did not complete the handshake");
+    require(
+        pace::as_string_view(co_await pace::read_exact(stream, 5)) == "ready",
+        "in-memory peer did not complete the handshake"
+    );
     co_await stream.shutdown(5ms);
     require(!stream.is_open(), "timed-out in-memory shutdown left the stream open");
     finished = true;
@@ -1690,7 +1702,10 @@ void memory_transport_truncation(const transport_contexts& contexts)
     {
         pace::tls::stream stream(pipe_stream(pipe, 1), contexts.client, {}, pace::tls::role::client);
         co_await stream.handshake("localhost");
-        require((co_await pace::read_exact(stream, 6)) == "record", "in-memory TLS lost an authenticated record");
+        require(
+            pace::as_string_view(co_await pace::read_exact(stream, 6)) == "record",
+            "in-memory TLS lost an authenticated record"
+        );
         std::array<char, 1> byte{};
         bool rejected = false;
         try
@@ -1986,7 +2001,10 @@ TEST_CASE("TLS relay owns the session and closes both endpoints on truncation or
                             [&]() -> pace::task<void>
                             {
                                 co_await pace::write(client, "X");
-                                require((co_await pace::read_exact(peer, 1)) == "X", "TLS relay did not start");
+                                require(
+                                    pace::as_string_view(co_await pace::read_exact(peer, 1)) == "X",
+                                    "TLS relay did not start"
+                                );
                                 bool exclusive = false;
                                 try
                                 {

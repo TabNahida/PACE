@@ -228,10 +228,12 @@ task<void> fetch(
     std::vector<quic::stream> early;
     if (resumed && test == "zerortt")
     {
-        std::vector<std::string> requests;
+        std::vector<std::vector<std::byte>> requests;
         for (auto& path : paths)
         {
-            requests.push_back("GET " + path + "\r\n");
+            const auto request = "GET " + path + "\r\n";
+            const auto bytes = as_bytes(request);
+            requests.emplace_back(bytes.begin(), bytes.end());
         }
         early = co_await client.connect_early_batch(remote, host, std::move(requests), 30s, true);
         if (early.empty())

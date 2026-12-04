@@ -378,7 +378,8 @@ Set `.proxy = &chain` in the URL client limits to use HTTP/2 over a tunneled TCP
 ## Datagram tunnels
 
 `connection::open_datagrams(request)` opens an extended CONNECT after the peer enables
-`SETTINGS_ENABLE_CONNECT_PROTOCOL`. The streaming handler accepts it with `body_writer::accept_datagrams()`.
+`SETTINGS_ENABLE_CONNECT_PROTOCOL`. The streaming handler accepts it with `body_writer::accept_datagrams()`. `datagram_tunnel::send(bytes)` takes a `std::span<const std::byte>`; `receive()` returns the next datagram as an
+owned `std::vector<std::byte>`, or `std::nullopt` at the end of the tunnel.
 HTTP/2 carries each HTTP Datagram in a DATAGRAM capsule on the request stream. DATAGRAM capsule values
 are bounded to 65,528 bytes. Unknown capsule types are skipped incrementally. A malformed capsule
 fails `datagram_tunnel::receive()` with `http::protocol_error`. The server resets the stream with

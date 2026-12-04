@@ -1,4 +1,5 @@
 #include <pace/tls/ticket.hpp>
+#include "crypto/bytes.hpp"
 
 #include <algorithm>
 #include <map>
@@ -11,11 +12,13 @@ namespace pace::tls
 namespace
 {
 using namespace crypto;
+using crypto::detail::buffer;
+using crypto::detail::bytes;
 
 struct generation
 {
-    std::array<std::uint8_t, 32> key{};
-    std::array<std::uint8_t, 4> prefix{};
+    std::array<std::byte, 32> key{};
+    std::array<std::byte, 4> prefix{};
     std::uint64_t counter{};
     std::chrono::steady_clock::time_point created = std::chrono::steady_clock::now();
 
@@ -102,7 +105,7 @@ buffer ticket_keys::seal(bytes contents)
     auto n = g.counter++;
     for (int i = 11; i >= 4; --i)
     {
-        ticket[i] = static_cast<std::uint8_t>(n);
+        ticket[i] = static_cast<std::byte>(n);
         n >>= 8;
     }
     std::ranges::copy(contents, ticket.begin() + 12);

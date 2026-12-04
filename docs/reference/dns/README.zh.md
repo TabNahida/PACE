@@ -1,4 +1,4 @@
-<!-- source-hash: 85d57127943c -->
+<!-- source-hash: 07fa8df26301 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -38,14 +38,14 @@ pace::task<void> lookup(pace::io_context& io)
 |:--|:--|:--|
 | A、AAAA | `as_address()` | 数字地址字符串 |
 | CNAME、PTR | `as_name()` | 目标名称字符串 |
-| TXT | `as_txt()` | 二进制字符串数组，保留各段边界 |
+| TXT | `as_txt()` | 每个 character-string 一个 `std::vector<std::byte>`，保留各段边界 |
 | MX | `as_mx()` | `mail_exchange`，包含优先级和邮件交换主机 |
 | SRV | `as_srv()` | `service_location`，包含优先级、权重、端口和目标 |
 | HTTPS、SVCB | `as_service_binding()` | `service_binding`，包含优先级、目标和按键排序的原始二进制参数 |
 
 访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。解码后的名称用 `\046` 等十进制转义表示标签内部的点。输入也接受反斜杠后跟非数字字符，例如 `www\.test.example` 有两个标签。开启大小写随机化后，解析器先校验报文中回显的拼写，再为应答恢复原问题的大小写。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
-`ipv6hint()` 返回数字地址字符串。参数缺失时返回空列表。`port()` 返回可选端口，`ech()` 返回可选的二进制
-ECHConfigList 视图，其中包含长度前缀。此视图借用记录中的数据。ServiceMode 中的未知键可通过 `parameters` 读取。所查 ServiceMode 应答的参数格式无效时，查询报告格式错误。AliasMode 忽略参数列表。解码器接受压缩的 SRV 目标，SVCB 和 HTTPS 目标必须使用非压缩形式。[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)、
+`ipv6hint()` 返回数字地址字符串。参数缺失时返回空列表。`port()` 返回可选端口，`ech()` 返回可选的
+`std::span<const std::byte>`，指向包含长度前缀的 ECHConfigList。此视图借用记录中的数据。ServiceMode 中的未知键可通过 `parameters` 读取。所查 ServiceMode 应答的参数格式无效时，查询报告格式错误。AliasMode 忽略参数列表。解码器接受压缩的 SRV 目标，SVCB 和 HTTPS 目标必须使用非压缩形式。[RFC 9460](https://www.rfc-editor.org/rfc/rfc9460)、
 [RFC 9848](https://www.rfc-editor.org/rfc/rfc9848)
 
 地址和指定类型的查询会跟随 CNAME 链。直接查询 CNAME 会返回别名记录。末标签为 `localhost` 的地址查询在本地返回 `127.0.0.1` 或 `::1`，末标签为 `onion` 的名称在本地返回 NXDOMAIN。这些规则也适用于 CNAME 目标。以点结尾的名称按绝对名称处理。查询 PTR 时请传入反向 DNS 名称。

@@ -1,6 +1,7 @@
 #include <pace/quic/engine_impl.hpp>
 #include <pace/quic/load_balancer.hpp>
 #include <pace/runtime.hpp>
+#include "crypto/hex.hpp"
 #include "quic/native/wire.hpp"
 #include "support/pace_test.hpp"
 
@@ -9,7 +10,7 @@
 
 namespace
 {
-using pace::crypto::buffer;
+using buffer = std::vector<std::byte>;
 using pace::quic::cid::lb_config;
 using pace::quic::cid::quic_lb;
 
@@ -28,7 +29,7 @@ buffer hex(std::string_view text)
         {
             throw std::invalid_argument("invalid hex octet");
         }
-        out.push_back(static_cast<std::uint8_t>(value));
+        out.push_back(static_cast<std::byte>(value));
         text.remove_prefix(2);
     }
     return out;
@@ -65,38 +66,38 @@ TEST_CASE("QUIC-LB validates configuration and decodes bounded server-use suffix
     CHECK_THROWS_AS(lb_config(0, 1, 3), std::invalid_argument);
     CHECK_THROWS_AS(lb_config(0, 1, SIZE_MAX), std::invalid_argument);
     CHECK_THROWS_AS(lb_config(0, 1, 4, buffer(15)), std::invalid_argument);
-    const buffer key(16, 123);
+    const buffer key(16, std::byte{123});
     for (std::size_t sid = 1; sid <= 15; ++sid)
     {
         for (std::size_t nonce = 4; sid + nonce <= 19; ++nonce)
         {
             lb_config cfg(6, sid, nonce, key, false);
-            buffer server(sid, 42);
-            auto cid = cfg.encode(server, buffer(nonce, 0xc6));
+            buffer server(sid, std::byte{42});
+            auto cid = cfg.encode(server, buffer(nonce, std::byte{0xc6}));
             CHECK(cfg.decode(cid) == server);
-            cid.resize(20, 0xad);
+            cid.resize(20, std::byte{0xad});
             CHECK(cfg.decode(cid) == server);
-            cid.push_back(0xff);
+            cid.push_back(std::byte{0xff});
             CHECK_FALSE(cfg.decode(cid));
             cid.resize(cfg.cid_size() - 1);
             CHECK_FALSE(cfg.decode(cid));
         }
     }
     const lb_config cfg(0, 1, 4);
-    auto cid = cfg.encode(buffer{3}, buffer(4));
-    cid.push_back(0x48);
+    auto cid = cfg.encode(pace::test::bytes_of(3), buffer(4));
+    cid.push_back(std::byte{0x48});
     CHECK_FALSE(cfg.decode(cid));
-    ++cid.front();
-    CHECK(cfg.decode(cid) == buffer{3});
-    cid.front() |= 0xe0;
+    cid.front() = static_cast<std::byte>(std::to_integer<unsigned>(cid.front()) + 1);
+    CHECK(cfg.decode(cid) == pace::test::bytes_of(3));
+    cid.front() |= std::byte{0xe0};
     CHECK_FALSE(cfg.decode(cid));
     CHECK_FALSE(cfg.decode({}));
 }
 
 TEST_CASE("QUIC-LB shares nonce allocation and rotates issuers without changing old routing slots")
 {
-    lb_config first(0, 1, 4), next(5, 1, 4, buffer(16, 11));
-    const buffer sid{7};
+    lb_config first(0, 1, 4), next(5, 1, 4, buffer(16, std::byte{11}));
+    const auto sid = pace::test::bytes_of(7);
     quic_lb issuer(first, sid), copy = issuer;
     std::set<buffer> seen;
     for (unsigned i = 0; i < 512; ++i)
@@ -109,11 +110,11 @@ TEST_CASE("QUIC-LB shares nonce allocation and rotates issuers without changing 
     CHECK_THROWS_AS(copy.rotate(first, sid), std::invalid_argument);
     CHECK_THROWS_AS(copy.rotate({1, 1, 5}, sid), std::invalid_argument);
     auto before = copy();
-    issuer.rotate(next, buffer{9});
-    CHECK_THROWS_AS(copy.rotate({6, 1, 4, buffer(16, 11)}, buffer{9}), std::invalid_argument);
+    issuer.rotate(next, pace::test::bytes_of(9));
+    CHECK_THROWS_AS(copy.rotate({6, 1, 4, buffer(16, std::byte{11})}, pace::test::bytes_of(9)), std::invalid_argument);
     auto after = copy();
     CHECK(first.decode(before) == sid);
-    CHECK(next.decode(after) == buffer{9});
+    CHECK(next.decode(after) == pace::test::bytes_of(9));
     CHECK_FALSE(next.decode(before));
     CHECK_FALSE(first.decode(after));
 }
@@ -126,7 +127,7 @@ public:
 
     auto send_to(std::span<const std::byte> data, pace::udp::endpoint to)
     {
-        auto wire = pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+        auto wire = std::span<const std::byte>(reinterpret_cast<const std::byte*>(data.data()), data.size());
         auto h = pace::quic::wire::inspect(wire, 12);
         if (!h.source.empty())
         {
@@ -154,8 +155,8 @@ TEST_CASE("native listener issues routable six-byte CIDs on Retry and handshake 
     quic::transport_options transport;
     transport.require_retry(true);
     client.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
-    lb_config first(1, 1, 4, buffer(16, 37)), next(2, 1, 4, buffer(16, 89));
-    buffer sid{23};
+    lb_config first(1, 1, 4, buffer(16, std::byte{37})), next(2, 1, 4, buffer(16, std::byte{89}));
+    auto sid = pace::test::bytes_of(23);
     quic_lb issuer(first, sid);
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>

@@ -8,11 +8,14 @@
 
 ## Types and ownership
 
-`bytes` is a read-only span of `std::uint8_t`. Use `buffer`, a `std::vector<std::uint8_t>`, for
-packets, digests and other ordinary byte storage. `secret_buffer` owns HMAC results, HKDF and PBKDF2
-output, BLAKE3-derived keys, TLS PRF output, HPKE exports and shared secrets from the TLS, IKE and
-X25519 key exchanges. It provides `data()`, `size()`, `empty()` and iteration. Pass it directly to
-a `bytes` parameter or use `std::span(secret)` for writable access to a mutable buffer.
+Binary data is `std::byte`, as in the rest of PACE. Inputs are `std::span<const std::byte>` (fixed-size keys,
+nonces and seeds are `std::span<const std::byte, N>`), and results are `std::vector<std::byte>` or
+`std::array<std::byte, N>` for packets, digests and other ordinary byte storage. Pass text, such as a label or a
+password, through `pace::as_bytes("text")` from `<pace/net/buffer.hpp>`. `secret_buffer` owns HMAC results, HKDF
+and PBKDF2 output, BLAKE3-derived keys, TLS PRF output, HPKE exports and shared secrets from the TLS, IKE and
+X25519 key exchanges. It holds `std::byte` and provides `data()`, `size()`, `empty()` and iteration. Pass it
+directly to a `std::span<const std::byte>` parameter or use `std::span(secret)` for writable access to a mutable
+buffer.
 
 `resize(size)`, `clear()`, `assign(bytes)` and copy assignment wipe any discarded bytes in
 retained storage. Growth exposes zero-initialized bytes. Destruction and reallocation wipe the

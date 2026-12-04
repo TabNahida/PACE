@@ -25,11 +25,11 @@ and write replies, waiting for writability only when a write would block.
 #include <unistd.h>
 
 // Returns the size of the reply written into `packet`, or 0 for no reply.
-std::size_t handle_packet(std::span<unsigned char> packet, std::size_t size);
+std::size_t handle_packet(std::span<std::byte> packet, std::size_t size);
 
 pace::task<void> packet_loop(pace::io_context& io, int device)
 {
-    std::array<unsigned char, 65536> packet{};
+    std::array<std::byte, 65536> packet{};
     for (;;)
     {
         co_await io.wait_readable(device);

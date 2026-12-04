@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/crypto/provider.hpp>
+#include "crypto/bytes.hpp"
 
 #include <array>
 #include <cstddef>
@@ -11,8 +12,11 @@
 
 namespace pace::quic::wire
 {
-using crypto::buffer;
-using crypto::bytes;
+using crypto::detail::as_uint;
+using crypto::detail::buffer;
+using crypto::detail::buffer_of;
+using crypto::detail::bytes;
+using crypto::detail::octets;
 constexpr std::uint32_t v1 = 1, v2 = 0x6b3343cf;
 constexpr std::uint64_t maximum = (std::uint64_t{1} << 62) - 1;
 
@@ -89,14 +93,14 @@ public:
     // Header includes the truncated packet number and its encoded width.
     buffer seal(buffer header, bytes payload, std::uint64_t number, std::uint32_t path_id = 0);
     // Packet already contains the header, plaintext and the 16-byte tag slot.
-    void seal(std::span<std::uint8_t> packet, std::size_t header_size, std::uint64_t number, std::uint32_t path_id);
+    void seal(std::span<std::byte> packet, std::size_t header_size, std::uint64_t number, std::uint32_t path_id);
     std::optional<plaintext> open(bytes packet, std::size_t offset, std::uint64_t expected, std::uint32_t path_id = 0);
 
 private:
     crypto::aead aead_;
     crypto::header_protection hp_;
     crypto::secret_buffer iv_;
-    std::array<std::uint8_t, 12> nonce(std::uint64_t number, std::uint32_t path_id) const;
+    std::array<std::byte, 12> nonce(std::uint64_t number, std::uint32_t path_id) const;
 };
 
 crypto::secret_buffer update_secret(std::uint32_t version, crypto::cipher suite, bytes secret);
@@ -131,8 +135,8 @@ frame read_frame(reader&, kind level);
 
 struct preferred_address
 {
-    std::array<std::uint8_t, 4> ipv4{};
-    std::array<std::uint8_t, 16> ipv6{};
+    std::array<std::byte, 4> ipv4{};
+    std::array<std::byte, 16> ipv6{};
     std::uint16_t port4{}, port6{};
     buffer cid, token;
 };

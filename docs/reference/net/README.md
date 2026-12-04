@@ -16,7 +16,7 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 | Header | Contents | Page |
 |:--|:--|:--|
 | `<pace/net/ip.hpp>` | `pace::address_family` | this page |
-| `<pace/net/buffer.hpp>` | `pace::as_bytes`, `pace::as_writable_bytes`, `pace::as_text` | this page |
+| `<pace/net/buffer.hpp>` | `pace::as_bytes`, `pace::as_writable_bytes`, `pace::as_string_view` | this page |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`; `pace::write`, `pace::read_exact` for byte streams | this page |
 | `<pace/net/tcp.hpp>` | `pace::tcp`: `endpoint`, `stream`, `listener`, `connect`, `listen`, `exchange` | [TCP](tcp.md) |
 | `<pace/net/udp.hpp>` | `pace::udp`: `endpoint`, `socket`, `datagram`, `packet`, `open`, `bind`, `exchange`, `send` | [UDP](udp.md) |
@@ -35,7 +35,7 @@ Rules shared by every page of the module:
 - Sockets are move-only. Move them only while no operation is outstanding.
 - Streams and sockets read and write `std::byte`: `read_some(std::span<std::byte>)` and
   `write_all(std::span<const std::byte>)`, and the same span types for UDP datagrams. Text crosses that boundary
-  through the views of [`<pace/net/buffer.hpp>`](#as_bytes-as_writable_bytes-and-as_text), without a copy:
+  through the views of [`<pace/net/buffer.hpp>`](#as_bytes-as_writable_bytes-and-as_string_view), without a copy:
   `write_all(pace::as_bytes("text"))`, `read_some(pace::as_writable_bytes(buffer))`.
 - TCP and UDP hot paths accept `pace::as_result` for error-code reporting. The default overloads throw exceptions.
   See [error handling](../errors.md#result-returning-io).
@@ -65,7 +65,8 @@ pace::task<void> demo(pace::io_context& io)
     auto server = co_await listener.accept();
 
     co_await pace::write(client, "ping"); // owns its string
-    std::cout << co_await pace::read_exact(server, 4) << '\n';
+    const auto request = co_await pace::read_exact(server, 4); // owned bytes
+    std::cout << pace::as_string_view(request) << '\n';
 
     co_await server.write_all(pace::as_bytes("pong")); // borrows the bytes
     std::array<char, 64> buffer{};
@@ -211,7 +212,7 @@ static_assert(pace::byte_stream<counting_stream>);
 
 ## Functions
 
-### `as_bytes`, `as_writable_bytes` and `as_text`
+### `as_bytes`, `as_writable_bytes` and `as_string_view`
 
 ```cpp
 // <pace/net/buffer.hpp>
@@ -220,7 +221,7 @@ namespace pace
 std::span<const std::byte> as_bytes(std::string_view text) noexcept;
 std::span<std::byte> as_writable_bytes(std::span<char> characters) noexcept;
 std::span<std::byte> as_writable_bytes(std::string& text) noexcept;
-std::string_view as_text(std::span<const std::byte> bytes) noexcept;
+std::string_view as_string_view(std::span<const std::byte> bytes) noexcept;
 }
 ```
 
@@ -232,7 +233,7 @@ at the argument's storage and is valid only as long as that storage is.
 | `as_bytes(text)` | The characters of `text` as bytes, for `write_all` and `send_to`; takes a string literal, `std::string` or `std::string_view` |
 | `as_writable_bytes(characters)` | A character buffer (`std::array<char, N>`, `std::vector<char>`, a `char` array) as writable bytes, for `read_some` and `receive_from` |
 | `as_writable_bytes(text)` | The characters of an already-sized `std::string` as writable bytes, to read into it; the size does not change |
-| `as_text(bytes)` | Bytes as a `std::string_view`, for parsing what was read |
+| `as_string_view(bytes)` | Bytes as a `std::string_view`, for parsing or printing what was read; takes a span, `std::vector<std::byte>` or `std::array<std::byte, N>` |
 
 ```cpp
 co_await stream.write_all(pace::as_bytes("GET / HTTP/1.0\r\n\r\n"));
@@ -244,19 +245,26 @@ reply.resize(co_await stream.read_some(pace::as_writable_bytes(reply)));
 A temporary `std::string` passed to `as_bytes` lives until the end of the full expression, so
 `co_await stream.write_all(pace::as_bytes(prefix + body))` is safe; a view stored in a variable must not outlive its
 string. Unlike `std::as_bytes`, `pace::as_bytes` takes text, not a span. Buffers that already hold `std::byte`, such
-as `std::array<std::byte, N>`, are passed directly.
+as `std::array<std::byte, N>` or `std::vector<std::byte>`, are passed directly.
+
+PACE carries binary data as `std::byte`: spans (`std::span<const std::byte>`) for bytes a call reads, and
+`std::vector<std::byte>` for bytes a call returns. `std::string` and `std::string_view` are for text only. These
+helpers are the bridge, so code that moves text through a byte API needs no `reinterpret_cast`.
 
 ### `write`
 
 ```cpp
 template <byte_stream Stream>
-task<void> write(Stream& stream, std::string bytes);
+task<void> write(Stream& stream, std::string text);
+template <byte_stream Stream>
+task<void> write(Stream& stream, std::vector<std::byte> bytes);
 ```
 
-Writes every byte of `bytes` with `stream.write_all`. The task owns the string, so a temporary or a string that
-goes out of scope before the task runs is safe: an lvalue argument is copied, an rvalue is moved. The string may
-hold binary data, including zero bytes. Completion means the bytes were handed to the transport, not that the peer
-received or processed them. Exceptions from `write_all` propagate.
+Writes every character of `text`, or every byte of `bytes`, with `stream.write_all`. The task owns its argument, so
+a temporary or a value that goes out of scope before the task runs is safe: an lvalue argument is copied, an rvalue
+is moved. Use the `std::string` form for text and the `std::vector<std::byte>` form for binary data, such as the
+result of `read_exact` or `proxy_protocol::encode`. Completion means the bytes were handed to the transport, not
+that the peer received or processed them. Exceptions from `write_all` propagate.
 
 ### `read_exact`
 
@@ -264,7 +272,11 @@ received or processed them. Exceptions from `write_all` propagate.
 template <byte_stream Stream>
 task<void> read_exact(Stream& stream, std::span<std::byte> bytes);
 template <byte_stream Stream>
-task<std::string> read_exact(Stream& stream, std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
+task<std::vector<std::byte>> read_exact(
+    Stream& stream,
+    std::size_t size,
+    std::size_t maximum = std::size_t{1024} * 1024
+);
 ```
 
 Reads exactly the requested number of bytes by calling `read_some` until the buffer is full. It never reads past
@@ -274,7 +286,8 @@ reading.
 - The span overload fills the caller's buffer, which must stay valid until the task completes. If the operation
   fails, a prefix of the buffer may already have been overwritten. Pass a character buffer as
   `pace::as_writable_bytes(buffer)`.
-- The `size` overload returns an owned string of exactly `size` bytes. It throws `std::length_error` when
+- The `size` overload returns exactly `size` bytes in an owned `std::vector<std::byte>`; read text through
+  `pace::as_string_view(result)`. It throws `std::length_error` when
   `size > maximum`, before allocating or reading. `maximum` bounds the allocation, not the stream; raise it for
   larger messages.
 
@@ -289,7 +302,7 @@ reading.
 | `size > maximum` (`read_exact`) | `std::length_error`, before any I/O |
 | Transport error, cancellation, closed stream | Propagated unchanged from `read_some` / `write_all` |
 
-`as_bytes`, `as_writable_bytes` and `as_text` are `noexcept` and cannot fail.
+`as_bytes`, `as_writable_bytes` and `as_string_view` are `noexcept` and cannot fail.
 
 ## Threads and concurrency
 

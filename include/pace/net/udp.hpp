@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace pace
 {
@@ -95,11 +96,11 @@ struct incoming_datagram
     datagram result{};
 };
 
-/// Owns the received bytes. An empty data string is a valid datagram, not EOF.
+/// Owns the received bytes. An empty `data` is a valid datagram, not EOF.
 struct packet
 {
     /// The received bytes.
-    std::string data;
+    std::vector<std::byte> data;
     /// Source address and port.
     endpoint sender;
     /// The datagram was larger than the capacity; its remainder was discarded.
@@ -179,8 +180,9 @@ public:
 
     /// Owned datagrams for small applications. receive() allocates up to 64 KiB;
     /// use receive_from(span) to reuse storage or control larger datagrams.
-    /// send() owns `bytes` and otherwise behaves like send_to().
-    task<std::size_t> send(std::string bytes, endpoint destination);
+    /// send() copies `bytes` before returning, so they need not outlive the call, and otherwise behaves like
+    /// send_to().
+    task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
 
     /// Receives one datagram into an owned packet of at most `capacity` bytes. Throws std::invalid_argument for 0
     /// and std::length_error above 65536, before any I/O.
@@ -261,8 +263,9 @@ inline socket bind(endpoint local, bind_options options = {})
 
 /// Sends one datagram and accepts the first reply from the same numeric endpoint.
 /// max_reply_size is the receive capacity (1..65536); oversized replies report truncation.
-task<packet> async_exchange(endpoint peer, std::string request, client_options options = {});
-packet exchange(endpoint peer, std::string request, client_options options = {});
+/// Copies `request` before returning, so the task does not borrow it.
+task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
+packet exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
 /// Blocking send on a fresh socket. Reports the number of bytes accepted locally.
-std::size_t send(endpoint peer, std::string message, client_options options = {});
+std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options = {});
 } // namespace pace::udp

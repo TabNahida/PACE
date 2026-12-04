@@ -15,7 +15,7 @@ struct datagram_inbox
 
     capsule_parser parser;
     std::exception_ptr failure;
-    channel<std::string> incoming;
+    channel<std::vector<std::byte>> incoming;
     std::function<void()> on_accept;
     std::function<std::optional<std::size_t>()> quic_limit;
     std::function<bool(std::span<const std::byte>)> quic_send;
@@ -28,7 +28,14 @@ struct datagram_inbox
     {
         try
         {
-            parser.feed(bytes, [this](std::uint64_t, std::string value) { (void)incoming.try_send(std::move(value)); });
+            parser.feed(
+                bytes,
+                [this](std::uint64_t, const std::string& value)
+                {
+                    const auto payload = as_bytes(value);
+                    (void)incoming.try_send(std::vector<std::byte>(payload.begin(), payload.end()));
+                }
+            );
         }
         catch (const capsule_error&)
         {

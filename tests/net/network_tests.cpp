@@ -139,19 +139,19 @@ pace::task<void> adopt_and_configure(pace::io_context& io)
     const auto accepted = ::accept(server_fd, nullptr, nullptr);
     auto peer = pace::tcp::stream::adopt(io, accepted);
     co_await pace::write(client, "request");
-    require((co_await peer.read_exact(7)) == "request", "adopted TCP read");
+    require((pace::as_string_view(co_await peer.read_exact(7))) == "request", "adopted TCP read");
     co_await pace::write(peer, "reply");
-    require((co_await client.read_exact(5)) == "reply", "adopted TCP reply");
+    require((pace::as_string_view(co_await client.read_exact(5))) == "reply", "adopted TCP reply");
 
     const auto datagram_fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     CHECK_THROWS_AS(pace::tcp::stream::adopt(io, datagram_fd), std::invalid_argument);
     require(::bind(datagram_fd, local.data(), local.length) == 0, "raw UDP bind");
     auto receiver = pace::udp::socket::adopt(io, datagram_fd);
     pace::udp::socket sender(io);
-    co_await sender.send("one", receiver.local_endpoint());
+    co_await sender.send(pace::as_bytes("one"), receiver.local_endpoint());
     const auto packet = co_await receiver.receive();
     co_await receiver.send(packet.data, packet.sender);
-    require((co_await sender.receive()).data == "one", "adopted UDP echo");
+    require(pace::as_string_view((co_await sender.receive()).data) == "one", "adopted UDP echo");
 }
 
 pace::task<void> connect_hook_failure(pace::io_context& io)
@@ -280,12 +280,12 @@ TEST_CASE("UDP DF policy applies on bind, mutation and automatic family selectio
                 pace::udp::socket automatic(io);
                 automatic.set_dont_fragment();
                 auto sender = std::move(automatic);
-                co_await sender.send("x", socket.local_endpoint());
+                co_await sender.send(pace::as_bytes("x"), socket.local_endpoint());
                 require(
                     read_socket_option(sender.native_handle(), option.level, option.name) == option.value,
                     "UDP DF survives move and family selection"
                 );
-                require((co_await socket.receive()).data == "x", "UDP DF loopback data");
+                require(pace::as_string_view((co_await socket.receive()).data) == "x", "UDP DF loopback data");
             }
 #ifdef __linux__
             auto dual = pace::udp::bind(io, {"::", 0}, {.ipv6_only = false, .dont_fragment = true});
@@ -345,7 +345,7 @@ pace::task<void> verify_routing_options(pace::io_context& io)
 #if defined(IP_BOUND_IF) || defined(_WIN32)
         // Observe the loopback interface selected by this host; indices are not portable.
         pace::udp::socket receiver(io, {address, 0}, {.packet_info = true}), sender(io);
-        co_await sender.send("i", receiver.local_endpoint());
+        co_await sender.send(pace::as_bytes("i"), receiver.local_endpoint());
         std::array<std::byte, 1> byte{};
         pace::udp::packet_info info;
         co_await receiver.receive_from(byte, info);
@@ -444,11 +444,11 @@ pace::task<void> fast_open_exchange(pace::io_context& io)
     }
     auto reply = co_await pace::tcp::async_exchange(
         listener->local_endpoint(),
-        request,
+        pace::as_bytes(request),
         request.size(),
         {.timeout = 5s, .transport = {.socket = {.fast_open = true}}}
     );
-    require(reply == request, "Fast Open exchange lost or duplicated data");
+    require(pace::as_string_view(reply) == request, "Fast Open exchange lost or duplicated data");
 }
 #endif
 
@@ -492,7 +492,7 @@ pace::task<void> original_destinations(pace::io_context& io)
     );
     pace::udp::socket receiver(io, {"0.0.0.0", 29004}, {.transparent = true});
     pace::udp::socket sender(io);
-    co_await sender.send("TPROXY", {"127.0.0.2", 29003});
+    co_await sender.send(pace::as_bytes("TPROXY"), {"127.0.0.2", 29003});
     std::array<std::byte, 16> bytes{};
     pace::udp::packet_info info;
     const auto packet = co_await receiver.receive_from(bytes, info);
@@ -533,12 +533,12 @@ pace::task<void> relay_exchange(pace::io_context& io)
                 group.spawn(pace::relay(left, right, {.idle_timeout = 2s, .linger = 2s}, observer{io, seen}));
             co_await pace::write(client, "request");
             co_await client.shutdown_write();
-            require((co_await server.read_exact(7)) == "request", "relay request");
+            require((pace::as_string_view(co_await server.read_exact(7))) == "request", "relay request");
             std::array<std::byte, 1> byte{};
             require((co_await server.read_some(byte)) == 0, "relay forwarded FIN");
             co_await pace::write(server, "reply");
             co_await server.shutdown_write();
-            require((co_await client.read_exact(5)) == "reply", "relay kept reverse direction");
+            require((pace::as_string_view(co_await client.read_exact(5))) == "reply", "relay kept reverse direction");
             require((co_await client.read_some(byte)) == 0, "relay reverse FIN");
             const auto result = co_await std::move(pumping);
             require(result.a_to_b == 7 && result.b_to_a == 5 && seen == 12, "relay observer and counters");
@@ -572,7 +572,10 @@ pace::task<void> relay_payloads(pace::io_context& io)
                     }
                 );
                 co_await server.shutdown_write();
-                require(co_await server.read_exact(payload.size()) == payload, "relay payload mismatch");
+                require(
+                    pace::as_string_view(co_await server.read_exact(payload.size())) == payload,
+                    "relay payload mismatch"
+                );
                 co_await std::move(writer);
                 const auto result = co_await std::move(pump);
                 require(result.a_to_b == payload.size() && !result.b_to_a, "relay payload counters");
@@ -624,7 +627,7 @@ pace::task<void> relay_pacing(pace::io_context& io)
                     co_await client.shutdown_write();
                 }
             );
-            require((co_await server.read_exact(payload.size())) == payload, "paced relay data");
+            require((pace::as_string_view(co_await server.read_exact(payload.size()))) == payload, "paced relay data");
             const auto elapsed = std::chrono::steady_clock::now() - start;
             CAPTURE(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
             require(elapsed >= target, "relay wrote before the observer released its budget");
@@ -726,7 +729,10 @@ pace::task<void> large_write(pace::io_context& io)
         [&](pace::task_group& group) -> pace::task<void>
         {
             auto written = group.spawn(client.write_all(pace::as_bytes(bytes)));
-            require((co_await peer.read_exact(bytes.size(), bytes.size())) == bytes, "large TCP write lost bytes");
+            require(
+                pace::as_string_view(co_await peer.read_exact(bytes.size(), bytes.size())) == bytes,
+                "large TCP write lost bytes"
+            );
             co_await std::move(written);
         }
     );
@@ -1558,7 +1564,10 @@ pace::task<void> exact_reads(pace::io_context& io)
     auto owned_write = pace::write(peer, std::string("ab\0cdef", 7));
     co_await io.yield();
     co_await std::move(owned_write);
-    require((co_await pace::read_exact(client, 3)) == std::string("ab\0", 3), "owned exact binary read");
+    require(
+        (pace::as_string_view(co_await pace::read_exact(client, 3))) == std::string("ab\0", 3),
+        "owned exact binary read"
+    );
     std::array<std::byte, 2> pair{};
     co_await pace::read_exact(client, std::span<std::byte>(pair));
     require(pair[0] == std::byte{'c'} && pair[1] == std::byte{'d'}, "exact byte span overconsumed");
@@ -1571,7 +1580,7 @@ pace::task<void> exact_reads(pace::io_context& io)
     {
         bounded = true;
     }
-    require(bounded && (co_await client.read_exact(2)) == "ef", "bounded read consumed bytes");
+    require(bounded && (pace::as_string_view(co_await client.read_exact(2))) == "ef", "bounded read consumed bytes");
     require((co_await client.read_exact(0)).empty(), "empty member exact read blocked");
     require((co_await pace::read_exact(client, 0)).empty(), "empty shared exact read blocked");
     co_await peer.write_all(pace::as_bytes("x"));
@@ -1757,7 +1766,7 @@ TEST_CASE("loopback fuzz inputs reuse the listener port and recover if it is occ
             "x",
             [&](pace::tcp::stream stream) -> pace::task<void>
             {
-                if (co_await stream.read_exact(1) == "x")
+                if (pace::as_string_view(co_await stream.read_exact(1)) == "x")
                 {
                     port = stream.local_endpoint().port;
                 }
@@ -1970,7 +1979,7 @@ TEST_CASE("splice relay switches to copying at a TCP urgent mark")
             [&](task_group& group) -> task<void>
             {
                 auto forwarding = group.spawn(relay(left, right, {.splice = true}));
-                CHECK(co_await read_exact(sink, 12) == "before!after");
+                CHECK(pace::as_string_view(co_await read_exact(sink, 12)) == "before!after");
                 std::array<std::byte, 1> byte{};
                 CHECK(co_await sink.read_some(byte) == 0);
                 CHECK((co_await std::move(forwarding)).a_to_b == 12);
@@ -2003,9 +2012,9 @@ TEST_CASE("pre-connect hooks can suppress immediate completion packets")
         co_await client.connect(listener.local_endpoint(), std::move(options));
         auto server = co_await listener.accept();
         co_await pace::write(client, "ping");
-        CHECK(co_await server.read_exact(4) == "ping");
+        CHECK(pace::as_string_view(co_await server.read_exact(4)) == "ping");
         co_await pace::write(server, "pong");
-        CHECK(co_await client.read_exact(4) == "pong");
+        CHECK(pace::as_string_view(co_await client.read_exact(4)) == "pong");
     };
     pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
 }

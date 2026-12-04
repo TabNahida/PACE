@@ -713,7 +713,7 @@ pace::task<void> interop_server(Listener& listener)
     // FIN can travel in a separate packet. Keep the server alive until the client has
     // observed the end of the response, even if its payload was acknowledged first.
     auto receipt = co_await connection.accept_stream();
-    require((co_await pace::read_exact(receipt, 2)) == "ok", "missing cross-backend receipt");
+    require(pace::as_string_view(co_await pace::read_exact(receipt, 2)) == "ok", "missing cross-backend receipt");
     co_await receipt.write_all(pace::as_bytes("ok"));
     co_await receipt.drain();
     listener.context().stop();
@@ -737,7 +737,7 @@ pace::task<void> interop_client(pace::quic::connection& connection, pace::udp::e
     require(co_await read_to_end(stream) == message, "cross-backend response mismatch");
     auto receipt = co_await connection.open_stream();
     co_await receipt.write_all(pace::as_bytes("ok"));
-    require((co_await pace::read_exact(receipt, 2)) == "ok", "cross-backend receipt mismatch");
+    require(pace::as_string_view(co_await pace::read_exact(receipt, 2)) == "ok", "cross-backend receipt mismatch");
     // Allow the delayed final ACK to leave before stopping the UDP reactor.
     co_await connection.context().sleep_for(100ms);
     connection.context().stop();
@@ -877,8 +877,8 @@ int run_netns_peer(int argc, char** argv)
                 for (auto expected : {"first", "after"})
                 {
                     auto data = co_await pace::read_exact(stream, 5);
-                    require(data == expected, "netns stream payload");
-                    co_await stream.write_all(pace::as_bytes(data));
+                    require(pace::as_string_view(data) == expected, "netns stream payload");
+                    co_await stream.write_all(data);
                 }
                 co_await stream.drain();
             }
@@ -888,7 +888,7 @@ int run_netns_peer(int argc, char** argv)
                 co_await client.connect({"192.0.2.2", 4433}, "localhost");
                 auto stream = co_await client.open_stream();
                 co_await stream.write_all(pace::as_bytes("first"));
-                require((co_await pace::read_exact(stream, 5)) == "first", "primary route echo");
+                require(pace::as_string_view(co_await pace::read_exact(stream, 5)) == "first", "primary route echo");
                 const auto id = co_await client.add_path(
                     {"198.51.100.1", 0},
                     {"198.51.100.2", 4433},
@@ -899,7 +899,7 @@ int run_netns_peer(int argc, char** argv)
                 std::string signal;
                 require(std::getline(std::cin, signal) && signal == "down", "expected primary interface down");
                 co_await stream.write_all(pace::as_bytes("after"));
-                require((co_await pace::read_exact(stream, 5)) == "after", "surviving route echo");
+                require(pace::as_string_view(co_await pace::read_exact(stream, 5)) == "after", "surviving route echo");
                 require(client.validated_paths() == std::vector<std::uint32_t>{1}, "failed route retired");
                 co_await stream.drain();
                 // Keep the socket live until the peer has seen the ACK for its reply.
@@ -940,8 +940,8 @@ TEST_CASE("QUIC relay forwards binary data and FIN between independent UDP conne
             require(bool(incoming), "QUIC stream accept result");
             auto left = std::move(incoming).value();
             auto right = co_await egress.accept_stream();
-            require((co_await pace::read_exact(left, 1)) == "A", "QUIC ingress setup");
-            require((co_await pace::read_exact(right, 1)) == "B", "QUIC egress setup");
+            require(pace::as_string_view(co_await pace::read_exact(left, 1)) == "A", "QUIC ingress setup");
+            require(pace::as_string_view(co_await pace::read_exact(right, 1)) == "B", "QUIC egress setup");
             co_await pace::test::relay_exchange(left, right, client, server);
         }
     );
@@ -973,14 +973,14 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
     auto key = load("localhost-key.pem");
     sc.identity = std::make_shared<pace::crypto::credentials>(
         pace::crypto::certificates_from_pem(load("localhost.pem")),
-        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(key.data()), key.size())
     );
     auto trust = std::make_shared<pace::crypto::trust_store>(false);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
     cc.trust = trust;
     sc.alpn = cc.alpn = {"pace-test"};
     sc.tickets = std::make_shared<pace::tls::ticket_keys>();
-    sc.decryption_keys = {std::make_shared<pace::tls::ech_key>(17, "public.example", 64, std::array<uint8_t, 32>{})};
+    sc.decryption_keys = {std::make_shared<pace::tls::ech_key>(17, "public.example", 64, std::array<std::byte, 32>{})};
     cc.ech_configs = pace::tls::ech_config_list(sc.decryption_keys);
     sc.max_early_data = cc.max_early_data = 2048;
     std::shared_ptr<const pace::tls::session_ticket> ticket;
@@ -1003,7 +1003,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
             require(conn.ech_accepted(), "server did not accept ECH");
             auto stream = co_await conn.accept_stream();
             auto request = co_await pace::read_exact(stream, 4);
-            require(request == "ping", "QUIC request corrupted");
+            require(pace::as_string_view(request) == "ping", "QUIC request corrupted");
             std::array<std::byte, 1> extra;
             require(co_await stream.read_some(extra) == 0, "duplicate QUIC request bytes");
             early.push_back(stream.received_early_data());
@@ -1019,9 +1019,10 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
         {
             cc.resume = ticket;
             pace::quic::connection conn(io, cc);
-            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", "ping", 4s);
+            auto stream =
+                co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes("ping"), 4s);
             stream.finish_write();
-            require(co_await pace::read_exact(stream, 4) == "pong", "QUIC response");
+            require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "pong", "QUIC response");
             require(conn.ech_accepted() && conn.resumed() == (i != 0), "QUIC ECH or resumption state");
             require(conn.early_data_accepted() == (i == 1), "QUIC early-data state");
             require(static_cast<bool>(ticket), "QUIC ticket missing");
@@ -1046,7 +1047,7 @@ TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TL
     auto key = load("localhost-key.pem");
     sc.identity = std::make_shared<pace::crypto::credentials>(
         pace::crypto::certificates_from_pem(load("localhost.pem")),
-        pace::crypto::bytes(reinterpret_cast<const uint8_t*>(key.data()), key.size())
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(key.data()), key.size())
     );
     auto trust = std::make_shared<pace::crypto::trust_store>(false);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
@@ -1076,7 +1077,10 @@ TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TL
         {
             auto conn = co_await listener.accept(4s);
             auto stream = co_await conn.accept_stream();
-            require(co_await pace::read_exact(stream, request.size()) == request, "QUIC request corrupted");
+            require(
+                pace::as_string_view(co_await pace::read_exact(stream, request.size())) == request,
+                "QUIC request corrupted"
+            );
             early.push_back(stream.received_early_data());
             co_await stream.write_all(pace::as_bytes("done"));
             stream.finish_write();
@@ -1090,9 +1094,10 @@ TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TL
         {
             cc.resume = ticket;
             pace::quic::connection conn(io, cc);
-            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", request, 4s);
+            auto stream =
+                co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes(request), 4s);
             stream.finish_write();
-            require(co_await pace::read_exact(stream, 4) == "done", "QUIC response");
+            require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "done", "QUIC response");
             require(conn.early_data_accepted() == (i == 1), "QUIC early-data state");
             require(static_cast<bool>(ticket), "QUIC ticket missing");
             co_await read.send(i);
@@ -1117,7 +1122,7 @@ TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic l
     pace::tls::config sc, cc;
     sc.identity = std::make_shared<pace::crypto::credentials>(
         chain,
-        pace::crypto::bytes(reinterpret_cast<const std::uint8_t*>(pem.data()), pem.size())
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(pem.data()), pem.size())
     );
     cc.alpn = sc.alpn = {"pace-test"};
     auto trust = std::make_shared<pace::crypto::trust_store>(false);
@@ -1128,7 +1133,7 @@ TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic l
         if (pinned)
         {
             auto digest = pace::crypto::public_key_digest(chain.front());
-            std::array<std::uint8_t, 32> pin{};
+            std::array<std::byte, 32> pin{};
             std::ranges::copy(digest, pin.begin());
             cc.spki_pin = pin;
         }

@@ -1,5 +1,6 @@
 #include "crypto/modp.hpp"
 
+#include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
 #include "crypto/vendor/bearssl/modpow.h"
@@ -8,6 +9,10 @@
 
 namespace pace::crypto
 {
+using detail::buffer;
+using detail::bytes;
+using detail::raw;
+
 namespace
 {
 constexpr int modulus_bits = 2048;
@@ -18,8 +23,8 @@ using limbs = std::array<std::uint32_t, 1 + limb_count>;
 
 limbs public_limbs(const BIGNUM* number)
 {
-    std::array<std::uint8_t, modulus_bytes> encoded{};
-    openssl::check(BN_bn2binpad(number, encoded.data(), modulus_bytes) == modulus_bytes);
+    std::array<std::byte, modulus_bytes> encoded{};
+    openssl::check(BN_bn2binpad(number, raw(encoded.data()), modulus_bytes) == modulus_bytes);
 
     limbs result{};
     result.front() = (modulus_bits / limb_bits) * 32 + modulus_bits % limb_bits;
@@ -28,7 +33,7 @@ limbs public_limbs(const BIGNUM* number)
     std::size_t word = 1;
     for (const auto byte : std::views::reverse(encoded))
     {
-        accumulator |= std::uint64_t{byte} << bits;
+        accumulator |= std::to_integer<std::uint64_t>(byte) << bits;
         bits += 8;
         if (bits >= limb_bits)
         {
@@ -53,13 +58,13 @@ secret_buffer modp2048_power(const BIGNUM* base, bytes exponent, const BIGNUM* p
 
     // Only public values enter BIGNUM. The secret result keeps all limbs through export.
     std::array<limbs, 3> scratch{};
-    const cleanse guard({reinterpret_cast<std::uint8_t*>(scratch.data()), sizeof(scratch)});
+    const cleanse guard({reinterpret_cast<std::byte*>(scratch.data()), sizeof(scratch)});
     auto& [result, t1, t2] = scratch;
     // p ends in all ones: -1/p modulo 2^31 is 1.
     pace_vendor_i31_modpow(
         result.data(),
         input.data(),
-        exponent.data(),
+        raw(exponent.data()),
         exponent.size(),
         modulus.data(),
         1,
@@ -67,7 +72,7 @@ secret_buffer modp2048_power(const BIGNUM* base, bytes exponent, const BIGNUM* p
         t2.data()
     );
     secret_buffer output(modulus_bytes);
-    pace_vendor_i31_encode(output.data(), output.size(), result.data());
+    pace_vendor_i31_encode(raw(output.data()), output.size(), result.data());
     return output;
 }
 } // namespace pace::crypto

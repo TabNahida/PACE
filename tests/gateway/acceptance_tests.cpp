@@ -192,7 +192,10 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                     );
                     constexpr std::string_view expected = "one HTTP/1.1 /a?x=y";
                     require((co_await head_from(private_request)).starts_with("HTTP/1.1 200"), "HTTP/1 matrix status");
-                    require(co_await read_exact(private_request, expected.size()) == expected, "HTTP/1 matrix body");
+                    require(
+                        pace::as_string_view(co_await read_exact(private_request, expected.size())) == expected,
+                        "HTTP/1 matrix body"
+                    );
                     co_await check_matrix_response(co_await client.send(get("/", "two.example")), "second host");
 #ifdef PACE_HAS_HTTP2
                     co_await check_matrix_response(
@@ -458,10 +461,10 @@ task<tcp::stream> proxy_prefixed(tcp::listener& edge)
     const header metadata{
         .source = tcp::endpoint{"127.0.0.1", 45678},
         .destination = edge.local_endpoint(),
-        .tlvs = {{0xea, "edge"}}
+        .tlvs = {{0xea, {pace::as_bytes("edge").begin(), pace::as_bytes("edge").end()}}}
     };
     const auto wire = encode(metadata);
-    co_await socket.write_all(pace::as_bytes(wire));
+    co_await socket.write_all(wire);
     co_return socket;
 }
 
@@ -576,7 +579,10 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                             "PROXY v2 did not reach the SOCKS CONNECT origin"
                         );
                         co_await pace::write(accepted, "socks");
-                        require(co_await pace::read_exact(connect.transport, 5) == "socks", "shared SOCKS5 CONNECT");
+                        require(
+                            pace::as_string_view(co_await pace::read_exact(connect.transport, 5)) == "socks",
+                            "shared SOCKS5 CONNECT"
+                        );
 
                         stage = "SOCKS BIND";
                         auto bound = co_await bind_socks(edge, proxy::command::bind, {"127.0.0.1", 0});
@@ -584,7 +590,10 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         const auto binding = co_await proxy::receive_reply(bound.transport);
                         require(binding.port == incoming.local_endpoint().port, "shared SOCKS5 BIND accepted endpoint");
                         co_await pace::write(incoming, "bind");
-                        require(co_await pace::read_exact(bound.transport, 4) == "bind", "shared SOCKS5 BIND relay");
+                        require(
+                            pace::as_string_view(co_await pace::read_exact(bound.transport, 4)) == "bind",
+                            "shared SOCKS5 BIND relay"
+                        );
 
                         stage = "SOCKS UDP";
                         auto association = co_await proxy::udp_association::attach(
@@ -593,11 +602,11 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                         const proxy::address target{"127.0.0.1", peer.local_endpoint().port};
                         (void)co_await association.send_to(pace::as_bytes("query"), target);
                         const auto datagram = co_await peer.receive();
-                        require(datagram.data == "query", "shared SOCKS5 UDP request");
-                        co_await peer.send("reply", datagram.sender);
+                        require(pace::as_string_view(datagram.data) == "query", "shared SOCKS5 UDP request");
+                        co_await peer.send(pace::as_bytes("reply"), datagram.sender);
                         const auto answer = co_await association.receive_from();
                         require(
-                            answer.data == "reply" && seen[1] && seen[2] && seen[3],
+                            pace::as_string_view(answer.data) == "reply" && seen[1] && seen[2] && seen[3],
                             "shared SOCKS5 commands bypassed the access policy"
                         );
 
@@ -738,7 +747,7 @@ tls::config native_server(const std::string& name)
     result.alpn = {"http/1.1"};
     result.identity = std::make_shared<crypto::credentials>(
         crypto::certificates_from_pem(fixture(name + ".pem")),
-        crypto::bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
+        pace::as_bytes(key)
     );
     return result;
 }
@@ -775,7 +784,7 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
             tcp::listener edge(io, {"127.0.0.1", 0}), first(io, {"127.0.0.1", 0}), outer(io, {"127.0.0.1", 0});
             const tcp::listen_options trusted{.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1"}}};
             tcp::listener second(io, {"127.0.0.1", 0}, trusted);
-            std::array<std::uint8_t, 32> key{}, stale_key{};
+            std::array<std::byte, 32> key{}, stale_key{};
             crypto::random_bytes(key);
             crypto::random_bytes(stale_key);
             const tls::ech_keys keys{std::make_shared<tls::ech_key>(7, "a.example", 64, key)};
@@ -857,7 +866,7 @@ task<void> exchange_tunnel(Stream& stream)
 {
     co_await pace::write(stream, "ping");
     co_await stream.shutdown_write();
-    require(co_await pace::read_exact(stream, 4) == "ping", "CONNECT round trip");
+    require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "ping", "CONNECT round trip");
     std::array<std::byte, 1> byte{};
     require(co_await stream.read_some(byte) == 0, "CONNECT half-close");
 }
@@ -869,7 +878,7 @@ task<std::string> head_from(Stream& stream)
     while (!response.ends_with("\r\n\r\n"))
     {
         require(response.size() < 4096, "CONNECT response headers exceed fixture limit");
-        response += co_await read_exact(stream, 1);
+        response += pace::as_string_view(co_await read_exact(stream, 1));
     }
     co_return response;
 }
@@ -969,7 +978,7 @@ TEST_CASE("Kerberos authenticates SOCKS5 CONNECT on the shared gateway port")
                     auto peer = co_await origin.accept();
                     co_await pace::write(peer, "gss");
                     require(
-                        co_await pace::read_exact(client.transport, 3) == "gss" && authenticated,
+                        pace::as_string_view(co_await pace::read_exact(client.transport, 3)) == "gss" && authenticated,
                         "GSS-API CONNECT passed without the expected principal"
                     );
                     h::connection_client http(co_await tcp::connect(endpoint));
@@ -1045,7 +1054,7 @@ TEST_CASE("Gateway falls back to HTTP/1 Upgrade when the upstream omits extended
                             auto probe = co_await origin.accept();
                             constexpr std::string_view preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
                             require(
-                                co_await probe.read_exact(preface.size()) == preface,
+                                pace::as_string_view(co_await probe.read_exact(preface.size())) == preface,
                                 "upstream did not start HTTP/2"
                             );
                             // Empty SETTINGS does not offer extended CONNECT.
@@ -1180,7 +1189,7 @@ task<unsigned> read_h2_request(tcp::stream& origin)
         {
             (void)co_await origin.read_exact(size);
         }
-        if (frame[3] == 1)
+        if (frame[3] == std::byte{1})
         {
             co_return static_cast<unsigned char>(frame.back());
         }
@@ -1195,7 +1204,10 @@ task<void> stopped_upload(Stream& downstream)
     const auto metadata = co_await head_from(downstream);
     require(metadata.starts_with("HTTP/1.1 413"), "expected upstream 413");
     constexpr std::string_view expected = "4\r\nstop\r\n0\r\nx-end: done\r\n\r\n";
-    require(co_await read_exact(downstream, expected.size()) == expected, "incomplete early response");
+    require(
+        pace::as_string_view(co_await read_exact(downstream, expected.size())) == expected,
+        "incomplete early response"
+    );
     std::array<std::byte, 1> byte{};
     require(co_await downstream.read_some(byte) == 0, "connection with unread input remained open");
 }
@@ -1722,7 +1734,7 @@ TEST_CASE("Gateway times out a silent outer-name ECH backend")
         [](io_context& io) -> task<void>
         {
             tcp::listener edge(io, {"127.0.0.1", 0}), outer(io, {"127.0.0.1", 0});
-            std::array<std::uint8_t, 32> key{};
+            std::array<std::byte, 32> key{};
             crypto::random_bytes(key);
             h::ech_frontend_options ech{
                 {std::make_shared<tls::ech_key>(7, "localhost", 64, key)},

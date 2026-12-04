@@ -1,4 +1,4 @@
-<!-- source-hash: de6633a8fd42 -->
+<!-- source-hash: 44aa5a709490 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -112,7 +112,9 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 
 流服务端的 `on_client_hello` 在本 reactor 上处理线上收到的首个 ClientHello，每条连接只调用一次，
 且在发送任何 TLS 数据之前执行。`client_hello` 按线上顺序提供原始握手帧、SNI、ALPN、版本、
-密码套件和 key share 的借用视图。回调抛出异常时拒绝握手。
+密码套件和 key share 的借用视图。二进制字段（`raw_message`、`session_id` 以及每个 key share 的 `key_exchange`）为
+`std::span<const std::byte>`；SNI 和 ALPN 名称为 `std::string_view`。`parse_client_hello(message)` 解析以
+`std::span<const std::byte>` 给出的完整握手帧。回调抛出异常时拒绝握手。
 
 | `client_hello_action` | 行为 |
 |:--|:--|
@@ -121,8 +123,8 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 | `reject()` | 发送致命握手告警 |
 | `handoff()` | 暂停握手，供 `handshake_with_handoff<Transport>()` 接管，此时尚未发送 TLS 数据 |
 
-接管结果包含原始传输流和此前读取的全部字节，包括构造参数中传入的前缀。
-在另一条流上继续 TLS 握手时，将该字符串作为 `pre_read` 传入。
+接管结果包含原始传输流和一个 `std::vector<std::byte>`，其中是此前读取的全部字节，包括构造参数中传入的前缀。
+在另一条流上继续 TLS 握手时，将这些字节作为 `pre_read` 传入。
 应用自行借用传输并检查 ClientHello 时，可使用 `inspect_client_hello`。
 
 ### 浏览器 ClientHello 指纹
@@ -234,16 +236,16 @@ transcript 并发送之前运行。HelloRetryRequest 之后会带着新的 key s
 `version = tls12` 的配置在创建客户端时抛出 `std::invalid_argument`。`client_hello_builder` 在调用期间有效：
 
 ```cpp
-std::span<const std::uint8_t, 32> random() const noexcept;
-std::span<const std::uint8_t> session_id() const noexcept;
-std::span<std::uint8_t, 32> mutable_random();      // not after a HelloRetryRequest
-std::span<std::uint8_t> mutable_session_id();      // not after a HelloRetryRequest
+std::span<const std::byte, 32> random() const noexcept;
+std::span<const std::byte> session_id() const noexcept;
+std::span<std::byte, 32> mutable_random();         // not after a HelloRetryRequest
+std::span<std::byte> mutable_session_id();         // not after a HelloRetryRequest
 void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
 bool hello_retry() const noexcept;
 std::vector<crypto::group> key_share_groups() const;
-crypto::buffer key_share(crypto::group named_group) const;
+std::vector<std::byte> key_share(crypto::group named_group) const;
 crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
-crypto::buffer serialized_without_session_id() const;
+std::vector<std::byte> serialized_without_session_id() const;
 ```
 
 对 random 和会话 ID 的修改会进入 transcript 和发出的消息。RFC 8446 要求 HelloRetryRequest 之后的第二个
@@ -270,13 +272,13 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
     if (hello.hello_retry()) {
         return; // the token stays bound to the first ClientHello, whose session ID is repeated
     }
-    constexpr std::array<std::uint8_t, 7> info{'R', 'E', 'A', 'L', 'I', 'T', 'Y'};
+    const auto info = pace::as_bytes("REALITY");
     auto own = hello.ephemeral_private_key(group::x25519);
-    auto shared = x25519_shared(std::span<const std::uint8_t, 32>(own.data(), 32), server_public);
+    auto shared = x25519_shared(std::span<const std::byte, 32>(own.data(), 32), server_public);
     auto key = hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, hello.random().first(20), shared), info, 32);
     hello.resize_session_id(32);
     auto aad = hello.serialized_without_session_id();
-    buffer packet = token_bytes(); // 16 bytes, followed by room for the tag
+    std::vector<std::byte> packet = token_bytes(); // 16 bytes, followed by room for the tag
     packet.resize(32);
     aead(cipher::aes_256_gcm, direction::encrypt, key).seal(hello.random().last<12>(), aad, packet);
     std::ranges::copy(packet, hello.mutable_session_id().begin());
@@ -312,7 +314,7 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 
 ### 自定义传输层
 
-构造时可传入任意自有的 `byte_stream`。`pre_read` 是已从该传输读取的 TLS 记录字节。
+构造时可传入任意自有的 `byte_stream`。`pre_read`（`std::span<const std::byte>`，构造时复制）是已从该传输读取的 TLS 记录字节。
 要求串行 I/O 的适配器可声明 `supports_concurrent_io() const noexcept` 并返回 false。
 自定义传输可提供 `shutdown(std::chrono::milliseconds)`，在 TLS 关闭后执行清理。
 使用全双工传输时，`pace::relay` 转发两个方向的数据及 TLS 半关闭。
@@ -332,7 +334,7 @@ XTLS Vision 等代理协议先交换 TLS 记录，收到切换命令后在同一
 
 ```cpp
 co_await pace::write(secure, switch_command); // write_all 完成时已交给传输层
-std::optional<pace::crypto::buffer> record;
+std::optional<std::vector<std::byte>> record;
 while ((record = co_await secure.read_record()) && !is_switch(*record))
 {
     handle(*record);
@@ -345,10 +347,11 @@ auto [socket, unread] = co_await secure.detach();
 ```cpp
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
 task<stream> accept(tcp::stream transport, const config& configuration);
-task<std::string> async_exchange(tcp::endpoint peer, std::string expected_name, std::string request,
-                                 std::size_t reply_size, client_options options = {});
-std::string exchange(tcp::endpoint peer, std::string expected_name, std::string request,
-                     std::size_t reply_size, client_options options = {});
+task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expected_name,
+                                            std::span<const std::byte> request, std::size_t reply_size,
+                                            client_options options = {});
+std::vector<std::byte> exchange(tcp::endpoint peer, std::string expected_name, std::span<const std::byte> request,
+                                std::size_t reply_size, client_options options = {});
 ```
 
 `connect` 在当前运行的上下文上验证 `expected_name`，可用 `{.tls = &configuration}` 传入自定义设置。

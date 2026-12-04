@@ -97,7 +97,7 @@ struct ech_connection
         {
             auto header = proxy_protocol::forward(*version, peer, local, proxy_header.get());
             const auto encoded = proxy_protocol::encode(header);
-            co_await upstream.write_all(pace::as_bytes(encoded));
+            co_await upstream.write_all(encoded);
         }
         co_return upstream;
     }
@@ -148,7 +148,7 @@ struct gateway_dispatch
             ech.keys,
             std::move(route),
             ech.relay,
-            crypto::buffer(prefix.begin(), prefix.end()),
+            std::vector<std::byte>(pace::as_bytes(prefix).begin(), pace::as_bytes(prefix).end()),
             expires
         );
     }
@@ -195,7 +195,7 @@ struct gateway_dispatch
         }
         if (options.tls)
         {
-            tls::stream secure(std::move(stream), *options.tls, prefix);
+            tls::stream secure(std::move(stream), *options.tls, pace::as_bytes(prefix));
             co_await handshake(secure, expires);
             co_await serve_secure_http(std::move(secure), expires);
         }
@@ -214,14 +214,14 @@ struct gateway_dispatch
             // The first read finishes the trusted PROXY header before returning application bytes.
             if (prefix.empty())
             {
-                prefix = co_await with_deadline(expires, stream.read_exact(1));
+                prefix = std::string(as_string_view(co_await with_deadline(expires, stream.read_exact(1))));
             }
             auto protocol = net::classify_edge_protocol(prefix);
 #ifdef PACE_HAS_HTTP2
             while (protocol == net::edge_protocol::incomplete)
             {
                 auto next = co_await with_deadline(expires, stream.read_exact(1));
-                prefix += next;
+                prefix += as_string_view(next);
                 protocol = net::classify_edge_protocol(prefix);
             }
             if (protocol == net::edge_protocol::http2)

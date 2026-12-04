@@ -21,8 +21,8 @@ public:
     /// Sends one datagram or returns false when it is dropped locally.
     /// Throws std::length_error when bytes exceed max_payload_size().
     task<bool> send(std::span<const std::byte> bytes);
-    /// An engaged empty string represents an empty datagram. Nullopt marks end of stream.
-    task<std::optional<std::string>> receive();
+    /// An engaged empty vector represents an empty datagram. Nullopt marks end of stream.
+    task<std::optional<std::vector<std::byte>>> receive();
     /// The limit can change when the underlying QUIC path changes.
     [[nodiscard]] std::size_t max_payload_size() const;
     [[nodiscard]] bool uses_quic_datagrams() const;

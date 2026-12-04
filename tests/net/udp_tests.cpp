@@ -25,23 +25,23 @@ pace::task<void> owned_packets(pace::io_context& io)
 {
     auto receiver = pace::udp::bind({"127.0.0.1", 0});
     auto sender = pace::udp::open({.context = &io});
-    auto pending = sender.send(std::string("a\0b", 3), receiver.local_endpoint());
+    auto pending = sender.send(pace::as_bytes(std::string("a\0b", 3)), receiver.local_endpoint());
     co_await io.yield();
     require((co_await std::move(pending)) == 3, "owned UDP lazy send");
     auto packet = co_await receiver.receive(3);
     require(
-        packet.data == std::string("a\0b", 3) && !packet.truncated
+        pace::as_string_view(packet.data) == std::string_view("a\0b", 3) && !packet.truncated
             && packet.sender.port == sender.local_endpoint().port,
         "owned UDP packet/source"
     );
-    co_await receiver.send("reply", packet.sender);
-    require((co_await sender.receive()).data == "reply", "owned UDP reply");
-    co_await sender.send("", receiver.local_endpoint());
+    co_await receiver.send(pace::as_bytes("reply"), packet.sender);
+    require(pace::as_string_view((co_await sender.receive()).data) == "reply", "owned UDP reply");
+    co_await sender.send(pace::as_bytes(""), receiver.local_endpoint());
     auto empty = co_await receiver.receive();
     require(empty.data.empty() && !empty.truncated, "empty UDP packet is not EOF");
-    co_await sender.send("123456", receiver.local_endpoint());
+    co_await sender.send(pace::as_bytes("123456"), receiver.local_endpoint());
     auto cut = co_await receiver.receive(3);
-    require(cut.data == "123" && cut.truncated, "owned UDP truncation flag");
+    require(pace::as_string_view(cut.data) == "123" && cut.truncated, "owned UDP truncation flag");
     for (auto capacity : {std::size_t{0}, std::size_t{65537}})
     {
         bool rejected = false;
@@ -72,7 +72,7 @@ pace::task<void> owned_packets(pace::io_context& io)
 pace::task<void> exchange_replies(std::shared_ptr<pace::udp::socket> peer)
 {
     auto request = co_await peer->receive(16);
-    require(request.data == "request", "UDP exchange request");
+    require(pace::as_string_view(request.data) == "request", "UDP exchange request");
     auto other = pace::udp::bind(peer->context(), {"127.0.0.1", 0});
     co_await other.send_to(pace::as_bytes("unrelated"), request.sender);
     co_await peer->send_to(pace::as_bytes("reply"), request.sender);
@@ -83,9 +83,10 @@ pace::task<void> exchange_filtered(pace::io_context& io)
     auto peer = std::make_shared<pace::udp::socket>(io, pace::udp::endpoint{"127.0.0.1", 0});
     const auto endpoint = peer->local_endpoint();
     io.spawn(exchange_replies(peer));
-    auto reply = co_await pace::udp::async_exchange(endpoint, "request", {.context = &io, .max_reply_size = 3});
+    auto reply =
+        co_await pace::udp::async_exchange(endpoint, pace::as_bytes("request"), {.context = &io, .max_reply_size = 3});
     require(
-        reply.data == "rep" && reply.truncated && reply.sender.port == endpoint.port,
+        pace::as_string_view(reply.data) == "rep" && reply.truncated && reply.sender.port == endpoint.port,
         "UDP exchange must preserve source filtering and truncation"
     );
     io.stop();
@@ -201,12 +202,12 @@ pace::task<void> batched_datagrams(pace::io_context& io)
         read += co_await receiver.receive_batch(std::span(slots).subspan(read));
     }
     require(
-        slots[0].result.size == 4 && slots[0].result.truncated && pace::as_text(storage[0]) == "firs",
+        slots[0].result.size == 4 && slots[0].result.truncated && pace::as_string_view(storage[0]) == "firs",
         "batch truncation"
     );
     require(slots[1].result.size == 0 && !slots[1].result.truncated, "empty batch datagram");
     require(
-        slots[2].result.sender.port == sender.local_endpoint().port && pace::as_text(storage[2]) == "last",
+        slots[2].result.sender.port == sender.local_endpoint().port && pace::as_string_view(storage[2]) == "last",
         "batch order"
     );
     io.stop();
@@ -240,9 +241,9 @@ pace::task<void> segmented_datagrams(pace::io_context& io)
             require(result.size <= 4, "unsplit GSO payload");
             ++datagrams;
         }
-        payload += pace::as_text(std::span(storage).first(result.size));
+        payload += pace::as_string_view(std::span(storage).first(result.size));
     }
-    require(datagrams == 3 && payload == pace::as_text(bytes), "UDP segment boundaries and payload");
+    require(datagrams == 3 && payload == pace::as_string_view(bytes), "UDP segment boundaries and payload");
     io.stop();
 }
 #endif

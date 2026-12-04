@@ -271,6 +271,8 @@ writer from changing it; if it shrinks, `read` returns zero early and the connec
 task<void> serve_connection(tcp::stream stream, handler handle, limits bounds = {});
 task<void> serve_connection(tcp::stream stream, handler handle, server_options options);
 task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options = {});
+task<void> serve_connection(tcp::stream stream, server_handler handle, server_options options,
+                            std::span<const std::byte> pre_read);
 // With PACE_HAS_TLS:
 task<void> serve_connection(tls::stream stream, handler handle, limits bounds = {});
 task<void> serve_connection(tls::stream stream, handler handle, server_options options);
@@ -400,4 +402,4 @@ The peer and local addresses are empty when its transport has no TCP endpoints. 
 
 ## Proxy connections
 
-A shared SOCKS5 listener can pass its accepted socket and the consumed prefix to `http::serve_connection(socket, handler, options, prefix)`. The HTTP parser reads that prefix before reading the socket. [Proxy options](../proxy/README.md)
+A shared SOCKS5 listener can pass its accepted socket and the consumed prefix to `http::serve_connection(socket, handler, options, prefix)`. The prefix is a `std::span<const std::byte>` that the call copies before returning. The HTTP parser reads that prefix before reading the socket. [Proxy options](../proxy/README.md)

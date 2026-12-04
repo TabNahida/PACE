@@ -34,7 +34,7 @@ task<std::string> framed_exchange(tls_stream& stream, const std::string& questio
     {
         wire::malformed();
     }
-    co_return co_await pace::read_exact(stream, size);
+    co_return std::string(as_string_view(co_await pace::read_exact(stream, size)));
 }
 
 task<tls_stream> handshake(const tcp::endpoint& peer, const tls::config& config, std::string name)

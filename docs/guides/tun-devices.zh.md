@@ -1,4 +1,4 @@
-<!-- source-hash: d5fb661cd7df -->
+<!-- source-hash: 126326fba5b1 -->
 # TUN 设备
 
 [English](tun-devices.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -24,11 +24,11 @@ TUN 设备把完整的 IP 数据包交给程序：内核路由进这个接口的
 #include <unistd.h>
 
 // 返回写入 `packet` 的应答长度；0 表示不应答。
-std::size_t handle_packet(std::span<unsigned char> packet, std::size_t size);
+std::size_t handle_packet(std::span<std::byte> packet, std::size_t size);
 
 pace::task<void> packet_loop(pace::io_context& io, int device)
 {
-    std::array<unsigned char, 65536> packet{};
+    std::array<std::byte, 65536> packet{};
     for (;;)
     {
         co_await io.wait_readable(device);

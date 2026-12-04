@@ -1,5 +1,6 @@
 #include <pace/tls/fingerprint.hpp>
 #include <pace/tls/session.hpp>
+#include "crypto/hex.hpp"
 #include "support/pace_test.hpp"
 #include "tls/handshake_fields.hpp"
 
@@ -20,6 +21,8 @@
 namespace
 {
 using namespace pace::crypto;
+using bytes = std::span<const std::byte>;
+using buffer = std::vector<std::byte>;
 using namespace pace::tls;
 
 std::string fixture(const char* name)
@@ -96,7 +99,7 @@ std::shared_ptr<const credentials> server_identity()
         auto key = fixture("localhost-key.pem");
         return std::make_shared<const credentials>(
             certificates_from_pem(fixture("localhost.pem")),
-            bytes(reinterpret_cast<const std::uint8_t*>(key.data()), key.size())
+            bytes(reinterpret_cast<const std::byte*>(key.data()), key.size())
         );
     }();
     return identity;
@@ -111,7 +114,9 @@ config server_config()
 
 std::uint16_t u16(bytes data, std::size_t at)
 {
-    return static_cast<std::uint16_t>((data[at] << 8) | data[at + 1]);
+    return static_cast<std::uint16_t>(
+        (std::to_integer<unsigned>(data[at]) << 8) | std::to_integer<unsigned>(data[at + 1])
+    );
 }
 
 bool grease_value(std::uint16_t value)
@@ -146,23 +151,23 @@ struct hello_fields
 hello_fields parse(bytes message)
 {
     REQUIRE(message.size() > 4 + 2 + 32 + 1);
-    REQUIRE(message[0] == 1);
+    REQUIRE(message[0] == std::byte{1});
     hello_fields hello;
     std::size_t at = 4 + 2;
     hello.random.assign(message.begin() + 6, message.begin() + 38);
     at += 32;
     hello.session_id.assign(
         message.begin() + static_cast<std::ptrdiff_t>(at + 1),
-        message.begin() + static_cast<std::ptrdiff_t>(at + 1 + message[at])
+        message.begin() + static_cast<std::ptrdiff_t>(at + 1 + pace::test::octet(message[at]))
     );
-    at += 1 + message[at];
+    at += 1 + pace::test::octet(message[at]);
     const auto suites = u16(message, at);
     for (std::size_t i = 0; i < suites; i += 2)
     {
         hello.ciphers.push_back(u16(message, at + 2 + i));
     }
     at += 2 + suites;
-    at += 1 + message[at];
+    at += 1 + pace::test::octet(message[at]);
     const auto end = at + 2 + u16(message, at);
     REQUIRE(end == message.size());
     for (at += 2; at < end;)
@@ -199,7 +204,7 @@ std::string hex(std::uint16_t value)
 
 std::string truncated_sha256(const std::string& text)
 {
-    const auto hash = digest(hash::sha256, bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+    const auto hash = digest(hash::sha256, bytes(reinterpret_cast<const std::byte*>(text.data()), text.size()));
     std::string result;
     for (std::size_t i = 0; i < 6; ++i)
     {
@@ -241,7 +246,7 @@ std::string ja4(const hello_fields& hello)
     std::string alpn = "00";
     if (const auto* protocols = hello.find(16))
     {
-        const std::string first(protocols->begin() + 3, protocols->begin() + 3 + (*protocols)[2]);
+        const auto first = pace::test::text(std::span(*protocols).subspan(3, pace::test::octet((*protocols)[2])));
         alpn = {first.front(), first.back()};
     }
     std::vector<std::uint16_t> types;
@@ -295,7 +300,7 @@ bool connect(session& client, session& server)
 
 void exchange_records(session& client, session& server)
 {
-    const buffer ping{1, 2, 3};
+    const auto ping = pace::test::bytes_of(1, 2, 3);
     CHECK(server.receive(client.write(ping)).application == ping);
     CHECK(client.receive(server.write(ping)).application == ping);
 }
@@ -341,10 +346,10 @@ std::vector<std::uint16_t> template_types(const client_hello_template& layout)
     return result;
 }
 
-std::span<const std::uint8_t, 32> key32(const secret_buffer& key)
+std::span<const std::byte, 32> key32(const secret_buffer& key)
 {
     REQUIRE(key.size() == 32);
-    return std::span<const std::uint8_t, 32>(key.data(), 32);
+    return std::span<const std::byte, 32>(key.data(), 32);
 }
 
 // REALITY-style client authentication: a token sealed into the session ID under a key from
@@ -352,13 +357,13 @@ std::span<const std::uint8_t, 32> key32(const secret_buffer& key)
 secret_buffer reality_key(const secret_buffer& shared, bytes random)
 {
     auto prk = hkdf_extract(hash::sha256, random.first(20), shared);
-    return hkdf_expand(hash::sha256, prk, bytes(reinterpret_cast<const std::uint8_t*>("REALITY"), 7), 32);
+    return hkdf_expand(hash::sha256, prk, bytes(reinterpret_cast<const std::byte*>("REALITY"), 7), 32);
 }
 
 void seal_token(
     client_hello_builder& hello,
     bytes server_public,
-    const std::array<std::uint8_t, 16>& token,
+    const std::array<std::byte, 16>& token,
     group share = group::x25519
 )
 {
@@ -373,26 +378,26 @@ void seal_token(
     std::ranges::copy(packet, hello.mutable_session_id().begin());
 }
 
-std::optional<std::array<std::uint8_t, 16>> open_token(bytes message, std::span<const std::uint8_t, 32> server_private)
+std::optional<std::array<std::byte, 16>> open_token(bytes message, std::span<const std::byte, 32> server_private)
 {
-    const auto parsed = parse_client_hello({reinterpret_cast<const char*>(message.data()), message.size()});
+    const auto parsed = parse_client_hello(message);
     const auto share = std::ranges::find(parsed.key_shares, std::uint16_t{29}, &client_hello_key_share::group);
     if (share == parsed.key_shares.end() || parsed.session_id.size() != 32)
     {
         return std::nullopt;
     }
-    const bytes public_key(reinterpret_cast<const std::uint8_t*>(share->key_exchange.data()), 32);
+    const bytes public_key(reinterpret_cast<const std::byte*>(share->key_exchange.data()), 32);
     const auto random = message.subspan(6, 32);
     const auto key = reality_key(x25519_shared(server_private, public_key), random);
     buffer aad(message.begin(), message.end());
-    std::fill_n(aad.begin() + 39, 32, 0);
+    std::fill_n(aad.begin() + 39, 32, std::byte{0});
     buffer packet(message.begin() + 39, message.begin() + 71);
     aead opener(cipher::aes_256_gcm, direction::decrypt, key);
-    if (!opener.open(std::span<const std::uint8_t, 12>(random.last(12)), aad, packet))
+    if (!opener.open(std::span<const std::byte, 12>(random.last(12)), aad, packet))
     {
         return std::nullopt;
     }
-    std::array<std::uint8_t, 16> token{};
+    std::array<std::byte, 16> token{};
     std::copy_n(packet.begin(), token.size(), token.begin());
     return token;
 }
@@ -479,17 +484,17 @@ TEST_CASE("Chrome 155 matches its captured ClientHello apart from random values"
     }
     const auto hello = capture(*fingerprints::chrome_155());
     CHECK(hello.ciphers.size() == 16);
-    CHECK(*hello.find(0x002d) == buffer{1, 1});
-    CHECK(*hello.find(0x001b) == buffer{2, 0, 2});
-    CHECK(*hello.find(0x44cd) == buffer{0, 3, 2, 'h', '2'});
-    CHECK(*hello.find(0xff01) == buffer{0});
-    CHECK(*hello.find(0x0005) == buffer{1, 0, 0, 0, 0});
+    CHECK(*hello.find(0x002d) == pace::test::bytes_of(1, 1));
+    CHECK(*hello.find(0x001b) == pace::test::bytes_of(2, 0, 2));
+    CHECK(*hello.find(0x44cd) == pace::test::bytes_of(0, 3, 2, 'h', '2'));
+    CHECK(*hello.find(0xff01) == pace::test::bytes_of(0));
+    CHECK(*hello.find(0x0005) == pace::test::bytes_of(1, 0, 0, 0, 0));
     const auto& anchors = *hello.find(0xca34);
     CHECK(anchors.size() == 186);
     CHECK(u16(anchors, 0) == 184);
     const auto& ech = *hello.find(0xfe0d);
     REQUIRE(ech.size() > 8);
-    CHECK(ech[0] == 0);
+    CHECK(ech[0] == std::byte{0});
     CHECK(u16(ech, 1) == 1);
     CHECK(u16(ech, 3) == 1);
     CHECK(u16(ech, 6) == 32);
@@ -563,8 +568,8 @@ TEST_CASE("a fingerprint takes ALPN from the configuration and the record size l
     REQUIRE(connect(client, server));
     CHECK(client.alpn() == "http/1.1");
     const auto sent = parse(hello.message);
-    CHECK(*sent.find(16) == buffer{0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'});
-    CHECK(*sent.find(28) == buffer{4, 0});
+    CHECK(*sent.find(16) == pace::test::bytes_of(0, 9, 8, 'h', 't', 't', 'p', '/', '1', '.', '1'));
+    CHECK(*sent.find(28) == pace::test::bytes_of(4, 0));
     exchange_records(client, server);
 }
 
@@ -665,7 +670,7 @@ TEST_CASE("fingerprint templates are validated against the configuration")
         CHECK(connect(client, server));
     }
     {
-        std::array<std::uint8_t, 32> sk{};
+        std::array<std::byte, 32> sk{};
         random_bytes(sk);
         ech_keys keys{std::make_shared<ech_key>(7, "public.example", 64, sk)};
         rejects(
@@ -686,10 +691,10 @@ TEST_CASE("fingerprint templates are validated against the configuration")
 
 TEST_CASE("a REALITY-style session ID authenticates the client to the server's select_identity")
 {
-    std::array<std::uint8_t, 32> server_private{};
+    std::array<std::byte, 32> server_private{};
     random_bytes(server_private);
     const auto server_public = x25519_public(server_private);
-    std::array<std::uint8_t, 16> token{};
+    std::array<std::byte, 16> token{};
     random_bytes(token);
     for (const auto& entry : presets)
     {
@@ -724,7 +729,7 @@ TEST_CASE("a REALITY-style session ID authenticates the client to the server's s
             seal_token(hello, server_public, token);
         };
         auto sc = server_config();
-        std::optional<std::array<std::uint8_t, 16>> recovered;
+        std::optional<std::array<std::byte, 16>> recovered;
         buffer wire;
         sc.select_identity = [&](std::string_view, bytes message)
         {
@@ -744,10 +749,10 @@ TEST_CASE("a REALITY-style session ID authenticates the client to the server's s
         for (std::size_t offset : {std::size_t{40}, std::size_t{20}, wire.size() - 1})
         {
             auto tampered = wire;
-            tampered[offset] ^= 1;
+            tampered[offset] ^= std::byte{1};
             CHECK_FALSE(open_token(tampered, server_private).has_value());
         }
-        std::array<std::uint8_t, 32> other{};
+        std::array<std::byte, 32> other{};
         random_bytes(other);
         CHECK_FALSE(open_token(wire, other).has_value());
     }
@@ -755,9 +760,9 @@ TEST_CASE("a REALITY-style session ID authenticates the client to the server's s
 
 TEST_CASE("a server rejects a ClientHello whose REALITY-style token fails to open")
 {
-    std::array<std::uint8_t, 32> server_private{};
+    std::array<std::byte, 32> server_private{};
     random_bytes(server_private);
-    std::array<std::uint8_t, 32> wrong_private{};
+    std::array<std::byte, 32> wrong_private{};
     random_bytes(wrong_private);
     const auto wrong_public = x25519_public(wrong_private);
     auto cc = template_client(std::make_shared<const client_hello_template>(portable_chrome()));
@@ -772,10 +777,10 @@ TEST_CASE("a server rejects a ClientHello whose REALITY-style token fails to ope
 
 TEST_CASE("the ClientHello hook runs again after HelloRetryRequest with the first random and session ID fixed")
 {
-    std::array<std::uint8_t, 32> server_private{};
+    std::array<std::byte, 32> server_private{};
     random_bytes(server_private);
     const auto server_public = x25519_public(server_private);
-    std::array<std::uint8_t, 16> token{};
+    std::array<std::byte, 16> token{};
     random_bytes(token);
     // Offer only the hybrid share; a server without the hybrid group asks for X25519.
     auto layout = portable_chrome();
@@ -830,14 +835,14 @@ TEST_CASE("the ClientHello hook runs again after HelloRetryRequest with the firs
         if (hello.hello_retry())
         {
             auto fixed = hello.session_id();
-            const_cast<std::uint8_t&>(fixed.front()) ^= 1;
+            const_cast<std::byte&>(fixed.front()) ^= std::byte{1};
         }
     };
     auto changed = session::client(cc, "localhost");
     auto retrying = session::server(sc);
     auto retry = retrying.receive(changed.start()).outbound;
     CHECK_THROWS_AS((void)changed.receive(retry), std::logic_error);
-    CHECK(changed.take_pending_alert() == buffer{21, 3, 3, 0, 2, 2, 80});
+    CHECK(changed.take_pending_alert() == pace::test::bytes_of(21, 3, 3, 0, 2, 2, 80));
 }
 
 TEST_CASE("finalize_client_hello requires TLS 1.3 over TCP")
@@ -852,12 +857,12 @@ TEST_CASE("finalize_client_hello requires TLS 1.3 over TCP")
 
 TEST_CASE("the ClientHello hook works without a template and sees the encrypted inner hello with ECH")
 {
-    std::array<std::uint8_t, 32> server_private{};
+    std::array<std::byte, 32> server_private{};
     random_bytes(server_private);
     const auto server_public = x25519_public(server_private);
-    std::array<std::uint8_t, 16> token{};
+    std::array<std::byte, 16> token{};
     random_bytes(token);
-    std::array<std::uint8_t, 32> ech_private{};
+    std::array<std::byte, 32> ech_private{};
     random_bytes(ech_private);
     ech_keys keys{std::make_shared<ech_key>(9, "public.example", 64, ech_private)};
     for (bool use_template : {false, true})
@@ -880,12 +885,12 @@ TEST_CASE("the ClientHello hook works without a template and sees the encrypted 
             {
                 const auto inner = parse(hello.serialized_without_session_id());
                 const auto& sni = *inner.find(0);
-                hook_name.assign(sni.begin() + 5, sni.end());
+                hook_name = pace::test::text(std::span(sni).subspan(5));
                 seal_token(hello, server_public, token);
             };
             auto sc = server_config();
             sc.decryption_keys = keys;
-            std::optional<std::array<std::uint8_t, 16>> recovered;
+            std::optional<std::array<std::byte, 16>> recovered;
             sc.select_identity = [&](std::string_view, bytes message)
             {
                 recovered = open_token(message, server_private);
@@ -897,7 +902,7 @@ TEST_CASE("the ClientHello hook works without a template and sees the encrypted 
             // The record header precedes the wire ClientHello.
             const auto outer = parse(bytes(flight).subspan(5));
             const auto& outer_sni = *outer.find(0);
-            CHECK(std::string(outer_sni.begin() + 5, outer_sni.end()) == (use_ech ? "public.example" : "localhost"));
+            CHECK(pace::test::text(std::span(outer_sni).subspan(5)) == (use_ech ? "public.example" : "localhost"));
             if (use_template)
             {
                 // The public ClientHello follows the template too, including its ALPN and ALPS.
@@ -935,33 +940,64 @@ std::optional<wire::alert_description> alert_of(const std::function<void()>& cal
     return std::nullopt;
 }
 
-constexpr std::array<std::uint8_t, 32> retry_random{0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c,
-                                                    0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
-                                                    0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+constexpr auto retry_random = pace::test::octets(
+    0xcf,
+    0x21,
+    0xad,
+    0x74,
+    0xe5,
+    0x9a,
+    0x61,
+    0x11,
+    0xbe,
+    0x1d,
+    0x8c,
+    0x02,
+    0x1e,
+    0x65,
+    0xb8,
+    0x91,
+    0xc2,
+    0xa2,
+    0x11,
+    0x16,
+    0x7a,
+    0xbb,
+    0x8c,
+    0x5e,
+    0x07,
+    0x9e,
+    0x09,
+    0xe2,
+    0xc8,
+    0xa8,
+    0x33,
+    0x9c
+);
 
 // A TLS 1.3 ServerHello or HelloRetryRequest answering `client_hello` with `suite` and `named_group`.
 buffer server_hello(bytes client_hello, std::uint16_t suite, std::uint16_t named_group, bool retry)
 {
     const auto parsed = parse(client_hello);
-    buffer body{3, 3};
+    auto body = pace::test::bytes_of(3, 3);
     if (retry)
     {
         wire::append(body, retry_random);
     }
     else
     {
-        body.resize(body.size() + 32, 7);
+        body.resize(body.size() + 32, std::byte{7});
     }
     wire::vector(body, 1, parsed.session_id);
     wire::integer(body, 2, suite);
-    body.push_back(0);
+    body.push_back(std::byte{0});
     buffer extensions;
-    wire::extension(extensions, 43, buffer{3, 4});
+    wire::extension(extensions, 43, pace::test::bytes_of(3, 4));
     buffer share;
     wire::integer(share, 2, named_group);
     if (!retry)
     {
-        wire::vector(share, 2, buffer(32, 9));
+        wire::vector(share, 2, buffer(32, std::byte{9}));
     }
     wire::extension(extensions, 51, share);
     wire::vector(body, 2, extensions);
@@ -1016,7 +1052,7 @@ TEST_CASE("PACE's own ClientHello offers the compiled certificate compression co
         CHECK_FALSE(hello.find(27));
         return;
     }
-    buffer expected{static_cast<std::uint8_t>(2 * compiled_codecs.size())};
+    auto expected = pace::test::bytes_of(2 * compiled_codecs.size());
     for (auto codec : compiled_codecs)
     {
         wire::integer(expected, 2, codec);
@@ -1203,9 +1239,9 @@ TEST_CASE("browser fingerprints interoperate with libssl TLS 1.3 and TLS 1.2 ser
             INFO(std::string(ERR_error_string(ERR_peek_last_error(), nullptr)));
             REQUIRE(server.handshake(client));
             CHECK(client.alpn() == "h2");
-            const buffer ping{4, 5, 6};
+            const auto ping = pace::test::bytes_of(4, 5, 6);
             server.put(client.write(ping));
-            std::array<std::uint8_t, 8> got{};
+            std::array<std::byte, 8> got{};
             CHECK(SSL_read(server.ssl.get(), got.data(), got.size()) == 3);
         }
     }
@@ -1222,7 +1258,7 @@ TEST_CASE("a fingerprint fails with handshake_failure when the server picks an o
     libssl_server server(true, "ECDHE-ECDSA-AES128-SHA");
     auto client = session::client(cc, "localhost");
     CHECK_FALSE(server.handshake(client));
-    CHECK(client.take_pending_alert() == buffer{21, 3, 3, 0, 2, 2, 40});
+    CHECK(client.take_pending_alert() == pace::test::bytes_of(21, 3, 3, 0, 2, 2, 40));
 }
 
 #ifdef OPENSSL_IS_AWSLC
@@ -1244,7 +1280,7 @@ TEST_CASE("a Chrome fingerprint negotiates ALPS with a BoringSSL-family server a
             }
         );
         REQUIRE(alps != layout.extensions.end());
-        alps->data = {0, 0, 4, 0, 1, 0, 0};
+        alps->data = pace::test::bytes_of(0, 0, 4, 0, 1, 0, 0);
         auto cc = template_client(std::make_shared<const client_hello_template>(layout));
         libssl_server server(false);
         static constexpr std::uint8_t server_settings[] = {0, 3, 0, 0, 0, 100};
@@ -1265,10 +1301,11 @@ TEST_CASE("a Chrome fingerprint negotiates ALPS with a BoringSSL-family server a
         const std::uint8_t* settings = nullptr;
         std::size_t size = 0;
         SSL_get0_peer_application_settings(server.ssl.get(), &settings, &size);
-        CHECK(buffer(settings, settings + size) == alps->data);
-        const buffer ping{7};
+        const auto* peer_settings = reinterpret_cast<const std::byte*>(settings);
+        CHECK(buffer(peer_settings, peer_settings + size) == alps->data);
+        const auto ping = pace::test::bytes_of(7);
         server.put(client.write(ping));
-        std::array<std::uint8_t, 4> got{};
+        std::array<std::byte, 4> got{};
         CHECK(SSL_read(server.ssl.get(), got.data(), got.size()) == 1);
     }
 }

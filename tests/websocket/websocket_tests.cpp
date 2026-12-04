@@ -643,8 +643,8 @@ TEST_CASE("WebSocket adapter keeps fragment tails, skips empty binary messages a
             co_await peer.send_binary("");
             co_await peer.send_text("hello", 2);
             co_await peer.send_text("");
-            require((co_await pace::read_exact(adapter, 2)) == "he", "first partial read");
-            require((co_await pace::read_exact(adapter, 3)) == "llo", "buffered suffix");
+            require((pace::as_string_view(co_await pace::read_exact(adapter, 2))) == "he", "first partial read");
+            require((pace::as_string_view(co_await pace::read_exact(adapter, 3))) == "llo", "buffered suffix");
             std::array<std::byte, 1> byte{};
             require((co_await adapter.read_some(byte)) == 0, "directional EOF");
             co_await adapter.write_all({});

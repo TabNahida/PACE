@@ -1,4 +1,4 @@
-<!-- source-hash: c03595598640 -->
+<!-- source-hash: fc0f013b90c1 -->
 # 打开经过认证的 CBC 报文
 
 [English](crypto-packets.md) · [指南](README.zh.md)
@@ -12,8 +12,8 @@ HMAC-SHA-256-128 和 32 位序列号的 ESP，在解密前先验证 SPI、序列
 
 bool open_esp_payload(
     pace::crypto::aes_cbc& decryptor,
-    pace::crypto::bytes mac_key,
-    std::span<std::uint8_t> packet
+    std::span<const std::byte> mac_key,
+    std::span<std::byte> packet
 )
 {
     constexpr std::size_t header_size = 8;

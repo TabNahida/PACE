@@ -108,7 +108,7 @@ proxy_protocol::header parse_binary(std::string_view bytes)
     {
         result.local = true;
         result.local_family = family;
-        result.local_payload = payload;
+        result.local_payload.assign(as_bytes(payload).begin(), as_bytes(payload).end());
         return result;
     }
     std::size_t width = 0;
@@ -142,16 +142,14 @@ proxy_protocol::header parse_binary(std::string_view bytes)
             invalid_header();
         }
         const auto length = read16(payload, 1);
-        result.tlvs.push_back({static_cast<std::uint8_t>(payload[0]), std::string(payload.substr(3, length))});
+        const auto value = as_bytes(payload.substr(3, length));
+        result.tlvs.push_back({static_cast<std::uint8_t>(payload[0]), {value.begin(), value.end()}});
         payload.remove_prefix(3 + length);
     }
     return result;
 }
-} // namespace
 
-namespace proxy_protocol
-{
-std::optional<parsed_header> parse(std::string_view bytes, std::size_t maximum)
+std::optional<proxy_protocol::parsed_header> parse_header(std::string_view bytes, std::size_t maximum)
 {
     if (bytes.starts_with(text_prefix))
     {
@@ -177,7 +175,7 @@ std::optional<parsed_header> parse(std::string_view bytes, std::size_t maximum)
         {
             invalid_header();
         }
-        return parsed_header{parse_text(bytes.substr(0, end)), end + 2};
+        return proxy_protocol::parsed_header{parse_text(bytes.substr(0, end)), end + 2};
     }
     if (bytes.starts_with(signature))
     {
@@ -198,7 +196,7 @@ std::optional<parsed_header> parse(std::string_view bytes, std::size_t maximum)
         {
             return {};
         }
-        return parsed_header{parse_binary(bytes.substr(0, size)), size};
+        return proxy_protocol::parsed_header{parse_binary(bytes.substr(0, size)), size};
     }
     if (bytes.size() >= maximum || (!text_prefix.starts_with(bytes) && !signature.starts_with(bytes)))
     {
@@ -206,8 +204,16 @@ std::optional<parsed_header> parse(std::string_view bytes, std::size_t maximum)
     }
     return {};
 }
+} // namespace
 
-std::string encode(const header& value)
+namespace proxy_protocol
+{
+std::optional<parsed_header> parse(std::span<const std::byte> bytes, std::size_t maximum)
+{
+    return parse_header(as_string_view(bytes), maximum);
+}
+
+std::vector<std::byte> encode(const header& value)
 {
     if (value.source.has_value() != value.destination.has_value()
         || (value.local && (value.source || !value.tlvs.empty())))
@@ -229,10 +235,13 @@ std::string encode(const header& value)
         const bool v4 = source.family() == address_family::ipv4;
         if (value.format == version::v1)
         {
-            return (v4 ? "PROXY TCP4 " : "PROXY TCP6 ")
-                   + net::socket_endpoint<tcp::endpoint>(source.data(), source.length).address + " "
-                   + net::socket_endpoint<tcp::endpoint>(destination.data(), destination.length).address + " "
-                   + std::to_string(value.source->port) + " " + std::to_string(value.destination->port) + "\r\n";
+            const auto line = std::string(v4 ? "PROXY TCP4 " : "PROXY TCP6 ")
+                              + net::socket_endpoint<tcp::endpoint>(source.data(), source.length).address + " "
+                              + net::socket_endpoint<tcp::endpoint>(destination.data(), destination.length).address
+                              + " " + std::to_string(value.source->port) + " " + std::to_string(value.destination->port)
+                              + "\r\n";
+            const auto encoded = as_bytes(line);
+            return {encoded.begin(), encoded.end()};
         }
         family = v4 ? 0x11 : 0x21;
         payload.append(ip_bytes(source)).append(ip_bytes(destination));
@@ -241,11 +250,12 @@ std::string encode(const header& value)
     }
     if (value.format == version::v1)
     {
-        return "PROXY UNKNOWN\r\n";
+        const auto unknown = as_bytes("PROXY UNKNOWN\r\n");
+        return {unknown.begin(), unknown.end()};
     }
     if (value.local)
     {
-        payload = value.local_payload;
+        payload = as_string_view(value.local_payload);
     }
     for (const auto& field : value.tlvs)
     {
@@ -255,7 +265,7 @@ std::string encode(const header& value)
         }
         payload.push_back(static_cast<char>(field.type));
         write16(payload, static_cast<std::uint16_t>(field.value.size()));
-        payload += field.value;
+        payload += as_string_view(field.value);
     }
     if (payload.size() > UINT16_MAX)
     {
@@ -266,7 +276,8 @@ std::string encode(const header& value)
     wire.push_back(static_cast<char>(family));
     write16(wire, static_cast<std::uint16_t>(payload.size()));
     wire += payload;
-    return wire;
+    const auto encoded = as_bytes(wire);
+    return {encoded.begin(), encoded.end()};
 }
 
 header forward(version format, tcp::endpoint source, tcp::endpoint destination, const header* previous)
@@ -390,14 +401,14 @@ task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::strea
     if (wire.front() == signature.front())
     {
         co_await append_header_bytes(stream, wire, fixed_size - 1);
-        (void)proxy_protocol::parse(wire, policy.maximum);
+        (void)parse_header(wire, policy.maximum);
         co_await append_header_bytes(stream, wire, read16(wire, 14));
     }
     else
     {
         const auto maximum = std::min(policy.maximum, text_limit);
         std::array<char, text_limit> peek{};
-        while (!proxy_protocol::parse(wire, maximum))
+        while (!parse_header(wire, maximum))
         {
             // A TLS ClientHello or an HTTP request can share a packet with the end of the header.
             const auto count =
@@ -407,7 +418,7 @@ task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::strea
             co_await append_header_bytes(stream, wire, end == std::string_view::npos ? count : end + 1);
         }
     }
-    auto result = proxy_protocol::parse(wire, policy.maximum);
+    auto result = parse_header(wire, policy.maximum);
     if (!result)
     {
         invalid_header();

@@ -215,7 +215,7 @@
           "requires": null
         },
         {
-          "name": "pace::as_text",
+          "name": "pace::as_string_view",
           "requires": null
         },
         {
@@ -1365,14 +1365,6 @@
         },
         {
           "name": "pace::crypto::blake3_derive_key",
-          "requires": null
-        },
-        {
-          "name": "pace::crypto::buffer",
-          "requires": null
-        },
-        {
-          "name": "pace::crypto::bytes",
           "requires": null
         },
         {

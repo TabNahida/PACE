@@ -24,9 +24,9 @@ namespace cid
 {
 struct random
 {
-    crypto::buffer operator()() const
+    std::vector<std::byte> operator()() const
     {
-        crypto::buffer id(12);
+        std::vector<std::byte> id(12);
         crypto::random_bytes(id);
         return id;
     }
@@ -37,12 +37,12 @@ namespace transform
 {
 struct identity
 {
-    bool encode(crypto::buffer&) const
+    bool encode(std::vector<std::byte>&) const
     {
         return true;
     }
 
-    bool decode(crypto::buffer&) const
+    bool decode(std::vector<std::byte>&) const
     {
         return true;
     }
@@ -234,9 +234,9 @@ struct socket_binding
         const udp::packet_info*,
         udp::send_check
     );
-    bool (*encode)(void*, crypto::buffer&);
-    bool (*decode)(void*, crypto::buffer&);
-    crypto::buffer (*cid)(void*);
+    bool (*encode)(void*, std::vector<std::byte>&);
+    bool (*decode)(void*, std::vector<std::byte>&);
+    std::vector<std::byte> (*cid)(void*);
     bool can_probe_mtu{};
     bool (*can_mark)(void*);
     udp::socket* native_udp = nullptr;
