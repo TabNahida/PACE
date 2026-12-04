@@ -991,7 +991,12 @@ TEST_CASE("environment proxies ignore uppercase HTTP_PROXY inside a CGI request"
         CHECK(chain::from_environment({"origin.example", 80}).empty());
         CHECK_FALSE(chain::from_environment({"origin.example", 443}, "https").empty());
         const scoped_env chosen("http_proxy", "http://127.0.0.1:3");
+#if defined(_WIN32)
+        // Windows environment names ignore case: this is HTTP_PROXY again, so CGI ignores it too.
+        CHECK(chain::from_environment({"origin.example", 80}).empty());
+#else
         CHECK_FALSE(chain::from_environment({"origin.example", 80}).empty());
+#endif
     }
     CHECK_THROWS_AS((void)chain::from_environment({"origin.example", 80}, "HTTP"), std::invalid_argument);
     CHECK_THROWS_AS((void)chain::from_environment({"origin.example", 80}, ""), std::invalid_argument);

@@ -361,8 +361,17 @@ std::string environment_url(const address& destination, std::string_view scheme)
     {
         throw std::invalid_argument("invalid proxy environment scheme");
     }
-    const auto env = [](const std::string& name, bool uppercase)
+    // CGI exposes the request's Proxy header as HTTP_PROXY (httpoxy), so ignore it inside a CGI request.
+    const bool cgi = std::getenv("REQUEST_METHOD") != nullptr;
+    const auto env = [cgi](const std::string& name, bool uppercase) -> const char*
     {
+#if defined(_WIN32)
+        // Windows environment names ignore case, so http_proxy is HTTP_PROXY there.
+        if (cgi && name == "http_proxy")
+        {
+            return nullptr;
+        }
+#endif
         const char* value = std::getenv(name.c_str());
         if (!value && uppercase)
         {
@@ -372,8 +381,7 @@ std::string environment_url(const address& destination, std::string_view scheme)
                 upper.begin(),
                 [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
             );
-            // CGI exposes the request's Proxy header as HTTP_PROXY (httpoxy), so ignore it inside a CGI request.
-            if (upper != "HTTP_PROXY" || !std::getenv("REQUEST_METHOD"))
+            if (upper != "HTTP_PROXY" || !cgi)
             {
                 value = std::getenv(upper.c_str());
             }
