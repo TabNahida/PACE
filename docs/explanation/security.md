@@ -56,9 +56,9 @@ not allow instead of guessing. Examples:
 - WebSocket requires masking from clients and forbids it from servers, validates UTF-8 text and close codes, and
   rejects reserved bits and extensions that were not negotiated.
 - TLS rejects compression, renegotiation, unexpected post-handshake messages and TLS 1.2 without Extended Master
-  Secret; handshake messages are capped at 2 MiB.
-- QUIC drops Initials in datagrams under 1200 bytes, enforces connection ID and frame rules from RFC 9000 and
-  checks Retry integrity tags.
+  Secret; a ClientHello or ServerHello is capped at 128 KiB and other handshake messages at 2 MiB.
+- QUIC drops client Initials in datagrams under 1200 bytes, enforces connection ID and frame rules from RFC 9000,
+  bounds CRYPTO and out-of-order STREAM reassembly, and checks Retry integrity tags.
 - DNS rejects messages over 65535 bytes, compression loops and malformed SVCB and HTTPS parameters.
 
 Each of these parsers has a fuzz target ([below](#how-pace-is-tested)).
@@ -75,8 +75,8 @@ Defaults are finite; zero in a limit means "none allowed", not unlimited. The va
 | HTTP/3 | Header 16 KiB and 100 fields; body 1 MiB, 32 MiB buffered per connection; 32 concurrent streams and handlers; QPACK table 4096 bytes, 16 blocked streams and 256 KiB blocked bytes; 100 resets per second; 64 KiB on control streams; idle 60 s; request 5 min |
 | HTTP clients | 8 informational responses at most; the same header and body limits as the servers; pooled connections idle out after 30 s |
 | WebSocket | Upgrade head 16 KiB; frame 64 KiB; message 1 MiB; 1024 fragments per message; 1024 control frames per `receive()` |
-| QUIC | Handshake 10 s; idle 30 s (the peer's shorter value wins); 64 bidirectional and 64 unidirectional streams; 256 KiB stream and 4 MiB connection windows (autotuned up to four times); 4 active connection IDs; 256 pending handshakes per listener; 128 queued outgoing datagrams |
-| TLS | Handshake messages and transcript 2 MiB; 16 KiB record plaintext; a ticket ring of 65536 used early-data tickets |
+| QUIC | Handshake 10 s; idle 30 s (the peer's shorter value wins); 64 bidirectional and 64 unidirectional streams; 256 KiB stream and 4 MiB connection windows (autotuned up to four times); 4 active connection IDs; 256 handshakes in progress and 256 completed connections waiting for `accept()` per listener, with a Retry once 64 handshakes come from unvalidated addresses; CRYPTO data 128 KiB at the Initial and 1-RTT levels and 2 MiB at Handshake; 8192 out-of-order STREAM fragments per connection; 32 unacknowledged connection ID retirements per path; 128 queued outgoing datagrams |
+| TLS | ClientHello and ServerHello 128 KiB; other handshake messages and the transcript 2 MiB; 16 KiB record plaintext; 32 empty records, compatibility ChangeCipherSpec records or KeyUpdates in a row; Brotli-compressed certificates decoded within twice their declared size, rounded up to a power of two, plus 3 MiB; a single-use record of 65536 early-data tickets, each kept for at most 20 s |
 | SOCKS5 server | 256 connections; handshake 30 s; greeting 257, authentication 65539 and request 262 bytes; relay idle 5 min; BIND 60 s; UDP idle 120 s |
 | CONNECT-UDP (MASQUE) server | 256 sessions (503 beyond); setup 30 s; idle 120 s |
 | DNS resolver | Whole lookup 5 s; 2 tries unless the platform says otherwise; 1232-byte EDNS buffer; TTLs capped at 1 hour; 512 cached entries |
@@ -92,7 +92,8 @@ cancellation.
 
 - **Verification is on.** A client with no `tls::config::trust`, pin or `verify_peer` callback verifies the server
   against the platform roots and checks its name or IP address. `insecure_skip_verify` must be set explicitly, and a
-  client still checks the name under a certificate or SPKI pin.
+  client still checks the name and the leaf's validity period under a certificate or SPKI pin or a `verify_peer`
+  callback; an empty peer name there needs `allow_empty_peer_name`.
 - **Certificate policy.** RSA and DSA keys need 2048 bits, EC keys 224 bits, and signatures at least 112 bits of
   security, so SHA-1 signatures fail; trust anchors are exempt. Partial wildcards are not matched.
 - **Versions and algorithms.** `protocol_version::automatic` negotiates TLS 1.3 or 1.2; QUIC uses TLS 1.3 only.
@@ -184,16 +185,51 @@ Comparisons inside application callbacks, such as a SOCKS5 password check, are t
   handshake roles, certificates and CertificateRequest, compressed certificates, OCSP staples, ECH configurations,
   key shares and key files, and QUIC packets, frames and transport parameters. Each target runs for 60 seconds on
   every push and pull request and for 30 minutes every night under ASan and UBSan; its seed corpus is replayed on
-  Linux, macOS and Windows. See [CI](../contributing/ci.md#style-static-analysis-and-fuzzing).
+  Linux, macOS and Windows. See [CI](../contributing/ci.md#style-static-analysis-and-fuzzing). Not yet covered by a
+  target of their own: reverse-proxy header handling, the DoH URI template and freshness rules, the SOCKS5 server
+  state machine over a stream, the HTTP/3 client role, ECH ClientHello reconstruction, QUIC transport frame
+  dispatch, `ticket_keys::open`, HTTP/1 `request_upgrade`, WebSocket over HTTP/2 and HTTP/3, and
+  `parse_socket_address`.
 - **Sanitizers.** The test suite runs under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer in CI.
 - **Interoperability.** curl, `openssl s_client`, h2spec in strict mode, h2load and nghttpx run against PACE in CI,
   and the QUIC interop runner's cases against independent implementations run on demand.
 - **Static analysis.** clang-tidy runs over every source file; warnings fail the build.
-- **Security reviews.** Before 1.0 the protocol modules were reviewed for the attack classes above (request
-  smuggling, HTTP/2 rapid reset and CONTINUATION floods, QUIC amplification, TLS downgrade, open relays); each fix
-  comes with a regression test or a fuzz seed. The independent reviews are summarized below.
+- **Security reviews.** Before 1.0 the TLS state machine and the QUIC transport had independent reviews, summarized
+  below. Defences against the attack classes above (request smuggling, HTTP/2 rapid reset and CONTINUATION floods,
+  QUIC amplification, TLS downgrade, open relays) have regression tests; fixes for fuzz findings add the input to
+  the seed corpus.
 
 ## Independent reviews (1.0)
 
-To be completed for the 1.0.0 release: the scope, findings and fixes of the independent reviews of the TLS, QUIC and
-crypto modules.
+Before 1.0.0, the TLS state machine and the QUIC transport each had an independent, read-only review of the source.
+Every finding was fixed in 1.0 with a regression test, except two: OCSP soft-fail is now documented as policy, and one
+QUIC finding turned out not to be a defect. The [changelog](https://github.com/TabNahida/PACE/blob/main/CHANGELOG.md)
+lists every change.
+
+| Review | Scope | Findings | Outcome |
+|:--|:--|:--|:--|
+| TLS state machine | The record layer, handshake framing, the TLS 1.3 and 1.2 client and server state machines, ECH, PSK and 0-RTT, certificate verification policy and compression, the QUIC-TLS boundary | 14: 5 low, 9 informational; no exploitable authentication, key-schedule or memory-safety defect | 13 fixed; OCSP soft-fail documented as policy |
+| QUIC transport | Packet and frame parsing, connection setup and the accept queue, connection IDs, address validation, migration and multipath, stream and CRYPTO reassembly, key updates, qlog | 11: 3 high, 2 medium, 3 low, 3 informational | 10 fixed; one low finding is not a defect and a test pins the bound it suspected |
+
+The high and medium QUIC findings were denial-of-service issues reachable by an unauthenticated or connected peer:
+
+- **High:** Initials from unvalidated addresses could fill the accept queue and lock new clients out. Handshakes now
+  run in the listener, only completed connections are queued, and a busy listener sends a Retry or refuses with
+  CONNECTION_REFUSED.
+- **High:** a chain of RETIRE_CONNECTION_ID frames made the endpoint issue new connection IDs without bound.
+  Retiring an ID that was never sent is now a PROTOCOL_VIOLATION.
+- **High:** each stale NEW_CONNECTION_ID frame queued another RETIRE_CONNECTION_ID. A retirement is now sent once,
+  and more than 32 unacknowledged ones on a path close the connection.
+- **Medium:** on a validated path, every PATH_CHALLENGE drew its own padded response outside congestion control.
+  Only the last challenge in a packet is answered, within congestion control.
+- **Medium:** out-of-order STREAM fragments were bounded per stream and charged to flow control only by their
+  highest offset, so one-byte frames could hold about 84 MB of heap from about 7 MB of traffic. The bound is now
+  per connection.
+
+The low and informational findings were resource bounds (ClientHello size, CRYPTO reassembly before address
+validation, Brotli decompression memory, runs of empty records and KeyUpdates, the 0-RTT replay record, qlog growth
+from spoofed packets), work repeated per handshake or record (ECH decryption, certificate compression, rejected 0-RTT),
+conformance to RFC 8446, RFC 9000 and RFC 9001 (alerts, PSK modes, error codes, small Initials, the AEAD limit), a
+TLS 1.2 client that accepted a ServerKeyExchange scheme it had not offered, an ECH retry after HelloRetryRequest that
+failed, and verification policy: pin and `verify_peer` modes skipped the leaf's validity period, and OCSP is
+soft-fail.

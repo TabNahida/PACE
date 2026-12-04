@@ -1,4 +1,4 @@
-<!-- source-hash: da254e4a745a -->
+<!-- source-hash: e3a47079f210 -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -49,8 +49,10 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 - HTTP/2 和 HTTP/3 校验伪首部、字段名和字段值，并以与 HTTP/1 Host 相同的语法校验 `:authority`；HPACK 与 QPACK 限制动态表、
   解码后大小和被阻塞的流。
 - WebSocket 要求客户端帧加掩码、禁止服务器帧加掩码，校验文本的 UTF-8 和关闭码，并拒绝未协商的保留位与扩展。
-- TLS 拒绝压缩、重新协商、意外的握手后消息以及不带 Extended Master Secret 的 TLS 1.2；握手消息上限为 2 MiB。
-- QUIC 丢弃小于 1200 字节的数据报中的 Initial，执行 RFC 9000 的连接 ID 与帧规则，并检查 Retry 完整性标签。
+- TLS 拒绝压缩、重新协商、意外的握手后消息以及不带 Extended Master Secret 的 TLS 1.2；ClientHello 或 ServerHello
+  上限为 128 KiB，其他握手消息上限为 2 MiB。
+- QUIC 丢弃小于 1200 字节的数据报中的客户端 Initial，执行 RFC 9000 的连接 ID 与帧规则，限制 CRYPTO 与乱序 STREAM 数据的
+  重组，并检查 Retry 完整性标签。
 - DNS 拒绝超过 65535 字节的消息、压缩指针环以及格式错误的 SVCB 和 HTTPS 参数。
 
 这些解析器都有对应的模糊测试目标（见[下文](#pace-如何测试)）。
@@ -67,8 +69,8 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 | HTTP/3 | 头部 16 KiB、100 个字段；请求体 1 MiB，每连接缓冲 32 MiB；32 个并发流和处理函数；QPACK 表 4096 字节、16 个被阻塞流、256 KiB 被阻塞字节；每秒 100 次重置；控制流 64 KiB；空闲 60 秒；请求 5 分钟 |
 | HTTP 客户端 | 最多 8 个信息性响应；头部与请求体限制与服务器相同；连接池中的连接空闲 30 秒后关闭 |
 | WebSocket | 升级请求头 16 KiB；帧 64 KiB；消息 1 MiB；每条消息 1024 个分片；每次 `receive()` 1024 个控制帧 |
-| QUIC | 握手 10 秒；空闲 30 秒（取双方较短者）；双向流与单向流各 64 个；流窗口 256 KiB、连接窗口 4 MiB（自动调整至最多四倍）；4 个活跃连接 ID；每个监听器 256 个待完成握手；128 个待发送数据报 |
-| TLS | 握手消息与 transcript 2 MiB；记录明文 16 KiB；票据环最多记录 65536 张已用于早期数据的票据 |
+| QUIC | 握手 10 秒；空闲 30 秒（取双方较短者）；双向流与单向流各 64 个；流窗口 256 KiB、连接窗口 4 MiB（自动调整至最多四倍）；4 个活跃连接 ID；每个监听器最多 256 个进行中的握手和 256 个等待 `accept()` 的已完成连接，来自未验证地址的握手达到 64 个后发送 Retry；CRYPTO 数据在 Initial 与 1-RTT 级别 128 KiB、Handshake 级别 2 MiB；每连接 8192 个乱序 STREAM 分片；每条路径 32 个未确认的连接 ID 退役；128 个待发送数据报 |
+| TLS | ClientHello 与 ServerHello 128 KiB；其他握手消息与 transcript 2 MiB；记录明文 16 KiB；连续最多 32 个空记录、兼容性 ChangeCipherSpec 记录或 KeyUpdate；Brotli 压缩证书的解码内存不超过声明大小向上取整到 2 的幂后的两倍再加 3 MiB；单次使用记录最多保存 65536 张早期数据票据，每张最多保存 20 秒 |
 | SOCKS5 服务器 | 256 个连接；握手 30 秒；问候 257 字节、认证 65539 字节、请求 262 字节；转发空闲 5 分钟；BIND 60 秒；UDP 空闲 120 秒 |
 | CONNECT-UDP（MASQUE）服务器 | 256 个会话（超出回应 503）；建立 30 秒；空闲 120 秒 |
 | DNS 解析器 | 整次查询 5 秒；除非平台另有设置否则尝试 2 次；EDNS 缓冲 1232 字节；TTL 上限 1 小时；缓存 512 条 |
@@ -82,7 +84,8 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
 ### 传输安全默认值
 
 - **默认校验。** 未设置 `tls::config::trust`、证书固定或 `verify_peer` 回调的客户端会依据平台根证书校验服务器，并检查其名称或
-  IP 地址。`insecure_skip_verify` 必须显式设置；即使使用证书或 SPKI 固定，客户端仍会检查名称。
+  IP 地址。`insecure_skip_verify` 必须显式设置；即使使用证书或 SPKI 固定或 `verify_peer` 回调，客户端仍会检查名称和叶证书的
+  有效期，此时空的对端名称需要设置 `allow_empty_peer_name`。
 - **证书策略。** RSA 与 DSA 密钥至少 2048 位，EC 密钥至少 224 位，签名至少具有 112 位安全强度，因此 SHA-1 签名不予接受；信任锚
   不受此限。不匹配部分通配符。
 - **版本与算法。** `protocol_version::automatic` 协商 TLS 1.3 或 1.2；QUIC 只使用 TLS 1.3。TLS 1.3 提供 AES-128-GCM、
@@ -156,14 +159,43 @@ MAC、令牌和其他秘密值使用 `crypto::constant_time_equal`（提供者�
   URL 与模板、DNS 消息、加密 DNS 分帧、`resolv.conf` 与 hosts 文件、TLS 记录、ClientHello、握手的两种角色、证书与
   CertificateRequest、压缩证书、OCSP 装订、ECH 配置、密钥交换份额与密钥文件，以及 QUIC 数据包、帧和传输参数。每个目标在每次推送和
   拉取请求时运行 60 秒，每晚在 ASan 与 UBSan 下运行 30 分钟；种子语料在 Linux、macOS 和 Windows 上回放。见
-  [CI](../contributing/ci.zh.md#代码风格静态分析与模糊测试)。
+  [CI](../contributing/ci.zh.md#代码风格静态分析与模糊测试)。尚无专门目标覆盖的有：反向代理的头部处理、DoH URI
+  模板与新鲜度规则、基于流的 SOCKS5 服务器状态机、HTTP/3 客户端角色、ECH ClientHello 重建、QUIC 传输层帧分发、
+  `ticket_keys::open`、HTTP/1 `request_upgrade`、基于 HTTP/2 与 HTTP/3 的 WebSocket，以及 `parse_socket_address`。
 - **Sanitizer。** CI 在 AddressSanitizer、UndefinedBehaviorSanitizer 和 LeakSanitizer 下运行测试套件。
 - **互通。** CI 中以 curl、`openssl s_client`、严格模式的 h2spec、h2load 和 nghttpx 对 PACE 进行测试；QUIC interop runner 针对
   其他独立实现的用例按需运行。
 - **静态分析。** clang-tidy 检查每个源文件；任何警告都会使构建失败。
-- **安全审查。** 1.0 之前针对上述攻击类别（请求走私、HTTP/2 rapid reset 与 CONTINUATION 洪泛、QUIC 放大、TLS 降级、开放中继）
-  审查了各协议模块；每项修复都附带回归测试或模糊测试种子。独立审查的情况总结如下。
+- **安全审查。** 1.0 之前，TLS 状态机和 QUIC 传输层接受了独立审查，总结见下文。针对上述攻击类别（请求走私、HTTP/2 rapid
+  reset 与 CONTINUATION 洪泛、QUIC 放大、TLS 降级、开放中继）的防御都有回归测试；修复模糊测试发现的问题时，会把对应输入加入
+  种子语料。
 
 ## 独立审查（1.0）
 
-待 1.0.0 发布时补充：TLS、QUIC 和密码学模块独立审查的范围、发现与修复。
+1.0.0 之前，TLS 状态机和 QUIC 传输层各自接受了一次独立的只读源码审查。除两项外，所有发现都已在 1.0 中修复并附带回归测试：
+OCSP 软失败现在作为策略写入文档，另有一项 QUIC 发现经确认并非缺陷。[变更日志](https://github.com/TabNahida/PACE/blob/main/CHANGELOG.md)
+列出了每一处改动。
+
+| 审查 | 范围 | 发现 | 结果 |
+|:--|:--|:--|:--|
+| TLS 状态机 | 记录层、握手分帧、TLS 1.3 与 1.2 的客户端和服务端状态机、ECH、PSK 与 0-RTT、证书校验策略与压缩、QUIC-TLS 边界 | 14 项：5 项低危、9 项提示；没有可利用的认证、密钥调度或内存安全缺陷 | 修复 13 项；OCSP 软失败作为策略写入文档 |
+| QUIC 传输层 | 数据包与帧解析、连接建立与接受队列、连接 ID、地址验证、迁移与多路径、流与 CRYPTO 重组、密钥更新、qlog | 11 项：3 项高危、2 项中危、3 项低危、3 项提示 | 修复 10 项；一项低危发现并非缺陷，并有测试固定了它所怀疑的上限 |
+
+高危与中危的 QUIC 发现都是未认证或已连接的对端可以触发的拒绝服务问题：
+
+- **高危：** 来自未验证地址的 Initial 可以填满接受队列，把新客户端拒之门外。现在握手在监听器中进行，只有完成握手的连接
+  才会入队，繁忙的监听器会发送 Retry 或以 CONNECTION_REFUSED 拒绝。
+- **高危：** 一连串 RETIRE_CONNECTION_ID 帧会让端点无上限地签发新的连接 ID。现在退役一个从未发送过的 ID 属于
+  PROTOCOL_VIOLATION。
+- **高危：** 每个过期的 NEW_CONNECTION_ID 帧都会再排入一个 RETIRE_CONNECTION_ID。现在每次退役只发送一次，一条路径上
+  未确认的退役超过 32 个时关闭连接。
+- **中危：** 在已验证的路径上，每个 PATH_CHALLENGE 都会引出一个不受拥塞控制约束的填充响应。现在只应答数据包中的最后一个
+  挑战，并受拥塞控制约束。
+- **中危：** 乱序 STREAM 分片只按流限制数量，流量控制只按其最高偏移量计费，因此单字节帧可以用大约 7 MB 的流量占用大约
+  84 MB 堆内存。现在该上限按连接计算。
+
+低危与提示级发现包括：资源上限（ClientHello 大小、地址验证前的 CRYPTO 重组、Brotli 解压内存、连续的空记录与 KeyUpdate、
+0-RTT 重放记录、伪造数据包导致的 qlog 增长），每次握手或每条记录重复的工作（ECH 解密、证书压缩、被拒绝的 0-RTT），
+对 RFC 8446、RFC 9000 和 RFC 9001 的符合性（告警、PSK 模式、错误码、过小的 Initial、AEAD 上限），TLS 1.2 客户端接受了
+自己未提供的 ServerKeyExchange 签名方案，HelloRetryRequest 之后的 ECH 重试失败，以及校验策略：pin 与 `verify_peer`
+模式会跳过叶证书有效期，OCSP 为软失败。
