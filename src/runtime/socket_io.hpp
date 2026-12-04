@@ -47,7 +47,7 @@ struct socket_io
     int* received_address_size = nullptr;
     bool* truncated = nullptr;
     native_socket_type accepted = invalid_socket;
-    alignas(sockaddr_storage) char accept_addresses[2 * (sizeof(sockaddr_storage) + 16)];
+    alignas(sockaddr_storage) char accept_addresses[2 * (sizeof(sockaddr_storage) + 16)]{};
     LPFN_WSARECVMSG receive_message = nullptr;
     LPFN_WSASENDMSG send_message = nullptr;
 #endif

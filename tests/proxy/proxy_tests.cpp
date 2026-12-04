@@ -9,13 +9,16 @@
 #include <sys/socket.h>
 #endif
 
-#if defined(PACE_HAS_SOCKS5_GSSAPI) && !defined(_WIN32)
-#include "proxy/gss_context.hpp"
+#ifdef PACE_HAS_SOCKS5_GSSAPI
 #include "proxy/stream_access.hpp"
+#ifndef _WIN32
+#include "proxy/gss_context.hpp"
+#endif
 #endif
 
 namespace
 {
+#ifdef PACE_HAS_WEBSOCKET
 // The payload of a WebSocket message as text, whether it arrived as text or binary.
 [[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
 {
@@ -25,6 +28,7 @@ namespace
     }
     return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
 }
+#endif
 
 using namespace pace;
 using namespace pace::proxy;

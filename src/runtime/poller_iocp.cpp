@@ -255,7 +255,10 @@ public:
         }
         initialize_sockets();
         const auto module = GetModuleHandleW(L"ws2_32.dll");
-        process_ = reinterpret_cast<process_notifications>(GetProcAddress(module, "ProcessSocketNotifications"));
+        // Through a generic function pointer: GCC warns on a direct cast between unrelated function types.
+        process_ = reinterpret_cast<process_notifications>(
+            reinterpret_cast<void (*)()>(GetProcAddress(module, "ProcessSocketNotifications"))
+        );
         if (!process_)
         {
             throw std::system_error(
