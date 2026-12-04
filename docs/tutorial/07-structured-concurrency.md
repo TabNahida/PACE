@@ -11,6 +11,7 @@ second adds HTTP/1; the default package has both.
 Save this complete program as `structured.cpp`, with a `structured` target that uses `add_packages("pace")`. It is the
 companion program [`tutorial_structured.cpp`](../../examples/tutorial_structured.cpp):
 
+<!-- program: examples/tutorial_structured.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
 
@@ -75,9 +76,10 @@ cleanup, throws `std::system_error` with `std::errc::timed_out`.
 
 ## Replace timers with network requests
 
-Include `<pace/http1.hpp>`; the target stays the same, since HTTP/1 is on by default. With the `hello` server from
+Include `<pace/http_client.hpp>`; the target stays the same, since the default package has the HTTP client. With the `hello` server from
 [chapter 1](01-install-and-first-program.md) running, replace the group body with:
 
+<!-- snippet: tutorial-structured-requests -->
 ```cpp
 [](pace::task_group& group) -> pace::task<std::string>
 {
@@ -97,6 +99,7 @@ that protocol; see [URL clients](../reference/http/clients.md).
 
 Inside a task, one operation can have its own budget:
 
+<!-- snippet: tutorial-structured-deadline -->
 ```cpp
 try
 {
@@ -128,6 +131,7 @@ Child factories own the values they capture until they complete. A child may bor
 alive for the whole `with_task_group` call, but not a local of the body: the body's locals are destroyed when it
 returns or throws, possibly while children still run. Give such data to the group with `group.own`:
 
+<!-- snippet: tutorial-structured-own -->
 ```cpp
 co_await pace::with_task_group(
     [](pace::task_group& group) -> pace::task<void>

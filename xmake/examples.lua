@@ -35,4 +35,34 @@ if has_config("examples") then
             if has_config("tests") then add_tests("default") end
         target_end()
     end
+    -- The complete programs of the README and the tutorial chapters, exactly as the pages show them
+    -- (scripts/check_snippets.py). They use fixed loopback ports and some never exit, so scripts/run_tutorials.py
+    -- runs them, not xmake test.
+    local chapters = {
+        {"04_tasks"}, {"05_tcp_client"}, {"05_tcp_server"}, {"06_udp_client"}, {"06_udp_server"}, {"08_workers"},
+        {"09_shutdown"},
+        {"00_readme_server", "http1"}, {"00_readme_client", "http1", "http_client"}, {"01_hello", "http1"},
+        {"02_client", "http1", "http_client"}, {"03_server", "http1", "http_client"}, {"14_gateway", "http1"},
+        {"14_api", "http1"},
+        {"10_resolve", "dns"},
+        {"11_ws_server", "websocket"}, {"11_ws_client", "websocket"},
+        {"12_h2_server", "http2"}, {"12_h2_client", "http2"},
+        {"13_h3_get", "http3"}, {"13_h3_server", "http3"}, {"13_h3_client", "http3"},
+        {"15_socks5_server", "proxy"}, {"15_socks5_client", "proxy", "http1"},
+        {"16_edge", "proxy", "http1"},
+    }
+    for _, chapter in ipairs(chapters) do
+        local enabled = true
+        for index = 2, #chapter do
+            enabled = enabled and has_config(chapter[index])
+        end
+        if enabled then
+            target("chapter" .. chapter[1])
+                set_kind("binary")
+                add_files(path.join(pace_root, "examples", "tutorials", chapter[1] .. ".cpp"))
+                add_deps("pace")
+                set_rundir(pace_root)
+            target_end()
+        end
+    end
 end

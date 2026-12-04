@@ -10,9 +10,11 @@ WebSocket is enabled by default (the `websocket` config), so the default package
 
 Save this as `ws_server.cpp`:
 
+<!-- program: examples/tutorials/11_ws_server.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
 #include <pace/websocket.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
@@ -53,9 +55,11 @@ still a message. The loop echoes until the client closes.
 
 Save this as `ws_client.cpp`:
 
+<!-- program: examples/tutorials/11_ws_client.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
 #include <pace/websocket.hpp>
+
 #include <iostream>
 
 pace::task<void> exchange()

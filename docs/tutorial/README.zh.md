@@ -1,4 +1,4 @@
-<!-- source-hash: 484ae2731c1f -->
+<!-- source-hash: 71fb224db5ff -->
 # 教程
 
 [English](README.md) · [文档首页](../README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -23,12 +23,18 @@
 | [12. HTTP/2](12-http2.zh.md) | 一个 GET，然后是多路复用的批量请求 | `tutorial_http2` |
 | [13. QUIC 与 HTTP/3](13-quic-and-http3.zh.md) | QUIC 流与 FIN，然后在其上运行 HTTP/3 | `tutorial_quic`、`tutorial_http3` |
 | [14. 静态文件与反向代理](14-gateway.zh.md) | 挂载目录、代理 API、缓存、多工作线程 | |
+| [15. 使用和运行 SOCKS5 代理](15-socks5.zh.md) | 带访问回调的 SOCKS5 服务器、经代理链发送 HTTP 请求、UDP ASSOCIATE | |
+| [16. 搭建边缘网关](16-edge-gateway.zh.md) | HAProxy 之后的虚拟主机、CONNECT 监听器、流式上游、SOCKS5 与 HTTP 共用端口 | |
 
 除了第 2 章的 HTTPS 一节，第 1 到 9 章只用到默认构建包含的内容。你自己的程序放在第 1 章的练习项目中，并在那里运行。配套程序是各章练习的完整、可自检的版本，位于 PACE 的 `examples/` 目录；在 PACE 源码目录中以 `--examples=y` 配置后构建，再用 `xmake run <名称>` 运行。它们会自行结束；保持监听的服务器（`tutorial_http serve`、`tutorial_tcp serve`、`tutorial_websocket serve`）用 Ctrl-C 停止。
 
+各章给出的完整程序也原样放在 `examples/tutorials/` 中。PACE 的 CI 会构建它们并运行 `scripts/run_tutorials.py`：
+它启动每个服务器，运行对应的客户端或发送该章描述的请求，并检查输出。较短的代码片段摘自能够编译的源文件，大多位于
+`examples/tutorials/excerpts/`。
+
 ## 可选模块
 
-第 10 到 13 章需要默认关闭的模块。在你项目的 `add_requires` 中启用它们的 config 并重新配置。对于配套程序，用同名的源码构建选项配置 PACE 源码目录（`tls = true` 对应 `--tls=y`）。xmake 第一次会下载第三方库。
+第 10 到 13 章以及第 15、16 章需要默认关闭的模块。在你项目的 `add_requires` 中启用它们的 config 并重新配置。对于配套程序，用同名的源码构建选项配置 PACE 源码目录（`tls = true` 对应 `--tls=y`）。xmake 第一次会下载第三方库。
 
 | 章节 | 包 config | 下载 |
 |:--|:--|:--|
@@ -36,13 +42,11 @@
 | 11. WebSocket | `websocket`（默认开启） | |
 | 12. HTTP/2 | `http2 = true`，HTTPS 另加 `tls = true` | — |
 | 13. QUIC 与 HTTP/3 | 只用 QUIC 时 `quic = true`，两者都用时 `http3 = true` | OpenSSL 或 AWS-LC |
+| 15. SOCKS5 | `proxy = true`（同时启用 DNS） | |
+| 16. 边缘网关 | `proxy = true` | |
 
-QUIC 和 HTTP/3 需要 POSIX 平台。TLS 和 QUIC 练习使用 `tests/certs` 中公开的测试证书，它们仅供本地练习。DNS 默认解析数字形式的 `127.0.0.1`，只有解析真实主机名时才需要外部网络。具体配置见[构建选项](../reference/build-options.zh.md)和[平台支持](../reference/platform-support.zh.md)。
+QUIC 和 HTTP/3 可在 Linux、macOS、FreeBSD 和 Windows 上运行。TLS 和 QUIC 练习使用 `tests/certs` 中公开的测试证书，它们仅供本地练习。DNS 默认解析数字形式的 `127.0.0.1`，只有解析真实主机名时才需要外部网络。具体配置见[构建选项](../reference/build-options.zh.md)和[平台支持](../reference/platform-support.zh.md)。
 
 ## 学完教程之后
 
 某一章的练习跑通之后，它对应的参考页给出默认值、限制和生命周期规则。[实用指南](../guides/README.zh.md)收录面向任务的配方，例如 [HTTP 实用配方](../guides/http-recipes.zh.md)和[协议调优](../guides/protocol-tuning.zh.md)。想了解简短的客户端、入口和路由写法背后的考虑，请阅读 [API 设计](../explanation/api-design.zh.md)。
-
-[使用和运行 SOCKS5 代理](15-socks5.zh.md)
-
-[搭建边缘网关](16-edge-gateway.zh.md)

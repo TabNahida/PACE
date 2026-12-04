@@ -9,8 +9,10 @@ server; both need only the networking module, which every build of the package i
 
 Save this as `udp_client.cpp`:
 
+<!-- program: examples/tutorials/06_udp_client.cpp -->
 ```cpp
 #include <pace/net.hpp>
+
 #include <iostream>
 
 int main()
@@ -46,8 +48,10 @@ of stream. Nothing is retried automatically.
 
 Save this as `udp_server.cpp`:
 
+<!-- program: examples/tutorials/06_udp_server.cpp -->
 ```cpp
 #include <pace/net.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
@@ -102,6 +106,7 @@ the operating system reports an unreachable port, you see a connection error or,
 
 For a service that sends no reply:
 
+<!-- snippet: tutorial-udp-send -->
 ```cpp
 auto sent = pace::udp::send({"127.0.0.1", 9091}, pace::as_bytes("notification"));
 ```
@@ -109,6 +114,7 @@ auto sent = pace::udp::send({"127.0.0.1", 9091}, pace::as_bytes("notification"))
 The result is the number of bytes the local socket accepted, not a delivery receipt. Each direct call uses a fresh
 socket. Inside a coroutine, the async request is:
 
+<!-- snippet: tutorial-udp-async-exchange -->
 ```cpp
 auto packet = co_await pace::udp::async_exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 ```

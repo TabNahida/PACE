@@ -56,8 +56,10 @@ and the platform libraries. Do not copy PACE's `.cpp` files into your target or 
 
 Write `main.cpp`:
 
+<!-- program: examples/tutorials/01_hello.cpp -->
 ```cpp
 #include <pace/http1.hpp>
+
 #include <iostream>
 
 int main()
@@ -177,6 +179,7 @@ also has its own named module, `pace.<module>`: `pace.runtime`, `pace.net`, `pac
 only its own names, so a program that uses TCP imports `pace.net` and `pace.runtime`. This program needs only the
 runtime:
 
+<!-- program: examples/tutorials/01_module.cpp -->
 ```cpp
 #include <coroutine>
 #include <iostream>

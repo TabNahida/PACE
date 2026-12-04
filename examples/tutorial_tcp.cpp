@@ -22,11 +22,13 @@ pace::task<void> echo(pace::tcp::stream socket)
     try
     {
         socket.set_no_delay();
+        // [doc:tutorial-tcp-echo-loop]
         std::array<char, 4096> buffer{};
         while (const auto count = co_await socket.read_some(pace::as_writable_bytes(buffer)))
         {
             co_await socket.write_all(pace::as_bytes(std::string_view(buffer.data(), count)));
         }
+        // [doc:end]
     }
     catch (const std::system_error&)
     {

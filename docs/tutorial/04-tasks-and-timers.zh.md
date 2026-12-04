@@ -1,4 +1,4 @@
-<!-- source-hash: afca8ea98e28 -->
+<!-- source-hash: cea0d602a17e -->
 # 4. 任务与定时器
 
 [English](04-tasks-and-timers.md) · [学习路线](README.zh.md) · [上一章：HTTP 服务器](03-http-server.zh.md)
@@ -18,8 +18,10 @@ target("tasks")
 
 把这个完整程序写入 `tasks.cpp`：
 
+<!-- program: examples/tutorials/04_tasks.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
+
 #include <chrono>
 #include <iostream>
 #include <string>
@@ -52,12 +54,14 @@ int main()
 
 要接受一个名字，把签名改为 `greet(pace::io_context& io, std::string name)`，并返回 `"Hello, " + name`。在等待期间，这个字符串归协程帧所有。用一个普通的工厂 lambda 传入额外参数：
 
+<!-- snippet: tutorial-tasks-factory -->
 ```cpp
 const auto message = pace::run([](pace::io_context& io) { return greet(io, "reader"); });
 ```
 
 这个 lambda 返回一个任务，它本身不是协程。`run` 也能在整个运行期间安全地持有一个带捕获的协程 lambda：
 
+<!-- snippet: tutorial-tasks-capture -->
 ```cpp
 const auto answer = pace::run(
     [value = 42](pace::io_context& io) -> pace::task<int>
@@ -74,6 +78,7 @@ const auto answer = pace::run(
 
 在协程中直接调用子任务：
 
+<!-- snippet: tutorial-tasks-child -->
 ```cpp
 const auto message = co_await greet(io, "reader");
 ```
@@ -90,6 +95,7 @@ const auto message = co_await greet(io, "reader");
 
 ## 需要时显式掌控
 
+<!-- snippet: tutorial-tasks-manual -->
 ```cpp
 pace::io_context io;
 io.spawn(service(io)); // service returns task<void>

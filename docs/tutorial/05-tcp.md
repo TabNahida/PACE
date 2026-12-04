@@ -10,8 +10,10 @@ includes.
 
 Save this as `tcp_client.cpp`:
 
+<!-- program: examples/tutorials/05_tcp_client.cpp -->
 ```cpp
 #include <pace/net.hpp>
+
 #include <iostream>
 
 int main()
@@ -42,9 +44,11 @@ agree on how messages are framed.
 
 Save this as `tcp_server.cpp`:
 
+<!-- program: examples/tutorials/05_tcp_server.cpp -->
 ```cpp
 #include <pace/net.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<void> echo(pace::tcp::stream socket)
@@ -113,12 +117,14 @@ its timeout.
 
 Inside a running coroutine, the same one-shot exchange is:
 
+<!-- snippet: tutorial-tcp-async-exchange -->
 ```cpp
 auto reply = co_await pace::tcp::async_exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 For several exchanges on one connection, keep the socket yourself:
 
+<!-- snippet: tutorial-tcp-connect -->
 ```cpp
 auto socket = co_await pace::tcp::connect({"127.0.0.1", 9090});
 co_await pace::write(socket, "ping");
@@ -135,6 +141,7 @@ The companion `xmake run tutorial_tcp` ([source](../../examples/tutorial_tcp.cpp
 client in one process and prints `TCP echo verified: Hello from PACE`. Its echo loop reads into a reusable buffer
 with `read_some` and writes back what arrived:
 
+<!-- snippet: tutorial-tcp-echo-loop -->
 ```cpp
 std::array<char, 4096> buffer{};
 while (const auto count = co_await socket.read_some(pace::as_writable_bytes(buffer)))

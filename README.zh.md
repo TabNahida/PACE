@@ -1,4 +1,4 @@
-<!-- source-hash: 0d2c943683c3 -->
+<!-- source-hash: f87cd990a9f1 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -48,6 +48,7 @@
 <tr>
 <td>
 
+<!-- program: examples/tutorials/00_readme_client.cpp -->
 ```cpp
 #include <pace/http_client.hpp>
 
@@ -63,6 +64,7 @@ int main()
 </td>
 <td>
 
+<!-- program: examples/tutorials/00_readme_server.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 

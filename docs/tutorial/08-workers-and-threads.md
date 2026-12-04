@@ -6,8 +6,10 @@ So far one thread ran one event loop. This chapter gives independent work to two
 thread your application owns. Save this complete program as `workers.cpp`, with a `workers` target that uses
 `add_packages("pace")`:
 
+<!-- program: examples/tutorials/08_workers.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -61,6 +63,7 @@ checks that context zero runs on `main`'s thread. The last task to finish stops 
 
 ## Choose the execution layout
 
+<!-- snippet: tutorial-workers-layout -->
 ```cpp
 pace::runtime runtime(2);
 // Spawn work on runtime.context(0) and runtime.context(1).
@@ -89,6 +92,7 @@ context can also run on a thread your application owns. In a copy of
 [`tutorial_tasks.cpp`](../../examples/tutorial_tasks.cpp), add this coroutine after `lesson`, so that the context has a
 way to stop:
 
+<!-- snippet: tutorial-workers-controlled-lesson -->
 ```cpp
 pace::task<void> controlled_lesson(pace::io_context& io)
 {
@@ -99,6 +103,7 @@ pace::task<void> controlled_lesson(pace::io_context& io)
 
 Then replace the body of `main`'s `try` block with:
 
+<!-- snippet: tutorial-workers-thread -->
 ```cpp
 pace::io_context io;
 std::exception_ptr failure;
@@ -139,13 +144,14 @@ safe to call from any thread. A callback can change state owned by the loop, clo
 spawn another coroutine on that loop. Whatever it references must stay alive until it runs, and once the context
 stops, the submission is rejected with `std::errc::operation_canceled`.
 
+<!-- snippet: tutorial-workers-post -->
 ```cpp
 io.post([&io] { io.stop(); });
 ```
 
 This callback refers to a context whose lifetime its owner controls. For data, capture an owned `std::string` or a
-`shared_ptr` by value. `post` takes a `std::function`, which in C++20 requires a copyable callable: a lambda that
-owns a `unique_ptr` does not fit. A task passed to `spawn` can own move-only values in its coroutine frame.
+`shared_ptr` by value. `post` takes a `pace::unique_function<void()>`, which accepts move-only callables, so a
+lambda that owns a `unique_ptr` fits as well. A task passed to `spawn` can own move-only values in its coroutine frame.
 
 ## Keep blocking work off the event loop
 

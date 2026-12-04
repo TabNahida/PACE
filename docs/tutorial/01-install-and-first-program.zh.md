@@ -1,4 +1,4 @@
-<!-- source-hash: 1845f846dc98 -->
+<!-- source-hash: 8b81d64ab199 -->
 # 1. 安装 PACE，构建第一个程序
 
 [English](01-install-and-first-program.md) · [学习路线](README.zh.md)
@@ -46,8 +46,10 @@ target("hello")
 
 编写 `main.cpp`：
 
+<!-- program: examples/tutorials/01_hello.cpp -->
 ```cpp
 #include <pace/http1.hpp>
+
 #include <iostream>
 
 int main()
@@ -145,6 +147,7 @@ target("hello_module")
 
 `import pace;` 导入本次构建启用的所有模块，相当于 `#include <pace/pace.hpp>`。每个库模块还有自己的命名模块 `pace.<module>`：`pace.runtime`、`pace.net`、`pace.http`、`pace.http1`、`pace.gateway`、`pace.tls`、`pace.dns`、`pace.quic`、`pace.http2`、`pace.http3` 和 `pace.websocket`。每个命名模块只导出自己的名字，所以使用 TCP 的程序要同时导入 `pace.net` 和 `pace.runtime`。下面的程序只需要运行时：
 
+<!-- program: examples/tutorials/01_module.cpp -->
 ```cpp
 #include <coroutine>
 #include <iostream>

@@ -1,7 +1,7 @@
-<!-- source-hash: 359c455eaf23 -->
-# 搭建边缘网关
+<!-- source-hash: e39b987ddde7 -->
+# 16. 搭建边缘网关
 
-[English](16-edge-gateway.md) · [教程](README.zh.md)
+[English](16-edge-gateway.md) · [学习路线](README.zh.md) · [上一章：SOCKS5](15-socks5.zh.md)
 
 这个网关部署在 HAProxy 后面，为两个虚拟主机转发 API 和 WebSocket 流量，并另设一个回环 CONNECT 监听器，
 只允许连接一个指定目标。
@@ -24,6 +24,7 @@ target("edge")
 将以下内容保存为 `main.cpp`。PACE 监听器信任本机 HAProxy 套接字送来的 PROXY 头部。
 正向代理处理器先检查目标，再建立连接。
 
+<!-- program: examples/tutorials/16_edge.cpp -->
 ```cpp
 #include <pace/pace.hpp>
 
@@ -31,9 +32,7 @@ using namespace pace;
 
 task<void> connect_local(http::request request, http::body_reader&, http::body_writer& writer)
 {
-    proxy::access_request access{
-        request.connection->peer.value(), {}, proxy::command::connect, {"127.0.0.1", 9000}
-    };
+    proxy::access_request access{request.connection->peer.value(), {}, proxy::command::connect, {"127.0.0.1", 9000}};
     if (access.source.address != "127.0.0.1" || request.target != "127.0.0.1:9000")
     {
         co_await writer.start(http::text("", 403), 0);
@@ -47,26 +46,33 @@ task<void> connect_local(http::request request, http::body_reader&, http::body_w
 
 int main()
 {
-    run([](io_context& io) -> task<void>
-    {
-        http::router api, events, edge, forward;
-        api.mount("/", gateway::reverse_proxy("/", {"http://127.0.0.1:9000"}));
-        events.mount("/socket", gateway::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
-        edge.host("api.example.test", std::move(api));
-        edge.host("*.events.example.test", std::move(events));
-        edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
-        forward.add("CONNECT", "/", connect_local);
-
-        tcp::listener gateway(io, {"127.0.0.1", 8080},
-            {.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1/32"}}});
-        tcp::listener connect_proxy(io, {"127.0.0.1", 8081});
-        co_await with_task_group([&](task_group& group) -> task<void>
+    run(
+        [](io_context& io) -> task<void>
         {
-            (void)group.spawn(http1::serve(gateway, edge));
-            (void)group.spawn(http1::serve(connect_proxy, forward));
-            co_await group.join();
-        });
-    });
+            http::router api, events, edge, forward;
+            api.mount("/", gateway::reverse_proxy("/", {"http://127.0.0.1:9000"}));
+            events.mount("/socket", gateway::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
+            edge.host("api.example.test", std::move(api));
+            edge.host("*.events.example.test", std::move(events));
+            edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
+            forward.add("CONNECT", "/", connect_local);
+
+            tcp::listener gateway(
+                io,
+                {"127.0.0.1", 8080},
+                {.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1/32"}}}
+            );
+            tcp::listener connect_proxy(io, {"127.0.0.1", 8081});
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(gateway, edge));
+                    (void)group.spawn(http1::serve(connect_proxy, forward));
+                    co_await group.join();
+                }
+            );
+        }
+    );
 }
 ```
 
@@ -125,6 +131,7 @@ ping，可把空闲上限设为 2 分钟，给偶尔丢失的 ping 留出余量�
 用上游 URL 选择协议。下面的路由一边接收正文块，一边向另一端转发，并向 HTTP/2 客户端返回 gRPC 响应的
 trailer 字段。
 
+<!-- snippet: tutorial-edge-h2-upstream -->
 ```cpp
 http::router api;
 api.mount("/rpc", gateway::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
@@ -144,6 +151,7 @@ api.mount("/rpc", gateway::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
 启用 `proxy = true` 并包含 `<pace/gateway.hpp>`。保留前一示例中已绑定的监听器，在任务组内将服务调用换成
 下面的代码。
 
+<!-- snippet: tutorial-edge-socks -->
 ```cpp
 proxy::server_options socks;
 socks.authorize = [](const proxy::access_request& request)
@@ -168,3 +176,5 @@ socks.authorize = [](const proxy::access_request& request)
 指向提供相应证书和当前重试配置的后端。如果该监听器需要 PROXY 头部，可在对应后端条目设置版本。
 后端必须在 `accept_timeout` 内开始应答握手。
 [网关参考](../reference/gateway/README.zh.md)
+
+下一章：[实用指南](../guides/README.zh.md)，教程之外的配方。

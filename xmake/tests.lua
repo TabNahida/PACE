@@ -42,6 +42,13 @@ if has_config("tests") then
             set_rundir(pace_root)
             add_tests("default")
         target_end()
+        -- The import program of tutorial chapter 1, exactly as the page shows it (scripts/check_snippets.py).
+        target("chapter01_module")
+            set_kind("binary")
+            add_files(path.join(pace_root, "examples/tutorials/01_module.cpp"))
+            add_deps("pace_module")
+            add_tests("default", {pass_outputs = "42\n"})
+        target_end()
     end
     local test_names = {
         "runtime", "backend", "network", "udp", "direct_client", "structured", "handles", "file_watch", "signal", "cross_context",

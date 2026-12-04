@@ -1,4 +1,4 @@
-<!-- source-hash: de05943d2f4f -->
+<!-- source-hash: e78b3df94856 -->
 # 12. HTTP/2
 
 [English](12-http2.md) · [学习路线](README.zh.md) · [上一章：WebSocket](11-websocket.zh.md)
@@ -9,10 +9,12 @@ HTTP/2 是可选模块：在 `hello` 项目的 `add_requires` 中启用 `http2 =
 
 保存为 `h2_server.cpp`：
 
+<!-- program: examples/tutorials/12_h2_server.cpp -->
 ```cpp
 #include <pace/http.hpp>
 #include <pace/http2.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
@@ -43,8 +45,10 @@ int main()
 
 保存为 `h2_client.cpp`：
 
+<!-- program: examples/tutorials/12_h2_client.cpp -->
 ```cpp
 #include <pace/http2.hpp>
+
 #include <iostream>
 
 int main()
@@ -73,6 +77,7 @@ int main()
 将已连接的流交给 `http2::connection`，即可在一条连接上发起多个请求。
 用任务组启动第一个请求，同时等待第二个。两个请求分别占用独立的流。
 
+<!-- snippet: tutorial-http2-connection -->
 ```cpp
 pace::http2::connection connection(co_await pace::tcp::connect(endpoint), "localhost");
 co_await pace::with_task_group(

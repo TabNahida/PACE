@@ -1,4 +1,4 @@
-<!-- source-hash: 23a7b9b2eb5d -->
+<!-- source-hash: 3ceb58884d4e -->
 # 2. 发送 HTTP 请求
 
 [English](02-http-client.md) · [学习路线](README.zh.md) · [上一章：第一个程序](01-install-and-first-program.zh.md)
@@ -9,8 +9,10 @@
 
 在 `hello` 项目中保存为 `client.cpp`：
 
+<!-- program: examples/tutorials/02_client.cpp -->
 ```cpp
 #include <pace/http_client.hpp>
+
 #include <iostream>
 
 int main()
@@ -47,6 +49,7 @@ target("client")
 
 把 `get` 那一行换成：
 
+<!-- snippet: tutorial-http-client-post -->
 ```cpp
 auto reply = pace::http::post("http://127.0.0.1:8080/echo", "hello", "text/plain");
 ```
@@ -57,6 +60,7 @@ auto reply = pace::http::post("http://127.0.0.1:8080/echo", "hello", "text/plain
 
 直接调用默认有 30 秒的总预算，涵盖建立连接、发送请求和接收响应。要让一次 GET 只用两秒，包含 `<chrono>` 并在 URL 后传入选项：
 
+<!-- snippet: tutorial-http-client-timeout -->
 ```cpp
 auto reply = pace::http::get("http://127.0.0.1:8080/health", {.timeout = std::chrono::seconds(2)});
 ```
@@ -67,6 +71,7 @@ auto reply = pace::http::get("http://127.0.0.1:8080/health", {.timeout = std::ch
 
 `fetch` 发送你自己构造的请求，例如一个 HEAD 请求：
 
+<!-- snippet: tutorial-http-client-fetch -->
 ```cpp
 pace::http::request request;
 request.method = "HEAD";
@@ -85,6 +90,7 @@ add_requires("pace", {configs = {dns = true, tls = true}})
 
 然后同样的调用就能访问公开的 HTTPS 服务器：
 
+<!-- snippet: tutorial-http-client-https -->
 ```cpp
 auto reply = pace::http::get("https://example.com/");
 ```
@@ -97,12 +103,14 @@ HTTPS 使用系统信任根验证服务器证书，并核对 URL 中的主机名
 
 TCP 和 UDP 也有同类的直接调用。配合[第 5 章](05-tcp.zh.md)的 TCP 回显服务器：
 
+<!-- snippet: tutorial-http-client-tcp -->
 ```cpp
 auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 配合[第 6 章](06-udp.zh.md)的 UDP 回显服务器：
 
+<!-- snippet: tutorial-http-client-udp -->
 ```cpp
 auto packet = pace::udp::exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 if (packet.truncated)
@@ -117,6 +125,7 @@ if (packet.truncated)
 
 在 PACE 协程内部，使用 `async_get`、`async_post` 或 `async_fetch`：
 
+<!-- snippet: tutorial-http-client-async -->
 ```cpp
 pace::run(
     []() -> pace::task<void>
@@ -131,12 +140,11 @@ pace::run(
 
 配套程序 `xmake run tutorial_http_client` 在本地监听器上提供一个协程处理函数，并用 `async_get` 检查它的分块响应。[第 4 章](04-tasks-and-timers.zh.md)讲解任务和 `pace::run`。[HTTP/1](../reference/http1/README.zh.md) 和 [URL 客户端](../reference/http/clients.zh.md)列出了所有重载和默认值。
 
-下一章：[3. 构建 HTTP 服务器](03-http-server.zh.md)
-
 ## 复用连接
 
 在发出一组相关请求的协程中保留客户端。启用 HTTP/1 后，先后向同一源发出的两次请求可复用一条 TCP 连接。
 
+<!-- snippet: tutorial-http-client-reuse -->
 ```cpp
 #include <pace/http_client.hpp>
 
@@ -158,3 +166,5 @@ QUIC 默认先行 250 毫秒。若 UDP 报文被丢弃，客户端会启动 TCP/
 查看 `response.version` 即可得知请求使用的协议。用 `pool_options::http3_race_delay` 调整先行时间，
 或把 `pool_options::upgrades` 设为
 `http::upgrade_policy::http2`（或 `none`）关闭发现。[客户端参考](../reference/http/clients.zh.md#http3-发现与回退)
+
+下一章：[3. 构建 HTTP 服务器](03-http-server.zh.md)

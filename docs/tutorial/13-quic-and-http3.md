@@ -10,11 +10,13 @@ Both modules are optional. `http3 = true` turns on QUIC, which builds PACE TLS 1
 
 ## Start with one HTTP/3 URL
 
-Enable `http3 = true` in `add_requires` and configure again. With an HTTP/3 service whose certificate OpenSSL's
-default trust store accepts:
+Enable `http3 = true` in `add_requires` and configure again. With an HTTP/3 service whose certificate the
+platform trust roots accept:
 
+<!-- program: examples/tutorials/13_h3_get.cpp -->
 ```cpp
 #include <pace/http3.hpp>
+
 #include <iostream>
 
 int main()
@@ -35,9 +37,11 @@ Enable `quic = true` (`http3 = true` already includes it) and include `<pace/qui
 `tls::config`, with the test certificate, key and CA from [chapter 10](10-tls-and-dns.md), and set ALPN
 `pace-demo` on both sides:
 
+<!-- snippet: tutorial-quic-config -->
 ```cpp
 pace::tls::config server_config, client_config;
-server_config.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+server_config.identity =
+    pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
 client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
 server_config.alpn = {"pace-demo"};
 client_config.alpn = {"pace-demo"};
@@ -52,6 +56,7 @@ module for TCP is not needed.
 
 In the client coroutine:
 
+<!-- snippet: tutorial-quic-client -->
 ```cpp
 auto connection = co_await pace::quic::connect(client_config, endpoint, "localhost");
 auto stream = co_await connection.open_stream();
@@ -62,6 +67,7 @@ stream.finish_write();
 On the server, await `listener.accept()` and then `connection.accept_stream()`. Read until that stream ends, write
 the reply, and call `finish_write()` for the reply direction:
 
+<!-- snippet: tutorial-quic-server -->
 ```cpp
 std::array<char, 64> bytes{};
 std::string request;
@@ -92,6 +98,7 @@ An application can put QUIC and a plaintext datagram service on one bound port. 
 `plain echo` and feeds the other complete datagrams to QUIC. Use the server TLS configuration from above.
 Add your QUIC connection handler as a concurrent task that awaits `listener.accept()`.
 
+<!-- snippet: tutorial-quic-shared-port -->
 ```cpp
 #include <pace/quic/custom_policies.hpp>
 #include <pace/runtime.hpp>
@@ -108,9 +115,7 @@ struct shared_udp : pace::quic::default_policies
 pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& server_config)
 {
     auto port = pace::udp::bind(io, {"127.0.0.1", 9094});
-    pace::quic::basic_listener<shared_udp> listener(
-        io, server_config, pace::quic::io::injected::share(port)
-    );
+    pace::quic::basic_listener<shared_udp> listener(io, server_config, pace::quic::io::injected::share(port));
 
     std::array<std::byte, 65536> bytes{};
     for (;;)
@@ -141,6 +146,7 @@ sends finish. [Injected packet I/O](../reference/quic/README.md#sharing-an-appli
 Enable `http3 = true` and change both ALPN lists to `h3`. The request, response and router
 types from [chapter 3](03-http-server.md) still apply:
 
+<!-- snippet: tutorial-http3-serve -->
 ```cpp
 pace::http::router app;
 app.get("/health", [](pace::http::request) { return pace::http::response{.body = "ok"}; });
@@ -150,6 +156,7 @@ io.spawn(pace::http3::serve(listener, app));
 Include `<pace/http3.hpp>` and `<pace/http.hpp>`. In the client, open a verified QUIC connection with the `h3`
 configuration, then request one response:
 
+<!-- snippet: tutorial-http3-client -->
 ```cpp
 auto connection = co_await pace::quic::connect(client_config, endpoint, "localhost");
 const auto reply = co_await pace::http3::async_get(std::move(connection), "localhost", "/health");
@@ -190,16 +197,19 @@ Create `h3_server` and `h3_client` targets as in [chapter 5](05-tcp.md), both wi
 certificate paths are relative to the PACE checkout, so start both programs with `xmake run -w <PACE checkout>`
 from the `hello` directory, as in [chapter 10](10-tls-and-dns.md). First the server:
 
+<!-- program: examples/tutorials/13_h3_server.cpp -->
 ```cpp
 #include <pace/http.hpp>
 #include <pace/http3.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
 {
     pace::tls::config security;
-    security.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+    security.identity =
+        pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
     security.alpn = {"h3"};
     auto listener = pace::quic::listen({"127.0.0.1", 9094}, security);
     pace::http::router routes;
@@ -226,16 +236,19 @@ The listener binds on the running context and stays alive through the connection
 that has not fully arrived within 5 minutes is reset. Now the client; it keeps
 `localhost` as the certificate identity although the address is numeric:
 
+<!-- program: examples/tutorials/13_h3_client.cpp -->
 ```cpp
 #include <pace/http3.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<pace::http::response> get_health()
 {
     pace::tls::config trust;
     trust.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
-        auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
+    trust.alpn = {"h3"};
+    auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
     co_return co_await pace::http3::async_get(std::move(connection), "localhost:9094", "/health");
 }
 
@@ -255,16 +268,15 @@ int main()
 ```
 
 Start `xmake run -w <PACE checkout> h3_server`, then `xmake run -w <PACE checkout> h3_client` in another
-terminal. Expect `200 ok` and both programs to exit. Start the server
-again for the next request. To accept connections in a loop, replace
+terminal. Expect `200 ok`. The client exits at once; the server exits when it sees the
+connection end. The client's close is best-effort, so if it is lost the server waits for the QUIC idle timeout
+(30 seconds). Start the server again for the next request. To accept connections in a loop, replace
 `serve_connection(co_await listener.accept(), routes)` with `serve(listener, routes)`. The test certificates are for
 this local exercise only.
 
 In the QUIC companion, the client stays alive after it has read the reply's FIN, until the server has seen its
 acknowledgements: it keeps waiting for connection events until both peers have finished. Receiving a FIN does not
 mean the remote sender is done.
-
-Next: [14. Static files and a reverse proxy](14-gateway.md)
 
 ## Reuse one connection for independent requests
 
@@ -274,3 +286,5 @@ with upload and receive callbacks. If the server rejects an upload early and ask
 PACE cancels the upload callback and keeps the response reader open through FIN. Await `close_gracefully()`
 after the requests complete.
 [Streaming connection reference](../reference/http3/README.md#connection-and-request_stream)
+
+Next: [14. Static files and a reverse proxy](14-gateway.md)

@@ -48,6 +48,7 @@ superiority. [Methodology and raw data →](docs/performance/README.md)
 <tr>
 <td>
 
+<!-- program: examples/tutorials/00_readme_client.cpp -->
 ```cpp
 #include <pace/http_client.hpp>
 
@@ -63,6 +64,7 @@ int main()
 </td>
 <td>
 
+<!-- program: examples/tutorials/00_readme_server.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 

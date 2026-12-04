@@ -1,6 +1,6 @@
-# An edge gateway
+# 16. An edge gateway
 
-[简体中文](16-edge-gateway.zh.md) · [Tutorial](README.md)
+[中文](16-edge-gateway.zh.md) · [Learning path](README.md) · [Previous: SOCKS5](15-socks5.md)
 
 This gateway serves two virtual hosts behind HAProxy. It forwards API and WebSocket traffic and runs a
 separate loopback CONNECT listener for one approved destination.
@@ -23,6 +23,7 @@ target("edge")
 Save this as `main.cpp`. PACE's listener trusts PROXY headers from the local HAProxy socket.
 The forward-proxy handler checks the target before it connects.
 
+<!-- program: examples/tutorials/16_edge.cpp -->
 ```cpp
 #include <pace/pace.hpp>
 
@@ -30,9 +31,7 @@ using namespace pace;
 
 task<void> connect_local(http::request request, http::body_reader&, http::body_writer& writer)
 {
-    proxy::access_request access{
-        request.connection->peer.value(), {}, proxy::command::connect, {"127.0.0.1", 9000}
-    };
+    proxy::access_request access{request.connection->peer.value(), {}, proxy::command::connect, {"127.0.0.1", 9000}};
     if (access.source.address != "127.0.0.1" || request.target != "127.0.0.1:9000")
     {
         co_await writer.start(http::text("", 403), 0);
@@ -46,26 +45,33 @@ task<void> connect_local(http::request request, http::body_reader&, http::body_w
 
 int main()
 {
-    run([](io_context& io) -> task<void>
-    {
-        http::router api, events, edge, forward;
-        api.mount("/", gateway::reverse_proxy("/", {"http://127.0.0.1:9000"}));
-        events.mount("/socket", gateway::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
-        edge.host("api.example.test", std::move(api));
-        edge.host("*.events.example.test", std::move(events));
-        edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
-        forward.add("CONNECT", "/", connect_local);
-
-        tcp::listener gateway(io, {"127.0.0.1", 8080},
-            {.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1/32"}}});
-        tcp::listener connect_proxy(io, {"127.0.0.1", 8081});
-        co_await with_task_group([&](task_group& group) -> task<void>
+    run(
+        [](io_context& io) -> task<void>
         {
-            (void)group.spawn(http1::serve(gateway, edge));
-            (void)group.spawn(http1::serve(connect_proxy, forward));
-            co_await group.join();
-        });
-    });
+            http::router api, events, edge, forward;
+            api.mount("/", gateway::reverse_proxy("/", {"http://127.0.0.1:9000"}));
+            events.mount("/socket", gateway::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
+            edge.host("api.example.test", std::move(api));
+            edge.host("*.events.example.test", std::move(events));
+            edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
+            forward.add("CONNECT", "/", connect_local);
+
+            tcp::listener gateway(
+                io,
+                {"127.0.0.1", 8080},
+                {.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1/32"}}}
+            );
+            tcp::listener connect_proxy(io, {"127.0.0.1", 8081});
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(http1::serve(gateway, edge));
+                    (void)group.spawn(http1::serve(connect_proxy, forward));
+                    co_await group.join();
+                }
+            );
+        }
+    );
 }
 ```
 
@@ -126,6 +132,7 @@ incoming connection. Use V1 for a peer that only accepts textual headers.
 Select the upstream protocol with its URL. This route forwards request and response chunks as they arrive.
 It carries gRPC response trailers back to an HTTP/2 client.
 
+<!-- snippet: tutorial-edge-h2-upstream -->
 ```cpp
 http::router api;
 api.mount("/rpc", gateway::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
@@ -146,6 +153,7 @@ it is off by default.
 Enable `proxy = true` and include `<pace/gateway.hpp>`. Keep the bound listener from the earlier example and
 replace its serving task with this call inside the task group.
 
+<!-- snippet: tutorial-edge-socks -->
 ```cpp
 proxy::server_options socks;
 socks.authorize = [](const proxy::access_request& request)
@@ -171,3 +179,5 @@ the TCP endpoint of its TLS backend. A backend handling inner ClientHello messag
 `tls::config::ech_backend = true` and accepts traffic only from the frontend. Add a route for the public name
 to a backend with its certificate and current retry configs. When that listener expects an incoming PROXY
 header, set the version on its backend entry. The backend must begin its handshake within `accept_timeout`. [Gateway reference](../reference/gateway/README.md#split-mode-ech)
+
+Next: [Guides](../guides/README.md), for recipes beyond the tutorial.

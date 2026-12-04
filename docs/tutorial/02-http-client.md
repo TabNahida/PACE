@@ -10,8 +10,10 @@ work through this chapter.
 
 Save this as `client.cpp` in the `hello` project:
 
+<!-- program: examples/tutorials/02_client.cpp -->
 ```cpp
 #include <pace/http_client.hpp>
+
 #include <iostream>
 
 int main()
@@ -53,6 +55,7 @@ throws `http::protocol_error`. The client does not follow redirects or retry a r
 
 Replace the `get` line with:
 
+<!-- snippet: tutorial-http-client-post -->
 ```cpp
 auto reply = pace::http::post("http://127.0.0.1:8080/echo", "hello", "text/plain");
 ```
@@ -65,6 +68,7 @@ sent as `application/octet-stream`.
 A direct call has a total budget of 30 seconds by default, covering connection, request and response. To give a GET
 two seconds, include `<chrono>` and pass the options after the URL:
 
+<!-- snippet: tutorial-http-client-timeout -->
 ```cpp
 auto reply = pace::http::get("http://127.0.0.1:8080/health", {.timeout = std::chrono::seconds(2)});
 ```
@@ -76,6 +80,7 @@ client to see how a refused connection is reported instead.
 
 `fetch` sends a request you build yourself. For example, a HEAD request:
 
+<!-- snippet: tutorial-http-client-fetch -->
 ```cpp
 pace::http::request request;
 request.method = "HEAD";
@@ -96,6 +101,7 @@ add_requires("pace", {configs = {dns = true, tls = true}})
 
 Then the same call reaches a public HTTPS server:
 
+<!-- snippet: tutorial-http-client-https -->
 ```cpp
 auto reply = pace::http::get("https://example.com/");
 ```
@@ -108,12 +114,14 @@ configure `tls::config` and pass it before the URL, as in `pace::http1::get(trus
 
 TCP and UDP have the same kind of direct call. With the TCP echo server from [chapter 5](05-tcp.md):
 
+<!-- snippet: tutorial-http-client-tcp -->
 ```cpp
 auto reply = pace::tcp::exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 With the UDP echo server from [chapter 6](06-udp.md):
 
+<!-- snippet: tutorial-http-client-udp -->
 ```cpp
 auto packet = pace::udp::exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 if (packet.truncated)
@@ -129,6 +137,7 @@ length of the reply, because TCP does not keep message boundaries; UDP returns o
 
 Inside a PACE coroutine, use `async_get`, `async_post` or `async_fetch`:
 
+<!-- snippet: tutorial-http-client-async -->
 ```cpp
 pace::run(
     []() -> pace::task<void>
@@ -150,13 +159,12 @@ chunked response with `async_get`. [Chapter 4](04-tasks-and-timers.md) explains 
 [HTTP/1](../reference/http1/README.md) and [URL clients](../reference/http/clients.md) list every overload and
 default.
 
-Next: [3. Build an HTTP server](03-http-server.md)
-
 ## Reusing a connection
 
 Keep a client for the lifetime of the coroutine that issues related requests. With HTTP/1 enabled, two
 sequential requests to the same origin can reuse its TCP connection.
 
+<!-- snippet: tutorial-http-client-reuse -->
 ```cpp
 #include <pace/http_client.hpp>
 
@@ -180,3 +188,5 @@ and uses the first completed handshake. Inspect `response.version` to see which 
 Use `pool_options::http3_race_delay` to change the head start, or set `pool_options::upgrades` to
 `http::upgrade_policy::http2` (or `none`) to disable discovery.
 [Client reference](../reference/http/clients.md#http3-discovery-and-fallback)
+
+Next: [3. Build an HTTP server](03-http-server.md)

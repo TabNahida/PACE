@@ -1,4 +1,4 @@
-<!-- source-hash: a6b5c3f3c232 -->
+<!-- source-hash: c88044935ab9 -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -7,6 +7,7 @@
 
 ## 由内而外读懂服务器
 
+<!-- snippet: tutorial-http-server-start -->
 ```cpp
 pace::http1::app app;
 app.get("/health", [] { return pace::http::text("ok\n"); });
@@ -31,6 +32,7 @@ app.run(8080);
 
 `http::text` 只是一个快捷方式。为了让后面的路由写得简短，在包含头文件之后加上 `namespace http = pace::http;`。然后把 echo 路由换成直接填写 `http::response` 字段的版本：
 
+<!-- snippet: tutorial-http-server-echo -->
 ```cpp
 app.post(
     "/echo",
@@ -45,6 +47,7 @@ app.post(
 
 包含 `<chrono>`，再添加一个需要等待的路由：
 
+<!-- snippet: tutorial-http-server-slow -->
 ```cpp
 app.get(
     "/slow",
@@ -60,8 +63,10 @@ app.get(
 
 ## 在处理函数中等待另一个请求
 
-调用其他服务的处理函数使用异步客户端，这样等待期间事件循环仍在提供服务：
+调用其他服务的处理函数使用异步客户端，这样等待期间事件循环仍在提供服务。包含声明它的
+`<pace/http_client.hpp>`，再添加：
 
+<!-- snippet: tutorial-http-server-proxy -->
 ```cpp
 app.get(
     "/proxy",
@@ -74,6 +79,60 @@ app.get(
 ```
 
 `curl http://127.0.0.1:8080/proxy` 输出 `upstream said: ok`：处理函数向同一个服务器请求 `/health`，再用得到的回复构造自己的响应。请构造新的响应，不要把客户端的 `reply` 原样返回：`reply.headers` 保存着收到的全部头部，其中包括 `Content-Length`，它由服务器自己写出，出现在处理函数的响应中会被拒绝。[第 2 章](02-http-client.zh.md)的阻塞式 `http::get` 在这里会抛出异常，因为它拒绝在正在运行的 PACE 上下文中执行。异步调用没有默认截止时间；[第 7 章](07-structured-concurrency.zh.md)会加上它。
+
+## 完整程序
+
+加上本章的所有修改后，`main.cpp` 如下：
+
+<!-- program: examples/tutorials/03_server.cpp -->
+```cpp
+#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
+
+#include <chrono>
+#include <iostream>
+
+namespace http = pace::http;
+
+int main()
+{
+    try
+    {
+        pace::http1::app app;
+        app.get("/health", [] { return pace::http::text("ok\n"); });
+        app.post(
+            "/echo",
+            [](http::request request)
+            { return http::response{.body = std::move(request.body), .content_type = "application/octet-stream"}; }
+        );
+        app.get(
+            "/slow",
+            []() -> pace::task<http::response>
+            {
+                co_await pace::sleep_for(std::chrono::milliseconds(5));
+                co_return http::text("done\n");
+            }
+        );
+        app.get(
+            "/proxy",
+            []() -> pace::task<http::response>
+            {
+                auto reply = co_await http::async_get("http://127.0.0.1:8080/health");
+                co_return http::text("upstream said: " + reply.body, reply.status);
+            }
+        );
+        std::cout << "Listening on http://127.0.0.1:8080\n";
+        app.run(8080);
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+像上面那样用 curl 试试 `/health`、`/echo`、`/slow` 和 `/proxy`。PACE 的 CI 会构建这个文件并逐一检查这些路由。
 
 ## 用配套程序检查
 

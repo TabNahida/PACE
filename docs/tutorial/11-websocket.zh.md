@@ -1,4 +1,4 @@
-<!-- source-hash: 74bfba97c650 -->
+<!-- source-hash: fb3aad69d66e -->
 # 11. WebSocket
 
 [English](11-websocket.md) · [学习路线](README.zh.md) · [上一章：TLS 与 DNS](10-tls-and-dns.zh.md)
@@ -9,9 +9,11 @@ WebSocket 默认启用（`websocket` config），所以默认的包就有它。�
 
 保存为 `ws_server.cpp`：
 
+<!-- program: examples/tutorials/11_ws_server.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
 #include <pace/websocket.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
@@ -49,9 +51,11 @@ int main()
 
 保存为 `ws_client.cpp`：
 
+<!-- program: examples/tutorials/11_ws_client.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
 #include <pace/websocket.hpp>
+
 #include <iostream>
 
 pace::task<void> exchange()

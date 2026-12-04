@@ -1,4 +1,4 @@
-<!-- source-hash: f3f6a4968b22 -->
+<!-- source-hash: 335491df4a69 -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
@@ -9,10 +9,12 @@ QUIC 在 UDP 之上提供经过认证的可靠流。HTTP/3 再在这些流上加
 
 ## 从一个 HTTP/3 URL 开始
 
-在 `add_requires` 中启用 `http3 = true` 并重新配置。对于证书能被 OpenSSL 默认信任库接受的 HTTP/3 服务：
+在 `add_requires` 中启用 `http3 = true` 并重新配置。对于证书能被平台信任根接受的 HTTP/3 服务：
 
+<!-- program: examples/tutorials/13_h3_get.cpp -->
 ```cpp
 #include <pace/http3.hpp>
+
 #include <iostream>
 
 int main()
@@ -28,9 +30,11 @@ HTTP/3 URL 总是 `https://`。对于使用测试证书的服务器，用 `tls::
 
 启用 `quic = true`（`http3 = true` 已经包含它），并包含 `<pace/quic.hpp>`。用[第 10 章](10-tls-and-dns.zh.md)的测试证书、私钥和 CA 创建服务端与客户端的 `tls::config`，并在两端设置 ALPN `pace-demo`：
 
+<!-- snippet: tutorial-quic-config -->
 ```cpp
 pace::tls::config server_config, client_config;
-server_config.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+server_config.identity =
+    pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
 client_config.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
 server_config.alpn = {"pace-demo"};
 client_config.alpn = {"pace-demo"};
@@ -43,6 +47,7 @@ auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, server_config);
 
 在客户端协程中：
 
+<!-- snippet: tutorial-quic-client -->
 ```cpp
 auto connection = co_await pace::quic::connect(client_config, endpoint, "localhost");
 auto stream = co_await connection.open_stream();
@@ -52,6 +57,7 @@ stream.finish_write();
 
 在服务端，先等待 `listener.accept()`，再等待 `connection.accept_stream()`。一直读到该流结束，写出回复，再为回复方向调用 `finish_write()`：
 
+<!-- snippet: tutorial-quic-server -->
 ```cpp
 std::array<char, 64> bytes{};
 std::string request;
@@ -73,6 +79,7 @@ stream.finish_write();
 在同一个接收循环中分流。以下代码回显内容恰好为 `plain echo` 的明文消息，并将其他完整的数据报交给 QUIC。
 服务端使用上文的 TLS 配置。可另起一个并发任务，通过 `listener.accept()` 接受并处理 QUIC 连接。
 
+<!-- snippet: tutorial-quic-shared-port -->
 ```cpp
 #include <pace/quic/custom_policies.hpp>
 #include <pace/runtime.hpp>
@@ -89,9 +96,7 @@ struct shared_udp : pace::quic::default_policies
 pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& server_config)
 {
     auto port = pace::udp::bind(io, {"127.0.0.1", 9094});
-    pace::quic::basic_listener<shared_udp> listener(
-        io, server_config, pace::quic::io::injected::share(port)
-    );
+    pace::quic::basic_listener<shared_udp> listener(io, server_config, pace::quic::io::injected::share(port));
 
     std::array<std::byte, 65536> bytes{};
     for (;;)
@@ -121,6 +126,7 @@ pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& ser
 
 启用 `http3 = true`，并把两端的 ALPN 列表都改为 `h3`。[第 3 章](03-http-server.zh.md)的请求、响应和路由器类型依然适用：
 
+<!-- snippet: tutorial-http3-serve -->
 ```cpp
 pace::http::router app;
 app.get("/health", [](pace::http::request) { return pace::http::response{.body = "ok"}; });
@@ -129,6 +135,7 @@ io.spawn(pace::http3::serve(listener, app));
 
 包含 `<pace/http3.hpp>` 和 `<pace/http.hpp>`。在客户端，用 `h3` 配置打开一个经过校验的 QUIC 连接，然后请求一个响应：
 
+<!-- snippet: tutorial-http3-client -->
 ```cpp
 auto connection = co_await pace::quic::connect(client_config, endpoint, "localhost");
 const auto reply = co_await pace::http3::async_get(std::move(connection), "localhost", "/health");
@@ -158,16 +165,19 @@ xmake run tutorial_http3
 
 按照[第 5 章](05-tcp.zh.md)的方式建立 `h3_server` 和 `h3_client` 目标，两者都使用 `add_packages("pace")`。测试证书路径相对于 PACE 源码目录，所以要像[第 10 章](10-tls-and-dns.zh.md)那样，在 `hello` 目录下用 `xmake run -w <PACE 源码目录>` 启动这两个程序。先写服务器：
 
+<!-- program: examples/tutorials/13_h3_server.cpp -->
 ```cpp
 #include <pace/http.hpp>
 #include <pace/http3.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
 {
     pace::tls::config security;
-    security.identity = pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
+    security.identity =
+        pace::crypto::credentials::from_pem_files("tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
     security.alpn = {"h3"};
     auto listener = pace::quic::listen({"127.0.0.1", 9094}, security);
     pace::http::router routes;
@@ -192,16 +202,19 @@ int main()
 监听器在正在运行的上下文上绑定，并在整个连接期间保持存活。按默认的 `http3::server_options`，
 连接在 60 秒内没有打开的请求时会以 GOAWAY 关闭，5 分钟内没有完整到达的请求会被重置。然后是客户端；虽然地址是数字形式，它仍以 `localhost` 作为证书身份：
 
+<!-- program: examples/tutorials/13_h3_client.cpp -->
 ```cpp
 #include <pace/http3.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<pace::http::response> get_health()
 {
     pace::tls::config trust;
     trust.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file("tests/certs/ca.pem");
-        auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
+    trust.alpn = {"h3"};
+    auto connection = co_await pace::quic::connect(trust, {"127.0.0.1", 9094}, "localhost");
     co_return co_await pace::http3::async_get(std::move(connection), "localhost:9094", "/health");
 }
 
@@ -220,11 +233,9 @@ int main()
 }
 ```
 
-先运行 `xmake run -w <PACE 源码目录> h3_server`，再在另一个终端运行 `xmake run -w <PACE 源码目录> h3_client`。预期输出 `200 ok`，两个程序随后退出。下一次请求之前要重新启动服务器。要在循环中接受连接，把 `serve_connection(co_await listener.accept(), routes)` 换成 `serve(listener, routes)`。测试证书仅用于这个本地练习。
+先运行 `xmake run -w <PACE 源码目录> h3_server`，再在另一个终端运行 `xmake run -w <PACE 源码目录> h3_client`。预期输出 `200 ok`。客户端立即退出；服务器在发现连接结束后退出。客户端的关闭是尽力而为的，如果关闭包丢失，服务器会等到 QUIC 空闲超时（30 秒）才退出。下一次请求之前要重新启动服务器。要在循环中接受连接，把 `serve_connection(co_await listener.accept(), routes)` 换成 `serve(listener, routes)`。测试证书仅用于这个本地练习。
 
 在 QUIC 配套程序中，客户端读到回复的 FIN 之后仍保持存活，直到服务器看到它的确认：它会一直等待连接事件，直到两端都结束。收到 FIN 并不意味着远端发送方已经完成。
-
-下一章：[14. 静态文件与反向代理](14-gateway.zh.md)
 
 ## 在一条连接上复用请求流
 
@@ -232,3 +243,5 @@ int main()
 用任务组并发运行多个 `request()`，或传入 `http::request_stream` 来设置上传与接收回调。
 服务端提前拒绝上传并要求客户端停止发送时，PACE 会取消上传回调，响应仍可读取直到 FIN。
 完成所有请求后等待 `close_gracefully()`。参见 [流式连接参考](../reference/http3/README.zh.md#connection-与-request_stream)。
+
+下一章：[14. 静态文件与反向代理](14-gateway.zh.md)

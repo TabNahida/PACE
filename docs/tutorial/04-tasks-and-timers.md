@@ -20,8 +20,10 @@ it on the calling thread.
 
 Put this complete program in `tasks.cpp`:
 
+<!-- program: examples/tutorials/04_tasks.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
+
 #include <chrono>
 #include <iostream>
 #include <string>
@@ -60,6 +62,7 @@ To accept a name, change the signature to `greet(pace::io_context& io, std::stri
 `"Hello, " + name`. The string now belongs to the coroutine frame across its wait. Supply the extra argument with an
 ordinary factory lambda:
 
+<!-- snippet: tutorial-tasks-factory -->
 ```cpp
 const auto message = pace::run([](pace::io_context& io) { return greet(io, "reader"); });
 ```
@@ -67,6 +70,7 @@ const auto message = pace::run([](pace::io_context& io) { return greet(io, "read
 This lambda returns a task; it is not itself a coroutine. `run` also owns a capturing coroutine lambda safely for
 the whole run:
 
+<!-- snippet: tutorial-tasks-capture -->
 ```cpp
 const auto answer = pace::run(
     [value = 42](pace::io_context& io) -> pace::task<int>
@@ -85,6 +89,7 @@ the captures. Reference captures stay references, even when `run` owns the closu
 
 Inside a coroutine, call a child directly:
 
+<!-- snippet: tutorial-tasks-child -->
 ```cpp
 const auto message = co_await greet(io, "reader");
 ```
@@ -110,6 +115,7 @@ below and [chapter 9](09-graceful-shutdown.md).
 
 ## Take explicit control when needed
 
+<!-- snippet: tutorial-tasks-manual -->
 ```cpp
 pace::io_context io;
 io.spawn(service(io)); // service returns task<void>

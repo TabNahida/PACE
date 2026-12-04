@@ -5,8 +5,10 @@
 Before writing a long-running server, try a small cancellation experiment. Save this complete program as
 `shutdown.cpp`, with a `shutdown` target that uses `add_packages("pace")`, then build and run it:
 
+<!-- program: examples/tutorials/09_shutdown.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
+
 #include <chrono>
 #include <iostream>
 
@@ -67,6 +69,7 @@ before they return.
 
 ## Cancellation is an ordinary error path
 
+<!-- snippet: tutorial-shutdown-catch -->
 ```cpp
 try
 {
@@ -112,6 +115,7 @@ already handles a closed listener this way.
 The following helper assumes that `active_connections` is changed only on this same context, and that every
 connection task decrements it from an RAII guard:
 
+<!-- snippet: tutorial-shutdown-drain -->
 ```cpp
 pace::task<void> drain_connections(
     pace::io_context& io,
@@ -154,6 +158,7 @@ A service is usually stopped from outside: Ctrl-C sends `SIGINT`, a service mana
 the console sends its Ctrl-C and close events. `pace::wait_for_signal` turns them into a value a coroutine awaits, so
 the shutdown is two lines in the task that owns the work:
 
+<!-- snippet: tutorial-shutdown-signal -->
 ```cpp
 pace::task<void> serve_until_signal(pace::tcp::listener& listener)
 {

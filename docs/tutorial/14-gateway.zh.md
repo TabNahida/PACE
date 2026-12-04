@@ -1,4 +1,4 @@
-<!-- source-hash: da0066af8a3e -->
+<!-- source-hash: 1ba5c01164e5 -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
@@ -9,6 +9,7 @@
 
 创建 `public/index.html`，内容为 `<h1>Hello from PACE</h1>`。保存为 `gateway.cpp`，并添加一个使用 `add_packages("pace")` 的 `gateway` 目标：
 
+<!-- program: examples/tutorials/14_gateway.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 
@@ -26,6 +27,7 @@ int main()
 
 再运行一个 PACE 程序作为 9000 端口上的 API 服务器（`api.cpp`，另一个使用 `add_packages("pace")` 的目标）：
 
+<!-- program: examples/tutorials/14_api.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 
@@ -39,12 +41,14 @@ int main()
 
 在 `gateway.cpp` 中，在 `app.run(8080)` 之前加上：
 
+<!-- snippet: tutorial-gateway-proxy -->
 ```cpp
 app.proxy("/api", "http://127.0.0.1:9000");
 ```
 
 现在 `http://127.0.0.1:8080/api/hello` 返回 `hello from the API`。默认会去掉前缀，所以上游收到的是 `/hello`。更具体的 `/api` 挂载优先于 `/`，精确路由又优先于挂载。要把请求分摊到两个提供相同 API 的上游，传入两个 URL：
 
+<!-- snippet: tutorial-gateway-balance -->
 ```cpp
 app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
 ```
@@ -55,6 +59,7 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
 
 缓存默认关闭。包含 `<chrono>` 和 `<pace/gateway.hpp>`，把静态挂载换成：
 
+<!-- snippet: tutorial-gateway-file-cache -->
 ```cpp
 using namespace std::chrono_literals;
 pace::gateway::static_files_options files;
@@ -68,6 +73,7 @@ app.mount("/", "./public", files);
 
 要改为配置代理：
 
+<!-- snippet: tutorial-gateway-proxy-options -->
 ```cpp
 pace::gateway::reverse_proxy_options proxy;
 proxy.balance = pace::gateway::load_balance::least_connections;
@@ -83,6 +89,7 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"}, proxy);
 
 在 Linux、macOS 和 FreeBSD 上，把 `app.run(8080)` 换成：
 
+<!-- snippet: tutorial-gateway-workers -->
 ```cpp
 app.run_workers(4, {"0.0.0.0", 8080});
 ```
@@ -91,4 +98,4 @@ app.run_workers(4, {"0.0.0.0", 8080});
 
 改一改挂载前缀，然后用 curl 发送 HEAD 请求和字节范围请求（`curl -r 0-3 http://127.0.0.1:8080/`）。比较 `files.cache.max_bytes = 0` 与开启缓存时的差别。[网关参考](../reference/gateway/README.zh.md)解释校验器、失效、并发、限制，以及它与完整 nginx 部署的区别。[I/O 后端](../reference/runtime/io-backends.zh.md)和[网关性能测量](../performance/http-gateway.zh.md)介绍进一步的调优。
 
-下一章：[实用指南](../guides/README.zh.md)，教程之外的配方。
+下一章：[15. 使用和运行 SOCKS5 代理](15-socks5.zh.md)

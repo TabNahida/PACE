@@ -12,6 +12,7 @@ configure them.
 Create `public/index.html` containing `<h1>Hello from PACE</h1>`. Save this as `gateway.cpp`, with a `gateway`
 target that uses `add_packages("pace")`:
 
+<!-- program: examples/tutorials/14_gateway.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 
@@ -34,6 +35,7 @@ directory are never served, and no directory listings are generated.
 
 Run a second PACE program as the API server on port 9000 (`api.cpp`, another target with `add_packages("pace")`):
 
+<!-- program: examples/tutorials/14_api.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 
@@ -47,6 +49,7 @@ int main()
 
 In `gateway.cpp`, before `app.run(8080)`, add:
 
+<!-- snippet: tutorial-gateway-proxy -->
 ```cpp
 app.proxy("/api", "http://127.0.0.1:9000");
 ```
@@ -55,6 +58,7 @@ app.proxy("/api", "http://127.0.0.1:9000");
 upstream receives `/hello`. The more specific `/api` mount wins over `/`, and exact routes win over mounts. To spread
 requests over two upstreams that serve the same API, pass both URLs:
 
+<!-- snippet: tutorial-gateway-balance -->
 ```cpp
 app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
 ```
@@ -66,6 +70,7 @@ replayed on another upstream.
 
 Caching is off by default. Include `<chrono>` and `<pace/gateway.hpp>` and replace the static mount with:
 
+<!-- snippet: tutorial-gateway-file-cache -->
 ```cpp
 using namespace std::chrono_literals;
 pace::gateway::static_files_options files;
@@ -81,6 +86,7 @@ budget and the file-size limit are separate settings.
 
 To configure the proxy instead:
 
+<!-- snippet: tutorial-gateway-proxy-options -->
 ```cpp
 pace::gateway::reverse_proxy_options proxy;
 proxy.balance = pace::gateway::load_balance::least_connections;
@@ -98,6 +104,7 @@ that carry credentials or cookies, bypass this shared cache.
 
 On Linux, macOS and FreeBSD, replace `app.run(8080)` with:
 
+<!-- snippet: tutorial-gateway-workers -->
 ```cpp
 app.run_workers(4, {"0.0.0.0", 8080});
 ```
@@ -113,4 +120,4 @@ Change the mount prefix, then send a HEAD request and a byte-range request with 
 this differs from a full nginx deployment. [I/O backends](../reference/runtime/io-backends.md) and the
 [gateway measurements](../performance/http-gateway.md) cover the next tuning steps.
 
-Next: [Guides](../guides/README.md), for recipes beyond the tutorial.
+Next: [15. Use and run a SOCKS5 proxy](15-socks5.md)

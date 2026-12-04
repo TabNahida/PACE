@@ -25,6 +25,8 @@ and ends with something that runs.
 | [12. HTTP/2](12-http2.md) | One GET, then a multiplexed batch | `tutorial_http2` |
 | [13. QUIC and HTTP/3](13-quic-and-http3.md) | QUIC streams and FIN, then HTTP/3 on top | `tutorial_quic`, `tutorial_http3` |
 | [14. Static files and a reverse proxy](14-gateway.md) | Mount a directory, proxy an API, caching, workers | |
+| [15. Use and run a SOCKS5 proxy](15-socks5.md) | A SOCKS5 server with an access callback, an HTTP request through a proxy chain, UDP ASSOCIATE | |
+| [16. An edge gateway](16-edge-gateway.md) | Virtual hosts behind HAProxy, a CONNECT listener, streaming upstreams, SOCKS5 and HTTP on one port | |
 
 Apart from the HTTPS section of chapter 2, chapters 1 to 9 use only what the default build contains. Your own programs live in the practice project of
 chapter 1 and run from there. The companion programs are complete, self-checking versions of the exercises in PACE's
@@ -32,9 +34,14 @@ chapter 1 and run from there. The companion programs are complete, self-checking
 `xmake run <name>`. They finish by themselves; the servers that keep listening (`tutorial_http serve`,
 `tutorial_tcp serve`, `tutorial_websocket serve`) stop with Ctrl-C.
 
+The complete programs that the chapters show are also in `examples/tutorials/`, exactly as printed. PACE's CI builds
+them and runs `scripts/run_tutorials.py`, which starts each server, runs its client or sends the requests the chapter
+describes, and checks the output. The shorter excerpts are copied from sources that compile, mostly in
+`examples/tutorials/excerpts/`.
+
 ## Optional modules
 
-Chapters 10 to 13 need modules that are off by default. Enable their configs in your project's `add_requires` and
+Chapters 10 to 13, 15 and 16 need modules that are off by default. Enable their configs in your project's `add_requires` and
 configure again. For the companions, configure the PACE checkout with the source-build options of the same names
 (`--tls=y` for `tls = true`). xmake downloads the third-party libraries the first time.
 
@@ -44,8 +51,10 @@ configure again. For the companions, configure the PACE checkout with the source
 | 11. WebSocket | `websocket` (on by default) | |
 | 12. HTTP/2 | `http2 = true`, plus `tls = true` for HTTPS | — |
 | 13. QUIC and HTTP/3 | `quic = true` for QUIC only, `http3 = true` for both | OpenSSL or AWS-LC |
+| 15. SOCKS5 | `proxy = true` (turns DNS on) | |
+| 16. Edge gateway | `proxy = true` | |
 
-QUIC and HTTP/3 need a POSIX platform. The TLS and QUIC exercises use the public test certificates in
+QUIC and HTTP/3 run on Linux, macOS, FreeBSD and Windows. The TLS and QUIC exercises use the public test certificates in
 `tests/certs`, which are for local practice only. DNS resolves the numeric `127.0.0.1` by default and needs an
 external network only for a real hostname. [Build options](../reference/build-options.md) and
 [platform support](../reference/platform-support.md) give the exact configurations.
@@ -56,7 +65,3 @@ Once a chapter's exercise works, its reference page gives the defaults, limits a
 [guides](../guides/README.md) hold task-oriented recipes, such as [HTTP recipes](../guides/http-recipes.md) and
 [protocol tuning](../guides/protocol-tuning.md). For the reasoning behind the short client, entry and routing forms,
 read [API design](../explanation/api-design.md).
-
-[Use and run a SOCKS5 proxy](15-socks5.md)
-
-[An edge gateway](16-edge-gateway.md)

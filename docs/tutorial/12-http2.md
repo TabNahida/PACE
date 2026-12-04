@@ -10,10 +10,12 @@ step.
 
 Save this as `h2_server.cpp`:
 
+<!-- program: examples/tutorials/12_h2_server.cpp -->
 ```cpp
 #include <pace/http.hpp>
 #include <pace/http2.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
@@ -46,8 +48,10 @@ exits after that connection; `http2::serve(listener, routes)` accepts connection
 
 Save this as `h2_client.cpp`:
 
+<!-- program: examples/tutorials/12_h2_client.cpp -->
 ```cpp
 #include <pace/http2.hpp>
+
 #include <iostream>
 
 int main()
@@ -77,6 +81,7 @@ again before the next client. Request another path and look at the 404 response.
 Hand the connected stream to `http2::connection` to issue several requests. Start the first
 request in a task group and await the second in the group body. Each call gets its own stream.
 
+<!-- snippet: tutorial-http2-connection -->
 ```cpp
 pace::http2::connection connection(co_await pace::tcp::connect(endpoint), "localhost");
 co_await pace::with_task_group(

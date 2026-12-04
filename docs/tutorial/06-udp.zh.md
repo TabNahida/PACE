@@ -1,4 +1,4 @@
-<!-- source-hash: 6f3de8c875ed -->
+<!-- source-hash: cf9afba8c1fe -->
 # 6. UDP
 
 [English](06-udp.md) · [学习路线](README.zh.md) · [上一章：TCP](05-tcp.zh.md)
@@ -9,8 +9,10 @@ UDP 保留数据报边界，但既不保证送达，也不保证顺序。本章�
 
 保存为 `udp_client.cpp`：
 
+<!-- program: examples/tutorials/06_udp_client.cpp -->
 ```cpp
 #include <pace/net.hpp>
+
 #include <iostream>
 
 int main()
@@ -40,8 +42,10 @@ int main()
 
 保存为 `udp_server.cpp`：
 
+<!-- program: examples/tutorials/06_udp_server.cpp -->
 ```cpp
 #include <pace/net.hpp>
+
 #include <iostream>
 
 pace::task<void> serve()
@@ -92,12 +96,14 @@ end
 
 对于不回复的服务：
 
+<!-- snippet: tutorial-udp-send -->
 ```cpp
 auto sent = pace::udp::send({"127.0.0.1", 9091}, pace::as_bytes("notification"));
 ```
 
 结果是本地 socket 接受的字节数，而不是送达回执。每次直接调用都使用一个新的 socket。在协程中，异步请求写作：
 
+<!-- snippet: tutorial-udp-async-exchange -->
 ```cpp
 auto packet = co_await pace::udp::async_exchange({"127.0.0.1", 9091}, pace::as_bytes("hello"));
 ```

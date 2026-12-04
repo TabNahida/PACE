@@ -1,4 +1,4 @@
-<!-- source-hash: 74e64a331bc4 -->
+<!-- source-hash: 78313357306d -->
 # 10. TLS 与 DNS
 
 [English](10-tls-and-dns.md) · [学习路线](README.zh.md) · [上一章：有序关闭](09-graceful-shutdown.zh.md)
@@ -15,9 +15,11 @@ add_requires("pace", {configs = {dns = true, tls = true}})
 
 把这个完整程序保存为 `resolve.cpp`，并添加一个带 `add_packages("pace")` 的 `resolve` 目标：
 
+<!-- program: examples/tutorials/10_resolve.cpp -->
 ```cpp
 #include <pace/dns.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 int main()
@@ -51,6 +53,7 @@ int main()
 
 `tls` config 带来 TLS，以及 HTTP/1 客户端和服务器中的 HTTPS。本地练习使用 PACE 源码中公开的测试 CA 和 localhost 证书，例如第 1 章中克隆的那份源码：
 
+<!-- snippet: tutorial-tls-config -->
 ```cpp
 pace::tls::config server_config, client_config;
 pace::tls::use_certificate_chain(server_config, "tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
@@ -65,6 +68,7 @@ client_config.alpn = {"pace-demo"};
 
 在 TCP 服务器处理单个连接的协程中，把普通流换成 TLS 流：
 
+<!-- snippet: tutorial-tls-accept -->
 ```cpp
 auto connection = co_await pace::tls::accept(std::move(accepted_tcp_stream), server_config);
 co_await pace::write(connection, "Hello over verified TLS!\n");
@@ -73,6 +77,7 @@ co_await connection.close_gracefully();
 
 在客户端，指明握手必须校验的身份：
 
+<!-- snippet: tutorial-tls-connect -->
 ```cpp
 auto connection = co_await pace::tls::connect(endpoint, "localhost", {.tls = &client_config});
 auto message = co_await pace::read_exact(connection, 25);
@@ -109,11 +114,12 @@ xmake run tutorial_dns
 
 在 `add_requires` 中启用 `{dns = true, tls = true}`；包随后会包含加密 DNS 传输。在运行于 `io_context` 的任务中构造并复用一个解析器。用 DNS 运营方提供的地址和名称替换示例值。
 
+<!-- snippet: tutorial-dns-over-tls -->
 ```cpp
-pace::dns::resolver resolver(pace::this_context(), {
-    .servers = {"192.0.2.53"},
-    .upstream = pace::dns::dns_over_tls("resolver.example")
-});
+pace::dns::resolver resolver(
+    pace::this_context(),
+    {.servers = {"192.0.2.53"}, .upstream = pace::dns::dns_over_tls("resolver.example")}
+);
 auto result = co_await resolver.resolve("service.example.", pace::dns::family::ipv4);
 ```
 

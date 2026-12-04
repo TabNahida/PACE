@@ -63,6 +63,10 @@ jobs:
       - name: Run all supported protocol tests and tutorials
         id: tests
         run: xmake test -v
+      # The complete programs of the tutorial chapters on their fixed loopback ports, checked as the chapters describe.
+      - name: Run the tutorial chapters' programs
+        if: runner.os != 'Windows'
+        run: python scripts/run_tutorials.py --build-dir build/ci
       # Creating a TUN device needs CAP_NET_ADMIN: run those tests as root in a throwaway network namespace, where a
       # skip is a failure. Without privileges (the step above) they report a skip.
       - name: Exercise a SOCKS5 UDP client behind source NAT

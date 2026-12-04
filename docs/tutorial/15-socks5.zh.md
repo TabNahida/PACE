@@ -1,7 +1,7 @@
-<!-- source-hash: 6c92b59abd03 -->
-# 使用和运行 SOCKS5 代理
+<!-- source-hash: b89aa4620fad -->
+# 15. 使用和运行 SOCKS5 代理
 
-[English](15-socks5.md) · [教程](README.zh.md)
+[English](15-socks5.md) · [学习路线](README.zh.md) · [上一章：静态文件与反向代理](14-gateway.zh.md)
 
 本例在包配置中启用代理和 HTTP/1。
 
@@ -23,24 +23,27 @@ target("app")
 访问控制回调可以读取已认证的用户名。默认构造的 `access_decision` 表示拒绝，因此回调通过 `.allow` 明确给出每次准许。
 决定需要 I/O 时，回调也可以是返回 `pace::task<pace::proxy::access_decision>` 的协程。
 
+<!-- program: examples/tutorials/15_socks5_server.cpp -->
 ```cpp
 #include <pace/proxy.hpp>
 
 int main()
 {
-    pace::run([](pace::io_context& io) -> pace::task<void>
-    {
-        auto listener = pace::tcp::listen(io, {"127.0.0.1", 1080});
-        pace::proxy::server_options options;
-        options.authorize = [](const pace::proxy::access_request& req)
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
         {
-            return pace::proxy::access_decision{
-                .allow = req.cmd == pace::proxy::command::connect
-                      && req.target == pace::proxy::address{"127.0.0.1", 8080}
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 1080});
+            pace::proxy::server_options options;
+            options.authorize = [](const pace::proxy::access_request& req)
+            {
+                return pace::proxy::access_decision{
+                    .allow = req.cmd == pace::proxy::command::connect
+                             && req.target == pace::proxy::address{"127.0.0.1", 8080}
+                };
             };
-        };
-        co_await pace::proxy::serve(listener, std::move(options));
-    });
+            co_await pace::proxy::serve(listener, std::move(options));
+        }
+    );
 }
 ```
 
@@ -59,6 +62,7 @@ TCP 中继会排队等待，积压量受 `options.max_connections` 限制。
 在环回地址的 8080 端口运行一个 HTTP 服务。在第二个程序中将代理链传给 HTTP 客户端。
 如果在链中添加第二个 URL，客户端会通过第一跳访问第二个代理。
 
+<!-- program: examples/tutorials/15_socks5_client.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 #include <pace/proxy.hpp>
@@ -79,11 +83,14 @@ int main()
 
 发送 UDP ASSOCIATE 前先绑定 UDP 套接字，再将该套接字移入关联。这个示例连接同一环回地址上的服务端，其 `allowed_commands` 包含 `pace::proxy::command::udp_associate`。
 
+<!-- snippet: tutorial-socks5-udp -->
 ```cpp
 pace::udp::socket socket(pace::this_context(), {"127.0.0.1", 0});
 auto local = socket.local_endpoint();
 auto control = co_await pace::proxy::open(
-    {"127.0.0.1", 1080}, pace::proxy::command::udp_associate, {local.address, local.port}
+    {"127.0.0.1", 1080},
+    pace::proxy::command::udp_associate,
+    {local.address, local.port}
 );
 auto association = co_await pace::proxy::udp_association::attach(std::move(control), std::move(socket));
 ```
@@ -93,3 +100,5 @@ auto association = co_await pace::proxy::udp_association::attach(std::move(contr
 
 在 Windows 上使用 Kerberos 保护 UDP 关联时，请使用 AES 加密类型的 Kerberos 服务票据。
 SSPI 验证每个 RFC 4121 封装令牌，PACE 跟踪令牌中的序号，以拒绝重放并允许数据报乱序到达。
+
+下一章：[16. 搭建边缘网关](16-edge-gateway.zh.md)

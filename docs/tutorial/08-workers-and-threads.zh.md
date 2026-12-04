@@ -1,12 +1,14 @@
-<!-- source-hash: cb4e6e334049 -->
+<!-- source-hash: 2f19f5acc7d8 -->
 # 8. 工作线程与线程
 
 [English](08-workers-and-threads.md) · [学习路线](README.zh.md) · [上一章：结构化并发](07-structured-concurrency.zh.md)
 
 到目前为止，一个线程只运行一个事件循环。本章把独立的工作交给两个事件循环，再在应用自己拥有的线程上运行事件循环。把这个完整程序保存为 `workers.cpp`，并添加一个使用 `add_packages("pace")` 的 `workers` 目标：
 
+<!-- program: examples/tutorials/08_workers.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -53,6 +55,7 @@ xmake run tutorial_workers background
 
 ## 选择执行布局
 
+<!-- snippet: tutorial-workers-layout -->
 ```cpp
 pace::runtime runtime(2);
 // Spawn work on runtime.context(0) and runtime.context(1).
@@ -69,6 +72,7 @@ runtime.run_on_current_thread();
 
 [第 4 章](04-tasks-and-timers.zh.md)介绍了手动模式：一个上下文，在调用线程上执行 `io.run()`。上下文也可以运行在应用自己拥有的线程上。在 [`tutorial_tasks.cpp`](../../examples/tutorial_tasks.cpp) 的副本中，在 `lesson` 之后添加这个协程，让上下文有办法停止：
 
+<!-- snippet: tutorial-workers-controlled-lesson -->
 ```cpp
 pace::task<void> controlled_lesson(pace::io_context& io)
 {
@@ -79,6 +83,7 @@ pace::task<void> controlled_lesson(pace::io_context& io)
 
 然后把 `main` 中 `try` 块的内容替换为：
 
+<!-- snippet: tutorial-workers-thread -->
 ```cpp
 pace::io_context io;
 std::exception_ptr failure;
@@ -112,11 +117,12 @@ return 0;
 
 `io.spawn(std::move(task))` 移交一个自有的根任务，`io.post(function)` 排队一个普通回调。两者都可以从任何线程安全调用。回调可以修改事件循环拥有的状态、关闭仍然存活的 socket，或在该事件循环上启动另一个协程。回调引用的一切都必须存活到它执行为止；上下文停止后，提交会以 `std::errc::operation_canceled` 被拒绝。
 
+<!-- snippet: tutorial-workers-post -->
 ```cpp
 io.post([&io] { io.stop(); });
 ```
 
-这个回调引用的上下文，其生命周期由它的所有者控制。要传递数据，按值捕获一个自有的 `std::string` 或 `shared_ptr`。`post` 接受 `std::function`，在 C++20 中它要求可复制的可调用对象：只持有 `unique_ptr` 的 lambda 不适用。传给 `spawn` 的任务则可以在协程帧中持有只能移动的值。
+这个回调引用的上下文，其生命周期由它的所有者控制。要传递数据，按值捕获一个自有的 `std::string` 或 `shared_ptr`。`post` 接受 `pace::unique_function<void()>`，它也接受只能移动的可调用对象，因此持有 `unique_ptr` 的 lambda 同样可以传入。传给 `spawn` 的任务则可以在协程帧中持有只能移动的值。
 
 ## 让阻塞工作远离事件循环
 

@@ -34,5 +34,5 @@ jobs:
         run: python scripts/check_compile_fail.py --cxx g++
       - name: Check that misused customization points fail with PACE's message (Clang)
         run: python scripts/check_compile_fail.py --cxx clang++
-      - name: Check that the documentation's C++ compiles and matches the tested snippets
+      - name: Check that the documentation's C++ compiles and matches the tested snippets and tutorial programs
         run: python scripts/check_snippets.py --compile --cxx clang++

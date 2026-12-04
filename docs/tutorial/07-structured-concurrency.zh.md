@@ -1,4 +1,4 @@
-<!-- source-hash: 95b7ab0d39e1 -->
+<!-- source-hash: 9d40dbb6747e -->
 # 7. 结构化并发
 
 [English](07-structured-concurrency.md) · [学习路线](README.zh.md) · [上一章：UDP](06-udp.zh.md)
@@ -9,6 +9,7 @@
 
 把这个完整程序保存为 `structured.cpp`，并添加一个使用 `add_packages("pace")` 的 `structured` 目标。它就是配套程序 [`tutorial_structured.cpp`](../../examples/tutorial_structured.cpp)：
 
+<!-- program: examples/tutorial_structured.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
 
@@ -66,8 +67,9 @@ int main()
 
 ## 用网络请求替换定时器
 
-包含 `<pace/http1.hpp>`；目标不用改，因为 HTTP/1 默认开启。在[第 1 章](01-install-and-first-program.zh.md)的 `hello` 服务器运行时，把任务组的函数体换成：
+包含 `<pace/http_client.hpp>`；目标不用改，因为默认的包已经带有 HTTP 客户端。在[第 1 章](01-install-and-first-program.zh.md)的 `hello` 服务器运行时，把任务组的函数体换成：
 
+<!-- snippet: tutorial-structured-requests -->
 ```cpp
 [](pace::task_group& group) -> pace::task<std::string>
 {
@@ -85,6 +87,7 @@ int main()
 
 在任务内部，可以给单个操作设定自己的预算：
 
+<!-- snippet: tutorial-structured-deadline -->
 ```cpp
 try
 {
@@ -110,6 +113,7 @@ catch (const std::system_error& error)
 
 子任务的工厂拥有它捕获的值，直到子任务完成。子任务可以借用调用者在整个 `with_task_group` 调用期间都保持存活的数据，但不能借用函数体的局部变量：函数体返回或抛出异常时，其局部变量就被销毁，而子任务可能仍在运行。这类数据要交给任务组，使用 `group.own`：
 
+<!-- snippet: tutorial-structured-own -->
 ```cpp
 co_await pace::with_task_group(
     [](pace::task_group& group) -> pace::task<void>

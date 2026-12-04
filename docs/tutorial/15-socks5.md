@@ -1,6 +1,6 @@
-# Use and run a SOCKS5 proxy
+# 15. Use and run a SOCKS5 proxy
 
-[简体中文](15-socks5.zh.md) · [Tutorial](README.md)
+[中文](15-socks5.zh.md) · [Learning path](README.md) · [Previous: static files and a reverse proxy](14-gateway.md)
 
 Enable the proxy and HTTP/1 package configs for this example.
 
@@ -23,24 +23,27 @@ The access callback sees the authenticated username when an authentication polic
 default-constructed `access_decision` denies, so the callback states each grant with `.allow`. It may also be a
 coroutine returning `pace::task<pace::proxy::access_decision>` when the decision needs I/O.
 
+<!-- program: examples/tutorials/15_socks5_server.cpp -->
 ```cpp
 #include <pace/proxy.hpp>
 
 int main()
 {
-    pace::run([](pace::io_context& io) -> pace::task<void>
-    {
-        auto listener = pace::tcp::listen(io, {"127.0.0.1", 1080});
-        pace::proxy::server_options options;
-        options.authorize = [](const pace::proxy::access_request& req)
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
         {
-            return pace::proxy::access_decision{
-                .allow = req.cmd == pace::proxy::command::connect
-                      && req.target == pace::proxy::address{"127.0.0.1", 8080}
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 1080});
+            pace::proxy::server_options options;
+            options.authorize = [](const pace::proxy::access_request& req)
+            {
+                return pace::proxy::access_decision{
+                    .allow = req.cmd == pace::proxy::command::connect
+                             && req.target == pace::proxy::address{"127.0.0.1", 8080}
+                };
             };
-        };
-        co_await pace::proxy::serve(listener, std::move(options));
-    });
+            co_await pace::proxy::serve(listener, std::move(options));
+        }
+    );
 }
 ```
 
@@ -61,6 +64,7 @@ listener above, all clients share one budget. TCP relays wait for their turn, wi
 Run an HTTP service on loopback port 8080. In a second program, pass a chain to the HTTP client. A second URL
 in the chain would select another proxy reached through the first.
 
+<!-- program: examples/tutorials/15_socks5_client.cpp -->
 ```cpp
 #include <pace/http1.hpp>
 #include <pace/proxy.hpp>
@@ -84,11 +88,14 @@ Bind the UDP socket before sending UDP ASSOCIATE, then move that socket into the
 This example uses the same loopback proxy address with a server whose `allowed_commands` include
 `pace::proxy::command::udp_associate`.
 
+<!-- snippet: tutorial-socks5-udp -->
 ```cpp
 pace::udp::socket socket(pace::this_context(), {"127.0.0.1", 0});
 auto local = socket.local_endpoint();
 auto control = co_await pace::proxy::open(
-    {"127.0.0.1", 1080}, pace::proxy::command::udp_associate, {local.address, local.port}
+    {"127.0.0.1", 1080},
+    pace::proxy::command::udp_associate,
+    {local.address, local.port}
 );
 auto association = co_await pace::proxy::udp_association::attach(std::move(control), std::move(socket));
 ```
@@ -99,3 +106,5 @@ datagram.
 
 For a Kerberos-protected UDP association on Windows, use an AES Kerberos service ticket. SSPI authenticates
 each RFC 4121 wrap token. PACE tracks its sequence number to reject replays and accept reordered datagrams.
+
+Next: [16. An edge gateway](16-edge-gateway.md)

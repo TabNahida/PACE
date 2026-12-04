@@ -9,6 +9,7 @@ project. After each change, stop the server, then build and run it again with `x
 
 ## Read the server from the inside out
 
+<!-- snippet: tutorial-http-server-start -->
 ```cpp
 pace::http1::app app;
 app.get("/health", [] { return pace::http::text("ok\n"); });
@@ -39,6 +40,7 @@ Paths match exactly and case-sensitively, without percent-decoding or wildcards.
 `http::text` is a shortcut. To keep the next routes short, add `namespace http = pace::http;` after the includes.
 Then replace the echo route with one that fills in the `http::response` fields directly:
 
+<!-- snippet: tutorial-http-server-echo -->
 ```cpp
 app.post(
     "/echo",
@@ -56,6 +58,7 @@ methods, use `app.route("PUT", "/echo", handler)`.
 
 Include `<chrono>` and add a route whose handler waits:
 
+<!-- snippet: tutorial-http-server-slow -->
 ```cpp
 app.get(
     "/slow",
@@ -74,8 +77,10 @@ connection on it. [Chapter 8](08-workers-and-threads.md) shows where such work g
 
 ## Await another request in a handler
 
-A handler that calls another service uses the async client, so the loop keeps serving while it waits:
+A handler that calls another service uses the async client, so the loop keeps serving while it waits. Include
+`<pace/http_client.hpp>`, which declares it, and add:
 
+<!-- snippet: tutorial-http-server-proxy -->
 ```cpp
 app.get(
     "/proxy",
@@ -93,6 +98,60 @@ and built its own response from the reply. Build a new response rather than retu
 rejects in a handler's response. The blocking `http::get` from [chapter 2](02-http-client.md) would throw here, because it refuses to
 run inside a running PACE context. The async calls have no default deadline; [chapter 7](07-structured-concurrency.md)
 adds one.
+
+## The whole program
+
+With every change of this chapter, `main.cpp` reads:
+
+<!-- program: examples/tutorials/03_server.cpp -->
+```cpp
+#include <pace/http1.hpp>
+#include <pace/http_client.hpp>
+
+#include <chrono>
+#include <iostream>
+
+namespace http = pace::http;
+
+int main()
+{
+    try
+    {
+        pace::http1::app app;
+        app.get("/health", [] { return pace::http::text("ok\n"); });
+        app.post(
+            "/echo",
+            [](http::request request)
+            { return http::response{.body = std::move(request.body), .content_type = "application/octet-stream"}; }
+        );
+        app.get(
+            "/slow",
+            []() -> pace::task<http::response>
+            {
+                co_await pace::sleep_for(std::chrono::milliseconds(5));
+                co_return http::text("done\n");
+            }
+        );
+        app.get(
+            "/proxy",
+            []() -> pace::task<http::response>
+            {
+                auto reply = co_await http::async_get("http://127.0.0.1:8080/health");
+                co_return http::text("upstream said: " + reply.body, reply.status);
+            }
+        );
+        std::cout << "Listening on http://127.0.0.1:8080\n";
+        app.run(8080);
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
+```
+
+Try `/health`, `/echo`, `/slow` and `/proxy` with curl as above. PACE's CI builds this file and checks each route.
 
 ## Check it with the companion
 

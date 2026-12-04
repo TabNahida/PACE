@@ -16,9 +16,11 @@ add_requires("pace", {configs = {dns = true, tls = true}})
 
 Save this complete program as `resolve.cpp`, and add a `resolve` target with `add_packages("pace")`:
 
+<!-- program: examples/tutorials/10_resolve.cpp -->
 ```cpp
 #include <pace/dns.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 int main()
@@ -58,6 +60,7 @@ with `--dns=y --examples=y` first.
 The `tls` config brings TLS, and HTTPS in the HTTP/1 clients and servers. For local practice, use the public test
 CA and localhost certificate in a PACE checkout, such as the one from chapter 1:
 
+<!-- snippet: tutorial-tls-config -->
 ```cpp
 pace::tls::config server_config, client_config;
 pace::tls::use_certificate_chain(server_config, "tests/certs/localhost.pem", "tests/certs/localhost-key.pem");
@@ -76,6 +79,7 @@ the configuration, keep it alive until the call completes.
 
 In the per-connection coroutine of a TCP server, replace the plain stream with a TLS stream:
 
+<!-- snippet: tutorial-tls-accept -->
 ```cpp
 auto connection = co_await pace::tls::accept(std::move(accepted_tcp_stream), server_config);
 co_await pace::write(connection, "Hello over verified TLS!\n");
@@ -84,6 +88,7 @@ co_await connection.close_gracefully();
 
 On the client, name the identity the handshake must verify:
 
+<!-- snippet: tutorial-tls-connect -->
 ```cpp
 auto connection = co_await pace::tls::connect(endpoint, "localhost", {.tls = &client_config});
 auto message = co_await pace::read_exact(connection, 25);
@@ -140,11 +145,12 @@ transports. In a task running
 on an `io_context`, construct and reuse a resolver. Replace the example address and name with those provided by
 your DNS operator.
 
+<!-- snippet: tutorial-dns-over-tls -->
 ```cpp
-pace::dns::resolver resolver(pace::this_context(), {
-    .servers = {"192.0.2.53"},
-    .upstream = pace::dns::dns_over_tls("resolver.example")
-});
+pace::dns::resolver resolver(
+    pace::this_context(),
+    {.servers = {"192.0.2.53"}, .upstream = pace::dns::dns_over_tls("resolver.example")}
+);
 auto result = co_await resolver.resolve("service.example.", pace::dns::family::ipv4);
 ```
 

@@ -1,12 +1,14 @@
-<!-- source-hash: c2aed29e145e -->
+<!-- source-hash: 878805a6944d -->
 # 9. 有序关闭
 
 [English](09-graceful-shutdown.md) · [学习路线](README.zh.md) · [上一章：工作线程与线程](08-workers-and-threads.zh.md)
 
 编写长期运行的服务器之前，先做一个小小的取消实验。把这个完整程序保存为 `shutdown.cpp`，添加一个使用 `add_packages("pace")` 的 `shutdown` 目标，然后构建并运行：
 
+<!-- program: examples/tutorials/09_shutdown.cpp -->
 ```cpp
 #include <pace/runtime.hpp>
+
 #include <chrono>
 #include <iostream>
 
@@ -57,6 +59,7 @@ int main()
 
 ## 取消是一条普通的错误路径
 
+<!-- snippet: tutorial-shutdown-catch -->
 ```cpp
 try
 {
@@ -91,6 +94,7 @@ catch (const std::system_error& error)
 
 下面的辅助函数假设 `active_connections` 只在同一个上下文上修改，并且每个连接任务都通过 RAII 守卫递减它：
 
+<!-- snippet: tutorial-shutdown-drain -->
 ```cpp
 pace::task<void> drain_connections(
     pace::io_context& io,
@@ -122,13 +126,14 @@ pace::task<void> drain_connections(
 服务通常由外部停止：Ctrl-C 发送 `SIGINT`，服务管理器发送 `SIGTERM`，Windows 上则是控制台的 Ctrl-C 和关闭事件。
 `pace::wait_for_signal` 把它们变成协程可以等待的值，于是在拥有这些工作的任务里，关闭只需两行：
 
+<!-- snippet: tutorial-shutdown-signal -->
 ```cpp
 pace::task<void> serve_until_signal(pace::tcp::listener& listener)
 {
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
-            (void)group.spawn(accept_loop(listener)); // 第 5 章中你自己的 accept 循环
+            (void)group.spawn(accept_loop(listener)); // your accept loop from chapter 5
             co_await pace::wait_for_signal({pace::process_signal::interrupt, pace::process_signal::terminate});
             group.cancel();
         }

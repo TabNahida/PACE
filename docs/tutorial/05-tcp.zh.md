@@ -1,4 +1,4 @@
-<!-- source-hash: ea20ab076f6a -->
+<!-- source-hash: 140cd53fa2cc -->
 # 5. TCP
 
 [English](05-tcp.md) · [学习路线](README.zh.md) · [上一章：任务与定时器](04-tasks-and-timers.zh.md)
@@ -9,8 +9,10 @@
 
 保存为 `tcp_client.cpp`：
 
+<!-- program: examples/tutorials/05_tcp_client.cpp -->
 ```cpp
 #include <pace/net.hpp>
+
 #include <iostream>
 
 int main()
@@ -36,9 +38,11 @@ TCP 传递的是字节流，**不是消息**。最后一个参数是回复的确
 
 保存为 `tcp_server.cpp`：
 
+<!-- program: examples/tutorials/05_tcp_server.cpp -->
 ```cpp
 #include <pace/net.hpp>
 #include <pace/runtime.hpp>
+
 #include <iostream>
 
 pace::task<void> echo(pace::tcp::stream socket)
@@ -100,12 +104,14 @@ end
 
 在正在运行的协程中，同样的一次性交换写作：
 
+<!-- snippet: tutorial-tcp-async-exchange -->
 ```cpp
 auto reply = co_await pace::tcp::async_exchange({"127.0.0.1", 9090}, pace::as_bytes("ping"), 4);
 ```
 
 要在一个连接上进行多次交换，就自己保留 socket：
 
+<!-- snippet: tutorial-tcp-connect -->
 ```cpp
 auto socket = co_await pace::tcp::connect({"127.0.0.1", 9090});
 co_await pace::write(socket, "ping");
@@ -117,6 +123,7 @@ co_await socket.close_gracefully();
 
 配套程序 `xmake run tutorial_tcp`（[源码](../../examples/tutorial_tcp.cpp)）在一个进程里运行完整的回显服务器和客户端，输出 `TCP echo verified: Hello from PACE`。它的回显循环用 `read_some` 读入可复用的缓冲区，再把收到的内容写回：
 
+<!-- snippet: tutorial-tcp-echo-loop -->
 ```cpp
 std::array<char, 4096> buffer{};
 while (const auto count = co_await socket.read_some(pace::as_writable_bytes(buffer)))
