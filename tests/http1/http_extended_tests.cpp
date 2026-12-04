@@ -587,7 +587,7 @@ pace::task<void> https_exchange(pace::io_context& io)
 
 struct producer_state
 {
-    std::size_t admissions = 0, handled = 0, reads = 0, destroyed = 0, largest_buffer = 0;
+    std::size_t admissions = 0, handled = 0, reads = 0, created = 0, destroyed = 0, largest_buffer = 0;
     std::uint64_t produced = 0;
 };
 
@@ -611,6 +611,7 @@ public:
         , length_(length)
         , failure_(failure)
     {
+        ++state_->created;
     }
 
     ~generated_body() override
@@ -680,6 +681,7 @@ public:
             offset += count;
         }
         std::rewind(file_);
+        ++state_->created;
     }
 
     ~open_file_body() override
@@ -1460,6 +1462,12 @@ pace::task<void> streaming_scenarios(pace::io_context& io)
     );
     for (const auto* target : {"/broken", "/throw-source", "/overrun-source"})
     {
+        // A handler can finish after its response reached the client (io_uring completes the write later): let the
+        // previous one release its source first.
+        for (unsigned i = 0; fixture.state->destroyed != fixture.state->created && i < 200; ++i)
+        {
+            co_await io.sleep_for(5ms);
+        }
         const auto destroyed = fixture.state->destroyed;
         const auto broken = co_await admitted_raw<Transport>(
             io,
@@ -1468,9 +1476,13 @@ pace::task<void> streaming_scenarios(pace::io_context& io)
             true
         );
         require(
-            broken.starts_with("HTTP/1.1 200") && broken.ends_with("\r\n\r\n")
-                && fixture.state->destroyed == destroyed + 1,
-            "source failure must close without another status line"
+            broken.starts_with("HTTP/1.1 200") && broken.ends_with("\r\n\r\n"),
+            std::string("source failure must close without another status line: ") + target + " sent "
+                + std::to_string(broken.size()) + " bytes"
+        );
+        require(
+            fixture.state->destroyed == destroyed + 1,
+            std::string("source failure must destroy the source before the close: ") + target
         );
     }
     client.close();
