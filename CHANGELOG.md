@@ -260,6 +260,11 @@
   HTTP/1-only application; see the [migration guide](docs/migration/0.6-to-1.0.md#http-namespaces). Example:
   `examples/multi_site_server.cpp`; guide: [run a multi-protocol server](docs/guides/multi-protocol-server.md).
 - The HTTP/1 server sends the reason phrases of 303, 307 and 308.
+- The HTTP/1 server and the WebSocket server handshake check the whole `Host` grammar (RFC 9112 section 3.2): a
+  request with a `Host` that is not `uri-host[:port]` (a path, userinfo, a bad port or an unterminated IPv6 literal,
+  for example) is answered with 400, like an HTTP/1.1 request without `Host` or any request with two `Host` lines;
+  an HTTP/1.0 request may still omit it. The HTTP/1 client rejects such a `Host` with `std::invalid_argument`. The
+  [`http::app` reference](docs/reference/http/app.md#virtual-hosts) states which requests reach the default site.
 - Freeze the WebSocket API: a message holds a `std::string` (text) or a `std::vector<std::byte>` (binary) in
   `payload`, and `send_binary`, `ping` and `pong` take bytes. The WebSocket over HTTP/2 and HTTP/3 is one type,
   `tunneled_stream`, opened with `websocket::connect(connection, …)` and served with `websocket::accept_handler(…)`,

@@ -1,4 +1,4 @@
-<!-- source-hash: ab68d52556d9 -->
+<!-- source-hash: 32688898b7f7 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -136,7 +136,8 @@ struct upgrade_request
 ```
 
 客户端请求的内容，由服务端的 `accept()` 返回并传给其授权回调：请求 target（路径与查询串）、`Host` 和 `Origin`
-的值，以及按客户端顺序列出的所提供子协议。不暴露其他请求头。
+的值，以及按客户端顺序列出的所提供子协议。不暴露其他请求头。没有 `Host`、带两行 `Host` 或 `Host` 不是
+`uri-host[:port]` 的请求得到 400，与 HTTP/1 服务器相同。
 
 ### `protocol_error`
 

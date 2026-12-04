@@ -1,4 +1,4 @@
-<!-- source-hash: 4aef0d85d31e -->
+<!-- source-hash: e8ffb8e391d4 -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -127,7 +127,7 @@ struct limits
 | 重复的 Content-Length（即使值相同）、无效的 Content-Length | 400 |
 | 同时有 Transfer-Encoding 和 Content-Length；重复的 Transfer-Encoding 字段 | 400 |
 | `Connection` 点名 `Host`、分帧字段或 `Trailer` | 400 |
-| HTTP/1.1 请求没有 `Host`，或 `Host` 重复、为空或无效 | 400 |
+| HTTP/1.1 请求没有 `Host`；任何请求带两行 `Host`，或 `Host` 为空或无效（不是 `uri-host[:port]`，或含逗号） | 400 |
 | 带 Transfer-Encoding 的 HTTP/1.0 请求 | 400 |
 | 输入结束时消息不完整 | 仍能应答时为 400 |
 | 单个 `chunked` 以外的传输编码 | 501 |
@@ -137,7 +137,7 @@ struct limits
 | 头部、trailer 或分块行的字节数或字段数超限 | 431 |
 | `HTTP/1.0`、`HTTP/1.1` 以外的版本 | 505 |
 
-分块扩展会被校验（token 或带引号字符串形式的值），然后忽略。`Host` 只做语法检查；虚拟主机、认证和来源策略由应用负责。其他错误（应用输入无效、传输错误、取消）见[服务器](server.zh.md#错误)和[客户端](client.zh.md#错误)页面。
+分块扩展会被校验（token 或带引号字符串形式的值），然后忽略。`Host` 只做语法检查（RFC 9112 第 3.2 节；HTTP/1.0 请求可以不带）；虚拟主机、认证和来源策略由应用负责。其他错误（应用输入无效、传输错误、取消）见[服务器](server.zh.md#错误)和[客户端](client.zh.md#错误)页面。
 
 ## 线程与并发
 

@@ -6,6 +6,7 @@
 #include <pace/net/relay.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/websocket/stream.hpp>
+#include "http/multiplex_fields.hpp"
 #include "net/client_operation.hpp"
 #include "net/socket_ops.hpp"
 #include "runtime/random_bytes.hpp"
@@ -962,7 +963,7 @@ requires(!std::is_same_v<T, tunnel_transport>)
         }
         request.host = incoming.get("Host");
         request.origin = incoming.get("Origin");
-        if (request.host.empty() || !clean(request.host))
+        if (!http::multiplex_fields::valid_host_field(request.host))
         {
             invalid("missing/invalid WebSocket Host");
         }

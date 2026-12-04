@@ -273,9 +273,20 @@ matched case-insensitively, without a trailing dot and without the port; a name 
 name on two sites is an error. An exact name beats a wildcard and the longest wildcard wins.
 
 **Routing.** A request goes to the site that claims the name in its `Host` field (HTTP/1) or `:authority`
-(HTTP/2, HTTP/3). A request whose host no site claims, or that has no host, goes to the default site: the routes
-on the app itself. A classic `CONNECT` names the proxied authority, not this server, so its site is chosen by the
-TLS SNI (the default site on cleartext listeners). An invalid host gets 400.
+(HTTP/2, HTTP/3). The exact rule, in order:
+
+1. The protocol layer rejects requests without a usable authority before the app sees them: an HTTP/1.1 request
+   without `Host`, any HTTP/1 request with two `Host` lines or a `Host` that is not `uri-host[:port]` (400, RFC 9112
+   section 3.2), and an HTTP/2 or HTTP/3 request with neither `:authority` nor `Host` (a malformed request; the
+   stream is reset).
+2. A classic `CONNECT` names the proxied authority, not this server, so its site is chosen by the TLS SNI (the
+   default site on cleartext listeners).
+3. A host that is not a DNS name or an IP address with an optional port (for example `my_host`, `a..example`) gets
+   400.
+4. A valid host goes to the site that claims it; a valid host no site claims goes to the default site: the routes on
+   the app itself.
+5. An HTTP/1.0 request without `Host`, the only request that reaches the app with no host, goes to the default
+   site.
 
 **Certificates.** On a TLS listener (TCP or QUIC) the certificate is chosen by SNI with the same name rules: the
 certificate of the site that claims the SNI name. A site without a certificate, a name no site claims and a

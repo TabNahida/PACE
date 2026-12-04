@@ -1204,6 +1204,16 @@ pace::task<void> http_protocol(pace::io_context& context)
     const std::array cases{
         invalid_case{"GET / HTTP/1.1\r\n\r\n", 400},
         invalid_case{"GET / HTTP/1.1\r\nHost: example.test\r\nHost: other\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost:\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: example.test/path\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: user@example.test\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: example.test:8o\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: [::1\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: [example.test]\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: a.test,b.test\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.1\r\nHost: :80\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.0\r\nHost: example.test\r\nHost: other\r\n\r\n", 400},
+        invalid_case{"GET / HTTP/1.0\r\nHost: example.test/path\r\n\r\n", 400},
         invalid_case{"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n", 400},
         invalid_case{"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: +1\r\n\r\n", 400},
         invalid_case{"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: gzip\r\n\r\n", 501},
@@ -1258,6 +1268,12 @@ pace::task<void> http_protocol(pace::io_context& context)
         result.ends_with("/legacy") && result.find("Connection: close") != std::string::npos,
         "HTTP/1.0 defaults to close"
     );
+    for (const std::string_view host : {"[::1]:8080", "127.0.0.1", "my_service:8080", "example.test."})
+    {
+        result =
+            co_await exchange(context, endpoint, "GET /legacy HTTP/1.0\r\nHost: " + std::string(host) + "\r\n\r\n");
+        require(result.starts_with("HTTP/1.1 200") && result.ends_with("/legacy"), "a valid Host is served");
+    }
     result = co_await exchange(context, endpoint, "GET /bad HTTP/1.1\r\nHost: example.test\r\n\r\n");
     require(
         result.starts_with("HTTP/1.1 500") && result.find("X-Injected") == std::string::npos,

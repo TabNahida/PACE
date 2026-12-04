@@ -481,6 +481,11 @@ TEST_CASE("HTTP/2 native rejects invalid pseudo-header values before dispatch")
         CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
         id += 2;
     }
+    // An http(s) request needs an authority: neither :authority nor Host is malformed (RFC 9113 section 8.3.1).
+    const pace::http::header_map without_authority{{":method", "GET"}, {":scheme", "http"}, {":path", "/"}};
+    h2.receive(frame(wire::headers, 5, id, client.encode(without_authority)));
+    CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
+    id += 2;
     h2.receive(frame(wire::headers, 5, id, get_block));
     CHECK(wire::connection_error(h2.state.get()) == wire::no_error);
 }

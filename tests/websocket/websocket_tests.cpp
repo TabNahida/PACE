@@ -812,6 +812,14 @@ TEST_CASE("invalid upgrade requests fail with the expected HTTP status")
         INFO("upgrade denied by the application");
         bad_upgrade(std::string(request), 403, true);
     }
+    for (const std::string_view host :
+         {"", "Host: localhost\r\nHost: localhost\r\n", "Host: local/host\r\n", "Host: localhost:8o\r\n"})
+    {
+        INFO("missing, duplicate or invalid Host: " << host);
+        auto changed = std::string(request);
+        changed.replace(changed.find("Host: localhost\r\n"), 17, host);
+        bad_upgrade(std::move(changed));
+    }
 }
 
 #ifdef PACE_HAS_TLS

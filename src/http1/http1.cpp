@@ -6,6 +6,7 @@
 #include <pace/runtime/ascii.hpp>
 #include "gateway/listener.hpp"
 #include "http/body_writer.hpp"
+#include "http/multiplex_fields.hpp"
 #include "http/request_transport.hpp"
 #include "http/serve_group.hpp"
 #include "http/url.hpp"
@@ -339,7 +340,7 @@ framing parse_framing(
         }
         else if (iequals(name, "host") && request_message)
         {
-            if (host || value.empty() || value.find_first_of(" ,\t") != std::string_view::npos)
+            if (host || !http::multiplex_fields::valid_host_field(value))
             {
                 throw parse_failure{400};
             }
@@ -1025,7 +1026,7 @@ std::string encode_request(const request& outgoing, bool upgrade = false)
         }
         if (iequals(field.name, "host"))
         {
-            if (host || field.value.empty() || field.value.find_first_of(" ,\t") != std::string::npos)
+            if (host || !http::multiplex_fields::valid_host_field(field.value))
             {
                 throw std::invalid_argument("invalid HTTP Host");
             }

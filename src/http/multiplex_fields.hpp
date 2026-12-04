@@ -106,6 +106,14 @@ inline bool valid_authority(std::string_view value)
     return std::all_of(port.begin(), port.end(), digit);
 }
 
+// An HTTP/1 Host field value: uri-host [":" port] (RFC 9112 section 3.2, RFC 9110 section 7.2). An empty value is
+// rejected although the grammar allows it for targets without an authority (which an HTTP server never serves), and
+// so is a comma: it is a valid sub-delim, but in practice it means two Host lines were combined.
+inline bool valid_host_field(std::string_view value)
+{
+    return valid_authority(value) && value.find(',') == std::string_view::npos;
+}
+
 inline bool valid_regular_field(std::string_view name, std::string_view value)
 {
     if (name.empty() || name == "connection" || name == "proxy-connection" || name == "keep-alive" || name == "upgrade"

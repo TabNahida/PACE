@@ -3,6 +3,8 @@
 #include <pace/runtime/task_group.hpp>
 #include "support/pace_test.hpp"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -36,6 +38,24 @@ h::request get(std::string host, std::string target = "/")
         request.headers.push_back({"Host", std::move(host)});
     }
     return request;
+}
+
+// Sends raw HTTP/1 bytes on a fresh connection and returns everything the server sends before it closes.
+task<std::string> raw_exchange(tcp::endpoint endpoint, std::string request)
+{
+    auto stream = co_await tcp::connect(endpoint);
+    co_await stream.write_all(as_bytes(request));
+    std::string reply;
+    std::array<std::byte, 4096> buffer{};
+    for (;;)
+    {
+        const auto count = co_await stream.read_some(buffer);
+        if (count == 0)
+        {
+            co_return reply;
+        }
+        reply.append(as_string_view(std::span(buffer).first(count)));
+    }
 }
 
 std::string header(const h::response& reply, std::string_view name)
@@ -234,6 +254,43 @@ TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects
             require((co_await client.request(get("other.example"))).body == "default", "default site");
             require((co_await client.request(get("c.example"))).status == 404, "a site without the route");
             require((co_await client.request(get("a..example"))).status == 400, "invalid Host");
+            // The HTTP/1 server answers 400 before the app sees the request: HTTP/1.1 without Host, two Host lines,
+            // a Host that is not uri-host[:port]. HTTP/1.0 without Host goes to the default site.
+            const auto status_of = [&](std::string request) -> task<std::string>
+            {
+                const auto reply = co_await raw_exchange(bound[0], std::move(request));
+                co_return reply.substr(0, std::min<std::size_t>(reply.find("\r\n"), reply.size()));
+            };
+            const auto body_of = [&](std::string request) -> task<std::string>
+            {
+                const auto reply = co_await raw_exchange(bound[0], std::move(request));
+                const auto end = reply.find("\r\n\r\n");
+                co_return end == std::string::npos ? std::string{} : reply.substr(end + 4);
+            };
+            require(
+                (co_await status_of("GET / HTTP/1.1\r\nConnection: close\r\n\r\n")).starts_with("HTTP/1.1 400"),
+                "HTTP/1.1 without Host"
+            );
+            require(
+                (co_await status_of("GET / HTTP/1.1\r\nHost: a.example\r\nHost: a.example\r\n\r\n"))
+                    .starts_with("HTTP/1.1 400"),
+                "two Host lines"
+            );
+            require(
+                (co_await status_of("GET / HTTP/1.1\r\nHost: a.example/x\r\n\r\n")).starts_with("HTTP/1.1 400"),
+                "Host with a path"
+            );
+            require(
+                (co_await status_of("GET / HTTP/1.1\r\nHost: my_host\r\nConnection: close\r\n\r\n"))
+                    .starts_with("HTTP/1.1 400"),
+                "a Host that is not a DNS name or an IP address"
+            );
+            require((co_await body_of("GET / HTTP/1.0\r\n\r\n")) == "default", "HTTP/1.0 without Host");
+            require((co_await body_of("GET / HTTP/1.0\r\nHost: a.example\r\n\r\n")) == "a", "HTTP/1.0 with Host");
+            require(
+                (co_await body_of("GET / HTTP/1.1\r\nHost: [::1]:80\r\nConnection: close\r\n\r\n")) == "default",
+                "an IP literal no site claims"
+            );
 #ifdef PACE_HAS_HTTP2
             http2::connection h2c(co_await tcp::connect(bound[0]), "a.example");
             const auto reply = co_await h2c.request({.method = "GET", .target = "/"});

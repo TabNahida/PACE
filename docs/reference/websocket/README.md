@@ -142,7 +142,8 @@ struct upgrade_request
 
 What a client asked for, as returned by a server's `accept()` and passed to its authorization callback: the
 request target (path and query), the `Host` and `Origin` values and the offered subprotocols in the client's order.
-Other request headers are not exposed.
+Other request headers are not exposed. A request without `Host`, with two `Host` lines or with a `Host` that is not
+`uri-host[:port]` is answered with 400, as by the HTTP/1 server.
 
 ### `protocol_error`
 

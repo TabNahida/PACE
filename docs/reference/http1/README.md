@@ -169,7 +169,7 @@ Catch it before `std::system_error`, which also covers transport errors.
 | Duplicate Content-Length (even identical), invalid Content-Length | 400 |
 | Both Transfer-Encoding and Content-Length; duplicate Transfer-Encoding fields | 400 |
 | `Connection` naming `Host`, a framing field or `Trailer` | 400 |
-| HTTP/1.1 request without `Host`, or with duplicate, empty or invalid `Host` | 400 |
+| HTTP/1.1 request without `Host`; any request with two `Host` lines or an empty or invalid `Host` (not `uri-host[:port]`, or containing a comma) | 400 |
 | HTTP/1.0 request with Transfer-Encoding | 400 |
 | Incomplete message at end of input | 400 when a reply is still possible |
 | A transfer coding other than a single `chunked` | 501 |
@@ -180,7 +180,7 @@ Catch it before `std::system_error`, which also covers transport errors.
 | Version other than `HTTP/1.0` or `HTTP/1.1` | 505 |
 
 Chunk extensions are checked (token or quoted-string values) and then ignored. `Host` is checked only for
-syntax; virtual hosting, authentication and origin policy are the application's. Other errors (invalid
+syntax (RFC 9112 section 3.2; an HTTP/1.0 request may omit it); virtual hosting, authentication and origin policy are the application's. Other errors (invalid
 application input, transport errors, cancellation) are listed on the [server](server.md#errors) and
 [client](client.md#errors) pages.
 
