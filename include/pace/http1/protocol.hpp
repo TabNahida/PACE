@@ -335,8 +335,10 @@ task<http::response> async_post(
 /// A persistent HTTP/1 client over TLS; the negotiated ALPN protocol must be http/1.1 or none.
 using secure_connection = basic_connection<tls::stream>;
 extern template class basic_connection<tls::stream>;
-/// URL async_fetch over https with your TLS configuration (trust, verification, ALPN) instead of the default.
-/// The URL must be https and still sets the certificate name and Host. `configuration` must outlive the task.
+/// URL async_fetch over https with your TLS configuration (trust, verification, client certificate) instead of the
+/// default. The call sets the ALPN offer itself (h2 and http/1.1, or http/1.1 alone without client_options::
+/// allow_http2 or HTTP/2 support). The URL must be https and still sets the certificate name and Host.
+/// `configuration` must outlive the task.
 task<http::response> async_fetch(
     io_context& io,
     const tls::config& configuration,

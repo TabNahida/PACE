@@ -577,9 +577,9 @@ pace::task<void> https_exchange(pace::io_context& io)
     {
         co_await pace::http1::async_get(io, wrong_protocol, h2_listener->local_endpoint(), "localhost");
     }
-    catch (const std::system_error& error)
+    catch (const std::invalid_argument&)
     {
-        rejected = error.code() == std::errc::protocol_error;
+        rejected = true;
     }
     require(rejected, "HTTP/1.1 exchanged bytes on an h2-negotiated transport");
 }

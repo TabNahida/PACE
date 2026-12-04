@@ -2071,10 +2071,7 @@ void check_http_protocol(const tls::stream& stream)
     const auto protocol = stream.selected_protocol();
     if (!protocol.empty() && protocol != "http/1.1")
     {
-        throw std::system_error(
-            std::make_error_code(std::errc::protocol_error),
-            "HTTP/1.1 transport negotiated another ALPN protocol"
-        );
+        throw std::invalid_argument("HTTP/1.1 transport negotiated another ALPN protocol");
     }
 }
 #endif
@@ -2480,9 +2477,9 @@ task<void> serve_tcp_connection(
             first_head
         );
     }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection transport error
+    catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
     {
-        // A transport error belongs to this client; the listener keeps serving.
+        // A transport error or a misconfigured connection belongs to this client; the listener keeps serving.
     }
 }
 
@@ -2621,9 +2618,9 @@ task<void> serve_tls_connection(tls::stream stream, handler handle, server_optio
     {
         co_await run_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head);
     }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): per-connection TLS/transport error
+    catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
     {
-        // TLS/transport failure is per connection; the listener keeps serving.
+        // A TLS, transport or ALPN failure is per connection; the listener keeps serving.
     }
 }
 
@@ -2634,7 +2631,7 @@ task<void> handshake_and_serve(tls::stream stream, handler handle, server_option
         co_await stream.handshake();
         co_await serve_tls_connection(std::move(stream), std::move(handle), std::move(options));
     }
-    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a bad TLS peer only ends its connection
+    catch (const std::exception&) // NOLINT(bugprone-empty-catch): a bad TLS peer only ends its connection
     {
         // A bad TLS peer must not stop the listener.
     }
