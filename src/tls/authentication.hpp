@@ -33,37 +33,38 @@ inline std::vector<std::vector<std::byte>> certificate_authorities(std::span<con
 struct client_certificate
 {
     std::shared_ptr<const crypto::credentials> identity;
-    crypto::signature scheme;
+    crypto::signature_scheme scheme;
 };
 
 inline std::optional<client_certificate> choose_client_certificate(
     const config& cfg,
     const client_certificate_request& request,
-    std::span<const crypto::signature> supported
+    std::span<const crypto::signature_scheme> supported
 )
 {
     auto identity = cfg.select_client_identity ? cfg.select_client_identity(request) : cfg.identity;
-    if (!identity || !crypto::detail::provider_access::allows_client_signing(*identity))
+    if (!identity || !crypto::provider_access::allows_client_signing(*identity))
     {
         return {};
     }
     const bool tls12 = !request.certificate_types.empty();
     const auto cert_algorithms =
         request.signature_algorithms_cert.empty() ? request.signature_algorithms : request.signature_algorithms_cert;
-    if (!crypto::detail::provider_access::accepts_chain_signatures(*identity, cert_algorithms))
+    if (!crypto::provider_access::accepts_chain_signatures(*identity, cert_algorithms))
     {
         return {};
     }
     for (auto scheme : supported)
     {
         const auto code = static_cast<std::uint16_t>(scheme);
-        const auto type = scheme == crypto::signature::ed25519 || scheme == crypto::signature::ecdsa_p256_sha256
-                                  || scheme == crypto::signature::ecdsa_p384_sha384
+        const auto type = scheme == crypto::signature_scheme::ed25519
+                                  || scheme == crypto::signature_scheme::ecdsa_p256_sha256
+                                  || scheme == crypto::signature_scheme::ecdsa_p384_sha384
                               ? ecdsa_sign
                               : rsa_sign;
         if (wire::contains(request.signature_algorithms, code)
             && (!tls12 || wire::contains(request.certificate_types, static_cast<std::byte>(type)))
-            && crypto::detail::provider_access::can_sign(*identity, scheme, tls12))
+            && crypto::provider_access::can_sign(*identity, scheme, tls12))
         {
             return client_certificate{std::move(identity), scheme};
         }
@@ -289,8 +290,7 @@ inline void check_peer_policy(const config& cfg, const crypto::certificate_chain
     }
     if (!accepted
         || (cfg.certificate_pin && !wire::equal(crypto::digest(crypto::hash::sha256, leaf), *cfg.certificate_pin))
-        || (cfg.spki_pin
-            && !wire::equal(crypto::detail::provider_access::public_key_digest(parsed_leaf), *cfg.spki_pin)))
+        || (cfg.spki_pin && !wire::equal(crypto::provider_access::spki_sha256(parsed_leaf), *cfg.spki_pin)))
     {
         throw crypto::detail::certificate_rejected("TLS peer verification failed");
     }
@@ -306,12 +306,12 @@ inline void authenticate_client(const config& cfg, const crypto::certificate_cha
     {
         if (uses_trust_store(cfg))
         {
-            crypto::detail::provider_access::verify_client(*cfg.trust, leaf, chain);
+            crypto::provider_access::verify_client(*cfg.trust, leaf, chain);
         }
         else
         {
             check_peer_policy(cfg, chain, leaf);
-            crypto::detail::provider_access::verify_presented_strength(leaf, chain);
+            crypto::provider_access::verify_presented_strength(leaf, chain);
         }
     }
     catch (const crypto::detail::certificate_rejected& error)
@@ -333,7 +333,7 @@ inline void verify_server_policy(
     {
         if (validity)
         {
-            crypto::detail::provider_access::verify_presented_strength(leaf, chain, validity);
+            crypto::provider_access::verify_presented_strength(leaf, chain, validity);
         }
         return;
     }
@@ -343,18 +343,18 @@ inline void verify_server_policy(
     }
     if (uses_trust_store(cfg))
     {
-        crypto::detail::provider_access::verify_server(*cfg.trust, leaf, chain, name, staple, validity);
+        crypto::provider_access::verify_server(*cfg.trust, leaf, chain, name, staple, validity);
         return;
     }
-    if (!name.empty() && !crypto::detail::provider_access::matches_identity(leaf, name))
+    if (!name.empty() && !crypto::provider_access::matches_identity(leaf, name))
     {
         throw crypto::detail::certificate_rejected("TLS certificate identity mismatch");
     }
     check_peer_policy(cfg, chain, leaf);
-    crypto::detail::provider_access::verify_presented_strength(leaf, chain, validity);
+    crypto::provider_access::verify_presented_strength(leaf, chain, validity);
     if (!staple.empty())
     {
-        crypto::detail::provider_access::verify_presented_ocsp(leaf, chain, staple, validity);
+        crypto::provider_access::verify_presented_ocsp(leaf, chain, staple, validity);
     }
 }
 
@@ -392,7 +392,7 @@ inline delegated_credential verify_delegated_credential(
     std::span<const std::byte> leaf_der,
     std::span<const std::uint16_t> signatures,
     std::span<const std::uint16_t> delegation,
-    std::span<const crypto::signature> supported,
+    std::span<const crypto::signature_scheme> supported,
     std::chrono::system_clock::time_point now
 )
 {
@@ -438,7 +438,7 @@ inline delegated_credential verify_delegated_credential(
     wire::integer(signed_content, 2, algorithm);
     if (!crypto::detail::verify_handshake_signature(
             leaf,
-            static_cast<crypto::signature>(algorithm),
+            static_cast<crypto::signature_scheme>(algorithm),
             signed_content,
             proof,
             false

@@ -293,7 +293,8 @@ TEST_CASE("CONNECT-UDP over HTTP/1.1 relays UDP, DNS and QUIC with capsule frami
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             const auto certs = test::certificates();
-            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::use_certificate_chain(
                 security,
                 (certs / "localhost.pem").string(),
@@ -335,7 +336,8 @@ TEST_CASE("CONNECT-UDP over HTTP/2 relays UDP, DNS and QUIC with capsule framing
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             const auto certs = test::certificates();
-            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::use_certificate_chain(
                 security,
                 (certs / "localhost.pem").string(),

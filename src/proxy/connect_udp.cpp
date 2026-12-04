@@ -334,7 +334,7 @@ task<unsigned> relay_target(
         const bool ipv6 = access.target.host.find(':') != std::string::npos;
         try
         {
-            udp::bind_options bind{.interface_index = socket_options.interface_index.value_or(0)};
+            udp::bind_options bind{.socket = {.interface_index = socket_options.interface_index}};
             socket.emplace(io, udp::endpoint{ipv6 ? "::" : "0.0.0.0", 0}, bind);
             try
             {

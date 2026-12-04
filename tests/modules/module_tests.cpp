@@ -71,7 +71,9 @@ int main()
             pace::websocket::stream websocket(std::move(accepted), pace::websocket::role::server);
 #endif
 #ifdef PACE_HAS_TLS
-            pace::tls::config tls{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            pace::tls::config tls{
+                .trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)
+            };
 #endif
 #ifdef PACE_HAS_DNS
             pace::dns::resolver dns(io);

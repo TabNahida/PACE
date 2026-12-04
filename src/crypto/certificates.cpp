@@ -81,9 +81,19 @@ auto decode(bytes input)
         throw std::invalid_argument("invalid DER size");
     }
     const auto* ptr = raw(input.data());
-    auto result = own<release>(parse(nullptr, &ptr, static_cast<long>(input.size())));
-    check(ptr == raw(input.data()) + input.size());
-    return result;
+    ERR_clear_error();
+    auto* decoded = parse(nullptr, &ptr, static_cast<long>(input.size()));
+    if (!decoded && ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_MALLOC_FAILURE)
+    {
+        throw std::bad_alloc();
+    }
+    // The DER comes from the caller (credentials, roots, inspection), so malformed input is a bad argument.
+    if (!decoded || ptr != raw(input.data()) + input.size())
+    {
+        release(decoded);
+        throw std::invalid_argument("invalid DER encoding");
+    }
+    return std::unique_ptr<std::remove_pointer_t<decltype(decoded)>, decltype(release)>(decoded, release);
 }
 
 auto cert(bytes input)
@@ -159,30 +169,30 @@ struct signature_parameters
     bool pss;
 };
 
-signature_parameters parameters(signature scheme, bool tls12 = false)
+signature_parameters parameters(signature_scheme scheme, bool tls12 = false)
 {
     switch (scheme)
     {
-        case signature::ecdsa_p256_sha256:
+        case signature_scheme::ecdsa_p256_sha256:
             return {EVP_sha256(), EVP_PKEY_EC, tls12 ? 0 : NID_X9_62_prime256v1, false};
-        case signature::ecdsa_p384_sha384:
+        case signature_scheme::ecdsa_p384_sha384:
             return {EVP_sha384(), EVP_PKEY_EC, tls12 ? 0 : NID_secp384r1, false};
-        case signature::ed25519:
+        case signature_scheme::ed25519:
             return {nullptr, EVP_PKEY_ED25519, 0, false};
-        case signature::rsa_pkcs1_sha256:
+        case signature_scheme::rsa_pkcs1_sha256:
             return {EVP_sha256(), EVP_PKEY_RSA, 0, false};
-        case signature::rsa_pkcs1_sha384:
+        case signature_scheme::rsa_pkcs1_sha384:
             return {EVP_sha384(), EVP_PKEY_RSA, 0, false};
-        case signature::rsa_pss_rsae_sha256:
+        case signature_scheme::rsa_pss_rsae_sha256:
             return {EVP_sha256(), EVP_PKEY_RSA, 0, true};
-        case signature::rsa_pss_rsae_sha384:
+        case signature_scheme::rsa_pss_rsae_sha384:
             return {EVP_sha384(), EVP_PKEY_RSA, 0, true};
-        case signature::rsa_pss_pss_sha256:
+        case signature_scheme::rsa_pss_pss_sha256:
             return {EVP_sha256(), EVP_PKEY_RSA_PSS, 0, true};
-        case signature::rsa_pss_pss_sha384:
+        case signature_scheme::rsa_pss_pss_sha384:
             return {EVP_sha384(), EVP_PKEY_RSA_PSS, 0, true};
     }
-    throw std::invalid_argument("unsupported TLS signature scheme");
+    throw std::invalid_argument("unsupported TLS signature_scheme scheme");
 }
 
 bool compatible(EVP_PKEY* key, const signature_parameters& params)
@@ -748,12 +758,27 @@ bool missing_anchor(int error)
 }
 #endif
 
-buffer read_pem_file(const std::string& path)
+// An unreadable file reports the operating system's reason, as std::system_error.
+buffer read_pem_file(const std::filesystem::path& path)
 {
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
+    std::error_code status;
+    const auto kind = std::filesystem::status(path, status).type();
+    if (!status && kind == std::filesystem::file_type::directory)
     {
-        throw std::system_error(std::make_error_code(std::errc::protocol_error), "TLS credential file: " + path);
+        status = std::make_error_code(std::errc::is_a_directory);
+    }
+    std::ifstream file;
+    if (!status)
+    {
+        file.open(path, std::ios::binary);
+        if (!file)
+        {
+            status = std::make_error_code(std::errc::permission_denied);
+        }
+    }
+    if (status)
+    {
+        throw std::system_error(status, "PEM file " + path.string());
     }
     buffer output;
     std::array<char, 4096> chunk{};
@@ -765,19 +790,16 @@ buffer read_pem_file(const std::string& path)
     return output;
 }
 
-certificate_chain read_certificates(const std::string& path)
+certificate_chain read_certificates(const std::filesystem::path& path)
 {
     const auto pem = read_pem_file(path);
     try
     {
         return certificates_from_pem(detail::chars(pem));
     }
-    catch (const std::exception& error)
+    catch (const std::invalid_argument& error)
     {
-        throw std::system_error(
-            std::make_error_code(std::errc::protocol_error),
-            "TLS certificate file: " + path + ": " + error.what()
-        );
+        throw std::invalid_argument("PEM file " + path.string() + ": " + error.what());
     }
 }
 } // namespace
@@ -855,9 +877,32 @@ struct credentials::implementation
     }
 };
 
-credentials::credentials(certificate_chain chain, bytes private_key)
-    : impl_(std::make_unique<implementation>(std::move(chain), private_key))
+namespace
 {
+// Unparsable or mismatched certificates and keys are bad arguments, whatever the provider reported.
+[[noreturn]] void invalid_credentials()
+{
+    try
+    {
+        throw;
+    }
+    catch (const std::runtime_error& error)
+    {
+        throw std::invalid_argument(std::string("invalid TLS credentials: ") + error.what());
+    }
+}
+} // namespace
+
+credentials::credentials(certificate_chain chain, bytes private_key)
+{
+    try
+    {
+        impl_ = std::make_unique<implementation>(std::move(chain), private_key);
+    }
+    catch (...)
+    {
+        invalid_credentials();
+    }
 }
 
 credentials::credentials(certificate_chain chain, bytes private_key, std::string password)
@@ -869,7 +914,7 @@ credentials::credentials(certificate_chain chain, bytes private_key, std::string
     catch (...)
     {
         OPENSSL_cleanse(password.data(), password.size());
-        throw;
+        invalid_credentials();
     }
     OPENSSL_cleanse(password.data(), password.size());
 }
@@ -879,26 +924,19 @@ credentials::credentials(certificate_chain chain, signing_callback sign)
 {
 }
 
-std::shared_ptr<const credentials> credentials::from_pem_files(const std::string& chain, const std::string& key)
+std::shared_ptr<const credentials> credentials::from_pem_files(
+    const std::filesystem::path& chain,
+    const std::filesystem::path& key
+)
 {
     auto pem = read_pem_file(key);
     const cleanse wipe(pem);
     auto certificates = read_certificates(chain);
     if (pem.empty())
     {
-        throw std::system_error(std::make_error_code(std::errc::protocol_error), "empty TLS key file: " + key);
+        throw std::invalid_argument("empty PEM key file " + key.string());
     }
-    try
-    {
-        return std::make_shared<credentials>(std::move(certificates), pem);
-    }
-    catch (const std::runtime_error& error)
-    {
-        throw std::system_error(
-            std::make_error_code(std::errc::protocol_error),
-            "TLS key file: " + key + ": " + error.what()
-        );
-    }
+    return std::make_shared<credentials>(std::move(certificates), pem);
 }
 
 credentials::~credentials() = default;
@@ -908,26 +946,29 @@ const certificate_chain& credentials::chain() const noexcept
     return impl_->chain;
 }
 
-bool credentials::supports(signature scheme) const
+bool credentials::supports(signature_scheme scheme) const
 {
     return compatible(impl_->key.get(), parameters(scheme));
 }
 
-buffer credentials::sign(signature scheme, bytes message) const
+buffer credentials::sign(signature_scheme scheme, bytes message) const
 {
-    return detail::provider_access::sign(*this, scheme, message, false);
+    return provider_access::sign(*this, scheme, message, false);
 }
 
-buffer detail::provider_access::sign(const credentials& identity, signature scheme, bytes message, bool tls12)
+buffer provider_access::sign(const credentials& identity, signature_scheme scheme, bytes message, bool tls12)
 {
     const auto& impl = *identity.impl_;
     auto params = parameters(scheme, tls12);
-    check(compatible(impl.key.get(), params));
+    if (!compatible(impl.key.get(), params))
+    {
+        throw std::invalid_argument("TLS credentials cannot sign with this scheme");
+    }
     if (impl.external)
     {
         auto proof = impl.external(scheme, message);
         auto leaf = cert(impl.chain.front());
-        if (!verify_handshake_signature(leaf.get(), scheme, message, proof, tls12))
+        if (!detail::verify_handshake_signature(leaf.get(), scheme, message, proof, tls12))
         {
             throw std::runtime_error("external TLS signer returned an invalid signature");
         }
@@ -942,7 +983,7 @@ buffer detail::provider_access::sign(const credentials& identity, signature sche
     return output;
 }
 
-bool detail::provider_access::can_sign(const credentials& identity, signature scheme, bool tls12)
+bool provider_access::can_sign(const credentials& identity, signature_scheme scheme, bool tls12)
 {
     const auto& impl = *identity.impl_;
     auto params = parameters(scheme, tls12);
@@ -966,17 +1007,14 @@ bool detail::provider_access::can_sign(const credentials& identity, signature sc
     return true;
 }
 
-bool detail::provider_access::allows_client_signing(const credentials& identity)
+bool provider_access::allows_client_signing(const credentials& identity)
 {
     auto leaf = cert(identity.chain().front());
     return (X509_get_key_usage(leaf.get()) & KU_DIGITAL_SIGNATURE) != 0
            && X509_check_purpose(leaf.get(), X509_PURPOSE_SSL_CLIENT, 0) == 1;
 }
 
-bool detail::provider_access::accepts_chain_signatures(
-    const credentials& identity,
-    std::span<const std::uint16_t> algorithms
-)
+bool provider_access::accepts_chain_signatures(const credentials& identity, std::span<const std::uint16_t> algorithms)
 {
     const auto listed = [&](std::uint16_t code) { return std::ranges::find(algorithms, code) != algorithms.end(); };
     root_list parsed;
@@ -1039,10 +1077,10 @@ bool matches_identity(bytes certificate, std::string_view name)
     {
         return false;
     }
-    return detail::provider_access::matches_identity(cert(certificate).get(), name);
+    return provider_access::matches_identity(cert(certificate).get(), name);
 }
 
-bool detail::provider_access::matches_identity(X509* leaf, std::string_view name)
+bool provider_access::matches_identity(X509* leaf, std::string_view name)
 {
     std::string host(name);
     auto* ip = a2i_IPADDRESS(host.c_str());
@@ -1054,12 +1092,12 @@ bool detail::provider_access::matches_identity(X509* leaf, std::string_view name
     return X509_check_host(leaf, host.data(), host.size(), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
 }
 
-buffer public_key_digest(bytes certificate)
+std::array<std::byte, 32> spki_sha256(bytes certificate)
 {
-    return detail::provider_access::public_key_digest(cert(certificate).get());
+    return provider_access::spki_sha256(cert(certificate).get());
 }
 
-buffer detail::provider_access::public_key_digest(X509* leaf)
+std::array<std::byte, 32> provider_access::spki_sha256(X509* leaf)
 {
     auto* key = X509_get_X509_PUBKEY(leaf);
     auto size = i2d_X509_PUBKEY(key, nullptr);
@@ -1067,12 +1105,15 @@ buffer detail::provider_access::public_key_digest(X509* leaf)
     buffer encoded(static_cast<std::size_t>(size));
     auto* p = raw(encoded.data());
     check(i2d_X509_PUBKEY(key, &p) == size);
-    return digest(hash::sha256, encoded);
+    const auto hashed = digest(hash::sha256, encoded);
+    std::array<std::byte, 32> result{};
+    std::ranges::copy(hashed, result.begin());
+    return result;
 }
 
 namespace
 {
-bool verify_with_key(EVP_PKEY* key, signature scheme, bytes message, bytes signature_bytes, bool tls12)
+bool verify_with_key(EVP_PKEY* key, signature_scheme scheme, bytes message, bytes signature_bytes, bool tls12)
 {
     auto params = parameters(scheme, tls12);
     if (!compatible(key, params))
@@ -1093,7 +1134,13 @@ bool verify_with_key(EVP_PKEY* key, signature scheme, bytes message, bytes signa
 }
 } // namespace
 
-bool detail::verify_handshake_signature(X509* leaf, signature scheme, bytes message, bytes signature_bytes, bool tls12)
+bool detail::verify_handshake_signature(
+    X509* leaf,
+    signature_scheme scheme,
+    bytes message,
+    bytes signature_bytes,
+    bool tls12
+)
 {
     if ((X509_get_key_usage(leaf) & KU_DIGITAL_SIGNATURE) == 0)
     {
@@ -1103,13 +1150,13 @@ bool detail::verify_handshake_signature(X509* leaf, signature scheme, bytes mess
     return verify_with_key(key.get(), scheme, message, signature_bytes, tls12);
 }
 
-bool detail::verify_spki_signature(bytes spki, signature scheme, bytes message, bytes proof)
+bool detail::verify_spki_signature(bytes spki, signature_scheme scheme, bytes message, bytes proof)
 {
     auto key = decode<d2i_PUBKEY, EVP_PKEY_free>(spki);
     return verify_with_key(key.get(), scheme, message, proof, false);
 }
 
-bool detail::verify_peer_spki_signature(bytes spki, signature scheme, bytes message, bytes proof)
+bool detail::verify_peer_spki_signature(bytes spki, signature_scheme scheme, bytes message, bytes proof)
 {
     EVP_PKEY* parsed = nullptr;
     if (!spki.empty() && spki.size() <= LONG_MAX)
@@ -1153,9 +1200,9 @@ std::optional<std::chrono::sys_seconds> detail::delegation_not_before(X509* leaf
     return certificate_time(X509_get0_notBefore(leaf));
 }
 
-bool verify_signature(bytes certificate, signature scheme, bytes message, bytes signature_bytes)
+bool verify_signature(bytes certificate, signature_scheme scheme, bytes message, bytes signature)
 {
-    return detail::verify_handshake_signature(cert(certificate).get(), scheme, message, signature_bytes, false);
+    return detail::verify_handshake_signature(cert(certificate).get(), scheme, message, signature, false);
 }
 
 namespace
@@ -1291,10 +1338,10 @@ struct trust_store::implementation
     }
 };
 
-trust_store::trust_store(bool system_roots)
+trust_store::trust_store(trust_roots initial)
     : impl_(std::make_unique<implementation>())
 {
-    if (system_roots)
+    if (initial == trust_roots::system)
     {
 #ifdef PACE_TRUST_PLATFORM_EVALUATION
         impl_->platform = true;
@@ -1328,7 +1375,7 @@ void trust_store::add_root(bytes certificate)
     }
 }
 
-std::shared_ptr<const trust_store> trust_store::with_roots_from_pem_file(const std::string& path) const
+std::shared_ptr<const trust_store> trust_store::with_roots_from_pem_file(const std::filesystem::path& path) const
 {
     return with_roots(read_certificates(path));
 }
@@ -1336,7 +1383,7 @@ std::shared_ptr<const trust_store> trust_store::with_roots_from_pem_file(const s
 std::shared_ptr<const trust_store> trust_store::with_roots(const certificate_chain& additional) const
 {
     // Reuse the already parsed platform roots: a derived store reflects this store, not a fresh import.
-    auto store = std::make_shared<trust_store>(false);
+    auto store = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
     store->impl_->platform = impl_->platform;
     store->impl_->platform_anchors = impl_->platform_anchors;
     store->impl_->use_system(impl_->system);
@@ -1354,17 +1401,17 @@ std::shared_ptr<const trust_store> trust_store::with_roots(const certificate_cha
 void trust_store::verify_server(const certificate_chain& chain, std::string_view peer_name, bytes stapled_ocsp) const
 {
     auto leaf = detail::parse_leaf(chain);
-    detail::provider_access::verify_server(*this, leaf.get(), chain, peer_name, stapled_ocsp);
+    provider_access::verify_server(*this, leaf.get(), chain, peer_name, stapled_ocsp);
     detail::recycle_leaf(std::move(leaf), chain.front());
 }
 
-void detail::provider_access::verify_server(
+void provider_access::verify_server(
     const trust_store& trust,
     X509* leaf,
     const certificate_chain& chain,
     std::string_view peer_name,
     bytes stapled_ocsp,
-    verification_period* validity
+    detail::verification_period* validity
 )
 {
     if (peer_name.empty() || peer_name.find('\0') != std::string_view::npos)
@@ -1374,18 +1421,18 @@ void detail::provider_access::verify_server(
     verify_chain(trust, leaf, chain, peer_name, stapled_ocsp, validity);
 }
 
-void detail::provider_access::verify_client(const trust_store& trust, X509* leaf, const certificate_chain& chain)
+void provider_access::verify_client(const trust_store& trust, X509* leaf, const certificate_chain& chain)
 {
     verify_chain(trust, leaf, chain, {}, {}, nullptr);
 }
 
-void detail::provider_access::verify_chain(
+void provider_access::verify_chain(
     const trust_store& trust,
     X509* leaf,
     const certificate_chain& chain,
     std::string_view peer_name,
     bytes stapled_ocsp,
-    verification_period* validity
+    detail::verification_period* validity
 )
 {
     check(leaf && !chain.empty());
@@ -1436,15 +1483,15 @@ void detail::provider_access::verify_chain(
     recycle_intermediates(std::move(untrusted), chain);
 }
 
-std::uint64_t detail::provider_access::trust_version(const trust_store& trust) noexcept
+std::uint64_t provider_access::trust_version(const trust_store& trust) noexcept
 {
     return trust.impl_->version.load(std::memory_order_acquire);
 }
 
-void detail::provider_access::verify_presented_strength(
+void provider_access::verify_presented_strength(
     X509* leaf,
     const certificate_chain& chain,
-    verification_period* validity
+    detail::verification_period* validity
 )
 {
     auto intermediates = parse_intermediates(chain);
@@ -1469,11 +1516,11 @@ void detail::provider_access::verify_presented_strength(
     recycle_intermediates(std::move(intermediates), chain);
 }
 
-void detail::provider_access::verify_presented_ocsp(
+void provider_access::verify_presented_ocsp(
     X509* leaf,
     const certificate_chain& chain,
     bytes staple,
-    verification_period* validity
+    detail::verification_period* validity
 )
 {
     for (std::size_t i = 1; i < chain.size(); ++i)
@@ -1495,26 +1542,26 @@ void detail::provider_access::verify_presented_ocsp(
             return;
         }
     }
-    throw certificate_rejected("missing presented issuer for OCSP staple");
+    throw detail::certificate_rejected("missing presented issuer for OCSP staple");
 }
 
-std::shared_ptr<const trust_store> detail::provider_access::retain_trust_store(X509_STORE* source)
+std::shared_ptr<const trust_store> provider_access::retain_trust_store(X509_STORE* source)
 {
-    auto trust = std::make_shared<trust_store>(false);
+    auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
     check(X509_STORE_up_ref(source) == 1);
     trust->impl_->store.reset(source);
     return trust;
 }
 
-EVP_PKEY* detail::provider_access::private_key(const credentials& identity)
+EVP_PKEY* provider_access::private_key(const credentials& identity)
 {
     return identity.impl_->external ? nullptr : identity.impl_->key.get();
 }
 
 #ifdef __APPLE__
-std::shared_ptr<const trust_store> detail::provider_access::platform_trust_store(certificate_chain anchors)
+std::shared_ptr<const trust_store> provider_access::platform_trust_store(certificate_chain anchors)
 {
-    auto trust = std::make_shared<trust_store>(false);
+    auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
     trust->impl_->platform = true;
     trust->impl_->platform_anchors = std::move(anchors);
     return trust;
@@ -1543,7 +1590,7 @@ std::vector<detail::parsed_certificate> detail::android_roots(
     return roots;
 }
 
-void detail::provider_access::add_system_roots(X509_STORE* target)
+void provider_access::add_system_roots(X509_STORE* target)
 {
     for (const auto& root : trust_store::system_default()->impl_->system)
     {

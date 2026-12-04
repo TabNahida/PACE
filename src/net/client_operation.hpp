@@ -6,43 +6,24 @@
 
 namespace pace::net
 {
+// Async client calls run on the running context and inherit its operation boundary.
 template <class T>
 task<T> client_operation(const client_options& options, task<T> work)
 {
-    auto& io = this_context();
-    if (options.context && options.context != &io)
+    if (options.context && options.context != &this_context())
     {
         throw std::logic_error("client operation must run on its selected io_context");
-    }
-    operation_options budget{.cancellation = options.cancellation, .deadline = options.deadline};
-    if (options.timeout)
-    {
-        if (options.timeout->count() <= 0)
-        {
-            throw std::invalid_argument("client timeout must be positive");
-        }
-        budget.deadline = earlier(budget.deadline, deadline::after(*options.timeout));
-    }
-    if (budget.cancellation.can_be_cancelled() || budget.deadline.time() != deadline::clock::time_point::max())
-    {
-        return with_options(std::move(budget), std::move(work));
     }
     return work;
 }
 
-// blocking_call owns the operation boundary. Its async body inherits that same token and deadline.
-inline blocking_options take_blocking_budget(client_options& options)
+// Blocking client calls own a fresh context; blocking_call's options bound them.
+inline void require_fresh_context(const client_options& options)
 {
     if (options.context)
     {
         throw std::invalid_argument("blocking clients use a fresh io_context");
     }
-    blocking_options budget;
-    budget.timeout = options.timeout.value_or(budget.timeout);
-    budget.deadline = std::exchange(options.deadline, {});
-    budget.cancellation = std::move(options.cancellation);
-    options.timeout.reset();
-    return budget;
 }
 
 template <class Stream>

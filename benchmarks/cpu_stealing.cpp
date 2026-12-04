@@ -1,4 +1,4 @@
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 
 #include <atomic>
 #include <barrier>

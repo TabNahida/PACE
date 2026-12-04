@@ -480,7 +480,7 @@ buffer retry_outer_hello(bytes first, bytes key_shares, bytes cookie, bool templ
 
 buffer grease_ech(std::uint16_t aead, std::uint8_t config_id, std::size_t payload_size)
 {
-    key_exchange ephemeral(group::x25519);
+    key_exchange ephemeral(named_group::x25519);
     buffer payload(payload_size);
     random_bytes(payload);
     return outer_value(config_id, aead, ephemeral.offer(), payload);
@@ -490,7 +490,7 @@ buffer grease_ech(std::size_t length)
 {
     std::array<std::uint8_t, 2> choice{};
     random_bytes(std::as_writable_bytes(std::span(choice)));
-    key_exchange ephemeral(group::x25519);
+    key_exchange ephemeral(named_group::x25519);
     buffer payload((length + 31) / 32 * 32 + 16);
     random_bytes(payload);
     return outer_value(choice[0], choice[1] % 2 == 0 ? 1 : 3, ephemeral.offer(), payload);
@@ -559,7 +559,12 @@ std::optional<buffer> ech_frontend::open(bytes client_hello)
         {
             reject("invalid second ECH offer");
         }
-        return reconstruct(context_->open(aad, ciphertext), outer);
+        auto opened = context_->open(aad, ciphertext);
+        if (!opened)
+        {
+            reject("undecryptable second ECH ClientHello", alert_description::decrypt_error);
+        }
+        return reconstruct(*opened, outer);
     }
     if (kdf != 1 || (suite != 1 && suite != 3) || enc.size() != 32)
     {
@@ -580,10 +585,15 @@ std::optional<buffer> ech_frontend::open(bytes client_hello)
                 enc,
                 hpke_info(key->encoded())
             );
-            plaintext = hp.open(aad, ciphertext);
+            auto opened = hp.open(aad, ciphertext);
+            if (!opened)
+            {
+                continue;
+            }
+            plaintext = std::move(*opened);
             context_.emplace(std::move(hp));
         }
-        catch (const std::runtime_error&)
+        catch (const std::system_error&)
         {
             continue;
         }

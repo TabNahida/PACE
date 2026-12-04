@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 #include <openssl/bn.h>
@@ -29,11 +30,12 @@ namespace
 using key_ptr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 using ctx_ptr = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 
+// Peer shares are validated here, so a failure is reported as peer input: std::system_error(protocol_error).
 void need(bool ok)
 {
     if (!ok)
     {
-        throw std::runtime_error("key exchange failed");
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), "key exchange failed");
     }
 }
 
@@ -49,22 +51,22 @@ ctx_ptr ctx(EVP_PKEY_CTX* raw)
     return {raw, EVP_PKEY_CTX_free};
 }
 
-key_ptr generate(group named_group)
+key_ptr generate(named_group group)
 {
     int id = EVP_PKEY_X25519;
     int curve = 0;
-    switch (named_group)
+    switch (group)
     {
-        case group::p256:
+        case named_group::p256:
             id = EVP_PKEY_EC;
             curve = NID_X9_62_prime256v1;
             break;
-        case group::p384:
+        case named_group::p384:
             id = EVP_PKEY_EC;
             curve = NID_secp384r1;
             break;
-        case group::x25519:
-        case group::x25519_mlkem768:
+        case named_group::x25519:
+        case named_group::x25519_mlkem768:
             break;
         default:
             throw std::invalid_argument("unsupported TLS group");
@@ -138,7 +140,7 @@ secret_buffer agree(EVP_PKEY* local, bytes remote)
     if (EVP_PKEY_derive(context.get(), raw(output.data()), &size) != 1)
     {
         erase(output);
-        throw std::runtime_error("key exchange failed");
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), "key exchange failed");
     }
     output.resize(size);
     return output;
@@ -196,25 +198,31 @@ struct key_exchange::implementation
     key_ptr dh;
     key_ptr kem{nullptr, EVP_PKEY_free};
 
-    explicit implementation(group named_group)
-        : dh(generate(named_group))
+    explicit implementation(named_group group)
+        : dh(generate(group))
     {
-        if (named_group == group::x25519_mlkem768)
+        if (group == named_group::x25519_mlkem768)
         {
             kem = generate_kem();
         }
     }
 };
 
-key_exchange::key_exchange(group named_group)
-    : impl_(std::make_unique<implementation>(named_group))
+key_exchange::key_exchange(named_group group)
+    : impl_(std::make_unique<implementation>(group))
 {
 }
 
 key_exchange::~key_exchange() = default;
+key_exchange::key_exchange(key_exchange&&) noexcept = default;
+key_exchange& key_exchange::operator=(key_exchange&&) noexcept = default;
 
 buffer key_exchange::offer() const
 {
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from key exchange");
+    }
     auto dh = public_bytes(impl_->dh.get());
     if (!impl_->kem)
     {
@@ -225,26 +233,34 @@ buffer key_exchange::offer() const
     return output;
 }
 
-secret_buffer key_exchange::finish(bytes server_share) const
+secret_buffer key_exchange::finish(bytes peer_share) const
 {
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from key exchange");
+    }
     if (!impl_->kem)
     {
-        return agree(impl_->dh.get(), server_share);
+        return agree(impl_->dh.get(), peer_share);
     }
-    need(server_share.size() == 1088 + 32);
+    need(peer_share.size() == 1088 + 32);
     return hybrid_secret(
-        decapsulate(impl_->kem.get(), server_share.first(1088)),
-        agree(impl_->dh.get(), server_share.last(32))
+        decapsulate(impl_->kem.get(), peer_share.first(1088)),
+        agree(impl_->dh.get(), peer_share.last(32))
     );
 }
 
-secret_buffer detail::provider_access::ephemeral_private_key(const key_exchange& exchange)
+secret_buffer provider_access::ephemeral_private_key(const key_exchange& exchange)
 {
     return exchange.private_key();
 }
 
 secret_buffer key_exchange::private_key() const
 {
+    if (!impl_)
+    {
+        throw std::logic_error("moved-from key exchange");
+    }
     auto* local = impl_->dh.get();
     if (EVP_PKEY_id(local) != EVP_PKEY_EC)
     {
@@ -269,17 +285,17 @@ secret_buffer key_exchange::private_key() const
     return output;
 }
 
-exchange_result key_exchange::accept(group named_group, bytes client_share)
+exchange_result key_exchange::accept(named_group group, bytes peer_share)
 {
-    auto dh = generate(named_group);
+    auto dh = generate(group);
     auto share = public_bytes(dh.get());
-    if (named_group != group::x25519_mlkem768)
+    if (group != named_group::x25519_mlkem768)
     {
-        return {std::move(share), agree(dh.get(), client_share)};
+        return {std::move(share), agree(dh.get(), peer_share)};
     }
-    need(client_share.size() == 1184 + 32);
-    auto agreed = agree(dh.get(), client_share.last(32));
-    auto result = encapsulate(client_share.first(1184));
+    need(peer_share.size() == 1184 + 32);
+    auto agreed = agree(dh.get(), peer_share.last(32));
+    auto result = encapsulate(peer_share.first(1184));
     result.share.insert(result.share.end(), share.begin(), share.end());
     result.secret = hybrid_secret(std::move(result.secret), std::move(agreed));
     return result;
@@ -304,13 +320,13 @@ secret_buffer x25519_shared(std::span<const std::byte, 32> private_key, bytes pu
 
 namespace
 {
-key_ptr import_ec_private_key(group named_group, bytes private_scalar)
+key_ptr import_ec_private_key(named_group group, bytes private_scalar)
 {
-    if (named_group != group::p256 && named_group != group::p384)
+    if (group != named_group::p256 && group != named_group::p384)
     {
         throw std::invalid_argument("ECDH test vectors use P-256 or P-384");
     }
-    const int curve = named_group == group::p256 ? NID_X9_62_prime256v1 : NID_secp384r1;
+    const int curve = group == named_group::p256 ? NID_X9_62_prime256v1 : NID_secp384r1;
     std::unique_ptr<BIGNUM, decltype(&BN_clear_free)> scalar(
         BN_bin2bn(raw(private_scalar.data()), static_cast<int>(private_scalar.size()), nullptr),
         BN_clear_free
@@ -491,14 +507,14 @@ private:
     exponent_ptr exponent_;
 };
 
-group ec_group(ike_group named_group)
+named_group ec_group(ike_group group)
 {
-    switch (named_group)
+    switch (group)
     {
         case ike_group::ecp256:
-            return group::p256;
+            return named_group::p256;
         case ike_group::ecp384:
-            return group::p384;
+            return named_group::p384;
         default:
             throw std::invalid_argument("unsupported IKE elliptic curve group");
     }
@@ -515,7 +531,7 @@ secret_buffer agree_ike_ec(EVP_PKEY* local, bytes peer_share)
     if (secret.size() != coordinate_size)
     {
         erase(secret);
-        throw std::runtime_error("unexpected ECP shared secret length");
+        throw std::system_error(std::make_error_code(std::errc::protocol_error), "unexpected ECP shared secret length");
     }
     return secret;
 }
@@ -526,21 +542,21 @@ struct ike_key_exchange::implementation
     std::unique_ptr<modp_exchange> modp;
     key_ptr ec{nullptr, EVP_PKEY_free};
 
-    explicit implementation(ike_group named_group)
+    explicit implementation(ike_group group)
     {
-        if (named_group == ike_group::modp2048)
+        if (group == ike_group::modp2048)
         {
             modp = std::make_unique<modp_exchange>();
         }
         else
         {
-            ec = generate(ec_group(named_group));
+            ec = generate(ec_group(group));
         }
     }
 };
 
-ike_key_exchange::ike_key_exchange(ike_group named_group)
-    : impl_(std::make_unique<implementation>(named_group))
+ike_key_exchange::ike_key_exchange(ike_group group)
+    : impl_(std::make_unique<implementation>(group))
 {
 }
 
@@ -573,9 +589,9 @@ secret_buffer ike_key_exchange::finish(bytes peer_share) const
     return impl_->modp ? impl_->modp->finish(peer_share) : agree_ike_ec(impl_->ec.get(), peer_share);
 }
 
-secret_buffer detail::ecdh_with_private_key(group named_group, bytes private_scalar, bytes peer_point)
+secret_buffer detail::ecdh_with_private_key(named_group group, bytes private_scalar, bytes peer_point)
 {
-    const auto local = import_ec_private_key(named_group, private_scalar);
+    const auto local = import_ec_private_key(group, private_scalar);
     return agree(local.get(), peer_point);
 }
 
@@ -585,9 +601,9 @@ exchange_result ike_vectors::modp2048(bytes private_value, bytes peer_share)
     return {local.offer(), local.finish(peer_share)};
 }
 
-secret_buffer ike_vectors::ecp(ike_group named_group, bytes private_value, bytes peer_share)
+secret_buffer ike_vectors::ecp(ike_group group, bytes private_value, bytes peer_share)
 {
-    const auto local = import_ec_private_key(ec_group(named_group), private_value);
+    const auto local = import_ec_private_key(ec_group(group), private_value);
     return agree_ike_ec(local.get(), peer_share);
 }
 } // namespace pace::crypto

@@ -975,7 +975,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
         pace::crypto::certificates_from_pem(load("localhost.pem")),
         std::span<const std::byte>(reinterpret_cast<const std::byte*>(key.data()), key.size())
     );
-    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
     cc.trust = trust;
     sc.alpn = cc.alpn = {"pace-test"};
@@ -1049,7 +1049,7 @@ TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TL
         pace::crypto::certificates_from_pem(load("localhost.pem")),
         std::span<const std::byte>(reinterpret_cast<const std::byte*>(key.data()), key.size())
     );
-    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
     cc.trust = trust;
     sc.alpn = cc.alpn = {"pace-test"};
@@ -1125,14 +1125,14 @@ TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic l
         std::span<const std::byte>(reinterpret_cast<const std::byte*>(pem.data()), pem.size())
     );
     cc.alpn = sc.alpn = {"pace-test"};
-    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
     cc.trust = trust;
     for (bool pinned : {false, true})
     {
         if (pinned)
         {
-            auto digest = pace::crypto::public_key_digest(chain.front());
+            auto digest = pace::crypto::spki_sha256(chain.front());
             std::array<std::byte, 32> pin{};
             std::ranges::copy(digest, pin.begin());
             cc.spki_pin = pin;
@@ -1145,14 +1145,14 @@ TEST_CASE("TLS config supplies QUIC credentials, trust, ALPN, pins and traffic l
         if (!pinned)
         {
             server_settings.identity.reset();
-            client_settings.trust = std::make_shared<pace::crypto::trust_store>(false);
+            client_settings.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
         }
         pace::tls::config server_context = server_settings;
         pace::tls::config client_context = client_settings;
         if (!pinned)
         {
             CHECK_THROWS_AS(
-                client_context.trust->with_roots_from_pem_file((certificates() / "missing.pem").string()),
+                (void)client_context.trust->with_roots_from_pem_file((certificates() / "missing.pem").string()),
                 std::system_error
             );
             server_context.identity = pace::crypto::credentials::from_pem_files(

@@ -1,4 +1,4 @@
-<!-- source-hash: 44aa5a709490 -->
+<!-- source-hash: 81860a431023 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -25,11 +25,12 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 
 - **信任根。** 客户端验证证书链和预期的 DNS 名称或 IP 地址。`trust` 为空时使用首次访问时加载的共享系统信任根，
   其来源见[平台信任根](#平台信任根)。
-  若只信任应用提供的根证书，将 `trust` 初始化为 `std::make_shared<pace::crypto::trust_store>(false)`。
+  若只信任应用提供的根证书，将 `trust` 初始化为 `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`。
   `load_verify_file(config, path)` 和 `load_verify_pem(config, pem)` 扩充当前信任库，`trust` 为空时保留系统信任根。
   调用返回后即可释放 PEM 输入。空输入或混有其他内容的 PEM 会抛出 `std::invalid_argument`。
 - **验证。** 可设置 `certificate_pin`、`spki_pin` 或 `verify_peer` 之一，替代 CA 验证。
-  pin 的值是叶证书 DER 或其 DER SubjectPublicKeyInfo 的 SHA-256 摘要。
+  pin 的值是叶证书 DER 或其 DER SubjectPublicKeyInfo 的 SHA-256 摘要；
+  `crypto::spki_sha256(certificate)` 计算 `spki_pin` 的值。
   `verify_peer` 接收对端提供的 DER 证书链，叶证书在前。回调返回 false 或抛出异常时拒绝握手。
   提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称。只依赖 pin 或回调时，可传入空的对端名称。
   `insecure_skip_verify = true` 关闭证书和名称验证。
@@ -39,8 +40,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   使用 pin 或回调验证时，服务端如附带响应，须在证书链中提供叶证书的签发者。
   响应显示证书已吊销、响应已过期或响应认证失败时，握手失败。OCSP 要求启用对端验证。
 - **身份凭据。** `use_certificate_chain(config, chain, key)` 加载叶证书在前的 PEM 证书链及匹配的未加密私钥。
-  文件不可读、PEM 块无效或密钥不匹配时抛出 `std::system_error`，错误码为 `std::errc::protocol_error`，
-  并保留原有凭据。也可直接设置 `identity`，其中可以包含外部密钥签名回调。
+  文件不可读时抛出带有操作系统错误码的 `std::system_error`；PEM 块无效或密钥不匹配时抛出
+  `std::invalid_argument`。加载失败时保留原有凭据。也可直接设置 `identity`，其中可以包含外部密钥签名回调。
   `select_identity` 接收已认证的 ECH 内层 ClientHello 或普通的 ClientHello。
 - **ALPN。** `alpn` 按优先级列出协议。服务端按自己的顺序选择客户端也提供的第一个协议。
   空列表关闭 ALPN。双方都提供列表但没有交集时握手失败。每个标识符可占 1–255 字节，编码后的列表最多 65535 字节。
@@ -67,7 +68,7 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 添加的根（例如 `load_verify_file` 加载的根）验证证书链。这些根都无法锚定证书链时，PACE 将证书链交给
 `SecTrustEvaluateWithError`，使用针对对端名称的 SSL 策略，并禁止联网获取，因此握手不会等待吊销信息或中间证书的下载。
 在平台返回的路径上，PACE 随后像对待自身信任根一样检查对端名称、密钥与签名强度以及附带的 OCSP 响应。
-`trust_store(false)` 从不咨询平台。
+`trust_store(trust_roots::none)` 从不咨询平台。
 
 在 **Android** 上，PACE 读取 `/apex/com.android.conscrypt/cacerts`（Android 14 及以后）或
 `/system/etc/security/cacerts`，并去掉 `/data/misc/user/<user>/cacerts-removed` 中的证书（用户在设置中停用的系统 CA），
@@ -242,9 +243,9 @@ std::span<std::byte, 32> mutable_random();         // not after a HelloRetryRequ
 std::span<std::byte> mutable_session_id();         // not after a HelloRetryRequest
 void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
 bool hello_retry() const noexcept;
-std::vector<crypto::group> key_share_groups() const;
-std::vector<std::byte> key_share(crypto::group named_group) const;
-crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
+std::vector<crypto::named_group> key_share_groups() const;
+std::vector<std::byte> key_share(crypto::named_group group) const;
+crypto::secret_buffer ephemeral_private_key(crypto::named_group group) const;
 std::vector<std::byte> serialized_without_session_id() const;
 ```
 
@@ -273,7 +274,7 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
         return; // the token stays bound to the first ClientHello, whose session ID is repeated
     }
     const auto info = pace::as_bytes("REALITY");
-    auto own = hello.ephemeral_private_key(group::x25519);
+    auto own = hello.ephemeral_private_key(named_group::x25519);
     auto shared = x25519_shared(std::span<const std::byte, 32>(own.data(), 32), server_public);
     auto key = hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, hello.random().first(20), shared), info, 32);
     hello.resize_session_id(32);
@@ -290,7 +291,7 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 会话 ID 但携带新的 key share，因此服务端必须对照第一个 ClientHello 检查令牌。`select_identity` 看到的是服务端
 所应答的 ClientHello，重试之后即第二个，所以检查令牌的 PACE 服务端应当接受客户端第一个 ClientHello 已带 share
 的组，例如 X25519。第一个 ClientHello 没有 X25519 share 的模板可以使用其 X25519MLKEM768 share 的 X25519 部分，
-即 `ephemeral_private_key(group::x25519_mlkem768)` 的返回值。
+即 `ephemeral_private_key(named_group::x25519_mlkem768)` 的返回值。
 
 ## stream
 
@@ -350,13 +351,17 @@ task<stream> accept(tcp::stream transport, const config& configuration);
 task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expected_name,
                                             std::span<const std::byte> request, std::size_t reply_size,
                                             client_options options = {});
-std::vector<std::byte> exchange(tcp::endpoint peer, std::string expected_name, std::span<const std::byte> request,
-                                std::size_t reply_size, client_options options = {});
+[[nodiscard]] std::vector<std::byte> exchange(tcp::endpoint peer, std::string expected_name,
+                                              std::span<const std::byte> request, std::size_t reply_size,
+                                              blocking_options wait = {}, client_options options = {});
 ```
 
 `connect` 在当前运行的上下文上验证 `expected_name`，可用 `{.tls = &configuration}` 传入自定义设置。
 `accept` 持有所接受的传输流，并在 task 结束前借用配置。两种 exchange 调用用同一预算覆盖 TCP 建连、
-TLS 握手、请求、定长应答及关闭。`max_reply_size` 默认为 1 MiB，阻塞调用的总预算默认为 30 秒。
+TLS 握手、请求、定长应答及关闭：协程形式使用它所在的操作边界（`pace::with_deadline`），阻塞形式使用 `wait`，
+默认总预算为 30 秒。`max_reply_size` 默认为 1 MiB。在启用 PROXY 协议的监听器上，TCP 传输的头部读取之前，
+`stream.remote_endpoint()` 会抛出 `std::logic_error`，与 [`tcp::stream::remote_endpoint()`](../net/tcp.zh.md#proxy-协议)
+相同。
 
 启用代理模块后，用支持代理的 `connect` 重载传入 `{.proxy = chain}`，再用 `chain.trust` 单独配置
 HTTPS 代理跳点的信任根。[代理参考](../proxy/README.zh.md)

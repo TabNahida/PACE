@@ -72,7 +72,7 @@ tls::config server_config(std::string_view certificate = "localhost")
 
 tls::config client_config(std::string_view ca = "ca.pem")
 {
-    tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     pace::tls::load_verify_file(trust, (test::certificates() / ca).string());
     return trust;
 }
@@ -845,10 +845,10 @@ TEST_CASE("PROXY parser handles UNSPEC, LOCAL, malformed lengths and bytes after
         CHECK(parsed->consumed == wire.size());
         CHECK_FALSE(parsed->value.source);
         CHECK(encode(parsed->value) == wire);
-        CHECK_THROWS_AS(parse(wire, wire.size() - 1), std::invalid_argument);
+        CHECK_THROWS_AS((void)parse(wire, wire.size() - 1), std::system_error);
     }
-    CHECK_THROWS_AS(parse(pace::as_bytes("PROXY TCP4 192.0.2.1 192.0.2.2 65536 3\r\n")), std::invalid_argument);
-    CHECK_THROWS_AS(parse(pace::as_bytes("PROXY UNKNOWN\n")), std::invalid_argument);
+    CHECK_THROWS_AS((void)parse(pace::as_bytes("PROXY TCP4 192.0.2.1 192.0.2.2 65536 3\r\n")), std::system_error);
+    CHECK_THROWS_AS((void)parse(pace::as_bytes("PROXY UNKNOWN\n")), std::system_error);
     CHECK_FALSE(parse(pace::as_bytes("PROXY UNKNOWN extra\r\n"))->value.source);
 }
 

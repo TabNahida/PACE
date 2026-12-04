@@ -1,4 +1,4 @@
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include <pace/quic/load_balancer.hpp>
 #include "crypto/bytes.hpp"
 
@@ -27,11 +27,11 @@ void permute(std::span<std::byte> data, const block& key, direction mode)
     {
         block input;
         std::ranges::copy(data, input.begin());
-        aes_block cipher(key, mode);
+        aes_block cipher(mode, key);
         std::ranges::copy(cipher(input), data.begin());
         return;
     }
-    aes_block cipher(key, direction::encrypt);
+    aes_block cipher(direction::encrypt, key);
     const auto half = (data.size() + 1) / 2;
     const bool odd = data.size() % 2 != 0;
     auto left = data.first(half);

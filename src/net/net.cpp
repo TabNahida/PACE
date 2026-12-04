@@ -575,11 +575,6 @@ task<void> stream::prepare_proxy_header()
         {
             proxy_header_ = co_await with_deadline(deadline(proxy_deadline_), net::read_proxy_header(*this, *policy));
         }
-        catch (const std::invalid_argument&)
-        {
-            close();
-            throw std::system_error(std::make_error_code(std::errc::protocol_error), "TCP PROXY header");
-        }
         catch (...)
         {
             close();
@@ -846,10 +841,20 @@ endpoint stream::local_endpoint() const
 endpoint stream::remote_endpoint() const
 {
     check_operation(*context_, fd_);
+    if (pending_proxy_policy_)
+    {
+        throw std::logic_error("TCP peer unknown until the pending PROXY header is read; await prepare_proxy_header()");
+    }
     if (proxy_header_ && proxy_header_->source)
     {
         return *proxy_header_->source;
     }
+    return socket_peer();
+}
+
+endpoint stream::socket_peer() const
+{
+    check_operation(*context_, fd_);
     net::socket_address address;
     if (::getpeername(fd_, address.data(), &address.length) < 0)
     {
@@ -974,7 +979,7 @@ listener::listener(io_context& context, endpoint endpoint, listen_options option
     }
     if (options.proxy_protocol)
     {
-        proxy_policy_ = std::make_shared<net::proxy_policy>(*options.proxy_protocol);
+        proxy_policy_ = std::make_shared<detail::proxy_policy>(*options.proxy_protocol);
     }
     family_ = address.family();
     fd_ = create_socket(family_);
@@ -1203,7 +1208,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
             {
                 try
                 {
-                    if (!proxy_policy_->trusts(connection.remote_endpoint()))
+                    if (!proxy_policy_->trusts(connection.socket_peer()))
                     {
                         continue;
                     }
@@ -1363,13 +1368,14 @@ std::vector<std::byte> exchange(
     endpoint peer,
     std::span<const std::byte> request,
     std::size_t reply_size,
+    blocking_options wait,
     client_options options
 )
 {
-    auto budget = net::take_blocking_budget(options);
+    net::require_fresh_context(options);
     return blocking_call(
         [&] { return async_exchange(std::move(peer), request, reply_size, std::move(options)); },
-        std::move(budget)
+        std::move(wait)
     );
 }
 

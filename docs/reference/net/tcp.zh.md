@@ -1,4 +1,4 @@
-<!-- source-hash: ad9e28672313 -->
+<!-- source-hash: f0082ede689e -->
 # TCP（`pace::tcp`）
 
 [English](tcp.md) · [网络](README.zh.md)
@@ -21,9 +21,9 @@
 
 `tcp::stream::adopt(io, fd)` 接管空闲的已连接或尚未连接的 TCP 套接字，`tcp::listener::adopt(io, fd)` 接管已监听的套接字。成功后对象独占句柄，失败时由调用方关闭。接管会设置非阻塞和禁止继承标记。不要传入另一个对象的借用句柄或已注册到其他事件循环的句柄。
 
-`tcp::connect_options::socket` 和 `tcp::listen_options::socket` 共用 `pace::socket_options`。可指定接口索引、mark、FreeBSD 路由表、keepalive 及其空闲时间、间隔、次数、TCP 用户超时、DF、Fast Open 和 Linux 透明绑定。未设置的字段保留系统默认值。平台缺少所选能力时会报告错误。TCP exchange 开启 Fast Open 后可在握手期间发送首批请求字节，适用于可重放请求。Linux 可能在首次写入时才发送 SYN。Darwin 通过 `connectx`、FreeBSD 通过带目标地址的首次发送、Windows 通过 `ConnectEx` 传入请求数据。SYN 是否携带数据取决于缓存的 cookie、内核策略和对端支持。
+`tcp::connect_options::socket` 和 `tcp::listen_options::socket` 接受 UDP 也使用的 [`pace::socket_options`](README.zh.md#套接字选项)。可指定接口索引、mark、FreeBSD 路由表、keepalive 及其空闲时间、间隔、次数（`keepalive_idle`、`keepalive_interval` 为 `std::chrono::seconds`，另有 `keepalive_count`）、TCP 用户超时（`user_timeout`，类型为 `std::chrono::milliseconds`）、DF、Fast Open 和 Linux 透明绑定。未设置的字段保留系统默认值。时长或次数不为正时抛出 `std::invalid_argument`；平台缺少所选能力时会报告错误。TCP exchange 开启 Fast Open 后可在握手期间发送首批请求字节，适用于可重放请求。Linux 可能在首次写入时才发送 SYN。Darwin 通过 `connectx`、FreeBSD 通过带目标地址的首次发送、Windows 通过 `ConnectEx` 传入请求数据。SYN 是否携带数据取决于缓存的 cookie、内核策略和对端支持。
 
-`pre_connect(fd)` 在地址族选择和选项设置完毕后、系统连接调用前同步执行。钩子抛出的异常会中止这次尝试。在 Windows 上，IOCP 也支持通过此钩子启用 `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` 的套接字。`original_destination()` 查询 netfilter 或 PF 的 NAT 映射，PF 需要能够打开 `/dev/pf`。Linux TPROXY 保留目标地址，可直接读取 `local_endpoint()`。
+`pre_connect(fd)`（一个 `std::function`）在地址族选择和选项设置完毕后、系统连接调用前同步执行。钩子抛出的异常会中止这次尝试。在 Windows 上，IOCP 也支持通过此钩子启用 `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` 的套接字。`original_destination()` 查询 netfilter 或 PF 的 NAT 映射，PF 需要能够打开 `/dev/pf`。Linux TPROXY 保留目标地址，可直接读取 `local_endpoint()`。
 
 ## 概要
 
@@ -102,6 +102,14 @@ struct listen_options
     int backlog = 1024;
     bool ipv6_only = true;
     pace::socket_options socket{};
+    std::optional<proxy_protocol_options> proxy_protocol{};
+};
+
+struct proxy_protocol_options
+{
+    std::vector<std::string> trusted_sources;
+    std::chrono::milliseconds timeout{1000};
+    std::size_t max_header_bytes = 4096;
 };
 ```
 
@@ -110,6 +118,8 @@ struct listen_options
 | `reuse_port` | 请求原生的同端口监听共享：有 `SO_REUSEPORT_LB` 时用它，否则用 `SO_REUSEPORT`。两者都不存在时（Windows）抛出错误码为 `std::errc::operation_not_supported` 的 `std::system_error` |
 | `backlog` | 传给 `listen()` 的待处理连接队列长度。必须为正数；操作系统可能会截断 |
 | `ipv6_only` | 在 IPv6 端点上设置 `IPV6_V6ONLY`。`false` 让一个通配监听器同时接受 IPv4 和 IPv6。IPv4 端点上必须保持 `true` |
+| `socket` | 绑定前应用的[原生选项](README.zh.md#套接字选项) |
+| `proxy_protocol` | 要求来自所列可信网段的连接带有 [PROXY 协议](#proxy-协议)头部 |
 
 `reuse_port` 允许多个监听器（例如每个工作上下文一个）在同一端口上接受连接，由内核把新连接分摊给它们。它不会在上下文
 之间迁移已建立的连接。与该选项无关，PACE 在 POSIX 监听器上总是设置 `SO_REUSEADDR`，在 Windows 上设置
@@ -128,17 +138,21 @@ class stream
 public:
     explicit stream(io_context& context);
     stream(io_context& context, address_family family);
+    [[nodiscard]] static stream adopt(io_context& context, native_socket_type fd);
     ~stream();
     stream(stream&& other) noexcept;
     stream& operator=(stream&& other) noexcept;
     stream(const stream&) = delete;
     stream& operator=(const stream&) = delete;
 
-    task<void> connect(endpoint endpoint, connect_options options = {});
+    task<void> connect(endpoint destination, connect_options options = {});
+    task<result<void>> connect(as_result_t, endpoint destination, connect_options options = {});
     task<std::size_t> read_some(std::span<std::byte> buffer);
+    task<result<std::size_t>> read_some(as_result_t, std::span<std::byte> buffer);
     task<void> read_exact(std::span<std::byte> buffer);
     task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
     task<void> write_all(std::span<const std::byte> bytes);
+    task<result<void>> write_all(as_result_t, std::span<const std::byte> bytes);
     task<void> shutdown_write();
 
     void set_no_delay(bool enabled = true);
@@ -153,6 +167,10 @@ public:
     [[nodiscard]] bool is_open() const noexcept;
     [[nodiscard]] endpoint local_endpoint() const;
     [[nodiscard]] endpoint remote_endpoint() const;
+
+    task<void> prepare_proxy_header();
+    [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept;
+    [[nodiscard]] endpoint original_destination() const;
 };
 ```
 
@@ -168,18 +186,21 @@ public:
 #### `connect`
 
 ```cpp
-task<void> connect(endpoint endpoint, connect_options options = {});
+task<void> connect(endpoint destination, connect_options options = {});
+task<result<void>> connect(as_result_t, endpoint destination, connect_options options = {});
 ```
 
 连接到一个数字端点。在流上启动其他任何操作之前先等待它完成。连接结果通过 `SO_ERROR` 检查；被拒绝或其他失败抛出
 `std::system_error`。一个流只允许一次连接尝试：原生连接一旦开始，再次 `connect` 会抛出 `std::logic_error`，所以失败
 后请关闭该流、改用新流。在校验阶段（原生尝试之前）被拒绝的端点不影响该流，可以换一个正确的端点重试。没有连接超时，
-请使用[截止时间](../runtime/structured-concurrency.zh.md)。
+请使用[截止时间](../runtime/structured-concurrency.zh.md)。`as_result` 重载把原生失败放进结果返回（见
+[以结果值返回错误](../errors.zh.md#以结果值返回错误)），`read_some` 和 `write_all` 同理。
 
 #### 读取
 
 ```cpp
 task<std::size_t> read_some(std::span<std::byte> buffer);
+task<result<std::size_t>> read_some(as_result_t, std::span<std::byte> buffer);
 ```
 
 等待至少一个字节可读，返回复制的字节数，可能少于 `buffer.size()`。缓冲区非空时，`0` 表示对端关闭了发送方向（有序
@@ -204,6 +225,7 @@ task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = 
 
 ```cpp
 task<void> write_all(std::span<const std::byte> bytes);
+task<result<void>> write_all(as_result_t, std::span<const std::byte> bytes);
 ```
 
 循环处理部分发送，发送整个 span，在操作系统接受了全部字节后完成。这并不表示对端已收到或处理。任务借用这些字节：
@@ -280,10 +302,15 @@ void close() noexcept;
 | `context()` | 所属的 `io_context` |
 | `is_open()` | 流是否拥有句柄；不反映连接是否健康 |
 | `local_endpoint()` | 从原生套接字查询的本地地址和端口 |
-| `remote_endpoint()` | 已连接对端的地址和端口；要求流已连接 |
+| `remote_endpoint()` | 已连接对端的地址和端口，或可信 [PROXY 头部](#proxy-协议)声明的客户端；要求流已连接 |
+| `proxy_header()` | 解析后的 [PROXY 头部](#proxy-协议)；头部尚未读取或监听器未启用 PROXY 时为空 |
+| `original_destination()` | NAT 重定向之前的目的地址（Linux netfilter、BSD/macOS PF） |
 
 `local_endpoint()` 和 `remote_endpoint()` 抛出 `std::system_error`：流已关闭时为 `bad_file_descriptor`，上下文已停止
-时为 `operation_canceled`，其余为原生错误（例如对端地址不可用）。
+时为 `operation_canceled`，其余为原生错误（例如对端地址不可用）。PROXY 头部尚未读取时，`remote_endpoint()` 抛出
+`std::logic_error`。
+
+`stream::adopt(io, fd)` 接管空闲的原生 TCP 套接字，见[原生套接字](#原生套接字与连接选项)。
 
 ### `listener`
 
@@ -292,6 +319,7 @@ class listener
 {
 public:
     listener(io_context& context, endpoint endpoint, listen_options options = {});
+    [[nodiscard]] static listener adopt(io_context& context, native_socket_type fd);
     ~listener();
     listener(listener&& other) noexcept;
     listener& operator=(listener&& other) noexcept;
@@ -299,9 +327,11 @@ public:
     listener& operator=(const listener&) = delete;
 
     task<stream> accept();
+    task<result<stream>> accept(as_result_t);
     [[nodiscard]] endpoint local_endpoint() const;
     [[nodiscard]] io_context& context() const noexcept;
     [[nodiscard]] native_socket_type native_handle() const noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
     void close() noexcept;
 };
 ```
@@ -315,8 +345,8 @@ public:
 个连接后会让出一次反应器，让其他工作得以执行。其他错误抛出 `std::system_error`。
 
 `close()` 取消挂起的 `accept()`，后者随后抛出错误码为 `operation_canceled` 或 `bad_file_descriptor` 的
-`std::system_error`。已接受的流不受影响。监听器没有 `is_open()`；需要时把 `native_handle()` 与
-`pace::invalid_socket` 比较。`local_endpoint()`、`context()`、`native_handle()`、移动和析构遵循 `stream` 的规则。
+`std::system_error`。已接受的流不受影响。`accept(pace::as_result)` 则把失败放进结果返回。`is_open()` 报告监听器是否
+拥有句柄。`local_endpoint()`、`context()`、`native_handle()`、移动和析构遵循 `stream` 的规则。
 
 ## 函数
 
@@ -327,13 +357,13 @@ task<stream> connect(endpoint destination, client_options options = {});
 task<result<stream>> connect(as_result_t, endpoint destination, client_options options = {});
 ```
 
-连接到数值端点并返回属于当前 context 的流。显式设置的 `options.context` 必须是执行此任务的 context。流使用期间该 context 必须存活。
+连接到数值端点并返回属于当前 context 的流。显式设置的 `options.context` 必须是执行此任务的 context。流使用期间该 context 必须存活。连接继承调用方的取消和期限：`co_await pace::with_deadline(pace::deadline::after(2s), pace::tcp::connect(peer))`。接受主机名的重载需要 DNS 模块，接受 `proxy::connect_options` 的重载由 `<pace/proxy.hpp>` 声明。
 
 ### `listen`
 
 ```cpp
-listener listen(io_context& io, endpoint local, listen_options options = {});
-listener listen(endpoint local, listen_options options = {});
+[[nodiscard]] listener listen(io_context& io, endpoint local, listen_options options = {});
+[[nodiscard]] listener listen(endpoint local, listen_options options = {});
 ```
 
 构造一个 `listener`：立即绑定并监听。不带上下文的重载在调用时就调用 `pace::this_context()`，因此必须在运行中上下文的
@@ -348,10 +378,11 @@ task<std::vector<std::byte>> async_exchange(
     std::size_t reply_size,
     client_options options = {}
 );
-std::vector<std::byte> exchange(
+[[nodiscard]] std::vector<std::byte> exchange(
     endpoint peer,
     std::span<const std::byte> request,
     std::size_t reply_size,
+    blocking_options wait = {},
     client_options options = {}
 );
 ```
@@ -363,8 +394,10 @@ std::vector<std::byte> exchange(
 - `reply_size > options.max_reply_size.value_or(1024 * 1024)` 在连接之前抛出 `std::length_error`。
 - `request` 是二进制数据；文本以 `pace::as_bytes("ping")` 传入。`async_exchange` 在返回前复制它，因此任务不借用
   它。应答是自有的 `std::vector<std::byte>`；文本通过 `pace::as_string_view(reply)` 读取。
-- `async_exchange` 继承调用者的取消和期限；`options.timeout` 和 `options.deadline` 可缩短整个操作（含关闭）的预算。
-- `exchange` 使用新建的 context，默认总超时为 30 秒。到期报告 `timed_out`。在反应器内阻塞调用会抛出 `std::logic_error`。
+- `async_exchange` 继承它所在操作边界的取消和期限；用 `pace::with_deadline` 或 `pace::with_options` 限定整个交换
+  （含优雅关闭）的时间。
+- `exchange` 在新建的 context 上、在 `wait` 的预算内运行（默认总预算 30 秒，另有取消令牌和绝对期限）。到期报告
+  `timed_out`。在反应器内阻塞调用会抛出 `std::logic_error`。
 
 需要持久连接、其他分帧方式（分隔符、长度前缀）或可复用缓冲区时，请在自有的流上使用 `connect`、`pace::write` 和
 `pace::read_exact`。
@@ -383,6 +416,8 @@ std::vector<std::byte> exchange(
 | 在已关闭的流或监听器上操作 | `std::system_error`（`bad_file_descriptor`） |
 | 上下文已停止、等待期间流被关闭，或任务被取消 | `std::system_error`（`operation_canceled`） |
 | 等待方任务的截止时间或 `exchange` 的时间预算到期 | `std::system_error`（`timed_out`） |
+| PROXY 头部尚未读取时调用 `remote_endpoint()` | `std::logic_error` |
+| `socket_options` 中的时长或次数不为正 | `std::invalid_argument` |
 | 在另一个正在运行的 `io_context` 上执行操作 | `std::logic_error` |
 | 同一方向上第二个未完成操作 | `std::logic_error` |
 | 不支持时使用 `reuse_port` | `std::system_error`（`operation_not_supported`） |
@@ -423,7 +458,7 @@ std::vector<std::byte> exchange(
 | `listen_options::reuse_port` / `ipv6_only` | `false` / `true` |
 | `close_gracefully` 超时 / 丢弃上限 | 100 ms / 64 KiB |
 | `read_exact` 的 `maximum` / `exchange` 的 `max_reply_size` | 1 MiB |
-| `exchange` 超时（`client_options::timeout`） | 30 s |
+| `exchange` 预算（`blocking_options::timeout`） | 30 s |
 | `write_all` 让出反应器之前发送的字节数 | 1 MiB |
 | `accept()` 让出之前连续接受的连接数 | 64 |
 | 描述符或缓冲区耗尽时 `accept()` 的退避时间 | 50 ms |
@@ -449,16 +484,20 @@ std::vector<std::byte> exchange(
 
 V1 TCP4、TCP6 与 V2 的 TCP 地址会成为 `stream.remote_endpoint()`。V1 UNKNOWN、V2 LOCAL 与 V2 UNSPEC 仍
 使用套接字对端地址。`stream.proxy_header()` 可读取解析后的信息，包括声明的目的地址、V2 TLV 和 LOCAL 的
-原始载荷。若要在首次读取前取得这些信息，或直接使用套接字，请先调用 `prepare_proxy_header()`。
-PACE 的 TLS 和 HTTP 服务端在向处理器提供连接信息前会读取 PROXY 头部。
+原始载荷。头部尚未读取时，`remote_endpoint()` 抛出 `std::logic_error` 而不会报告负载均衡器的地址，
+`proxy_header()` 返回空指针（监听器未启用 PROXY 时也是如此）。若要在首次读取前取得对端或这些信息（例如检查
+允许列表），或直接使用套接字，请先 `co_await` `prepare_proxy_header()`。`tls::stream::remote_endpoint()` 对其 TCP
+传输遵循相同规则。PACE 的 TLS 和 HTTP 服务端在向处理器提供连接信息前会读取 PROXY 头部。
 
 包含 `<pace/net/proxy_protocol.hpp>` 后可调用 `proxy_protocol::parse(bytes, maximum)`（参数为
 `std::span<const std::byte>`）和 `encode(header)`（返回 `std::vector<std::byte>`）。TLV 值和不透明的 LOCAL 载荷也是
 `std::vector<std::byte>`。
-解析器返回头部及消费字节数，输入尚未收齐时返回空 optional，格式错误则抛出 `std::invalid_argument`。
+解析器返回头部及消费字节数，输入尚未收齐时返回空 optional。格式错误或头部超过 `maximum` 属于对端输入，抛出错误码为
+`std::errc::protocol_error` 的 `std::system_error`；`encode` 无法编码给定头部时抛出 `std::invalid_argument`。
+`parse`、`encode` 和 `forward` 都带 `[[nodiscard]]`。
 用 `forward(version, source, destination, previous)` 复制可信信息，或根据套接字地址构造新头部。编码后，
 在 TLS 或应用数据之前发送。[边缘网关教程](../../tutorial/16-edge-gateway.zh.md)
 
 ## 代理连接
 
-调用 `tcp::connect(host, port, options)` 时传入 `{.proxy = chain}` 即可取得隧道字节流。在 `options.client.transport` 中设置首跳套接字选项。 [代理选项](../proxy/README.zh.md)
+包含 `<pace/proxy.hpp>`，调用 `tcp::connect(host, port, options)` 时传入 `{.proxy = chain}` 即可取得隧道字节流。在 `options.client.transport` 中设置首跳套接字选项。 [代理选项](../proxy/README.zh.md)

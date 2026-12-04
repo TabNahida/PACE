@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include "crypto/bytes.hpp"
 
 #ifdef PACE_HAS_CRYPTO

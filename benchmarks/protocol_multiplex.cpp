@@ -460,7 +460,8 @@ void run(const options& config)
 #ifdef PACE_HAS_TLS
     else if (config.protocol == "h2tls")
     {
-        pace::tls::config server, client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        pace::tls::config server,
+            client{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
         pace::tls::use_certificate_chain(
             server,
             (config.certs / "localhost.pem").string(),

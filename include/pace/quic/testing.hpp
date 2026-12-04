@@ -1,6 +1,6 @@
 #pragma once
 #ifdef PACE_HAS_QUIC
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 
 #include <chrono>
 #include <map>

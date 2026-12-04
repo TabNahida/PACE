@@ -31,6 +31,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             (void)pace::proxy_protocol::parse(wire);
         }
     }
+    catch (const std::system_error&)
+    {
+    }
     catch (const std::invalid_argument&)
     {
     }

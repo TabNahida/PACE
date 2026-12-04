@@ -16,11 +16,13 @@ class stream;
 
 namespace pace
 {
-/// Zero timeouts disable the respective deadline. Linger starts when the first direction sees EOF.
+/// Unset durations disable the respective limit; a set duration must be positive (std::invalid_argument).
 struct relay_options
 {
-    std::chrono::milliseconds idle_timeout{};
-    std::chrono::milliseconds linger{};
+    /// Ends the relay when neither direction has moved a byte for this long.
+    std::optional<std::chrono::milliseconds> idle_timeout{};
+    /// Ends the relay this long after the first direction sees EOF.
+    std::optional<std::chrono::milliseconds> linger{};
     /// Request Linux splice for two TCP streams with the default observer. Copy is the portable fallback.
     bool splice = false;
 };
@@ -89,9 +91,9 @@ struct relay_access
 
         void progress()
         {
-            if (options.idle_timeout.count())
+            if (options.idle_timeout)
             {
-                idle_deadline = io.sleep_for(options.idle_timeout).deadline;
+                idle_deadline = io.sleep_for(*options.idle_timeout).deadline;
             }
         }
 
@@ -115,14 +117,15 @@ struct relay_access
 
         void eof()
         {
-            if (!half_closed && options.linger.count())
+            if (!half_closed && options.linger)
             {
-                linger_timer = io.call_after(options.linger, [this] { timeout.request_timeout(); });
+                linger_timer = io.call_after(*options.linger, [this] { timeout.request_timeout(); });
             }
             half_closed = true;
         }
     };
 
+    /// The default observer of relay(): none.
     struct no_observer
     {
     };
@@ -166,8 +169,10 @@ struct relay_access
     }
 };
 
+namespace detail
+{
 #if defined(__linux__)
-/// Implementation support. Returns false to finish via the copy loop.
+// Returns false to finish via the copy loop.
 void relay_prefetch(tcp::stream&) noexcept;
 task<bool> relay_splice(tcp::stream&, tcp::stream&, std::uint64_t&, relay_access::state&);
 #endif
@@ -250,6 +255,7 @@ task<void> relay_direction_copy(
         }
     }
 }
+} // namespace detail
 
 /// Runs two pumps on the streams' common context. TLS streams acquire an exclusive duplex adapter.
 /// Other streams must permit a simultaneous read and write.
@@ -271,9 +277,10 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
             throw std::invalid_argument("relay requires two distinct streams");
         }
     }
-    if (options.idle_timeout.count() < 0 || options.linger.count() < 0)
+    if ((options.idle_timeout && options.idle_timeout->count() <= 0)
+        || (options.linger && options.linger->count() <= 0))
     {
-        throw std::invalid_argument("relay timeouts must be nonnegative");
+        throw std::invalid_argument("relay timeouts must be positive");
     }
     // An adapted endpoint holds its exclusive protocol session until both pumps have joined.
     decltype(auto) left = relay_access::endpoint(a);
@@ -283,7 +290,7 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
     io_context::cancellation_handle close;
     try
     {
-        if (options.idle_timeout.count())
+        if (options.idle_timeout)
         {
             state.progress();
             state.arm_idle();
@@ -302,10 +309,10 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
                     }
                 );
                 (void)group.spawn(
-                    relay_direction_copy(left, right, relay_direction::a_to_b, result.a_to_b, state, observer)
+                    detail::relay_direction_copy(left, right, relay_direction::a_to_b, result.a_to_b, state, observer)
                 );
                 (void)group.spawn(
-                    relay_direction_copy(right, left, relay_direction::b_to_a, result.b_to_a, state, observer)
+                    detail::relay_direction_copy(right, left, relay_direction::b_to_a, result.b_to_a, state, observer)
                 );
                 co_await group.join();
             }

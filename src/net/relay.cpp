@@ -93,12 +93,17 @@ bool at_urgent_mark(int fd) noexcept
 }
 } // namespace
 
-void relay_prefetch(tcp::stream& from) noexcept
+void detail::relay_prefetch(tcp::stream& from) noexcept
 {
     tcp::splice_access::prefetch(from);
 }
 
-task<bool> relay_splice(tcp::stream& from, tcp::stream& to, std::uint64_t& transferred, relay_access::state& state)
+task<bool> detail::relay_splice(
+    tcp::stream& from,
+    tcp::stream& to,
+    std::uint64_t& transferred,
+    relay_access::state& state
+)
 {
     if (!tcp::splice_access::ready(from) || !tcp::splice_access::ready(to))
     {

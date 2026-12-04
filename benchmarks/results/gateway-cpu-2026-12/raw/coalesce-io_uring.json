@@ -188,7 +188,7 @@
       "include/pace/crypto/certificates.hpp": "5ccb6c79e069abef2f840167896fcf18d13e8128499c9625c675e26917c9fb46",
       "include/pace/crypto/hpke.hpp": "c22856ea21f51f693bc217395f2cbfdc964e43051e66e338d4f861460b629ba2",
       "include/pace/crypto/key_exchange.hpp": "cf70b82b5844814c53aa2b1e842a2c1045eeeb0eb22417aacd39f9ce866a2050",
-      "include/pace/crypto/provider.hpp": "8f6ba9c831b00773ac39784831665dc06d55f211f84bc04415f0d5484de2c592",
+      "include/pace/crypto/primitives.hpp": "8f6ba9c831b00773ac39784831665dc06d55f211f84bc04415f0d5484de2c592",
       "include/pace/crypto.hpp": "08e87a2f41ea6ce470f1aa3740d24014efd16137f920a6ded2681c320896da2d",
       "include/pace/dns/encrypted.hpp": "612b9ab17c5d911e2419bfd1be68b84b992bcb61a70036ab8b44e98ef0ed7daa",
       "include/pace/dns/records.hpp": "7db0d857d93977f499e9b7fe398b8b137de8efc23546627ae9bc19a75b075f42",

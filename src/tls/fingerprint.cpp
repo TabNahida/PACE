@@ -13,7 +13,7 @@ namespace pace::tls
 {
 namespace
 {
-using crypto::group;
+using crypto::named_group;
 using wire::contains;
 
 constexpr std::array<std::uint16_t, 3> tls13_suites{0x1301, 0x1302, 0x1303};
@@ -226,16 +226,16 @@ grease_values grease_values::generate()
     return result;
 }
 
-std::vector<crypto::group> fingerprint_groups(const client_hello_template& layout)
+std::vector<crypto::named_group> fingerprint_groups(const client_hello_template& layout)
 {
-    std::vector<group> result;
+    std::vector<named_group> result;
     if (const auto* groups = find(layout, extension_type::supported_groups))
     {
         for (auto value : groups->values)
         {
-            if (contains(tls13_groups, value) && !contains(result, static_cast<group>(value)))
+            if (contains(tls13_groups, value) && !contains(result, static_cast<named_group>(value)))
             {
-                result.push_back(static_cast<group>(value));
+                result.push_back(static_cast<named_group>(value));
             }
         }
     }
@@ -314,7 +314,7 @@ void prepare_fingerprint(config& configuration, bool tls12)
     }
     if (!any_of(signatures->values, tls13_signatures))
     {
-        invalid("TLS fingerprint offers no signature scheme PACE verifies");
+        invalid("TLS fingerprint offers no signature_scheme scheme PACE verifies");
     }
     const auto offered = fingerprint_groups(layout);
     if (offered.empty())
@@ -323,7 +323,7 @@ void prepare_fingerprint(config& configuration, bool tls12)
     }
     for (auto g : offered)
     {
-        if ((g == group::x25519_mlkem768 && !configuration.hybrid)
+        if ((g == named_group::x25519_mlkem768 && !configuration.hybrid)
             || (configuration.key_exchange_group && g != *configuration.key_exchange_group))
         {
             invalid("TLS fingerprint offers a group the configuration disables");
@@ -424,9 +424,9 @@ bool client_hello_builder::hello_retry() const noexcept
     return draft_->retry;
 }
 
-std::vector<crypto::group> client_hello_builder::key_share_groups() const
+std::vector<crypto::named_group> client_hello_builder::key_share_groups() const
 {
-    std::vector<crypto::group> result;
+    std::vector<crypto::named_group> result;
     result.reserve(draft_->shares.size());
     for (const auto& [named_group, share] : draft_->shares)
     {
@@ -435,7 +435,7 @@ std::vector<crypto::group> client_hello_builder::key_share_groups() const
     return result;
 }
 
-std::vector<std::byte> client_hello_builder::key_share(crypto::group named_group) const
+std::vector<std::byte> client_hello_builder::key_share(crypto::named_group named_group) const
 {
     for (const auto& [candidate, share] : draft_->shares)
     {
@@ -447,7 +447,7 @@ std::vector<std::byte> client_hello_builder::key_share(crypto::group named_group
     throw std::invalid_argument("no key share for this TLS group");
 }
 
-crypto::secret_buffer client_hello_builder::ephemeral_private_key(crypto::group named_group) const
+crypto::secret_buffer client_hello_builder::ephemeral_private_key(crypto::named_group named_group) const
 {
     (void)key_share(named_group);
     return draft_->private_key(named_group);

@@ -109,7 +109,7 @@ int main(int argc, char** argv)
             std::ifstream ca(argv[3], std::ios::binary);
             require(ca.good(), "cannot open the DNS peer CA");
             const std::string pem{std::istreambuf_iterator<char>(ca), {}};
-            auto trust = std::make_shared<pace::crypto::trust_store>(false);
+            auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
             for (const auto& root : pace::crypto::certificates_from_pem(pem))
             {
                 trust->add_root(root);

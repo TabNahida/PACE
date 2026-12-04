@@ -247,7 +247,7 @@ struct gateway_dispatch
 
     void spawn(task_group& group, tcp::stream&& socket) const
     {
-        const auto expires = net::proxy_policy::accept_deadline(socket, options.accept_timeout);
+        const auto expires = detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
         (void)group.spawn(serve_one(std::move(socket), {}, expires));
     }
 };

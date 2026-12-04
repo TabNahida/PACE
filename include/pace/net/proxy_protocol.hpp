@@ -34,12 +34,18 @@ struct parsed_header
     std::size_t consumed = 0;
 };
 
-/// Empty means more bytes are needed. Invalid input or a header over the limit throws std::invalid_argument.
-std::optional<parsed_header> parse(std::span<const std::byte> bytes, std::size_t maximum = 4096);
+/// Empty means more bytes are needed. Invalid input or a header over `maximum` throws
+/// std::system_error(protocol_error).
+[[nodiscard]] std::optional<parsed_header> parse(std::span<const std::byte> bytes, std::size_t maximum = 4096);
 
 /// Encodes one TCP PROXY header. A header without addresses encodes UNKNOWN or UNSPEC.
-std::vector<std::byte> encode(const header& value);
+[[nodiscard]] std::vector<std::byte> encode(const header& value);
 
 /// Select addresses from trusted metadata or the downstream socket. V2 preserves V2 TLVs and opaque LOCAL data.
-header forward(version format, tcp::endpoint source, tcp::endpoint destination, const header* previous = nullptr);
+[[nodiscard]] header forward(
+    version format,
+    tcp::endpoint source,
+    tcp::endpoint destination,
+    const header* previous = nullptr
+);
 } // namespace pace::proxy_protocol

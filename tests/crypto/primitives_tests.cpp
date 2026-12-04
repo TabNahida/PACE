@@ -54,7 +54,7 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
     CHECK_THROWS_AS(digest_state.update(abc), std::logic_error);
     moved.update(abc.subspan(1));
     CHECK(moved.finish() == expected_sha512);
-    CHECK_THROWS_AS(moved.finish(), std::logic_error);
+    CHECK_THROWS_AS((void)moved.finish(), std::logic_error);
     CHECK(digest(hash::sha512, abc) == expected_sha512);
 
     const auto message = as_bytes("Hi There");
@@ -78,9 +78,9 @@ TEST_CASE("SHA-512, legacy hashes and incremental digest and HMAC contexts")
         )
     ); // RFC 4231 case 6
 
-    auto legacy_sha = legacy::new_sha1();
-    auto legacy_md5 = legacy::new_md5();
-    auto legacy_mac = legacy::new_hmac_sha1(key);
+    auto legacy_sha = legacy::sha1_context();
+    auto legacy_md5 = legacy::md5_context();
+    auto legacy_mac = legacy::hmac_sha1_context(key);
     for (const auto byte : abc)
     {
         legacy_sha.update(bytes(&byte, 1));
@@ -111,7 +111,7 @@ TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves emb
         )
     );
     CHECK(legacy::hkdf_expand_sha1(prk, info, 5100).size() == 5100);
-    CHECK_THROWS_AS(legacy::hkdf_expand_sha1(prk, info, 5101), std::length_error);
+    CHECK_THROWS_AS((void)legacy::hkdf_expand_sha1(prk, info, 5101), std::length_error);
 
     // Independently generated with Python hmac, hashlib and the blake3 bindings.
     const auto check_hkdf = [](hash algorithm, std::string_view extract, std::string_view expand)
@@ -120,7 +120,7 @@ TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves emb
         CHECK(std::ranges::equal(secret, hex(extract)));
         CHECK(std::ranges::equal(hkdf_expand(algorithm, secret, as_bytes("app info"), 71), hex(expand)));
         CHECK(hkdf_expand(algorithm, secret, {}, 0).empty());
-        CHECK_THROWS_AS(hkdf_expand(algorithm, secret, {}, 255 * hash_size(algorithm) + 1), std::length_error);
+        CHECK_THROWS_AS((void)hkdf_expand(algorithm, secret, {}, 255 * hash_size(algorithm) + 1), std::length_error);
     };
     check_hkdf(
         hash::sha512,
@@ -166,7 +166,7 @@ TEST_CASE("HKDF expands SHA-1, SHA-512 and BLAKE hashes and PBKDF2 preserves emb
             hex("56fa6aa75548099dcc37d7f03425e0c3")
         )
     );
-    CHECK_THROWS_AS(legacy::pbkdf2_hmac_sha1({}, {}, 0, 16), std::invalid_argument);
+    CHECK_THROWS_AS((void)legacy::pbkdf2_hmac_sha1({}, {}, 0, 16), std::invalid_argument);
     CHECK(legacy::pbkdf2_hmac_sha1({}, {}, 1, 0).empty());
 }
 
@@ -185,6 +185,30 @@ TEST_CASE("Derived key results own their secret storage")
     const auto moved = std::move(prk);
     CHECK(hkdf_expand(hash::sha256, moved, {}, 32) == copy);
     CHECK(hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, {}, as_bytes("temporary input")), {}, 32) == copy);
+}
+
+TEST_CASE("constant-time comparison and movable key exchanges")
+{
+    const auto left = pace::test::bytes_of(1, 2, 3);
+    const auto right = pace::test::bytes_of(1, 2, 4);
+    CHECK(constant_time_equal(left, left));
+    CHECK_FALSE(constant_time_equal(left, right));
+    CHECK_FALSE(constant_time_equal(left, bytes(left).first(2)));
+    CHECK(constant_time_equal({}, {}));
+    secret_buffer a(3), b(3);
+    a.assign(left);
+    b.assign(left);
+    CHECK(a == b);
+    b.assign(right);
+    CHECK_FALSE(a == b);
+
+    key_exchange first(named_group::x25519);
+    const auto share = first.offer();
+    key_exchange moved(std::move(first));
+    CHECK(moved.offer() == share);
+    CHECK_THROWS_AS((void)first.offer(), std::logic_error); // NOLINT(bugprone-use-after-move): the moved-from rule
+    first = std::move(moved);
+    CHECK(first.offer() == share);
 }
 
 TEST_CASE("Secret buffer mutations wipe bytes in retained storage")
@@ -240,11 +264,11 @@ TEST_CASE("HKDF accepts at most 32 KiB of info")
     for (auto algorithm :
          {hash::sha256, hash::sha384, hash::sha512, hash::blake2s_256, hash::blake2b_256, hash::blake3})
     {
-        CHECK_THROWS_AS(hkdf_expand(algorithm, prk, oversized, 72), std::length_error);
-        CHECK_THROWS_AS(hkdf_expand(algorithm, prk, oversized, 0), std::length_error);
+        CHECK_THROWS_AS((void)hkdf_expand(algorithm, prk, oversized, 72), std::length_error);
+        CHECK_THROWS_AS((void)hkdf_expand(algorithm, prk, oversized, 0), std::length_error);
     }
-    CHECK_THROWS_AS(legacy::hkdf_expand_sha1(prk, oversized, 72), std::length_error);
-    CHECK_THROWS_AS(legacy::hkdf_expand_sha1(prk, oversized, 0), std::length_error);
+    CHECK_THROWS_AS((void)legacy::hkdf_expand_sha1(prk, oversized, 72), std::length_error);
+    CHECK_THROWS_AS((void)legacy::hkdf_expand_sha1(prk, oversized, 0), std::length_error);
 }
 
 TEST_CASE("Native BLAKE2s verifies the exact tag length")
@@ -320,9 +344,9 @@ TEST_CASE("Oversized XChaCha inputs leave the packet untouched and CFB size erro
     CHECK(packet.front() == plaintext.front());
 
     const auto iv = std::span(nonce).first<16>();
-    legacy::aes_cfb128 cfb(key, direction::encrypt, iv);
+    legacy::aes_cfb128 cfb(direction::encrypt, key, iv);
     auto expected = plaintext;
-    legacy::aes_cfb128(key, direction::encrypt, iv).update(expected);
+    legacy::aes_cfb128(direction::encrypt, key, iv).update(expected);
     packet = plaintext;
     cfb.update(std::span(packet).first(7));
     CHECK_THROWS_AS(cfb.update(large), std::length_error);
@@ -342,8 +366,8 @@ TEST_CASE("BLAKE2s native MAC and BLAKE2b parameterized output")
         )
     ); // BLAKE2 team's blake2-kat.json, keyed with 00..1f
     CHECK(std::ranges::equal(blake2s_mac_128(bytes(input).first(32), input), hex("f1efa90d2547036841ecd3627fafbc36")));
-    CHECK_THROWS_AS(blake2s_mac_128({}, input), std::invalid_argument);
-    CHECK_THROWS_AS(blake2s_mac_256(input, input), std::invalid_argument);
+    CHECK_THROWS_AS((void)blake2s_mac_128({}, input), std::invalid_argument);
+    CHECK_THROWS_AS((void)blake2s_mac_256(input, input), std::invalid_argument);
     CHECK(
         digest(hash::blake2b_256, as_bytes("abc"))
         == hex("bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319")
@@ -396,17 +420,17 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
         const auto key = sequence(size);
         const auto block_output =
             hex(size == 16 ? "69c4e0d86a7b0430d8cdb78070b4c55a" : "8ea2b7ca516745bfeafc49904b496089");
-        aes_block encrypt(key, direction::encrypt);
-        aes_block decrypt(key, direction::decrypt);
+        aes_block encrypt(direction::encrypt, key);
+        aes_block decrypt(direction::decrypt, key);
         CHECK(std::ranges::equal(encrypt(bytes(block_input).first<16>()), block_output));
         CHECK(std::ranges::equal(encrypt(bytes(block_input).first<16>()), block_output));
         CHECK(std::ranges::equal(decrypt(bytes(block_output).first<16>()), block_input));
     }
 
     const auto key192 = sequence(24);
-    const auto block192 = aes_block(key192, direction::encrypt)(bytes(block_input).first<16>());
+    const auto block192 = aes_block(direction::encrypt, key192)(bytes(block_input).first<16>());
     CHECK(std::ranges::equal(block192, hex("dda97ca4864cdfe06eaf70a0ec0d7191")));
-    CHECK(std::ranges::equal(aes_block(key192, direction::decrypt)(block192), block_input));
+    CHECK(std::ranges::equal(aes_block(direction::decrypt, key192)(block192), block_input));
 
     const auto iv_data = sequence(16);
     const auto iv = bytes(iv_data).first<16>();
@@ -428,8 +452,8 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
                              "26751f67a3cbb140b1808cf187a4f4dfc04b05357c5d1c0eeac4c66f9ff7f2e6"
                            : "dc7e84bfda79164b7ecd8486985d386039ffed143b28b1c832113c6331e5407b"
                              "df10132415e54b92a13ed0a8267ae2f975a385741ab9cef82031623d55b1e471");
-        aes_cbc cbc_writer(key, direction::encrypt);
-        aes_cbc cbc_reader(key, direction::decrypt);
+        aes_cbc cbc_writer(direction::encrypt, key);
+        aes_cbc cbc_reader(direction::decrypt, key);
         auto packet = message;
         cbc_writer.crypt(iv, packet);
         CHECK(packet == cbc_expected);
@@ -440,7 +464,7 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
         fresh_iv.front() ^= std::byte{0x71}; // A distinct fixture IV for the second encryption.
         const auto second_iv = bytes(fresh_iv).first<16>();
         auto second_expected = message;
-        aes_cbc(key, direction::encrypt).crypt(second_iv, second_expected);
+        aes_cbc(direction::encrypt, key).crypt(second_iv, second_expected);
         cbc_writer.crypt(second_iv, {});
         cbc_writer.crypt(second_iv, packet);
         CHECK(packet == second_expected);
@@ -448,8 +472,8 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
         cbc_reader.crypt(second_iv, packet);
         CHECK(packet == message);
 
-        legacy::aes_cfb128 stream_writer(key, direction::encrypt, iv);
-        legacy::aes_cfb128 stream_reader(key, direction::decrypt, iv);
+        legacy::aes_cfb128 stream_writer(direction::encrypt, key, iv);
+        legacy::aes_cfb128 stream_reader(direction::decrypt, key, iv);
         packet = message;
         const auto span = std::span(packet);
         stream_writer.update(span.first(7));
@@ -464,7 +488,7 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
     }
     const auto cbc192_key = hex("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b");
     auto cbc192 = message;
-    aes_cbc(cbc192_key, direction::encrypt).crypt(iv, cbc192);
+    aes_cbc(direction::encrypt, cbc192_key).crypt(iv, cbc192);
     CHECK(
         cbc192
         == hex(
@@ -472,20 +496,20 @@ TEST_CASE("AES ECB, CBC and CFB128 match FIPS 197 and NIST SP 800-38A")
             "571b242012fb7ae07fa9baac3df102e008b0e27988598881d920a9e64f5615cd"
         )
     );
-    aes_cbc(cbc192_key, direction::decrypt).crypt(iv, cbc192);
+    aes_cbc(direction::decrypt, cbc192_key).crypt(iv, cbc192);
     CHECK(cbc192 == message);
-    CHECK_THROWS_AS(legacy::aes_cfb128(key192, direction::encrypt, iv), std::invalid_argument);
-    CHECK_THROWS_AS(aes_block({}, direction::encrypt), std::invalid_argument);
-    CHECK_THROWS_AS(aes_cbc({}, direction::encrypt), std::invalid_argument);
-    CHECK_THROWS_AS(legacy::aes_cfb128({}, direction::encrypt, iv), std::invalid_argument);
+    CHECK_THROWS_AS(legacy::aes_cfb128(direction::encrypt, key192, iv), std::invalid_argument);
+    CHECK_THROWS_AS(aes_block(direction::encrypt, {}), std::invalid_argument);
+    CHECK_THROWS_AS(aes_cbc(direction::encrypt, {}), std::invalid_argument);
+    CHECK_THROWS_AS(legacy::aes_cfb128(direction::encrypt, {}, iv), std::invalid_argument);
 }
 
 TEST_CASE("ESP-style HMAC gates CBC decryption and uses the negotiated tag length")
 {
     const buffer key(16, std::byte{1}), mac_key(32, std::byte{2}), message(16, std::byte{3});
     const std::array<std::byte, 16> iv{};
-    aes_cbc writer(key, direction::encrypt);
-    aes_cbc reader(key, direction::decrypt);
+    aes_cbc writer(direction::encrypt, key);
+    aes_cbc reader(direction::decrypt, key);
     auto payload = message;
     writer.crypt(iv, payload);
     buffer authenticated(iv.begin(), iv.end());
@@ -549,9 +573,9 @@ TEST_CASE("Wycheproof raw AES CBC and XChaCha20-Poly1305, including the XChaCha 
             const auto padding = 16 - plaintext.size() % 16;
             plaintext.insert(plaintext.end(), padding, static_cast<std::byte>(padding));
             auto encrypted = plaintext;
-            aes_cbc(key, direction::encrypt).crypt(bytes(iv).first<16>(), encrypted);
+            aes_cbc(direction::encrypt, key).crypt(bytes(iv).first<16>(), encrypted);
             CHECK(encrypted == ciphertext);
-            aes_cbc(key, direction::decrypt).crypt(bytes(iv).first<16>(), ciphertext);
+            aes_cbc(direction::decrypt, key).crypt(bytes(iv).first<16>(), ciphertext);
             CHECK(ciphertext == plaintext);
             ++cbc_count;
         }
@@ -698,8 +722,8 @@ TEST_CASE("IKE key exchanges use fixed-width MODP and ECP encodings")
         const auto shared = alice.finish(bob.offer());
         CHECK(shared.size() == secret_size);
         CHECK(shared == bob.finish(share));
-        CHECK_THROWS(alice.finish(bytes(share).subspan(1)));
-        CHECK_THROWS(alice.finish(buffer(offer_size)));
+        CHECK_THROWS((void)alice.finish(bytes(share).subspan(1)));
+        CHECK_THROWS((void)alice.finish(buffer(offer_size)));
     }
     CHECK_THROWS_AS(ike_key_exchange(static_cast<ike_group>(0)), std::invalid_argument);
 

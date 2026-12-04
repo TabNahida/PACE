@@ -994,13 +994,10 @@ TEST_CASE("proxied WebSocket Upgrade inherits the tunnel deadline and cancellati
                     [&](task_group& group) -> task<void>
                     {
                         auto peer = group.spawn(respond());
-                        auto result = co_await as_result(with_deadline(
-                            deadline::after(1s),
-                            websocket::connect(
-                                {"127.0.0.1", 80},
-                                "example.com",
-                                {.proxy = route, .client = {.timeout = 240ms, .cancellation = source.token()}}
-                            )
+                        // The whole connect, through the proxy and the Upgrade, runs under one 240 ms budget.
+                        auto result = co_await as_result(with_options(
+                            {.cancellation = source.token(), .deadline = deadline::after(240ms)},
+                            websocket::connect({"127.0.0.1", 80}, "example.com", {.proxy = route})
                         ));
                         CHECK(result.error() == (cancel ? std::errc::operation_canceled : std::errc::timed_out));
                         co_await std::move(peer);
@@ -1226,7 +1223,8 @@ TEST_CASE("HTTPS CONNECT over a SOCKS hop verifies proxy identity and preserves 
             auto socks = tcp::listen(io, {"127.0.0.1", 0});
             auto https = tcp::listen(io, {"127.0.0.1", 0});
             auto certs = pace::test::certificates();
-            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::use_certificate_chain(
                 security,
                 (certs / "localhost.pem").string(),
@@ -1315,7 +1313,8 @@ TEST_CASE("cancelling TLS over SOCKS preserves ciphertext already arriving on io
         }
         auto socks = tcp::listen(io, {"127.0.0.1", 0});
         auto certs = pace::test::certificates();
-        tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        tls::config security,
+            trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
         tls::use_certificate_chain(
             security,
             (certs / "localhost.pem").string(),
@@ -1386,7 +1385,8 @@ TEST_CASE("origin TLS verifies its own identity over HTTP CONNECT")
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             chain route({"http://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
             auto certs = pace::test::certificates();
-            tls::config security, trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            tls::config security,
+                trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::use_certificate_chain(
                 security,
                 (certs / "localhost.pem").string(),

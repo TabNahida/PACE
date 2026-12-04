@@ -120,7 +120,7 @@ endpoint stream::original_destination() const
     {
         const auto error = net::socket_error_code(net::last_socket_error());
         // A dual-stack listener may have accepted an IPv4 connection.
-        if (v4 || !remote_endpoint().address.starts_with("::ffff:"))
+        if (v4 || !socket_peer().address.starts_with("::ffff:"))
         {
             throw std::system_error(error, "getsockopt(original destination)");
         }
@@ -132,7 +132,7 @@ endpoint stream::original_destination() const
     }
     return net::socket_endpoint<endpoint>(address.data(), address.length);
 #elif defined(__APPLE__) || defined(__FreeBSD__)
-    return pf_destination(remote_endpoint(), local_endpoint());
+    return pf_destination(socket_peer(), local_endpoint());
 #else
     throw std::system_error(std::make_error_code(std::errc::operation_not_supported), "original destination");
 #endif

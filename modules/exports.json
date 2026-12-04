@@ -1380,6 +1380,10 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::constant_time_equal",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::credentials",
           "requires": null
         },
@@ -1409,10 +1413,6 @@
         },
         {
           "name": "pace::crypto::exchange_result",
-          "requires": null
-        },
-        {
-          "name": "pace::crypto::group",
           "requires": null
         },
         {
@@ -1472,7 +1472,7 @@
           "requires": null
         },
         {
-          "name": "pace::crypto::public_key_digest",
+          "name": "pace::crypto::named_group",
           "requires": null
         },
         {
@@ -1488,11 +1488,19 @@
           "requires": null
         },
         {
-          "name": "pace::crypto::signature",
+          "name": "pace::crypto::signature_scheme",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::spki_sha256",
           "requires": null
         },
         {
           "name": "pace::crypto::tls12_prf",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::trust_roots",
           "requires": null
         },
         {
@@ -1544,19 +1552,15 @@
           "requires": null
         },
         {
+          "name": "pace::crypto::legacy::hmac_sha1_context",
+          "requires": null
+        },
+        {
           "name": "pace::crypto::legacy::md5",
           "requires": null
         },
         {
-          "name": "pace::crypto::legacy::new_hmac_sha1",
-          "requires": null
-        },
-        {
-          "name": "pace::crypto::legacy::new_md5",
-          "requires": null
-        },
-        {
-          "name": "pace::crypto::legacy::new_sha1",
+          "name": "pace::crypto::legacy::md5_context",
           "requires": null
         },
         {
@@ -1565,6 +1569,10 @@
         },
         {
           "name": "pace::crypto::legacy::sha1",
+          "requires": null
+        },
+        {
+          "name": "pace::crypto::legacy::sha1_context",
           "requires": null
         },
         {

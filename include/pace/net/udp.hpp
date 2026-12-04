@@ -3,6 +3,7 @@
 #include <pace/net/buffer.hpp>
 #include <pace/net/client_options.hpp>
 #include <pace/net/ip.hpp>
+#include <pace/net/socket_options.hpp>
 #include <pace/runtime/blocking.hpp>
 #include <pace/runtime/io_context.hpp>
 #include <pace/runtime/platform.hpp>
@@ -49,14 +50,12 @@ struct bind_options
     bool ipv6_only = true;
     /// Enable destination address and ECN reception before binding.
     bool packet_info = false;
-    /// Enable Linux transparent bind and original-destination control messages.
-    bool transparent = false;
     /// Enable Linux GRO or Windows URO. Read via the packet_info overload to obtain segment_size.
     bool coalesce = false;
-    /// Configure DF/PMTU before binding. Unset preserves the current kernel policy.
-    std::optional<bool> dont_fragment{};
-    /// Constrain this socket to the OS interface index. Zero uses normal routing.
-    unsigned interface_index{};
+    /// Native options applied before binding: interface_index, mark, routing_table, dont_fragment (kept across
+    /// automatic family selection) and transparent (Linux transparent bind with original-destination control
+    /// messages). The TCP-only fields throw std::invalid_argument.
+    socket_options socket{};
 };
 
 /// Per-datagram control information. A missing address, zero interface or absent ECN lets the OS choose on send.
@@ -93,7 +92,7 @@ struct outgoing_datagram
 struct incoming_datagram
 {
     std::span<std::byte> buffer;
-    datagram result{};
+    datagram received{};
 };
 
 /// Owns the received bytes. An empty `data` is a valid datagram, not EOF.
@@ -107,25 +106,34 @@ struct packet
     bool truncated = false;
 };
 
+class socket;
+
+/// Implementation support for the native QUIC writer; not part of the API.
+struct send_access
+{
+    /// A submission check run before each send.
+    struct check
+    {
+        static constexpr auto rejected = std::numeric_limits<std::size_t>::max();
+
+        bool (*valid)(const void*) = nullptr;
+        const void* state = nullptr;
+        void (*defer)(const void*) = nullptr;
+
+        bool allowed() const
+        {
+            return !valid || valid(state);
+        }
+    };
+
+    static void share(socket&);
+    static task<std::size_t> send(socket&, std::span<const std::byte>, endpoint, const packet_info*, check);
+};
+
 /// Numeric IPv4/IPv6, move-only, context-affine. One send and one receive may be
 /// outstanding; a second operation in one direction throws std::logic_error. Keep the object and borrowed
 /// buffers alive until completion. Move only while idle. Close on the owning loop (or outside run()), then allow
-/// canceled operations to unwind before destroying the object. Context outlives it.
-// Internal submission check for the native QUIC writer.
-struct send_check
-{
-    static constexpr auto rejected = std::numeric_limits<std::size_t>::max();
-
-    bool (*valid)(const void*) = nullptr;
-    const void* state = nullptr;
-    void (*defer)(const void*) = nullptr;
-
-    bool allowed() const
-    {
-        return !valid || valid(state);
-    }
-};
-
+/// cancelled operations to unwind before destroying the object. Context outlives it.
 class socket
 {
 public:
@@ -136,7 +144,7 @@ public:
     /// Creates a socket and binds it to `local`.
     socket(io_context& context, endpoint local, bind_options options = {});
     /// Takes ownership of an idle IPv4/IPv6 UDP socket on success. On failure the caller owns fd.
-    static socket adopt(io_context& context, native_socket_type fd);
+    [[nodiscard]] static socket adopt(io_context& context, native_socket_type fd);
     /// Closes the socket.
     ~socket();
     /// Moves the handle; only while idle. Move assignment closes the destination's previous socket first.
@@ -148,7 +156,7 @@ public:
     /// Binds an idle socket (std::logic_error while an operation is outstanding). Synchronous; may run before run().
     void bind(endpoint local, bind_options options = {});
     /// The bound address and port. Throws std::system_error.
-    endpoint local_endpoint() const;
+    [[nodiscard]] endpoint local_endpoint() const;
     /// Sets or clears SO_BROADCAST. IPv4 only: IPv6 throws std::system_error(operation_not_supported).
     void set_broadcast(bool enabled = true);
     /// Set the fragmentation policy, retaining it across automatic address-family selection.
@@ -192,19 +200,19 @@ public:
     void close() noexcept;
 
     /// Whether the socket owns a handle.
-    bool is_open() const noexcept
+    [[nodiscard]] bool is_open() const noexcept
     {
         return fd_ != invalid_socket;
     }
 
     /// The borrowed native socket; do not close it or change its blocking mode.
-    native_socket_type native_handle() const noexcept
+    [[nodiscard]] native_socket_type native_handle() const noexcept
     {
         return fd_;
     }
 
     /// The owning context.
-    io_context& context() const noexcept
+    [[nodiscard]] io_context& context() const noexcept
     {
         return *context_;
     }
@@ -219,7 +227,7 @@ private:
         std::span<const std::byte> bytes,
         endpoint destination,
         const packet_info* info,
-        send_check check = {}
+        send_access::check check = {}
     );
     template <bool Report>
     task<result_access::value<Report, datagram>> receive_impl(std::span<std::byte> buffer, packet_info* info);
@@ -237,35 +245,47 @@ private:
     bool automatic_family_ = true, family_selected_ = false, ipv6_only_ = true;
 };
 
-struct send_access
+/// An unbound socket on `io`. `unspecified` starts as IPv4 and switches on the first IPv6 bind or send_to;
+/// a fixed family rejects addresses of the other family.
+[[nodiscard]] inline socket open(io_context& io, address_family family = address_family::unspecified)
 {
-    static void share(socket&);
-    static task<std::size_t> send(socket&, std::span<const std::byte>, endpoint, const packet_info*, send_check);
-};
+    return {io, family};
+}
 
-/// Opens immediately on options.context, or on the running context if omitted.
-inline socket open(const client_options& options = {})
+/// As above, on pace::this_context() at the call; throws std::logic_error when no context is running.
+[[nodiscard]] inline socket open(address_family family = address_family::unspecified)
 {
-    return socket(options.context ? *options.context : this_context());
+    return open(this_context(), family);
 }
 
 /// A socket bound to `local`; port 0 picks a free port.
-inline socket bind(io_context& io, endpoint local, bind_options options = {})
+[[nodiscard]] inline socket bind(io_context& io, endpoint local, bind_options options = {})
 {
     return {io, std::move(local), options};
 }
 
 /// As above, on pace::this_context() at the call; throws std::logic_error when no context is running.
-inline socket bind(endpoint local, bind_options options = {})
+[[nodiscard]] inline socket bind(endpoint local, bind_options options = {})
 {
     return bind(this_context(), std::move(local), options);
 }
 
 /// Sends one datagram and accepts the first reply from the same numeric endpoint.
-/// max_reply_size is the receive capacity (1..65536); oversized replies report truncation.
+/// options.max_reply_size is the receive capacity (1..65536); oversized replies report truncation.
 /// Copies `request` before returning, so the task does not borrow it.
 task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
-packet exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
-/// Blocking send on a fresh socket. Reports the number of bytes accepted locally.
-std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options = {});
+/// The blocking form, on a fresh context within the `wait` budget (30 seconds by default).
+[[nodiscard]] packet exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    blocking_options wait = {},
+    client_options options = {}
+);
+/// Blocking send on a fresh socket within the `wait` budget. Reports the number of bytes accepted locally.
+std::size_t send(
+    endpoint peer,
+    std::span<const std::byte> message,
+    blocking_options wait = {},
+    client_options options = {}
+);
 } // namespace pace::udp

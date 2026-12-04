@@ -34,7 +34,7 @@ def main():
         if args.verification_timing or args.detail:
             hooks = {"certificates.cpp": [("bool detail::verify_handshake_signature(", "signature"),
                                           ("detail::parsed_certificate detail::parse_leaf(", "leaf"),
-                                          ("void detail::provider_access::verify_server(", "chain")]}
+                                          ("void provider_access::verify_server(", "chain")]}
             flags = ["-DPACE_BENCH_VERIFICATION_TIMING", "-I", HERE]
             if args.detail:
                 flags.append("-DPACE_BENCH_DETAIL")

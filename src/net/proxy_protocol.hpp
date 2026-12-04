@@ -4,8 +4,9 @@
 
 #include <array>
 
-namespace pace::net
+namespace pace::detail
 {
+// The trusted sources and limits of a PROXY-protocol listener.
 struct proxy_policy
 {
     struct network
@@ -33,6 +34,11 @@ struct proxy_policy
         return pending(stream) ? earlier(expires, deadline(stream.proxy_deadline_)) : expires;
     }
 };
+} // namespace pace::detail
+
+namespace pace::net
+{
+using detail::proxy_policy;
 
 task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::stream& stream, const proxy_policy& policy);
 } // namespace pace::net

@@ -66,7 +66,7 @@ struct Driver
             auto b = file(p);
             return std::string(reinterpret_cast<const char*>(b.data()), b.size());
         };
-        auto trust = std::make_shared<crypto::trust_store>(false);
+        auto trust = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none);
         trust->add_root(crypto::certificates_from_pem(pem("tests/certs/ca.pem")).front());
         cc.trust = trust;
         const auto key = file("tests/certs/localhost-key.pem");

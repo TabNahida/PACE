@@ -43,7 +43,7 @@ std::string fixture(const char* name)
 
 config client_config()
 {
-    auto trust = std::make_shared<trust_store>(false);
+    auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(certificates_from_pem(fixture("ca.pem")).front());
     config result;
     result.trust = std::move(trust);
@@ -384,7 +384,7 @@ TEST_CASE("native TLS authenticates ECDSA, RSA-PSS and Ed25519 client certificat
                 CHECK(request.signature_algorithms_cert.empty() == (version == protocol_version::tls12));
                 return identity;
             };
-            auto trust = std::make_shared<trust_store>(false);
+            auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
             trust->add_root(identity->chain().back());
             sc.trust = std::move(trust);
             sc.require_client_certificate = true;
@@ -410,7 +410,7 @@ TEST_CASE("native TLS verifies required client certificates with trust, pins or 
         cc.version = sc.version = version;
         cc.identity = client_credentials("ecdsa");
         sc.require_client_certificate = true;
-        sc.trust = std::make_shared<trust_store>(false);
+        sc.trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
         auto client = session::client(cc, "localhost");
         auto untrusted = session::server(sc);
         CHECK_THROWS_AS(connect_sessions(client, untrusted), std::system_error);
@@ -418,7 +418,7 @@ TEST_CASE("native TLS verifies required client certificates with trust, pins or 
         CHECK(untrusted.peer_certificates().empty());
 
         std::array<std::byte, 32> pin{};
-        std::ranges::copy(public_key_digest(cc.identity->chain().front()), pin.begin());
+        std::ranges::copy(spki_sha256(cc.identity->chain().front()), pin.begin());
         sc.spki_pin = pin;
         client = session::client(cc, "localhost");
         auto pinned = session::server(sc);
@@ -438,7 +438,7 @@ TEST_CASE("TLS 1.3 checks the certificate signature list independently of Certif
 {
     config settings;
     settings.identity = client_credentials("ed25519");
-    constexpr std::array offered{signature::ed25519};
+    constexpr std::array offered{signature_scheme::ed25519};
     constexpr std::array<std::uint16_t, 1> proof{0x0807};
     constexpr std::array<std::uint16_t, 1> ecdsa_sha256{0x0403};
     constexpr std::array<std::uint16_t, 1> ecdsa_sha384{0x0503};
@@ -489,27 +489,29 @@ TEST_CASE("native TLS interoperates with a libssl server requesting client certi
 
 #endif
 
-TEST_CASE("native PEM file loaders report protocol errors for invalid files and mismatched keys")
+TEST_CASE("native PEM file loaders report missing files and invalid contents")
 {
-    const auto cert = (pace::test::certificates() / "localhost.pem").string();
-    const auto bad = (pace::test::certificates() / "README.md").string();
-    const auto other_key = (pace::test::certificates() / "a.example-key.pem").string();
-    const auto require_protocol_error = [](auto load)
+    const auto cert = pace::test::certificates() / "localhost.pem";
+    const auto bad = pace::test::certificates() / "README.md";
+    const auto missing = pace::test::certificates() / "missing.pem";
+    const auto other_key = pace::test::certificates() / "a.example-key.pem";
+    // Bad contents are bad arguments, like certificates_from_pem; an unreadable file keeps the OS error code.
+    CHECK_THROWS_AS((void)credentials::from_pem_files(cert, bad), std::invalid_argument);
+    CHECK_THROWS_AS((void)credentials::from_pem_files(bad, other_key), std::invalid_argument);
+    CHECK_THROWS_AS((void)credentials::from_pem_files(cert, other_key), std::invalid_argument);
+    CHECK_THROWS_AS(
+        (void)trust_store(pace::crypto::trust_roots::none).with_roots_from_pem_file(bad),
+        std::invalid_argument
+    );
+    try
     {
-        try
-        {
-            load();
-            FAIL("invalid TLS credential file accepted");
-        }
-        catch (const std::system_error& error)
-        {
-            CHECK(error.code() == std::errc::protocol_error);
-        }
-    };
-    require_protocol_error([&] { credentials::from_pem_files(cert, bad); });
-    require_protocol_error([&] { credentials::from_pem_files(bad, other_key); });
-    require_protocol_error([&] { credentials::from_pem_files(cert, other_key); });
-    require_protocol_error([&] { trust_store(false).with_roots_from_pem_file(bad); });
+        (void)credentials::from_pem_files(cert, missing);
+        FAIL("missing TLS key file accepted");
+    }
+    catch (const std::system_error& error)
+    {
+        CHECK(error.code() == std::errc::no_such_file_or_directory);
+    }
 }
 
 #ifdef PACE_TEST_LIBSSL
@@ -569,7 +571,7 @@ void check_alert(Function operation, wire::alert_description expected)
 
 TEST_CASE("certificate verification rejects weak chains for either peer")
 {
-    trust_store trust(false);
+    trust_store trust(trust_roots::none);
     trust.add_root(certificates_from_pem(fixture("policy-ca.pem")).front());
     auto check = [&](const char* file, bool accepted)
     {
@@ -579,13 +581,13 @@ TEST_CASE("certificate verification rejects weak chains for either peer")
         if (accepted)
         {
             CHECK_NOTHROW(trust.verify_server(chain, "localhost"));
-            CHECK_NOTHROW(pace::crypto::detail::provider_access::verify_client(trust, leaf.get(), chain));
+            CHECK_NOTHROW(pace::crypto::provider_access::verify_client(trust, leaf.get(), chain));
         }
         else
         {
             CHECK_THROWS_AS(trust.verify_server(chain, "localhost"), pace::crypto::detail::certificate_rejected);
             CHECK_THROWS_AS(
-                pace::crypto::detail::provider_access::verify_client(trust, leaf.get(), chain),
+                pace::crypto::provider_access::verify_client(trust, leaf.get(), chain),
                 pace::crypto::detail::certificate_rejected
             );
         }
@@ -598,7 +600,7 @@ TEST_CASE("certificate verification rejects weak chains for either peer")
 
 TEST_CASE("OCSP applies certificate strength to delegated responders")
 {
-    trust_store trust(false);
+    trust_store trust(trust_roots::none);
     trust.add_root(certificates_from_pem(fixture("policy-ca.pem")).front());
     auto chain = certificates_from_pem(fixture("policy-strong-leaf.pem"));
     CHECK_NOTHROW(trust.verify_server(chain, "localhost", wire::text(fixture("policy-ocsp-strong.der"))));
@@ -632,7 +634,7 @@ TEST_CASE("TLS verifies OCSP with a pin or callback and uses the selected TLS 1.
             else
             {
                 cc.spki_pin.emplace();
-                std::ranges::copy(public_key_digest(sc.identity->chain().front()), cc.spki_pin->begin());
+                std::ranges::copy(spki_sha256(sc.identity->chain().front()), cc.spki_pin->begin());
             }
             for (const char* status : {"ocsp-good.der", "ocsp-revoked.der"})
             {
@@ -680,7 +682,7 @@ TEST_CASE("optional client authentication accepts an empty chain and verifies a 
         sc.request_client_certificate = true;
         sc.tickets = std::make_shared<ticket_keys>();
         auto identity = client_credentials("ecdsa");
-        auto trust = std::make_shared<trust_store>(false);
+        auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
         trust->add_root(identity->chain().back());
         sc.trust = trust;
         bool got_ticket = false;
@@ -705,7 +707,7 @@ TEST_CASE("optional client authentication accepts an empty chain and verifies a 
         CHECK(requests == 2);
         cc.select_client_identity = {};
         cc.identity = identity;
-        sc.trust = std::make_shared<trust_store>(false);
+        sc.trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
         auto client = session::client(cc, "localhost");
         auto server = session::server(sc);
         check_alert([&] { connect_sessions(client, server); }, wire::alert_description::bad_certificate);
@@ -866,7 +868,7 @@ TEST_CASE("TLS virtual hosts select the inner name even when ECH retries the key
     router.decryption_keys = {std::make_shared<ech_key>(42, "public.example", 64, secret)};
     auto selected = server_config();
     selected.alpn = {"tenant"};
-    selected.key_exchange_group = group::p256;
+    selected.key_exchange_group = named_group::p256;
     add_server_name(router, "localhost", selected);
     selected.alpn.clear();
     auto settings = client_config();
@@ -1065,7 +1067,7 @@ TEST_CASE("a split-mode ECH frontend routes by the inner name and relays an auth
             sc.ech_backend = use_ech; // Trust ClientHelloInner only from the frontend connection.
             if (retry)
             {
-                sc.key_exchange_group = group::p256; // Forces a HelloRetryRequest for the client's key shares.
+                sc.key_exchange_group = named_group::p256; // Forces a HelloRetryRequest for the client's key shares.
             }
             auto cc = client_config();
             if (use_ech)
@@ -1254,7 +1256,7 @@ TEST_CASE("resumption cannot reuse a cached result after changing trust or a pin
         if (pinned)
         {
             first.spki_pin.emplace();
-            std::ranges::copy(public_key_digest(sc.identity->chain().front()), first.spki_pin->begin());
+            std::ranges::copy(spki_sha256(sc.identity->chain().front()), first.spki_pin->begin());
         }
         first.on_ticket = [&](auto next) { first.resume = std::move(next); };
         auto client = session::client(first, "localhost");
@@ -1271,7 +1273,7 @@ TEST_CASE("resumption cannot reuse a cached result after changing trust or a pin
         }
         else
         {
-            first.trust = std::make_shared<trust_store>(false);
+            first.trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
         }
         client = session::client(first, "localhost");
         server = session::server(sc);
@@ -1284,7 +1286,7 @@ TEST_CASE("ticket verification reruns callbacks on each connection and once acro
     auto cc = client_config();
     auto sc = server_config();
     sc.version = cc.version = protocol_version::tls13;
-    sc.key_exchange_group = group::p256;
+    sc.key_exchange_group = named_group::p256;
     sc.tickets = std::make_shared<ticket_keys>();
     int verifications = 0;
     cc.verify_peer = [&](const auto&) { return ++verifications != 3; };
@@ -1483,7 +1485,7 @@ TEST_CASE("a HelloRetryRequest carries a cookie that the second ClientHello must
         CAPTURE(tamper);
         auto cc = client_config();
         auto sc = server_config();
-        sc.key_exchange_group = group::p256; // The client's first key shares are X25519 and the hybrid group.
+        sc.key_exchange_group = named_group::p256; // The client's first key shares are X25519 and the hybrid group.
         auto client = handshake13::client(cc, "localhost");
         auto server = handshake13::server(sc);
         auto first = client.start();
@@ -2049,7 +2051,7 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
     }
     sc.decryption_keys.clear();
     sc.ech_backend = true;
-    sc.key_exchange_group = group::p256;
+    sc.key_exchange_group = named_group::p256;
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {

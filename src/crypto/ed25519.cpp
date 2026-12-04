@@ -220,9 +220,9 @@ std::array<std::byte, 64> ed25519_sign(std::span<const std::byte, 32> seed, byte
     return output;
 }
 
-bool ed25519_verify(std::span<const std::byte, 32> public_key, bytes message, bytes proof)
+bool ed25519_verify(std::span<const std::byte, 32> public_key, bytes message, bytes signature)
 {
-    if (proof.size() != 64 || !prime_order_key(public_key))
+    if (signature.size() != 64 || !prime_order_key(public_key))
     {
         return false;
     }
@@ -233,6 +233,7 @@ bool ed25519_verify(std::span<const std::byte, 32> public_key, bytes message, by
     openssl::check(key != nullptr);
     auto ctx = openssl::new_digest();
     openssl::check(EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()));
-    return EVP_DigestVerify(ctx.get(), raw(proof.data()), proof.size(), openssl::data(message), message.size()) == 1;
+    return EVP_DigestVerify(ctx.get(), raw(signature.data()), signature.size(), openssl::data(message), message.size())
+           == 1;
 }
 } // namespace pace::crypto

@@ -98,7 +98,7 @@ pace::task<void> client(
     }
     auto stream = [&]
     {
-        pace::tls::config config{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        pace::tls::config config{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
         if (!ca.empty())
         {
             std::ifstream input(fixtures / ca, std::ios::binary);

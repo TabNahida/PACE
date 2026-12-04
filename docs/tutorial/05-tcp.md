@@ -129,7 +129,7 @@ co_await socket.close_gracefully();
 `pace::write` owns its string while it waits. `read_exact` returns owned bytes (`std::vector<std::byte>`) and refuses
 lengths above 1 MiB
 unless you pass a larger maximum. The socket must not outlive its context. The async calls do not add the 30-second
-budget of the blocking call.
+budget of the blocking call; bound them with `pace::with_deadline` when you need one.
 
 The companion `xmake run tutorial_tcp` ([source](../../examples/tutorial_tcp.cpp)) runs a full echo server and a
 client in one process and prints `TCP echo verified: Hello from PACE`. Its echo loop reads into a reusable buffer

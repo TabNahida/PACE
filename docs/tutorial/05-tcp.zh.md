@@ -1,4 +1,4 @@
-<!-- source-hash: 1049b3896d08 -->
+<!-- source-hash: ea20ab076f6a -->
 # 5. TCP
 
 [English](05-tcp.md) · [学习路线](README.zh.md) · [上一章：任务与定时器](04-tasks-and-timers.zh.md)
@@ -113,7 +113,7 @@ auto reply = co_await pace::read_exact(socket, 4);
 co_await socket.close_gracefully();
 ```
 
-`pace::write` 在等待期间拥有它的字符串。`read_exact` 返回自有的字节（`std::vector<std::byte>`），除非传入更大的上限，否则拒绝超过 1 MiB 的长度。socket 的生命周期不能超过它的上下文。异步调用不附加阻塞调用的 30 秒预算。
+`pace::write` 在等待期间拥有它的字符串。`read_exact` 返回自有的字节（`std::vector<std::byte>`），除非传入更大的上限，否则拒绝超过 1 MiB 的长度。socket 的生命周期不能超过它的上下文。异步调用不附加阻塞调用的 30 秒预算；需要时用 `pace::with_deadline` 限定。
 
 配套程序 `xmake run tutorial_tcp`（[源码](../../examples/tutorial_tcp.cpp)）在一个进程里运行完整的回显服务器和客户端，输出 `TCP echo verified: Hello from PACE`。它的回显循环用 `read_some` 读入可复用的缓冲区，再把收到的内容写回：
 

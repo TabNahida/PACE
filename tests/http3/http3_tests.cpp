@@ -1005,7 +1005,7 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
         pace::crypto::certificates_from_pem(load("localhost.pem")),
         pace::as_bytes(key)
     );
-    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
     cc.trust = trust;
     sc.alpn = cc.alpn = {"h3"};
@@ -1096,7 +1096,7 @@ TEST_CASE("HTTP/3 URL clients and servers take a native TLS configuration")
         pace::as_bytes(key)
     );
     sc.alpn = {"h3"};
-    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(load("ca.pem")).front());
     cc.trust = trust; // ALPN is supplied by the HTTP/3 client.
     std::vector<std::string> lines;
@@ -1142,7 +1142,8 @@ TEST_CASE("HTTP/3 requests work over a mutually authenticated QUIC connection")
         (certs / "client-ed25519-key.pem").string()
     );
     test.server.require_client_certificate = true;
-    test.server.trust = pace::crypto::trust_store(false).with_roots_from_pem_file((certs / "client-ca.pem").string());
+    test.server.trust = pace::crypto::trust_store(pace::crypto::trust_roots::none)
+                            .with_roots_from_pem_file((certs / "client-ca.pem").string());
     auto listener = pace::quic::listen(test.io, {"127.0.0.1", 0}, test.server);
     auto serve = [&]() -> pace::task<void>
     {

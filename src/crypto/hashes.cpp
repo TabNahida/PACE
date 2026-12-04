@@ -1,4 +1,4 @@
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
@@ -347,7 +347,7 @@ hmac_context::hmac_context(hash algorithm, bytes key)
 }
 
 hmac_context::hmac_context(bytes sha1_key)
-    : impl_(std::make_unique<implementation>(legacy::new_sha1, 64, sha1_key))
+    : impl_(std::make_unique<implementation>(legacy::sha1_context, 64, sha1_key))
 {
 }
 
@@ -518,24 +518,24 @@ bool verify_hmac(hash algorithm, bytes key, bytes message, bytes tag, std::size_
     return verify_tag(hmac(algorithm, key, message), tag, tag_size);
 }
 
-hash_context legacy::new_sha1()
+hash_context legacy::sha1_context()
 {
     return hash_context(hash_context::legacy_hash::sha1);
 }
 
-hash_context legacy::new_md5()
+hash_context legacy::md5_context()
 {
     return hash_context(hash_context::legacy_hash::md5);
 }
 
-hmac_context legacy::new_hmac_sha1(bytes key)
+hmac_context legacy::hmac_sha1_context(bytes key)
 {
     return hmac_context(key);
 }
 
 std::array<std::byte, 20> legacy::sha1(bytes message)
 {
-    auto context = new_sha1();
+    auto context = sha1_context();
     context.update(message);
     auto output = context.finish();
     const cleanse guard(output);
@@ -544,7 +544,7 @@ std::array<std::byte, 20> legacy::sha1(bytes message)
 
 std::array<std::byte, 16> legacy::md5(bytes message)
 {
-    auto context = new_md5();
+    auto context = md5_context();
     context.update(message);
     auto output = context.finish();
     const cleanse guard(output);
@@ -553,28 +553,28 @@ std::array<std::byte, 16> legacy::md5(bytes message)
 
 std::array<std::byte, 20> legacy::hmac_sha1(bytes key, bytes message)
 {
-    auto context = new_hmac_sha1(key);
+    auto context = hmac_sha1_context(key);
     context.update(message);
     return fixed<20>(context.finish());
 }
 
 bool legacy::verify_hmac_sha1(bytes key, bytes message, bytes tag, std::size_t tag_size)
 {
-    auto context = new_hmac_sha1(key);
+    auto context = hmac_sha1_context(key);
     context.update(message);
     return verify_tag(context.finish(), tag, tag_size);
 }
 
 secret_buffer legacy::hkdf_extract_sha1(bytes salt, bytes input)
 {
-    auto context = new_hmac_sha1(salt);
+    auto context = hmac_sha1_context(salt);
     context.update(input);
     return context.finish();
 }
 
 secret_buffer legacy::hkdf_expand_sha1(bytes secret, bytes info, std::size_t size)
 {
-    return expand_hmac([&] { return new_hmac_sha1(secret); }, 20, info, size);
+    return expand_hmac([&] { return hmac_sha1_context(secret); }, 20, info, size);
 }
 
 secret_buffer legacy::pbkdf2_hmac_sha1(bytes password, bytes salt, std::uint32_t iterations, std::size_t size)

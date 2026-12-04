@@ -337,7 +337,7 @@ int main(int argc, char** argv)
         tls::config tls;
         tls.alpn = {test == "http3" ? "h3" : "hq-interop"};
         // Use a common key share that fits the ClientHello in one QUIC Initial.
-        tls.key_exchange_group = crypto::group::x25519;
+        tls.key_exchange_group = crypto::named_group::x25519;
         if (test == "chacha20")
         {
             tls.tls13_cipher = crypto::cipher::chacha20_poly1305;

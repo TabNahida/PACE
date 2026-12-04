@@ -1,4 +1,4 @@
-<!-- source-hash: 38f36411c093 -->
+<!-- source-hash: 93b1444145e2 -->
 # UDP（`pace::udp`）
 
 [English](udp.md) · [网络](README.zh.md)
@@ -20,12 +20,12 @@
 
 `udp::socket::adopt(io, fd)` 接管空闲的原生 IPv4 或 IPv6 数据报套接字，保留绑定地址和双栈模式。仅在成功后转移所有权。
 
-用 `udp::bind_options{.dont_fragment = true}` 在绑定前启用 DF，也可对已有套接字调用 `socket.set_dont_fragment(true)`。传入 `false` 可关闭 DF。省略绑定选项时保留内核设置。自动选择 IPv4/IPv6 后会沿用显式配置。双栈套接字须同时支持 IPv4 和 IPv6 策略。如果系统拒绝在 IPv6 描述符上设置 IPv4 选项，可分别使用两个套接字。选项不受支持或数据报超过路径 MTU 时，由原生协议栈报告错误。
+用 `udp::bind_options{.socket = {.dont_fragment = true}}` 在绑定前启用 DF，也可对已有套接字调用 `socket.set_dont_fragment(true)`。传入 `false` 可关闭 DF。省略绑定选项时保留内核设置。自动选择 IPv4/IPv6 后会沿用显式配置。双栈套接字须同时支持 IPv4 和 IPv6 策略。如果系统拒绝在 IPv6 描述符上设置 IPv4 选项，可分别使用两个套接字。选项不受支持或数据报超过路径 MTU 时，由原生协议栈报告错误。
 
 通配地址监听器可设置 `bind_options{.packet_info = true}`，然后使用 `receive_from(buffer, info)`。每次成功接收都会用本地目的地址以及内核提供的接口索引和 ECN 替换 `udp::packet_info`。接口索引不可用时为零。数据报负载被截断时会设置 `datagram::truncated`。请求包信息时，如果辅助数据被截断，则会报告
-`std::errc::message_size`，与负载是否被截断无关。FreeBSD IPv4 用 `IP_RECVDSTADDR` 获取地址，再用 `IP_SENDSRCADDR` 将它设为回包源地址。用 `send_to(bytes, peer, info)` 指定回复源地址及 ECN。Linux 上 `.transparent = true` 还会在 `original_destination` 中返回原始目的地址和端口。
+`std::errc::message_size`，与负载是否被截断无关。FreeBSD IPv4 用 `IP_RECVDSTADDR` 获取地址，再用 `IP_SENDSRCADDR` 将它设为回包源地址。用 `send_to(bytes, peer, info)` 指定回复源地址及 ECN。Linux 上 `.socket = {.transparent = true}` 还会在 `original_destination` 中返回原始目的地址和端口。
 
-`send_batch(span<outgoing_datagram>)` 和 `receive_batch(span<incoming_datagram>)` 每次处理至多 32 条，返回已完成的前缀长度。发送批次使用同一地址族。保持整个数组以及缓冲区有效，按返回数推进数组。Linux 使用 sendmmsg/recvmmsg。单独指定 `packet_info::segment_size` 可以请求 GSO/USO。以 `.coalesce = true` 启用 GRO/URO 后，使用带 `packet_info&` 的接收重载，按返回的分段大小拆分数据，末段可以较短。
+`send_batch(span<outgoing_datagram>)` 和 `receive_batch(span<incoming_datagram>)` 每次处理至多 32 条，返回已完成的前缀长度；每个已接收槽位的结果在 `incoming_datagram::received` 中。发送批次使用同一地址族。保持整个数组以及缓冲区有效，按返回数推进数组。Linux 使用 sendmmsg/recvmmsg。单独指定 `packet_info::segment_size` 可以请求 GSO/USO。以 `.coalesce = true` 启用 GRO/URO 后，使用带 `packet_info&` 的接收重载，按返回的分段大小拆分数据，末段可以较短。
 
 ## 概要
 
@@ -79,11 +79,17 @@ struct bind_options
 {
     bool ipv6_only = true;
     bool packet_info = false;
-    bool transparent = false;
     bool coalesce = false;
-    std::optional<bool> dont_fragment{};
+    socket_options socket{};
 };
 ```
+
+| 成员 | 含义 |
+|:--|:--|
+| `ipv6_only` | IPv6 端点上的 `IPV6_V6ONLY`，见下文 |
+| `packet_info` | 通过带 `packet_info&` 的重载接收目的地址、接口和 ECN |
+| `coalesce` | Linux GRO 或 Windows URO；通过带 `packet_info&` 的重载读取 `segment_size` |
+| `socket` | 绑定前应用的[原生选项](README.zh.md#套接字选项)：`interface_index`、`mark`、`routing_table`、`dont_fragment`（自动选择地址族后仍保留）和 `transparent`。仅适用于 TCP 的字段（`keepalive*`、`user_timeout`、`fast_open`）抛出 `std::invalid_argument` |
 
 在 IPv6 端点上，无论操作系统默认值如何，都会在绑定前设置 `IPV6_V6ONLY`。`false` 让绑定到 `::` 的一个套接字同时接收
 两种地址族，例如 `pace::udp::socket receiver(io, {"::", 0}, {.ipv6_only = false});`。在 IPv4 端点上必须保持
@@ -103,6 +109,36 @@ struct datagram
 
 `receive_from` 的结果。`size` 是复制到缓冲区的字节数；`0` 是合法的空数据报，不是 EOF。`sender` 是来源地址和端口。
 `truncated` 为 `true` 表示数据报比缓冲区大：剩余部分已丢弃，下一次接收从下一个数据报开始。
+
+### `packet_info`、`outgoing_datagram` 与 `incoming_datagram`
+
+```cpp
+struct packet_info
+{
+    std::string local_address;
+    unsigned interface_index = 0;
+    std::optional<unsigned> ecn{};
+    std::uint16_t segment_size = 0;
+    std::optional<endpoint> original_destination{};
+};
+
+struct outgoing_datagram
+{
+    std::span<const std::byte> bytes;
+    endpoint destination;
+};
+
+struct incoming_datagram
+{
+    std::span<std::byte> buffer;
+    datagram received{};
+};
+```
+
+`packet_info` 为带 `packet_info` 的重载携带逐个数据报的控制信息：接收时包含本地目的地址、接口、ECN、GRO/URO 分段
+大小以及（Linux 透明套接字上的）原始目的地址；发送时地址为空、接口为零或未设置 ECN 表示由操作系统选择，
+`segment_size` 用于请求 GSO/USO。`outgoing_datagram` 和 `incoming_datagram` 是 `send_batch` 和 `receive_batch`
+的槽位，其中的载荷在批量操作完成前一直被借用。
 
 ### `packet`
 
@@ -126,6 +162,7 @@ public:
     explicit socket(io_context& context);
     socket(io_context& context, address_family family);
     socket(io_context& context, endpoint local, bind_options options = {});
+    [[nodiscard]] static socket adopt(io_context& context, native_socket_type fd);
     ~socket();
     socket(socket&& other) noexcept;
     socket& operator=(socket&& other) noexcept;
@@ -133,18 +170,35 @@ public:
     socket& operator=(const socket&) = delete;
 
     void bind(endpoint local, bind_options options = {});
-    endpoint local_endpoint() const;
+    [[nodiscard]] endpoint local_endpoint() const;
     void set_broadcast(bool enabled = true);
     void set_dont_fragment(bool enabled = true);
+
     task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
+    task<result<std::size_t>> send_to(as_result_t, std::span<const std::byte> bytes, endpoint destination);
     task<datagram> receive_from(std::span<std::byte> buffer);
+    task<result<datagram>> receive_from(as_result_t, std::span<std::byte> buffer);
+
+    task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination, packet_info info);
+    task<result<std::size_t>> send_to(
+        as_result_t,
+        std::span<const std::byte> bytes,
+        endpoint destination,
+        packet_info info
+    );
+    task<datagram> receive_from(std::span<std::byte> buffer, packet_info& info);
+    task<result<datagram>> receive_from(as_result_t, std::span<std::byte> buffer, packet_info& info);
+
+    task<std::size_t> send_batch(std::span<const outgoing_datagram> messages);
+    task<std::size_t> receive_batch(std::span<incoming_datagram> messages);
+
     task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
     task<packet> receive(std::size_t capacity = 65536);
     void close() noexcept;
 
-    bool is_open() const noexcept;
-    native_socket_type native_handle() const noexcept;
-    io_context& context() const noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] native_socket_type native_handle() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
 };
 ```
 
@@ -227,18 +281,26 @@ void set_broadcast(bool enabled = true);
 ### `open` 与 `bind`
 
 ```cpp
-socket open(const client_options& options = {});
-socket bind(io_context& io, endpoint local, bind_options options = {});
-socket bind(endpoint local, bind_options options = {});
+[[nodiscard]] socket open(io_context& io, address_family family = address_family::unspecified);
+[[nodiscard]] socket open(address_family family = address_family::unspecified);
+[[nodiscard]] socket bind(io_context& io, endpoint local, bind_options options = {});
+[[nodiscard]] socket bind(endpoint local, bind_options options = {});
 ```
 
-两个函数都同步创建套接字。在运行前可用 `open({.context = &io})` 创建未绑定的套接字，也可用 `bind(io, local)` 绑定地址；省略上下文时使用调用时的运行上下文。
+两个函数都同步创建套接字。`open` 返回未绑定的套接字：`unspecified` 先使用 IPv4，在第一次以 IPv6 地址 `bind` 或
+`send_to` 时切换；`ipv4` 或 `ipv6` 固定地址族。在运行前可用 `open(io)` 创建未绑定的套接字，也可用 `bind(io, local)`
+绑定地址；省略上下文时使用调用时的运行上下文（没有运行中的上下文时抛出 `std::logic_error`）。
 
 ### `exchange` 与 `async_exchange`
 
 ```cpp
 task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
-packet exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
+[[nodiscard]] packet exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    blocking_options wait = {},
+    client_options options = {}
+);
 ```
 
 从一个与对端地址族相同的新套接字把 `request` 作为一个数据报发出，然后返回第一个来自相同 IP 地址、端口、地址族和
@@ -249,17 +311,23 @@ IPv6 作用域的应答（地址规范化后比较）。其他发送方的数据
 - `options.max_reply_size` 必须在 1 到 65536 字节之间（为零抛出 `std::invalid_argument`，超出抛出 `std::length_error`），
   `peer.port` 必须非零（`std::invalid_argument`）；两者都在发送之前检查。
 - 匹配但被截断的应答以 `truncated = true` 返回，不会重试。空应答是合法的。
-- `async_exchange` 默认继承调用者的期限和取消；所有被过滤的数据报共用同一预算。
-- `exchange` 使用新建的 context，默认总超时为 30 秒。用 `options.timeout` 或 `options.deadline` 设置期限，到期报告 `timed_out`。
+- `async_exchange` 继承调用者的期限和取消，可用 `pace::with_deadline` 限定；所有被过滤的数据报共用同一预算。
+- `exchange` 在新建的 context 上、在 `wait` 的预算内运行：默认总预算 30 秒，另有取消令牌和绝对期限。到期报告
+  `timed_out`。
 
 ### `send`
 
 ```cpp
-std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options = {});
+std::size_t send(
+    endpoint peer,
+    std::span<const std::byte> message,
+    blocking_options wait = {},
+    client_options options = {}
+);
 ```
 
 阻塞调用：在新建的上下文上从一个新套接字发送一个数据报，返回本地套接字接受的字节数。它不等待、也不证明送达。
-`client_options` 的行为与 `exchange` 相同。在任务中请改用自有套接字上的 `co_await socket.send(message, peer)`。
+`wait` 和 `client_options` 的行为与 `exchange` 相同。在任务中请改用自有套接字上的 `co_await socket.send(message, peer)`。
 
 ## 错误
 
@@ -267,6 +335,7 @@ std::size_t send(endpoint peer, std::span<const std::byte> message, client_optio
 |:--|:--|
 | 端点格式错误、主机名、`%zone`、地址族或作用域不符 | `std::invalid_argument` |
 | 在 IPv4 端点上 `ipv6_only = false` | `std::invalid_argument` |
+| `bind_options::socket` 中设置了仅适用于 TCP 的字段，或时长、次数不为正 | `std::invalid_argument` |
 | 地址族确定后使用另一地址族的地址 | `std::system_error`（`address_family_not_supported`） |
 | `receive_from` 缓冲区为空，`receive`/`exchange` 容量为 0，`exchange` 端口为 0 | `std::invalid_argument` |
 | `receive`/`exchange` 容量超过 65536 | `std::length_error` |
@@ -304,7 +373,7 @@ std::size_t send(endpoint peer, std::span<const std::byte> message, client_optio
 | `bind_options::ipv6_only` | `true` |
 | `send_to` 接受的最大载荷 | 65,507 字节 |
 | `receive` 的 `capacity` / `exchange` 的 `max_reply_size` | 默认 65536，允许 1–65536 |
-| `exchange` / `send` 超时（`client_options::timeout`） | 30 s |
+| `exchange` / `send` 预算（`blocking_options::timeout`） | 30 s |
 | `async_exchange` 超时 | 无；请使用截止时间 |
 
 ## 参见

@@ -24,7 +24,7 @@ using pace::test::require;
 pace::task<void> owned_packets(pace::io_context& io)
 {
     auto receiver = pace::udp::bind({"127.0.0.1", 0});
-    auto sender = pace::udp::open({.context = &io});
+    auto sender = pace::udp::open(io);
     auto pending = sender.send(pace::as_bytes(std::string("a\0b", 3)), receiver.local_endpoint());
     co_await io.yield();
     require((co_await std::move(pending)) == 3, "owned UDP lazy send");
@@ -202,12 +202,12 @@ pace::task<void> batched_datagrams(pace::io_context& io)
         read += co_await receiver.receive_batch(std::span(slots).subspan(read));
     }
     require(
-        slots[0].result.size == 4 && slots[0].result.truncated && pace::as_string_view(storage[0]) == "firs",
+        slots[0].received.size == 4 && slots[0].received.truncated && pace::as_string_view(storage[0]) == "firs",
         "batch truncation"
     );
-    require(slots[1].result.size == 0 && !slots[1].result.truncated, "empty batch datagram");
+    require(slots[1].received.size == 0 && !slots[1].received.truncated, "empty batch datagram");
     require(
-        slots[2].result.sender.port == sender.local_endpoint().port && pace::as_string_view(storage[2]) == "last",
+        slots[2].received.sender.port == sender.local_endpoint().port && pace::as_string_view(storage[2]) == "last",
         "batch order"
     );
     io.stop();
@@ -641,7 +641,7 @@ TEST_CASE("UDP result overloads distinguish empty and truncated datagrams from e
         {
             using pace::as_result;
             auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
-            auto sender = pace::udp::open({.context = &io});
+            auto sender = pace::udp::open(io);
             auto address = receiver.local_endpoint();
             std::array<std::byte, 1> byte{};
             auto sent = co_await sender.send_to(as_result, {}, address);
@@ -695,12 +695,12 @@ TEST_CASE("UDP batches preserve ECN, destination and datagram boundaries")
             for (std::size_t i = 0; i < slots.size(); ++i)
             {
                 const auto& slot = slots[i];
-                require(slot.result.size == payloads[i].size() && !slot.result.truncated, "batch datagram size");
+                require(slot.received.size == payloads[i].size() && !slot.received.truncated, "batch datagram size");
                 require(
-                    std::ranges::equal(slot.storage.first(slot.result.size), payloads[i]),
+                    std::ranges::equal(slot.storage.first(slot.received.size), payloads[i]),
                     "batch datagram payload"
                 );
-                require(slot.result.sender.port == sender.local_endpoint().port, "batch remote port");
+                require(slot.received.sender.port == sender.local_endpoint().port, "batch remote port");
                 require(slot.info.local_address == target.address, "batch local address");
                 require(slot.info.ecn == (i == 0 ? 2 : 0), "batch ECN");
             }

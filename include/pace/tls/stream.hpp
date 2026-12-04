@@ -376,7 +376,8 @@ public:
     /// Release the original TCP socket and prefix before a handshake or after a ClientHello handoff.
     client_hello_handoff<tcp::stream> release_tcp();
 
-    /// Endpoints and trusted PROXY metadata of the TCP transport.
+    /// Endpoints and trusted PROXY metadata of the TCP transport. remote_endpoint() throws std::logic_error while
+    /// the transport's PROXY header is pending, as tcp::stream::remote_endpoint() does.
     [[nodiscard]] tcp::endpoint remote_endpoint() const;
     [[nodiscard]] tcp::endpoint local_endpoint() const;
     [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept;
@@ -524,8 +525,8 @@ task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoin
 
 /// Opens a verified TLS connection. options.tls selects a borrowed configuration; null uses system trust.
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
-/// One request and an exactly framed reply over TLS. The budget includes handshake and shutdown. Copies `request`
-/// before returning, so the task does not borrow it.
+/// One request and an exactly framed reply over TLS, including the handshake and shutdown. Copies `request` before
+/// returning, so the task does not borrow it.
 task<std::vector<std::byte>> async_exchange(
     tcp::endpoint peer,
     std::string expected_name,
@@ -533,11 +534,13 @@ task<std::vector<std::byte>> async_exchange(
     std::size_t reply_size,
     client_options options = {}
 );
-std::vector<std::byte> exchange(
+/// The blocking form, on a fresh context within the `wait` budget (30 seconds by default).
+[[nodiscard]] std::vector<std::byte> exchange(
     tcp::endpoint peer,
     std::string expected_name,
     std::span<const std::byte> request,
     std::size_t reply_size,
+    blocking_options wait = {},
     client_options options = {}
 );
 

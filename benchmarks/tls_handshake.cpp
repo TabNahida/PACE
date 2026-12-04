@@ -41,7 +41,7 @@ struct settings
     tls::context server{tls::role::server};
     std::unique_ptr<SSL_SESSION, decltype(&SSL_SESSION_free)> ticket{nullptr, SSL_SESSION_free};
 #else
-    tls::config client{.trust = std::make_shared<crypto::trust_store>(false)};
+    tls::config client{.trust = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none)};
     tls::config server;
     std::shared_ptr<const tls::session_ticket> ticket;
 #endif
@@ -64,7 +64,7 @@ struct settings
         client.version = server.version = tls::protocol_version::tls13;
         client.hybrid = server.hybrid = hybrid;
         client.key_exchange_group = server.key_exchange_group =
-            hybrid ? crypto::group::x25519_mlkem768 : crypto::group::x25519;
+            hybrid ? crypto::named_group::x25519_mlkem768 : crypto::named_group::x25519;
         client.tls13_cipher = server.tls13_cipher = std::string_view(test.cipher) == "TLS_AES_128_GCM_SHA256"
                                                         ? crypto::cipher::aes_128_gcm
                                                         : crypto::cipher::chacha20_poly1305;

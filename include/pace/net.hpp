@@ -8,7 +8,3 @@
 #include <pace/net/stream_io.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
-
-#ifdef PACE_HAS_PROXY
-#include <pace/proxy/chain.hpp>
-#endif

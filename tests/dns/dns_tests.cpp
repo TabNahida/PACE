@@ -2744,7 +2744,8 @@ TEST_CASE("TCP hostname connect reaches an IPv4-only listener on localhost")
         {
             pace::tcp::listener local(io, {"127.0.0.1", 0});
             auto port = local.local_endpoint().port;
-            auto stream = co_await pace::tcp::connect("localhost", port, {.timeout = 2s});
+            auto stream =
+                co_await pace::with_deadline(pace::deadline::after(2s), pace::tcp::connect("localhost", port));
             CHECK(stream.remote_endpoint().port == port);
             auto peer = co_await local.accept();
             CHECK(peer.remote_endpoint().address == "127.0.0.1");
@@ -2832,7 +2833,7 @@ pace::tls::config dot_identity()
 
 pace::tls::config dot_trust()
 {
-    auto trust = std::make_shared<pace::crypto::trust_store>(false);
+    auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(pace::crypto::certificates_from_pem(dot_fixture("ca.pem")).at(0));
     return {.trust = std::move(trust)};
 }
@@ -3375,7 +3376,7 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                 bool tls12 = false;
                 if (mutual_tls)
                 {
-                    security.trust = std::make_shared<pace::crypto::trust_store>(false);
+                    security.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
                     pace::tls::load_verify_file(security, (certs / "client-ca.pem").string());
                     security.require_client_certificate = true;
                     pace::tls::use_certificate_chain(

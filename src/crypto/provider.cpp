@@ -1,4 +1,4 @@
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include "crypto/bytes.hpp"
 #include "crypto/openssl.hpp"
 
@@ -186,9 +186,14 @@ void secret_buffer::assign(bytes input)
     resize(input.size());
 }
 
+bool constant_time_equal(bytes left, bytes right) noexcept
+{
+    return left.size() == right.size() && (left.empty() || CRYPTO_memcmp(left.data(), right.data(), left.size()) == 0);
+}
+
 bool secret_buffer::operator==(const secret_buffer& other) const noexcept
 {
-    return std::ranges::equal(*this, other);
+    return constant_time_equal(*this, other);
 }
 
 struct aead::implementation
@@ -262,6 +267,7 @@ aead::aead(cipher algorithm, direction mode, bytes key)
 
 aead::~aead() = default;
 aead::aead(aead&&) noexcept = default;
+aead& aead::operator=(aead&&) noexcept = default;
 
 void aead::seal(std::span<const std::byte, 12> nonce, bytes aad, std::span<std::byte> packet)
 {

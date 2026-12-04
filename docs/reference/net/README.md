@@ -18,8 +18,15 @@ TCP, TLS and QUIC streams share, generic helpers for any byte stream, and zero-c
 | `<pace/net/ip.hpp>` | `pace::address_family` | this page |
 | `<pace/net/buffer.hpp>` | `pace::as_bytes`, `pace::as_writable_bytes`, `pace::as_string_view` | this page |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`; `pace::write`, `pace::read_exact` for byte streams | this page |
-| `<pace/net/tcp.hpp>` | `pace::tcp`: `endpoint`, `stream`, `listener`, `connect`, `listen`, `exchange` | [TCP](tcp.md) |
-| `<pace/net/udp.hpp>` | `pace::udp`: `endpoint`, `socket`, `datagram`, `packet`, `open`, `bind`, `exchange`, `send` | [UDP](udp.md) |
+| `<pace/net/socket_options.hpp>` | `pace::socket_options`, native options shared by TCP and UDP | this page |
+| `<pace/net/client_options.hpp>` | `pace::client_options`, `pace::tcp::connect_options` | this page |
+| `<pace/net/relay.hpp>` | `pace::relay`, `relay_options`, `relay_result`, `relay_direction`, `relay_observer` | this page |
+| `<pace/net/tcp.hpp>` | `pace::tcp`: `endpoint`, `stream`, `listener`, `listen_options`, `proxy_protocol_options`, `connect`, `listen`, `exchange` | [TCP](tcp.md) |
+| `<pace/net/udp.hpp>` | `pace::udp`: `endpoint`, `socket`, `bind_options`, `packet_info`, `datagram`, `packet`, `outgoing_datagram`, `incoming_datagram`, `open`, `bind`, `exchange`, `send` | [UDP](udp.md) |
+| `<pace/net/proxy_protocol.hpp>` | `pace::proxy_protocol`: `header`, `tlv`, `parsed_header`, `version`, `parse`, `encode`, `forward` | [TCP](tcp.md#proxy-protocol) |
+
+The proxied `tcp::connect` and `tls::connect` overloads that take `proxy::connect_options` are declared by
+[`<pace/proxy.hpp>`](../proxy/README.md), not by `<pace/net.hpp>`.
 
 `pace_net` depends on `pace_runtime` and on nothing outside the C++ standard library and the operating system's
 socket API. With `modules = true`, `import pace.net;` exports the names on these pages; also `import pace.runtime;`
@@ -42,11 +49,100 @@ Rules shared by every page of the module:
 
 ## Client options
 
-TCP, UDP and TLS client helpers take `pace::client_options` from `<pace/net/client_options.hpp>`. For example, `udp::async_exchange(peer, request, {.context = &io, .timeout = 2s, .max_reply_size = 512})`.
+```cpp
+// <pace/net/client_options.hpp>
+namespace pace
+{
+namespace tcp
+{
+struct connect_options
+{
+    socket_options socket{};
+    std::function<void(native_socket_type)> pre_connect{};
+};
+}
 
-- Coroutines select the running context when execution starts. An explicit `context` must match it. Blocking helpers own a fresh context and reject a non-null `context` with `std::invalid_argument`.
-- A supplied `timeout` must be positive. Async calls inherit their parent's deadline by default. Blocking calls default to 30 seconds. The earliest relative, absolute or inherited deadline applies. The `cancellation` token covers the whole operation.
-- `max_reply_size` bounds the reply allocation. TCP/TLS default to 1 MiB and UDP to 65536 bytes. `tls` points to a borrowed TLS configuration. `transport` supplies native socket settings and the move-only pre-connect hook for TCP/TLS. Pass named options with `std::move(options)`.
+struct client_options
+{
+    io_context* context = nullptr;
+    std::optional<std::size_t> max_reply_size{};
+    const tls::config* tls = nullptr;
+    tcp::connect_options transport{};
+};
+}
+```
+
+TCP, UDP and TLS client helpers (`tcp::connect`, `tcp::exchange`, `udp::exchange`, `udp::send`, `tls::connect`,
+`tls::exchange`) take `pace::client_options`. Both structs are copyable, so one named options object can serve
+several calls.
+
+- `context`: coroutines select the running context when execution starts; an explicit `context` must match it
+  (`std::logic_error` otherwise). Blocking helpers own a fresh context and reject a non-null `context` with
+  `std::invalid_argument`.
+- `max_reply_size` bounds the reply allocation of an exchange. TCP/TLS default to 1 MiB and UDP to 65536 bytes.
+- `tls` points to a borrowed TLS configuration that must outlive the call; null selects verified system trust.
+- `transport` supplies native socket settings and the `pre_connect` hook for TCP and TLS. The hook runs
+  synchronously with the borrowed native handle after the family is chosen and before the native connect; throwing
+  aborts the attempt. Copies of the options hold copies of the callable.
+
+The time budget is not part of `client_options`. A coroutine form inherits the operation boundary it runs in, so a
+deadline or cancellation comes from the caller:
+
+```cpp
+auto reply = co_await pace::with_deadline(
+    pace::deadline::after(2s),
+    pace::udp::async_exchange(peer, pace::as_bytes("query"), {.max_reply_size = 512})
+);
+```
+
+A blocking form (`tcp::exchange`, `udp::exchange`, `udp::send`, `tls::exchange`) takes
+[`blocking_options`](../runtime/run.md#blocking_options) before `client_options`: a 30-second total budget by default, a cancellation
+token and an absolute deadline, as in `pace::tcp::exchange(peer, request, 4, {.timeout = 5s})`. Expiry reports
+`std::errc::timed_out`; calling a blocking form on a thread that runs a PACE context throws `std::logic_error`.
+
+## Socket options
+
+```cpp
+// <pace/net/socket_options.hpp>
+namespace pace
+{
+struct socket_options
+{
+    std::optional<unsigned> interface_index{};
+    std::optional<std::uint32_t> mark{};
+    std::optional<unsigned> routing_table{};
+    std::optional<bool> dont_fragment{};
+    bool transparent = false;
+    std::optional<bool> keepalive{};
+    std::optional<std::chrono::seconds> keepalive_idle{};
+    std::optional<std::chrono::seconds> keepalive_interval{};
+    std::optional<int> keepalive_count{};
+    std::optional<std::chrono::milliseconds> user_timeout{};
+    bool fast_open = false;
+};
+}
+```
+
+Native options for TCP listeners (`listen_options::socket`), outbound TCP and TLS connections
+(`connect_options::socket`) and UDP sockets (`udp::bind_options::socket`). Unset fields keep the OS defaults.
+
+| Field | Native option | Applies to |
+|:--|:--|:--|
+| `interface_index` | Bind to an interface (`IP_BOUND_IF`, `SO_BINDTODEVICE`, `IP_UNICAST_IF`, …); zero clears the binding | TCP, UDP |
+| `mark` | Linux `SO_MARK`, FreeBSD `SO_USER_COOKIE` | TCP, UDP |
+| `routing_table` | FreeBSD `SO_SETFIB` | TCP, UDP |
+| `dont_fragment` | DF / path MTU discovery; unset keeps the kernel's policy | TCP, UDP |
+| `transparent` | Linux `IP_TRANSPARENT` / `IPV6_TRANSPARENT` for nonlocal binds; a UDP socket also receives original destinations | TCP, UDP |
+| `keepalive` | `SO_KEEPALIVE` | TCP |
+| `keepalive_idle` | Idle time before the first probe (`TCP_KEEPIDLE`, `TCP_KEEPALIVE` on Apple) | TCP |
+| `keepalive_interval` | Time between probes (`TCP_KEEPINTVL`) | TCP |
+| `keepalive_count` | Unanswered probes before the connection drops (`TCP_KEEPCNT`) | TCP |
+| `user_timeout` | Linux `TCP_USER_TIMEOUT` | TCP |
+| `fast_open` | TCP Fast Open for replayable data; `tcp::exchange` sends its request during the handshake | TCP |
+
+A non-positive duration or `keepalive_count` throws `std::invalid_argument`, and so does a TCP-only field on a UDP
+socket. An option the platform lacks throws `std::system_error` with `std::errc::operation_not_supported`; kernel
+and permission errors propagate.
 
 ## Synopsis
 
@@ -218,10 +314,10 @@ static_assert(pace::byte_stream<counting_stream>);
 // <pace/net/buffer.hpp>
 namespace pace
 {
-std::span<const std::byte> as_bytes(std::string_view text) noexcept;
-std::span<std::byte> as_writable_bytes(std::span<char> characters) noexcept;
-std::span<std::byte> as_writable_bytes(std::string& text) noexcept;
-std::string_view as_string_view(std::span<const std::byte> bytes) noexcept;
+[[nodiscard]] std::span<const std::byte> as_bytes(std::string_view text) noexcept;
+[[nodiscard]] std::span<std::byte> as_writable_bytes(std::span<char> characters) noexcept;
+[[nodiscard]] std::span<std::byte> as_writable_bytes(std::string& text) noexcept;
+[[nodiscard]] std::string_view as_string_view(std::span<const std::byte> bytes) noexcept;
 }
 ```
 
@@ -335,8 +431,41 @@ completed.
 
 ## Bidirectional relay
 
-`co_await pace::relay(a, b, options)` forwards both directions on the streams' common context. TCP streams, bidirectional QUIC streams and handshaken TLS streams can be paired in any combination. The relay owns the TLS session for the duration of the transfer. Custom transports must permit one concurrent read and write. EOF half-closes the opposite writer using TCP FIN, QUIC FIN or TLS `close_notify`, so the peer can still send a reply. Completion returns the byte counts `a_to_b` and `b_to_a`. An error, cancellation or timeout during the transfer closes both endpoints.
+```cpp
+// <pace/net/relay.hpp>
+namespace pace
+{
+struct relay_options
+{
+    std::optional<std::chrono::milliseconds> idle_timeout{};
+    std::optional<std::chrono::milliseconds> linger{};
+    bool splice = false;
+};
 
-`relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Both default to zero, disabling the deadline. An optional fourth argument owns an observer whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway uses it for
+enum class relay_direction
+{
+    a_to_b,
+    b_to_a
+};
+
+template <class Observer>
+concept relay_observer = requires(Observer& observer, relay_direction direction, std::size_t bytes) {
+    { observer.before_write(direction, bytes) } -> std::same_as<task<void>>;
+};
+
+struct relay_result
+{
+    std::uint64_t a_to_b = 0;
+    std::uint64_t b_to_a = 0;
+};
+
+template <byte_stream A, byte_stream B, class Observer = /* none */>
+task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observer = {});
+}
+```
+
+`co_await pace::relay(a, b, options)` forwards both directions on the streams' common context. TCP streams, bidirectional QUIC streams and handshaken TLS streams can be paired in any combination. The relay owns the TLS session for the duration of the transfer. Custom transports must permit one concurrent read and write. EOF half-closes the opposite writer using TCP FIN, QUIC FIN or TLS `close_notify`, so the peer can still send a reply. Completion returns the byte counts `a_to_b` and `b_to_a`. An error, cancellation or timeout during the transfer closes both endpoints. Streams of another context throw `std::logic_error`; passing one stream twice throws `std::invalid_argument`.
+
+`relay_options::idle_timeout` bounds time without progress. `linger` bounds the reverse direction after the first EOF. Unset, the default, disables the limit; a set duration must be positive (`std::invalid_argument`). Expiry ends the relay with `std::errc::timed_out`. The default observer is none. An optional fourth argument owns an observer satisfying `relay_observer`, whose `before_write(direction, size)` returns `task<void>` and can rate-limit writes. On Linux, `.splice = true` requests pipe-based forwarding for two plain TCP streams. The gateway uses it for
 plain HTTP/1 upgrade tunnels after forwarding buffered upgrade bytes, and SOCKS5 enables it by default. Relays
 with TLS, framed streams or an observer use the copy loop. A TCP urgent mark switches that direction to copying.

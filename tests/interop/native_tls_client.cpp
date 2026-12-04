@@ -33,7 +33,7 @@ int main(int argc, char** argv)
         cfg.alpn = {"http/1.1"};
         if (std::string_view(argv[4]) != "system")
         {
-            auto trust = std::make_shared<pace::crypto::trust_store>(false);
+            auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
             for (const auto& cert : pace::crypto::certificates_from_pem(load(argv[4])))
             {
                 trust->add_root(cert);

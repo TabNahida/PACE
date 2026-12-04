@@ -34,10 +34,10 @@ namespace pace::proxy_protocol
 struct header;
 } // namespace pace::proxy_protocol
 
-namespace pace::net
+namespace pace::detail
 {
 struct proxy_policy;
-} // namespace pace::net
+} // namespace pace::detail
 
 namespace pace::tls
 {
@@ -95,7 +95,7 @@ public:
     /// Creates an unconnected socket of a fixed family (`unspecified` behaves like the one-argument form).
     stream(io_context& context, address_family family);
     /// Takes ownership of an idle native IPv4/IPv6 TCP stream on success. On failure the caller owns fd.
-    static stream adopt(io_context& context, native_socket_type fd);
+    [[nodiscard]] static stream adopt(io_context& context, native_socket_type fd);
     /// Closes the socket.
     ~stream();
     /// Moves the handle; only while idle. The source keeps its context but owns no handle; move assignment
@@ -107,7 +107,7 @@ public:
 
     /// Connects to a numeric endpoint; one attempt per stream (a second throws std::logic_error). Throws
     /// std::system_error on failure, including address_family_not_supported for an explicit-family mismatch.
-    task<void> connect(endpoint endpoint, connect_options options = {});
+    task<void> connect(endpoint destination, connect_options options = {});
     task<result<void>> connect(as_result_t, endpoint destination, connect_options options = {});
     /// Completes when at least one byte was read and returns the count; 0 with a nonempty buffer means EOF. The
     /// buffer is borrowed until completion. One read may be outstanding (std::logic_error otherwise).
@@ -159,14 +159,17 @@ public:
 
     /// The local address and port of the native socket. Throws std::system_error.
     [[nodiscard]] endpoint local_endpoint() const;
-    /// The peer reported by a trusted PROXY header, or the socket peer. Throws std::system_error.
+    /// The peer reported by a trusted PROXY header, or the socket peer. Throws std::logic_error while a PROXY header
+    /// is still pending (await prepare_proxy_header() or a first read), so the proxy's own address is never mistaken
+    /// for the client's, and std::system_error for OS failures.
     [[nodiscard]] endpoint remote_endpoint() const;
 
     /// Read and validate a pending PROXY header before inspecting metadata or using the native handle.
     /// The first nonempty read also does this. Malformed or missing headers close the stream and report an error.
     task<void> prepare_proxy_header();
 
-    /// Metadata from a trusted PROXY header, including LOCAL and unknown TLVs.
+    /// Metadata from a trusted PROXY header, including LOCAL and unknown TLVs. Null while the header is pending and
+    /// when the listener does not use PROXY.
     [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept
     {
         return proxy_header_;
@@ -189,10 +192,12 @@ private:
     task<result_access::value<Report, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
     template <bool Report>
     task<result_access::value<Report, void>> write_impl(std::span<const std::byte> bytes);
+    // The TCP peer from getpeername, ignoring any PROXY header.
+    endpoint socket_peer() const;
     friend class listener;
     friend class pace::tls::stream;
     friend class pace::proxy::stream;
-    friend struct net::proxy_policy;
+    friend struct detail::proxy_policy;
     friend struct splice_access;
     // A short read commonly drains a socket. Wait for level readiness before
     // the next attempt instead of issuing a predictable failing recv syscall.
@@ -209,7 +214,7 @@ private:
     bool reading_ = false;
     bool writing_ = false;
     std::shared_ptr<const proxy_protocol::header> proxy_header_;
-    std::shared_ptr<const net::proxy_policy> pending_proxy_policy_;
+    std::shared_ptr<const detail::proxy_policy> pending_proxy_policy_;
     std::chrono::steady_clock::time_point proxy_deadline_{};
 };
 
@@ -245,7 +250,7 @@ public:
     /// std::system_error for OS failures.
     listener(io_context& context, endpoint endpoint, listen_options options = {});
     /// Takes ownership of an idle native IPv4/IPv6 TCP listener on success. On failure the caller owns fd.
-    static listener adopt(io_context& context, native_socket_type fd);
+    [[nodiscard]] static listener adopt(io_context& context, native_socket_type fd);
     /// Closes the listener; accepted streams are not affected.
     ~listener();
     /// Moves the handle; only while no accept() is pending. Move assignment closes the previous socket.
@@ -274,6 +279,12 @@ public:
         return fd_;
     }
 
+    /// Whether the listener owns a handle.
+    [[nodiscard]] bool is_open() const noexcept
+    {
+        return fd_ != invalid_socket;
+    }
+
     /// Idempotent. Cancels a pending accept() and closes the handle.
     void close() noexcept;
 
@@ -288,17 +299,17 @@ private:
     unsigned accept_attempts_ = 0;
     cancellation_source* accept_backoff_ = nullptr;
     bool accepting_ = false;
-    std::shared_ptr<const net::proxy_policy> proxy_policy_;
+    std::shared_ptr<const detail::proxy_policy> proxy_policy_;
 };
 
 /// Bind immediately. Current-context form is for a running task/callback.
-inline listener listen(io_context& io, endpoint local, listen_options options = {})
+[[nodiscard]] inline listener listen(io_context& io, endpoint local, listen_options options = {})
 {
     return {io, std::move(local), options};
 }
 
 /// As above, on pace::this_context() at the call; throws std::logic_error when no context is running.
-inline listener listen(endpoint local, listen_options options = {})
+[[nodiscard]] inline listener listen(endpoint local, listen_options options = {})
 {
     return listen(this_context(), std::move(local), options);
 }
@@ -311,11 +322,12 @@ task<std::vector<std::byte>> async_exchange(
     std::size_t reply_size,
     client_options options = {}
 );
-/// Blocking exchange on a fresh context, with a default total timeout of 30 seconds.
-std::vector<std::byte> exchange(
+/// The blocking form, on a fresh context within the `wait` budget (30 seconds by default).
+[[nodiscard]] std::vector<std::byte> exchange(
     endpoint peer,
     std::span<const std::byte> request,
     std::size_t reply_size,
+    blocking_options wait = {},
     client_options options = {}
 );
 } // namespace pace::tcp

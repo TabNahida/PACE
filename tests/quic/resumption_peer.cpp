@@ -46,7 +46,7 @@ pace::task<void> request(pace::io_context& io, pace::udp::endpoint remote)
 {
     pace::tls::config cfg;
     cfg.max_early_data = 512;
-    cfg.key_exchange_group = pace::crypto::group::x25519;
+    cfg.key_exchange_group = pace::crypto::named_group::x25519;
     std::shared_ptr<const pace::tls::session_ticket> first;
     cfg.on_ticket = [&](auto t)
     {
@@ -122,7 +122,7 @@ int run_peer(int argc, char** argv)
             pace::tls::config cfg;
             cfg.tickets = std::make_shared<pace::tls::ticket_keys>();
             cfg.max_early_data = 512;
-            cfg.key_exchange_group = pace::crypto::group::x25519;
+            cfg.key_exchange_group = pace::crypto::named_group::x25519;
             pace::tls::config settings = cfg;
             const auto dir = pace::test::certificates();
             settings.identity = pace::crypto::credentials::from_pem_files(

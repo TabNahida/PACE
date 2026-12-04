@@ -103,7 +103,7 @@ struct ticket_verification
         explicit policy(const config& cfg)
             : trust(cfg.trust)
             , store(cfg.trust.get())
-            , version(cfg.trust ? crypto::detail::provider_access::trust_version(*cfg.trust) : 0)
+            , version(cfg.trust ? crypto::provider_access::trust_version(*cfg.trust) : 0)
             , certificate_pin(cfg.certificate_pin)
             , spki_pin(cfg.spki_pin)
             , insecure(cfg.insecure_skip_verify)

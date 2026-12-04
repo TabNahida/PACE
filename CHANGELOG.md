@@ -45,6 +45,40 @@
   them before returning their task. `pace::as_text` is renamed `pace::as_string_view`, and
   `pace::write(stream, std::vector<std::byte>)` writes owned bytes. HTTP bodies and WebSocket messages keep
   `std::string`. See the [migration guide](docs/migration/0.6-to-1.0.md#bytes).
+- Freeze the net API. `pace::client_options` no longer carries `timeout`, `cancellation` or `deadline`: coroutine
+  calls inherit the enclosing boundary (`with_deadline`, `with_options`), and the blocking `tcp::exchange`,
+  `udp::exchange`, `udp::send` and `tls::exchange` take `blocking_options` before their `client_options`.
+  `tcp::connect_options::pre_connect` is a `std::function`, so options can be copied and reused. `udp::open(io, family)`
+  and `udp::open(family)` replace `udp::open(client_options)`. `socket_options` is shared by TCP and UDP:
+  `udp::bind_options` keeps `ipv6_only`, `packet_info` and `coalesce` and moves `interface_index`, `dont_fragment` and
+  `transparent` into `.socket`, which also gives UDP `mark` and `routing_table`; TCP-only fields on UDP throw
+  `std::invalid_argument`. The keepalive and user timeouts are `std::chrono` durations without unit suffixes
+  (`keepalive_idle`, `keepalive_interval`, `user_timeout`), and non-positive values throw `std::invalid_argument`.
+  `relay_options::idle_timeout` and `linger` are optional durations that must be positive.
+  `udp::incoming_datagram::result` is renamed `received`, and `tcp::listener` gains `is_open()`.
+- `tcp::stream::remote_endpoint()` (and `tls::stream::remote_endpoint()`) throws `std::logic_error` while a PROXY
+  header is still pending, instead of returning the proxy's address; await `prepare_proxy_header()` or a first read.
+  `original_destination()` now looks up the socket's own peer even after a PROXY header.
+  `proxy_protocol::parse` reports invalid peer bytes as `std::system_error(protocol_error)` instead of
+  `std::invalid_argument`.
+- `<pace/net.hpp>` no longer includes `<pace/proxy/chain.hpp>`; include `<pace/proxy.hpp>` for the proxied
+  `tcp::connect` and `tls::connect` overloads. Handle factories (`adopt`, `listen`, `bind`, `open`), the blocking
+  exchanges, the PROXY codec, the UDP accessors and the buffer helpers are `[[nodiscard]]`. `udp::send_check`, the
+  relay helper coroutines and the PROXY policy moved out of the public namespaces.
+- Freeze the crypto API. `<pace/crypto/provider.hpp>` is renamed `<pace/crypto/primitives.hpp>`. `signature` is
+  renamed `signature_scheme` and `group` `named_group`; `public_key_digest` becomes `spki_sha256` and returns the
+  `std::array<std::byte, 32>` that `tls::config::spki_pin` takes; `trust_store(bool)` becomes
+  `trust_store(trust_roots)`; `aes_block`, `aes_cbc` and `legacy::aes_cfb128` take the direction before the key; and
+  `legacy::new_sha1`, `new_md5` and `new_hmac_sha1` become `sha1_context`, `md5_context` and `hmac_sha1_context`.
+  `hpke::open` returns an empty optional when authentication fails instead of throwing.
+- New `crypto::constant_time_equal`, and `secret_buffer::operator==` is constant-time in the contents.
+  `key_exchange` is movable and `aead` move-assignable; `aead` and `xchacha20_poly1305` publish `nonce_size` and
+  `tag_size`. A moved-from `hpke` or `key_exchange` throws `std::logic_error` instead of crashing.
+- Crypto errors follow the error rules: an invalid peer key share, encapsulated key or certificate chain throws
+  `std::system_error(protocol_error)` (`trust_store::verify_server` no longer throws an undocumented type); malformed
+  certificates, keys and PEM from the caller throw `std::invalid_argument`; and the PEM file loaders, which now take
+  `std::filesystem::path`, report an unreadable file as `std::system_error` with the operating system's code. Every
+  function whose only effect is its result is `[[nodiscard]]`, and the crypto reference documents every exported name.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

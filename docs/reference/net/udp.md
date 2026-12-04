@@ -19,12 +19,12 @@ by `import pace.net;`. The checked-in example is `examples/tutorial_udp.cpp` (`x
 
 `udp::socket::adopt(io, fd)` accepts an idle native IPv4 or IPv6 datagram socket and preserves its binding and dual-stack mode. Ownership transfers on success.
 
-Pass `udp::bind_options{.dont_fragment = true}` to enable DF before binding, or call `socket.set_dont_fragment(true)` on an existing socket. Pass `false` to disable it. Omitting the bind option preserves the kernel setting. Explicit settings follow automatic IPv4/IPv6 selection. On a dual-stack socket both IPv4 and IPv6 policies must be available. Use separate sockets if the OS rejects the IPv4 option on an IPv6 descriptor. The native stack reports unsupported options and datagrams too large for the path.
+Pass `udp::bind_options{.socket = {.dont_fragment = true}}` to enable DF before binding, or call `socket.set_dont_fragment(true)` on an existing socket. Pass `false` to disable it. Omitting the bind option preserves the kernel setting. Explicit settings follow automatic IPv4/IPv6 selection. On a dual-stack socket both IPv4 and IPv6 policies must be available. Use separate sockets if the OS rejects the IPv4 option on an IPv6 descriptor. The native stack reports unsupported options and datagrams too large for the path.
 
 Wildcard listeners can set `bind_options{.packet_info = true}` and use `receive_from(buffer, info)`. Each successful receive replaces `udp::packet_info` with the local destination address and the interface index and ECN available from the kernel. An unavailable interface index is zero. Payload truncation sets `datagram::truncated`. Truncated ancillary data
-reports `std::errc::message_size` when packet information was requested, independently of payload truncation. FreeBSD IPv4 uses `IP_RECVDSTADDR` to receive the address and `IP_SENDSRCADDR` to select it for the reply. Use `send_to(bytes, peer, info)` to select a reply source and ECN. On Linux, `.transparent = true` also delivers the original address and port in `original_destination`.
+reports `std::errc::message_size` when packet information was requested, independently of payload truncation. FreeBSD IPv4 uses `IP_RECVDSTADDR` to receive the address and `IP_SENDSRCADDR` to select it for the reply. Use `send_to(bytes, peer, info)` to select a reply source and ECN. On Linux, `.socket = {.transparent = true}` also delivers the original address and port in `original_destination`.
 
-`send_batch(span<outgoing_datagram>)` and `receive_batch(span<incoming_datagram>)` process up to 32 slots and return the completed prefix length. Use one destination family per send batch. Keep slots and buffers alive and advance the span by the returned count. Linux uses sendmmsg/recvmmsg. To request GSO/USO set `packet_info::segment_size`. With `.coalesce = true` (GRO/URO), use the receive overload taking `packet_info&` and split the payload by the reported segment size. The last segment may be shorter.
+`send_batch(span<outgoing_datagram>)` and `receive_batch(span<incoming_datagram>)` process up to 32 slots and return the completed prefix length; each received slot's result is in `incoming_datagram::received`. Use one destination family per send batch. Keep slots and buffers alive and advance the span by the returned count. Linux uses sendmmsg/recvmmsg. To request GSO/USO set `packet_info::segment_size`. With `.coalesce = true` (GRO/URO), use the receive overload taking `packet_info&` and split the payload by the reported segment size. The last segment may be shorter.
 
 ## Synopsis
 
@@ -79,11 +79,17 @@ struct bind_options
 {
     bool ipv6_only = true;
     bool packet_info = false;
-    bool transparent = false;
     bool coalesce = false;
-    std::optional<bool> dont_fragment{};
+    socket_options socket{};
 };
 ```
+
+| Member | Meaning |
+|:--|:--|
+| `ipv6_only` | `IPV6_V6ONLY` on an IPv6 endpoint; see below |
+| `packet_info` | Receive the destination address, interface and ECN through the `packet_info&` overloads |
+| `coalesce` | Linux GRO or Windows URO; read through the `packet_info&` overload to get `segment_size` |
+| `socket` | [Native options](README.md#socket-options) applied before binding: `interface_index`, `mark`, `routing_table`, `dont_fragment` (kept across automatic family selection) and `transparent`. The TCP-only fields (`keepalive*`, `user_timeout`, `fast_open`) throw `std::invalid_argument` |
 
 On an IPv6 endpoint, sets `IPV6_V6ONLY` before binding, whatever the OS default. `false` makes one socket bound to
 `::` receive both families, for example `pace::udp::socket receiver(io, {"::", 0}, {.ipv6_only = false});`. It must
@@ -105,6 +111,37 @@ struct datagram
 The result of `receive_from`. `size` is the number of bytes copied into the buffer; `0` is a valid empty datagram,
 not EOF. `sender` is the source address and port. `truncated` is `true` when the datagram was larger than the
 buffer: its remainder has been discarded, and the next receive starts with the next datagram.
+
+### `packet_info`, `outgoing_datagram` and `incoming_datagram`
+
+```cpp
+struct packet_info
+{
+    std::string local_address;
+    unsigned interface_index = 0;
+    std::optional<unsigned> ecn{};
+    std::uint16_t segment_size = 0;
+    std::optional<endpoint> original_destination{};
+};
+
+struct outgoing_datagram
+{
+    std::span<const std::byte> bytes;
+    endpoint destination;
+};
+
+struct incoming_datagram
+{
+    std::span<std::byte> buffer;
+    datagram received{};
+};
+```
+
+`packet_info` carries per-datagram control information for the `packet_info` overloads: on receive the local
+destination, interface, ECN, GRO/URO segment size and (Linux transparent sockets) the original destination; on send
+a missing address, zero interface or absent ECN lets the OS choose, and `segment_size` requests GSO/USO.
+`outgoing_datagram` and `incoming_datagram` are the slots of `send_batch` and `receive_batch`; the payloads stay
+borrowed until the batch completes.
 
 ### `packet`
 
@@ -129,6 +166,7 @@ public:
     explicit socket(io_context& context);
     socket(io_context& context, address_family family);
     socket(io_context& context, endpoint local, bind_options options = {});
+    [[nodiscard]] static socket adopt(io_context& context, native_socket_type fd);
     ~socket();
     socket(socket&& other) noexcept;
     socket& operator=(socket&& other) noexcept;
@@ -136,18 +174,35 @@ public:
     socket& operator=(const socket&) = delete;
 
     void bind(endpoint local, bind_options options = {});
-    endpoint local_endpoint() const;
+    [[nodiscard]] endpoint local_endpoint() const;
     void set_broadcast(bool enabled = true);
     void set_dont_fragment(bool enabled = true);
+
     task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination);
+    task<result<std::size_t>> send_to(as_result_t, std::span<const std::byte> bytes, endpoint destination);
     task<datagram> receive_from(std::span<std::byte> buffer);
+    task<result<datagram>> receive_from(as_result_t, std::span<std::byte> buffer);
+
+    task<std::size_t> send_to(std::span<const std::byte> bytes, endpoint destination, packet_info info);
+    task<result<std::size_t>> send_to(
+        as_result_t,
+        std::span<const std::byte> bytes,
+        endpoint destination,
+        packet_info info
+    );
+    task<datagram> receive_from(std::span<std::byte> buffer, packet_info& info);
+    task<result<datagram>> receive_from(as_result_t, std::span<std::byte> buffer, packet_info& info);
+
+    task<std::size_t> send_batch(std::span<const outgoing_datagram> messages);
+    task<std::size_t> receive_batch(std::span<incoming_datagram> messages);
+
     task<std::size_t> send(std::span<const std::byte> bytes, endpoint destination);
     task<packet> receive(std::size_t capacity = 65536);
     void close() noexcept;
 
-    bool is_open() const noexcept;
-    native_socket_type native_handle() const noexcept;
-    io_context& context() const noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] native_socket_type native_handle() const noexcept;
+    [[nodiscard]] io_context& context() const noexcept;
 };
 ```
 
@@ -233,18 +288,27 @@ close it or change its blocking mode) and `context()` the owning context.
 ### `open` and `bind`
 
 ```cpp
-socket open(const client_options& options = {});
-socket bind(io_context& io, endpoint local, bind_options options = {});
-socket bind(endpoint local, bind_options options = {});
+[[nodiscard]] socket open(io_context& io, address_family family = address_family::unspecified);
+[[nodiscard]] socket open(address_family family = address_family::unspecified);
+[[nodiscard]] socket bind(io_context& io, endpoint local, bind_options options = {});
+[[nodiscard]] socket bind(endpoint local, bind_options options = {});
 ```
 
-Both functions create a socket synchronously. Before running the context, use `open({.context = &io})` for an unbound socket or `bind(io, local)` to bind an address. Omitting the context selects the one running at the call.
+Both functions create a socket synchronously. `open` returns an unbound socket: `unspecified` starts as IPv4 and
+switches on the first IPv6 `bind` or `send_to`, while `ipv4` or `ipv6` fixes the family. Before running the
+context, use `open(io)` for an unbound socket or `bind(io, local)` to bind an address. Omitting the context selects
+the one running at the call (`std::logic_error` when none is running).
 
 ### `exchange` and `async_exchange`
 
 ```cpp
 task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
-packet exchange(endpoint peer, std::span<const std::byte> request, client_options options = {});
+[[nodiscard]] packet exchange(
+    endpoint peer,
+    std::span<const std::byte> request,
+    blocking_options wait = {},
+    client_options options = {}
+);
 ```
 
 Sends `request` as one datagram from a fresh socket of the peer's family, then returns the first reply that comes
@@ -257,17 +321,24 @@ from a different address or port, and broadcast or multicast, need a `socket`. P
 - `options.max_reply_size` must be between 1 and 65536 bytes (`std::invalid_argument` for zero, `std::length_error` above), and
   `peer.port` must be nonzero (`std::invalid_argument`); both are checked before sending.
 - A matching truncated reply is returned with `truncated = true`, not retried. An empty reply is valid.
-- `async_exchange` inherits the caller’s deadline and cancellation by default. All filtered datagrams share the same budget.
-- `exchange` runs on a fresh context with a 30 s default total timeout. Use `options.timeout` or `options.deadline` to bound the operation. Expiry reports `timed_out`.
+- `async_exchange` inherits the caller’s deadline and cancellation; bound it with `pace::with_deadline`. All filtered
+  datagrams share the same budget.
+- `exchange` runs on a fresh context within `wait`: a 30 s total budget by default, a cancellation token and an
+  absolute deadline. Expiry reports `timed_out`.
 
 ### `send`
 
 ```cpp
-std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options = {});
+std::size_t send(
+    endpoint peer,
+    std::span<const std::byte> message,
+    blocking_options wait = {},
+    client_options options = {}
+);
 ```
 
 Blocking: sends one datagram from a fresh socket on a fresh context and returns the byte count accepted by the local
-socket. It does not wait for or prove delivery. `client_options` behaves as for `exchange`. Inside a task, use
+socket. It does not wait for or prove delivery. `wait` and `client_options` behave as for `exchange`. Inside a task, use
 `co_await socket.send(message, peer)` on an owned socket instead.
 
 ## Errors
@@ -276,6 +347,7 @@ socket. It does not wait for or prove delivery. `client_options` behaves as for 
 |:--|:--|
 | Malformed endpoint, host name, `%zone`, family or scope mismatch | `std::invalid_argument` |
 | `ipv6_only = false` on an IPv4 endpoint | `std::invalid_argument` |
+| A TCP-only field in `bind_options::socket`, or a non-positive duration or count | `std::invalid_argument` |
 | Address of the other family after the family is fixed | `std::system_error` (`address_family_not_supported`) |
 | Empty `receive_from` buffer, `receive`/`exchange` capacity 0, `exchange` port 0 | `std::invalid_argument` |
 | `receive`/`exchange` capacity above 65536 | `std::length_error` |
@@ -316,7 +388,7 @@ As with TCP, compare `error.code()` with `std::errc` conditions rather than nume
 | `bind_options::ipv6_only` | `true` |
 | Largest payload `send_to` accepts | 65,507 bytes |
 | `receive` capacity / `exchange` max_reply_size | default 65536, allowed 1–65536 |
-| `exchange` / `send` timeout (`client_options::timeout`) | 30 s |
+| `exchange` / `send` budget (`blocking_options::timeout`) | 30 s |
 | `async_exchange` timeout | inherited by default |
 
 ## See also

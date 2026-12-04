@@ -111,10 +111,10 @@ pace::task<void> adopt_and_configure(pace::io_context& io)
     const auto server_fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     require(server_fd != pace::invalid_socket, "raw TCP listener socket");
     require(::bind(server_fd, local.data(), local.length) == 0 && ::listen(server_fd, 4) == 0, "raw TCP listen");
-    CHECK_THROWS_AS(pace::tcp::stream::adopt(io, server_fd), std::invalid_argument);
+    CHECK_THROWS_AS((void)pace::tcp::stream::adopt(io, server_fd), std::invalid_argument);
     auto listener = pace::tcp::listener::adopt(io, server_fd);
     const auto client_fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    CHECK_THROWS_AS(pace::tcp::listener::adopt(io, client_fd), std::invalid_argument);
+    CHECK_THROWS_AS((void)pace::tcp::listener::adopt(io, client_fd), std::invalid_argument);
     auto client = pace::tcp::stream::adopt(io, client_fd);
 
     int calls = 0;
@@ -144,7 +144,7 @@ pace::task<void> adopt_and_configure(pace::io_context& io)
     require((pace::as_string_view(co_await client.read_exact(5))) == "reply", "adopted TCP reply");
 
     const auto datagram_fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    CHECK_THROWS_AS(pace::tcp::stream::adopt(io, datagram_fd), std::invalid_argument);
+    CHECK_THROWS_AS((void)pace::tcp::stream::adopt(io, datagram_fd), std::invalid_argument);
     require(::bind(datagram_fd, local.data(), local.length) == 0, "raw UDP bind");
     auto receiver = pace::udp::socket::adopt(io, datagram_fd);
     pace::udp::socket sender(io);
@@ -188,20 +188,20 @@ pace::task<void> verify_tcp_options(pace::io_context& io)
     pace::socket_options options;
     options.keepalive = true;
 #if defined(TCP_KEEPIDLE) || (defined(__APPLE__) && defined(TCP_KEEPALIVE))
-    options.keepalive_idle_seconds = 61;
+    options.keepalive_idle = std::chrono::seconds(61);
 #endif
 #if defined(SO_USER_COOKIE)
     // FreeBSD supports setsockopt(SO_USER_COOKIE) but has no matching getsockopt.
     options.mark = 42;
 #endif
 #if defined(TCP_KEEPINTVL)
-    options.keepalive_interval_seconds = 17;
+    options.keepalive_interval = std::chrono::seconds(17);
 #endif
 #if defined(TCP_KEEPCNT)
     options.keepalive_count = 5;
 #endif
 #if defined(TCP_USER_TIMEOUT)
-    options.user_timeout_ms = 23100;
+    options.user_timeout = std::chrono::milliseconds(23100);
 #endif
 #if defined(SO_SETFIB)
     options.routing_table = 0;
@@ -262,7 +262,7 @@ TEST_CASE("UDP DF policy applies on bind, mutation and automatic family selectio
             for (const bool ipv6 : {false, true})
             {
                 const auto option = df_option(ipv6);
-                auto socket = pace::udp::bind(io, {ipv6 ? "::1" : "127.0.0.1", 0}, {.dont_fragment = true});
+                auto socket = pace::udp::bind(io, {ipv6 ? "::1" : "127.0.0.1", 0}, {.socket = {.dont_fragment = true}});
                 require(
                     read_socket_option(socket.native_handle(), option.level, option.name) == option.value,
                     "UDP DF on bound socket"
@@ -288,7 +288,7 @@ TEST_CASE("UDP DF policy applies on bind, mutation and automatic family selectio
                 require(pace::as_string_view((co_await socket.receive()).data) == "x", "UDP DF loopback data");
             }
 #ifdef __linux__
-            auto dual = pace::udp::bind(io, {"::", 0}, {.ipv6_only = false, .dont_fragment = true});
+            auto dual = pace::udp::bind(io, {"::", 0}, {.ipv6_only = false, .socket = {.dont_fragment = true}});
             for (bool ipv6 : {false, true})
             {
                 const auto option = df_option(ipv6);
@@ -446,7 +446,7 @@ pace::task<void> fast_open_exchange(pace::io_context& io)
         listener->local_endpoint(),
         pace::as_bytes(request),
         request.size(),
-        {.timeout = 5s, .transport = {.socket = {.fast_open = true}}}
+        {.transport = {.socket = {.fast_open = true}}}
     );
     require(pace::as_string_view(reply) == request, "Fast Open exchange lost or duplicated data");
 }
@@ -490,7 +490,7 @@ pace::task<void> original_destinations(pace::io_context& io)
             && std::string_view(device) == "lo",
         "SO_BINDTODEVICE"
     );
-    pace::udp::socket receiver(io, {"0.0.0.0", 29004}, {.transparent = true});
+    pace::udp::socket receiver(io, {"0.0.0.0", 29004}, {.socket = {.transparent = true}});
     pace::udp::socket sender(io);
     co_await sender.send(pace::as_bytes("TPROXY"), {"127.0.0.2", 29003});
     std::array<std::byte, 16> bytes{};
@@ -2038,4 +2038,54 @@ TEST_CASE("relay obeys the observer's cumulative write budget")
 TEST_CASE("TCP result overloads report success, EOF, socket errors and cancellation")
 {
     run_test(tcp_results);
+}
+
+TEST_CASE("remote_endpoint refuses to answer while a PROXY header is pending")
+{
+    using namespace pace;
+    auto exercise = [](io_context& io) -> task<void>
+    {
+        auto listener =
+            tcp::listen(io, {"127.0.0.1", 0}, {.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1"}}});
+        auto client = co_await tcp::connect(listener.local_endpoint());
+        auto server = co_await listener.accept();
+        CHECK_THROWS_AS((void)server.remote_endpoint(), std::logic_error);
+        CHECK_FALSE(server.proxy_header());
+        co_await pace::write(client, "PROXY TCP4 192.0.2.1 192.0.2.2 1234 80\r\n");
+        co_await server.prepare_proxy_header();
+        CHECK(server.remote_endpoint().address == "192.0.2.1");
+        CHECK(server.remote_endpoint().port == 1234);
+        REQUIRE(server.proxy_header());
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
+}
+
+TEST_CASE("socket options reject non-positive durations and TCP-only options on UDP")
+{
+    using namespace pace;
+    using namespace std::chrono_literals;
+    auto exercise = [](io_context& io) -> task<void>
+    {
+        for (const auto& options :
+             {socket_options{.keepalive_idle = 0s},
+              socket_options{.keepalive_interval = -1s},
+              socket_options{.keepalive_count = 0},
+              socket_options{.user_timeout = 0ms}})
+        {
+            CHECK_THROWS_AS((void)tcp::listen(io, {"127.0.0.1", 0}, {.socket = options}), std::invalid_argument);
+        }
+        for (const auto& options :
+             {socket_options{.keepalive = true}, socket_options{.user_timeout = 1s}, socket_options{.fast_open = true}})
+        {
+            CHECK_THROWS_AS((void)udp::bind(io, {"127.0.0.1", 0}, {.socket = options}), std::invalid_argument);
+        }
+        auto left = tcp::listen(io, {"127.0.0.1", 0});
+        auto a = co_await tcp::connect(left.local_endpoint());
+        auto b = co_await left.accept();
+        CHECK_THROWS_AS((void)co_await relay(a, b, {.idle_timeout = 0ms}), std::invalid_argument);
+        CHECK(left.is_open());
+        left.close();
+        CHECK_FALSE(left.is_open());
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(2s), exercise(io)); });
 }

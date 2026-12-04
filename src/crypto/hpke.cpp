@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -152,7 +153,7 @@ hpke& hpke::operator=(hpke&&) noexcept = default;
 
 hpke hpke::sender(cipher algorithm, bytes recipient_public, bytes info)
 {
-    key_exchange ephemeral(group::x25519);
+    key_exchange ephemeral(named_group::x25519);
     auto enc = ephemeral.offer();
     auto dh = ephemeral.finish(recipient_public);
     cleanse clean_dh(dh);
@@ -167,13 +168,26 @@ hpke hpke::recipient(cipher algorithm, std::span<const std::byte, 32> private_ke
     return hpke(std::make_unique<implementation>(algorithm, direction::decrypt, encapsulated, pk, dh, info));
 }
 
+namespace
+{
+void require_context(bool valid)
+{
+    if (!valid)
+    {
+        throw std::logic_error("moved-from HPKE context");
+    }
+}
+} // namespace
+
 std::array<std::byte, 32> hpke::encapsulated_key() const
 {
+    require_context(impl_ != nullptr);
     return impl_->enc;
 }
 
 buffer hpke::seal(bytes aad, bytes plaintext)
 {
+    require_context(impl_ != nullptr);
     if (plaintext.size() > buffer{}.max_size() - 16)
     {
         throw std::length_error("HPKE plaintext too large");
@@ -185,12 +199,13 @@ buffer hpke::seal(bytes aad, bytes plaintext)
     return packet;
 }
 
-buffer hpke::open(bytes aad, bytes ciphertext)
+std::optional<buffer> hpke::open(bytes aad, bytes ciphertext)
 {
+    require_context(impl_ != nullptr);
     buffer packet(ciphertext.begin(), ciphertext.end());
     if (!impl_->traffic->open(impl_->next_nonce(), aad, packet))
     {
-        throw std::runtime_error("HPKE authentication failed");
+        return std::nullopt;
     }
     impl_->advance();
     packet.resize(packet.size() - 16);
@@ -199,6 +214,7 @@ buffer hpke::open(bytes aad, bytes ciphertext)
 
 secret_buffer hpke::export_secret(bytes context, std::size_t length) const
 {
+    require_context(impl_ != nullptr);
     return expand(impl_->suite, impl_->exporter, "sec", context, length);
 }
 } // namespace pace::crypto

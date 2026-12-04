@@ -102,7 +102,7 @@ struct config
     protocol_version version = protocol_version::automatic;
     bool hybrid = true;
     // Optional restrictions on ephemeral key exchange and TLS 1.3 cipher negotiation.
-    std::optional<crypto::group> key_exchange_group;
+    std::optional<crypto::named_group> key_exchange_group;
     std::optional<crypto::cipher> tls13_cipher;
     // Maximum incoming protected plaintext. Zero omits the RFC 8449 extension.
     std::uint16_t record_size_limit = 0;

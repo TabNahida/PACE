@@ -861,7 +861,7 @@ http_fixture close_fixture(pace::io_context& io)
         result.configuration = std::make_shared<pace::tls::config>();
         pace::tls::use_certificate_chain(*result.configuration, cert("localhost.pem"), cert("localhost-key.pem"));
         result.trust = std::make_shared<pace::tls::config>(
-            pace::tls::config{.trust = std::make_shared<pace::crypto::trust_store>(false)}
+            pace::tls::config{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)}
         );
         pace::tls::load_verify_file(*result.trust, cert("ca.pem"));
     }

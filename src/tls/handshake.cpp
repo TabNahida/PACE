@@ -84,13 +84,13 @@ constexpr auto retry_random = octets(
 );
 constexpr std::array default_suites{cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305};
 constexpr std::array signatures{
-    signature::ed25519,
-    signature::ecdsa_p256_sha256,
-    signature::ecdsa_p384_sha384,
-    signature::rsa_pss_rsae_sha256,
-    signature::rsa_pss_rsae_sha384,
-    signature::rsa_pss_pss_sha256,
-    signature::rsa_pss_pss_sha384
+    signature_scheme::ed25519,
+    signature_scheme::ecdsa_p256_sha256,
+    signature_scheme::ecdsa_p384_sha384,
+    signature_scheme::rsa_pss_rsae_sha256,
+    signature_scheme::rsa_pss_rsae_sha384,
+    signature_scheme::rsa_pss_pss_sha256,
+    signature_scheme::rsa_pss_pss_sha384
 };
 
 // Extension types a PACE client interprets when a server answers them. A server's answer to any other
@@ -220,11 +220,11 @@ struct handshake13::implementation
     std::string peer_name;
     bool client_side;
     phase state;
-    std::vector<group> groups;
+    std::vector<named_group> groups;
     std::span<const cipher> suites;
-    std::map<group, std::unique_ptr<key_exchange>> shares;
+    std::map<named_group, std::unique_ptr<key_exchange>> shares;
     std::optional<cipher> suite;
-    signature selected_signature = signature::ecdsa_p256_sha256; // Chosen during negotiation.
+    signature_scheme selected_signature = signature_scheme::ecdsa_p256_sha256; // Chosen during negotiation.
     std::string selected_alpn, received_sni, offered_sni;
     std::optional<buffer> remote_parameters;
     bool offer_tls12 = false;
@@ -236,8 +236,8 @@ struct handshake13::implementation
     buffer session_id;
     std::array<std::byte, 32> client_random{};
     std::uint16_t peer_limit = 0, grease_id = 0;
-    // RFC 8701 values for one connection, kept for a second ClientHello: cipher suite, group, signature scheme,
-    // version and PSK mode. Peers must ignore them; a server that selects one is rejected because the lists
+    // RFC 8701 values for one connection, kept for a second ClientHello: cipher suite, named_group, signature_scheme
+    // scheme, version and PSK mode. Peers must ignore them; a server that selects one is rejected because the lists
     // used to validate its choices hold only real values.
     std::uint16_t grease_suite = 0, grease_group = 0, grease_signature = 0, grease_version = 0;
     std::uint8_t grease_psk_mode = 0;
@@ -259,11 +259,11 @@ struct handshake13::implementation
     bool alps_negotiated = false;
     // The X25519 share is the X25519 component of the hybrid share.
     bool x25519_from_hybrid = false, tls12_ticket_offered = false;
-    std::vector<std::pair<group, buffer>> offered_shares;
+    std::vector<std::pair<named_group, buffer>> offered_shares;
     bool cookie_echoed = false;
     std::optional<certificate_request_fields> client_request;
     bool retried = false;
-    std::optional<group> retry_group;
+    std::optional<named_group> retry_group;
     buffer cookie, first_hello_identity;
     buffer transcript;
     using digest_context = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
@@ -360,10 +360,10 @@ struct handshake13::implementation
             configure_fingerprint(*configuration.fingerprint);
             return;
         }
-        groups = {group::x25519, group::p256, group::p384};
+        groups = {named_group::x25519, named_group::p256, named_group::p384};
         if (configuration.hybrid)
         {
-            groups.insert(groups.begin(), group::x25519_mlkem768);
+            groups.insert(groups.begin(), named_group::x25519_mlkem768);
         }
         if (configuration.key_exchange_group)
         {
@@ -911,21 +911,21 @@ struct handshake13::implementation
         configuration.on_ticket(std::move(t));
     }
 
-    bool has_share(group g) const
+    bool has_share(named_group g) const
     {
-        return shares.contains(g) || (g == group::x25519 && x25519_from_hybrid);
+        return shares.contains(g) || (g == named_group::x25519 && x25519_from_hybrid);
     }
 
-    secret_buffer ephemeral_private(group g) const
+    secret_buffer ephemeral_private(named_group g) const
     {
-        return crypto::detail::provider_access::ephemeral_private_key(
-            *(g == group::x25519 && x25519_from_hybrid ? shares.at(group::x25519_mlkem768) : shares.at(g))
+        return crypto::provider_access::ephemeral_private_key(
+            *(g == named_group::x25519 && x25519_from_hybrid ? shares.at(named_group::x25519_mlkem768) : shares.at(g))
         );
     }
 
-    secret_buffer agree(group g, bytes remote) const
+    secret_buffer agree(named_group g, bytes remote) const
     {
-        if (g == group::x25519 && x25519_from_hybrid)
+        if (g == named_group::x25519 && x25519_from_hybrid)
         {
             auto local = ephemeral_private(g);
             cleanse clean(local);
@@ -934,11 +934,11 @@ struct handshake13::implementation
         return shares.at(g)->finish(remote);
     }
 
-    void add_share(buffer& keys, group g, bool reuse_hybrid)
+    void add_share(buffer& keys, named_group g, bool reuse_hybrid)
     {
         if (reuse_hybrid)
         {
-            g = group::x25519_mlkem768;
+            g = named_group::x25519_mlkem768;
         }
         if (!shares.contains(g))
         {
@@ -947,7 +947,7 @@ struct handshake13::implementation
         auto offer = shares.at(g)->offer();
         if (reuse_hybrid)
         {
-            g = group::x25519;
+            g = named_group::x25519;
             x25519_from_hybrid = true;
             offer.erase(offer.begin(), offer.end() - 32);
         }
@@ -976,8 +976,8 @@ struct handshake13::implementation
                         vector(keys, 2, buffer_of(0));
                         continue;
                     }
-                    const auto g = static_cast<group>(value);
-                    add_share(keys, g, g == group::x25519 && layout->share_hybrid_x25519);
+                    const auto g = static_cast<named_group>(value);
+                    add_share(keys, g, g == named_group::x25519 && layout->share_hybrid_x25519);
                 }
             }
         }
@@ -992,7 +992,7 @@ struct handshake13::implementation
             for (auto g : groups)
             {
                 if (retry_group ? g != *retry_group
-                                : (groups.size() > 1 && g != group::x25519 && g != group::x25519_mlkem768))
+                                : (groups.size() > 1 && g != named_group::x25519 && g != named_group::x25519_mlkem768))
                 {
                     continue;
                 }
@@ -1351,7 +1351,7 @@ struct handshake13::implementation
             &session_id,
             retried,
             offered_shares,
-            [this](group g) { return ephemeral_private(g); },
+            [this](named_group g) { return ephemeral_private(g); },
             [&] { return render(plan, client_random, buffer(session_id.size())); }
         };
         // RFC 8446 section 4.1.2: the second ClientHello repeats the first one's random and session ID.
@@ -1514,7 +1514,7 @@ struct handshake13::implementation
                 break;
             }
         }
-        std::map<group, bytes> keys;
+        std::map<named_group, bytes> keys;
         std::vector<std::uint16_t> supported;
         std::vector<std::uint16_t> sigs;
         std::vector<std::string> names;
@@ -1660,7 +1660,7 @@ struct handshake13::implementation
                         reader entries(ext.vector(2));
                         while (!entries.empty())
                         {
-                            auto g = static_cast<group>(entries.integer(2));
+                            auto g = static_cast<named_group>(entries.integer(2));
                             auto share = entries.vector(2);
                             if (share.empty() || !keys.emplace(g, share).second)
                             {
@@ -1696,7 +1696,7 @@ struct handshake13::implementation
                 reject("key share outside supported groups", wire::alert_description::illegal_parameter);
             }
         }
-        auto g = std::ranges::find_if(groups, [&](group group) { return keys.contains(group); });
+        auto g = std::ranges::find_if(groups, [&](named_group group) { return keys.contains(group); });
         if (retried
             && (!equal(first_hello_identity, digest(hash::sha256, stable)) || suite != previous_suite
                 || keys.size() != 1 || !keys.contains(*retry_group)))
@@ -1711,7 +1711,7 @@ struct handshake13::implementation
         {
             auto requested = std::ranges::find_if(
                 groups,
-                [&](group value) { return contains(supported, static_cast<std::uint16_t>(value)); }
+                [&](named_group value) { return contains(supported, static_cast<std::uint16_t>(value)); }
             );
             if (retried || requested == groups.end())
             {
@@ -1787,12 +1787,12 @@ struct handshake13::implementation
             // NOLINTNEXTLINE(readability-qualified-auto)
             auto scheme = std::ranges::find_if(
                 signatures,
-                [&](signature s)
+                [&](signature_scheme s)
                 { return contains(sigs, static_cast<std::uint16_t>(s)) && configuration.identity->supports(s); }
             );
             if (scheme == signatures.end())
             {
-                reject("no common TLS signature scheme", wire::alert_description::handshake_failure);
+                reject("no common TLS signature_scheme scheme", wire::alert_description::handshake_failure);
             }
             selected_signature = *scheme;
         }
@@ -1949,7 +1949,7 @@ struct handshake13::implementation
         }
         suite = *selected;
         std::optional<std::size_t> hrr_signal;
-        group selected_group = group::x25519; // Replaced by the ServerHello key share.
+        named_group selected_group = named_group::x25519; // Replaced by the ServerHello key share.
         bytes remote;
         bool tls13 = false;
         extensions(
@@ -1963,7 +1963,7 @@ struct handshake13::implementation
                 }
                 else if (type == 51)
                 {
-                    selected_group = static_cast<group>(ext.integer(2));
+                    selected_group = static_cast<named_group>(ext.integer(2));
                     if (retry)
                     {
                         const auto code = static_cast<std::uint16_t>(selected_group);
@@ -2197,7 +2197,7 @@ struct handshake13::implementation
             }
             try
             {
-                crypto::detail::provider_access::verify_server(
+                crypto::provider_access::verify_server(
                     *configuration.trust,
                     peer_leaf.get(),
                     peer_chain,
@@ -2342,7 +2342,7 @@ struct handshake13::implementation
         }
         else if ((state == phase::certificate_verify || state == phase::client_certificate_verify) && type == 15)
         {
-            auto scheme = static_cast<signature>(in.integer(2));
+            auto scheme = static_cast<signature_scheme>(in.integer(2));
             auto sig = in.vector(2);
             in.end();
             // RFC 9345 section 4.1.3: with a delegated credential, its key signs with its scheme, which the

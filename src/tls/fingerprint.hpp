@@ -30,15 +30,15 @@ struct grease_values
 void prepare_fingerprint(config& configuration, bool tls12);
 
 // The PACE TLS 1.3 groups that a template offers, in template order.
-std::vector<crypto::group> fingerprint_groups(const client_hello_template& layout);
+std::vector<crypto::named_group> fingerprint_groups(const client_hello_template& layout);
 
 struct client_hello_draft
 {
     std::span<std::byte, 32> random;
     std::vector<std::byte>* session_id = nullptr;
     bool retry = false;
-    std::vector<std::pair<crypto::group, std::vector<std::byte>>> shares;
-    std::function<crypto::secret_buffer(crypto::group)> private_key;
+    std::vector<std::pair<crypto::named_group, std::vector<std::byte>>> shares;
+    std::function<crypto::secret_buffer(crypto::named_group)> private_key;
     // The message with the current random and a zeroed session ID of the current length.
     std::function<std::vector<std::byte>()> serialize;
 

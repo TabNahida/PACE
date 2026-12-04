@@ -34,7 +34,7 @@ std::string fixture(const char* name)
 
 config client_config()
 {
-    auto trust = std::make_shared<trust_store>(false);
+    auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
     trust->add_root(certificates_from_pem(fixture("ca.pem")).front());
     config result;
     result.trust = std::move(trust);
@@ -364,7 +364,7 @@ void seal_token(
     client_hello_builder& hello,
     bytes server_public,
     const std::array<std::byte, 16>& token,
-    group share = group::x25519
+    named_group share = named_group::x25519
 )
 {
     const auto local = hello.ephemeral_private_key(share);
@@ -622,7 +622,7 @@ TEST_CASE("fingerprint templates are validated against the configuration")
     rejects(base, [](config& cc) { cc.alpn.clear(); });
     rejects(base, [](config& cc) { cc.record_size_limit = 4096; });
     rejects(base, [](config& cc) { cc.hybrid = false; });
-    rejects(base, [](config& cc) { cc.key_exchange_group = group::x25519; });
+    rejects(base, [](config& cc) { cc.key_exchange_group = named_group::x25519; });
     rejects(base, [](config& cc) { cc.version = protocol_version::tls12; });
     rejects(without(extension_type::status_request), [](config& cc) { cc.request_ocsp = true; });
     {
@@ -714,7 +714,7 @@ TEST_CASE("a REALITY-style session ID authenticates the client to the server's s
             {
                 const auto share = hello.key_share(g);
                 const auto local = hello.ephemeral_private_key(g);
-                if (g == group::x25519 || g == group::x25519_mlkem768)
+                if (g == named_group::x25519 || g == named_group::x25519_mlkem768)
                 {
                     const auto derived = x25519_public(key32(local));
                     CHECK(std::equal(derived.begin(), derived.end(), share.end() - 32));
@@ -789,7 +789,7 @@ TEST_CASE("the ClientHello hook runs again after HelloRetryRequest with the firs
         0x11ec
     };
     auto cc = template_client(std::make_shared<const client_hello_template>(layout));
-    std::vector<std::vector<group>> calls;
+    std::vector<std::vector<named_group>> calls;
     buffer first_random, first_session_id;
     cc.finalize_client_hello = [&](client_hello_builder& hello)
     {
@@ -804,17 +804,17 @@ TEST_CASE("the ClientHello hook runs again after HelloRetryRequest with the firs
             CHECK_THROWS_AS((void)hello.mutable_session_id(), std::logic_error);
             CHECK_THROWS_AS(hello.resize_session_id(32), std::logic_error);
             // The new share is available; the hybrid share of the first ClientHello is gone.
-            const auto share = hello.key_share(group::x25519);
-            const auto derived = x25519_public(key32(hello.ephemeral_private_key(group::x25519)));
+            const auto share = hello.key_share(named_group::x25519);
+            const auto derived = x25519_public(key32(hello.ephemeral_private_key(named_group::x25519)));
             CHECK(std::ranges::equal(derived, share));
-            CHECK_THROWS_AS((void)hello.ephemeral_private_key(group::x25519_mlkem768), std::invalid_argument);
+            CHECK_THROWS_AS((void)hello.ephemeral_private_key(named_group::x25519_mlkem768), std::invalid_argument);
             const auto aad = parse(hello.serialized_without_session_id());
             CHECK(u16(*aad.find(51), 0) == 2 + 2 + 32);
             CHECK(aad.find(44)); // The cookie is present before the hook runs.
             return;
         }
         // The first ClientHello has only the hybrid share; its X25519 component carries the token.
-        seal_token(hello, server_public, token, group::x25519_mlkem768);
+        seal_token(hello, server_public, token, named_group::x25519_mlkem768);
         first_random.assign(hello.random().begin(), hello.random().end());
         first_session_id.assign(hello.session_id().begin(), hello.session_id().end());
     };
@@ -824,8 +824,8 @@ TEST_CASE("the ClientHello hook runs again after HelloRetryRequest with the firs
     auto server = session::server(sc);
     REQUIRE(connect(client, server));
     REQUIRE(calls.size() == 2);
-    CHECK(calls[0] == std::vector{group::x25519_mlkem768});
-    CHECK(calls[1] == std::vector{group::x25519});
+    CHECK(calls[0] == std::vector{named_group::x25519_mlkem768});
+    CHECK(calls[1] == std::vector{named_group::x25519});
     CHECK(client.hello_retried());
     exchange_records(client, server);
 

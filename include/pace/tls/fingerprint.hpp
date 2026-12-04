@@ -102,13 +102,13 @@ public:
     /// ClientHello's and cannot change.
     bool hello_retry() const noexcept;
     /// Groups that carry a key share, in wire order, without GREASE.
-    std::vector<crypto::group> key_share_groups() const;
+    std::vector<crypto::named_group> key_share_groups() const;
     /// The key_exchange bytes sent for a group.
-    std::vector<std::byte> key_share(crypto::group named_group) const;
+    std::vector<std::byte> key_share(crypto::named_group named_group) const;
     /// The ephemeral classical private key for a group with a key share: the X25519 scalar (for
     /// x25519_mlkem768, its X25519 component) or the big-endian P-256 or P-384 scalar. Throws
     /// std::invalid_argument for a group without a key share.
-    crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
+    crypto::secret_buffer ephemeral_private_key(crypto::named_group named_group) const;
     /// The handshake message with its four-byte header as it will be sent, with the session ID bytes zeroed
     /// and any PSK binders zero.
     std::vector<std::byte> serialized_without_session_id() const;

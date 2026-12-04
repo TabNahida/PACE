@@ -3,6 +3,10 @@
 #include <pace/net/socket_options.hpp>
 #include "net/ip_options.hpp"
 
+#include <limits>
+#include <stdexcept>
+#include <string>
+
 #if !defined(_WIN32)
 #include <net/if.h>
 #include <netinet/tcp.h>
@@ -43,7 +47,19 @@ inline void enable_client_fast_open(native_socket_type fd)
 #endif
 }
 
-inline void apply_tcp_options(native_socket_type fd, address_family family, const socket_options& opts)
+// Positive whole units for the native option; std::invalid_argument otherwise.
+template <class Duration>
+int native_duration(Duration value, const char* name)
+{
+    if (value.count() <= 0 || value.count() > std::numeric_limits<int>::max())
+    {
+        throw std::invalid_argument(std::string(name) + " must be positive");
+    }
+    return static_cast<int>(value.count());
+}
+
+// Options both TCP and UDP sockets accept. Transparent binds differ by protocol and are applied by the caller.
+inline void apply_ip_options(native_socket_type fd, address_family family, const socket_options& opts)
 {
     if (opts.interface_index)
     {
@@ -67,26 +83,49 @@ inline void apply_tcp_options(native_socket_type fd, address_family family, cons
         unsupported_option("routing_table");
 #endif
     }
+}
+
+inline void reject_tcp_only_options(const socket_options& opts)
+{
+    if (opts.keepalive || opts.keepalive_idle || opts.keepalive_interval || opts.keepalive_count || opts.user_timeout
+        || opts.fast_open)
+    {
+        throw std::invalid_argument("keepalive, user_timeout and fast_open are TCP socket options");
+    }
+}
+
+inline void apply_tcp_options(native_socket_type fd, address_family family, const socket_options& opts)
+{
+    if (opts.keepalive_count && *opts.keepalive_count <= 0)
+    {
+        throw std::invalid_argument("keepalive_count must be positive");
+    }
+    const auto idle = opts.keepalive_idle ? native_duration(*opts.keepalive_idle, "keepalive_idle") : 0;
+    const auto interval = opts.keepalive_interval ? native_duration(*opts.keepalive_interval, "keepalive_interval") : 0;
+    const auto user_timeout = opts.user_timeout ? native_duration(*opts.user_timeout, "user_timeout") : 0;
+    apply_ip_options(fd, family, opts);
     if (opts.keepalive)
     {
         set_native_option(fd, SOL_SOCKET, SO_KEEPALIVE, int(*opts.keepalive), "SO_KEEPALIVE");
     }
-    if (opts.keepalive_idle_seconds)
+    if (opts.keepalive_idle)
     {
 #if defined(TCP_KEEPIDLE)
-        set_native_option(fd, IPPROTO_TCP, TCP_KEEPIDLE, *opts.keepalive_idle_seconds, "TCP_KEEPIDLE");
+        set_native_option(fd, IPPROTO_TCP, TCP_KEEPIDLE, idle, "TCP_KEEPIDLE");
 #elif defined(__APPLE__) && defined(TCP_KEEPALIVE)
-        set_native_option(fd, IPPROTO_TCP, TCP_KEEPALIVE, *opts.keepalive_idle_seconds, "TCP_KEEPALIVE");
+        set_native_option(fd, IPPROTO_TCP, TCP_KEEPALIVE, idle, "TCP_KEEPALIVE");
 #else
-        unsupported_option("keepalive_idle_seconds");
+        (void)idle;
+        unsupported_option("keepalive_idle");
 #endif
     }
-    if (opts.keepalive_interval_seconds)
+    if (opts.keepalive_interval)
     {
 #if defined(TCP_KEEPINTVL)
-        set_native_option(fd, IPPROTO_TCP, TCP_KEEPINTVL, *opts.keepalive_interval_seconds, "TCP_KEEPINTVL");
+        set_native_option(fd, IPPROTO_TCP, TCP_KEEPINTVL, interval, "TCP_KEEPINTVL");
 #else
-        unsupported_option("keepalive_interval_seconds");
+        (void)interval;
+        unsupported_option("keepalive_interval");
 #endif
     }
     if (opts.keepalive_count)
@@ -97,11 +136,12 @@ inline void apply_tcp_options(native_socket_type fd, address_family family, cons
         unsupported_option("keepalive_count");
 #endif
     }
-    if (opts.user_timeout_ms)
+    if (opts.user_timeout)
     {
 #if defined(TCP_USER_TIMEOUT)
-        set_native_option(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, *opts.user_timeout_ms, "TCP_USER_TIMEOUT");
+        set_native_option(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, static_cast<unsigned>(user_timeout), "TCP_USER_TIMEOUT");
 #else
+        (void)user_timeout;
         unsupported_option("TCP_USER_TIMEOUT");
 #endif
     }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <system_error>
 
 namespace pace
 {
@@ -17,9 +18,16 @@ constexpr std::string_view text_prefix = "PROXY ";
 constexpr std::size_t fixed_size = 16;
 constexpr std::size_t text_limit = 107;
 
+// An encoder argument PACE cannot encode.
 [[noreturn]] void invalid_header()
 {
     throw std::invalid_argument("invalid PROXY protocol header");
+}
+
+// Peer bytes that are not a valid header.
+[[noreturn]] void malformed_header()
+{
+    throw std::system_error(std::make_error_code(std::errc::protocol_error), "invalid PROXY protocol header");
 }
 
 std::uint16_t read16(std::string_view bytes, std::size_t offset)
@@ -50,7 +58,7 @@ tcp::endpoint binary_endpoint(std::string_view ip, std::uint16_t port)
     char address[INET6_ADDRSTRLEN]{};
     if (!::inet_ntop(net::native_address_family(family), ip.data(), address, sizeof(address)))
     {
-        invalid_header();
+        malformed_header();
     }
     return {address, port, family};
 }
@@ -61,10 +69,17 @@ tcp::endpoint text_endpoint(std::string_view host, std::string_view service, add
     const auto [end, error] = std::from_chars(service.data(), service.data() + service.size(), port);
     if (error != std::errc{} || end != service.data() + service.size())
     {
-        invalid_header();
+        malformed_header();
     }
-    const auto native = net::parse_socket_address(std::string(host), port, family);
-    return net::socket_endpoint<tcp::endpoint>(native.data(), native.length);
+    try
+    {
+        const auto native = net::parse_socket_address(std::string(host), port, family);
+        return net::socket_endpoint<tcp::endpoint>(native.data(), native.length);
+    }
+    catch (const std::invalid_argument&)
+    {
+        malformed_header();
+    }
 }
 
 proxy_protocol::header parse_text(std::string_view line)
@@ -82,7 +97,7 @@ proxy_protocol::header parse_text(std::string_view line)
         }
         if (fields[i].empty() || (space == std::string_view::npos) != (i == fields.size() - 1))
         {
-            invalid_header();
+            malformed_header();
         }
         if (space != std::string_view::npos)
         {
@@ -91,7 +106,7 @@ proxy_protocol::header parse_text(std::string_view line)
     }
     if (fields[0] != "TCP4" && fields[0] != "TCP6")
     {
-        invalid_header();
+        malformed_header();
     }
     const auto family = fields[0] == "TCP4" ? address_family::ipv4 : address_family::ipv6;
     result.source = text_endpoint(fields[1], fields[3], family);
@@ -123,13 +138,13 @@ proxy_protocol::header parse_binary(std::string_view bytes)
             width = 16;
             break;
         default:
-            invalid_header();
+            malformed_header();
     }
     if (width)
     {
         if (payload.size() < 2 * width + 4)
         {
-            invalid_header();
+            malformed_header();
         }
         result.source = binary_endpoint(payload.substr(0, width), read16(payload, 2 * width));
         result.destination = binary_endpoint(payload.substr(width, width), read16(payload, 2 * width + 2));
@@ -139,7 +154,7 @@ proxy_protocol::header parse_binary(std::string_view bytes)
     {
         if (payload.size() < 3 || read16(payload, 1) > payload.size() - 3)
         {
-            invalid_header();
+            malformed_header();
         }
         const auto length = read16(payload, 1);
         const auto value = as_bytes(payload.substr(3, length));
@@ -159,13 +174,13 @@ std::optional<proxy_protocol::parsed_header> parse_header(std::string_view bytes
         {
             if (bytes.size() >= limit)
             {
-                invalid_header();
+                malformed_header();
             }
             return {};
         }
         if (end + 2 > limit || bytes[end] != '\r')
         {
-            invalid_header();
+            malformed_header();
         }
         if (end + 1 == bytes.size())
         {
@@ -173,7 +188,7 @@ std::optional<proxy_protocol::parsed_header> parse_header(std::string_view bytes
         }
         if (bytes[end + 1] != '\n')
         {
-            invalid_header();
+            malformed_header();
         }
         return proxy_protocol::parsed_header{parse_text(bytes.substr(0, end)), end + 2};
     }
@@ -181,7 +196,7 @@ std::optional<proxy_protocol::parsed_header> parse_header(std::string_view bytes
     {
         if (maximum < fixed_size || (bytes.size() > 12 && bytes[12] != '\x20' && bytes[12] != '\x21'))
         {
-            invalid_header();
+            malformed_header();
         }
         if (bytes.size() < fixed_size)
         {
@@ -190,7 +205,7 @@ std::optional<proxy_protocol::parsed_header> parse_header(std::string_view bytes
         const auto size = fixed_size + read16(bytes, 14);
         if (size > maximum)
         {
-            invalid_header();
+            malformed_header();
         }
         if (bytes.size() < size)
         {
@@ -200,7 +215,7 @@ std::optional<proxy_protocol::parsed_header> parse_header(std::string_view bytes
     }
     if (bytes.size() >= maximum || (!text_prefix.starts_with(bytes) && !signature.starts_with(bytes)))
     {
-        invalid_header();
+        malformed_header();
     }
     return {};
 }
@@ -292,7 +307,7 @@ header forward(version format, tcp::endpoint source, tcp::endpoint destination, 
 }
 } // namespace proxy_protocol
 
-namespace net
+namespace detail
 {
 proxy_policy::proxy_policy(const tcp::proxy_protocol_options& options)
     : timeout(options.timeout)
@@ -306,7 +321,7 @@ proxy_policy::proxy_policy(const tcp::proxy_protocol_options& options)
     for (const auto& cidr : options.trusted_sources)
     {
         const auto slash = cidr.find('/');
-        const auto address = parse_socket_address(cidr.substr(0, slash), 0);
+        const auto address = net::parse_socket_address(cidr.substr(0, slash), 0);
         const auto bytes = ip_bytes(address);
         auto prefix = static_cast<unsigned>(bytes.size() * 8);
         if (slash != std::string::npos)
@@ -325,7 +340,7 @@ proxy_policy::proxy_policy(const tcp::proxy_protocol_options& options)
 
 bool proxy_policy::trusts(const tcp::endpoint& peer) const
 {
-    const auto address = parse_socket_address(peer.address, peer.port, peer.family, peer.scope_id);
+    const auto address = net::parse_socket_address(peer.address, peer.port, peer.family, peer.scope_id);
     const auto bytes = ip_bytes(address);
     const auto mapped = bytes.size() == 16 && bytes.starts_with(std::string_view("\0\0\0\0\0\0\0\0\0\0\xff\xff", 12));
     return std::ranges::any_of(
@@ -348,7 +363,10 @@ bool proxy_policy::trusts(const tcp::endpoint& peer) const
         }
     );
 }
+} // namespace detail
 
+namespace net
+{
 namespace
 {
 task<std::size_t> receive_header_bytes(tcp::stream& stream, std::span<char> buffer, int flags = 0)
@@ -421,7 +439,7 @@ task<std::shared_ptr<const proxy_protocol::header>> read_proxy_header(tcp::strea
     auto result = parse_header(wire, policy.maximum);
     if (!result)
     {
-        invalid_header();
+        malformed_header();
     }
     co_return std::make_shared<proxy_protocol::header>(std::move(result->value));
 }

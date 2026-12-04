@@ -378,7 +378,10 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         {
             const output_submission submission{*owner, socket, packet};
             const auto sent = co_await submission.send();
-            finish_output(packet, sent == udp::send_check::rejected ? output_result::invalidated : output_result::sent);
+            finish_output(
+                packet,
+                sent == udp::send_access::check::rejected ? output_result::invalidated : output_result::sent
+            );
         }
         catch (const std::system_error& error)
         {

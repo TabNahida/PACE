@@ -301,7 +301,7 @@ int main(int argc, char** argv)
             }
             else if (arg == "-pace-group")
             {
-                cfg.key_exchange_group = static_cast<crypto::group>(std::stoul(value()));
+                cfg.key_exchange_group = static_cast<crypto::named_group>(std::stoul(value()));
             }
             else if (arg == "-pace-tls13-cipher")
             {
@@ -414,7 +414,7 @@ int main(int argc, char** argv)
             cfg.insecure_skip_verify = !o.verify;
             if (o.verify)
             {
-                auto store = std::make_shared<crypto::trust_store>(false);
+                auto store = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none);
                 for (auto& cert : crypto::certificates_from_pem(load(o.root)))
                 {
                     store->add_root(cert);

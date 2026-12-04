@@ -21,9 +21,9 @@ exported by `import pace.net;`.
 
 `tcp::stream::adopt(io, fd)` accepts an idle connected or unconnected TCP socket. `tcp::listener::adopt(io, fd)` accepts a listening socket. Success transfers exclusive ownership. On failure the caller owns the handle. Adoption sets nonblocking and non-inheritable flags. Pass a handle that is free of registrations on other loops and owned by the caller.
 
-`tcp::connect_options::socket` and `tcp::listen_options::socket` share `pace::socket_options`. Fields select the interface index, mark, FreeBSD routing table, keepalive and its idle time, interval and probe count, TCP user timeout, DF, Fast Open and Linux transparent bind. Unset fields keep the OS defaults. Requesting an unavailable feature reports an error. With Fast Open enabled, TCP exchange can send the first request bytes during the handshake. Use it for replayable requests. Linux can defer the SYN until the first write. Darwin uses `connectx`, FreeBSD uses an addressed first send, and Windows uses `ConnectEx` for the exchange. A cached cookie, kernel policy and peer support determine whether data goes in the SYN.
+`tcp::connect_options::socket` and `tcp::listen_options::socket` take [`pace::socket_options`](README.md#socket-options), which UDP shares. Fields select the interface index, mark, FreeBSD routing table, keepalive and its idle time, interval and probe count (`keepalive_idle`, `keepalive_interval` as `std::chrono::seconds`, `keepalive_count`), TCP user timeout (`user_timeout` as `std::chrono::milliseconds`), DF, Fast Open and Linux transparent bind. Unset fields keep the OS defaults. A non-positive duration or count throws `std::invalid_argument`; requesting an unavailable feature reports an error. With Fast Open enabled, TCP exchange can send the first request bytes during the handshake. Use it for replayable requests. Linux can defer the SYN until the first write. Darwin uses `connectx`, FreeBSD uses an addressed first send, and Windows uses `ConnectEx` for the exchange. A cached cookie, kernel policy and peer support determine whether data goes in the SYN.
 
-The synchronous `pre_connect(fd)` hook runs after family selection and socket configuration, immediately before the system connect call. Throwing aborts that attempt. On Windows, IOCP also supports sockets whose hook enables `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`. `original_destination()` looks up the netfilter or PF NAT mapping. PF requires access to `/dev/pf`. Linux TPROXY preserves the destination in `local_endpoint()`.
+The synchronous `pre_connect(fd)` hook, a `std::function`, runs after family selection and socket configuration, immediately before the system connect call. Throwing aborts that attempt. On Windows, IOCP also supports sockets whose hook enables `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`. `original_destination()` looks up the netfilter or PF NAT mapping. PF requires access to `/dev/pf`. Linux TPROXY preserves the destination in `local_endpoint()`.
 
 ## Synopsis
 
@@ -103,6 +103,14 @@ struct listen_options
     int backlog = 1024;
     bool ipv6_only = true;
     pace::socket_options socket{};
+    std::optional<proxy_protocol_options> proxy_protocol{};
+};
+
+struct proxy_protocol_options
+{
+    std::vector<std::string> trusted_sources;
+    std::chrono::milliseconds timeout{1000};
+    std::size_t max_header_bytes = 4096;
 };
 ```
 
@@ -111,6 +119,8 @@ struct listen_options
 | `reuse_port` | Request native same-port listener sharing: `SO_REUSEPORT_LB` where available, otherwise `SO_REUSEPORT`. Throws `std::system_error` with `std::errc::operation_not_supported` where neither exists (Windows) |
 | `backlog` | Length of the pending-connection queue passed to `listen()`. Must be positive; the OS may cap it |
 | `ipv6_only` | On an IPv6 endpoint, sets `IPV6_V6ONLY`. `false` accepts IPv4 and IPv6 on one wildcard listener. Must stay `true` on an IPv4 endpoint |
+| `socket` | [Native options](README.md#socket-options) applied before binding |
+| `proxy_protocol` | Require a [PROXY protocol](#proxy-protocol) header from the listed trusted networks |
 
 `reuse_port` lets several listeners (for example one per worker context) accept on one port; the kernel spreads
 new connections among them. It does not move established connections between contexts. Independently of this
@@ -129,17 +139,21 @@ class stream
 public:
     explicit stream(io_context& context);
     stream(io_context& context, address_family family);
+    [[nodiscard]] static stream adopt(io_context& context, native_socket_type fd);
     ~stream();
     stream(stream&& other) noexcept;
     stream& operator=(stream&& other) noexcept;
     stream(const stream&) = delete;
     stream& operator=(const stream&) = delete;
 
-    task<void> connect(endpoint endpoint, connect_options options = {});
+    task<void> connect(endpoint destination, connect_options options = {});
+    task<result<void>> connect(as_result_t, endpoint destination, connect_options options = {});
     task<std::size_t> read_some(std::span<std::byte> buffer);
+    task<result<std::size_t>> read_some(as_result_t, std::span<std::byte> buffer);
     task<void> read_exact(std::span<std::byte> buffer);
     task<std::vector<std::byte>> read_exact(std::size_t size, std::size_t maximum = std::size_t{1024} * 1024);
     task<void> write_all(std::span<const std::byte> bytes);
+    task<result<void>> write_all(as_result_t, std::span<const std::byte> bytes);
     task<void> shutdown_write();
 
     void set_no_delay(bool enabled = true);
@@ -154,6 +168,10 @@ public:
     [[nodiscard]] bool is_open() const noexcept;
     [[nodiscard]] endpoint local_endpoint() const;
     [[nodiscard]] endpoint remote_endpoint() const;
+
+    task<void> prepare_proxy_header();
+    [[nodiscard]] std::shared_ptr<const proxy_protocol::header> proxy_header() const noexcept;
+    [[nodiscard]] endpoint original_destination() const;
 };
 ```
 
@@ -172,7 +190,8 @@ if the OS cannot create the socket.
 #### `connect`
 
 ```cpp
-task<void> connect(endpoint endpoint, connect_options options = {});
+task<void> connect(endpoint destination, connect_options options = {});
+task<result<void>> connect(as_result_t, endpoint destination, connect_options options = {});
 ```
 
 Connects to a numeric endpoint. Await it before starting any other operation on the stream. Completion is checked
@@ -180,12 +199,14 @@ through `SO_ERROR`; refusal and other failures throw `std::system_error`. A stre
 once the native attempt has started, another `connect` throws `std::logic_error`, so after a failure close the
 stream and use a new one. An endpoint rejected during validation (before the native attempt) leaves the stream
 usable for a corrected endpoint. There is no connect timeout; use a
-[deadline](../runtime/structured-concurrency.md).
+[deadline](../runtime/structured-concurrency.md). The `as_result` overload reports native failures in the result
+(see [result-returning I/O](../errors.md#result-returning-io)); the same applies to `read_some` and `write_all`.
 
 #### Reading
 
 ```cpp
 task<std::size_t> read_some(std::span<std::byte> buffer);
+task<result<std::size_t>> read_some(as_result_t, std::span<std::byte> buffer);
 ```
 
 Waits until at least one byte is available and returns how many bytes were copied, possibly fewer than
@@ -213,6 +234,7 @@ A failed span read may have overwritten a prefix of the buffer.
 
 ```cpp
 task<void> write_all(std::span<const std::byte> bytes);
+task<result<void>> write_all(as_result_t, std::span<const std::byte> bytes);
 ```
 
 Sends the whole span, looping over partial sends, and completes when the OS has accepted every byte. That does not
@@ -295,11 +317,16 @@ Destruction calls `close()`.
 | `context()` | The owning `io_context` |
 | `is_open()` | Whether the stream owns a handle; says nothing about the connection's health |
 | `local_endpoint()` | The bound local address and port, from the native socket |
-| `remote_endpoint()` | The connected peer's address and port; requires a connected stream |
+| `remote_endpoint()` | The connected peer's address and port, or the client a trusted [PROXY header](#proxy-protocol) announced; requires a connected stream |
+| `proxy_header()` | The parsed [PROXY header](#proxy-protocol); null while it is pending and on listeners without PROXY |
+| `original_destination()` | The destination before a NAT redirect (Linux netfilter, BSD/macOS PF) |
 
 `local_endpoint()` and `remote_endpoint()` throw `std::system_error`: `bad_file_descriptor` on a closed stream,
 `operation_canceled` on a stopped context, or the native error (for example when the peer address is not
-available).
+available). `remote_endpoint()` throws `std::logic_error` while a PROXY header is pending.
+
+`stream::adopt(io, fd)` takes ownership of an idle native TCP socket; see
+[Native sockets](#native-sockets-and-connection-options).
 
 ### `listener`
 
@@ -308,6 +335,7 @@ class listener
 {
 public:
     listener(io_context& context, endpoint endpoint, listen_options options = {});
+    [[nodiscard]] static listener adopt(io_context& context, native_socket_type fd);
     ~listener();
     listener(listener&& other) noexcept;
     listener& operator=(listener&& other) noexcept;
@@ -315,9 +343,11 @@ public:
     listener& operator=(const listener&) = delete;
 
     task<stream> accept();
+    task<result<stream>> accept(as_result_t);
     [[nodiscard]] endpoint local_endpoint() const;
     [[nodiscard]] io_context& context() const noexcept;
     [[nodiscard]] native_socket_type native_handle() const noexcept;
+    [[nodiscard]] bool is_open() const noexcept;
     void close() noexcept;
 };
 ```
@@ -333,9 +363,9 @@ out of descriptors or socket buffers, `accept()` backs off for 50 ms and retries
 accepts in a row it yields to the reactor so other work runs. Other errors throw `std::system_error`.
 
 `close()` cancels a pending `accept()`, which then throws `std::system_error` with `operation_canceled` or
-`bad_file_descriptor`. Streams already accepted are not affected. A listener has no `is_open()`; compare
-`native_handle()` with `pace::invalid_socket` if needed. `local_endpoint()`, `context()`, `native_handle()`, moves and
-destruction follow the `stream` rules.
+`bad_file_descriptor`. Streams already accepted are not affected. `accept(pace::as_result)` reports failures in the
+result instead. `is_open()` reports whether the listener owns a handle. `local_endpoint()`, `context()`,
+`native_handle()`, moves and destruction follow the `stream` rules.
 
 ## Functions
 
@@ -346,13 +376,13 @@ task<stream> connect(endpoint destination, client_options options = {});
 task<result<stream>> connect(as_result_t, endpoint destination, client_options options = {});
 ```
 
-Connects to the numeric endpoint and returns a stream owned by the running context. An explicit `options.context` must match the context executing the task. Keep the context alive while using the stream.
+Connects to the numeric endpoint and returns a stream owned by the running context. An explicit `options.context` must match the context executing the task. Keep the context alive while using the stream. The connect inherits the caller's cancellation and deadline: `co_await pace::with_deadline(pace::deadline::after(2s), pace::tcp::connect(peer))`. The overloads taking a host name need the DNS module, and those taking `proxy::connect_options` are declared by `<pace/proxy.hpp>`.
 
 ### `listen`
 
 ```cpp
-listener listen(io_context& io, endpoint local, listen_options options = {});
-listener listen(endpoint local, listen_options options = {});
+[[nodiscard]] listener listen(io_context& io, endpoint local, listen_options options = {});
+[[nodiscard]] listener listen(endpoint local, listen_options options = {});
 ```
 
 Constructs a `listener`: binds and listens immediately. The overload without a context calls
@@ -368,10 +398,11 @@ task<std::vector<std::byte>> async_exchange(
     std::size_t reply_size,
     client_options options = {}
 );
-std::vector<std::byte> exchange(
+[[nodiscard]] std::vector<std::byte> exchange(
     endpoint peer,
     std::span<const std::byte> request,
     std::size_t reply_size,
+    blocking_options wait = {},
     client_options options = {}
 );
 ```
@@ -386,8 +417,10 @@ no pooling or reuse.
 - `request` is binary; pass text as `pace::as_bytes("ping")`. `async_exchange` copies it before returning, so
   the task does not borrow it. The reply is an owned `std::vector<std::byte>`; read text through
   `pace::as_string_view(reply)`.
-- `async_exchange` inherits cancellation and deadlines. Set `options.timeout` or `options.deadline` to bound the entire exchange, including graceful close.
-- `exchange` runs on a fresh context with a 30 s default total timeout. Expiry reports `timed_out`. Calling it on a reactor thread throws `std::logic_error`.
+- `async_exchange` inherits cancellation and deadlines from the operation boundary it runs in; bound the entire
+  exchange, including graceful close, with `pace::with_deadline` or `pace::with_options`.
+- `exchange` runs on a fresh context within `wait` (a 30 s total budget by default, a cancellation token and an
+  absolute deadline). Expiry reports `timed_out`. Calling it on a reactor thread throws `std::logic_error`.
 
 For persistent connections, other framing (delimiters, length prefixes) or reusable buffers, use `connect`,
 `pace::write` and `pace::read_exact` on an owned stream.
@@ -406,6 +439,8 @@ For persistent connections, other framing (delimiters, length prefixes) or reusa
 | Operation on a closed stream or listener | `std::system_error` (`bad_file_descriptor`) |
 | Context stopped, stream closed during the wait, or task canceled | `std::system_error` (`operation_canceled`) |
 | Deadline of the awaiting task, or `exchange` budget, expired | `std::system_error` (`timed_out`) |
+| `remote_endpoint()` while a PROXY header is pending | `std::logic_error` |
+| Non-positive `socket_options` duration or count | `std::invalid_argument` |
 | Operation run on a different running `io_context` | `std::logic_error` |
 | Second outstanding operation in one direction | `std::logic_error` |
 | `reuse_port` where unsupported | `std::system_error` (`operation_not_supported`) |
@@ -448,7 +483,7 @@ the connection's task so one failing peer does not end the program.
 | `listen_options::reuse_port` / `ipv6_only` | `false` / `true` |
 | `close_gracefully` timeout / discard limit | 100 ms / 64 KiB |
 | `read_exact` maximum / `exchange` max_reply_size | 1 MiB |
-| `exchange` timeout (`client_options::timeout`) | 30 s |
+| `exchange` budget (`blocking_options::timeout`) | 30 s |
 | `write_all` bytes sent before yielding to the reactor | 1 MiB |
 | `accept()` consecutive accepts before yielding | 64 |
 | `accept()` back-off on descriptor or buffer exhaustion | 50 ms |
@@ -475,18 +510,23 @@ acceptance. Malformed, oversized or incomplete headers close that stream and rep
 
 Version 1 TCP4 and TCP6 and version 2 TCP addresses set `stream.remote_endpoint()`. V1 UNKNOWN, V2 LOCAL and
 V2 UNSPEC keep the socket peer address. `stream.proxy_header()` returns the parsed metadata, including
-the announced destination, V2 TLVs and opaque LOCAL payload. Call `prepare_proxy_header()` first if you need
-the metadata before reading or plan to use the socket directly. PACE's TLS and HTTP servers prepare headers
-before passing connection metadata to handlers.
+the announced destination, V2 TLVs and opaque LOCAL payload. While the header is pending, `remote_endpoint()`
+throws `std::logic_error` rather than report the load balancer's address, and `proxy_header()` returns null (as it
+does on a listener without PROXY). Await `prepare_proxy_header()` first if you need the peer or the metadata before
+reading, for example to check an allow-list, or plan to use the socket directly. `tls::stream::remote_endpoint()`
+follows the same rule for its TCP transport. PACE's TLS and HTTP servers prepare headers before passing connection
+metadata to handlers.
 
 Include `<pace/net/proxy_protocol.hpp>` for `proxy_protocol::parse(bytes, maximum)`, which takes a
 `std::span<const std::byte>`, and `encode(header)`, which returns a `std::vector<std::byte>`. TLV values and the
 opaque LOCAL payload are `std::vector<std::byte>` as well.
 The parser returns the header and number of bytes consumed, or an empty optional while input is incomplete.
-Malformed input throws `std::invalid_argument`. Use `forward(version, source, destination, previous)` to
+Malformed input, or a header larger than `maximum`, comes from the peer and throws `std::system_error` with
+`std::errc::protocol_error`; `encode` throws `std::invalid_argument` for a header it cannot encode.
+`parse`, `encode` and `forward` are `[[nodiscard]]`. Use `forward(version, source, destination, previous)` to
 copy trusted metadata or build a header from socket endpoints, then write the encoded bytes before TLS or
 application data. [Edge gateway tutorial](../../tutorial/16-edge-gateway.md)
 
 ## Proxy connections
 
-Pass `{.proxy = chain}` to `tcp::connect(host, port, options)` to obtain a tunneled byte stream. Set first-hop socket options in `options.client.transport`. [Proxy options](../proxy/README.md)
+Include `<pace/proxy.hpp>` and pass `{.proxy = chain}` to `tcp::connect(host, port, options)` to obtain a tunneled byte stream. Set first-hop socket options in `options.client.transport`. [Proxy options](../proxy/README.md)

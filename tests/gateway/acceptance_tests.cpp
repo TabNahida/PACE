@@ -494,7 +494,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
             auto secure = edge_tls();
             secure.alpn = {"h2", "http/1.1"};
             gateway.tls = &secure;
-            tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::load_verify_file(trust, ca_file());
             trust.alpn = {"http/1.1"};
 #endif
@@ -793,9 +793,9 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
             auto remote = native_server("b.example");
             auto fallback = native_server("a.example");
             local.ech_backend = remote.ech_backend = true;
-            remote.key_exchange_group = crypto::group::p256;
+            remote.key_exchange_group = crypto::named_group::p256;
             fallback.decryption_keys = keys;
-            auto roots = std::make_shared<crypto::trust_store>(false);
+            auto roots = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none);
             roots->add_root(crypto::certificates_from_pem(fixture("ca.pem")).front());
             roots->add_root(crypto::certificates_from_pem(fixture("sni-ca.pem")).front());
             tls::config client;
@@ -1009,7 +1009,7 @@ TEST_CASE("Gateway acceptance carries DNS and inner QUIC through CONNECT-UDP")
 #else
             tls.alpn = {"http/1.1"};
 #endif
-            tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+            tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
             pace::tls::load_verify_file(trust, ca_file());
             h::router routes;
             routes.mount("/udp", proxy::connect_udp(fixture::loopback_policy()));

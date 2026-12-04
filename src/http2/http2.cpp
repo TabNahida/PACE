@@ -2044,7 +2044,7 @@ task<void> serve_impl(
     {
         if constexpr (std::same_as<Stream, tcp::stream>)
         {
-            if (net::proxy_policy::pending(transport))
+            if (detail::proxy_policy::pending(transport))
             {
                 co_await transport.prepare_proxy_header();
             }

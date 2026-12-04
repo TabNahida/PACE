@@ -742,7 +742,7 @@ task<bool> stream::perform_handshake(
             {
                 throw std::invalid_argument("TLS server handshake does not take a peer or SNI name");
             }
-            if (current.socket && net::proxy_policy::pending(*current.socket))
+            if (current.socket && detail::proxy_policy::pending(*current.socket))
             {
                 co_await current.socket->prepare_proxy_header();
             }
@@ -1170,14 +1170,15 @@ std::vector<std::byte> exchange(
     std::string expected_name,
     std::span<const std::byte> request,
     std::size_t reply_size,
+    blocking_options wait,
     client_options options
 )
 {
-    auto budget = net::take_blocking_budget(options);
+    net::require_fresh_context(options);
     return blocking_call(
         [&]
         { return async_exchange(std::move(peer), std::move(expected_name), request, reply_size, std::move(options)); },
-        std::move(budget)
+        std::move(wait)
     );
 }
 

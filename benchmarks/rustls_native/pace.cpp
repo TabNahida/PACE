@@ -76,7 +76,7 @@ unsigned u16(const std::vector<std::byte>& b, std::size_t i)
     return (octet(b, i) << 8) | octet(b, i + 1);
 }
 
-void check_server_hello(const std::vector<std::byte>& flight, crypto::group group)
+void check_server_hello(const std::vector<std::byte>& flight, crypto::named_group group)
 {
     require(octet(flight, 0) == 22 && octet(flight, 5) == 2);
     std::size_t p = 44 + octet(flight, 43);
@@ -108,10 +108,10 @@ struct pair_config
 
     std::string name;
 
-    explicit pair_config(crypto::group group, std::string peer = "localhost")
+    explicit pair_config(crypto::named_group group, std::string peer = "localhost")
         : name(std::move(peer))
     {
-        auto roots = std::make_shared<crypto::trust_store>(false);
+        auto roots = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none);
         roots->add_root(
             crypto::certificates_from_pem(pem(name == "localhost" ? "tests/certs/ca.pem" : "tests/certs/sni-ca.pem"))
                 .front()
@@ -176,7 +176,7 @@ int main(int argc, char** argv)
     tls::benchmark_ech_aead = grease == "off" ? 0 : (grease == "aes" ? 1 : 3);
     auto count = std::stoi(argv[3]);
     require(count > 0);
-    auto selected = group == "x" ? crypto::group::x25519 : crypto::group::x25519_mlkem768;
+    auto selected = group == "x" ? crypto::named_group::x25519 : crypto::named_group::x25519_mlkem768;
     pair_config pair(selected);
     std::optional<pair_config> alternate;
     if (argc == 5)

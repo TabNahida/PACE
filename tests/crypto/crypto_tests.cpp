@@ -2,7 +2,7 @@
 #include <pace/crypto/ed25519.hpp>
 #include <pace/crypto/hpke.hpp>
 #include <pace/crypto/key_exchange.hpp>
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include "crypto/hex.hpp"
 #include "crypto/ike_vectors.hpp"
 #include "crypto/provider_access.hpp"
@@ -96,7 +96,7 @@ TEST_CASE("HKDF derives RFC 5869 and Wycheproof SHA-384 secrets")
     CHECK(
         std::ranges::equal(hkdf_expand(hash::sha384, sha384, {}, 20), hex("3f8b0e4a7b2bff01a26a18f1e07c0218897a324e"))
     );
-    CHECK_THROWS_AS(hkdf_expand(hash::sha256, prk, {}, 8161), std::length_error);
+    CHECK_THROWS_AS((void)hkdf_expand(hash::sha256, prk, {}, 8161), std::length_error);
 }
 
 TEST_CASE("RFC 9001 initial key and AES and ChaCha header protection masks")
@@ -231,13 +231,13 @@ TEST_CASE("TLS 1.2 and 1.3 traffic epochs authenticate record boundaries, conten
 TEST_CASE("TLS key shares use uncompressed EC points and ML-KEM followed by X25519")
 {
     using namespace pace::crypto;
-    for (auto curve : {group::x25519, group::p256, group::p384, group::x25519_mlkem768})
+    for (auto curve : {named_group::x25519, named_group::p256, named_group::p384, named_group::x25519_mlkem768})
     {
         CAPTURE(static_cast<unsigned>(curve));
         key_exchange client(curve);
         auto offer = client.offer();
         auto server = key_exchange::accept(curve, offer);
-        if (curve == group::x25519_mlkem768)
+        if (curve == named_group::x25519_mlkem768)
         {
             CHECK(offer.size() == 1216);
             CHECK(server.share.size() == 1120);
@@ -245,11 +245,11 @@ TEST_CASE("TLS key shares use uncompressed EC points and ML-KEM followed by X255
         }
         CHECK(client.finish(server.share) == server.secret);
         offer.pop_back();
-        CHECK_THROWS(key_exchange::accept(curve, offer));
+        CHECK_THROWS((void)key_exchange::accept(curve, offer));
         server.share.pop_back();
-        CHECK_THROWS(client.finish(server.share));
+        CHECK_THROWS((void)client.finish(server.share));
     }
-    CHECK_THROWS(key_exchange::accept(group::x25519, buffer(32)));
+    CHECK_THROWS((void)key_exchange::accept(named_group::x25519, buffer(32)));
 }
 
 // Applications reach a TLS client's ephemeral keys only through tls::client_hello_builder.
@@ -260,20 +260,20 @@ static_assert(!exposes_private_key<pace::crypto::key_exchange>);
 TEST_CASE("a TLS key share exports the classical private key that produced its offer")
 {
     using namespace pace::crypto;
-    for (auto curve : {group::x25519, group::x25519_mlkem768, group::p256, group::p384})
+    for (auto curve : {named_group::x25519, named_group::x25519_mlkem768, named_group::p256, named_group::p384})
     {
         CAPTURE(static_cast<unsigned>(curve));
         key_exchange client(curve);
         const auto offer = client.offer();
-        const auto local = detail::provider_access::ephemeral_private_key(client);
-        if (curve == group::x25519 || curve == group::x25519_mlkem768)
+        const auto local = provider_access::ephemeral_private_key(client);
+        if (curve == named_group::x25519 || curve == named_group::x25519_mlkem768)
         {
             REQUIRE(local.size() == 32);
             const auto derived = x25519_public(std::span<const std::byte, 32>(local.data(), 32));
             CHECK(std::equal(derived.begin(), derived.end(), offer.end() - 32));
             continue;
         }
-        CHECK(local.size() == (curve == group::p256 ? 32 : 48));
+        CHECK(local.size() == (curve == named_group::p256 ? 32 : 48));
         const auto server = key_exchange::accept(curve, offer);
         CHECK(detail::ecdh_with_private_key(curve, local, server.share) == server.secret);
     }
@@ -288,7 +288,7 @@ TEST_CASE("HPKE base recipient opens the first two RFC 9180 A.1.1 messages")
     auto reader = hpke::recipient(cipher::aes_128_gcm, std::span(sk).first<32>(), enc, info);
     auto expected = hex("4265617574792069732074727574682c20747275746820626561757479");
     auto ct = hex("f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a");
-    CHECK_THROWS(static_cast<void>(reader.open({}, ct)));
+    CHECK_FALSE(reader.open({}, ct)); // A failed open consumes no sequence number.
     CHECK(reader.open(hex("436f756e742d30"), ct) == expected);
     CHECK(
         reader.open(
@@ -321,22 +321,25 @@ TEST_CASE("X.509 chain, host, IP, signature, key matching and OCSP validation")
     auto key_bytes = bytes(reinterpret_cast<const std::byte*>(key.data()), key.size());
     credentials server(chain, key_bytes);
     auto message = hex("abcd1234");
-    auto sig = server.sign(signature::ecdsa_p256_sha256, message);
-    CHECK(verify_signature(chain.front(), signature::ecdsa_p256_sha256, message, sig));
-    credentials delegated(chain, [&server](signature scheme, bytes input) { return server.sign(scheme, input); });
+    auto sig = server.sign(signature_scheme::ecdsa_p256_sha256, message);
+    CHECK(verify_signature(chain.front(), signature_scheme::ecdsa_p256_sha256, message, sig));
+    credentials delegated(
+        chain,
+        [&server](signature_scheme scheme, bytes input) { return server.sign(scheme, input); }
+    );
     CHECK(verify_signature(
         chain.front(),
-        signature::ecdsa_p256_sha256,
+        signature_scheme::ecdsa_p256_sha256,
         message,
-        delegated.sign(signature::ecdsa_p256_sha256, message)
+        delegated.sign(signature_scheme::ecdsa_p256_sha256, message)
     ));
-    credentials broken(chain, [](signature, bytes) { return pace::test::bytes_of(1); });
-    CHECK_THROWS(broken.sign(signature::ecdsa_p256_sha256, message));
+    credentials broken(chain, [](signature_scheme, bytes) { return pace::test::bytes_of(1); });
+    CHECK_THROWS((void)broken.sign(signature_scheme::ecdsa_p256_sha256, message));
     sig.back() ^= std::byte{1};
-    CHECK_FALSE(verify_signature(chain.front(), signature::ecdsa_p256_sha256, message, sig));
-    CHECK_FALSE(server.supports(signature::ecdsa_p384_sha384));
+    CHECK_FALSE(verify_signature(chain.front(), signature_scheme::ecdsa_p256_sha256, message, sig));
+    CHECK_FALSE(server.supports(signature_scheme::ecdsa_p384_sha384));
     CHECK_THROWS(credentials(certificates_from_pem(read("a.example.pem")), key_bytes));
-    trust_store trust(false);
+    trust_store trust(trust_roots::none);
     CHECK_THROWS(trust.verify_server(chain, "localhost"));
     auto extended = trust.with_roots(certificates_from_pem(read("ca.pem")));
     CHECK_NOTHROW(extended->verify_server(chain, "localhost"));
@@ -482,7 +485,7 @@ TEST_CASE("Platform trust evaluation anchors chains its added roots do not, and 
     auto bytes_of = [&](const char* name) { return pace::test::owned(read(name)); };
     const auto chain = certificates_from_pem(read("localhost-chain.pem"));
     // The test CA is no platform anchor, so the Security framework rejects the chain.
-    const auto platform = detail::provider_access::platform_trust_store();
+    const auto platform = provider_access::platform_trust_store();
     try
     {
         platform->verify_server(chain, "localhost");
@@ -504,7 +507,7 @@ TEST_CASE("Platform trust evaluation anchors chains its added roots do not, and 
 
     // A chain the platform anchors: PACE checks the name, the path's key strength and the OCSP staple.
     const auto platform_chain = certificates_from_pem(read("platform-localhost-chain.pem"));
-    const auto anchored = detail::provider_access::platform_trust_store(certificates_from_pem(read("platform-ca.pem")));
+    const auto anchored = provider_access::platform_trust_store(certificates_from_pem(read("platform-ca.pem")));
     CHECK_NOTHROW(anchored->verify_server(platform_chain, "localhost"));
     CHECK_NOTHROW(anchored->verify_server(platform_chain, "127.0.0.1"));
     CHECK_NOTHROW(anchored->verify_server(platform_chain, "localhost", bytes_of("platform-ocsp-good.der")));
@@ -565,7 +568,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             }
             else
             {
-                CHECK_THROWS(x25519_shared(std::span(secret).first<32>(), peer));
+                CHECK_THROWS((void)x25519_shared(std::span(secret).first<32>(), peer));
             }
         }
         else if (kind == "ecdh256" || kind == "ecdh384")
@@ -573,7 +576,7 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             auto secret = field();
             auto peer = field();
             auto shared = field();
-            const auto curve = kind == "ecdh256" ? group::p256 : group::p384;
+            const auto curve = kind == "ecdh256" ? named_group::p256 : named_group::p384;
             const auto ike_curve = kind == "ecdh256" ? ike_group::ecp256 : ike_group::ecp384;
             const auto ike_point = bytes(peer).subspan(1);
             if (valid)
@@ -623,21 +626,21 @@ TEST_CASE("Wycheproof X25519, ECDH, signatures, HMAC and HKDF")
             }
             else
             {
-                CHECK_THROWS(hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size));
+                CHECK_THROWS((void)hkdf_expand(algorithm, hkdf_extract(algorithm, salt, input), info, size));
             }
         }
         else
         {
             auto message = field();
             auto proof = field();
-            const auto scheme = kind == "ecdsa256"   ? signature::ecdsa_p256_sha256
-                                : kind == "ecdsa384" ? signature::ecdsa_p384_sha384
-                                : kind == "ed25519"  ? signature::ed25519
-                                : kind == "pss2048"  ? signature::rsa_pss_rsae_sha256
-                                : kind == "pkcs2048" ? signature::rsa_pkcs1_sha256
+            const auto scheme = kind == "ecdsa256"   ? signature_scheme::ecdsa_p256_sha256
+                                : kind == "ecdsa384" ? signature_scheme::ecdsa_p384_sha384
+                                : kind == "ed25519"  ? signature_scheme::ed25519
+                                : kind == "pss2048"  ? signature_scheme::rsa_pss_rsae_sha256
+                                : kind == "pkcs2048" ? signature_scheme::rsa_pkcs1_sha256
                                                      : throw std::invalid_argument("unknown Wycheproof kind " + kind);
             CHECK(detail::verify_spki_signature(spki, scheme, message, proof) == valid);
-            if (scheme == signature::ed25519)
+            if (scheme == signature_scheme::ed25519)
             {
                 REQUIRE(spki.size() == 44);
                 CHECK(ed25519_verify(bytes(spki).last<32>(), message, proof) == valid);
@@ -720,7 +723,7 @@ TEST_CASE("OCSP staples accept a good status and reject revoked or unrelated res
     auto bytes_of = [&](const char* name) { return pace::test::owned(read(name)); };
     auto chain = certificates_from_pem(read("ocsp-localhost-chain.pem"));
     REQUIRE(chain.size() == 2);
-    trust_store trust(false);
+    trust_store trust(trust_roots::none);
     trust.add_root(certificates_from_pem(read("ocsp-ca.pem")).front());
     CHECK_NOTHROW(trust.verify_server(chain, "localhost"));
     CHECK_NOTHROW(trust.verify_server(chain, "localhost", bytes_of("ocsp-good.der")));
@@ -741,13 +744,13 @@ TEST_CASE("an encrypted PEM private key loads with its password only")
     const auto key = read("localhost-key-encrypted.pem");
     const buffer encrypted = pace::test::owned(key);
     credentials unlocked(chain, encrypted, "pace-test-password");
-    CHECK(unlocked.supports(signature::ecdsa_p256_sha256));
+    CHECK(unlocked.supports(signature_scheme::ecdsa_p256_sha256));
     const auto message = pace::test::bytes_of(1, 2, 3);
     CHECK(verify_signature(
         chain.front(),
-        signature::ecdsa_p256_sha256,
+        signature_scheme::ecdsa_p256_sha256,
         message,
-        unlocked.sign(signature::ecdsa_p256_sha256, message)
+        unlocked.sign(signature_scheme::ecdsa_p256_sha256, message)
     ));
     CHECK_THROWS(credentials(chain, encrypted, "wrong password"));
     CHECK_THROWS(credentials(chain, encrypted));

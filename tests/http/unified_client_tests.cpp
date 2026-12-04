@@ -1389,7 +1389,8 @@ TEST_CASE("HTTP/3 upgrade inherits the TCP application's root store")
                 const auto h3 = pace::http::make_handler([] { return pace::http::text("alternative"); });
                 pace::http::pool_options options;
                 options.tls_config.emplace();
-                options.tls_config->trust = std::make_shared<pace::crypto::trust_store>(false);
+                options.tls_config->trust =
+                    std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
                 pace::tls::load_verify_file(*options.tls_config, (pace::test::certificates() / "ca.pem").string());
                 pace::http::client client(io, std::move(options));
                 co_await pace::with_task_group(
@@ -1717,7 +1718,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             const auto configs = pace::tls::ech_config_list(native.decryption_keys);
             ech = std::string(pace::as_string_view(configs));
             const pace::tls::config security = native;
-            auto trust = std::make_shared<pace::crypto::trust_store>(false);
+            auto trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
             trust->add_root(pace::crypto::certificates_from_pem(load("sni-ca.pem")).front());
             options.http3_tls.emplace().trust = std::move(trust);
 #else

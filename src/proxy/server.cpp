@@ -422,7 +422,7 @@ task<void> serve_connection(
             co_return;
         }
     }
-    if (net::proxy_policy::pending(socket))
+    if (detail::proxy_policy::pending(socket))
     {
         co_await socket.prepare_proxy_header();
     }
@@ -666,7 +666,8 @@ task<void> serve_shared_listener(
                 if (active < options.max_connections)
                 {
                     ++active;
-                    const auto accepted = port ? net::proxy_policy::accept_deadline(socket, port->timeout) : deadline{};
+                    const auto accepted =
+                        port ? detail::proxy_policy::accept_deadline(socket, port->timeout) : deadline{};
                     spawn_proxy_session(group, session, std::move(socket), accepted);
                 }
             }

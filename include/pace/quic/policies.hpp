@@ -1,6 +1,6 @@
 #pragma once
 #ifdef PACE_HAS_QUIC
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include <pace/net/udp.hpp>
 #include <pace/quic/congestion.hpp>
 #include <pace/quic/qlog.hpp>
@@ -232,7 +232,7 @@ struct socket_binding
         udp::endpoint,
         bool,
         const udp::packet_info*,
-        udp::send_check
+        udp::send_access::check
     );
     bool (*encode)(void*, std::vector<std::byte>&);
     bool (*decode)(void*, std::vector<std::byte>&);

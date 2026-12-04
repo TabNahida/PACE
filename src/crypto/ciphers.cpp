@@ -1,4 +1,4 @@
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 #include "crypto/bytes.hpp"
 #include "crypto/cleanse.hpp"
 #include "crypto/openssl.hpp"
@@ -110,7 +110,7 @@ struct aes_block::implementation
     cipher_ptr ctx;
 };
 
-aes_block::aes_block(bytes key, direction mode)
+aes_block::aes_block(direction mode, bytes key)
     : impl_(
           std::make_unique<implementation>(
               aes_context(key, mode, EVP_aes_128_ecb(), EVP_aes_192_ecb(), EVP_aes_256_ecb())
@@ -139,7 +139,7 @@ struct aes_cbc::implementation
     cipher_ptr ctx;
 };
 
-aes_cbc::aes_cbc(bytes key, direction mode)
+aes_cbc::aes_cbc(direction mode, bytes key)
     : impl_(
           std::make_unique<implementation>(
               aes_context(key, mode, EVP_aes_128_cbc(), EVP_aes_192_cbc(), EVP_aes_256_cbc())
@@ -172,7 +172,7 @@ struct legacy::aes_cfb128::implementation
     cipher_ptr ctx;
 };
 
-legacy::aes_cfb128::aes_cfb128(bytes key, direction mode, std::span<const std::byte, 16> iv)
+legacy::aes_cfb128::aes_cfb128(direction mode, bytes key, std::span<const std::byte, 16> iv)
     : impl_(
           std::make_unique<implementation>(
               aes_context(key, mode, EVP_aes_128_cfb128(), nullptr, EVP_aes_256_cfb128(), iv.data())

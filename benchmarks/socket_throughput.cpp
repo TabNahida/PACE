@@ -45,7 +45,7 @@ task<void> receive_udp(udp::socket& receiver, std::string_view mode)
             const auto count = co_await receiver.receive_batch(remaining);
             for (const auto& packet : remaining.first(count))
             {
-                require(packet.result.size == packet_size && !packet.result.truncated, "invalid batched datagram");
+                require(packet.received.size == packet_size && !packet.received.truncated, "invalid batched datagram");
             }
             received += count;
         }
@@ -66,7 +66,7 @@ task<void> receive_udp(udp::socket& receiver, std::string_view mode)
 
 task<double> udp_throughput(io_context& io, std::string_view mode, std::size_t iterations)
 {
-    auto sender = udp::open({.context = &io});
+    auto sender = udp::open(io);
     auto receiver = udp::bind(io, {"127.0.0.1", 0}, {.coalesce = mode == "udp-offload"});
     const auto peer = receiver.local_endpoint();
     std::array<std::byte, packet_size * packets_per_batch> payload{};

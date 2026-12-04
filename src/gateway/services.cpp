@@ -35,6 +35,12 @@ namespace pace::http
 {
 namespace
 {
+// Gateway options still spell "no limit" as zero; relay_options uses an empty optional.
+std::optional<std::chrono::milliseconds> relay_limit(std::chrono::milliseconds value)
+{
+    return value.count() > 0 ? std::optional(value) : std::nullopt;
+}
+
 using clock_type = std::chrono::steady_clock;
 
 std::string lower(std::string_view s)
@@ -1568,7 +1574,7 @@ struct reverse_proxy::implementation
     )
     {
         raw_connection raw(transport, pending);
-        (void)co_await pace::relay(downstream, raw, {.idle_timeout = idle_timeout, .splice = true});
+        (void)co_await pace::relay(downstream, raw, {.idle_timeout = relay_limit(idle_timeout), .splice = true});
     }
 
     task<upgrade_result> exchange_upgrade(
@@ -1955,7 +1961,8 @@ struct reverse_proxy::implementation
                 active.establish();
                 const auto tunnel_expires =
                     options.tunnel_timeout.count() ? deadline::after(options.tunnel_timeout) : deadline{};
-                auto relay = pace::relay(downstream, *upstream, {.idle_timeout = options.tunnel_idle_timeout});
+                auto relay =
+                    pace::relay(downstream, *upstream, {.idle_timeout = relay_limit(options.tunnel_idle_timeout)});
                 (void)co_await with_deadline(tunnel_expires, std::move(relay));
                 co_return response{};
             }

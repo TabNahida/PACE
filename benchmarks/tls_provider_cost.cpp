@@ -48,16 +48,16 @@ int main()
     auto key = pem("localhost-key.pem");
     auto chain = certificates_from_pem(pem("localhost.pem"));
     credentials identity(chain, {reinterpret_cast<const std::byte*>(key.data()), key.size()});
-    trust_store roots(false);
+    trust_store roots(trust_roots::none);
     roots.add_root(certificates_from_pem(pem("ca.pem")).front());
     const buffer message(64, std::byte{42});
-    constexpr auto scheme = signature::ecdsa_p256_sha256;
+    constexpr auto scheme = signature_scheme::ecdsa_p256_sha256;
     auto proof = identity.sign(scheme, message);
     std::cout << std::fixed << std::setprecision(3);
-    for (auto group_id : {group::x25519, group::x25519_mlkem768})
+    for (auto group_id : {named_group::x25519, named_group::x25519_mlkem768})
     {
         measure(
-            group_id == group::x25519 ? "x25519_exchange" : "hybrid_exchange",
+            group_id == named_group::x25519 ? "x25519_exchange" : "hybrid_exchange",
             3000,
             [&]
             {

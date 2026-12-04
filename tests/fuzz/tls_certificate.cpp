@@ -19,7 +19,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         if (!chain.empty() && !delegation.empty())
         {
             constexpr std::array<std::uint16_t, 2> schemes{0x0403, 0x0804};
-            constexpr std::array supported{signature::ecdsa_p256_sha256, signature::rsa_pss_rsae_sha256};
+            constexpr std::array supported{signature_scheme::ecdsa_p256_sha256, signature_scheme::rsa_pss_rsae_sha256};
             auto leaf = pace::tls::parse_peer_leaf(chain);
             (void)pace::tls::verify_delegated_credential(
                 delegation,
@@ -33,7 +33,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         }
         if (!chain.empty())
         {
-            trust_store roots(false);
+            trust_store roots(trust_roots::none);
             roots.verify_server(chain, "localhost", staple);
         }
     }
@@ -45,7 +45,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     try
     {
-        trust_store trust(false);
+        trust_store trust(trust_roots::none);
         const auto* bytes = reinterpret_cast<const std::byte*>(data);
         trust.verify_server({std::vector<std::byte>(bytes, bytes + size)}, "localhost");
     }

@@ -654,7 +654,7 @@ pace::tls::config sni_configuration(
 
 pace::tls::config application_trust(const std::filesystem::path& fixtures)
 {
-    pace::tls::config client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::config client{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     // Both roots come from owned memory, never OpenSSL's defaults or a temp file.
     auto pem = read_file(fixtures / "sni-ca.pem") + read_file(fixtures / "ca.pem");
     pace::tls::load_verify_pem(client, pem);
@@ -903,9 +903,10 @@ void sni_and_application_trust(const std::filesystem::path& fixtures, bool start
         starttls
     );
 
-    pace::tls::config untrusted{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::config untrusted{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     handshake_group(server, untrusted, {{"a.example", "", false}}, starttls);
-    untrusted = pace::tls::config{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    untrusted =
+        pace::tls::config{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     pace::tls::load_verify_pem(untrusted, read_file(fixtures / "ca.pem")); // Trust an unrelated CA only.
     handshake_group(server, untrusted, {{"a.example", "", false}}, starttls);
     handshake_group(server, client, {{"wrong.example", "", false}}, starttls);
@@ -929,7 +930,7 @@ void configuration_snapshot_and_atomicity(const std::filesystem::path& fixtures)
             (fixtures / "a.example-key.pem").string()
         );
     }
-    catch (const std::system_error&)
+    catch (const std::invalid_argument&)
     {
         rejected = true;
     }
@@ -977,7 +978,7 @@ void configuration_snapshot_and_atomicity(const std::filesystem::path& fixtures)
     // Valid A certificate survives the failed B/key change.
     handshake_group(server, client, {{"a.example", "a.example"}}, false);
 
-    pace::tls::config empty{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::config empty{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     for (const auto& pem :
          {std::string{},
           std::string(" "),
@@ -1131,7 +1132,7 @@ void client_verification_modes(const std::filesystem::path& fixtures)
     server.alpn = {"h2"};
     auto make_client = []
     {
-        config client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+        config client{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
         client.alpn = {"h2"};
         return client;
     };
@@ -1248,7 +1249,7 @@ client_hello_fixture fragmented_client_hello()
     pace::tls::config configuration;
     configuration.insecure_skip_verify = true;
     configuration.hybrid = false;
-    configuration.key_exchange_group = pace::crypto::group::x25519;
+    configuration.key_exchange_group = pace::crypto::named_group::x25519;
     configuration.alpn = {"h2", "http/1.1"};
     auto client = pace::tls::session::client(configuration, "Route.example");
     const auto record = client.start();
@@ -1488,7 +1489,7 @@ void client_hello_handoffs()
 struct transport_contexts
 {
     pace::tls::config server;
-    pace::tls::config client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::config client{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
 
     explicit transport_contexts(const std::filesystem::path& fixtures)
     {

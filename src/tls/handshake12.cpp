@@ -49,22 +49,23 @@ constexpr std::array suites12{
     suite12{0xcca9, cipher::chacha20_poly1305, false},
     suite12{0xcca8, cipher::chacha20_poly1305, true}
 };
-constexpr std::array groups12{group::x25519, group::p256, group::p384};
+constexpr std::array groups12{named_group::x25519, named_group::p256, named_group::p384};
 constexpr std::array sigs12{
-    signature::ecdsa_p256_sha256,
-    signature::ecdsa_p384_sha384,
-    signature::ed25519,
-    signature::rsa_pss_rsae_sha256,
-    signature::rsa_pss_rsae_sha384,
-    signature::rsa_pss_pss_sha256,
-    signature::rsa_pss_pss_sha384,
-    signature::rsa_pkcs1_sha256,
-    signature::rsa_pkcs1_sha384
+    signature_scheme::ecdsa_p256_sha256,
+    signature_scheme::ecdsa_p384_sha384,
+    signature_scheme::ed25519,
+    signature_scheme::rsa_pss_rsae_sha256,
+    signature_scheme::rsa_pss_rsae_sha384,
+    signature_scheme::rsa_pss_pss_sha256,
+    signature_scheme::rsa_pss_pss_sha384,
+    signature_scheme::rsa_pkcs1_sha256,
+    signature_scheme::rsa_pkcs1_sha384
 };
 
-bool rsa_scheme(signature s)
+bool rsa_scheme(signature_scheme s)
 {
-    return s != signature::ecdsa_p256_sha256 && s != signature::ecdsa_p384_sha384 && s != signature::ed25519;
+    return s != signature_scheme::ecdsa_p256_sha256 && s != signature_scheme::ecdsa_p384_sha384
+           && s != signature_scheme::ed25519;
 }
 
 buffer clear_record(content_type type, bytes payload)
@@ -83,7 +84,7 @@ struct handshake12::implementation
     step state;
     std::array<std::byte, 32> client_random{}, server_random{};
     const suite12* suite{};
-    signature scheme = signature::ecdsa_p256_sha256; // Chosen during negotiation.
+    signature_scheme scheme = signature_scheme::ecdsa_p256_sha256; // Chosen during negotiation.
     std::optional<key_exchange> key;
     certificate_chain chain;
     resumable_authentication authentication;
@@ -502,7 +503,7 @@ struct handshake12::implementation
         // NOLINTNEXTLINE(readability-qualified-auto)
         auto g = std::ranges::find_if(
             groups12,
-            [&](group value)
+            [&](named_group value)
             {
                 return (!configuration.key_exchange_group || value == *configuration.key_exchange_group)
                        && (supported.empty() || contains(supported, static_cast<std::uint16_t>(value)));
@@ -534,13 +535,14 @@ struct handshake12::implementation
             // NOLINTNEXTLINE(readability-qualified-auto)
             auto selected = std::ranges::find_if(
                 sigs12,
-                [&](signature s)
+                [&](signature_scheme s)
                 {
-                    bool certificate_group = supported.empty()
-                                             || ((s != signature::ecdsa_p256_sha256
-                                                  || contains(supported, static_cast<std::uint16_t>(group::p256)))
-                                                 && (s != signature::ecdsa_p384_sha384
-                                                     || contains(supported, static_cast<std::uint16_t>(group::p384))));
+                    bool certificate_group =
+                        supported.empty()
+                        || ((s != signature_scheme::ecdsa_p256_sha256
+                             || contains(supported, static_cast<std::uint16_t>(named_group::p256)))
+                            && (s != signature_scheme::ecdsa_p384_sha384
+                                || contains(supported, static_cast<std::uint16_t>(named_group::p384))));
                     return certificate_group && rsa_scheme(s) == candidate.rsa
                            && contains(algorithms, static_cast<std::uint16_t>(s))
                            && configuration.identity->supports(s);
@@ -861,11 +863,7 @@ struct handshake12::implementation
         {
             body.clear();
             integer(body, 2, static_cast<std::uint16_t>(selected->scheme));
-            vector(
-                body,
-                2,
-                crypto::detail::provider_access::sign(*selected->identity, selected->scheme, transcript, true)
-            );
+            vector(body, 2, crypto::provider_access::sign(*selected->identity, selected->scheme, transcript, true));
             emit(out, 15, body);
         }
         finish_flight(out);
@@ -878,7 +876,7 @@ struct handshake12::implementation
         {
             reject("TLS requires a named ECDHE group");
         }
-        auto g = static_cast<group>(in.integer(2));
+        auto g = static_cast<named_group>(in.integer(2));
         if (!contains(offered_groups, static_cast<std::uint16_t>(g)))
         {
             reject("unoffered TLS group", wire::alert_description::illegal_parameter);
@@ -889,18 +887,18 @@ struct handshake12::implementation
         }
         auto share = in.vector(1);
         auto params = body.first(body.size() - in.remaining());
-        auto sig = static_cast<signature>(in.integer(2));
+        auto sig = static_cast<signature_scheme>(in.integer(2));
         auto proof = in.vector(2);
         in.end();
         // PACE's own ClientHello lists its TLS 1.3 schemes; a TLS 1.2 server may sign with any scheme PACE
         // verifies, as before templates. A template's list is what a browser would enforce.
         if (configuration.fingerprint && !contains(offered_signatures, static_cast<std::uint16_t>(sig)))
         {
-            reject("unoffered TLS 1.2 signature scheme", wire::alert_description::illegal_parameter);
+            reject("unoffered TLS 1.2 signature_scheme scheme", wire::alert_description::illegal_parameter);
         }
         if (!contains(sigs12, sig))
         {
-            reject("unsupported TLS 1.2 signature scheme", wire::alert_description::handshake_failure);
+            reject("unsupported TLS 1.2 signature_scheme scheme", wire::alert_description::handshake_failure);
         }
         if (rsa_scheme(sig) != suite->rsa
             || !crypto::detail::verify_handshake_signature(peer_leaf.get(), sig, signed_params(params), proof, true))
@@ -960,17 +958,11 @@ struct handshake12::implementation
         }
         if (state == step::client_certificate_verify && type == 15)
         {
-            auto signature_scheme = static_cast<signature>(in.integer(2));
+            auto scheme = static_cast<signature_scheme>(in.integer(2));
             auto proof = in.vector(2);
             in.end();
-            if (!contains(sigs12, signature_scheme)
-                || !crypto::detail::verify_handshake_signature(
-                    peer_leaf.get(),
-                    signature_scheme,
-                    transcript,
-                    proof,
-                    true
-                ))
+            if (!contains(sigs12, scheme)
+                || !crypto::detail::verify_handshake_signature(peer_leaf.get(), scheme, transcript, proof, true))
             {
                 reject("invalid TLS 1.2 CertificateVerify", wire::alert_description::decrypt_error);
             }

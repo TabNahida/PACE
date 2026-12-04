@@ -1,4 +1,4 @@
-<!-- source-hash: 2003b59faf9b -->
+<!-- source-hash: 423f42aed27a -->
 # 网络（`pace/net.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -19,8 +19,15 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 | `<pace/net/ip.hpp>` | `pace::address_family` | 本页 |
 | `<pace/net/buffer.hpp>` | `pace::as_bytes`、`pace::as_writable_bytes`、`pace::as_string_view` | 本页 |
 | `<pace/net/stream_io.hpp>` | `pace::byte_stream`；面向字节流的 `pace::write`、`pace::read_exact` | 本页 |
-| `<pace/net/tcp.hpp>` | `pace::tcp`：`endpoint`、`stream`、`listener`、`connect`、`listen`、`exchange` | [TCP](tcp.zh.md) |
-| `<pace/net/udp.hpp>` | `pace::udp`：`endpoint`、`socket`、`datagram`、`packet`、`open`、`bind`、`exchange`、`send` | [UDP](udp.zh.md) |
+| `<pace/net/socket_options.hpp>` | `pace::socket_options`，TCP 与 UDP 共用的原生选项 | 本页 |
+| `<pace/net/client_options.hpp>` | `pace::client_options`、`pace::tcp::connect_options` | 本页 |
+| `<pace/net/relay.hpp>` | `pace::relay`、`relay_options`、`relay_result`、`relay_direction`、`relay_observer` | 本页 |
+| `<pace/net/tcp.hpp>` | `pace::tcp`：`endpoint`、`stream`、`listener`、`listen_options`、`proxy_protocol_options`、`connect`、`listen`、`exchange` | [TCP](tcp.zh.md) |
+| `<pace/net/udp.hpp>` | `pace::udp`：`endpoint`、`socket`、`bind_options`、`packet_info`、`datagram`、`packet`、`outgoing_datagram`、`incoming_datagram`、`open`、`bind`、`exchange`、`send` | [UDP](udp.zh.md) |
+| `<pace/net/proxy_protocol.hpp>` | `pace::proxy_protocol`：`header`、`tlv`、`parsed_header`、`version`、`parse`、`encode`、`forward` | [TCP](tcp.zh.md#proxy-协议) |
+
+接受 `proxy::connect_options` 的代理版 `tcp::connect` 与 `tls::connect` 重载由
+[`<pace/proxy.hpp>`](../proxy/README.zh.md) 声明，`<pace/net.hpp>` 不包含它们。
 
 `pace_net` 依赖 `pace_runtime`，除 C++ 标准库和操作系统的套接字 API 之外没有其他依赖。启用 `modules = true` 时，
 `import pace.net;` 导出这些页面中的名字；`io_context`、`task`、`run` 还需要 `import pace.runtime;`，或者直接用
@@ -40,11 +47,95 @@ net 模块在 PACE 反应器之上提供非阻塞的 TCP 与 UDP 套接字、TCP
 
 ## 客户端选项
 
-TCP、UDP、TLS 客户端辅助函数共用 `<pace/net/client_options.hpp>` 中的 `pace::client_options`。例如 `udp::async_exchange(peer, request, {.context = &io, .timeout = 2s, .max_reply_size = 512})`。
+```cpp
+// <pace/net/client_options.hpp>
+namespace pace
+{
+namespace tcp
+{
+struct connect_options
+{
+    socket_options socket{};
+    std::function<void(native_socket_type)> pre_connect{};
+};
+}
 
-- 协程在开始执行时读取运行中的 context；显式的 `context` 必须匹配。阻塞入口拥有新建的 context，传入非空 `context` 会抛出 `std::invalid_argument`。
-- `timeout` 必须为正数。协程默认继承外层期限，阻塞调用默认 30 秒。相对超时、绝对 `deadline` 和外层期限中最早者生效；`cancellation` 可取消整个操作。
-- `max_reply_size` 限制应答分配。TCP/TLS 默认 1 MiB，UDP 默认 65536 字节。`tls` 指向借用的 TLS 配置。`transport` 将套接字设置和只移动的 TCP 连接钩子传给 TCP/TLS。具名选项通过 `std::move(options)` 交给一次调用。
+struct client_options
+{
+    io_context* context = nullptr;
+    std::optional<std::size_t> max_reply_size{};
+    const tls::config* tls = nullptr;
+    tcp::connect_options transport{};
+};
+}
+```
+
+TCP、UDP、TLS 客户端辅助函数（`tcp::connect`、`tcp::exchange`、`udp::exchange`、`udp::send`、`tls::connect`、
+`tls::exchange`）接受 `pace::client_options`。两个结构体都可以复制，因此同一个具名选项对象可用于多次调用。
+
+- `context`：协程在开始执行时读取运行中的 context，显式的 `context` 必须与之相同（否则抛出 `std::logic_error`）。
+  阻塞入口拥有新建的 context，传入非空 `context` 会抛出 `std::invalid_argument`。
+- `max_reply_size` 限制交换应答的分配。TCP/TLS 默认 1 MiB，UDP 默认 65536 字节。
+- `tls` 指向借用的 TLS 配置，必须比调用活得更久；为空时使用经过验证的系统信任。
+- `transport` 为 TCP 与 TLS 提供原生套接字设置和 `pre_connect` 钩子。钩子在选定地址族之后、原生 connect 之前，
+  以借用的原生句柄同步运行；抛出异常会中止这次尝试。复制选项时也会复制其中的可调用对象。
+
+时间预算不属于 `client_options`。协程形式继承它所在的操作边界，因此期限和取消由调用方提供：
+
+```cpp
+auto reply = co_await pace::with_deadline(
+    pace::deadline::after(2s),
+    pace::udp::async_exchange(peer, pace::as_bytes("query"), {.max_reply_size = 512})
+);
+```
+
+阻塞形式（`tcp::exchange`、`udp::exchange`、`udp::send`、`tls::exchange`）在 `client_options` 之前接受
+[`blocking_options`](../runtime/run.zh.md#blocking_options)：默认总预算 30 秒，另有取消令牌和绝对期限，例如
+`pace::tcp::exchange(peer, request, 4, {.timeout = 5s})`。超时报告 `std::errc::timed_out`；在运行 PACE 上下文的
+线程上调用阻塞形式会抛出 `std::logic_error`。
+
+## 套接字选项
+
+```cpp
+// <pace/net/socket_options.hpp>
+namespace pace
+{
+struct socket_options
+{
+    std::optional<unsigned> interface_index{};
+    std::optional<std::uint32_t> mark{};
+    std::optional<unsigned> routing_table{};
+    std::optional<bool> dont_fragment{};
+    bool transparent = false;
+    std::optional<bool> keepalive{};
+    std::optional<std::chrono::seconds> keepalive_idle{};
+    std::optional<std::chrono::seconds> keepalive_interval{};
+    std::optional<int> keepalive_count{};
+    std::optional<std::chrono::milliseconds> user_timeout{};
+    bool fast_open = false;
+};
+}
+```
+
+用于 TCP 监听器（`listen_options::socket`）、出站 TCP 与 TLS 连接（`connect_options::socket`）以及 UDP 套接字
+（`udp::bind_options::socket`）的原生选项。未设置的字段保留操作系统默认值。
+
+| 字段 | 原生选项 | 适用于 |
+|:--|:--|:--|
+| `interface_index` | 绑定网络接口（`IP_BOUND_IF`、`SO_BINDTODEVICE`、`IP_UNICAST_IF` 等）；零表示清除绑定 | TCP、UDP |
+| `mark` | Linux `SO_MARK`、FreeBSD `SO_USER_COOKIE` | TCP、UDP |
+| `routing_table` | FreeBSD `SO_SETFIB` | TCP、UDP |
+| `dont_fragment` | DF / 路径 MTU 发现；未设置时保留内核策略 | TCP、UDP |
+| `transparent` | Linux 非本地绑定的 `IP_TRANSPARENT` / `IPV6_TRANSPARENT`；UDP 套接字还会收到原始目的地址 | TCP、UDP |
+| `keepalive` | `SO_KEEPALIVE` | TCP |
+| `keepalive_idle` | 第一次探测前的空闲时间（`TCP_KEEPIDLE`，Apple 上为 `TCP_KEEPALIVE`） | TCP |
+| `keepalive_interval` | 两次探测的间隔（`TCP_KEEPINTVL`） | TCP |
+| `keepalive_count` | 断开连接前允许无应答的探测次数（`TCP_KEEPCNT`） | TCP |
+| `user_timeout` | Linux `TCP_USER_TIMEOUT` | TCP |
+| `fast_open` | 用于可重放数据的 TCP Fast Open；`tcp::exchange` 在握手中发送请求 | TCP |
+
+时长或 `keepalive_count` 不为正时抛出 `std::invalid_argument`；在 UDP 套接字上设置仅适用于 TCP 的字段同样如此。
+平台不支持的选项抛出 `std::system_error`，错误码为 `std::errc::operation_not_supported`；内核和权限错误原样传出。
 
 ## 概要
 
@@ -215,10 +306,10 @@ static_assert(pace::byte_stream<counting_stream>);
 // <pace/net/buffer.hpp>
 namespace pace
 {
-std::span<const std::byte> as_bytes(std::string_view text) noexcept;
-std::span<std::byte> as_writable_bytes(std::span<char> characters) noexcept;
-std::span<std::byte> as_writable_bytes(std::string& text) noexcept;
-std::string_view as_string_view(std::span<const std::byte> bytes) noexcept;
+[[nodiscard]] std::span<const std::byte> as_bytes(std::string_view text) noexcept;
+[[nodiscard]] std::span<std::byte> as_writable_bytes(std::span<char> characters) noexcept;
+[[nodiscard]] std::span<std::byte> as_writable_bytes(std::string& text) noexcept;
+[[nodiscard]] std::string_view as_string_view(std::span<const std::byte> bytes) noexcept;
 }
 ```
 
@@ -325,7 +416,40 @@ span 重载借用调用方的缓冲区。`<pace/net/buffer.hpp>` 的视图借用
 
 ## 双向转发
 
-`co_await pace::relay(a, b, options)` 在两个流共同的 context 上双向转发。TCP 流、QUIC 双向流和已完成握手的 TLS 流可以任意配对。转发期间，relay 独占 TLS 会话。自定义传输须允许一次读和一次写同时进行。收到 EOF 时，relay 向另一端发送 TCP FIN、QUIC FIN 或 TLS `close_notify`，对端仍可回传数据。两个方向均结束后返回字节数 `a_to_b` 和 `b_to_a`。运行中出错、取消或超时会关闭两端。
+```cpp
+// <pace/net/relay.hpp>
+namespace pace
+{
+struct relay_options
+{
+    std::optional<std::chrono::milliseconds> idle_timeout{};
+    std::optional<std::chrono::milliseconds> linger{};
+    bool splice = false;
+};
 
-`relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。两者默认为零，表示禁用。第四个参数可以是观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道在转发完已缓冲的数据后使用该路径，
+enum class relay_direction
+{
+    a_to_b,
+    b_to_a
+};
+
+template <class Observer>
+concept relay_observer = requires(Observer& observer, relay_direction direction, std::size_t bytes) {
+    { observer.before_write(direction, bytes) } -> std::same_as<task<void>>;
+};
+
+struct relay_result
+{
+    std::uint64_t a_to_b = 0;
+    std::uint64_t b_to_a = 0;
+};
+
+template <byte_stream A, byte_stream B, class Observer = /* none */>
+task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observer = {});
+}
+```
+
+`co_await pace::relay(a, b, options)` 在两个流共同的 context 上双向转发。TCP 流、QUIC 双向流和已完成握手的 TLS 流可以任意配对。转发期间，relay 独占 TLS 会话。自定义传输须允许一次读和一次写同时进行。收到 EOF 时，relay 向另一端发送 TCP FIN、QUIC FIN 或 TLS `close_notify`，对端仍可回传数据。两个方向均结束后返回字节数 `a_to_b` 和 `b_to_a`。运行中出错、取消或超时会关闭两端。流属于其他 context 时抛出 `std::logic_error`；同一个流传入两次时抛出 `std::invalid_argument`。
+
+`relay_options::idle_timeout` 限制无进展时间，`linger` 限制第一次 EOF 后等待反向结束的时间。默认不设置，表示不限制；设置的时长必须为正（否则抛出 `std::invalid_argument`）。到期时以 `std::errc::timed_out` 结束转发。默认没有观察者。第四个参数可以是满足 `relay_observer` 的观察者，其 `before_write(direction, size)` 返回 `task<void>`，可在写入前限速。在 Linux 上，两个普通 TCP 流可用 `.splice = true` 请求经管道转发。网关的明文 HTTP/1 升级隧道在转发完已缓冲的数据后使用该路径，
 SOCKS5 默认启用。涉及 TLS、带帧的流或观察者时走复制路径。遇到 TCP 紧急数据标记时，该方向切换为复制。

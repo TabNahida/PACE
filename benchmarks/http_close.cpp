@@ -258,7 +258,8 @@ double milliseconds(clock_type::time_point end, clock_type::time_point start)
 void run(const options& config)
 {
 #ifdef PACE_HAS_TLS
-    pace::tls::config server, client{.trust = std::make_shared<pace::crypto::trust_store>(false)};
+    pace::tls::config server,
+        client{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     if (config.transport == "tls")
     {
         pace::tls::use_certificate_chain(

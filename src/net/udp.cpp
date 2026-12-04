@@ -8,6 +8,7 @@
 #include "net/socket_address.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
+#include "net/tcp_options.hpp"
 #include "net/udp_batch.hpp"
 #include "net/udp_message.hpp"
 #include "runtime/reactor_signal.hpp"
@@ -292,11 +293,9 @@ void socket::bind(endpoint local, bind_options options)
         }
         ipv6_only_ = options.ipv6_only;
     }
-    if (options.interface_index)
-    {
-        net::bind_interface(fd_, family_, options.interface_index);
-    }
-    const auto policy = options.dont_fragment ? options.dont_fragment : dont_fragment_;
+    net::reject_tcp_only_options(options.socket);
+    net::apply_ip_options(fd_, family_, options.socket);
+    const auto policy = options.socket.dont_fragment ? options.socket.dont_fragment : dont_fragment_;
     if (policy)
     {
         set_dont_fragment(*policy);
@@ -305,7 +304,7 @@ void socket::bind(endpoint local, bind_options options)
     {
         enable_packet_info(fd_, family_);
     }
-    if (options.transparent)
+    if (options.socket.transparent)
     {
         enable_transparent_udp(fd_, family_);
     }
@@ -414,7 +413,7 @@ task<std::size_t> send_access::send(
     std::span<const std::byte> bytes,
     endpoint destination,
     const packet_info* info,
-    send_check check
+    send_access::check check
 )
 {
     return port.send_impl<false>(bytes, std::move(destination), info, check);
@@ -445,7 +444,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
     std::span<const std::byte> bytes,
     endpoint destination,
     const packet_info* info,
-    send_check check
+    send_access::check check
 )
 {
     if (auto error = net::socket_state(*context_, fd_, true))
@@ -498,7 +497,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         }
         if (!check.allowed())
         {
-            co_return send_check::rejected;
+            co_return send_access::check::rejected;
         }
         message.prepare(target, payload, bytes.size(), false);
         socket_io_result completion{.error = {}, .supported = false};
@@ -858,7 +857,7 @@ task<std::size_t> socket::receive_batch(std::span<incoming_datagram> messages)
         for (int i = 0; i < count; ++i)
         {
             const auto& header = native[i].msg_hdr;
-            messages[i].result = {
+            messages[i].received = {
                 native[i].msg_len,
                 net::socket_endpoint<endpoint>(senders[i].data(), header.msg_namelen),
                 (header.msg_flags & MSG_TRUNC) != 0
@@ -877,7 +876,7 @@ task<std::size_t> socket::receive_batch(std::span<incoming_datagram> messages)
             {
                 break;
             }
-            messages[count].result = {
+            messages[count].received = {
                 static_cast<std::size_t>(size),
                 net::socket_endpoint<endpoint>(sender.data(), sender.length),
                 truncated
@@ -971,9 +970,9 @@ std::size_t batch_access::try_receive(socket& port, std::span<batch_input> slots
         auto& peer = peers[index];
         auto& message = messages[index];
         message.header = headers[index].msg_hdr;
-        message.decode(peer, slot.result.truncated, &slot.info);
-        slot.result.size = headers[index].msg_len;
-        slot.result.sender = net::socket_endpoint<endpoint>(peer.data(), peer.length);
+        message.decode(peer, slot.received.truncated, &slot.info);
+        slot.received.size = headers[index].msg_len;
+        slot.received.sender = net::socket_endpoint<endpoint>(peer.data(), peer.length);
     }
     return count > 0 ? static_cast<std::size_t>(count) : 0;
 }
@@ -1110,35 +1109,37 @@ task<packet> socket::receive(std::size_t capacity)
     co_return result;
 }
 
-task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options)
+namespace
 {
-    auto work = exchange_datagram(
-        std::move(peer),
-        std::vector<std::byte>(request.begin(), request.end()),
-        options.max_reply_size.value_or(65536)
-    );
+task<packet> exchange_owned(endpoint peer, std::vector<std::byte> request, client_options options)
+{
+    auto work = exchange_datagram(std::move(peer), std::move(request), options.max_reply_size.value_or(65536));
     co_return co_await net::client_operation(options, std::move(work));
 }
+} // namespace
 
-packet exchange(endpoint peer, std::span<const std::byte> request, client_options options)
+task<packet> async_exchange(endpoint peer, std::span<const std::byte> request, client_options options)
 {
-    auto budget = net::take_blocking_budget(options);
-    return blocking_call(
-        [&] { return async_exchange(std::move(peer), request, std::move(options)); },
-        std::move(budget)
-    );
+    return exchange_owned(std::move(peer), {request.begin(), request.end()}, std::move(options));
 }
 
-std::size_t send(endpoint peer, std::span<const std::byte> message, client_options options)
+packet exchange(endpoint peer, std::span<const std::byte> request, blocking_options wait, client_options options)
 {
-    auto budget = net::take_blocking_budget(options);
+    net::require_fresh_context(options);
+    return blocking_call([&] { return async_exchange(std::move(peer), request, std::move(options)); }, std::move(wait));
+}
+
+// NOLINTNEXTLINE(performance-unnecessary-value-param): every client call takes client_options by value
+std::size_t send(endpoint peer, std::span<const std::byte> message, blocking_options wait, client_options options)
+{
+    net::require_fresh_context(options);
     return blocking_call(
         [&]() -> task<std::size_t>
         {
             auto socket = open();
             co_return co_await socket.send_to(message, std::move(peer));
         },
-        std::move(budget)
+        std::move(wait)
     );
 }
 } // namespace pace::udp

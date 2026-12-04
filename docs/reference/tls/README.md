@@ -27,11 +27,12 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **Trust.** Clients verify the chain and the expected DNS name or IP address. An empty `trust` uses the shared
   platform roots, loaded on first use; [Platform roots](#platform-roots) lists where they come from. To trust only
   application roots, initialize `trust` with
-  `std::make_shared<pace::crypto::trust_store>(false)`. `load_verify_file(config, path)` and
+  `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`. `load_verify_file(config, path)` and
   `load_verify_pem(config, pem)` extend the configured store, including platform roots when `trust` is empty.
   The PEM input can be released after the call. Empty or mixed-content PEM throws `std::invalid_argument`.
 - **Verification.** Set one of `certificate_pin`, `spki_pin` or `verify_peer` to replace CA verification.
-  Pins are SHA-256 digests of the leaf certificate DER or its DER SubjectPublicKeyInfo.
+  Pins are SHA-256 digests of the leaf certificate DER or its DER SubjectPublicKeyInfo;
+  `crypto::spki_sha256(certificate)` computes the `spki_pin` value.
   `verify_peer` receives the peer-supplied DER chain, leaf first. Returning false or throwing rejects the peer.
   Pins and callbacks still check any supplied DNS name or IP address. To rely on one of these policies alone,
   pass an empty peer name. `insecure_skip_verify = true` disables certificate and name checks.
@@ -42,8 +43,8 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   or callback the server must send the leaf issuer with the chain if it staples a response. A revoked,
   stale or unauthenticated staple fails the handshake. OCSP requires peer verification.
 - **Identity.** `use_certificate_chain(config, chain, key)` installs a leaf-first PEM chain and matching
-  unencrypted private key. Unreadable files, invalid PEM blocks and mismatched keys report
-  `std::system_error` with `std::errc::protocol_error`. A failed load leaves the previous identity in place.
+  unencrypted private key. An unreadable file reports `std::system_error` with the operating system's code; invalid
+  PEM blocks and mismatched keys throw `std::invalid_argument`. A failed load leaves the previous identity in place.
   You can supply `identity` directly, including credentials with an external signing callback.
   `select_identity` runs with the authenticated ECH inner ClientHello, or the ordinary ClientHello.
 - **ALPN.** `alpn` lists protocols in preference order. A server selects its first match from the offered
@@ -75,7 +76,7 @@ anchors. PACE first verifies the chain against the roots added to the store, suc
 When none of them anchors the chain, PACE passes the chain to `SecTrustEvaluateWithError` with the SSL policy for
 the peer name, with network fetching disabled so a handshake never waits for a revocation or intermediate
 download. On the path the platform returns, PACE then checks the peer name, key and signature strength and any
-stapled OCSP response, as it does for its own roots. `trust_store(false)` never consults the platform.
+stapled OCSP response, as it does for its own roots. `trust_store(trust_roots::none)` never consults the platform.
 
 On **Android**, PACE reads `/apex/com.android.conscrypt/cacerts` (Android 14 and later) or
 `/system/etc/security/cacerts` and drops the certificates in `/data/misc/user/<user>/cacerts-removed` (system CAs
@@ -271,9 +272,9 @@ std::span<std::byte, 32> mutable_random();         // not after a HelloRetryRequ
 std::span<std::byte> mutable_session_id();         // not after a HelloRetryRequest
 void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
 bool hello_retry() const noexcept;
-std::vector<crypto::group> key_share_groups() const;
-std::vector<std::byte> key_share(crypto::group named_group) const;
-crypto::secret_buffer ephemeral_private_key(crypto::group named_group) const;
+std::vector<crypto::named_group> key_share_groups() const;
+std::vector<std::byte> key_share(crypto::named_group group) const;
+crypto::secret_buffer ephemeral_private_key(crypto::named_group group) const;
 std::vector<std::byte> serialized_without_session_id() const;
 ```
 
@@ -305,7 +306,7 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
         return; // the token stays bound to the first ClientHello, whose session ID is repeated
     }
     const auto info = pace::as_bytes("REALITY");
-    auto own = hello.ephemeral_private_key(group::x25519);
+    auto own = hello.ephemeral_private_key(named_group::x25519);
     auto shared = x25519_shared(std::span<const std::byte, 32>(own.data(), 32), server_public);
     auto key = hkdf_expand(hash::sha256, hkdf_extract(hash::sha256, hello.random().first(20), shared), info, 32);
     hello.resize_session_id(32);
@@ -324,7 +325,7 @@ carries a new key share, so a server must check the token against the first Clie
 ClientHello the server answers, which is the second one after a retry; a PACE server that checks tokens should
 therefore accept a group that the client's first ClientHello shares, such as X25519. A template whose first
 ClientHello has no X25519 share can use the X25519 component of its X25519MLKEM768 share, which
-`ephemeral_private_key(group::x25519_mlkem768)` returns.
+`ephemeral_private_key(named_group::x25519_mlkem768)` returns.
 
 ## Stream
 
@@ -393,14 +394,18 @@ task<stream> accept(tcp::stream transport, const config& configuration);
 task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expected_name,
                                             std::span<const std::byte> request, std::size_t reply_size,
                                             client_options options = {});
-std::vector<std::byte> exchange(tcp::endpoint peer, std::string expected_name, std::span<const std::byte> request,
-                                std::size_t reply_size, client_options options = {});
+[[nodiscard]] std::vector<std::byte> exchange(tcp::endpoint peer, std::string expected_name,
+                                              std::span<const std::byte> request, std::size_t reply_size,
+                                              blocking_options wait = {}, client_options options = {});
 ```
 
 `connect` verifies `expected_name` on the running context. Pass `{.tls = &configuration}` for custom settings.
 `accept` owns the accepted transport and borrows the configuration through task completion. The two
-exchange calls use one budget for TCP connect, TLS handshake, request, exact-length reply and shutdown.
-`max_reply_size` defaults to 1 MiB, and the blocking form defaults to a 30-second total budget.
+exchange calls use one budget for TCP connect, TLS handshake, request, exact-length reply and shutdown: the
+operation boundary the coroutine form runs in (`pace::with_deadline`), or the blocking form's `wait`, a 30-second
+total budget by default. `max_reply_size` defaults to 1 MiB. On a listener with PROXY protocol,
+`stream.remote_endpoint()` throws `std::logic_error` until the TCP transport's header has been read, as
+[`tcp::stream::remote_endpoint()`](../net/tcp.md#proxy-protocol) does.
 
 With the proxy module, pass `{.proxy = chain}` to the proxy-aware `connect` overload. Configure trust for
 HTTPS proxy hops independently with `chain.trust`. [Proxy reference](../proxy/README.md)

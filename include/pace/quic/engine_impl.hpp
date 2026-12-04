@@ -88,7 +88,13 @@ struct engine_access
                             return packet_io(
                                 io,
                                 local,
-                                udp::bind_options{.packet_info = true, .interface_index = interface_index}
+                                udp::bind_options{
+                                    .packet_info = true,
+                                    .socket = {
+                                        .interface_index =
+                                            interface_index ? std::optional<unsigned>(interface_index) : std::nullopt
+                                    }
+                                }
                             );
                         }
                         catch (const std::system_error& e)
@@ -104,7 +110,11 @@ struct engine_access
                     {
                         if constexpr (std::is_constructible_v<packet_io, io_context&, udp::endpoint, udp::bind_options>)
                         {
-                            return packet_io(io, local, udp::bind_options{.interface_index = interface_index});
+                            return packet_io(
+                                io,
+                                local,
+                                udp::bind_options{.socket = {.interface_index = interface_index}}
+                            );
                         }
                         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
                     }
@@ -114,14 +124,14 @@ struct engine_access
 
             static task<std::size_t> rejected()
             {
-                co_return udp::send_check::rejected;
+                co_return udp::send_access::check::rejected;
             }
 
             task<std::size_t> submit(
                 std::span<const std::byte> data,
                 udp::endpoint to,
                 const udp::packet_info* info,
-                udp::send_check check
+                udp::send_access::check check
             )
             {
                 if constexpr (std::is_same_v<packet_io, udp::socket>)
@@ -158,7 +168,7 @@ struct engine_access
                 bool marked,
                 bool sourced,
                 const udp::packet_info* source,
-                udp::send_check check
+                udp::send_access::check check
             )
             {
                 if constexpr (send_ancillary)
@@ -194,7 +204,7 @@ struct engine_access
                 udp::endpoint to,
                 bool ect0,
                 const udp::packet_info* source,
-                udp::send_check check
+                udp::send_access::check check
             )
             {
                 if constexpr (send_ancillary)
@@ -405,7 +415,7 @@ struct engine_access
                        udp::endpoint to,
                        bool ect0,
                        const udp::packet_info* source,
-                       udp::send_check check)
+                       udp::send_access::check check)
                     { return static_cast<port*>(p)->send(data, std::move(to), ect0, source, check); },
                     [](void* p, std::vector<std::byte>& data)
                     {

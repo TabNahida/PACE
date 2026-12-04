@@ -29,7 +29,7 @@ void require(bool condition, const char* message)
 double poll_time(pace::io_context& io, std::size_t iterations, std::size_t batch)
 {
     pace::poller poller(false, io.backend());
-    auto sender = pace::udp::open({.context = &io});
+    auto sender = pace::udp::open(io);
     std::vector<pace::udp::socket> sockets;
     std::vector<pace::net::socket_address> targets;
     constexpr std::size_t registrations = 192;

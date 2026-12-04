@@ -1,19 +1,16 @@
 #pragma once
 
-#include <pace/crypto/provider.hpp>
+#include <pace/crypto/primitives.hpp>
 
 #ifdef PACE_HAS_CRYPTO
+#include <filesystem>
 #include <functional>
 #include <string>
 
 namespace pace::crypto
 {
-namespace detail
-{
-struct provider_access;
-} // namespace detail
-
-enum class signature : std::uint16_t
+/// TLS SignatureScheme code points (RFC 8446 section 4.2.3) that PACE can sign and verify.
+enum class signature_scheme : std::uint16_t
 {
     rsa_pkcs1_sha256 = 0x0401,
     rsa_pkcs1_sha384 = 0x0501,
@@ -26,56 +23,83 @@ enum class signature : std::uint16_t
     rsa_pss_pss_sha384 = 0x080a
 };
 
+/// DER certificates, leaf first.
 using certificate_chain = std::vector<std::vector<std::byte>>;
-certificate_chain certificates_from_pem(std::string_view pem);
+/// Parses every CERTIFICATE block of `pem`. Throws std::invalid_argument for anything else or for no certificate.
+[[nodiscard]] certificate_chain certificates_from_pem(std::string_view pem);
 
-// The chain is leaf first, in DER. The private key may be unencrypted PEM or DER.
+/// A certificate chain and the private key or signer that proves it. Immutable and shared by reference counting.
 class credentials
 {
 public:
+    /// The chain is leaf first, in DER. The private key may be unencrypted PEM or DER. Throws
+    /// std::invalid_argument for an empty chain, unparsable input or a key that does not match the leaf.
     credentials(certificate_chain chain, std::span<const std::byte> private_key);
-    /// Loads a PEM chain and its unencrypted PEM private key from files.
-    /// Throws std::system_error(protocol_error) for unreadable files, invalid PEM or mismatched keys.
-    static std::shared_ptr<const credentials> from_pem_files(const std::string& chain, const std::string& key);
-    // An encrypted PEM private key (for example PKCS#8 with PBES2). The password is erased after loading.
+    /// Loads a PEM chain and its unencrypted PEM private key from files. Throws std::system_error with the
+    /// operating system's code for an unreadable file and std::invalid_argument for invalid PEM or a mismatched key.
+    [[nodiscard]] static std::shared_ptr<const credentials> from_pem_files(
+        const std::filesystem::path& chain,
+        const std::filesystem::path& key
+    );
+    /// An encrypted PEM private key (for example PKCS#8 with PBES2). PACE wipes its copy of the password after
+    /// loading; the caller's string is the caller's to wipe.
     credentials(certificate_chain chain, std::span<const std::byte> private_key, std::string password);
-    // Delegate signing to an external key. The callback signs the supplied message with the selected TLS scheme.
-    using signing_callback = std::function<std::vector<std::byte>(signature, std::span<const std::byte>)>;
+    /// Signs with an external key. The callback receives the selected scheme and the message, runs synchronously
+    /// on the context of the handshake that needs it, and must not block. It returns the signature or throws.
+    using signing_callback = std::function<std::vector<std::byte>(signature_scheme, std::span<const std::byte>)>;
     credentials(certificate_chain chain, signing_callback sign);
     ~credentials();
-    const certificate_chain& chain() const noexcept;
-    bool supports(signature scheme) const;
-    std::vector<std::byte> sign(signature scheme, std::span<const std::byte> message) const;
+    credentials(const credentials&) = delete;
+    credentials& operator=(const credentials&) = delete;
+    [[nodiscard]] const certificate_chain& chain() const noexcept;
+    [[nodiscard]] bool supports(signature_scheme scheme) const;
+    [[nodiscard]] std::vector<std::byte> sign(signature_scheme scheme, std::span<const std::byte> message) const;
 
 private:
-    friend struct detail::provider_access;
+    friend struct provider_access;
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };
 
-bool matches_identity(std::span<const std::byte> certificate, std::string_view name);
-std::vector<std::byte> public_key_digest(std::span<const std::byte> certificate);
+/// Whether the DER `certificate` is valid for `name`: a DNS name, matched against the subject alternative names
+/// with a whole leftmost wildcard label, or an IPv4 or IPv6 literal, matched against the IP addresses.
+[[nodiscard]] bool matches_identity(std::span<const std::byte> certificate, std::string_view name);
+/// SHA-256 of the DER SubjectPublicKeyInfo of `certificate`: the value tls::config::spki_pin expects.
+[[nodiscard]] std::array<std::byte, 32> spki_sha256(std::span<const std::byte> certificate);
+/// Verifies `signature` over `message` with the public key of the DER `certificate`.
 [[nodiscard]] bool verify_signature(
     std::span<const std::byte> certificate,
-    signature scheme,
+    signature_scheme scheme,
     std::span<const std::byte> message,
-    std::span<const std::byte> signature_bytes
+    std::span<const std::byte> signature
 );
 
+/// The roots a new trust_store starts with.
+enum class trust_roots
+{
+    system,
+    none
+};
+
+/// Trust anchors for server certificate verification. Shared as std::shared_ptr<const trust_store>.
 class trust_store
 {
 public:
-    // Read-only platform roots, loaded on first successful use and shared across clients.
-    static std::shared_ptr<const trust_store> system_default();
-    explicit trust_store(bool system_roots = true);
+    /// Read-only platform roots, loaded on first successful use and shared across clients.
+    [[nodiscard]] static std::shared_ptr<const trust_store> system_default();
+    explicit trust_store(trust_roots initial = trust_roots::system);
     ~trust_store();
+    trust_store(const trust_store&) = delete;
+    trust_store& operator=(const trust_store&) = delete;
+    /// Adds a DER root. Only before the store is shared: a store in use by a connection must not change.
     void add_root(std::span<const std::byte> certificate);
-    // Return an independent store including these additional anchors.
-    std::shared_ptr<const trust_store> with_roots(const certificate_chain& additional) const;
-    /// Returns an independent store including the PEM certificates in the file.
-    /// Throws std::system_error(protocol_error) for an unreadable file or invalid PEM.
-    std::shared_ptr<const trust_store> with_roots_from_pem_file(const std::string& path) const;
-    // Throws on invalid chain, identity mismatch or an invalid supplied OCSP response.
+    /// Returns an independent store including these additional anchors.
+    [[nodiscard]] std::shared_ptr<const trust_store> with_roots(const certificate_chain& additional) const;
+    /// Returns an independent store including the PEM certificates in the file. Throws std::system_error with the
+    /// operating system's code for an unreadable file and std::invalid_argument for invalid PEM.
+    [[nodiscard]] std::shared_ptr<const trust_store> with_roots_from_pem_file(const std::filesystem::path& path) const;
+    /// Verifies a chain presented by a server for `peer_name`. Throws std::system_error(protocol_error) for an
+    /// untrusted or invalid chain, an identity mismatch or an invalid stapled OCSP response.
     void verify_server(
         const certificate_chain& chain,
         std::string_view peer_name,
@@ -83,7 +107,7 @@ public:
     ) const;
 
 private:
-    friend struct detail::provider_access;
+    friend struct provider_access;
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };
