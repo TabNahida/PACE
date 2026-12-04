@@ -22,6 +22,23 @@ namespace pace::quic
 namespace detail
 {
 struct engine_access;
+
+// Sends one datagram through `send`; a partial write throws std::system_error(io_error). A namespace-scope coroutine:
+// GCC 16 cannot read a class-scope coroutine back from a named-module interface.
+inline task<std::size_t> send_injected(
+    const std::function<task<std::size_t>(std::span<const std::byte>, udp::endpoint, udp::packet_info)>& send,
+    std::span<const std::byte> data,
+    udp::endpoint peer,
+    udp::packet_info info
+)
+{
+    const auto count = co_await send(data, std::move(peer), std::move(info));
+    if (count != data.size())
+    {
+        throw std::system_error(std::make_error_code(std::errc::io_error), "partial UDP datagram write");
+    }
+    co_return count;
+}
 } // namespace detail
 
 namespace cid
@@ -94,12 +111,7 @@ struct injected
     /// Sends through `send`; a partial write throws std::system_error(io_error).
     task<std::size_t> send_to(std::span<const std::byte> data, udp::endpoint peer, udp::packet_info info = {})
     {
-        const auto count = co_await send(data, std::move(peer), std::move(info));
-        if (count != data.size())
-        {
-            throw std::system_error(std::make_error_code(std::errc::io_error), "partial UDP datagram write");
-        }
-        co_return count;
+        return detail::send_injected(send, data, std::move(peer), std::move(info));
     }
 
 private:
