@@ -111,7 +111,7 @@ configuration it started with.
 |:--|:--|
 | `run(options)` | Validates, loads the certificates, binds every listener on `options.workers` new contexts (the calling thread runs the first) and serves until a graceful stop completes. Handles signals (see [lifecycle](#lifecycle)) |
 | `serve(options)` | Validates and loads the certificates before it returns, then returns a task that binds every listener on the current context when it starts and serves until a graceful stop completes. Installs no signal handler. The task does not borrow the app. Cancelling it closes every connection at once |
-| `stop()` | Starts a graceful stop of every `run` and `serve` of this app in progress and returns at once. A stop requested while none is in progress stops the next one right after it has bound its listeners |
+| `stop()` | Starts a graceful stop of every `run` and `serve` of this app in progress and returns at once. A stop requested while none is in progress is remembered: the next `run` or `serve` binds its listeners and then stops gracefully at once, so a stop from another thread (a service control handler, say) cannot be lost in the window before serving starts. Several such stops count as one, and the next `run` or `serve` consumes it |
 | `reload_certificates()` | Reads every certificate given as files again for every `run` and `serve` in progress; see [certificates](#certificates) |
 
 `stop` and `reload_certificates` are thread-safe; the other members are not. A moved-from app may only be
@@ -170,6 +170,8 @@ struct listen_options
 ```
 
 A cleartext listener: HTTP/1.1 and, in builds with HTTP/2, HTTP/2 with prior knowledge (h2c) on the same port.
+In 1.0, h2c is always on for cleartext listeners in builds with HTTP/2; there is no option to turn it off (a
+switch can be added compatibly later). The upgrade from HTTP/1.1 (`Upgrade: h2c`) is not offered.
 
 | Field | Meaning |
 |:--|:--|

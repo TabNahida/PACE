@@ -46,7 +46,8 @@ struct https_redirect_options
     std::uint16_t port = 443;
 };
 
-/// A cleartext TCP listener of an app: HTTP/1.1, and HTTP/2 with prior knowledge (h2c) in builds with HTTP/2.
+/// A cleartext TCP listener of an app: HTTP/1.1, and HTTP/2 with prior knowledge (h2c) in builds with HTTP/2 (always
+/// on; there is no switch in 1.0).
 struct listen_options
 {
     /// Socket settings. The app sets reuse_port itself when it runs more than one worker.
@@ -336,7 +337,8 @@ public:
     [[nodiscard]] task<void> serve(serve_options options = {}) const;
 
     /// Starts a graceful stop of every run and serve of this app in progress, and returns at once. A stop requested
-    /// while none is in progress stops the next one as soon as it has bound its listeners. Thread-safe.
+    /// while none is in progress is remembered: the next run or serve stops as soon as it has bound its listeners
+    /// (several such stops count as one). Thread-safe.
     void stop();
 
 #ifdef PACE_HAS_TLS
