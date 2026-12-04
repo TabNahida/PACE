@@ -1339,7 +1339,7 @@ void message_stream<T>::close() noexcept
 }
 
 template <class T>
-message_stream<T>::state& message_stream<T>::checked_state() const
+auto message_stream<T>::checked_state() const -> state&
 {
     if (!state_ || io_context::current() != context_)
     {

@@ -38,12 +38,19 @@ struct engine_access
     static policy_factory make_factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
     {
         using controller = P::congestion_control;
+        // MSVC 19.38 requires typename before P:: in a member declaration, which clang-tidy reports as redundant;
+        // an alias declaration needs it on no compiler.
+        using path_control = P::path_control;
+        using scheduler_type = P::scheduler;
+        using transform_type = P::packet_transform;
+        using cid_type = P::connection_id;
+        using tracer_type = P::tracer;
 
         struct path_state
         {
             controller cc;
-            [[no_unique_address]] P::path_control path;
-            [[no_unique_address]] P::scheduler scheduler;
+            [[no_unique_address]] path_control path;
+            [[no_unique_address]] scheduler_type scheduler;
         };
 
         using packet_io = P::packet_io;
@@ -237,9 +244,9 @@ struct engine_access
                 return submit(data, std::move(to), nullptr, check);
             }
 
-            [[no_unique_address]] P::packet_transform transform;
-            [[no_unique_address]] P::connection_id cid;
-            [[no_unique_address]] P::tracer tracer;
+            [[no_unique_address]] transform_type transform;
+            [[no_unique_address]] cid_type cid;
+            [[no_unique_address]] tracer_type tracer;
 
             bool can_probe_mtu{};
 
