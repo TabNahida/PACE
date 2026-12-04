@@ -570,7 +570,7 @@ struct session::implementation
             {
                 if (record.size() > discard_remaining)
                 {
-                    reject("excess rejected TLS early data");
+                    reject("excess rejected TLS early data", wire::alert_description::unexpected_message);
                 }
                 discard_remaining -= record.size();
                 return;
@@ -650,7 +650,8 @@ struct session::implementation
                 {
                     if (payload.size() > early_remaining)
                     {
-                        reject("TLS early data limit exceeded");
+                        // RFC 8446 section 4.2.10.
+                        reject("TLS early data limit exceeded", wire::alert_description::unexpected_message);
                     }
                     early_remaining -= static_cast<std::uint32_t>(payload.size());
                     append(result.early_data, payload);

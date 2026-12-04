@@ -66,6 +66,12 @@ bool valid_type(content_type type, record_version version)
 {
     wire::reject("invalid protected TLS record", wire::alert_description::bad_record_mac);
 }
+
+// An authenticated record, or an outer record type, that TLS does not allow here.
+[[noreturn]] void unexpected_record()
+{
+    wire::reject("unexpected protected TLS record", wire::alert_description::unexpected_message);
+}
 } // namespace
 
 crypto::secret_buffer expand_label(
@@ -267,6 +273,11 @@ plaintext_record record_protection::open(std::span<const std::byte> record)
     check_epoch(crypto::direction::decrypt);
     failed_ = true;
     const bool tls13 = version_ == record_version::tls13;
+    if (record.size() >= 5
+        && ((tls13 && record[0] != std::byte{23}) || !valid_type(static_cast<content_type>(record[0]), version_)))
+    {
+        unexpected_record();
+    }
     auto opened = unseal(record);
     if (!opened)
     {
@@ -282,18 +293,18 @@ plaintext_record record_protection::open(std::span<const std::byte> record)
         }
         if (payload.empty())
         {
-            bad_record();
+            unexpected_record(); // RFC 8446 section 5.4: no non-zero octet.
         }
         type = static_cast<content_type>(payload.back());
         payload.pop_back();
         if (!valid_type(type, version_))
         {
-            bad_record();
+            unexpected_record();
         }
     }
     if (payload.empty() && type != content_type::application)
     {
-        bad_record();
+        unexpected_record(); // RFC 8446 section 5.1.
     }
     ++sequence_;
     failed_ = false;

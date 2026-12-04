@@ -163,7 +163,7 @@ inline void read_certificate_message(
 {
     if (!in.vector(1).empty())
     {
-        reject("unexpected TLS certificate request context", wire::alert_description::unexpected_message);
+        reject("unexpected TLS certificate request context", wire::alert_description::illegal_parameter);
     }
     reader chain(in.vector(3));
     in.end();

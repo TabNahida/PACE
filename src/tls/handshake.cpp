@@ -2020,6 +2020,7 @@ struct handshake13::implementation
         std::optional<std::size_t> hrr_signal;
         named_group selected_group = named_group::x25519; // Replaced by the ServerHello key share.
         bytes remote;
+        bool key_share = false;
         bool tls13 = false;
         extensions(
             hello,
@@ -2050,6 +2051,7 @@ struct handshake13::implementation
                     else
                     {
                         remote = ext.vector(2);
+                        key_share = true;
                     }
                 }
                 else if (!retry && type == 41)
@@ -2108,6 +2110,11 @@ struct handshake13::implementation
             }
             record(message);
             return {client_start()};
+        }
+        if (tls13 && !key_share)
+        {
+            // PACE offers PSKs only with psk_dhe_ke, so every TLS 1.3 ServerHello carries a key share.
+            reject("TLS ServerHello without key_share", wire::alert_description::missing_extension);
         }
         if (!tls13 || !has_share(selected_group))
         {

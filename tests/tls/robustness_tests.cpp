@@ -520,3 +520,166 @@ TEST_CASE("TLS bounds ignored ChangeCipherSpec records, empty records and KeyUpd
         );
     }
 }
+
+namespace
+{
+// A TLS 1.3 AES-128-GCM record with the outer type `outer` and the TLSInnerPlaintext `inner`, at sequence `sequence`
+// of the epoch for `secret`.
+buffer raw_record(bytes secret, std::uint64_t sequence, bytes inner, std::uint8_t outer = 23)
+{
+    const auto key = expand_label(hash::sha256, secret, "key", {}, 16);
+    const auto iv = expand_label(hash::sha256, secret, "iv", {}, 12);
+    std::array<std::byte, 12> nonce{};
+    std::ranges::copy(iv, nonce.begin());
+    for (std::size_t i = 0; i < 8; ++i)
+    {
+        nonce[11 - i] ^= static_cast<std::byte>(sequence >> (8 * i));
+    }
+    auto record = pace::test::bytes_of(outer, 3, 3);
+    wire::integer(record, 2, inner.size() + 16);
+    const auto header = record;
+    wire::append(record, inner);
+    record.resize(record.size() + 16);
+    aead(cipher::aes_128_gcm, direction::encrypt, key).seal(nonce, header, std::span(record).subspan(5));
+    return record;
+}
+
+// A connected pair over AES-128-GCM, and the client's application traffic secret from its key log.
+struct connected_pair
+{
+    buffer client_secret;
+    session client, server;
+
+    explicit connected_pair(config cc = client_config(), config sc = server_config())
+        : client(start(cc, sc))
+        , server(session::server(sc))
+    {
+        auto flight = client.start();
+        for (int i = 0; i < 5 && !flight.empty(); ++i)
+        {
+            flight = client.receive(server.receive(flight).outbound).outbound;
+        }
+        REQUIRE(server.connected());
+    }
+
+private:
+    session start(config& cc, config& sc)
+    {
+        cc.tls13_ciphers = sc.tls13_ciphers = {cipher::aes_128_gcm};
+        cc.key_log = [this](std::string_view line)
+        {
+            if (line.starts_with("CLIENT_TRAFFIC_SECRET_0 "))
+            {
+                client_secret = pace::test::hex(line.substr(line.rfind(' ') + 1));
+            }
+        };
+        return session::client(cc, "localhost");
+    }
+};
+} // namespace
+
+TEST_CASE("TLS answers malformed protected records, hellos and certificates with the RFC 8446 alerts")
+{
+    // RFC 8446 sections 5.1, 5.2 and 5.4: an authenticated record without a non-zero octet, with an unknown inner
+    // type or an empty handshake, and a protected record with another outer type, are unexpected_message.
+    for (const auto& [inner, outer] : {
+             std::pair{pace::test::bytes_of(0, 0, 0), 23},
+             std::pair{pace::test::bytes_of(1, 99), 23},
+             std::pair{pace::test::bytes_of(22), 23},
+             std::pair{pace::test::bytes_of(1, 23), 22},
+         })
+    {
+        CAPTURE(outer);
+        connected_pair pair;
+        const auto record = raw_record(pair.client_secret, 0, inner, static_cast<std::uint8_t>(outer));
+        CHECK(alert_of([&] { (void)pair.server.receive(record); }) == alert_description::unexpected_message);
+    }
+    {
+        connected_pair pair;
+        auto record = raw_record(pair.client_secret, 0, pace::test::bytes_of(1, 23));
+        record.back() ^= std::byte{1};
+        CHECK(alert_of([&] { (void)pair.server.receive(record); }) == alert_description::bad_record_mac);
+    }
+
+    // A TLS 1.3 ServerHello without key_share is missing_extension, not a failed key agreement.
+    {
+        auto client = handshake13::client(client_config(), "localhost");
+        auto server = handshake13::server(server_config());
+        const auto hello = client.start();
+        auto flight = server.receive(hello.level, hello.data);
+        wire::reader frame(flight[0].data);
+        REQUIRE(frame.integer(1) == 2);
+        wire::reader body(frame.vector(3));
+        buffer edited = wire::copy(body.take(2 + 32));
+        wire::vector(edited, 1, body.vector(1));
+        wire::append(edited, body.take(3));
+        wire::reader extensions(body.vector(2));
+        buffer list;
+        while (!extensions.empty())
+        {
+            const auto type = static_cast<std::uint16_t>(extensions.integer(2));
+            const auto value = extensions.vector(2);
+            if (type != 51)
+            {
+                wire::extension(list, type, value);
+            }
+        }
+        wire::vector(edited, 2, list);
+        CHECK(
+            alert_of([&] { (void)client.receive(encryption_level::initial, wire::framed(2, edited)); })
+            == alert_description::missing_extension
+        );
+    }
+
+    // A client Certificate with a certificate_request_context the server did not send is illegal_parameter.
+    {
+        auto sc = server_config();
+        sc.client_auth = client_authentication::request;
+        sc.trust = client_config().trust;
+        auto client = handshake13::client(client_config(), "localhost");
+        auto server = handshake13::server(sc);
+        const auto hello = client.start();
+        std::vector<handshake_message> answer;
+        for (const auto& message : server.receive(hello.level, hello.data))
+        {
+            for (auto& reply : client.receive(message.level, message.data))
+            {
+                answer.push_back(std::move(reply));
+            }
+        }
+        REQUIRE_FALSE(answer.empty());
+        REQUIRE(answer.front().data.front() == std::byte{11});
+        wire::reader frame(answer.front().data);
+        (void)frame.integer(1);
+        wire::reader body(frame.vector(3));
+        REQUIRE(body.vector(1).empty());
+        buffer edited;
+        wire::vector(edited, 1, pace::test::bytes_of(7));
+        wire::append(edited, body.take(body.remaining()));
+        CHECK(
+            alert_of([&] { (void)server.receive(encryption_level::handshake, wire::framed(11, edited)); })
+            == alert_description::illegal_parameter
+        );
+    }
+
+    // Early data beyond the accepted limit is unexpected_message (RFC 8446 section 4.2.10).
+    {
+        auto cc = client_config();
+        auto sc = server_config();
+        cc.alpn = sc.alpn = {"http/1.1"};
+        sc.tickets = std::make_shared<ticket_keys>();
+        sc.max_early_data = cc.max_early_data = 1024;
+        cc.on_ticket = [&](auto next) { cc.resume = std::move(next); };
+        {
+            connected_pair seed(cc, sc);
+            (void)seed.client.receive(seed.server.write(pace::test::bytes_of(1)));
+        }
+        REQUIRE(cc.resume);
+        sc.max_early_data = 16; // The server now accepts 16 bytes; the ticket still allows 1024.
+        auto client = session::client(cc, "localhost");
+        auto server = session::server(sc);
+        auto flight = client.start();
+        wire::append(flight, client.write_early(buffer(100)));
+        CHECK(alert_of([&] { (void)server.receive(flight); }) == alert_description::unexpected_message);
+    }
+}
