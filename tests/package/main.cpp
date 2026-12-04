@@ -7,6 +7,7 @@
 #endif
 
 #include <iostream>
+#include <stdexcept>
 #include <utility>
 
 int main()
@@ -43,6 +44,19 @@ int main()
     pace::http1::app app;
     app.get("/", [] { return pace::http::text("ok"); });
     ++steps;
+#endif
+#if defined(PACE_HAS_HTTP1) && defined(PACE_PACKAGE_CURRENT)
+    // The multi-protocol app validates before it binds: without a listener, serve() throws at once.
+    pace::http::app server;
+    server.site({"example.test"}).get("/", [] { return pace::http::text("ok"); });
+    try
+    {
+        (void)server.serve();
+    }
+    catch (const std::invalid_argument&)
+    {
+        ++steps;
+    }
 #endif
 #ifdef PACE_HAS_PROXY
     pace::proxy::chain route({"socks5h://127.0.0.1"});
