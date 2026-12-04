@@ -1,4 +1,4 @@
-<!-- source-hash: 2416c46399b9 -->
+<!-- source-hash: 30fe24de1c8a -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -20,7 +20,7 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 | C++ 命名模块 | `modules.yml` | 用 Clang 18 在三种配置下 `import pace` |
 | 代码风格 | `style.yml` | clang-format、生成的模块接口、版本一致性 |
 | 静态分析 | `tidy.yml` | 对每个库源文件和改动涉及的行运行 clang-tidy |
-| 文档 | `docs.yml` | 检查译文、结构、链接与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
+| 文档 | `docs.yml` | 检查译文、结构、链接、参考覆盖面与 README 配图；用 `mkdocs build --strict` 构建站点，启用 GitHub Pages 后从 `main` 发布 |
 | 模糊测试 | `fuzz.yml` | 对协议解析器运行 libFuzzer；在 Linux、macOS 和 Windows 上回放种子语料 |
 | 互通测试 | `interop.yml` | curl、`openssl s_client` 和 h2spec 对接 PACE 服务端 |
 | 原生 QUIC 互通 | `quic-interop.yml` | 手动运行 22 个上游用例，对五个固定版本的对端分别执行客户端和服务端测试。每组归档 runner JSON 和用例日志。 |
@@ -30,7 +30,8 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 ## 原生执行
 
 `ci.yml` 主矩阵的每一项都会构建运行时、TCP/UDP、该平台支持的全部协议、测试和教程，然后运行 `xmake test -v`
-以及独立的 Python WebSocket 对端。执行前会检查可执行文件的 ELF、PE 或 Mach-O 头是否与所要求的 CPU 和字长一致。
+以及独立的 Python WebSocket 对端。在 Linux 和 macOS 上，随后由 `python scripts/run_tutorials.py` 在各章固定的
+回环端口上运行教程各章的完整程序（`examples/tutorials/`），并检查每章承诺的结果。执行前会检查可执行文件的 ELF、PE 或 Mach-O 头是否与所要求的 CPU 和字长一致。
 尤其是 ARM Windows 任务，不可能因为意外构建出 x64 可执行文件、再经 Windows 模拟运行而蒙混通过。
 
 | 操作系统 / runner | 目标 | 编译器 / 标准 | 协议 | I/O 后端 |
@@ -136,8 +137,12 @@ NAT 端口变化、多路径切换和 qlog。
   `python scripts/check_version.py`，确认 `xmake.lua` 的 `set_version` 与 `include/pace/version.hpp` 中的宏是同一个版本。
   接着用运行器自带的 GCC 和 Clang 运行 `python scripts/check_compile_fail.py`：`tests/compile_fail/` 中的每个误用
   都必须以它点名的消息失败、至多一个错误，并在修正后能够编译（见[定制点](../reference/customization-points.zh.md)）。
-  最后，`python scripts/check_snippets.py --compile` 编译文档中的每个完整程序，并检查每个标为
-  `<!-- snippet: NAME -->` 的片段与编译并运行它的测试区域一致。
+  最后，`python scripts/check_snippets.py --compile` 编译文档中的每个完整程序和 `examples/tutorials/excerpts/`
+  中的教程片段，检查每个标为 `<!-- snippet: NAME -->` 的片段与编译它的测试或示例区域一致，并检查每个标为
+  `<!-- program: PATH -->` 的程序与 CI 构建并运行的文件一致。
+- `docs.yml` 还会运行 `python scripts/check_reference.py`：`include/pace/` 下的每个公开头文件都必须由某个参考页
+  点名，`modules/exports.json` 中的每个名字都必须出现在某个参考页中；例外列在 `scripts/reference_allowlist.txt`
+  中，每项都写明理由。
 - `tidy.yml` 在 Linux 上启用全部协议，导出编译命令，并用固定版本的 clang-tidy 22.1.8 检查 `src/` 中的每个库
   源文件（连同它们包含的头文件），再检查改动涉及的 `include/` 和 `src/` 中的行；任何警告都会让任务失败。`.clang-tidy` 列出了启用的检查以及关闭某些检查的理由。
 - `fuzz.yml` 用 libFuzzer、ASan 和 UBSan（Clang 21，`--fuzz=libfuzzer`）构建协议解析器目标，推送和

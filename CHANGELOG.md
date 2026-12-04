@@ -298,6 +298,15 @@
   (`import pace.crypto;` exports it). The runtime's `promise_base`, `cancellation_state` and the awaiter type of
   `this_task::cancellation()`, `http::datagram_inbox`, `tls::handshake12` and `reactor_signal` moved into `detail`
   namespaces.
+- Check the documentation against code that builds and runs. Every complete program of the README and the tutorial
+  chapters is a file in `examples/tutorials/` that the page shows verbatim (`<!-- program: PATH -->`, checked by
+  `scripts/check_snippets.py`); `--examples=y` builds them, and the Linux and macOS CI jobs run
+  `scripts/run_tutorials.py`, which starts each server on its chapter's loopback port and checks what the chapter
+  promises. The chapters' shorter excerpts are regions of compiled sources, mostly in `examples/tutorials/excerpts/`.
+  `scripts/check_reference.py`, run by `docs.yml`, fails when a public header is named by no reference page or an
+  exported name appears in none; `scripts/reference_allowlist.txt` lists the exceptions with their reasons. The checks
+  found chapter 13's HTTP/3 client offering no ALPN, and chapters 3 and 7 calling `http::async_get` without
+  `<pace/http_client.hpp>`.
 - Finish the `[[nodiscard]]` sweep: `io_context::timer_handle`, `io_context::cancellation_handle` and
   `cancellation_registration` are `[[nodiscard]]` types (discarding one cancels the timer or the registration at
   once), the non-const `result::value()` overloads are marked, and so are the remaining `const` queries of the QUIC

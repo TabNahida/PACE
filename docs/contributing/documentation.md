@@ -21,6 +21,13 @@ The pages follow [Diátaxis](https://diataxis.fr/): each page does one of four j
 guides and `contributing/` the project's working rules. A directory's index page is `README.md`: GitHub shows it
 when the directory is opened and mkdocs uses it as the section index.
 
+Every C++ block of a tutorial chapter is checked against code that builds. A complete program follows an
+`<!-- program: examples/tutorials/NN_name.cpp -->` line and must equal that file, which CI builds and runs with
+`scripts/run_tutorials.py`; add the file to `xmake/examples.lua` and its check to that script. A shorter excerpt
+follows an `<!-- snippet: NAME -->` line and must equal the region between `// [doc:NAME]` and `// [doc:end]` of a
+compiled source, usually the chapter's file in `examples/tutorials/excerpts/`. A block that can be neither follows
+`<!-- unchecked: REASON -->`. Change the source first, then copy it into both pages.
+
 ## Two languages
 
 - An English page `page.md` has a Chinese page `page.zh.md` next to it, the file layout of
@@ -72,7 +79,11 @@ The overview table looks like this:
 ```
 
 - Document what is public: the headers under `include/pace/` and what they declare. Internal headers live in
-  `src/` and are not documented in the reference.
+  `src/` and are not documented in the reference. `scripts/check_reference.py` fails when a public header is not
+  named by any reference page (as `<pace/net/tcp.hpp>`, or `net/tcp.hpp` in a table) or a name that the named
+  modules export (`modules/exports.json`) appears in no reference page's code. Headers in a `detail/` directory or
+  named `*_impl.hpp` are implementation headers; anything else left out on purpose goes in
+  `scripts/reference_allowlist.txt` with its reason.
 - Signatures are copied from the headers, in a `cpp` code block, without bodies.
 - No version history in pages ("since 0.4.0", "new in"). Changes between versions belong in `CHANGELOG.md` and
   the [migration guides](../migration/README.md).
@@ -100,6 +111,9 @@ pip install -r docs/requirements.txt
 mkdocs serve                       # http://127.0.0.1:8000, rebuilt on save
 mkdocs build --strict              # what CI runs
 python3 scripts/check_docs.py      # pairs, structure, translation freshness, links and anchors
+python3 scripts/check_reference.py # every public header and exported name in the reference
+python3 scripts/check_snippets.py --compile   # snippets, tutorial programs and excerpts compile and match
+python3 scripts/run_tutorials.py --build-dir build/<dir>   # run the tutorial programs (--examples=y build)
 ```
 
 `check_docs.py` fails on a missing translation, on structure that differs between the two languages, and on a

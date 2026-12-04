@@ -21,7 +21,7 @@ and on pull requests, and can be started by hand.
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
 | Code style | `style.yml` | clang-format, generated module interfaces, version consistency |
 | Static analysis | `tidy.yml` | clang-tidy on every library source and on the lines a change touches |
-| Documentation | `docs.yml` | Translations, structure, links and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
+| Documentation | `docs.yml` | Translations, structure, links, reference coverage and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
 | Interop | `interop.yml` | curl, `openssl s_client` and h2spec against PACE servers |
 | Native QUIC interop | `quic-interop.yml` | Manual run of 22 upstream cases with PACE in both roles against five pinned endpoints. Each job archives its runner JSON and case logs. |
@@ -31,7 +31,9 @@ and on pull requests, and can be started by hand.
 ## Native execution
 
 Every entry of the main matrix in `ci.yml` builds the runtime, TCP/UDP, every protocol the platform supports,
-the tests and the tutorials, then runs `xmake test -v` and independent Python WebSocket peers. The executable's
+the tests and the tutorials, then runs `xmake test -v` and independent Python WebSocket peers. On Linux and macOS,
+`python scripts/run_tutorials.py` then runs the complete programs of the tutorial chapters (`examples/tutorials/`)
+on their fixed loopback ports and checks what each chapter promises. The executable's
 ELF, PE or Mach-O header is checked against the requested CPU and word size before execution. In particular,
 the ARM Windows job cannot pass by accidentally building an x64 executable and running it through Windows
 emulation.
@@ -149,8 +151,13 @@ enabled tests, including the cross-translation-unit ABI test.
   macros in `include/pace/version.hpp` name the same version. It then runs `python scripts/check_compile_fail.py`
   with the runner's GCC and Clang: every misuse in `tests/compile_fail/` must fail with the message it names and at
   most one error, and compile once repaired (see [customization points](../reference/customization-points.md)).
-  Last, `python scripts/check_snippets.py --compile` compiles every complete program in the documentation and checks
-  that each snippet marked `<!-- snippet: NAME -->` equals the region of the test that compiles and runs it.
+  Last, `python scripts/check_snippets.py --compile` compiles every complete program in the documentation and the
+  tutorial excerpts in `examples/tutorials/excerpts/`, checks that each snippet marked `<!-- snippet: NAME -->` equals
+  the region of the test or example that compiles it, and that each program marked `<!-- program: PATH -->` equals the
+  file that CI builds and runs.
+- `docs.yml` also runs `python scripts/check_reference.py`: every public header under `include/pace/` must be named
+  by a reference page and every name in `modules/exports.json` shown in one, apart from the entries of
+  `scripts/reference_allowlist.txt`, each with its reason.
 - `tidy.yml` configures every protocol on Linux, exports compile commands and runs the pinned clang-tidy 22.1.8
   on every library source file in `src/` (with the headers they include), then on the lines of `include/` and
   `src/` that the change touches; any warning fails the job. `.clang-tidy` lists
