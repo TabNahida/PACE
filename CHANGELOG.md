@@ -209,6 +209,8 @@
 - `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
   service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
   `upstream_ca_file`.
+- Fix `<pace/websocket.hpp>` in builds with HTTP/3 but without HTTP/2: it now declares the HTTP/3 WebSocket API,
+  which `import pace.websocket;` already exported.
 
 ## 1.0.0-beta.3 — 2026-12-04
 
