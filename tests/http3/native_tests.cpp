@@ -212,7 +212,8 @@ TEST_CASE("HTTP/3 native engine maps connection errors to application codes")
     verify(true, settings + hex("0100"), frame_unexpected);
     verify(true, settings + hex("0800"), frame_unexpected);
     verify(true, hex("0004020200"), settings_error);
-    verify(true, hex("0004020801"), settings_error);
+    verify(true, hex("0004020801"), no_error);
+    verify(true, hex("0004020802"), settings_error);
     verify(false, hex("0004020802"), settings_error, 3);
     verify(true, hex("00040401000100"), settings_error);
     verify(true, hex("00040101"), frame_error);

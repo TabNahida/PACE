@@ -166,11 +166,13 @@ struct engine::state
                     peer_datagrams = value == 1;
                     break;
                 case connect_protocol:
-                    if (value > 1 || (server && value != 0))
+                    if (value > 1)
                     {
                         throw connection_error(settings_error, "HTTP/3 invalid extended CONNECT setting");
                     }
-                    connect = value == 1;
+                    // Only a server's value enables extended CONNECT. A server ignores a client's, which some clients
+                    // (picoquic) send; RFC 9220 and RFC 8441 define no meaning for it.
+                    connect = !server && value == 1;
                     break;
                 default:
                     break;
