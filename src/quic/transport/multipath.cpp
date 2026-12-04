@@ -359,10 +359,16 @@ void connection_state::multipath_control(const wire::frame& f)
         auto it = p.local_ids.find(f.value);
         if (it != p.local_ids.end())
         {
+            // As for RETIRE_CONNECTION_ID (RFC 9000, Section 19.16), only a CID already sent may be retired.
+            if (!it->second.announcement->latest_packet)
+            {
+                throw wire::error(10, "retired unsent path CID");
+            }
             if (it->second.id == packet_destination)
             {
                 throw wire::error(10, "retired enclosing packet CID");
             }
+            it->second.announcement->done = true;
             owner->routes.erase(it->second.id);
             path_cids.erase(it->second.id);
             p.local_ids.erase(it);

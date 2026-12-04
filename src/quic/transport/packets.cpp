@@ -670,6 +670,7 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         negotiated_retry = *choice;
         owner->routes.erase(source);
         local_ids.clear();
+        id_announcements.clear();
         tls.reset();
         send_space_generation = ++send_generation;
         pending_pto.reset();
@@ -1252,9 +1253,13 @@ void connection_state::handle(kind level, const wire::frame& f)
         }
         case 0x19:
         {
-            if (f.value >= next_id)
+            // RFC 9000, Section 19.16: retiring a sequence number never sent is a PROTOCOL_VIOLATION. A queued
+            // NEW_CONNECTION_ID has not been sent; accepting it let one packet retire a chain of CIDs that each
+            // retirement had just issued.
+            const auto announced = id_announcements.find(f.value);
+            if (f.value >= next_id || (announced != id_announcements.end() && !announced->second->latest_packet))
             {
-                throw wire::error(10, "retired unknown QUIC CID");
+                throw wire::error(10, "retired unsent QUIC CID");
             }
             if (auto it = local_ids.find(f.value); it != local_ids.end())
             {
@@ -1264,6 +1269,11 @@ void connection_state::handle(kind level, const wire::frame& f)
                 }
                 owner->routes.erase(it->second);
                 local_ids.erase(it);
+                if (announced != id_announcements.end())
+                {
+                    announced->second->done = true; // Never retransmit a retired CID.
+                    id_announcements.erase(announced);
+                }
                 issue_id();
             }
             break;
@@ -1313,9 +1323,9 @@ void connection_state::issue_id()
     wire::integer(data, 1, id.size());
     wire::append(data, id);
     wire::append(data, owner->reset_token(id));
-    local_ids.emplace(next_id++, id);
+    local_ids.emplace(next_id, id);
     owner->routes[id] = weak_from_this();
-    enqueue(kind::application, std::move(data));
+    id_announcements.emplace(next_id++, enqueue(kind::application, std::move(data)));
 }
 
 void connection_state::rotate()

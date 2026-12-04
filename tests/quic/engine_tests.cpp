@@ -4465,4 +4465,147 @@ TEST_CASE("native accept returns a completed handshake while a silent one is sti
         }
     );
 }
+
+// ---- Peer-driven queues ----
+// Delivers 1-RTT packets from the peer of a paced_test_connection, protected with keys both sides derive.
+struct short_header_peer
+{
+    paced_test_connection& test;
+    std::optional<quic::wire::protection> sealer;
+    std::uint64_t number{};
+
+    explicit short_header_peer(paced_test_connection& connection)
+        : test(connection)
+    {
+        using namespace quic::detail;
+        auto& c = *test.state;
+        c.source = test.owner->cid();
+        c.local_ids[0] = c.source;
+        test.owner->routes[c.source] = c.weak_from_this();
+        c.key(kind::application)
+            .rx.emplace(
+                quic::wire::protection::initial(c.version, c.destination, true, pace::crypto::direction::decrypt)
+            );
+        sealer.emplace(
+            quic::wire::protection::initial(c.version, c.destination, true, pace::crypto::direction::encrypt)
+        );
+    }
+
+    void deliver(const buffer& payload)
+    {
+        using namespace quic::detail;
+        auto& c = *test.state;
+        auto header = quic::wire::prefix(kind::application, c.version, c.source, {});
+        header.front() |= std::byte{3};
+        quic::wire::integer(header, 4, number);
+        auto packet = sealer->seal(header, payload, number++);
+        const auto h = quic::wire::inspect(packet, test.owner->cid_length);
+        try
+        {
+            c.receive<false>(h, packet, c.route_for(0));
+        }
+        catch (...)
+        {
+            c.fail(std::current_exception());
+        }
+    }
+};
+
+std::uint64_t error_code(const std::exception_ptr& failure)
+{
+    try
+    {
+        std::rethrow_exception(failure);
+    }
+    catch (const quic::wire::error& e)
+    {
+        return e.code;
+    }
+    catch (...)
+    {
+        return ~std::uint64_t{};
+    }
+}
+
+TEST_CASE("native endpoint rejects retirement of a CID it has not sent")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    c.issue_id(); // Sequence 1, still queued.
+    // Each retirement issued the next CID, so one packet could retire a chain of them without bound.
+    buffer payload;
+    for (std::uint64_t sequence = 1; sequence < 100; ++sequence)
+    {
+        quic::wire::append(payload, control({0x19, sequence}));
+    }
+    peer.deliver(payload);
+    CHECK_FALSE(c.open);
+    CHECK(error_code(c.failure) == 10);
+}
+
+TEST_CASE("native endpoint replaces a retired CID once and only after sending it")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    c.issue_id();
+    for (unsigned round = 0; round < 50; ++round)
+    {
+        c.flush<false>();
+        // Retire every CID that has been sent, and never acknowledge anything.
+        buffer payload;
+        for (const auto& [sequence, announcement] : c.id_announcements)
+        {
+            REQUIRE(announcement->latest_packet);
+            quic::wire::append(payload, control({0x19, sequence}));
+        }
+        peer.deliver(payload);
+        REQUIRE(c.open);
+        // One replacement per retirement, queued until it is sent.
+        CHECK(c.id_announcements.size() == 1);
+        CHECK(c.id_announcements.begin()->first == round + 2);
+        CHECK(c.local_ids.size() == 2);
+        CHECK(c.spaces[2].pending.size() <= 2);
+    }
+    // Every announcement but the latest was retired and will never be sent again.
+    CHECK(
+        std::ranges::count_if(
+            c.spaces[2].sent,
+            [](const auto& packet) { return packet.second.content && !packet.second.content->done; }
+        )
+        <= 1
+    );
+}
+
+TEST_CASE("native multipath endpoint rejects retirement of a path CID it has not sent")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    (void)c.paths[1];
+    c.issue_path_id(1);
+    quic::wire::frame retire{};
+    retire.type = quic::wire::path_retire_cid;
+    retire.path_id = 1;
+    retire.value = 0;
+    try
+    {
+        c.multipath_control(retire);
+        FAIL("retired an unsent path CID");
+    }
+    catch (const quic::wire::error& e)
+    {
+        CHECK(e.code == 10);
+    }
+    c.flush<false>();
+    c.multipath_control(retire);
+    CHECK(c.paths.at(1).local_ids.size() == 1);
+    CHECK(c.paths.at(1).local_ids.begin()->first == 1);
+}
 } // namespace

@@ -692,6 +692,11 @@ struct connection_state
     buffer original, source, destination, first_peer, retry_id, token;
     std::map<std::uint64_t, peer_cid> peer_ids;
     std::map<std::uint64_t, buffer> local_ids;
+    // The NEW_CONNECTION_ID frame of each live local CID issued after the handshake, by sequence number. A peer may
+    // retire only a CID whose frame has left (RFC 9000, Section 19.16), and each retirement is replaced one for one,
+    // so it gains at most one new CID per live CID per round trip, and every one of them is sent before it can be
+    // retired again: the queue cannot outgrow the live set, whose size this endpoint chooses.
+    std::map<std::uint64_t, item> id_announcements;
     std::uint64_t current_id{}, retire_before{}, next_id = 1;
     std::uint32_t version{}, chosen{}, negotiated_retry{};
     std::string peer_name;
