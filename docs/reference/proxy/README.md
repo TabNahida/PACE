@@ -56,7 +56,8 @@ An empty chain connects directly. Use `chain::from_environment(destination, sche
 pass `"https"` for TLS origins) or opt in through the unified client to consult the environment. A scheme reads
 `<scheme>_proxy`, then `<SCHEME>_PROXY`, and both fall back to `all_proxy`/`ALL_PROXY`. Uppercase `HTTP_PROXY` is
 ignored while `REQUEST_METHOD` is set: under CGI it carries the request's `Proxy` header (httpoxy, CVE-2016-5385),
-as curl and Go also assume. An invalid scheme throws `std::invalid_argument`. NO_PROXY accepts a
+as curl and Go also assume. On Windows, where environment names ignore case, lowercase `http_proxy` is ignored
+too. An invalid scheme throws `std::invalid_argument`. NO_PROXY accepts a
 comma-separated list of domain suffixes, IP literals, optional ports, CIDR networks and the wildcard `*`.
 Numeric rules compare address bytes and match IPv4-mapped IPv6 against IPv4 rules. DNS suffix rules match on
 label boundaries, ignore ASCII case and accept a trailing root dot. Lowercase variable names take precedence.

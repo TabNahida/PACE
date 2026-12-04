@@ -1,4 +1,4 @@
-<!-- source-hash: 9d124450171d -->
+<!-- source-hash: 3f43406059fb -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -48,7 +48,7 @@ HTTP/3 通过 SOCKS UDP 关联或 CONNECT-UDP 隧道通信。
 空链表示直连。调用 `chain::from_environment(destination, scheme)`（`scheme` 默认为 `"http"`，TLS 源站传入 `"https"`）
 或启用统一客户端的环境代理选项时，才读取环境变量。某个协议先查 `<scheme>_proxy`，再查 `<SCHEME>_PROXY`，然后都回退到
 `all_proxy`/`ALL_PROXY`。设置了 `REQUEST_METHOD` 时忽略大写的 `HTTP_PROXY`：在 CGI 下它来自请求的 `Proxy` 头（httpoxy，
-CVE-2016-5385），curl 和 Go 也这样处理。无效的协议名抛出 `std::invalid_argument`。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
+CVE-2016-5385），curl 和 Go 也这样处理。Windows 的环境变量名不区分大小写，因此在 Windows 上也忽略小写的 `http_proxy`。无效的协议名抛出 `std::invalid_argument`。NO_PROXY 可包含域名后缀、IP 字面量及可选端口、CIDR 网段
 或通配符 `*`，各项用逗号分隔。数字地址按字节匹配，IPv4 映射的 IPv6 地址也可匹配 IPv4 规则。域名后缀按标签边界
 匹配，忽略 ASCII 大小写，也接受末尾的根域点号。小写环境变量优先。链、信任配置和反应器必须在使用期间保持有效。
 

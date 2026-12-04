@@ -130,7 +130,8 @@ connection IDs) and accepted for 30 seconds.
   `authorize` (see [server policies](../reference/proxy/README.md#server-policies)).
 - **CONNECT-UDP** denies every request when no `authenticate` callback is set.
 - **httpoxy.** `proxy::chain::from_environment` ignores uppercase `HTTP_PROXY` while `REQUEST_METHOD` is set, so a
-  CGI request cannot choose the proxy through its `Proxy` header (CVE-2016-5385).
+  CGI request cannot choose the proxy through its `Proxy` header (CVE-2016-5385). On Windows, where environment
+  names ignore case, it ignores `http_proxy` too.
 - **Virtual hosts.** A request whose Host or `:authority` disagrees with the TLS server name is answered 421, as is
   one that matches no site on TLS.
 - **Static files** never follow symbolic links or reparse points, refuse dot segments, encoded separators and

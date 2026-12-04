@@ -1,4 +1,4 @@
-<!-- source-hash: e3a47079f210 -->
+<!-- source-hash: 9165d676b0c2 -->
 # 安全模型
 
 [English](security.md) · [设计说明](README.zh.md)
@@ -117,7 +117,7 @@ PACE 负责收发 TLS、QUIC、HTTP/1.1、HTTP/2、HTTP/3、WebSocket、DNS 和�
   （见[服务端策略](../reference/proxy/README.zh.md#服务端策略)）。
 - **CONNECT-UDP** 在未设置 `authenticate` 回调时拒绝所有请求。
 - **httpoxy。** 设置了 `REQUEST_METHOD` 时，`proxy::chain::from_environment` 忽略大写的 `HTTP_PROXY`，因此 CGI 请求无法通过其
-  `Proxy` 首部指定代理（CVE-2016-5385）。
+  `Proxy` 首部指定代理（CVE-2016-5385）。Windows 的环境变量名不区分大小写，因此在 Windows 上也忽略 `http_proxy`。
 - **虚拟主机。** Host 或 `:authority` 与 TLS 服务器名称不一致的请求回应 421；在 TLS 上未匹配任何站点的请求同样回应 421。
 - **静态文件**从不跟随符号链接或重解析点，对点号路径段、编码的分隔符和点文件回应 400，不会提供目录之外的任何内容。
 - **反向代理**从请求中删除逐跳字段、`Forwarded` 和 `X-Forwarded-*`，默认依据系统根证书校验上游 TLS。

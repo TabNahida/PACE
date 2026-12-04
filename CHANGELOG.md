@@ -222,7 +222,8 @@
   per timeout period instead of once per request.
 - `serve_connection` has one error contract on every version: it returns when the peer ends the connection (or it
   idles out), and transport and protocol errors in the middle of a request and cancellation propagate. HTTP/1 used to
-  swallow them.
+  swallow them. A peer that resets the connection while HTTP/1 drains it after a response that closes it ends the
+  connection normally.
 - Reshape the unified client: `pool_options::upgrades` (`http::upgrade_policy`) replaces the three `auto_upgrade`
   flags, `h1_close_policy`/`h1_close_linger` replace the embedded `close`, `tls_config` and `dns_config` are `tls` and
   `dns`, and `idle_timeout` is an optional duration. `http::client` is movable and has `close()` and `is_open()`.
@@ -433,6 +434,11 @@
   context that stopped right after the call (a `pace::run` entry returning) never sent it and the peer waited for its
   30-second idle timeout. `quic::connection_base::close()` keeps its semantics, and its documentation now says that
   it only queues the packet.
+- The HTTP/3 server ignores a client's `SETTINGS_ENABLE_CONNECT_PROTOCOL`, as the HTTP/2 server does, and still
+  rejects a value above 1. It used to close the connection with H3_SETTINGS_ERROR, so picoquic clients, which send
+  the setting, could not connect.
+- On Windows, where environment names ignore case, `proxy::chain::from_environment` also ignores `http_proxy` while
+  `REQUEST_METHOD` is set: there it reads the CGI-controlled `HTTP_PROXY` (httpoxy, CVE-2016-5385).
 
 ## 1.0.0-beta.3 — 2026-12-04
 
