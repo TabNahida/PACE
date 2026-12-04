@@ -88,6 +88,7 @@ struct pool_request
     {
         done = true;
         finish_informational();
+        // `reply` has one slot and a request completes once, so this never finds it full.
         (void)reply.try_send(std::move(message));
     }
 

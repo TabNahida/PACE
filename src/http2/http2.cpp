@@ -202,6 +202,7 @@ public:
 
     void notify()
     {
+        // A one-slot wake-up signal: when full, the driver is already due to wake.
         (void)ready_.try_send(true);
     }
 

@@ -106,19 +106,19 @@ struct response
 using response_head_handler = std::function<task<void>(const response&)>;
 
 /// A response owning `body` with Content-Type text/plain; charset=utf-8. Nothing is escaped.
-inline response text(std::string body, unsigned status = 200)
+[[nodiscard]] inline response text(std::string body, unsigned status = 200)
 {
     return {.status = status, .body = std::move(body)};
 }
 
 /// A response owning `body` with Content-Type text/html; charset=utf-8. Nothing is escaped.
-inline response html(std::string body, unsigned status = 200)
+[[nodiscard]] inline response html(std::string body, unsigned status = 200)
 {
     return {.status = status, .body = std::move(body), .content_type = "text/html; charset=utf-8"};
 }
 
 /// A response owning `body` with Content-Type application/json. `body` is sent as given, not validated.
-inline response json(std::string body, unsigned status = 200)
+[[nodiscard]] inline response json(std::string body, unsigned status = 200)
 {
     return {.status = status, .body = std::move(body), .content_type = "application/json"};
 }

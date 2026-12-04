@@ -22,20 +22,25 @@ struct datagram_inbox
     std::function<std::size_t()> quic_receive_limit;
     std::function<std::size_t()> quic_send_ceiling;
     std::function<task<void>()> quic_wait;
+    // Received datagrams discarded because `incoming` was full (datagram_tunnel::dropped_incoming).
+    std::uint64_t dropped = 0;
     bool active = false, ended = false;
+
+    // HTTP Datagrams are unreliable (RFC 9297): when the application has not received the 16 queued ones, a new
+    // datagram is dropped, as a congested network would, and counted.
+    void deliver(std::span<const std::byte> payload)
+    {
+        if (incoming.try_send(std::vector<std::byte>(payload.begin(), payload.end())) != send_status::sent)
+        {
+            ++dropped;
+        }
+    }
 
     void feed(std::string_view bytes)
     {
         try
         {
-            parser.feed(
-                bytes,
-                [this](std::uint64_t, const std::string& value)
-                {
-                    const auto payload = as_bytes(value);
-                    (void)incoming.try_send(std::vector<std::byte>(payload.begin(), payload.end()));
-                }
-            );
+            parser.feed(bytes, [this](std::uint64_t, const std::string& value) { deliver(as_bytes(value)); });
         }
         catch (const capsule_error&)
         {

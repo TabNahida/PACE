@@ -13,6 +13,8 @@ struct datagram_tunnel::state
     std::shared_ptr<datagram_inbox> inbox;
     capsule_parser parser;
     std::deque<std::vector<std::byte>> pending;
+    // Received datagrams discarded because 16 were already pending (HTTP Datagrams are unreliable).
+    std::uint64_t dropped = 0;
     bool sending = false, receiving = false;
 
     state(tunnel value, std::shared_ptr<datagram_inbox> incoming)
@@ -85,6 +87,15 @@ std::size_t datagram_tunnel::max_payload_size() const
         return state_->inbox->quic_limit().value_or(capsule_payload_limit);
     }
     return capsule_payload_limit;
+}
+
+std::uint64_t datagram_tunnel::dropped_incoming() const noexcept
+{
+    if (!state_)
+    {
+        return 0;
+    }
+    return state_->inbox ? state_->inbox->dropped : state_->dropped;
 }
 
 bool datagram_tunnel::uses_quic_datagrams() const
@@ -189,6 +200,10 @@ task<std::optional<std::vector<std::byte>>> datagram_tunnel::receive()
                     {
                         const auto payload = as_bytes(bytes);
                         state_->pending.emplace_back(payload.begin(), payload.end());
+                    }
+                    else
+                    {
+                        ++state_->dropped;
                     }
                 }
             );

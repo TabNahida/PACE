@@ -657,6 +657,7 @@ task<connection_choice> race_transports(
     {
         co_return connection_choice{};
     }
+    // A one-slot wake-up signal for the race below: a full channel already wakes the waiter.
     channel<int> changed(io, 1);
     connection_choice choice;
     std::exception_ptr tcp_failure;

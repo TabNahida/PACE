@@ -2474,3 +2474,38 @@ TEST_CASE("HTTP/1 header_timeout closes idle connections and fails a slow head")
         }
     );
 }
+
+TEST_CASE("HTTP datagram tunnels drop and count datagrams beyond the receive queue")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            pace::tcp::stream client(io);
+            co_await client.connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            pace::http::datagram_tunnel sender(pace::http::tunnel::own(std::move(client)));
+            pace::http::datagram_tunnel receiver(pace::http::tunnel::own(std::move(server)));
+            const std::array<std::byte, 1> payload{std::byte{7}};
+            for (int i = 0; i < 40; ++i)
+            {
+                require(co_await sender.send(payload), "a sequential capsule datagram was dropped");
+            }
+            co_await io.sleep_for(50ms);
+            const auto first = co_await receiver.receive();
+            require(first && first->size() == 1, "first datagram");
+            require(receiver.dropped_incoming() > 0, "an overflowing receive queue did not count its drops");
+            bool oversized = false;
+            try
+            {
+                const std::vector<std::byte> huge(sender.max_payload_size() + 1);
+                (void)co_await sender.send(huge);
+            }
+            catch (const std::system_error& error)
+            {
+                oversized = error.code() == std::errc::message_size;
+            }
+            require(oversized, "an oversized datagram did not fail with message_size");
+        }
+    );
+}

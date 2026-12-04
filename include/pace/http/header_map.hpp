@@ -102,32 +102,32 @@ public:
         return begin() + size();
     }
 
-    const header_field& operator[](std::size_t index) const noexcept
+    [[nodiscard]] const header_field& operator[](std::size_t index) const noexcept
     {
         return begin()[index];
     }
 
-    header_field& operator[](std::size_t index) noexcept
+    [[nodiscard]] header_field& operator[](std::size_t index) noexcept
     {
         return begin()[index];
     }
 
-    header_field& front() noexcept
+    [[nodiscard]] header_field& front() noexcept
     {
         return *begin();
     }
 
-    const header_field& front() const noexcept
+    [[nodiscard]] const header_field& front() const noexcept
     {
         return *begin();
     }
 
-    const header_field& back() const noexcept
+    [[nodiscard]] const header_field& back() const noexcept
     {
         return end()[-1];
     }
 
-    header_field& back() noexcept
+    [[nodiscard]] header_field& back() noexcept
     {
         return end()[-1];
     }

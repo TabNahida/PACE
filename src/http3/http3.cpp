@@ -378,8 +378,7 @@ struct session
                 auto& inbox = *stream.flow->datagrams;
                 if (inbox.active && !inbox.ended && (server || stream.tunnel))
                 {
-                    const auto payload = as_bytes(header->payload);
-                    (void)inbox.incoming.try_send(std::vector<std::byte>(payload.begin(), payload.end()));
+                    inbox.deliver(as_bytes(header->payload));
                 }
             }
         }

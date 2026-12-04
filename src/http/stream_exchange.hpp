@@ -89,6 +89,7 @@ struct stream_exchange
             return;
         }
         input.append(reinterpret_cast<const char*>(data), size);
+        // A one-slot wake-up signal: when full, the reader is already due to wake and finds the appended input.
         (void)readable.try_send(true);
     }
 
@@ -368,6 +369,7 @@ struct stream_exchange
     {
         output.clear();
         offset = 0;
+        // A one-slot wake-up signal: when full, the writer is already due to wake.
         (void)writable.try_send(true);
     }
 };
