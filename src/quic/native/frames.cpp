@@ -149,7 +149,7 @@ frame read_frame(reader& r, kind level)
             }
             if (f.value > f.id)
             {
-                throw error(10, "invalid retire_prior_to");
+                throw error(7, "invalid retire_prior_to"); // RFC 9000, Section 19.15: FRAME_ENCODING_ERROR
             }
             break;
         case 0x30:

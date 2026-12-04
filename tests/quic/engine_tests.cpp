@@ -5141,4 +5141,25 @@ TEST_CASE("native server discards later client Initials in datagrams under 1200 
         }
     );
 }
+
+TEST_CASE("native frame decoder reports retire_prior_to above the sequence number as FRAME_ENCODING_ERROR")
+{
+    for (const auto type : {std::uint64_t{0x18}, std::uint64_t{quic::wire::path_new_cid}})
+    {
+        CAPTURE(type);
+        auto frame = type == 0x18 ? quic::detail::control({type, 3, 4}) : quic::detail::control({type, 1, 3, 4});
+        quic::wire::integer(frame, 1, 8);
+        quic::wire::append(frame, buffer(24, std::byte{0x21}));
+        quic::wire::reader reader{frame};
+        try
+        {
+            (void)quic::wire::read_frame(reader, quic::wire::kind::application);
+            FAIL("accepted retire_prior_to above the sequence number");
+        }
+        catch (const quic::wire::error& e)
+        {
+            CHECK(e.code == 7);
+        }
+    }
+}
 } // namespace
