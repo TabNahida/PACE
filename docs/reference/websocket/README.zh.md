@@ -1,4 +1,4 @@
-<!-- source-hash: 32688898b7f7 -->
+<!-- source-hash: 4d9d09d918c2 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -12,7 +12,7 @@ TLS（`wss`）之上：HTTP/1.1 Upgrade 握手、文本与二进制消息、分�
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/websocket.hpp>` | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true`；扩展 CONNECT 接口需要 `http2 = true` 或 `http3 = true` |
+| `<pace/websocket.hpp>`（内容在 `<pace/websocket/stream.hpp>` 和下文的头文件中） | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true`；扩展 CONNECT 接口需要 `http2 = true` 或 `http3 = true` |
 
 本模块定义 `PACE_HAS_WEBSOCKET`。`<pace/websocket.hpp>` 包含构建所支持的部分：只要有 HTTP/2 或 HTTP/3，就包含扩展
 CONNECT 接口（`<pace/websocket/tunneled.hpp>`），并为每个已构建的版本包含对应的 `connect()` 重载

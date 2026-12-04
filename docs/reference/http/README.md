@@ -10,7 +10,7 @@ version.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http.hpp>` | always included |
+| `<pace/http.hpp>` (content in `<pace/http/types.hpp>`: `request`, `response`, `scheme`, `connection_info`, `protocol_error`, `request_refused`; `<pace/http/header_map.hpp>`: `header_map`, `header_field`; `<pace/http/body.hpp>` and `<pace/http/datagram.hpp>`: `body_reader`, `body_writer`, `request_stream`, `tunnel`, `datagram_tunnel`; `<pace/http/router.hpp>`: `handler`, `router`) | always included |
 
 The named module is `pace.http`. Everything is in namespace `pace::http`, which holds only names that mean the
 same thing for every HTTP version; implementation support that a header must declare is in `pace::http::detail`

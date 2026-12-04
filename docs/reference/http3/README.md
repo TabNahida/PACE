@@ -11,7 +11,7 @@ buffered bodies. Connected clients and server routes can stream bodies.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http3.hpp>` | `http3 = true` (turns QUIC on) |
+| `<pace/http3.hpp>` (content in `<pace/http3/protocol.hpp>`) | `http3 = true` (turns QUIC on) |
 
 The build defines `PACE_HAS_HTTP3`. With `dns = true` the URL client resolves host names. Otherwise URLs need numeric
 addresses. The C++ named module is `pace.http3`.

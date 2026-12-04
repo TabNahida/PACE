@@ -7,6 +7,18 @@ QUIC and HTTP/3 also enable this module. The `crypto` config selects OpenSSL 3.5
 cryptographic primitives and X.509. PACE implements the record and handshake protocols and links only the provider's
 crypto library. The optional named modules are `pace.tls` and `pace.crypto`.
 
+| Header | Contents |
+|:--|:--|
+| `<pace/tls.hpp>` | Everything below |
+| `<pace/tls/handshake.hpp>` | `config` with `protocol_version`, `client_authentication`, `sni_policy` and the other option types; `use_certificate_chain`, `load_verify_file`, `load_verify_pem`, `add_server_name`; `handshake13` with the `encryption_level` and `handshake_message` it exchanges with QUIC |
+| `<pace/tls/stream.hpp>` | `stream`, `accept`, `connect`, `client_hello_handoff`, `detached_transport`, `inspect_client_hello` |
+| `<pace/tls/session.hpp>` | `session`, `detached_session` |
+| `<pace/tls/client_hello.hpp>` | `client_hello`, `client_hello_key_share`, `parse_client_hello` |
+| `<pace/tls/fingerprint.hpp>` | `client_hello_template`, `client_hello_extension`, `extension_type`, `fingerprints` |
+| `<pace/tls/ticket.hpp>` | `session_ticket`, `ticket_keys` |
+| `<pace/tls/ech.hpp>` | `ech_key`, `ech_config_list`, `ech_frontend`, `ech_retry_error` |
+| `<pace/tls/ech_split.hpp>` | `serve_ech_frontend`, `ech_route` |
+
 ## Configuration
 
 Use `tls::config` for both TCP and QUIC, on clients and servers. Streams, sessions and handshakes take it by value:

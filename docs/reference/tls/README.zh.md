@@ -1,4 +1,4 @@
-<!-- source-hash: 5062aca653b7 -->
+<!-- source-hash: 2746743142c4 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -6,6 +6,18 @@
 启用 `tls = true` 后，可在 TCP 或任意有序[字节流](../net/README.zh.md#byte_stream)上使用 PACE TLS 1.2 和 1.3。
 QUIC 和 HTTP/3 也会启用这个模块。`crypto` 配置选择 OpenSSL 3.5+（默认）或 AWS-LC，负责密码学原语和 X.509。
 记录层与握手由 PACE 实现，只链接所选提供方的密码学库。可选的命名模块是 `pace.tls` 和 `pace.crypto`。
+
+| 头文件 | 内容 |
+|:--|:--|
+| `<pace/tls.hpp>` | 下列全部内容 |
+| `<pace/tls/handshake.hpp>` | `config` 及 `protocol_version`、`client_authentication`、`sni_policy` 等选项类型；`use_certificate_chain`、`load_verify_file`、`load_verify_pem`、`add_server_name`；`handshake13`，以及它与 QUIC 交换的 `encryption_level` 和 `handshake_message` |
+| `<pace/tls/stream.hpp>` | `stream`、`accept`、`connect`、`client_hello_handoff`、`detached_transport`、`inspect_client_hello` |
+| `<pace/tls/session.hpp>` | `session`、`detached_session` |
+| `<pace/tls/client_hello.hpp>` | `client_hello`、`client_hello_key_share`、`parse_client_hello` |
+| `<pace/tls/fingerprint.hpp>` | `client_hello_template`、`client_hello_extension`、`extension_type`、`fingerprints` |
+| `<pace/tls/ticket.hpp>` | `session_ticket`、`ticket_keys` |
+| `<pace/tls/ech.hpp>` | `ech_key`、`ech_config_list`、`ech_frontend`、`ech_retry_error` |
+| `<pace/tls/ech_split.hpp>` | `serve_ech_frontend`、`ech_route` |
 
 ## 配置
 

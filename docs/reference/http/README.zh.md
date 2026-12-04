@@ -1,4 +1,4 @@
-<!-- source-hash: 86593484fba1 -->
+<!-- source-hash: 4746a68bf2bd -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,7 +9,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http.hpp>` | 始终包含 |
+| `<pace/http.hpp>`（内容在 `<pace/http/types.hpp>`：`request`、`response`、`scheme`、`connection_info`、`protocol_error`、`request_refused`；`<pace/http/header_map.hpp>`：`header_map`、`header_field`；`<pace/http/body.hpp>` 和 `<pace/http/datagram.hpp>`：`body_reader`、`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel`；`<pace/http/router.hpp>`：`handler`、`router`） | 始终包含 |
 
 具名模块为 `pace.http`。所有名字都在命名空间 `pace::http` 中，这里只放对每个 HTTP 版本含义都相同的名字；头文件必须声明的实现辅助位于 `pace::http::detail`，不属于 API。本模块不含网络代码，各协议模块在这些类型之上、在各自的命名空间中提供服务器和客户端：
 

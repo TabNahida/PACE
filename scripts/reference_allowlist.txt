@@ -1,0 +1,4 @@
+# Public headers and exported names that the API reference deliberately does not document.
+# One entry per line: a header path below include/ or a fully qualified name, then `#` and the reason.
+# scripts/check_reference.py fails on an entry without a reason and on an entry that is no longer needed.
+pace/http/url_calls.hpp  # declares only pace::http::detail helpers that the URL call templates use

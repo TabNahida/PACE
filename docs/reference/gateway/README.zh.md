@@ -1,4 +1,4 @@
-<!-- source-hash: 4335f0804db1 -->
+<!-- source-hash: f67e1d1af1cf -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,7 +9,7 @@
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/gateway.hpp>` | `http1`（默认开启） |
+| `<pace/gateway.hpp>`（内容在 `<pace/gateway/services.hpp>`：`static_files`、`reverse_proxy`、`response_cache` 及其选项；`<pace/gateway/edge.hpp>`：`serve_gateway`、`gateway_options`、`ech_frontend_options`、`ech_backend_route`；以及[多协议服务器](../http/app.zh.md)） | `http1`（默认开启） |
 
 通过包的 `http1` 配置启用网关；具名模块为 `pace.gateway`，名字位于 `pace::gateway`，它们使用的消息、处理器和路由器位于 `pace::http`。以上游主机名建连需要 `dns = true`。
 

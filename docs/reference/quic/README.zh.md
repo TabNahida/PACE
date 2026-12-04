@@ -1,4 +1,4 @@
-<!-- source-hash: 1b47bf9b02c2 -->
+<!-- source-hash: e07bcb75e353 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,7 +9,7 @@
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/quic.hpp>` | `quic = true`（`http3 = true` 也会启用） |
+| `<pace/quic.hpp>`（内容在 `<pace/quic/connection.hpp>`：连接、监听器、流及其选项；`<pace/quic/policies.hpp>` 和 `<pace/quic/congestion.hpp>`：[策略](#策略)；`<pace/quic/load_balancer.hpp>`；`<pace/quic/qlog.hpp>`：[qlog](#qlog)） | `quic = true`（`http3 = true` 也会启用） |
 | `<pace/quic/custom_policies.hpp>` | `quic = true`；仅在使用 `default_policies` 以外的策略集时需要 |
 
 PACE 在 UDP 套接字上实现 QUIC v1 和 v2，接受数字 IPv4 和 IPv6 端点。启用 QUIC 会自动构建 PACE TLS 1.3，

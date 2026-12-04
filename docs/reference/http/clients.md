@@ -15,7 +15,7 @@ namespaces have their own calls with the same names, which also take that versio
 
 | Header | Namespace | Package config |
 |:--|:--|:--|
-| `<pace/http_client.hpp>` | `pace::http` | `http_client` (on by default) and one HTTP version |
+| `<pace/http_client.hpp>` (content in `<pace/http_client/client.hpp>`) | `pace::http` | `http_client` (on by default) and one HTTP version |
 | `<pace/http1.hpp>` | `pace::http1` | `http1` (on by default) |
 | `<pace/http2.hpp>` | `pace::http2` | `http2 = true` |
 | `<pace/http3.hpp>` | `pace::http3` | `http3 = true` |

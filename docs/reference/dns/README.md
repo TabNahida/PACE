@@ -8,6 +8,13 @@ Enable the `dns` config (`dns = true`) for the native asynchronous stub resolver
 and the hosts file for address lookups, then asks the configured recursive servers. Network I/O, retries and
 deadlines run on the reactor. Reading system configuration and the hosts file is synchronous.
 
+| Header | Contents |
+|:--|:--|
+| `<pace/dns.hpp>` | Everything below |
+| `<pace/dns/resolver.hpp>` | `resolver`, `resolver_options`, `resolution`, `address`, `family`, `cache`, `transport`, `plaintext_transport`, `errc`, `resolve`, `async_resolve`, `default_servers`, `set_default_servers` |
+| `<pace/dns/records.hpp>` | `record_type`, `record`, `answer`, `mail_exchange`, `service_location`, `service_binding`, `service_parameter` |
+| `<pace/dns/encrypted.hpp>` | `dns_over_tls`, `dns_over_https`, `dns_over_quic` and their options, in builds with PACE TLS |
+
 ## Synopsis
 
 ```cpp
@@ -58,7 +65,7 @@ bounded by the remaining lifetime of the chain and the reader's cache cap.
 | TXT | `as_txt()` | One `std::vector<std::byte>` per character-string, preserving the segment boundaries |
 | MX | `as_mx()` | `mail_exchange` with preference and exchange |
 | SRV | `as_srv()` | `service_location` with priority, weight, port and target |
-| HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered key/value parameters; each value is the wire-format `std::vector<std::byte>` |
+| HTTPS, SVCB | `as_service_binding()` | `service_binding` with priority, target and ordered `service_parameter` key/value pairs; each value is the wire-format `std::vector<std::byte>` |
 
 The accessors borrow the value from the record and return `nullptr` for another record type. Decoded names
 use decimal escapes such as `\046` for dots inside a label. Input also accepts a backslash followed by a

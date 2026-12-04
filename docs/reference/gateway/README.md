@@ -9,7 +9,7 @@ forwards to fixed upstream servers with load balancing, and `response_cache` sto
 
 | Header | Package config |
 |:--|:--|
-| `<pace/gateway.hpp>` | `http1` (on by default) |
+| `<pace/gateway.hpp>` (content in `<pace/gateway/services.hpp>`: `static_files`, `reverse_proxy`, `response_cache` and their options; `<pace/gateway/edge.hpp>`: `serve_gateway`, `gateway_options`, `ech_frontend_options`, `ech_backend_route`; and the [multi-protocol server](../http/app.md)) | `http1` (on by default) |
 
 Enable the gateway with the `http1` package config. The named module is `pace.gateway` and the names are in
 `pace::gateway`; the messages, handlers and router they work with are in `pace::http`. Enable `dns = true` for

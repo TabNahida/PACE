@@ -1,4 +1,4 @@
-<!-- source-hash: 830e5348c43f -->
+<!-- source-hash: e13dda2cfa24 -->
 # DNS（`pace/dns.hpp`）
 
 [English](README.md) · [参考手册](../README.zh.md)
@@ -6,6 +6,13 @@
 ## 概览
 
 启用 `dns` config（`dns = true`），即可使用 PACE 的异步存根解析器。地址查询优先处理数字地址和 hosts 条目，再向配置的递归服务器发送请求。系统配置和 hosts 文件同步读取，网络 I/O、重试和截止时间由反应器驱动。
+
+| 头文件 | 内容 |
+|:--|:--|
+| `<pace/dns.hpp>` | 下列全部内容 |
+| `<pace/dns/resolver.hpp>` | `resolver`、`resolver_options`、`resolution`、`address`、`family`、`cache`、`transport`、`plaintext_transport`、`errc`、`resolve`、`async_resolve`、`default_servers`、`set_default_servers` |
+| `<pace/dns/records.hpp>` | `record_type`、`record`、`answer`、`mail_exchange`、`service_location`、`service_binding`、`service_parameter` |
+| `<pace/dns/encrypted.hpp>` | `dns_over_tls`、`dns_over_https`、`dns_over_quic` 及其选项，仅在带 PACE TLS 的构建中提供 |
 
 ## 示例
 
@@ -42,7 +49,7 @@ pace::task<void> lookup(pace::io_context& io)
 | TXT | `as_txt()` | 每个 character-string 一个 `std::vector<std::byte>`，保留各段边界 |
 | MX | `as_mx()` | `mail_exchange`，包含优先级和邮件交换主机 |
 | SRV | `as_srv()` | `service_location`，包含优先级、权重、端口和目标 |
-| HTTPS、SVCB | `as_service_binding()` | `service_binding`，包含优先级、目标和按键排序的原始二进制参数 |
+| HTTPS、SVCB | `as_service_binding()` | `service_binding`，包含优先级、目标和按键排序的 `service_parameter` 键值对；每个值都是线路格式的 `std::vector<std::byte>` |
 
 访问器返回记录中值的借用指针，记录类型不匹配时返回 `nullptr`。解码后的名称用 `\046` 等十进制转义表示标签内部的点。输入也接受反斜杠后跟非数字字符，例如 `www\.test.example` 有两个标签。开启大小写随机化后，解析器先校验报文中回显的拼写，再为应答恢复原问题的大小写。对于 `service_binding`，`alpn()` 返回服务公布的协议标识，`ipv4hint()` 和
 `ipv6hint()` 返回数字地址字符串。参数缺失时返回空列表。`port()` 返回可选端口，`ech()` 返回可选的

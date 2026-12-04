@@ -9,7 +9,7 @@ Clients and servers share the [HTTP messages and router](../http/README.md).
 
 | Header | Package config |
 |:--|:--|
-| `<pace/http2.hpp>` | `http2 = true`. Add `tls = true` for HTTPS and `dns = true` for host names. |
+| `<pace/http2.hpp>` (content in `<pace/http2/protocol.hpp>`) | `http2 = true`. Add `tls = true` for HTTPS and `dns = true` for host names. |
 
 PACE implements HTTP/2 and HPACK. C++ named module users can import `pace.http2`.
 

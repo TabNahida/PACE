@@ -1,4 +1,4 @@
-<!-- source-hash: b727ff4a8809 -->
+<!-- source-hash: cebf85be8645 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -10,7 +10,7 @@ PACE 支持基于先验知识的明文 TCP HTTP/2，也支持经过校验并协�
 
 | 头文件 | 包配置 |
 |:--|:--|
-| `<pace/http2.hpp>` | `http2 = true`。HTTPS 另需 `tls = true`，主机名解析另需 `dns = true`。 |
+| `<pace/http2.hpp>`（内容在 `<pace/http2/protocol.hpp>`） | `http2 = true`。HTTPS 另需 `tls = true`，主机名解析另需 `dns = true`。 |
 
 PACE 实现 HTTP/2 和 HPACK。C++ 命名模块用户可导入 `pace.http2`。
 

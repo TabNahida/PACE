@@ -1,4 +1,4 @@
-<!-- source-hash: ab97408d79fb -->
+<!-- source-hash: 574d8f9df83c -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -11,7 +11,7 @@
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http3.hpp>` | `http3 = true`（同时启用 QUIC） |
+| `<pace/http3.hpp>`（内容在 `<pace/http3/protocol.hpp>`） | `http3 = true`（同时启用 QUIC） |
 
 构建定义 `PACE_HAS_HTTP3`。启用 `dns = true` 后，URL 客户端会解析主机名，否则 URL 中必须使用数字地址。
 对应的 C++ 命名模块是 `pace.http3`。

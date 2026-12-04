@@ -1,10 +1,23 @@
-<!-- source-hash: 81b7ae570a11 -->
+<!-- source-hash: 9d124450171d -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
 
 设置包选项 `proxy = true` 后包含 `<pace/proxy.hpp>`，DNS 会随之启用。使用 HTTPS 代理时加上 `tls = true`，
 使用 Kerberos 时加上 `socks5_gssapi = true`。命名模块为 `pace.proxy`。
+
+| 头文件 | 内容 |
+|:--|:--|
+| `<pace/proxy.hpp>` | 下列全部内容 |
+| `<pace/proxy/chain.hpp>` | `chain`、`connect_options`，以及经代理的 `tcp::connect` 和 `tls::connect` 重载 |
+| `<pace/proxy/client.hpp>` | `connection`、`open`、`udp_association` |
+| `<pace/proxy/stream.hpp>` | `stream` |
+| `<pace/proxy/server.hpp>` | `serve`、`server_options`、`access_request`、`access_decision`、`server_authenticator` |
+| `<pace/proxy/auth.hpp>` | `no_auth`、`password_method`、`authentication_policy`、`handshake_options` |
+| `<pace/proxy/gss.hpp>` | `gss_method`、`gss_protection`，需要 `socks5_gssapi = true` |
+| `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
+| `<pace/proxy/protocol.hpp>` | `address`、`command`、`reply`、`credentials`（RFC 1929 用户名和密码）、`datagram`（完整的 UDP 载荷及其地址）、`in_subnet` 和[线路编解码](#线格式与错误) |
+| `<pace/proxy/connect_udp.hpp>` | [CONNECT-UDP](#connect-udp)：`connect_udp`、`connect_udp_options`、`connect_udp_template`、`udp_dns_transport` |
 
 ## 出站连接
 

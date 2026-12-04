@@ -5,6 +5,19 @@
 Include `<pace/proxy.hpp>` with the package config `proxy = true`. This enables DNS. Add `tls = true` for HTTPS proxies
 and `socks5_gssapi = true` for Kerberos. The named module is `pace.proxy`.
 
+| Header | Contents |
+|:--|:--|
+| `<pace/proxy.hpp>` | Everything below |
+| `<pace/proxy/chain.hpp>` | `chain`, `connect_options`, the proxied `tcp::connect` and `tls::connect` overloads |
+| `<pace/proxy/client.hpp>` | `connection`, `open`, `udp_association` |
+| `<pace/proxy/stream.hpp>` | `stream` |
+| `<pace/proxy/server.hpp>` | `serve`, `server_options`, `access_request`, `access_decision`, `server_authenticator` |
+| `<pace/proxy/auth.hpp>` | `no_auth`, `password_method`, `authentication_policy`, `handshake_options` |
+| `<pace/proxy/gss.hpp>` | `gss_method`, `gss_protection`, with `socks5_gssapi = true` |
+| `<pace/proxy/policy_callback.hpp>` | `policy_callback` |
+| `<pace/proxy/protocol.hpp>` | `address`, `command`, `reply`, `credentials` (an RFC 1929 username and password), `datagram` (a complete UDP payload and its address), `in_subnet` and the [wire codec](#wire-format-and-errors) |
+| `<pace/proxy/connect_udp.hpp>` | [CONNECT-UDP](#connect-udp): `connect_udp`, `connect_udp_options`, `connect_udp_template`, `udp_dns_transport` |
+
 ## Outbound connections
 
 `proxy::address{host, port}` accepts IPv4, unbracketed IPv6 and ASCII hostnames. Construct a `proxy::chain` with

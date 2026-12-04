@@ -1,4 +1,4 @@
-<!-- source-hash: 7d9f69564f48 -->
+<!-- source-hash: 17d323896a35 -->
 # HTTP URL 客户端
 
 [English](clients.md) · [HTTP](README.zh.md)
@@ -9,7 +9,7 @@ URL 调用接收绝对 URL 并返回拥有数据的响应。`http::get`、`http:
 
 | 头文件 | 命名空间 | 包 config |
 |:--|:--|:--|
-| `<pace/http_client.hpp>` | `pace::http` | `http_client`（默认开启）及一个 HTTP 版本 |
+| `<pace/http_client.hpp>`（内容在 `<pace/http_client/client.hpp>`） | `pace::http` | `http_client`（默认开启）及一个 HTTP 版本 |
 | `<pace/http1.hpp>` | `pace::http1` | `http1`（默认开启） |
 | `<pace/http2.hpp>` | `pace::http2` | `http2 = true` |
 | `<pace/http3.hpp>` | `pace::http3` | `http3 = true` |

@@ -9,7 +9,7 @@ peer verification by default.
 
 | Header | Package config |
 |:--|:--|
-| `<pace/quic.hpp>` | `quic = true` (also enabled by `http3 = true`) |
+| `<pace/quic.hpp>` (content in `<pace/quic/connection.hpp>`: connections, listeners, streams and their options; `<pace/quic/policies.hpp>` and `<pace/quic/congestion.hpp>`: [policies](#policies); `<pace/quic/load_balancer.hpp>`; `<pace/quic/qlog.hpp>`: [qlog](#qlog)) | `quic = true` (also enabled by `http3 = true`) |
 | `<pace/quic/custom_policies.hpp>` | `quic = true`; needed only for a policy set other than `default_policies` |
 
 PACE implements QUIC v1 and v2 over its UDP sockets and accepts numeric IPv4 and IPv6 endpoints.

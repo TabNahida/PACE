@@ -1,4 +1,4 @@
-<!-- source-hash: c67afe7bee2f -->
+<!-- source-hash: 628dac53ac33 -->
 # 运行时
 
 [English](README.md) · [参考](../README.zh.md)
@@ -29,7 +29,8 @@
 | [I/O 后端](io-backends.zh.md) | `runtime/io_backend.hpp` | `io_backend`、`to_string(io_backend)`、`PACE_IO_BACKEND` |
 | [句柄与信号](handles-and-signals.zh.md) | `runtime/io_context.hpp`、`runtime/file_watch.hpp`、`runtime/signal.hpp` | 管道、终端与 TUN 设备上的就绪等待；Windows `wait_handle`；`process_signal`、`signal_set`、`wait_for_signal`、`deliver_signal`、`to_string(process_signal)` |
 | [版本](version.zh.md) | `version.hpp` | `PACE_VERSION_*`、`version_info`、`header_version`、`version()` |
-| 本页 | `runtime/ascii.hpp`、`pace.hpp` | `ascii::to_lower`、`ascii::iequals`；包含所有模块的头文件 |
+| [错误](../errors.zh.md#以结果值返回错误) | `runtime/result.hpp` | `result`、`as_result`、`as_result_t` |
+| 本页 | `runtime/ascii.hpp`、`runtime/unique_function.hpp`、`pace.hpp` | `ascii::to_lower`、`ascii::iequals`；`unique_function`，即 `post`、定时器和取消回调接受的只移动可调用对象；包含所有模块的头文件 |
 
 所有头文件都位于 `include/pace/` 下。`<pace/runtime.hpp>` 包含除 `pace.hpp` 之外的全部头文件。
 

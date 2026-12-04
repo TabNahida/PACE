@@ -12,7 +12,7 @@ extended CONNECT stream ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441),
 
 | Header | Package config |
 |:--|:--|
-| `<pace/websocket.hpp>` | `websocket` (on by default); `secure_stream` also needs `tls = true`; the extended CONNECT API needs `http2 = true` or `http3 = true` |
+| `<pace/websocket.hpp>` (content in `<pace/websocket/stream.hpp>` and the headers below) | `websocket` (on by default); `secure_stream` also needs `tls = true`; the extended CONNECT API needs `http2 = true` or `http3 = true` |
 
 The module defines `PACE_HAS_WEBSOCKET`. `<pace/websocket.hpp>` includes the parts the build supports: the
 extended CONNECT API (`<pace/websocket/tunneled.hpp>`) with either HTTP/2 or HTTP/3, and the `connect()` overload
