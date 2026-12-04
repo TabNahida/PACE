@@ -8,6 +8,7 @@
 #include "http3/datagram.hpp"
 #include "http3/native.hpp"
 #include "http3/pool.hpp"
+#include "http3/serve.hpp"
 #include "quic/driver.hpp"
 #ifdef PACE_HAS_HTTP3
 #include <algorithm>
@@ -1546,11 +1547,16 @@ void validate_server_options(const server_options& options)
     }
 }
 
-task<void> isolated(transport_connection connection, http::handler handle, server_options options)
+task<void> isolated(
+    transport_connection connection,
+    http::handler handle,
+    server_options options,
+    http::drain_signal* drain = nullptr
+)
 {
     try
     {
-        co_await serve_connection(std::move(connection), std::move(handle), options);
+        co_await serve_drainable_connection(std::move(connection), std::move(handle), options, drain);
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed peer only ends its connection
     {
@@ -1671,7 +1677,13 @@ io_context::timer_handle flag_at(
     );
 }
 
-task<bool> run_server(session& state, transport_connection& transport, http::handler handle, bool handoff)
+task<bool> run_server(
+    session& state,
+    transport_connection& transport,
+    http::handler handle,
+    bool handoff,
+    http::drain_signal* drain = nullptr
+)
 {
     require_h3(transport);
     const auto& bounds = state.bounds;
@@ -1703,6 +1715,19 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     bool timeouts_due = true;
     bool was_idle = false;
     auto scanned = state.accepted;
+    // A graceful stop drains like an idle timeout: GOAWAY, then close once the open streams finish.
+    bool drain_due = drain && drain->requested();
+    http::drain_signal::subscription drain_subscription;
+    if (drain)
+    {
+        drain_subscription = drain->subscribe(
+            [&]
+            {
+                drain_due = true;
+                pace::quic::detail::driver::wake(transport);
+            }
+        );
+    }
     try
     {
         co_await state.initialize(transport);
@@ -1895,6 +1920,11 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                         timeout_timer = flag_at(transport, next, timeouts_due);
                     }
                 }
+            }
+            if (drain_due && !state.draining && !handoff)
+            {
+                state.draining = true;
+                progress = true;
             }
             progress = state.flush() || progress;
             progress = state.retire_streams() || progress;
@@ -2714,13 +2744,23 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     co_return std::make_pair(std::move(response), std::move(next));
 }
 
-task<void> serve_connection(transport_connection transport, http::handler handle, server_options options)
+task<void> serve_drainable_connection(
+    transport_connection transport,
+    http::handler handle,
+    server_options options,
+    http::drain_signal* drain
+)
 {
     validate_server_options(options);
     session state(true, options.bounds, datagrams_negotiated(transport));
     state.idle_timeout = options.idle_timeout;
     state.request_timeout = options.request_timeout;
-    co_await run_server(state, transport, std::move(handle), false);
+    co_await run_server(state, transport, std::move(handle), false, drain);
+}
+
+task<void> serve_connection(transport_connection transport, http::handler handle, server_options options)
+{
+    return serve_drainable_connection(std::move(transport), std::move(handle), options, nullptr);
 }
 
 task<std::optional<handed_off_connection>> serve_for_handoff(
@@ -2775,6 +2815,75 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
                         }
                         // A peer may reject the handshake while another thread stops
                         // the server. Finish normally after that shutdown request.
+                        if (listener.context().stopped())
+                        {
+                            co_return;
+                        }
+                    }
+                    throw;
+                }
+            }
+        }
+    );
+}
+
+namespace
+{
+// Counts a connection of serve_drained until it ends.
+task<void> tracked(task<void> work, std::size_t& open, const std::function<void()>& ended)
+{
+    co_await std::move(work);
+    --open;
+    ended();
+}
+} // namespace
+
+task<void> serve_drained(
+    transport_listener& listener,
+    http::handler handle,
+    server_options options,
+    http::drain_signal& drain
+)
+{
+    validate_server_options(options);
+    std::size_t open = 0;
+    cancellation_source stop_accepting;
+    const std::function<void()> check = [&]
+    {
+        if (drain.requested() && open == 0)
+        {
+            (void)stop_accepting.request_cancellation();
+        }
+    };
+    auto subscription = drain.subscribe(check);
+    co_await with_task_group(
+        [&](task_group& group) -> task<void>
+        {
+            const auto token = co_await this_task::cancellation();
+            for (;;)
+            {
+                check();
+                try
+                {
+                    auto connection =
+                        co_await with_cancellation(stop_accepting.token(), quic::detail::driver::accept(listener));
+                    ++open;
+                    (void)group.spawn(tracked(isolated(std::move(connection), handle, options, &drain), open, check));
+                }
+                catch (const std::system_error& error)
+                {
+                    if (error.code() == std::errc::operation_canceled || error.code() == std::errc::bad_file_descriptor)
+                    {
+                        co_return;
+                    }
+                    if (error.code() == std::errc::protocol_error || error.code() == std::errc::connection_aborted
+                        || error.code() == std::errc::timed_out)
+                    {
+                        token.throw_if_cancelled();
+                        if (listener.is_open())
+                        {
+                            continue;
+                        }
                         if (listener.context().stopped())
                         {
                             co_return;

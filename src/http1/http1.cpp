@@ -30,6 +30,7 @@ using http::body_writer;
 using http::buffered_response_start;
 using http::connection_info;
 using http::describe_connection;
+using http::drain_signal;
 using http::handler;
 using http::header_field;
 using http::header_map;
@@ -1527,7 +1528,8 @@ task<bool> serve_stream(
     bool keep_alive,
     bool& committed,
     phase_deadline& read_deadline,
-    std::optional<std::chrono::milliseconds> write_timeout
+    std::optional<std::chrono::milliseconds> write_timeout,
+    const drain_signal* drain
 )
 {
     auto input_bounds = bounds;
@@ -1601,7 +1603,8 @@ task<bool> serve_stream(
         }
         write_deadline.start(stream, write_timeout, write_stop ? &*write_stop : nullptr);
         const bool rejects_input = metadata.status >= 400 && !cursor.finished();
-        keep_alive = keep_alive && !metadata.close && !rejects_input && (bytes || !http10);
+        keep_alive =
+            keep_alive && !metadata.close && !rejects_input && (bytes || !http10) && !(drain && drain->requested());
         chunked = !bytes && !http10;
         auto body = buffered ? take_large_response_body(metadata.body) : std::string{};
         const auto encoded_length = buffered && body.empty() ? std::nullopt : bytes;
@@ -1763,7 +1766,8 @@ task<void> process_connection(
     const Handler& handle,
     const server_options& options,
     std::string pending = {},
-    pace::deadline first_head = {}
+    pace::deadline first_head = {},
+    drain_signal* drain = nullptr
 )
 {
     const auto bounds = options.bounds;
@@ -1779,8 +1783,30 @@ task<void> process_connection(
     // Per-connection deadlines: the request (head, admission and body) and the wait for each head.
     phase_deadline deadline;
     phase_deadline head_wait;
+    // A graceful stop closes a kept-alive connection while it waits for its next request with nothing of one
+    // received. The first request of a new connection may already be on its way; the first-head deadline bounds it.
+    bool idle = false;
+    bool drained = false;
+    drain_signal::subscription drain_subscription;
+    if (drain)
+    {
+        drain_subscription = drain->subscribe(
+            [&]
+            {
+                if (idle && pending.empty())
+                {
+                    drained = true;
+                    stream.close();
+                }
+            }
+        );
+    }
     for (std::size_t count = 0; count < bounds.max_requests_per_connection; ++count)
     {
+        if (count != 0 && drain && drain->requested() && pending.empty())
+        {
+            co_return;
+        }
         std::optional<parsed_request> incoming;
         response outgoing;
         bool keep_alive = false;
@@ -1800,18 +1826,22 @@ task<void> process_connection(
             const auto head_deadline = count == 0 ? first_head : pace::deadline{};
             try
             {
+                idle = count != 0;
                 incoming = co_await read_request_head(stream, pending, bounds, head_request, head_deadline);
+                idle = false;
             }
             catch (const parse_failure&)
             {
+                idle = false;
                 throw;
             }
             catch (const std::system_error& error)
             {
+                idle = false;
                 const bool expired = head_wait.expired() || deadline.expired();
                 // Nothing of a next request arrived: the connection ended between requests, by staying idle past
-                // header_timeout or request_timeout, or because the peer closed or reset it.
-                if (pending.empty() && (expired || error.code() != std::errc::operation_canceled))
+                // header_timeout or request_timeout, by a graceful stop, or because the peer closed or reset it.
+                if (pending.empty() && (expired || drained || error.code() != std::errc::operation_canceled))
                 {
                     co_return;
                 }
@@ -1917,7 +1947,8 @@ task<void> process_connection(
                                     message.keep_alive && count + 1 < bounds.max_requests_per_connection,
                                     committed,
                                     deadline,
-                                    options.write_timeout
+                                    options.write_timeout,
+                                    drain
                                 ))
                             {
                                 co_return;
@@ -1985,7 +2016,7 @@ task<void> process_connection(
             try
             {
                 outgoing = co_await handle(std::move(incoming->message));
-                keep_alive = keep_alive && !outgoing.close;
+                keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
             }
             catch (const std::system_error& error)
             {
@@ -2450,12 +2481,13 @@ task<void> run_tcp_connection(
     handler handle,
     server_options options,
     std::string pre_read = {},
-    deadline first_head = {}
+    deadline first_head = {},
+    drain_signal* drain = nullptr
 )
 {
     validate_options(options);
     stream.set_no_delay();
-    co_await process_connection(stream, handle, options, std::move(pre_read), first_head);
+    co_await process_connection(stream, handle, options, std::move(pre_read), first_head, drain);
 }
 
 // Listeners and the shared-port gateway isolate each connection: its failure ends only itself.
@@ -2464,7 +2496,8 @@ task<void> serve_tcp_connection(
     handler handle,
     server_options options,
     std::string pre_read = {},
-    deadline first_head = {}
+    deadline first_head = {},
+    drain_signal* drain = nullptr
 )
 {
     try
@@ -2474,7 +2507,8 @@ task<void> serve_tcp_connection(
             std::move(handle),
             std::move(options),
             std::move(pre_read),
-            first_head
+            first_head,
+            drain
         );
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
@@ -2534,7 +2568,8 @@ task<void> serve_prefixed_http1(
     handler handle,
     server_options options,
     std::string pre_read,
-    deadline first_head
+    deadline first_head,
+    drain_signal* drain
 )
 {
     return serve_tcp_connection(
@@ -2542,7 +2577,8 @@ task<void> serve_prefixed_http1(
         std::move(handle),
         std::move(options),
         std::move(pre_read),
-        first_head
+        first_head,
+        drain
     );
 }
 
@@ -2600,7 +2636,13 @@ template class basic_connection<tls::stream>;
 
 namespace
 {
-task<void> run_tls_connection(tls::stream stream, handler handle, server_options options, deadline first_head = {})
+task<void> run_tls_connection(
+    tls::stream stream,
+    handler handle,
+    server_options options,
+    deadline first_head = {},
+    drain_signal* drain = nullptr
+)
 {
     validate_options(options);
     check_http_protocol(stream);
@@ -2609,14 +2651,20 @@ task<void> run_tls_connection(tls::stream stream, handler handle, server_options
         stream.set_no_delay();
     }
     http1_tls_stream secured(std::move(stream));
-    co_await process_connection(secured, handle, options, {}, first_head);
+    co_await process_connection(secured, handle, options, {}, first_head, drain);
 }
 
-task<void> serve_tls_connection(tls::stream stream, handler handle, server_options options, deadline first_head = {})
+task<void> serve_tls_connection(
+    tls::stream stream,
+    handler handle,
+    server_options options,
+    deadline first_head = {},
+    drain_signal* drain = nullptr
+)
 {
     try
     {
-        co_await run_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head);
+        co_await run_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head, drain);
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
     {
@@ -2665,9 +2713,15 @@ task<void> serve_tls(tcp::listener& listener, const tls::config& configuration, 
 
 } // namespace
 
-task<void> serve_gateway_http1(tls::stream stream, handler handle, server_options options, deadline first_head)
+task<void> serve_gateway_http1(
+    tls::stream stream,
+    handler handle,
+    server_options options,
+    deadline first_head,
+    drain_signal* drain
+)
 {
-    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head);
+    return serve_tls_connection(std::move(stream), std::move(handle), std::move(options), first_head, drain);
 }
 
 task<void> serve_connection(tls::stream stream, handler handle, server_options options)

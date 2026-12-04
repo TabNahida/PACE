@@ -1811,10 +1811,32 @@ task<void> pooled(http::pool_connection& pool, http::tunnel transport, limits bo
 }
 
 template <class Driver>
-task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& driver, limits bounds)
+task<void> drive_server(
+    session& state,
+    http::http_dispatch& dispatch,
+    Driver& driver,
+    limits bounds,
+    http::drain_signal* drain
+)
 {
     pump pending{state, driver, dispatch.io};
     bool wake = false;
+    // A graceful stop sends GOAWAY once and lets the open streams finish.
+    bool drain_due = drain && drain->requested();
+    http::drain_signal::subscription drain_subscription;
+    if (drain)
+    {
+        drain_subscription = drain->subscribe(
+            [&]
+            {
+                drain_due = true;
+                if (dispatch.wake)
+                {
+                    dispatch.wake();
+                }
+            }
+        );
+    }
     // One timer, armed for the earliest request or idle deadline, wakes the loop to enforce them.
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     auto armed = std::chrono::steady_clock::time_point::max();
@@ -2025,6 +2047,12 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
                 }
             }
         }
+        if (drain_due && !state.goaway)
+        {
+            check(wire::terminate_session(state.native, wire::no_error));
+            state.goaway = true;
+            progress = true;
+        }
         progress = pending.step() || progress;
         if (state.goaway)
         {
@@ -2115,7 +2143,8 @@ task<void> serve_impl(
     http::handler handle,
     server_options options,
     std::string pre_read = {},
-    deadline first_head = {}
+    deadline first_head = {},
+    http::drain_signal* drain = nullptr
 )
 {
     validate_server_options(options);
@@ -2151,7 +2180,7 @@ task<void> serve_impl(
         }
         co_await drive_transport(
             transport,
-            [&](auto& driver) { return drive_server(state, *dispatch, driver, bounds); }
+            [&](auto& driver) { return drive_server(state, *dispatch, driver, bounds, drain); }
         );
         co_await finish_transport(transport, state);
     }
@@ -2738,10 +2767,11 @@ task<void> serve_prefixed_http2(
     http::handler handle,
     server_options options,
     std::string pre_read,
-    deadline first_head
+    deadline first_head,
+    http::drain_signal* drain
 )
 {
-    return serve_impl(std::move(stream), std::move(handle), options, std::move(pre_read), first_head);
+    return serve_impl(std::move(stream), std::move(handle), options, std::move(pre_read), first_head, drain);
 }
 
 task<void> serve(tcp::listener& listener, http::handler handle, server_options options)
@@ -2782,9 +2812,15 @@ task<std::vector<http::response>> async_exchange(
     return exchange_impl(std::move(transport), std::move(authority), std::move(requests), bounds, "https");
 }
 
-task<void> serve_gateway_http2(tls::stream stream, http::handler handle, server_options options, deadline first_head)
+task<void> serve_gateway_http2(
+    tls::stream stream,
+    http::handler handle,
+    server_options options,
+    deadline first_head,
+    http::drain_signal* drain
+)
 {
-    return serve_impl(std::move(stream), std::move(handle), options, {}, first_head);
+    return serve_impl(std::move(stream), std::move(handle), options, {}, first_head, drain);
 }
 
 task<void> serve_connection(tls::stream transport, http::handler handle, server_options options)

@@ -1,5 +1,6 @@
 #include <pace/gateway/edge.hpp>
 #include <pace/net/stream_io.hpp>
+#include "gateway/drained.hpp"
 #include "gateway/listener.hpp"
 #include "http/serve_group.hpp"
 #include "net/edge_protocol.hpp"
@@ -119,10 +120,12 @@ struct gateway_dispatch
 #ifdef PACE_HAS_TLS
     std::optional<ech_routes> routes;
 #endif
+    http::drain_signal* drain = nullptr;
 
-    gateway_dispatch(handler route, gateway_options configuration)
+    gateway_dispatch(handler route, gateway_options configuration, http::drain_signal* stop = nullptr)
         : handle(std::move(route))
         , options(std::move(configuration))
+        , drain(stop)
     {
         if (options.accept_timeout.count() <= 0)
         {
@@ -174,22 +177,22 @@ struct gateway_dispatch
 #ifdef PACE_HAS_HTTP2
         if (stream.selected_protocol() == "h2")
         {
-            return http2::serve_gateway_http2(std::move(stream), handle, options.http2, expires);
+            return http2::serve_gateway_http2(std::move(stream), handle, options.http2, expires, drain);
         }
 #endif
-        return serve_gateway_http1(std::move(stream), handle, options.http1, expires);
+        return serve_gateway_http1(std::move(stream), handle, options.http1, expires, drain);
     }
 #endif
 
     task<void> start_http1(tcp::stream&& stream, std::string&& prefix, deadline expires) const
     {
-        return serve_prefixed_http1(std::move(stream), handle, options.http1, std::move(prefix), expires);
+        return serve_prefixed_http1(std::move(stream), handle, options.http1, std::move(prefix), expires, drain);
     }
 
 #ifdef PACE_HAS_HTTP2
     task<void> start_http2(tcp::stream&& stream, std::string&& prefix, deadline expires) const
     {
-        return http2::serve_prefixed_http2(std::move(stream), handle, options.http2, std::move(prefix), expires);
+        return http2::serve_prefixed_http2(std::move(stream), handle, options.http2, std::move(prefix), expires, drain);
     }
 #endif
 
@@ -270,6 +273,43 @@ task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_option
 {
     const gateway_dispatch dispatch(std::move(handle), std::move(options));
     co_await serve_group(
+        [&](task_group& group) -> task<void>
+        {
+            try
+            {
+                for (;;)
+                {
+                    auto socket = co_await listener.accept();
+                    dispatch.spawn(group, std::move(socket));
+                }
+            }
+            catch (const std::system_error& error)
+            {
+                if (!listener_stopped(error))
+                {
+                    throw;
+                }
+            }
+        }
+    );
+}
+
+task<void> serve_gateway_drained(
+    tcp::listener& listener,
+    handler handle,
+    gateway_options options,
+    http::drain_signal& drain
+)
+{
+    const gateway_dispatch dispatch(std::move(handle), std::move(options), &drain);
+    // Closing the listener refuses new connections and ends the accept loop; the connections then drain without
+    // being cancelled.
+    auto stop_accepting = drain.subscribe([&listener] { listener.close(); });
+    if (drain.requested())
+    {
+        listener.close();
+    }
+    co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
             try
