@@ -411,7 +411,7 @@ TEST_CASE("SOCKS relay unwraps TCP after replaying buffered input")
             auto client = co_await tcp::connect(listener.local_endpoint());
             auto socket = co_await listener.accept();
             const auto fd = socket.native_handle();
-            stream wrapped(std::move(socket), "replayed");
+            stream wrapped(std::move(socket), bytes_of("replayed"));
             CHECK(relay_access::splice_socket(wrapped, true) == nullptr);
             CHECK(relay_access::splice_socket(wrapped, false) == nullptr);
             CHECK(text_of(co_await pace::read_exact(wrapped, 8)) == "replayed");

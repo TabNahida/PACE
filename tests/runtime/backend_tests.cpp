@@ -6,10 +6,12 @@
 #include "runtime/socket_io.hpp"
 #include "support/pace_test.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <new>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -520,10 +522,8 @@ TEST_CASE(
             socklen_t length = sizeof(enabled);
             REQUIRE(::getsockopt(sender.native_handle(), SOL_SOCKET, SO_ZEROCOPY, &enabled, &length) == 0);
             CHECK(enabled == 0);
-            CHECK(
-                co_await receiver.read_exact(static_cast<std::size_t>(outcome.value))
-                == payload.substr(0, outcome.value)
-            );
+            const auto echoed = co_await receiver.read_exact(static_cast<std::size_t>(outcome.value));
+            CHECK(std::ranges::equal(echoed, as_bytes(std::string_view(payload).substr(0, echoed.size()))));
         }
     );
 }

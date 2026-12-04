@@ -318,7 +318,9 @@ TEST_CASE("http::app redirects a cleartext listener to https")
             h1::connection standard(co_await tcp::connect(bound[1]));
             reply = co_await standard.request(get("[::1]:80", "/"));
             require(header(reply, "Location") == "https://[::1]/", "443 is left out and IPv6 keeps brackets");
-            reply = co_await standard.request({.method = "POST", .target = "/form", .headers = {{"Host", "x"}}});
+            // GCC 13 crashes on a designated-initializer argument here.
+            h::request form{.method = "POST", .target = "/form", .headers = {{"Host", "x"}}};
+            reply = co_await standard.request(std::move(form));
             require(reply.status == 308 && header(reply, "Location") == "https://x/form", "308 for every method");
         }
     );
