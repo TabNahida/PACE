@@ -64,7 +64,7 @@ struct service_binding
 struct record
 {
     std::string owner{};
-    record_type type{};
+    record_type type = record_type::a;
     /// Time to live; on a cache hit, the remaining lifetime bounded by resolver_options::max_ttl.
     std::chrono::seconds ttl{};
     std::variant<std::string, std::vector<std::vector<std::byte>>, mail_exchange, service_location, service_binding>

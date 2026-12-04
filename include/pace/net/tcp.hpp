@@ -182,18 +182,18 @@ public:
     [[nodiscard]] endpoint original_destination() const;
 
 private:
-    template <bool Report>
-    task<result_access::value<Report, void>> connect_impl(
+    template <bool with_result>
+    task<result_access::value<with_result, void>> connect_impl(
         endpoint destination,
         connect_options options,
         std::span<const std::byte> first_write = {}
     );
     friend struct exchange_access;
     task<std::size_t> read_interruptible(std::span<std::byte> buffer);
-    template <bool Report>
-    task<result_access::value<Report, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
-    template <bool Report>
-    task<result_access::value<Report, void>> write_impl(std::span<const std::byte> bytes);
+    template <bool with_result>
+    task<result_access::value<with_result, std::size_t>> read_impl(std::span<std::byte> buffer, bool completion = true);
+    template <bool with_result>
+    task<result_access::value<with_result, void>> write_impl(std::span<const std::byte> bytes);
     // The TCP peer from getpeername, ignoring any PROXY header.
     [[nodiscard]] endpoint socket_peer() const;
     friend class listener;
@@ -291,8 +291,8 @@ public:
     void close() noexcept;
 
 private:
-    template <bool Report>
-    task<result_access::value<Report, stream>> accept_impl();
+    template <bool with_result>
+    task<result_access::value<with_result, stream>> accept_impl();
     listener(io_context& context, native_socket_type fd, address_family family) noexcept;
     io_context* context_;
     native_socket_type fd_ = invalid_socket;
@@ -307,13 +307,13 @@ private:
 /// Bind immediately. Current-context form is for a running task/callback.
 [[nodiscard]] inline listener listen(io_context& io, endpoint local, listen_options options = {})
 {
-    return {io, std::move(local), options};
+    return {io, std::move(local), std::move(options)};
 }
 
 /// As above, on pace::this_context() at the call; throws std::logic_error when no context is running.
 [[nodiscard]] inline listener listen(endpoint local, listen_options options = {})
 {
-    return listen(this_context(), std::move(local), options);
+    return listen(this_context(), std::move(local), std::move(options));
 }
 
 /// Sends one request and reads an exactly framed reply bounded by options.max_reply_size. Copies `request`

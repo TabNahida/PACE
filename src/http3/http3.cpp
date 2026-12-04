@@ -2662,13 +2662,13 @@ handed_off_connection::handed_off_connection(transport_connection connection, st
 task<http::response> exchange_proxied(
     transport_connection& transport,
     const std::string& authority,
-    http::request request,
+    http::request outgoing,
     limits bounds
 )
 {
     session state(false, bounds, datagrams_negotiated(transport));
     std::vector<http::request> requests;
-    requests.push_back(std::move(request));
+    requests.push_back(std::move(outgoing));
     auto replies = co_await run_client(state, transport, authority, std::move(requests), false);
     transport.close(wire::no_error);
     co_return std::move(replies.front());
@@ -2693,13 +2693,13 @@ task<std::vector<http::response>> async_exchange(
 task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_for_handoff(
     transport_connection transport,
     std::string authority,
-    http::request request,
+    http::request outgoing,
     limits bounds
 )
 {
     session state(false, bounds, datagrams_negotiated(transport));
     std::vector<http::request> requests;
-    requests.push_back(std::move(request));
+    requests.push_back(std::move(outgoing));
     auto replies = co_await run_client(state, transport, std::move(authority), std::move(requests), true);
     auto& response = replies.front();
     std::optional<handed_off_connection> next;

@@ -156,24 +156,18 @@ task<response> send_url(
 }
 } // namespace
 
-task<response> async_fetch(
-    io_context& context,
-    std::string url,
-    request outgoing,
-    limits bounds,
-    client_options options
-)
+task<response> async_fetch(io_context& io, std::string url, request outgoing, limits bounds, client_options options)
 {
-    return send_url(context, std::move(url), std::move(outgoing), bounds, options);
+    return send_url(io, std::move(url), std::move(outgoing), bounds, options);
 }
 
-task<response> async_get(io_context& context, std::string url, limits bounds, client_options options)
+task<response> async_get(io_context& io, std::string url, limits bounds, client_options options)
 {
-    return async_fetch(context, std::move(url), http::detail::get_request(), bounds, options);
+    return async_fetch(io, std::move(url), http::detail::get_request(), bounds, options);
 }
 
 task<response> async_post(
-    io_context& context,
+    io_context& io,
     std::string url,
     std::string body,
     std::string type,
@@ -182,7 +176,7 @@ task<response> async_post(
 )
 {
     return async_fetch(
-        context,
+        io,
         std::move(url),
         http::detail::post_request(std::move(body), std::move(type)),
         bounds,
@@ -211,7 +205,7 @@ task<response> async_post(std::string url, std::string body, std::string type, l
 }
 #ifdef PACE_HAS_TLS
 task<response> async_fetch(
-    io_context& context,
+    io_context& io,
     const tls::config& configuration,
     std::string url,
     request outgoing,
@@ -219,18 +213,18 @@ task<response> async_fetch(
     client_options options
 )
 {
-    return send_url(context, std::move(url), std::move(outgoing), bounds, options, &configuration);
+    return send_url(io, std::move(url), std::move(outgoing), bounds, options, &configuration);
 }
 
 task<response> async_get(
-    io_context& context,
+    io_context& io,
     const tls::config& configuration,
     std::string url,
     limits bounds,
     client_options options
 )
 {
-    return async_fetch(context, configuration, std::move(url), http::detail::get_request(), bounds, options);
+    return async_fetch(io, configuration, std::move(url), http::detail::get_request(), bounds, options);
 }
 #endif
 

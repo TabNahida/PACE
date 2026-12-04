@@ -48,7 +48,7 @@ struct relay_result
 /// Implementation support for the pooled transfer buffers and inactivity/half-close timers.
 struct relay_access
 {
-    using buffer = std::array<std::byte, 16 * 1024>;
+    using buffer = std::array<std::byte, std::size_t{16} * 1024>;
 
     struct pool
     {
@@ -139,7 +139,7 @@ struct relay_access
         }
         else
         {
-            return (stream);
+            return (stream); // NOLINT(readability-redundant-parentheses): decltype(auto) returns a reference
         }
     }
 
@@ -248,7 +248,7 @@ task<void> relay_direction_copy(
         transferred += count;
         state.progress();
         quantum += count;
-        if (quantum >= 256 * 1024)
+        if (quantum >= std::size_t{256} * 1024)
         {
             quantum = 0;
             co_await state.io.yield();

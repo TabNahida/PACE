@@ -439,8 +439,8 @@ task<std::error_code> socket::wait_for_send()
     co_return net::socket_state(*context_, fd_, true);
 }
 
-template <bool Report>
-task<result_access::value<Report, std::size_t>> socket::send_impl(
+template <bool with_result>
+task<result_access::value<with_result, std::size_t>> socket::send_impl(
     std::span<const std::byte> bytes,
     endpoint destination,
     const packet_info* info,
@@ -449,18 +449,21 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
 {
     if (auto error = net::socket_state(*context_, fd_, true))
     {
-        co_return result_access::fail<Report, std::size_t>(error, "UDP send_to");
+        co_return result_access::fail<with_result, std::size_t>(error, "UDP send_to");
     }
 
     if (bytes.size() > 65507)
     {
-        co_return result_access::fail<Report, std::size_t>(std::make_error_code(std::errc::message_size), "UDP sendto");
+        co_return result_access::fail<with_result, std::size_t>(
+            std::make_error_code(std::errc::message_size),
+            "UDP sendto"
+        );
     }
     if (senders_ && sending_)
     {
         if (auto error = co_await wait_for_send())
         {
-            co_return result_access::fail<Report, std::size_t>(error, "UDP send_to");
+            co_return result_access::fail<with_result, std::size_t>(error, "UDP send_to");
         }
     }
     auto target =
@@ -470,11 +473,11 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         target = net::map_ipv4_address(target);
     }
     select_family(target.family());
-    if constexpr (Report)
+    if constexpr (with_result)
     {
         if (sending_)
         {
-            co_return result_access::fail<Report, std::size_t>(
+            co_return result_access::fail<with_result, std::size_t>(
                 std::make_error_code(std::errc::operation_in_progress),
                 "UDP send_to"
             );
@@ -493,7 +496,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
     {
         if (auto error = net::socket_state(*context_, fd_, true))
         {
-            co_return result_access::fail<Report, std::size_t>(error, "UDP send_to");
+            co_return result_access::fail<with_result, std::size_t>(error, "UDP send_to");
         }
         if (!check.allowed())
         {
@@ -548,7 +551,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         {
             if (static_cast<std::size_t>(count) != bytes.size())
             {
-                co_return result_access::fail<Report, std::size_t>(
+                co_return result_access::fail<with_result, std::size_t>(
                     std::make_error_code(std::errc::message_size),
                     "UDP sendto"
                 );
@@ -562,7 +565,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, std::size_t>(completion.error, "UDP sendto");
+            co_return result_access::fail<with_result, std::size_t>(completion.error, "UDP sendto");
         }
         if (check.defer)
         {
@@ -570,7 +573,7 @@ task<result_access::value<Report, std::size_t>> socket::send_impl(
         }
         if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
         {
-            co_return result_access::fail<Report, std::size_t>(reason, "UDP send_to");
+            co_return result_access::fail<with_result, std::size_t>(reason, "UDP send_to");
         }
     }
 }
@@ -595,23 +598,23 @@ task<result<datagram>> socket::receive_from(as_result_t, std::span<std::byte> bu
     return receive_impl<true>(buffer, &info);
 }
 
-template <bool Report>
-task<result_access::value<Report, datagram>> socket::receive_impl(std::span<std::byte> buffer, packet_info* info)
+template <bool with_result>
+task<result_access::value<with_result, datagram>> socket::receive_impl(std::span<std::byte> buffer, packet_info* info)
 {
     if (auto error = net::socket_state(*context_, fd_, true))
     {
-        co_return result_access::fail<Report, datagram>(error, "UDP receive_from");
+        co_return result_access::fail<with_result, datagram>(error, "UDP receive_from");
     }
 
     if (coalescing_ && !info)
     {
         throw std::logic_error("UDP coalescing requires receive_from with packet_info");
     }
-    if constexpr (Report)
+    if constexpr (with_result)
     {
         if (receiving_)
         {
-            co_return result_access::fail<Report, datagram>(
+            co_return result_access::fail<with_result, datagram>(
                 std::make_error_code(std::errc::operation_in_progress),
                 "UDP receive_from"
             );
@@ -627,7 +630,7 @@ task<result_access::value<Report, datagram>> socket::receive_impl(std::span<std:
     {
         if (auto error = net::socket_state(*context_, fd_, true))
         {
-            co_return result_access::fail<Report, datagram>(error, "UDP receive_from");
+            co_return result_access::fail<with_result, datagram>(error, "UDP receive_from");
         }
         net::socket_address sender;
         bool truncated = false;
@@ -704,11 +707,11 @@ task<result_access::value<Report, datagram>> socket::receive_impl(std::span<std:
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, datagram>(completion.error, "UDP receive");
+            co_return result_access::fail<with_result, datagram>(completion.error, "UDP receive");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
         {
-            co_return result_access::fail<Report, datagram>(reason, "UDP receive_from");
+            co_return result_access::fail<with_result, datagram>(reason, "UDP receive_from");
         }
     }
 }

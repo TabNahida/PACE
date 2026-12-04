@@ -97,6 +97,7 @@ public:
             return task{handle_type::from_promise(*this)};
         }
 
+        // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method): a result task maps errors to its value
         void unhandled_exception() noexcept
         {
             if constexpr (result_access::is_result<T>)

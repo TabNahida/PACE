@@ -366,10 +366,10 @@ struct socket_output;
 
 struct socket_binding
 {
-    std::shared_ptr<void> state;
-    udp::endpoint (*local)(void*);
-    void (*close)(void*);
-    task<udp::datagram> (*receive)(void*, std::span<std::byte>, udp::packet_info&);
+    std::shared_ptr<void> state{};
+    udp::endpoint (*local)(void*){};
+    void (*close)(void*){};
+    task<udp::datagram> (*receive)(void*, std::span<std::byte>, udp::packet_info&){};
     /// Sends one datagram; `source`, when set, names the local address a wildcard-bound socket replies from.
     task<std::size_t> (*send)(
         void*,
@@ -378,12 +378,12 @@ struct socket_binding
         bool,
         const udp::packet_info*,
         udp::send_access::check
-    );
-    bool (*encode)(void*, std::vector<std::byte>&);
-    bool (*decode)(void*, std::vector<std::byte>&);
-    std::vector<std::byte> (*cid)(void*);
+    ){};
+    bool (*encode)(void*, std::vector<std::byte>&){};
+    bool (*decode)(void*, std::vector<std::byte>&){};
+    std::vector<std::byte> (*cid)(void*){};
     bool can_probe_mtu{};
-    bool (*can_mark)(void*);
+    bool (*can_mark)(void*){};
     udp::socket* native_udp = nullptr;
     std::shared_ptr<socket_output> output{};
 };

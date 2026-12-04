@@ -21,17 +21,17 @@ struct engine_access
     template <class P, class MakeCid, class MakeTransform>
     static policy_factory factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
     {
-        using controller = typename P::congestion_control;
+        using controller = P::congestion_control;
         static_assert(check_policies<P>());
 
         struct path_state
         {
             controller cc;
-            [[no_unique_address]] typename P::path_control path;
-            [[no_unique_address]] typename P::scheduler scheduler;
+            [[no_unique_address]] P::path_control path;
+            [[no_unique_address]] P::scheduler scheduler;
         };
 
-        using packet_io = typename P::packet_io;
+        using packet_io = P::packet_io;
         constexpr bool receive_ancillary = requires(
             packet_io& io,
             io_context& loop,
@@ -78,6 +78,7 @@ struct engine_access
                     {
                         throw std::invalid_argument("expected a bound UDP port and a send callback");
                     }
+                    // NOLINTNEXTLINE(bugprone-unchecked-optional-access): checked above
                     return std::move(*std::exchange(external, std::nullopt));
                 }
                 else
@@ -221,15 +222,15 @@ struct engine_access
                 return submit(data, std::move(to), nullptr, check);
             }
 
-            [[no_unique_address]] typename P::packet_transform transform;
-            [[no_unique_address]] typename P::connection_id cid;
+            [[no_unique_address]] P::packet_transform transform;
+            [[no_unique_address]] P::connection_id cid;
             [[no_unique_address]] P::tracer tracer;
 
             bool can_probe_mtu{};
 
             port(
                 io_context& io,
-                udp::endpoint local,
+                const udp::endpoint& local,
                 const MakeCid& make,
                 external_port<P>& external,
                 const MakeTransform& make_transform,
@@ -342,11 +343,11 @@ struct engine_access
             },
             [make_cid = std::move(make_cid),
              make_transform = std::move(make_transform),
-             external = std::move(external)](io_context& io, udp::endpoint local, unsigned interface_index) mutable
-                -> socket_binding
+             external = std::move(
+                 external
+             )](io_context& io, const udp::endpoint& local, unsigned interface_index) mutable -> socket_binding
             {
-                auto socket =
-                    std::make_shared<port>(io, std::move(local), make_cid, external, make_transform, interface_index);
+                auto socket = std::make_shared<port>(io, local, make_cid, external, make_transform, interface_index);
                 decltype(socket_binding::receive) receive = nullptr;
                 if constexpr (!std::is_same_v<packet_io, quic::io::injected>)
                 {

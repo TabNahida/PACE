@@ -2558,7 +2558,7 @@ task<void> serve(tcp::listener& listener, handler handle, server_options options
 }
 
 task<response> async_fetch(
-    io_context& context,
+    io_context& io,
     tcp::endpoint endpoint,
     request outgoing,
     limits bounds,
@@ -2572,19 +2572,19 @@ task<response> async_fetch(
     if (options.proxy)
     {
         auto transport =
-            co_await tcp::connect(std::move(endpoint), {.proxy = *options.proxy, .client = {.context = &context}});
+            co_await tcp::connect(std::move(endpoint), {.proxy = *options.proxy, .client = {.context = &io}});
         basic_connection<proxy::stream> client(std::move(transport), bounds, options);
         co_return co_await client.request(std::move(outgoing));
     }
 #endif
-    tcp::stream stream(context);
+    tcp::stream stream(io);
     co_await stream.connect(std::move(endpoint));
     connection client(std::move(stream), bounds, options);
     co_return co_await client.request(std::move(outgoing));
 }
 
 task<response> async_get(
-    io_context& context,
+    io_context& io,
     tcp::endpoint endpoint,
     std::string target,
     limits bounds,
@@ -2592,7 +2592,7 @@ task<response> async_get(
 )
 {
     request outgoing{.method = "GET", .target = std::move(target), .version = "HTTP/1.1", .body = {}};
-    co_return co_await async_fetch(context, std::move(endpoint), std::move(outgoing), bounds, options);
+    co_return co_await async_fetch(io, std::move(endpoint), std::move(outgoing), bounds, options);
 }
 
 #ifdef PACE_HAS_TLS
@@ -2681,7 +2681,7 @@ task<void> serve(tcp::listener& listener, const tls::config& configuration, hand
 }
 
 task<response> async_fetch(
-    io_context& context,
+    io_context& io,
     const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
@@ -2699,7 +2699,7 @@ task<response> async_fetch(
     if (configuration.max_early_data != 0 && !proxied)
     {
         co_return co_await fetch_early(
-            context,
+            io,
             std::move(endpoint),
             configuration,
             std::move(peer_name),
@@ -2716,20 +2716,20 @@ task<response> async_fetch(
         auto transport = co_await tls::connect(
             std::move(endpoint),
             std::move(peer_name),
-            {.proxy = *options.proxy, .client = {.context = &context, .tls = &configuration}}
+            {.proxy = *options.proxy, .client = {.context = &io, .tls = &configuration}}
         );
         secure_connection client(std::move(transport), bounds, options);
         co_return co_await client.request(std::move(outgoing));
     }
 #endif
-    tls::stream stream(context, configuration);
+    tls::stream stream(io, configuration);
     co_await stream.connect(std::move(endpoint), std::move(peer_name));
     secure_connection client(std::move(stream), bounds, options);
     co_return co_await client.request(std::move(outgoing));
 }
 
 task<response> async_get(
-    io_context& context,
+    io_context& io,
     const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
@@ -2740,7 +2740,7 @@ task<response> async_get(
 {
     request outgoing{.method = "GET", .target = std::move(target), .version = "HTTP/1.1", .body = {}};
     co_return co_await async_fetch(
-        context,
+        io,
         configuration,
         std::move(endpoint),
         std::move(peer_name),

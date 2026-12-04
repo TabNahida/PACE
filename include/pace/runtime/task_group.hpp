@@ -456,7 +456,7 @@ auto run_task_group(Factory factory) -> task<entry_access::result<std::invoke_re
     using result = entry_access::result<std::invoke_result_t<Factory&, task_group&>>;
     auto parent = co_await this_task::cancellation();
     const auto state = std::make_shared<group_access::state>(this_context(), parent);
-    task_group group = group_access::open<task_group>(state);
+    auto group = group_access::open<task_group>(state);
     entry_access::state<result> value;
     try
     {

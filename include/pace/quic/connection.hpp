@@ -402,7 +402,7 @@ public:
     requires injected_io<Policies>;
 
     /// Feeds one received datagram from the application-owned port.
-    void inject(std::span<const std::byte> payload, udp::endpoint peer, udp::packet_info info = {})
+    void inject(std::span<const std::byte> payload, udp::endpoint peer, const udp::packet_info& info = {})
     requires injected_io<Policies>
     {
         receive_external(payload, std::move(peer), info);

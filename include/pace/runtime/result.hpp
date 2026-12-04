@@ -148,13 +148,13 @@ struct result_access
     template <class T>
     static constexpr bool is_result = result_type<T>::value;
 
-    template <bool Report, class T>
-    using value = std::conditional_t<Report, result<T>, T>;
+    template <bool with_result, class T>
+    using value = std::conditional_t<with_result, result<T>, T>;
 
-    template <bool Report, class T = void>
-    static value<Report, T> fail(std::error_code error, const char* operation)
+    template <bool with_result, class T = void>
+    static value<with_result, T> fail(std::error_code error, const char* operation)
     {
-        if constexpr (Report)
+        if constexpr (with_result)
         {
             return result<T>::failure(error);
         }
@@ -164,10 +164,10 @@ struct result_access
         }
     }
 
-    template <bool Report>
-    static value<Report, void> success()
+    template <bool with_result>
+    static value<with_result, void> success()
     {
-        if constexpr (Report)
+        if constexpr (with_result)
         {
             return result<void>{};
         }

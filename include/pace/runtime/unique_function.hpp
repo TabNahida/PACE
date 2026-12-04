@@ -97,6 +97,7 @@ class unique_function<R(Args...)>
     }
 
 public:
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): data_ is raw storage for placement new
     unique_function() noexcept = default;
 
     unique_function(std::nullptr_t) noexcept

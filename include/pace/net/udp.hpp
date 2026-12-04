@@ -222,15 +222,15 @@ private:
     friend struct send_access;
     friend struct send_test_access;
     socket(io_context& context, native_socket_type fd, address_family family, bool ipv6_only) noexcept;
-    template <bool Report>
-    task<result_access::value<Report, std::size_t>> send_impl(
+    template <bool with_result>
+    task<result_access::value<with_result, std::size_t>> send_impl(
         std::span<const std::byte> bytes,
         endpoint destination,
         const packet_info* info,
         send_access::check check = {}
     );
-    template <bool Report>
-    task<result_access::value<Report, datagram>> receive_impl(std::span<std::byte> buffer, packet_info* info);
+    template <bool with_result>
+    task<result_access::value<with_result, datagram>> receive_impl(std::span<std::byte> buffer, packet_info* info);
     task<std::error_code> wait_for_send();
     void select_family(address_family family);
     io_context* context_;

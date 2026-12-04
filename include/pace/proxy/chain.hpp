@@ -106,6 +106,7 @@ private:
 };
 
 /// Options of the proxied tcp::connect, tls::connect and websocket::connect overloads.
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): `proxy` has no default on purpose (see below)
 struct connect_options
 {
     /// The route, borrowed: it must outlive the operation. Binds only an lvalue (`.proxy = route`), so a temporary

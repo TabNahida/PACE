@@ -377,8 +377,8 @@ task<result<void>> stream::connect(as_result_t, endpoint destination, connect_op
     return connect_impl<true>(std::move(destination), std::move(options));
 }
 
-template <bool Report>
-task<result_access::value<Report, void>> stream::connect_impl(
+template <bool with_result>
+task<result_access::value<with_result, void>> stream::connect_impl(
     endpoint destination,
     connect_options options,
     std::span<const std::byte> first_write
@@ -386,7 +386,7 @@ task<result_access::value<Report, void>> stream::connect_impl(
 {
     if (auto error = net::socket_state(*context_, fd_))
     {
-        co_return result_access::fail<Report, void>(error, "TCP connect");
+        co_return result_access::fail<with_result, void>(error, "TCP connect");
     }
 
     auto address =
@@ -399,7 +399,7 @@ task<result_access::value<Report, void>> stream::connect_impl(
     {
         if (!automatic_family_)
         {
-            co_return result_access::fail<Report, void>(
+            co_return result_access::fail<with_result, void>(
                 std::make_error_code(std::errc::address_family_not_supported),
                 "TCP connect family"
             );
@@ -432,7 +432,7 @@ task<result_access::value<Report, void>> stream::connect_impl(
         options.pre_connect(fd_);
         if (auto error = net::socket_state(*context_, fd_))
         {
-            co_return result_access::fail<Report, void>(error, "TCP connect");
+            co_return result_access::fail<with_result, void>(error, "TCP connect");
         }
     }
 #if defined(_WIN32)
@@ -444,7 +444,7 @@ task<result_access::value<Report, void>> stream::connect_impl(
         }
         catch (const std::system_error& error)
         {
-            co_return result_access::fail<Report, void>(error.code(), "bind before ConnectEx");
+            co_return result_access::fail<with_result, void>(error.code(), "bind before ConnectEx");
         }
         auto completion = co_await socket_io{
             .context = *context_,
@@ -457,9 +457,9 @@ task<result_access::value<Report, void>> stream::connect_impl(
         {
             if (completion.error)
             {
-                co_return result_access::fail<Report, void>(completion.error, "ConnectEx");
+                co_return result_access::fail<with_result, void>(completion.error, "ConnectEx");
             }
-            co_return result_access::success<Report>();
+            co_return result_access::success<with_result>();
         }
     }
 #endif
@@ -521,33 +521,36 @@ task<result_access::value<Report, void>> stream::connect_impl(
 #endif
         if (failed)
         {
-            co_return result_access::fail<Report, void>(socket_error_code(status), "connect");
+            co_return result_access::fail<with_result, void>(socket_error_code(status), "connect");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
         {
-            co_return result_access::fail<Report, void>(reason, "TCP connect");
+            co_return result_access::fail<with_result, void>(reason, "TCP connect");
         }
         if (auto error = net::socket_state(*context_, fd_))
         {
-            co_return result_access::fail<Report, void>(error, "TCP connect");
+            co_return result_access::fail<with_result, void>(error, "TCP connect");
         }
 
         int error = 0;
         socket_length length = sizeof(error);
         if (::getsockopt(fd_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) < 0)
         {
-            co_return result_access::fail<Report, void>(socket_error_code(last_socket_error()), "getsockopt(SO_ERROR)");
+            co_return result_access::fail<with_result, void>(
+                socket_error_code(last_socket_error()),
+                "getsockopt(SO_ERROR)"
+            );
         }
         if (error != 0)
         {
-            co_return result_access::fail<Report, void>(socket_error_code(error), "connect");
+            co_return result_access::fail<with_result, void>(socket_error_code(error), "connect");
         }
     }
     if (queued < first_write.size())
     {
-        co_return co_await write_impl<Report>(first_write.subspan(queued));
+        co_return co_await write_impl<with_result>(first_write.subspan(queued));
     }
-    co_return result_access::success<Report>();
+    co_return result_access::success<with_result>();
 }
 
 task<std::size_t> stream::read_some(std::span<std::byte> buffer)
@@ -583,19 +586,19 @@ task<void> stream::prepare_proxy_header()
     }
 }
 
-template <bool Report>
-task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std::byte> buffer, bool use_completion)
+template <bool with_result>
+task<result_access::value<with_result, std::size_t>> stream::read_impl(std::span<std::byte> buffer, bool use_completion)
 {
     if (auto error = net::socket_state(*context_, fd_))
     {
-        co_return result_access::fail<Report, std::size_t>(error, "TCP read_some");
+        co_return result_access::fail<with_result, std::size_t>(error, "TCP read_some");
     }
 
-    if constexpr (Report)
+    if constexpr (with_result)
     {
         if (reading_)
         {
-            co_return result_access::fail<Report, std::size_t>(
+            co_return result_access::fail<with_result, std::size_t>(
                 std::make_error_code(std::errc::operation_in_progress),
                 "TCP read"
             );
@@ -609,11 +612,11 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
         }
         catch (const std::system_error& error)
         {
-            if constexpr (!Report)
+            if constexpr (!with_result)
             {
                 throw;
             }
-            co_return result_access::fail<Report, std::size_t>(error.code(), "TCP PROXY header");
+            co_return result_access::fail<with_result, std::size_t>(error.code(), "TCP PROXY header");
         }
     }
     net::pending_operation guard(reading_, "another TCP read is pending");
@@ -641,7 +644,7 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
             }
             if (!would_block(completion.error.value()) && !interrupted(completion.error.value()))
             {
-                co_return result_access::fail<Report, std::size_t>(completion.error, "TCP read_some");
+                co_return result_access::fail<with_result, std::size_t>(completion.error, "TCP read_some");
             }
         }
     }
@@ -649,14 +652,14 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
     {
         if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
         {
-            co_return result_access::fail<Report, std::size_t>(reason, "TCP read_some");
+            co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
         }
     }
     for (;;)
     {
         if (auto error = net::socket_state(*context_, fd_))
         {
-            co_return result_access::fail<Report, std::size_t>(error, "TCP read_some");
+            co_return result_access::fail<with_result, std::size_t>(error, "TCP read_some");
         }
 
         const auto count = profiling::measure(
@@ -675,11 +678,11 @@ task<result_access::value<Report, std::size_t>> stream::read_impl(std::span<std:
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, std::size_t>(socket_error_code(error), "recv");
+            co_return result_access::fail<with_result, std::size_t>(socket_error_code(error), "recv");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
         {
-            co_return result_access::fail<Report, std::size_t>(reason, "TCP read_some");
+            co_return result_access::fail<with_result, std::size_t>(reason, "TCP read_some");
         }
     }
 }
@@ -694,16 +697,16 @@ task<result<void>> stream::write_all(as_result_t, std::span<const std::byte> byt
     return write_impl<true>(bytes);
 }
 
-template <bool Report>
-task<result_access::value<Report, void>> stream::write_impl(std::span<const std::byte> bytes)
+template <bool with_result>
+task<result_access::value<with_result, void>> stream::write_impl(std::span<const std::byte> bytes)
 {
     constexpr std::size_t write_quantum = std::size_t{1024} * 1024;
     auto budget = write_quantum;
-    if constexpr (Report)
+    if constexpr (with_result)
     {
         if (writing_)
         {
-            co_return result_access::fail<Report, void>(
+            co_return result_access::fail<with_result, void>(
                 std::make_error_code(std::errc::operation_in_progress),
                 "TCP write"
             );
@@ -714,12 +717,12 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
     {
         if (auto error = net::socket_state(*context_, fd_))
         {
-            co_return result_access::fail<Report, void>(error, "TCP write_all");
+            co_return result_access::fail<with_result, void>(error, "TCP write_all");
         }
 
         if (bytes.empty())
         {
-            co_return result_access::success<Report>();
+            co_return result_access::success<with_result>();
         }
 #if defined(MSG_NOSIGNAL)
         constexpr int flags = MSG_NOSIGNAL;
@@ -742,7 +745,7 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
             // close() cannot cancel a completion the reactor has already dequeued.
             if (!is_open())
             {
-                co_return result_access::fail<Report, void>(
+                co_return result_access::fail<with_result, void>(
                     std::make_error_code(std::errc::operation_canceled),
                     "TCP write_all"
                 );
@@ -769,7 +772,7 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
             const auto sent = static_cast<std::size_t>(count);
             if (sent == bytes.size())
             {
-                co_return result_access::success<Report>();
+                co_return result_access::success<with_result>();
             }
             bytes = bytes.subspan(sent);
             budget -= sent;
@@ -778,7 +781,7 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
                 co_await context_->yield();
                 if (!is_open())
                 {
-                    co_return result_access::fail<Report, void>(
+                    co_return result_access::fail<with_result, void>(
                         std::make_error_code(std::errc::operation_canceled),
                         "TCP write_all"
                     );
@@ -789,7 +792,10 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
         }
         if (!completion.error)
         {
-            co_return result_access::fail<Report, void>(std::make_error_code(std::errc::broken_pipe), "TCP write_all");
+            co_return result_access::fail<with_result, void>(
+                std::make_error_code(std::errc::broken_pipe),
+                "TCP write_all"
+            );
         }
         const auto error = completion.error.value();
         if (interrupted(error))
@@ -798,16 +804,16 @@ task<result_access::value<Report, void>> stream::write_impl(std::span<const std:
         }
         if (!would_block(error))
         {
-            co_return result_access::fail<Report, void>(completion.error, "send");
+            co_return result_access::fail<with_result, void>(completion.error, "send");
         }
         if (auto reason = co_await net::socket_wait{context_->wait_writable(fd_)})
         {
-            co_return result_access::fail<Report, void>(reason, "TCP write_all");
+            co_return result_access::fail<with_result, void>(reason, "TCP write_all");
         }
         // Readiness may have queued the write before close() cancels the socket's waits.
         if (!is_open())
         {
-            co_return result_access::fail<Report, void>(
+            co_return result_access::fail<with_result, void>(
                 std::make_error_code(std::errc::operation_canceled),
                 "TCP write_all"
             );
@@ -1102,16 +1108,16 @@ task<result<stream>> listener::accept(as_result_t)
     return accept_impl<true>();
 }
 
-template <bool Report>
-task<result_access::value<Report, stream>> listener::accept_impl()
+template <bool with_result>
+task<result_access::value<with_result, stream>> listener::accept_impl()
 {
     constexpr unsigned accept_quantum = 64;
     constexpr auto resource_backoff = std::chrono::milliseconds(50);
-    if constexpr (Report)
+    if constexpr (with_result)
     {
         if (accepting_)
         {
-            co_return result_access::fail<Report, stream>(
+            co_return result_access::fail<with_result, stream>(
                 std::make_error_code(std::errc::operation_in_progress),
                 "TCP accept"
             );
@@ -1143,7 +1149,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
     {
         if (auto error = net::socket_state(*context_, fd_))
         {
-            co_return result_access::fail<Report, stream>(error, "TCP accept");
+            co_return result_access::fail<with_result, stream>(error, "TCP accept");
         }
 
         if (accept_attempts_ == accept_quantum)
@@ -1152,7 +1158,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
             co_await context_->yield();
             if (fd_ == invalid_socket)
             {
-                co_return result_access::fail<Report, stream>(
+                co_return result_access::fail<with_result, stream>(
                     std::make_error_code(std::errc::operation_canceled),
                     "TCP accept"
                 );
@@ -1236,7 +1242,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
         {
             if (auto reason = co_await net::socket_wait{context_->wait_readable(fd_)})
             {
-                co_return result_access::fail<Report, stream>(reason, "TCP accept");
+                co_return result_access::fail<with_result, stream>(reason, "TCP accept");
             }
         }
         else if (accept_resource_pressure(error))
@@ -1249,7 +1255,7 @@ task<result_access::value<Report, stream>> listener::accept_impl()
         }
         else
         {
-            co_return result_access::fail<Report, stream>(failure, "accept");
+            co_return result_access::fail<with_result, stream>(failure, "accept");
         }
     }
 }
@@ -1279,11 +1285,11 @@ void listener::close() noexcept
 
 namespace
 {
-template <bool Report>
-task<result_access::value<Report, stream>> connect_stream(endpoint destination, connect_options transport)
+template <bool with_result>
+task<result_access::value<with_result, stream>> connect_stream(endpoint destination, connect_options transport)
 {
     stream socket(this_context());
-    if constexpr (Report)
+    if constexpr (with_result)
     {
         auto connected = co_await socket.connect(as_result, std::move(destination), std::move(transport));
         if (!connected)

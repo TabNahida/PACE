@@ -222,6 +222,8 @@ class message_stream
 public:
     explicit message_stream(basic_stream<Transport>&& socket);
     ~message_stream();
+    message_stream(const message_stream&) = delete;
+    message_stream& operator=(const message_stream&) = delete;
     message_stream(message_stream&&) noexcept;
     message_stream& operator=(message_stream&&) noexcept;
 
