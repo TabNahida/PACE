@@ -70,7 +70,7 @@ int main()
             }
         );
     }
-    measure("sign_p256", 4000, [&] { identity.sign(scheme, message); });
+    measure("sign_p256", 4000, [&] { (void)identity.sign(scheme, message); });
     measure(
         "verify_signature_p256",
         4000,
@@ -83,7 +83,11 @@ int main()
         }
     );
     measure("verify_chain_and_name", 4000, [&] { roots.verify_server(chain, "localhost"); });
-    measure("hkdf_expand_sha256_32", 50000, [&] { hkdf_expand(hash::sha256, bytes(message).first(32), message, 32); });
+    measure(
+        "hkdf_expand_sha256_32",
+        50000,
+        [&] { (void)hkdf_expand(hash::sha256, bytes(message).first(32), message, 32); }
+    );
     const buffer hp_key(16, std::byte{0x5a});
     std::array<std::byte, 16> sample{};
     measure("quic_header_mask_one_off", 200000, [&] { (void)header_mask(cipher::aes_128_gcm, hp_key, sample); });

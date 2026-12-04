@@ -95,7 +95,7 @@ struct Driver
                 check(at(0) == 22 && at(5) == 2);
                 size_t pos = 44 + at(43);
                 auto u16 = [&](size_t i) { return at(i) * 256 + at(i + 1); };
-                check(u16(pos) == suite);
+                check(u16(pos) == static_cast<unsigned>(suite));
                 if (suite == 0x1301)
                 {
                     pos += 3;
@@ -106,7 +106,7 @@ struct Driver
                     {
                         if (u16(pos) == 51)
                         {
-                            check(u16(pos + 4) == group);
+                            check(u16(pos + 4) == static_cast<unsigned>(group));
                             found = true;
                         }
                         pos += 4 + u16(pos + 2);
@@ -120,7 +120,7 @@ struct Driver
                     {
                         if (at(i) == 22 && at(i + 5) == 12)
                         {
-                            check(at(i + 9) == 3 && u16(i + 10) == group);
+                            check(at(i + 9) == 3 && u16(i + 10) == static_cast<unsigned>(group));
                             found = true;
                         }
                     }

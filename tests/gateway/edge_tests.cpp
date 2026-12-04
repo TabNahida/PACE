@@ -70,7 +70,7 @@ task<std::string> read_head(Stream& socket)
 }
 
 #ifdef PACE_HAS_TLS
-tls::config server_config(std::string_view certificate = "localhost")
+[[maybe_unused]] tls::config server_config(std::string_view certificate = "localhost")
 {
     const auto root = test::certificates();
     tls::config server;
@@ -82,7 +82,7 @@ tls::config server_config(std::string_view certificate = "localhost")
     return server;
 }
 
-tls::config client_config(std::string_view ca = "ca.pem")
+[[maybe_unused]] tls::config client_config(std::string_view ca = "ca.pem")
 {
     tls::config trust{.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)};
     pace::tls::load_verify_file(trust, (test::certificates() / ca).string());

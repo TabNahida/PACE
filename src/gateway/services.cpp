@@ -781,10 +781,13 @@ struct static_files::implementation
         std::uint64_t size = 0;
         std::time_t modified = 0;
 #ifdef _WIN32
+        // UTF-8 path components (std::filesystem::u8path is deprecated in C++20).
+        const auto utf8 = [](std::string_view text)
+        { return std::filesystem::path(std::u8string(text.begin(), text.end())); };
         auto name = root;
         for (const auto& part : parts)
         {
-            name /= std::filesystem::u8path(part);
+            name /= utf8(part);
             const auto attrs = GetFileAttributesW(name.c_str());
             if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
             {
@@ -797,7 +800,7 @@ struct static_files::implementation
             {
                 return text("Not Found\n", 404);
             }
-            name /= std::filesystem::u8path(options.index);
+            name /= utf8(options.index);
             parts.push_back(options.index);
         }
         file.value = CreateFileW(
@@ -1632,6 +1635,9 @@ struct reverse_proxy::implementation
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
     task<std::shared_ptr<upstream_session>> dial(worker_state& worker, std::size_t index, const request& req)
     {
+#if !defined(PACE_HAS_HTTP3) && !defined(PACE_HAS_TLS)
+        (void)worker; // Only TLS and HTTP/3 upstreams keep per-worker state.
+#endif
         const auto& dest = upstreams[index];
         auto& io = this_context();
         std::shared_ptr<upstream_session> session;
