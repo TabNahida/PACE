@@ -111,9 +111,13 @@ struct config
     // (crypto::spki_sha256 of the leaf), verify_peer and insecure_skip_verify; none selects CA chain verification
     // against `trust`. Setting two throws std::invalid_argument when the stream or session is created. Clients still
     // verify the server's name or IP address under a pin. verify_peer receives the peer's DER chain, leaf first.
+    // Pins and verify_peer also require the leaf to be within its validity period.
     std::optional<std::array<std::byte, 32>> certificate_pin{}, spki_pin{};
     std::function<bool(const crypto::certificate_chain&)> verify_peer{};
     bool insecure_skip_verify = false;
+    // Clients only. With a pin or verify_peer, accept an empty peer name, so that the pin or callback alone
+    // authenticates the server. Otherwise an empty peer name throws std::invalid_argument, as under CA verification.
+    bool allow_empty_peer_name = false;
     bool request_ocsp = false;
     std::vector<std::byte> ocsp_staple{};
     std::function<void(std::string_view)> key_log{};

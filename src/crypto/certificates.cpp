@@ -1488,6 +1488,14 @@ std::uint64_t provider_access::trust_version(const trust_store& trust) noexcept
     return trust.impl_->version.load(std::memory_order_acquire);
 }
 
+void provider_access::verify_current(X509* leaf)
+{
+    require_certificate(
+        X509_cmp_current_time(X509_get0_notBefore(leaf)) < 0 && X509_cmp_current_time(X509_get0_notAfter(leaf)) > 0,
+        "expired or not yet valid X.509 certificate"
+    );
+}
+
 void provider_access::verify_presented_strength(
     X509* leaf,
     const certificate_chain& chain,

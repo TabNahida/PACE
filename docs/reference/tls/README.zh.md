@@ -1,4 +1,4 @@
-<!-- source-hash: 9d692c9c9f8e -->
+<!-- source-hash: 9fa28f554e1c -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -34,7 +34,9 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   pin 的值是叶证书 DER 或其 DER SubjectPublicKeyInfo 的 SHA-256 摘要；
   `crypto::spki_sha256(certificate)` 计算 `spki_pin` 的值。
   `verify_peer` 接收对端提供的 DER 证书链，叶证书在前。回调返回 false 或抛出异常时拒绝握手。
-  提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称。只依赖 pin 或回调时，可传入空的对端名称。
+  提供了 DNS 名称或 IP 地址时，pin 与回调模式也会核对名称；两种模式还要求叶证书处于有效期内。只依赖 pin 或回调时，
+  传入空的对端名称并设置 `allow_empty_peer_name = true`；未设置时，空的对端名称与 CA 验证时一样抛出
+  `std::invalid_argument`。
   `insecure_skip_verify = true` 关闭证书和名称验证。
   两种密码学提供方均要求证书签名至少达到 112 位安全强度，RSA、DSA 和 DH 密钥至少为 2048 位，
   EC 密钥至少为 224 位。签名强度要求豁免信任锚的自签名，适用于服务端、客户端和 OCSP 响应签名者的证书链。

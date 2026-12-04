@@ -92,6 +92,8 @@ struct provider_access
         const certificate_chain& chain,
         detail::verification_period* validity = nullptr
     );
+    /// Rejects a leaf outside its notBefore..notAfter period at the current time.
+    static void verify_current(X509* leaf);
     static std::uint64_t trust_version(const trust_store& trust) noexcept;
     static bool matches_identity(X509* leaf, std::string_view name);
     static std::array<std::byte, 32> spki_sha256(X509* leaf);

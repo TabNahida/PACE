@@ -294,6 +294,9 @@ inline void check_peer_policy(const config& cfg, const crypto::certificate_chain
     {
         throw crypto::detail::certificate_rejected("TLS peer verification failed");
     }
+    // A pin or callback replaces chain verification, but not the leaf's validity period, which resumption also
+    // requires.
+    crypto::provider_access::verify_current(parsed_leaf);
 }
 
 inline void authenticate_client(const config& cfg, const crypto::certificate_chain& chain, X509* leaf)

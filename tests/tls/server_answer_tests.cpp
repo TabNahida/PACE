@@ -603,3 +603,40 @@ TEST_CASE("a client offers RSA PKCS #1 signatures only with TLS 1.2 and accepts 
         == alert_description::illegal_parameter
     );
 }
+
+TEST_CASE("pins and verify_peer require a leaf within its validity period")
+{
+    const auto now = std::time(nullptr);
+    // make_leaf certificates are valid for 30 days from their notBefore.
+    for (const auto& [not_before, valid] :
+         {std::pair{now - 3600, true}, std::pair{now - 31 * 86400, false}, std::pair{now + 86400, false}})
+    {
+        CAPTURE(valid);
+        const auto key = generate_key(EVP_PKEY_EC);
+        const auto leaf = make_leaf(key.get(), not_before, {.delegation_usage = false});
+        config server_settings;
+        server_settings.identity =
+            std::make_shared<const credentials>(certificate_chain{certificate_der(leaf.get())}, private_der(key.get()));
+        config pinned;
+        pinned.spki_pin = spki_sha256(certificate_der(leaf.get()));
+        config callback;
+        callback.verify_peer = [](const certificate_chain&) { return true; };
+        for (const auto* client_settings : {&pinned, &callback})
+        {
+            auto client = handshake13::client(*client_settings, "localhost");
+            auto server = handshake13::server(server_settings);
+            const auto hello = client.start();
+            const auto alert = alert_of(
+                [&]
+                {
+                    for (const auto& message : server.receive(hello.level, hello.data))
+                    {
+                        (void)client.receive(message.level, message.data);
+                    }
+                }
+            );
+            CHECK(alert == (valid ? std::nullopt : std::optional{alert_description::bad_certificate}));
+            CHECK(client.connected() == valid);
+        }
+    }
+}

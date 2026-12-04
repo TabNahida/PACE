@@ -1137,6 +1137,9 @@ void client_verification_modes(const std::filesystem::path& fixtures)
         auto client = make_client();
         auto pin = decode_pin(hex);
         (spki ? client.spki_pin : client.certificate_pin) = pin;
+        // An empty peer name relies on the pin alone only when the configuration says so.
+        CHECK_THROWS_AS((void)pace::tls::session::client(client, ""), std::invalid_argument);
+        client.allow_empty_peer_name = true;
         handshake_group(
             server,
             client,

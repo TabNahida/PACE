@@ -171,8 +171,11 @@ std::string_view client_sni(const config& configuration, const std::string& peer
 
 bool peer_name_required(const config& configuration) noexcept
 {
-    return !configuration.insecure_skip_verify && !configuration.verify_peer && !configuration.certificate_pin
-           && !configuration.spki_pin;
+    return !configuration.insecure_skip_verify
+           && !(
+               configuration.allow_empty_peer_name
+               && (configuration.verify_peer || configuration.certificate_pin || configuration.spki_pin)
+           );
 }
 
 void load_verify_file(config& configuration, const std::filesystem::path& path)
