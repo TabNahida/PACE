@@ -42,7 +42,10 @@ task<connection> open(
 {
     static_assert(detail::check_authentication_policy<Auth>());
     auto control = co_await detail::dial(std::move(proxy));
-    co_await auth.negotiate(control, role::client, options, cmd);
+    if constexpr (authentication_policy<Auth>)
+    {
+        co_await auth.negotiate(control, role::client, options, cmd);
+    }
     auto bound = co_await detail::request_command(control, cmd, std::move(target), options);
     co_return connection{std::move(control), std::move(bound)};
 }

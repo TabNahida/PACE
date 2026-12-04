@@ -25,6 +25,7 @@
 namespace pace::proxy
 {
 class chain;
+class stream;
 } // namespace pace::proxy
 
 namespace pace::http1
@@ -168,13 +169,33 @@ task<void> serve(tcp::listener& listener, http::handler handle, server_options o
 /// errors are thrown from the task.
 task<void> serve(io_context& io, tcp::endpoint endpoint, http::handler handle, server_options options = {});
 
+namespace detail
+{
+// The transports of basic_connection's explicit instantiations.
+template <class Transport>
+inline constexpr bool connection_transport = std::is_same_v<Transport, tcp::stream>
+#ifdef PACE_HAS_TLS
+                                             || std::is_same_v<Transport, tls::stream>
+#endif
+#ifdef PACE_HAS_PROXY
+                                             || std::is_same_v<Transport, proxy::stream>
+#endif
+    ;
+} // namespace detail
+
 /// A persistent HTTP/1 client connection: one exchange at a time, on the stream's context. The connection, its stream
-/// and that context must stay alive and unmoved until request() completes. Only the tcp::stream and tls::stream
-/// instantiations exist. Move only while idle; a moved-from connection may be destroyed, assigned to, or asked
-/// is_open() and close().
+/// and that context must stay alive and unmoved until request() completes. Only the tcp::stream, tls::stream and
+/// proxy::stream instantiations exist; another transport is rejected at compile time. Move only while idle; a
+/// moved-from connection may be destroyed, assigned to, or asked is_open() and close().
 template <class Transport>
 class basic_connection
 {
+    static_assert(
+        detail::connection_transport<Transport>,
+        "http1::basic_connection: the transport must be tcp::stream, tls::stream or proxy::stream (the "
+        "instantiations PACE builds); it is not a customization point"
+    );
+
 public:
     /// Takes a connected stream (a TLS stream after its handshake). Uses the close fields of `options`. Throws
     /// std::invalid_argument for bad options.

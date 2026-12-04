@@ -101,6 +101,45 @@ struct password_method
 namespace detail
 {
 task<std::uint8_t> negotiate_method(stream& conn, role as, std::span<const std::byte> ids, std::size_t maximum);
+
+// Checks a method with one readable message per requirement. Returns true, so a caller's static_assert adds no error.
+template <class Method>
+consteval bool check_authentication_method()
+{
+    constexpr bool has_id = requires {
+        { Method::id } -> std::convertible_to<std::uint8_t>;
+    };
+    static_assert(
+        has_id,
+        "SOCKS5 authentication method: needs a constant `static constexpr std::uint8_t id` (the method number, 0 to "
+        "254)"
+    );
+    constexpr bool has_authenticate = requires(const Method& method, stream& conn, role as, std::size_t maximum) {
+        { method.authenticate(conn, as, maximum) } -> std::same_as<task<std::string>>;
+    };
+    static_assert(
+        has_authenticate,
+        "SOCKS5 authentication method: needs a const authenticate(stream&, role, std::size_t maximum) returning "
+        "task<std::string>"
+    );
+    return true;
+}
+
+// The method's id, or 0 when it has none (check_authentication_method reports that).
+template <class Method>
+consteval std::uint8_t method_id()
+{
+    if constexpr (requires {
+                      { Method::id } -> std::convertible_to<std::uint8_t>;
+                  })
+    {
+        return Method::id;
+    }
+    else
+    {
+        return 0;
+    }
+}
 } // namespace detail
 
 /// An authentication policy offering `Methods` in constructor order; a server prefers the first method that the
@@ -109,15 +148,11 @@ template <class... Methods>
 class authentication
 {
     static_assert(sizeof...(Methods) > 0, "proxy::authentication needs at least one method");
-    static_assert(
-        (authentication_method<Methods> && ...),
-        "proxy::authentication: every method must satisfy proxy::authentication_method (a static std::uint8_t id and "
-        "a const authenticate(stream&, role, std::size_t) returning task<std::string>)"
-    );
+    static_assert((detail::check_authentication_method<Methods>() && ...));
 
 public:
     /// True when no method is no_auth (id 0): every peer must authenticate.
-    static constexpr bool requires_authentication = ((Methods::id != no_auth::id) && ...);
+    static constexpr bool requires_authentication = ((detail::method_id<Methods>() != no_auth::id) && ...);
 
     explicit authentication(Methods... methods)
         : methods_(std::move(methods)...)
@@ -132,7 +167,7 @@ public:
         command cmd = command::connect
     ) const
     {
-        const std::array<std::byte, sizeof...(Methods)> ids{static_cast<std::byte>(Methods::id)...};
+        const std::array<std::byte, sizeof...(Methods)> ids{static_cast<std::byte>(detail::method_id<Methods>())...};
         auto selected = co_await with_deadline(
             deadline::after(options.negotiation_timeout),
             detail::negotiate_method(conn, as, ids, options.max_greeting_bytes)
@@ -141,13 +176,13 @@ public:
         auto choose = [&](const auto& method)
         {
             using method_type = std::remove_cvref_t<decltype(method)>;
-            if (selected == method_type::id)
+            if (selected == detail::method_id<method_type>())
             {
                 if constexpr (command_aware_method<method_type>)
                 {
                     work = method.authenticate(conn, as, options.max_auth_bytes, cmd);
                 }
-                else
+                else if constexpr (authentication_method<method_type>)
                 {
                     work = method.authenticate(conn, as, options.max_auth_bytes);
                 }
@@ -163,7 +198,7 @@ private:
         []
         {
             std::array<bool, 255> used{};
-            for (auto id : std::array<std::uint8_t, sizeof...(Methods)>{Methods::id...})
+            for (auto id : std::array<std::uint8_t, sizeof...(Methods)>{detail::method_id<Methods>()...})
             {
                 if (id == 255 || used[id])
                 {
@@ -176,26 +211,33 @@ private:
         "SOCKS5 authentication methods must have distinct IDs below 255"
     );
 #ifndef PACE_HAS_SOCKS5_GSSAPI
-    static_assert(((Methods::id != 1) && ...), "SOCKS5 GSS-API (method 1) needs the socks5_gssapi build option");
+    static_assert(
+        ((detail::method_id<Methods>() != 1) && ...),
+        "SOCKS5 GSS-API (method 1) needs the socks5_gssapi build option"
+    );
 #endif
     std::tuple<Methods...> methods_;
 };
 
 namespace detail
 {
-// Checks a policy with one readable message per requirement instead of a failed constraint.
+// Checks a policy with one readable message per requirement instead of a failed constraint. Returns true, so a
+// caller's static_assert adds no error; callers use the policy only when it satisfies authentication_policy.
 template <class Policy>
 consteval bool check_authentication_policy()
 {
+    constexpr bool has_requires_authentication = requires { std::bool_constant<Policy::requires_authentication>{}; };
     static_assert(
-        requires { std::bool_constant<Policy::requires_authentication>{}; },
+        has_requires_authentication,
         "SOCKS5 authentication policy: needs a constant `static constexpr bool requires_authentication`, true only "
         "when every peer must authenticate (proxy::authentication<Methods...> provides it)"
     );
-    static_assert(
+    constexpr bool has_negotiate =
         requires(const Policy& policy, stream& conn, role as, handshake_options options, command cmd) {
             { policy.negotiate(conn, as, options, cmd) } -> std::same_as<task<std::string>>;
-        },
+        };
+    static_assert(
+        has_negotiate,
         "SOCKS5 authentication policy: needs a const negotiate(stream&, role, handshake_options, command) returning "
         "task<std::string>"
     );

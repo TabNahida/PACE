@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -95,11 +96,18 @@ template <class Policy>
 server_authenticator make_server_authenticator(Policy policy)
 {
     static_assert(check_authentication_policy<Policy>());
-    return {
-        [auth = std::move(policy)](stream& conn, handshake_options options)
-        { return auth.negotiate(conn, role::server, options, command::connect); },
-        Policy::requires_authentication
-    };
+    if constexpr (!authentication_policy<Policy>)
+    {
+        throw std::logic_error("invalid SOCKS5 authentication policy"); // Reported by the check above.
+    }
+    else
+    {
+        return {
+            [auth = std::move(policy)](stream& conn, handshake_options options)
+            { return auth.negotiate(conn, role::server, options, command::connect); },
+            Policy::requires_authentication
+        };
+    }
 }
 
 task<void> serve(tcp::listener& listener, server_options options, server_authenticator auth);

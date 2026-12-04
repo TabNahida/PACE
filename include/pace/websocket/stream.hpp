@@ -113,6 +113,21 @@ class message_stream;
 
 class tunnel_transport;
 
+namespace detail
+{
+// The transports of basic_stream's explicit instantiations.
+template <class Transport>
+inline constexpr bool stream_transport =
+    std::is_same_v<Transport, tcp::stream> || std::is_same_v<Transport, tunnel_transport>
+#ifdef PACE_HAS_TLS
+    || std::is_same_v<Transport, tls::stream>
+#endif
+#ifdef PACE_HAS_PROXY
+    || std::is_same_v<Transport, proxy::stream>
+#endif
+    ;
+} // namespace detail
+
 /// An RFC 6455 WebSocket over an owned, connected `tcp::stream`, handshaken `tls::stream` or proxy stream, or over an
 /// HTTP/2 or HTTP/3 extended CONNECT stream (`tunneled_stream`, which has no handshake() or accept(): the HTTP layer
 /// performs the opening handshake). Only one operation may be active at a time, sends and receive included; an
@@ -121,6 +136,12 @@ class tunnel_transport;
 template <class Transport>
 class basic_stream
 {
+    static_assert(
+        detail::stream_transport<Transport>,
+        "websocket::basic_stream: the transport must be tcp::stream, tls::stream, proxy::stream or the tunnel of "
+        "tunneled_stream (the instantiations PACE builds); it is not a customization point"
+    );
+
 public:
     /// Takes ownership of `transport` before any HTTP bytes have been read from it.
     /// Throws std::invalid_argument for an invalid role or limits.

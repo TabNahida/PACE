@@ -236,6 +236,74 @@ concept handler_source =
         || handler_service<std::decay_t<Function>> || streaming_callable<std::decay_t<Function>>
         || buffered_callable<std::decay_t<Function>>);
 
+template <class>
+inline constexpr bool handler_kind_known = false;
+
+// Checks what make_handler adapts with one readable message: the kind of handler, and a buffered callable's result
+// type. Returns true, so a caller's static_assert adds no error; callers adapt only an adaptable_handler.
+template <class Function>
+consteval bool check_handler()
+{
+    using owned = std::decay_t<Function>;
+    if constexpr (
+        std::is_same_v<owned, handler> || std::is_same_v<owned, router> || std::is_same_v<owned, streaming_route>
+        || streaming_callable<owned>
+    )
+    {
+    }
+    else if constexpr (requires(const owned& service) { service.as_handler(); })
+    {
+        constexpr bool as_handler_returns_handler = handler_service<owned>;
+        static_assert(
+            as_handler_returns_handler,
+            "HTTP handler service: as_handler() must be a const member function returning http::handler"
+        );
+    }
+    else if constexpr (buffered_callable<owned>)
+    {
+        using result = decltype(handler_access::call(std::declval<owned&>(), std::declval<request>()));
+        constexpr bool returns_response = std::is_same_v<result, response> || std::is_same_v<result, task<response>>;
+        static_assert(
+            returns_response,
+            "HTTP handler: a callable taking http::request (or nothing) must return http::response or "
+            "task<http::response>"
+        );
+    }
+    else
+    {
+        static_assert(
+            handler_kind_known<Function>,
+            "HTTP handler: expected a callable taking http::request (or nothing) and returning http::response or "
+            "task<http::response>; a streaming callable task<void>(http::request, http::body_reader&, "
+            "http::body_writer&); an http::router; or a service with a const as_handler() returning http::handler"
+        );
+    }
+    return true;
+}
+
+// Whether make_handler adapts `Function`: check_handler reports every type for which this is false.
+template <class Function>
+consteval bool adaptable_handler()
+{
+    using owned = std::decay_t<Function>;
+    if constexpr (!std::is_same_v<owned, handler> && !handler_source<Function>)
+    {
+        return false;
+    }
+    else if constexpr (
+        std::is_same_v<owned, handler> || std::is_same_v<owned, router> || std::is_same_v<owned, streaming_route>
+        || handler_service<owned> || streaming_callable<owned>
+    )
+    {
+        return true;
+    }
+    else
+    {
+        using result = decltype(handler_access::call(std::declval<owned&>(), std::declval<request>()));
+        return std::is_same_v<result, response> || std::is_same_v<result, task<response>>;
+    }
+}
+
 /// A buffered callable.
 template <class Function>
 class buffered_handler final : public handler_base
@@ -342,6 +410,25 @@ requires detail::handler_source<Function> || std::is_same_v<std::remove_cvref_t<
 {
     return handler(std::forward<Function>(function));
 }
+
+namespace detail
+{
+// make_handler for the registration templates (router::add, mount, the apps' routes): an unsuitable `Function` gets
+// check_handler's message and an empty handler instead of a failed overload resolution.
+template <class Function>
+handler adapt_handler(Function&& function)
+{
+    static_assert(check_handler<Function>());
+    if constexpr (adaptable_handler<Function>())
+    {
+        return handler(std::forward<Function>(function));
+    }
+    else
+    {
+        return handler{};
+    }
+}
+} // namespace detail
 
 /// Exact, case-sensitive method and path routing for HTTP/1, HTTP/2 and HTTP/3; usable as a `handler`.
 /// The query is ignored for matching and percent escapes are not decoded. Register every route before serving.
@@ -452,8 +539,8 @@ public:
         {
             routes_ = std::make_shared<std::vector<route>>(*routes_);
         }
-        auto adapted = make_handler(std::forward<Function>(function));
-        streaming_ = streaming_ || detail::handler_access::get(adapted)->streams();
+        auto adapted = detail::adapt_handler(std::forward<Function>(function));
+        streaming_ = streaming_ || (adapted && detail::handler_access::get(adapted)->streams());
         routes_->insert(
             routes_->begin() + static_cast<std::ptrdiff_t>(position),
             {std::move(method), std::move(path), std::move(adapted)}
@@ -515,8 +602,8 @@ public:
         {
             mounts_ = std::make_shared<std::vector<route>>(*mounts_);
         }
-        auto adapted = make_handler(std::forward<Function>(function));
-        streaming_ = streaming_ || detail::handler_access::get(adapted)->streams();
+        auto adapted = detail::adapt_handler(std::forward<Function>(function));
+        streaming_ = streaming_ || (adapted && detail::handler_access::get(adapted)->streams());
         mounts_->push_back({{}, std::move(prefix), std::move(adapted), true});
         return *this;
     }
@@ -734,12 +821,11 @@ handler::handler(Function&& function)
     }
     else
     {
-        using result = decltype(detail::handler_access::call(std::declval<owned_type&>(), std::declval<request>()));
-        static_assert(
-            std::is_same_v<result, response> || std::is_same_v<result, task<response>>,
-            "an HTTP handler must return response or task<response>"
-        );
-        impl_ = std::make_shared<detail::buffered_handler<owned_type>>(std::forward<Function>(function));
+        static_assert(detail::check_handler<Function>());
+        if constexpr (detail::adaptable_handler<Function>())
+        {
+            impl_ = std::make_shared<detail::buffered_handler<owned_type>>(std::forward<Function>(function));
+        }
     }
 }
 } // namespace pace::http

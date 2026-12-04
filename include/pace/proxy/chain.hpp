@@ -45,11 +45,14 @@ public:
     void append(std::string_view url, Policy policy)
     {
         static_assert(detail::check_authentication_policy<Policy>());
-        append_hop(
-            url,
-            [auth = std::move(policy)](stream& conn, handshake_options options, command cmd)
-            { return auth.negotiate(conn, role::client, options, cmd); }
-        );
+        if constexpr (authentication_policy<Policy>)
+        {
+            append_hop(
+                url,
+                [auth = std::move(policy)](stream& conn, handshake_options options, command cmd)
+                { return auth.negotiate(conn, role::client, options, cmd); }
+            );
+        }
     }
 
     /// Connects through every hop to `destination`. `options.transport` applies to the first hop's socket, and

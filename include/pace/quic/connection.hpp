@@ -389,14 +389,19 @@ class basic_connection : public connection_base
 public:
     /// Creates an unconnected client on `io`, with ALPN {"pace-quic"} if no ALPN is set. Copies both configurations.
     basic_connection(io_context&, const tls::config&, const transport_options& = {});
-    basic_connection(io_context&, const tls::config&, Policies::packet_transform, const transport_options& = {});
+    basic_connection(
+        io_context&,
+        const tls::config&,
+        detail::transform_of<Policies>::type,
+        const transport_options& = {}
+    );
     basic_connection(io_context&, const tls::config&, io::injected, const transport_options& = {})
     requires injected_io<Policies>;
     basic_connection(
         io_context&,
         const tls::config&,
         io::injected,
-        Policies::packet_transform,
+        detail::transform_of<Policies>::type,
         const transport_options& = {}
     )
     requires injected_io<Policies>;
@@ -412,7 +417,7 @@ public:
     /// algorithm with cc::select::use<>. Paths added later start from a default-constructed controller, so choose the
     /// algorithm in the policy to apply it to every path. The reference stays valid until that path is abandoned or
     /// the connection is closed. Throws std::invalid_argument for an unknown or abandoned path.
-    [[nodiscard]] Policies::congestion_control& congestion(std::uint32_t path_id = 0);
+    [[nodiscard]] detail::controller_of<Policies>::type& congestion(std::uint32_t path_id = 0);
 };
 
 /// A QUIC listener whose accepted connections use `Policies`. It adds constructors, inject() and accept() to
@@ -432,7 +437,7 @@ public:
         io_context&,
         const tls::config&,
         io::injected,
-        Policies::packet_transform,
+        detail::transform_of<Policies>::type,
         const transport_options& = {}
     )
     requires injected_io<Policies>;
@@ -448,15 +453,15 @@ public:
         io_context&,
         udp::endpoint,
         const tls::config&,
-        Policies::connection_id issuer,
+        detail::connection_id_of<Policies>::type issuer,
         const transport_options& = {}
     );
     basic_listener(
         io_context&,
         udp::endpoint,
         const tls::config&,
-        Policies::connection_id issuer,
-        Policies::packet_transform,
+        detail::connection_id_of<Policies>::type issuer,
+        detail::transform_of<Policies>::type,
         const transport_options& = {}
     );
 

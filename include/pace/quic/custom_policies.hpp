@@ -4,6 +4,8 @@
 #ifdef PACE_HAS_QUIC
 #include <pace/quic/connection.hpp>
 
+#include <stdexcept>
+
 namespace pace::quic::detail
 {
 struct engine_access
@@ -15,14 +17,27 @@ struct engine_access
     }
 
     template <class P>
-    using external_port = std::
-        conditional_t<std::is_same_v<typename P::packet_io, io::injected>, std::optional<io::injected>, std::nullptr_t>;
+    using external_port = std::conditional_t<injected_io<P>, std::optional<io::injected>, std::nullptr_t>;
 
     template <class P, class MakeCid, class MakeTransform>
     static policy_factory factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
     {
-        using controller = P::congestion_control;
         static_assert(check_policies<P>());
+        if constexpr (!policy_set<P>)
+        {
+            // check_policies has reported the policy set; nothing below is instantiated for it.
+            throw std::logic_error("invalid QUIC policy set");
+        }
+        else
+        {
+            return make_factory<P>(std::move(make_cid), std::move(external), std::move(make_transform));
+        }
+    }
+
+    template <class P, class MakeCid, class MakeTransform>
+    static policy_factory make_factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
+    {
+        using controller = P::congestion_control;
 
         struct path_state
         {
@@ -417,13 +432,13 @@ struct engine_access
     template <class P, class MakeCid>
     static policy_factory factory(MakeCid make_cid, external_port<P> external = {})
     {
-        return factory<P>(std::move(make_cid), std::move(external), [] { return typename P::packet_transform{}; });
+        return factory<P>(std::move(make_cid), std::move(external), [] { return typename transform_of<P>::type{}; });
     }
 
     template <class P>
     static policy_factory factory()
     {
-        return factory<P>([] { return typename P::connection_id{}; });
+        return factory<P>([] { return typename connection_id_of<P>::type{}; });
     }
 };
 
@@ -448,7 +463,10 @@ requires injected_io<Policies>
           loop,
           cfg,
           options,
-          detail::engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
+          detail::engine_access::factory<Policies>(
+              [] { return typename detail::connection_id_of<Policies>::type{}; },
+              std::move(port)
+          )
       )
 {
 }
@@ -458,7 +476,7 @@ basic_connection<Policies>::basic_connection(
     io_context& loop,
     const tls::config& cfg,
     io::injected port,
-    Policies::packet_transform transform,
+    detail::transform_of<Policies>::type transform,
     const transport_options& options
 )
 requires injected_io<Policies>
@@ -467,7 +485,7 @@ requires injected_io<Policies>
           cfg,
           options,
           detail::engine_access::factory<Policies>(
-              [] { return typename Policies::connection_id{}; },
+              [] { return typename detail::connection_id_of<Policies>::type{}; },
               std::move(port),
               [transform = std::move(transform)] { return transform; }
           )
@@ -485,7 +503,7 @@ template <class P>
 basic_connection<P>::basic_connection(
     io_context& io,
     const tls::config& cfg,
-    P::packet_transform transform,
+    detail::transform_of<P>::type transform,
     const transport_options& options
 )
     : connection_base(
@@ -493,7 +511,7 @@ basic_connection<P>::basic_connection(
           cfg,
           options,
           detail::engine_access::factory<P>(
-              [] { return typename P::connection_id{}; },
+              [] { return typename detail::connection_id_of<P>::type{}; },
               {},
               [transform = std::move(transform)] { return transform; }
           )
@@ -508,9 +526,9 @@ basic_connection<P>::basic_connection(connection_base c)
 }
 
 template <class P>
-P::congestion_control& basic_connection<P>::congestion(std::uint32_t path_id)
+detail::controller_of<P>::type& basic_connection<P>::congestion(std::uint32_t path_id)
 {
-    return *static_cast<P::congestion_control*>(congestion_state(path_id));
+    return *static_cast<detail::controller_of<P>::type*>(congestion_state(path_id));
 }
 
 template <class Policies>
@@ -518,25 +536,6 @@ basic_listener<Policies>::basic_listener(
     io_context& loop,
     const tls::config& cfg,
     io::injected port,
-    const transport_options& options
-)
-requires injected_io<Policies>
-    : listener_base(
-          loop,
-          udp::endpoint{},
-          cfg,
-          options,
-          detail::engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
-      )
-{
-}
-
-template <class Policies>
-basic_listener<Policies>::basic_listener(
-    io_context& loop,
-    const tls::config& cfg,
-    io::injected port,
-    Policies::packet_transform transform,
     const transport_options& options
 )
 requires injected_io<Policies>
@@ -546,7 +545,29 @@ requires injected_io<Policies>
           cfg,
           options,
           detail::engine_access::factory<Policies>(
-              [] { return typename Policies::connection_id{}; },
+              [] { return typename detail::connection_id_of<Policies>::type{}; },
+              std::move(port)
+          )
+      )
+{
+}
+
+template <class Policies>
+basic_listener<Policies>::basic_listener(
+    io_context& loop,
+    const tls::config& cfg,
+    io::injected port,
+    detail::transform_of<Policies>::type transform,
+    const transport_options& options
+)
+requires injected_io<Policies>
+    : listener_base(
+          loop,
+          udp::endpoint{},
+          cfg,
+          options,
+          detail::engine_access::factory<Policies>(
+              [] { return typename detail::connection_id_of<Policies>::type{}; },
               std::move(port),
               [transform = std::move(transform)] { return transform; }
           )
@@ -570,7 +591,7 @@ basic_listener<P>::basic_listener(
     io_context& io,
     udp::endpoint local,
     const tls::config& cfg,
-    P::connection_id issuer,
+    detail::connection_id_of<P>::type issuer,
     const transport_options& options
 )
     : listener_base(
@@ -588,8 +609,8 @@ basic_listener<P>::basic_listener(
     io_context& io,
     udp::endpoint local,
     const tls::config& cfg,
-    P::connection_id issuer,
-    P::packet_transform transform,
+    detail::connection_id_of<P>::type issuer,
+    detail::transform_of<P>::type transform,
     const transport_options& options
 )
     : listener_base(

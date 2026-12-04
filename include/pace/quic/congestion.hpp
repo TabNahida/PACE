@@ -43,7 +43,8 @@ struct sample
 };
 
 /// A congestion controller, as Policies::congestion_control. One controller is default-constructed per path, and all
-/// calls run on the connection's context. Optional members, checked when present:
+/// calls run on the connection's context. congestion_window() is in bytes and pacing_rate() in bytes per second.
+/// Optional members, checked when present:
 /// - `void on_ecn_ce(const sample&)`: an ECN congestion signal; without it, on_loss is called instead.
 /// - `void reset_path()`: the path's peer address changed; without it, the controller is replaced by a fresh one.
 /// - `std::string_view state_name(clock::time_point sent) const`: the state name qlog records for a packet.

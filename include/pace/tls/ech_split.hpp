@@ -231,17 +231,29 @@ task<relay_result> ech_split_access::serve(
 /// against slow clients; the enclosing boundary's deadline and cancellation apply too. A malformed ClientHello or
 /// backend reply throws std::system_error(protocol_error).
 template <byte_stream Client, class Route>
-requires std::invocable<Route&, const ech_route&>
 task<relay_result> serve_ech_frontend(Client client, ech_keys keys, Route route, relay_options options = {})
 {
-    return ech_split_access::serve(
-        std::move(client),
-        std::move(keys),
-        std::move(route),
-        std::move(options),
-        {},
-        deadline::after(std::chrono::seconds(5))
+    constexpr bool route_takes_ech_route = std::invocable<Route&, const ech_route&>;
+    static_assert(
+        route_takes_ech_route,
+        "tls::serve_ech_frontend: the route must be callable with a const ech_route& and return a task (or other "
+        "awaitable) yielding a connected byte stream"
     );
+    if constexpr (!route_takes_ech_route)
+    {
+        throw std::logic_error("invalid ECH route"); // Reported by the static_assert above.
+    }
+    else
+    {
+        return ech_split_access::serve(
+            std::move(client),
+            std::move(keys),
+            std::move(route),
+            std::move(options),
+            {},
+            deadline::after(std::chrono::seconds(5))
+        );
+    }
 }
 } // namespace pace::tls
 #endif

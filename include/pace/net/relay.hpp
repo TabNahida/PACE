@@ -240,7 +240,7 @@ task<void> relay_direction_copy(
             throw std::length_error("relay read exceeded its buffer");
         }
         state.progress();
-        if constexpr (!std::same_as<Observer, relay_access::no_observer>)
+        if constexpr (relay_observer<Observer>)
         {
             co_await observer.before_write(direction, count);
         }
@@ -262,9 +262,14 @@ task<void> relay_direction_copy(
 /// EOF forwards FIN and waits for the reverse direction. Error, cancellation and timeout close both streams.
 /// The optional observer is owned for the transfer; its before_write(direction, size) returns task<void>.
 template <byte_stream A, byte_stream B, class Observer = relay_access::no_observer>
-requires(std::same_as<Observer, relay_access::no_observer> || relay_observer<Observer>)
 task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observer = {})
 {
+    constexpr bool observer_has_before_write =
+        std::same_as<Observer, relay_access::no_observer> || relay_observer<Observer>;
+    static_assert(
+        observer_has_before_write,
+        "relay observer: needs a member task<void> before_write(relay_direction, std::size_t bytes)"
+    );
     auto& io = this_context();
     if (&a.context() != &io || &b.context() != &io)
     {

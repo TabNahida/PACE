@@ -13,7 +13,7 @@ jobs:
   format:
     name: clang-format
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,3 +29,8 @@ jobs:
         run: python scripts/check_exports.py
       - name: Check that xmake.lua and include/pace/version.hpp name the same version
         run: python scripts/check_version.py
+      # The headers are all these checks compile, so the runner's own GCC 13 and Clang 18 suffice.
+      - name: Check that misused customization points fail with PACE's message (GCC)
+        run: python scripts/check_compile_fail.py --cxx g++
+      - name: Check that misused customization points fail with PACE's message (Clang)
+        run: python scripts/check_compile_fail.py --cxx clang++
