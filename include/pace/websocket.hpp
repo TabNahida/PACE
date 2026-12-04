@@ -5,4 +5,5 @@
 #include <pace/websocket/http2.hpp>
 #include <pace/websocket/http3.hpp>
 #include <pace/websocket/stream.hpp>
+#include <pace/websocket/tunneled.hpp>
 #endif

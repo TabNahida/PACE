@@ -11,6 +11,16 @@
 
 namespace
 {
+// The payload of a WebSocket message as text, whether it arrived as text or binary.
+[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+{
+    if (const auto* text = std::get_if<std::string>(&value.payload))
+    {
+        return *text;
+    }
+    return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
+}
+
 using namespace std::chrono_literals;
 using namespace pace;
 using test::require;
@@ -377,8 +387,8 @@ TEST_CASE("reverse proxy relays WebSockets from HTTP/1 and HTTP/2 to HTTP/1")
                     ws::stream peer(co_await origin.accept(), ws::role::server);
                     (void)co_await peer.accept();
                     auto message = co_await peer.receive();
-                    require(message && message->data == "websocket", "upstream WebSocket frame");
-                    co_await peer.send_text(message->data);
+                    require(message && ws_text(*message) == "websocket", "upstream WebSocket frame");
+                    co_await peer.send_text(ws_text(*message));
                     (void)co_await peer.receive();
                 }
             };
@@ -394,20 +404,20 @@ TEST_CASE("reverse proxy relays WebSockets from HTTP/1 and HTTP/2 to HTTP/1")
                             co_await ws::upgrade(co_await tcp::connect(edge.local_endpoint()), "example.test");
                         co_await client.send_text("websocket");
                         const auto message = co_await client.receive();
-                        require(message && message->data == "websocket", "HTTP/1 WebSocket echo");
+                        require(message && ws_text(*message) == "websocket", "HTTP/1 WebSocket echo");
                         (void)co_await client.close_gracefully();
                     }
 #ifdef PACE_HAS_HTTP2
                     (void)group.spawn(http2::serve(h2, routes));
                     http2::connection client(co_await tcp::connect(h2.local_endpoint()), "example.test");
-                    co_await ws::connect_http2(
+                    co_await ws::connect(
                         client,
                         "/",
-                        [](ws::http2_stream& socket) -> task<void>
+                        [](ws::tunneled_stream& socket) -> task<void>
                         {
                             co_await socket.send_text("websocket");
                             const auto message = co_await socket.receive();
-                            require(message && message->data == "websocket", "HTTP/2 WebSocket echo");
+                            require(message && ws_text(*message) == "websocket", "HTTP/2 WebSocket echo");
                             (void)co_await socket.close_gracefully();
                         }
                     );
@@ -1335,10 +1345,10 @@ TEST_CASE("an ordinary HTTP 200 refusing extended CONNECT does not cool down the
                     bool refused = false;
                     try
                     {
-                        co_await websocket::connect_http2(
+                        co_await websocket::connect(
                             client,
                             "/ws",
-                            [](websocket::http2_stream&) -> task<void>
+                            [](websocket::tunneled_stream&) -> task<void>
                             {
                                 throw std::runtime_error("unexpected tunnel");
                                 co_return;

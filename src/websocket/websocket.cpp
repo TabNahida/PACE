@@ -25,6 +25,13 @@ namespace pace::websocket
 {
 namespace
 {
+// A reassembled message as the framing layer handles it; basic_stream::receive converts a binary one to bytes.
+struct frame_message
+{
+    message_type type = message_type::text;
+    std::string data;
+};
+
 void apply_mask(std::span<char> bytes, const char* key)
 {
     // memcpy keeps word-at-a-time masking valid for unaligned buffers and both
@@ -281,20 +288,20 @@ head parse_head(std::string_view bytes)
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 namespace
 {
-class h2_tunnel_cancelled : public std::system_error
+class tunnel_cancelled : public std::system_error
 {
 public:
-    h2_tunnel_cancelled()
+    tunnel_cancelled()
         : std::system_error(std::make_error_code(std::errc::operation_canceled))
     {
     }
 };
 } // namespace
 
-class h2_transport
+class tunnel_transport
 {
 public:
-    h2_transport(
+    tunnel_transport(
         http::body_reader& reader,
         std::function<task<void>(std::string_view)> write,
         std::function<void()> finish,
@@ -413,7 +420,7 @@ struct basic_stream<Transport>::implementation
             throw std::invalid_argument("invalid WebSocket role/limits");
         }
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
-        if constexpr (std::is_same_v<Transport, h2_transport>)
+        if constexpr (std::is_same_v<Transport, tunnel_transport>)
         {
             upgraded = true;
             protocol = transport.protocol();
@@ -604,9 +611,9 @@ struct basic_stream<Transport>::implementation
     }
 
     template <class Wire>
-    task<std::optional<message>> receive_message(Wire& wire)
+    task<std::optional<frame_message>> receive_message(Wire& wire)
     {
-        message result;
+        frame_message result;
         bool fragmented = false;
         std::size_t fragments = 0;
         std::size_t controls = 0;
@@ -748,7 +755,7 @@ struct basic_stream<Transport>::implementation
     }
 
     template <class Wire>
-    task<std::optional<message>> receive(Wire& wire)
+    task<std::optional<frame_message>> receive(Wire& wire)
     {
         if (close_received)
         {
@@ -841,6 +848,7 @@ std::string basic_stream<T>::peer_close_reason() const
 
 template <class T>
 task<void> basic_stream<T>::handshake(std::string host, std::string target, std::vector<std::string> protocols)
+requires(!std::is_same_v<T, tunnel_transport>)
 {
     if (!impl_)
     {
@@ -921,6 +929,7 @@ task<upgrade_request> basic_stream<T>::accept(
     std::vector<std::string> protocols,
     std::function<bool(const upgrade_request&)> authorize
 )
+requires(!std::is_same_v<T, tunnel_transport>)
 {
     if (!impl_)
     {
@@ -1051,7 +1060,17 @@ task<std::optional<message>> basic_stream<T>::receive()
     }
     auto& p = *impl_;
     typename implementation::operation operation(p);
-    co_return co_await p.receive(p);
+    auto received = co_await p.receive(p);
+    if (!received)
+    {
+        co_return std::nullopt;
+    }
+    if (received->type == message_type::text)
+    {
+        co_return message{std::move(received->data)};
+    }
+    const auto bytes = as_bytes(std::string_view(received->data));
+    co_return message{std::vector<std::byte>(bytes.begin(), bytes.end())};
 }
 
 template <class T>
@@ -1070,32 +1089,27 @@ task<void> basic_stream<T>::send(message value, std::size_t fragment_bytes)
         {
             throw std::logic_error("cannot send WebSocket data after close");
         }
-        if (value.type != message_type::text && value.type != message_type::binary)
-        {
-            throw std::invalid_argument("invalid WebSocket message type");
-        }
-        if (value.data.size() > p.bounds.max_message_bytes
-            || (value.type == message_type::text && !valid_utf8(value.data)))
+        const bool text = value.type() == message_type::text;
+        const auto data = text ? std::string_view(std::get<std::string>(value.payload))
+                               : as_string_view(std::get<std::vector<std::byte>>(value.payload));
+        if (data.size() > p.bounds.max_message_bytes || (text && !valid_utf8(data)))
         {
             throw std::invalid_argument("invalid or oversized outgoing WebSocket message");
         }
         const auto chunk =
             fragment_bytes ? std::min(fragment_bytes, p.bounds.max_frame_bytes) : p.bounds.max_frame_bytes;
-        if (!value.data.empty() && (value.data.size() - 1) / chunk + 1 > p.bounds.max_fragments)
+        if (!data.empty() && (data.size() - 1) / chunk + 1 > p.bounds.max_fragments)
         {
             throw std::invalid_argument("outgoing WebSocket fragment limit exceeded");
         }
         std::size_t offset = 0;
         do
         {
-            const auto count = std::min(chunk, value.data.size() - offset);
-            co_await p.frame(
-                offset == 0 ? (value.type == message_type::text ? 1 : 2) : 0,
-                std::string_view(value.data).substr(offset, count),
-                offset + count == value.data.size()
-            );
+            const auto count = std::min(chunk, data.size() - offset);
+            co_await p
+                .frame(offset == 0 ? (text ? 1 : 2) : 0, data.substr(offset, count), offset + count == data.size());
             offset += count;
-        } while (offset < value.data.size());
+        } while (offset < data.size());
     }
     catch (...)
     {
@@ -1105,7 +1119,7 @@ task<void> basic_stream<T>::send(message value, std::size_t fragment_bytes)
 }
 
 template <class T>
-task<void> basic_stream<T>::ping(std::string payload)
+task<void> basic_stream<T>::send_control(unsigned opcode, std::string payload)
 {
     if (!impl_)
     {
@@ -1116,40 +1130,15 @@ task<void> basic_stream<T>::ping(std::string payload)
     try
     {
         p.check();
-        if (p.close_sent)
+        if (opcode == 9 && p.close_sent)
         {
             throw std::logic_error("cannot ping after WebSocket close");
         }
         if (payload.size() > 125)
         {
-            throw std::invalid_argument("WebSocket ping payload exceeds 125 bytes");
+            throw std::invalid_argument("WebSocket ping or pong payload exceeds 125 bytes");
         }
-        co_await p.frame(9, payload);
-    }
-    catch (...)
-    {
-        close();
-        throw;
-    }
-}
-
-template <class T>
-task<void> basic_stream<T>::pong(std::string payload)
-{
-    if (!impl_)
-    {
-        throw std::logic_error("moved-from WebSocket stream");
-    }
-    auto& p = *impl_;
-    typename implementation::operation operation(p);
-    try
-    {
-        p.check();
-        if (payload.size() > 125)
-        {
-            throw std::invalid_argument("WebSocket pong payload exceeds 125 bytes");
-        }
-        co_await p.frame(10, payload);
+        co_await p.frame(opcode, payload);
     }
     catch (...)
     {
@@ -1430,7 +1419,7 @@ task<void> message_stream<T>::shutdown_write()
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 namespace
 {
-using connect_handler = std::function<task<void>(basic_stream<h2_transport>&)>;
+using connect_handler = tunneled_handler;
 
 std::vector<std::string> connect_protocols(const http::header_map& fields)
 {
@@ -1498,7 +1487,7 @@ task<void> accept_connect_stream(
     co_await writer.start(std::move(response));
     auto cancellation = co_await this_task::cancellation();
     bool aborted = false;
-    h2_transport transport(
+    tunnel_transport transport(
         reader,
         [&writer](std::string_view bytes) { return writer.write(bytes); },
         {},
@@ -1506,7 +1495,7 @@ task<void> accept_connect_stream(
         std::move(selected),
         std::move(cancellation)
     );
-    basic_stream<h2_transport> socket(std::move(transport), role::server, bounds);
+    basic_stream<tunnel_transport> socket(std::move(transport), role::server, bounds);
     std::exception_ptr failure;
     try
     {
@@ -1519,7 +1508,7 @@ task<void> accept_connect_stream(
     socket.close();
     if (aborted)
     {
-        throw h2_tunnel_cancelled{};
+        throw tunnel_cancelled{};
     }
     if (failure)
     {
@@ -1585,7 +1574,7 @@ task<void> connect_stream(
         const auto send = [&](std::string_view bytes) -> task<void> { co_await outgoing.send(std::string(bytes)); };
         auto cancellation = co_await this_task::cancellation();
         bool aborted = false;
-        h2_transport transport(
+        tunnel_transport transport(
             reader,
             send,
             [&] { outgoing.close(); },
@@ -1593,26 +1582,28 @@ task<void> connect_stream(
             selected.empty() ? std::string{} : selected.front(),
             std::move(cancellation)
         );
-        basic_stream<h2_transport> socket(std::move(transport), role::client, bounds);
+        basic_stream<tunnel_transport> socket(std::move(transport), role::client, bounds);
         co_await handle(socket);
         socket.close();
         if (aborted)
         {
-            throw h2_tunnel_cancelled{};
+            throw tunnel_cancelled{};
         }
     };
     try
     {
         (void)co_await connection.request(std::move(request), std::move(body));
     }
-    catch (const h2_tunnel_cancelled&)
+    catch (const tunnel_cancelled&)
     {
         co_return;
     }
 }
 
-http::handler accept_connect(
-    connect_handler handle,
+} // namespace
+
+http::handler accept_handler(
+    tunneled_handler handle,
     std::vector<std::string> protocols,
     std::function<bool(const upgrade_request&)> authorize,
     limits bounds
@@ -1630,13 +1621,11 @@ http::handler accept_connect(
     { return accept_connect_stream(handle, protocols, authorize, bounds, std::move(request), reader, writer); };
 }
 
-} // namespace
-
 #ifdef PACE_HAS_HTTP2
-task<void> connect_http2(
+task<void> connect(
     http2::connection& connection,
     std::string target,
-    http2_handler handle,
+    tunneled_handler handle,
     std::vector<std::string> protocols,
     limits bounds
 )
@@ -1648,24 +1637,14 @@ task<void> connect_http2(
         std::move(protocols),
         bounds
     );
-}
-
-http::handler accept_http2(
-    http2_handler handle,
-    std::vector<std::string> protocols,
-    std::function<bool(const upgrade_request&)> authorize,
-    limits bounds
-)
-{
-    return accept_connect(std::move(handle), std::move(protocols), std::move(authorize), bounds);
 }
 #endif
 
 #ifdef PACE_HAS_HTTP3
-task<void> connect_http3(
+task<void> connect(
     http3::connection& connection,
     std::string target,
-    http3_handler handle,
+    tunneled_handler handle,
     std::vector<std::string> protocols,
     limits bounds
 )
@@ -1678,19 +1657,9 @@ task<void> connect_http3(
         bounds
     );
 }
-
-http::handler accept_http3(
-    http3_handler handle,
-    std::vector<std::string> protocols,
-    std::function<bool(const upgrade_request&)> authorize,
-    limits bounds
-)
-{
-    return accept_connect(std::move(handle), std::move(protocols), std::move(authorize), bounds);
-}
 #endif
 
-template class basic_stream<h2_transport>;
+template class basic_stream<tunnel_transport>;
 #endif
 
 template class message_stream<tcp::stream>;

@@ -16,6 +16,16 @@
 
 namespace
 {
+// The payload of a WebSocket message as text, whether it arrived as text or binary.
+[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+{
+    if (const auto* text = std::get_if<std::string>(&value.payload))
+    {
+        return *text;
+    }
+    return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
+}
+
 using namespace pace;
 using namespace pace::proxy;
 using namespace pace::proxy::socks5::wire;
@@ -1631,7 +1641,7 @@ TEST_CASE("WebSocket upgrades and exchanges messages through a SOCKS5 chain")
                     auto client = co_await websocket::connect(origin.local_endpoint(), "localhost", {.proxy = path});
                     auto message = co_await client.receive();
                     REQUIRE(message);
-                    CHECK(message->data == "hello");
+                    CHECK(ws_text(*message) == "hello");
                     group.cancel();
                 }
             );

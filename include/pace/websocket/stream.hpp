@@ -3,6 +3,7 @@
 #include <pace/proxy/chain.hpp>
 #endif
 
+#include <pace/net/buffer.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/this_context.hpp>
 #ifdef PACE_HAS_TLS
@@ -18,6 +19,8 @@
 #include <span>
 #include <string>
 #include <system_error>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace pace::websocket
@@ -35,13 +38,17 @@ enum class message_type
     binary
 };
 
-/// One complete application message, reassembled from its fragments.
+/// One complete application message, reassembled from its fragments: text (valid UTF-8) or binary bytes.
 struct message
 {
-    /// Text or binary.
-    message_type type = message_type::text;
-    /// The payload; may contain NUL bytes.
-    std::string data;
+    /// The payload: a std::string for a text message, bytes for a binary one.
+    std::variant<std::string, std::vector<std::byte>> payload{};
+
+    /// Text or binary, from the payload.
+    [[nodiscard]] message_type type() const noexcept
+    {
+        return payload.index() == 0 ? message_type::text : message_type::binary;
+    }
 };
 
 /// Per-stream bounds, checked by the constructor: max_header_bytes must be 64 bytes to 1 MiB, the others nonzero,
@@ -104,9 +111,13 @@ private:
 template <class Transport>
 class message_stream;
 
-/// An RFC 6455 WebSocket over an owned, connected `tcp::stream` or handshaken `tls::stream`.
-/// Only one operation may be active at a time, sends and receive included; an overlap throws std::logic_error and
-/// leaves the active operation running. Every member runs on the transport's io_context. Move only while idle.
+class tunnel_transport;
+
+/// An RFC 6455 WebSocket over an owned, connected `tcp::stream`, handshaken `tls::stream` or proxy stream, or over an
+/// HTTP/2 or HTTP/3 extended CONNECT stream (`tunneled_stream`, which has no handshake() or accept(): the HTTP layer
+/// performs the opening handshake). Only one operation may be active at a time, sends and receive included; an
+/// overlap throws std::logic_error and leaves the active operation running. Every member runs on the transport's
+/// io_context. Move only while idle; a moved-from stream may be destroyed, assigned to, or asked is_open() and close().
 template <class Transport>
 class basic_stream
 {
@@ -124,14 +135,16 @@ public:
     /// Client: sends the Upgrade request with Host `host` and origin-form `target`, offering `protocols`, and
     /// validates the server's answer. Throws std::invalid_argument for an invalid host, target or protocol list,
     /// websocket::protocol_error for a rejected or invalid answer.
-    task<void> handshake(std::string host, std::string target = "/", std::vector<std::string> protocols = {});
+    task<void> handshake(std::string host, std::string target = "/", std::vector<std::string> protocols = {})
+    requires(!std::is_same_v<Transport, tunnel_transport>);
     /// Server: reads the Upgrade request, selects the first of `supported_protocols` the client offered, asks
     /// `authorize` (if set; it runs synchronously and must not block) and answers 101, or 400, 403 or 426 and
     /// throws websocket::protocol_error. Returns the request's target, Host, Origin and offered protocols.
     task<upgrade_request> accept(
         std::vector<std::string> supported_protocols = {},
         std::function<bool(const upgrade_request&)> authorize = {}
-    );
+    )
+    requires(!std::is_same_v<Transport, tunnel_transport>);
 
     /// Returns the next complete message. Reassembles fragments, answers ping, consumes pong, and returns nullopt
     /// after a peer close (having sent the close reply and closed the transport). EOF without a close frame and any
@@ -145,19 +158,29 @@ public:
     /// Sends a text message; see send().
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0)
     {
-        return send({message_type::text, std::move(text)}, fragment_bytes);
+        return send({std::move(text)}, fragment_bytes);
     }
 
-    /// Sends a binary message; see send().
-    task<void> send_binary(std::string bytes, std::size_t fragment_bytes = 0)
+    /// Sends a binary message, copying `bytes` before returning; see send().
+    task<void> send_binary(std::span<const std::byte> bytes, std::size_t fragment_bytes = 0)
     {
-        return send({message_type::binary, std::move(bytes)}, fragment_bytes);
+        return send({std::vector<std::byte>(bytes.begin(), bytes.end())}, fragment_bytes);
     }
 
-    /// Sends a ping. The payload is at most 125 bytes; throws std::invalid_argument otherwise.
-    task<void> ping(std::string payload = {});
-    /// Sends an unsolicited pong. The payload is at most 125 bytes; throws std::invalid_argument otherwise.
-    task<void> pong(std::string payload = {});
+    /// Sends a ping with `payload` (copied before returning), at most 125 bytes; throws std::invalid_argument
+    /// otherwise.
+    task<void> ping(std::span<const std::byte> payload = {})
+    {
+        return send_control(9, std::string(as_string_view(payload)));
+    }
+
+    /// Sends an unsolicited pong with `payload` (copied before returning), at most 125 bytes; throws
+    /// std::invalid_argument otherwise.
+    task<void> pong(std::span<const std::byte> payload = {})
+    {
+        return send_control(10, std::string(as_string_view(payload)));
+    }
+
     /// Starts the closing handshake; call receive() to process the peer's reply. The reason must be valid UTF-8 of
     /// at most 123 bytes. No data may be sent afterwards.
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
@@ -184,6 +207,7 @@ public:
 
 private:
     friend class message_stream<Transport>;
+    task<void> send_control(unsigned opcode, std::string payload);
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };

@@ -676,11 +676,14 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
             auto echo = [](auto& socket) -> task<void>
             {
                 auto message = co_await socket.receive();
-                require(message && message->data == "websocket", "upstream WebSocket did not receive the frame");
-                co_await socket.send_text(message->data);
+                require(
+                    message && std::get<std::string>(message->payload) == "websocket",
+                    "upstream WebSocket did not receive the frame"
+                );
+                co_await socket.send_text(std::get<std::string>(message->payload));
                 (void)co_await socket.receive();
             };
-            upstream.add("CONNECT", "/", ws::accept_http2(echo, {"chat"}));
+            upstream.add("CONNECT", "/", ws::accept_handler(echo, {"chat"}));
             gateway.mount("/http1", g::reverse_proxy("/http1", {origin_url("http", h1.local_endpoint().port)}));
             gateway.mount("/http2", g::reverse_proxy("/http2", {origin_url("h2c", h2.local_endpoint().port)}));
 #ifdef PACE_HAS_HTTP3
@@ -696,7 +699,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
             {
                 co_await socket.send_text("websocket");
                 const auto message = co_await socket.receive();
-                require(message && message->data == "websocket", "WebSocket echo failed");
+                require(message && std::get<std::string>(message->payload) == "websocket", "WebSocket echo failed");
                 (void)co_await socket.close_gracefully();
             };
             co_await with_task_group(
@@ -731,14 +734,14 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
                     co_await verify_echo(client_h1);
                     auto tcp_h2 = co_await tcp::connect(edge.local_endpoint());
                     http2::connection client_h2(std::move(tcp_h2), "localhost");
-                    co_await ws::connect_http2(client_h2, "/http1", verify_echo);
+                    co_await ws::connect(client_h2, "/http1", verify_echo);
                     const std::vector<std::string> protocols{"chat"};
-                    co_await ws::connect_http2(client_h2, "/http2", verify_echo, protocols);
+                    co_await ws::connect(client_h2, "/http2", verify_echo, protocols);
 #ifdef PACE_HAS_HTTP3
                     auto client_h3 = co_await h3_client(io, settings, edge_h3.local_endpoint().port, "localhost");
-                    co_await ws::connect_http3(client_h3, "/http1", verify_echo);
-                    co_await ws::connect_http3(client_h3, "/http2", verify_echo, protocols);
-                    co_await ws::connect_http3(client_h3, "/http3", verify_echo, protocols);
+                    co_await ws::connect(client_h3, "/http1", verify_echo);
+                    co_await ws::connect(client_h3, "/http2", verify_echo, protocols);
+                    co_await ws::connect(client_h3, "/http3", verify_echo, protocols);
 #endif
                     group.cancel();
                 }
@@ -1097,21 +1100,27 @@ TEST_CASE("Gateway falls back to HTTP/1 Upgrade when the upstream omits extended
                             const auto upgrade = co_await legacy.accept();
                             require(upgrade.target == "/", "HTTP/1 fallback lost the target");
                             auto payload = co_await legacy.receive();
-                            require(payload && payload->data == "fallback", "HTTP/1 fallback lost the frame");
-                            co_await legacy.send_text(payload->data);
+                            require(
+                                payload && std::get<std::string>(payload->payload) == "fallback",
+                                "HTTP/1 fallback lost the frame"
+                            );
+                            co_await legacy.send_text(std::get<std::string>(payload->payload));
                             (void)co_await legacy.receive();
                         }
                     );
                     start(group, [&] { return g::serve_gateway(edge, routes); });
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "localhost");
-                    co_await ws::connect_http2(
+                    co_await ws::connect(
                         client,
                         "/",
-                        [](ws::http2_stream& socket) -> task<void>
+                        [](ws::tunneled_stream& socket) -> task<void>
                         {
                             co_await socket.send_text("fallback");
                             const auto echoed = co_await socket.receive();
-                            require(echoed && echoed->data == "fallback", "fallback echo failed");
+                            require(
+                                echoed && std::get<std::string>(echoed->payload) == "fallback",
+                                "fallback echo failed"
+                            );
                             (void)co_await socket.close_gracefully();
                         }
                     );

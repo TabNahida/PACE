@@ -1336,12 +1336,8 @@
           "requires": null
         },
         {
-          "name": "pace::websocket::accept_http2",
-          "requires": "PACE_HAS_HTTP2"
-        },
-        {
-          "name": "pace::websocket::accept_http3",
-          "requires": "PACE_HAS_HTTP3"
+          "name": "pace::websocket::accept_handler",
+          "requires": "PACE_HAS_HTTP2 || PACE_HAS_HTTP3"
         },
         {
           "name": "pace::websocket::basic_stream",
@@ -1350,30 +1346,6 @@
         {
           "name": "pace::websocket::connect",
           "requires": null
-        },
-        {
-          "name": "pace::websocket::connect_http2",
-          "requires": "PACE_HAS_HTTP2"
-        },
-        {
-          "name": "pace::websocket::connect_http3",
-          "requires": "PACE_HAS_HTTP3"
-        },
-        {
-          "name": "pace::websocket::http2_handler",
-          "requires": "PACE_HAS_HTTP2"
-        },
-        {
-          "name": "pace::websocket::http2_stream",
-          "requires": "PACE_HAS_HTTP2"
-        },
-        {
-          "name": "pace::websocket::http3_handler",
-          "requires": "PACE_HAS_HTTP3"
-        },
-        {
-          "name": "pace::websocket::http3_stream",
-          "requires": "PACE_HAS_HTTP3"
         },
         {
           "name": "pace::websocket::limits",
@@ -1406,6 +1378,18 @@
         {
           "name": "pace::websocket::stream",
           "requires": null
+        },
+        {
+          "name": "pace::websocket::tunnel_transport",
+          "requires": "PACE_HAS_HTTP2 || PACE_HAS_HTTP3"
+        },
+        {
+          "name": "pace::websocket::tunneled_handler",
+          "requires": "PACE_HAS_HTTP2 || PACE_HAS_HTTP3"
+        },
+        {
+          "name": "pace::websocket::tunneled_stream",
+          "requires": "PACE_HAS_HTTP2 || PACE_HAS_HTTP3"
         },
         {
           "name": "pace::websocket::upgrade",

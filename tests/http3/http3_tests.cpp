@@ -16,6 +16,16 @@
 
 namespace
 {
+// The payload of a WebSocket message as text, whether it arrived as text or binary.
+[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+{
+    if (const auto* text = std::get_if<std::string>(&value.payload))
+    {
+        return *text;
+    }
+    return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
+}
+
 using namespace std::chrono_literals;
 
 using pace::test::require;
@@ -1402,12 +1412,12 @@ TEST_CASE("HTTP/3 WebSocket negotiates a subprotocol and exchanges a message")
     routes.add(
         "CONNECT",
         "/ws",
-        pace::websocket::accept_http3(
-            [](pace::websocket::http3_stream& stream) -> pace::task<void>
+        pace::websocket::accept_handler(
+            [](pace::websocket::tunneled_stream& stream) -> pace::task<void>
             {
                 const auto incoming = co_await stream.receive();
-                require(incoming && incoming->data == "hello", "WebSocket request");
-                co_await stream.send_text(incoming->data);
+                require(incoming && ws_text(*incoming) == "hello", "WebSocket request");
+                co_await stream.send_text(ws_text(*incoming));
                 (void)co_await stream.receive();
             },
             {"echo"}
@@ -1419,15 +1429,15 @@ TEST_CASE("HTTP/3 WebSocket negotiates a subprotocol and exchanges a message")
             co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
         pace::http3::connection client(std::move(transport), "localhost");
         const std::vector<std::string> protocols{"unused", "echo"};
-        co_await pace::websocket::connect_http3(
+        co_await pace::websocket::connect(
             client,
             "/ws",
-            [](pace::websocket::http3_stream& stream) -> pace::task<void>
+            [](pace::websocket::tunneled_stream& stream) -> pace::task<void>
             {
                 require(stream.selected_protocol() == "echo", "WebSocket subprotocol");
                 co_await stream.send_text("hello");
                 const auto reply = co_await stream.receive();
-                require(reply && reply->data == "hello", "WebSocket reply");
+                require(reply && ws_text(*reply) == "hello", "WebSocket reply");
                 co_await stream.send_close();
                 (void)co_await stream.receive();
             },
@@ -2272,8 +2282,8 @@ TEST_CASE("HTTP/3 server WebSocket abort sends H3_REQUEST_CANCELLED")
     routes.add(
         "CONNECT",
         "/",
-        pace::websocket::accept_http3(
-            [](pace::websocket::http3_stream& stream) -> pace::task<void>
+        pace::websocket::accept_handler(
+            [](pace::websocket::tunneled_stream& stream) -> pace::task<void>
             {
                 (void)co_await stream.receive();
                 stream.close();

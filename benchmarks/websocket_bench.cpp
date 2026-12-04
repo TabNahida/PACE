@@ -55,6 +55,16 @@ extern "C" ssize_t __wrap_getrandom(void* data, size_t size, unsigned flags)
 
 namespace
 {
+// The payload of a WebSocket message as text, whether it arrived as text or binary.
+[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+{
+    if (const auto* text = std::get_if<std::string>(&value.payload))
+    {
+        return *text;
+    }
+    return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
+}
+
 using clock_type = std::chrono::steady_clock;
 
 struct run
@@ -84,7 +94,8 @@ pace::task<void> server(run& test)
     for (std::size_t i = 0; i < test.warmup + test.iterations; ++i)
     {
         auto message = co_await stream.receive();
-        if (!message || message->type != pace::websocket::message_type::binary || message->data.size() != test.bytes)
+        if (!message || message->type() != pace::websocket::message_type::binary
+            || ws_text(*message).size() != test.bytes)
         {
             throw std::runtime_error("invalid WebSocket request");
         }
@@ -127,10 +138,10 @@ pace::task<void> client(run& test)
             start = clock_type::now();
         }
         const auto begin = clock_type::now();
-        co_await stream.send_binary(expected, test.fragments);
+        co_await stream.send_binary(pace::as_bytes(expected), test.fragments);
         auto message = co_await stream.receive();
         const auto end = clock_type::now();
-        if (!message || message->type != pace::websocket::message_type::binary || message->data != expected)
+        if (!message || message->type() != pace::websocket::message_type::binary || ws_text(*message) != expected)
         {
             throw std::runtime_error("invalid WebSocket echo");
         }

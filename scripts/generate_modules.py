@@ -65,7 +65,13 @@ def body_for(modules, name):
     for guards, namespace, declarations in groups:
         block = f"export namespace {namespace}\n{{\n" + "\n".join(declarations) + f"\n}} // namespace {namespace}\n"
         if guards:
-            condition = " && ".join(f"defined({guard})" for guard in guards)
+            # A guard "A || B" exports the name when either feature is built.
+            condition = " && ".join(
+                f"defined({guard})"
+                if " || " not in guard
+                else "(" + " || ".join(f"defined({part})" for part in guard.split(" || ")) + ")"
+                for guard in guards
+            )
             block = f"#if {condition}\n{block}#endif\n"
         text.append(block)
     return "\n".join(text)

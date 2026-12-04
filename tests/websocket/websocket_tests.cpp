@@ -11,6 +11,16 @@ namespace ws = pace::websocket;
 
 namespace
 {
+// The payload of a WebSocket message as text, whether it arrived as text or binary.
+[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+{
+    if (const auto* text = std::get_if<std::string>(&value.payload))
+    {
+        return *text;
+    }
+    return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
+}
+
 using pace::test::require;
 
 struct completion
@@ -174,21 +184,24 @@ pace::task<void> client_peer(Transport transport, completion& done)
     std::vector<std::string> protocols{"chat", "other"};
     auto socket = co_await ws::upgrade(std::move(transport), "localhost", "/chat", std::move(protocols));
     require(socket.selected_protocol() == "chat", "client subprotocol mismatch");
-    co_await socket.ping(std::string("p\0ng", 4));
+    co_await socket.ping(pace::as_bytes(std::string_view("p\0ng", 4)));
     const std::string unicode = "hello \xE2\x82\xAC \xF0\x9F\x8C\x8D";
     co_await socket.send_text(unicode, 1); // UTF-8 sequence split across fragments.
     const auto text = co_await socket.receive();
-    require(text && text->type == ws::message_type::text && text->data == unicode, "fragmented UTF-8 echo mismatch");
+    require(
+        text && text->type() == ws::message_type::text && ws_text(*text) == unicode,
+        "fragmented UTF-8 echo mismatch"
+    );
     const auto binary = binary_payload();
-    co_await socket.send_binary(binary, 30000);
+    co_await socket.send_binary(pace::as_bytes(binary), 30000);
     const auto response = co_await socket.receive();
     require(
-        response && response->type == ws::message_type::binary && response->data == binary,
+        response && response->type() == ws::message_type::binary && ws_text(*response) == binary,
         "large binary echo mismatch"
     );
     co_await socket.send_text("");
     const auto empty = co_await socket.receive();
-    require(empty && empty->data.empty(), "empty WebSocket message lost");
+    require(empty && ws_text(*empty).empty(), "empty WebSocket message lost");
     require(co_await socket.close_gracefully(1000, "finished", 1s), "peer did not complete WebSocket close");
     require(socket.peer_close_code() == 1000, "client close response code");
     done.finish();
@@ -260,7 +273,7 @@ pace::task<void> fragmented_server(pace::tcp::listener& listener, completion& do
     ws::stream socket(co_await listener.accept(), ws::role::server);
     co_await socket.accept();
     auto text = co_await socket.receive();
-    require(text && text->data == "\xE2\x82\xAC", "control frame disrupted UTF-8 fragments");
+    require(text && ws_text(*text) == "\xE2\x82\xAC", "control frame disrupted UTF-8 fragments");
     co_await socket.send(std::move(*text));
     require(!(co_await socket.receive()), "raw close not processed");
     done.finish();
@@ -321,7 +334,7 @@ pace::task<void> buffered_server(pace::tcp::listener& listener, completion& done
     {
         const auto value = co_await socket.receive();
         require(
-            value && value->type == ws::message_type::binary && value->data == boundary_payload(size),
+            value && value->type() == ws::message_type::binary && ws_text(*value) == boundary_payload(size),
             "read-ahead lost bytes across frame/buffer boundaries"
         );
     }
@@ -513,7 +526,7 @@ pace::task<void> overlap_and_cancel(ws::stream& socket, bool& rejected)
 {
     try
     {
-        co_await socket.ping("overlap");
+        co_await socket.ping(pace::as_bytes("overlap"));
     }
     catch (const std::logic_error&)
     {
@@ -639,8 +652,8 @@ TEST_CASE("WebSocket adapter keeps fragment tails, skips empty binary messages a
                 }
             );
             ws::message_stream adapter(std::move(upgraded));
-            co_await peer.ping("probe");
-            co_await peer.send_binary("");
+            co_await peer.ping(pace::as_bytes("probe"));
+            co_await peer.send_binary({});
             co_await peer.send_text("hello", 2);
             co_await peer.send_text("");
             require((pace::as_string_view(co_await pace::read_exact(adapter, 2))) == "he", "first partial read");
@@ -653,8 +666,11 @@ TEST_CASE("WebSocket adapter keeps fragment tails, skips empty binary messages a
             co_await adapter.shutdown_write();
             const auto reply = co_await peer.receive();
             const auto fin = co_await peer.receive();
-            require(reply && reply->type == ws::message_type::binary && reply->data == "reply", "reply after EOF");
-            require(fin && fin->type == ws::message_type::text && fin->data.empty(), "wire EOF");
+            require(
+                reply && reply->type() == ws::message_type::binary && ws_text(*reply) == "reply",
+                "reply after EOF"
+            );
+            require(fin && fin->type() == ws::message_type::text && ws_text(*fin).empty(), "wire EOF");
             require(!(co_await peer.receive()) && peer.peer_close_code() == 1000, "normal close after both EOFs");
         }
     );
@@ -822,15 +838,15 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
             routes.add(
                 "CONNECT",
                 "/chat",
-                ws::accept_http2(
-                    [](ws::http2_stream& stream) -> pace::task<void>
+                ws::accept_handler(
+                    [](ws::tunneled_stream& stream) -> pace::task<void>
                     {
                         require(stream.selected_protocol() == "chat", "server selected subprotocol");
                         const std::string payload(128 * 1024, 'w');
                         for (unsigned i = 0; i < 33; ++i)
                         {
                             const auto message = co_await stream.receive();
-                            require(message && message->data == payload, "WebSocket stream payload");
+                            require(message && ws_text(*message) == payload, "WebSocket stream payload");
                             co_await stream.send_text(payload);
                         }
                         const auto end = co_await stream.receive();
@@ -854,10 +870,10 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                         "localhost"
                     );
                     auto chat = group.spawn(
-                        ws::connect_http2(
+                        ws::connect(
                             connection,
                             "/chat",
-                            [](ws::http2_stream& stream) -> pace::task<void>
+                            [](ws::tunneled_stream& stream) -> pace::task<void>
                             {
                                 require(stream.selected_protocol() == "chat", "client selected subprotocol");
                                 const std::string payload(128 * 1024, 'w');
@@ -865,7 +881,7 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                                 {
                                     co_await stream.send_text(payload);
                                     const auto reply = co_await stream.receive();
-                                    require(reply && reply->data == payload, "WebSocket reply");
+                                    require(reply && ws_text(*reply) == payload, "WebSocket reply");
                                 }
                                 require(co_await stream.close_gracefully(1000, {}, 1s), "client WebSocket close");
                             },
@@ -932,10 +948,10 @@ TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its c
                         co_await pace::tcp::connect(listener.local_endpoint()),
                         "localhost"
                     );
-                    co_await ws::connect_http2(
+                    co_await ws::connect(
                         connection,
                         "/timeout",
-                        [](ws::http2_stream& socket) -> pace::task<void>
+                        [](ws::tunneled_stream& socket) -> pace::task<void>
                         { require(!(co_await socket.close_gracefully(1000, {}, 20ms)), "expected Close timeout"); }
                     );
                     require((co_await reset.receive()).value_or(false), "tunnel ended without a reset");
@@ -950,3 +966,27 @@ TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its c
     );
 }
 #endif
+
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+// The HTTP exchange is the opening handshake of a tunneled WebSocket, so it has no HTTP/1 handshake members.
+template <class Stream>
+concept http1_handshake = requires(Stream& stream) {
+    stream.handshake("localhost");
+    stream.accept();
+};
+static_assert(!http1_handshake<pace::websocket::tunneled_stream>);
+static_assert(http1_handshake<pace::websocket::stream>);
+#endif
+
+TEST_CASE("WebSocket messages carry text as a string and binary as bytes")
+{
+    pace::websocket::message text{std::string("text")};
+    pace::websocket::message binary{std::vector<std::byte>{std::byte{0}, std::byte{0xff}}};
+    CHECK(text.type() == pace::websocket::message_type::text);
+    CHECK(binary.type() == pace::websocket::message_type::binary);
+    CHECK(std::get<std::vector<std::byte>>(binary.payload).size() == 2);
+    const pace::websocket::protocol_error too_big(1009, "too big");
+    CHECK(too_big.code() == std::errc::message_size);
+    const pace::websocket::protocol_error invalid(1002, "invalid");
+    CHECK(invalid.code() == std::errc::protocol_error);
+}
