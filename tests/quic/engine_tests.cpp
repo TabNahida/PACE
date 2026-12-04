@@ -5029,4 +5029,41 @@ TEST_CASE("native server rejects CRYPTO data left at Initial after the ClientHel
         }
     );
 }
+
+TEST_CASE("native stream ID gaps a peer leaves stay within its stream limit")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    constexpr std::uint64_t initial = 64;
+    c.local.max_uni = initial;
+    // A peer that opens only odd ordinals leaves a gap below each one. The gaps count as opened streams (RFC 9000,
+    // Section 3.2), and only closed streams return credit, so they can never outnumber the initial limit.
+    quic::wire::frame f{};
+    f.type = 0x09;
+    f.fin = true;
+    std::uint64_t completed = 0;
+    std::optional<std::uint64_t> error;
+    for (std::uint64_t ordinal = 1; !error; ordinal += 2)
+    {
+        f.id = 4 * ordinal + 2;
+        try
+        {
+            c.stream_frame(f, false);
+        }
+        catch (const quic::wire::error& e)
+        {
+            error = e.code;
+            break;
+        }
+        c.release(*c.streams.at(f.id));
+        ++completed;
+    }
+    // Ordinal 2k - 1 needs a limit of 2k, while k - 1 closed streams raised it to initial + k - 1.
+    CHECK(error == 4);
+    CHECK(completed == initial - 1);
+    CHECK(c.closed_streams[2].size() == completed);
+    CHECK(c.local.max_uni == initial + completed);
+}
 } // namespace
