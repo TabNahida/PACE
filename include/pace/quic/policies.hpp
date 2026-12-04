@@ -61,7 +61,9 @@ namespace io
 using udp_socket = udp::socket;
 
 /// An application-owned UDP port. The application feeds complete datagrams to inject()
-/// on the owning reactor. The send callback borrows the payload until its task completes.
+/// on the owning reactor. The send callback borrows the payload until its task completes. It is one socket: a
+/// connection on it reports std::system_error(operation_not_supported) from add_path, rebind or migrate to another
+/// local address, and listener_base::set_preferred_address throws std::logic_error.
 struct injected
 {
     using sender = std::function<task<std::size_t>(std::span<const std::byte>, udp::endpoint, udp::packet_info)>;

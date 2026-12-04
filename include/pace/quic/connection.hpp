@@ -251,13 +251,17 @@ public:
     void set_path_backup(std::uint32_t path_id, bool backup = true);
     /// Establish and validate an additional multipath path. Validation gives up after three probe timeouts
     /// (std::system_error(timed_out)); waits for path IDs or connection IDs are bounded by the enclosing boundary.
+    /// Throws std::system_error: operation_not_supported without negotiated multipath or on an injected port,
+    /// permission_denied when the path policy refuses it, no_space_on_device when no path ID is left.
     task<std::uint32_t> add_path(udp::endpoint local, udp::endpoint remote);
     /// As above, binding the new path's UDP socket to OS interface `interface_index` as well as its local address.
     task<std::uint32_t> add_path(udp::endpoint local, udp::endpoint remote, unsigned interface_index);
     /// Validate a new local socket before moving the connection. Port zero selects an ephemeral port.
     task<void> rebind(udp::endpoint local);
     /// Visit each remote port in order, waiting `interval` before each validated migration.
-    /// A failed probe reports its error and leaves the previous route usable.
+    /// A failed probe reports its error and leaves the previous route usable. Throws std::invalid_argument for an
+    /// empty list, port 0 or a non-positive interval, and std::system_error(operation_not_supported) when active
+    /// migration is disabled by the server.
     task<void> hop_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval);
     /// Probe an alternative route to the same server and move to it. Client only, after handshake confirmation.
     /// Validation gives up after three probe timeouts (std::system_error(timed_out)).
@@ -350,7 +354,8 @@ public:
     listener_base(const listener_base&) = delete;
     listener_base& operator=(const listener_base&) = delete;
     /// Bind a second, explicitly addressed UDP port and advertise it as the preferred address (RFC 9000
-    /// section 9.6) on future handshakes. Returns the bound address.
+    /// section 9.6) on future handshakes. Returns the bound address. Throws std::invalid_argument for a wildcard or
+    /// scoped address, and std::logic_error on a second call or a listener with an injected port.
     udp::endpoint set_preferred_address(udp::endpoint local);
     /// The bound address, with the port the system chose for port 0.
     [[nodiscard]] udp::endpoint local_endpoint() const;
