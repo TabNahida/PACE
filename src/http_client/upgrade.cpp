@@ -9,6 +9,7 @@
 #endif
 
 #include <pace/runtime/runtime.hpp>
+#include <pace/runtime/task_group.hpp>
 
 #include <algorithm>
 #include <limits>

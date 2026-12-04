@@ -1,4 +1,4 @@
-<!-- source-hash: 71722533c79a -->
+<!-- source-hash: 0f45934b1da3 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -54,8 +54,8 @@ PACE 的 CI 把原生执行、模拟执行和针对外部 SDK 的编译区分开
 `ci.yml` 另有三个 Linux 任务，覆盖矩阵没有覆盖的内容：
 
 - **Sanitizer**：以 debug 构建启用全部协议，开启 ASan、UBSan 和泄漏检测；任何报告都视为失败。
-- **逐个模块单独构建**：先只构建核心，再分别单独启用 TLS、DNS、QUIC、HTTP1、HTTP2、HTTP3 和 WebSocket，并加上
-  `--header_check=y`，把每个公开头文件放在独立的翻译单元中编译。悄悄依赖其他模块的模块、或者缺少 include 的
+- **逐个模块单独构建**：先只构建核心，再分别单独启用 TLS、DNS、QUIC、HTTP1、HTTP2、HTTP3、WebSocket 和代理，
+  以及不带 HTTP2 而同时启用 HTTP1、HTTP3 和 WebSocket，并加上 `--header_check=y`，把每个公开头文件放在独立的翻译单元中编译。悄悄依赖其他模块的模块、或者缺少 include 的
   头文件，都会在这里失败。
 - **FreeBSD**：上表中的 FreeBSD 一行在虚拟机中运行，执行同样的测试、Python 对端和基准检查。
 

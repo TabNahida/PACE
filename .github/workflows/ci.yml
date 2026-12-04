@@ -175,13 +175,15 @@ jobs:
           package-cache-key: independent-protocols-ubuntu
       # Every module alone with only its own dependencies, plus every public header compiled on its own.
       # A module that silently relies on another module, or a header that misses an include, fails here.
+      # http3-without-http2 builds the HTTP/1, HTTP/3 and WebSocket APIs that HTTP/2 must not be needed for.
       - name: Each module on its own
         run: |
           set -eu
           off="--http1=n --websocket=n --tls=n --dns=n --quic=n --http2=n --http3=n"
-          for module in core tls dns quic http1 http2 http3 websocket proxy; do
+          for module in core tls dns quic http1 http2 http3 websocket proxy http3-without-http2; do
             case $module in
               core) on="" ;;
+              http3-without-http2) on="--http1=y --websocket=y --http3=y" ;;
               *) on="--$module=y" ;;
             esac
             echo "::group::$module"

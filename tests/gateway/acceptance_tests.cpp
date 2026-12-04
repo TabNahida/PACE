@@ -64,7 +64,7 @@ std::string origin_url(std::string_view scheme, std::uint16_t port)
     return options;
 }
 
-#ifdef PACE_HAS_TLS
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 tls::config edge_tls()
 {
     tls::config result;

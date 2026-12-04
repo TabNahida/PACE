@@ -253,8 +253,9 @@
   replacing the `http2_*`/`http3_*` names.
 - HTTP Datagram tunnels count received datagrams dropped on a full queue (`datagram_tunnel::dropped_incoming()`), and
   an oversized datagram throws `std::system_error` with `message_size`.
-- Fix `<pace/websocket.hpp>` in builds with HTTP/3 but without HTTP/2: it now declares the HTTP/3 WebSocket API,
-  which `import pace.websocket;` already exported.
+- Fix builds with HTTP/3 but without HTTP/2: `<pace/websocket.hpp>` now declares the HTTP/3 WebSocket API, which
+  `import pace.websocket;` already exported, and `<pace/gateway.hpp>` compiles without the proxy module. CI builds
+  HTTP/1, HTTP/3 and WebSocket without HTTP/2.
 - Check in CI that every namespace-scope name in a public header is exported by a named module or visibly internal
   (`scripts/check_exports.py`). It found the proxied `tcp::connect` overloads exported by no module (`import pace.net;`
   now exports them in builds with the proxy module) and `crypto::header_protection` documented but not exported

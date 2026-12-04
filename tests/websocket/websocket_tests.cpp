@@ -968,6 +968,8 @@ TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its c
 #endif
 
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+#include <pace/websocket/tunneled.hpp>
+
 // The HTTP exchange is the opening handshake of a tunneled WebSocket, so it has no HTTP/1 handshake members.
 template <class Stream>
 concept http1_handshake = requires(Stream& stream) {

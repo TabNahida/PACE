@@ -58,9 +58,10 @@ and keeps its symbols as an artifact.
 Three more Linux jobs in `ci.yml` cover what the matrix does not:
 
 - **Sanitizers**: every protocol in a debug build with ASan, UBSan and leak detection; any report is fatal.
-- **Each module on its own**: the core alone, then TLS, DNS, QUIC, HTTP1, HTTP2, HTTP3 and WebSocket each
-  enabled on their own, with `--header_check=y`, which compiles every public header in its own translation
-  unit. A module that silently relies on another module, or a header that misses an include, fails here.
+- **Each module on its own**: the core alone, then TLS, DNS, QUIC, HTTP1, HTTP2, HTTP3, WebSocket and proxy each
+  enabled on their own, and HTTP1, HTTP3 and WebSocket together without HTTP2, with `--header_check=y`, which
+  compiles every public header in its own translation unit. A module that silently relies on another module, or a
+  header that misses an include, fails here.
 - **FreeBSD**: the FreeBSD row above runs in a VM, with the same tests, Python peers and benchmark checks.
 
 The x86_64 GCC, Intel macOS, x64 Windows and FreeBSD entries additionally check benchmark checksums, result

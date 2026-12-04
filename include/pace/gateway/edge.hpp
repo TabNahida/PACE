@@ -8,6 +8,7 @@
 #include <pace/proxy/server.hpp>
 #endif
 #ifdef PACE_HAS_TLS
+#include <pace/net/proxy_protocol.hpp>
 #include <pace/net/relay.hpp>
 #include <pace/tls/ech.hpp>
 #endif
