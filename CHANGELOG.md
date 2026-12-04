@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.3 — 2026-12-04
+
+Third beta: the APIs downstream proxy and VPN projects asked for, before the P10 API freeze. `pace::crypto` adds the
+hashes, MACs, ciphers, key exchanges and raw Ed25519 that Shadowsocks, VMess, WireGuard, IKEv2 and REALITY need, with
+older algorithms under `pace::crypto::legacy` (#40). TLS clients can send a browser's ClientHello from versioned
+Chrome, Firefox, Safari, iOS and Edge presets and rewrite it in a hook before it is sent (#38), and TLS can hand the
+transport back at a record boundary with the bytes it has read but not decrypted (#39). Every module builds for
+Android and iOS, and the `pace` package installs there (#42).
 
 - Let native TLS clients send a browser's ClientHello: `tls::config::fingerprint` takes a declarative
   `tls::client_hello_template` (cipher suites, ordered extensions, GREASE positions, Chrome-style permutation),
