@@ -27,11 +27,23 @@ void assembler::insert(std::uint64_t offset, bytes data)
         if (pos < stop)
         {
             auto gap = data.subspan(static_cast<std::size_t>(pos - offset), static_cast<std::size_t>(stop - pos));
-            if (parts.size() >= 8192)
+            if (auto prev = it == parts.begin() ? parts.end() : std::prev(it);
+                prev != parts.end() && prev->first + prev->second.size() == pos)
             {
-                throw wire::error(1, "too many noncontiguous QUIC fragments");
+                wire::append(prev->second, gap);
             }
-            parts.emplace_hint(it, pos, buffer(gap.begin(), gap.end()));
+            else
+            {
+                if ((shared ? *shared : parts.size()) >= limit)
+                {
+                    throw wire::error(error, "too many noncontiguous QUIC fragments");
+                }
+                parts.emplace_hint(it, pos, buffer(gap.begin(), gap.end()));
+                if (shared)
+                {
+                    ++*shared;
+                }
+            }
             pos = stop;
         }
         if (pos < end)
@@ -51,8 +63,21 @@ buffer assembler::pop()
     }
     auto data = std::move(it->second);
     parts.erase(it);
+    if (shared)
+    {
+        --*shared;
+    }
     next += data.size();
     return data;
+}
+
+void assembler::clear()
+{
+    if (shared)
+    {
+        *shared -= parts.size();
+    }
+    parts.clear();
 }
 
 void stream_buffer::push_ready(buffer part)
@@ -101,7 +126,7 @@ void stream_buffer::clear_receive()
     ready = buffer{};
     later.reset();
     position = 0;
-    fragments.parts.clear();
+    fragments.clear();
 }
 
 bool receive_window::advance(std::uint64_t amount, micros rtt, std::uint64_t cap)
@@ -163,6 +188,8 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     }
     auto stream = std::make_shared<stream_buffer>();
     stream->id = id;
+    stream->fragments.shared = stream_fragments;
+    stream->fragments.limit = max_stream_fragments;
     stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
     streams.emplace(id, stream);
     if (!ours && !sending)

@@ -145,12 +145,33 @@ struct guard
     guard& operator=(const guard&) = delete;
 };
 
+// Out-of-order bytes wait here until the gap before them fills. Data that continues a waiting fragment extends it,
+// so a loss leaves one fragment per gap rather than one per packet behind it. Each fragment costs a map node and a
+// heap buffer beyond its payload, so their number is bounded as well as the bytes, which flow control bounds.
 struct assembler
 {
     std::map<std::uint64_t, buffer> parts;
     std::uint64_t next{};
+    // Fragments counted against `limit`: the streams of one connection share a count, so a peer cannot multiply the
+    // bound by its stream limit; a CRYPTO level counts its own.
+    std::shared_ptr<std::size_t> shared;
+    std::size_t limit = 8192;
+    std::uint64_t error = 1;
+
+    assembler() = default;
+    assembler(const assembler&) = delete;
+    assembler& operator=(const assembler&) = delete;
+    assembler(assembler&&) = delete;
+    assembler& operator=(assembler&&) = delete;
+
+    ~assembler()
+    {
+        clear();
+    }
+
     void insert(std::uint64_t offset, bytes data);
     buffer pop();
+    void clear();
 };
 
 struct receive_window
@@ -722,6 +743,11 @@ struct connection_state
     bool version_locked{}, peer_validated{};
     std::optional<wire::protection> original_rx;
     std::map<std::uint64_t, std::shared_ptr<stream_buffer>> streams;
+    // Out-of-order STREAM fragments held across all streams. 8192 fragments cost under 1 MB of overhead per
+    // connection. With adjacent data coalesced a fragment marks a gap, and only a peer sending tiny frames at
+    // scattered offsets, or a loss pattern no real path shows, leaves thousands of gaps open in one window.
+    std::shared_ptr<std::size_t> stream_fragments = std::make_shared<std::size_t>();
+    static constexpr std::size_t max_stream_fragments = 8192;
     std::deque<std::shared_ptr<stream_buffer>> incoming;
     std::array<std::uint64_t, 2> opened{};
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;

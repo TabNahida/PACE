@@ -4756,4 +4756,80 @@ TEST_CASE("native endpoint holds PATH_RESPONSE on a validated path without conge
     peer.deliver(path_challenges(1));
     CHECK(c.traffic.packets_sent - packets == 1);
 }
+
+TEST_CASE("native endpoint bounds out-of-order STREAM fragments across all streams")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_bidi = 64;
+    c.local.max_uni = 64;
+    // One-byte frames at odd offsets on every peer stream once kept a million fragments, 84 MB of heap, from about
+    // 7 MB of frames: only the highest offsets count against flow control.
+    const std::byte one{0x42};
+    std::size_t fragments = 0;
+    std::optional<std::uint64_t> error;
+    for (std::uint64_t ordinal = 0; ordinal < 64 && !error; ++ordinal)
+    {
+        for (const std::uint64_t type : {0U, 2U})
+        {
+            quic::wire::frame f{};
+            f.type = 0x0e;
+            f.id = 4 * ordinal + type;
+            for (std::uint64_t offset = 1; offset < 2 * 8192 && !error; offset += 2)
+            {
+                f.offset = offset;
+                f.data = quic::wire::bytes(&one, 1);
+                try
+                {
+                    c.stream_frame(f, false);
+                    ++fragments;
+                }
+                catch (const quic::wire::error& e)
+                {
+                    error = e.code;
+                }
+            }
+        }
+    }
+    REQUIRE(error);
+    CHECK(*error == 1);
+    CHECK(fragments == 8192);
+}
+
+TEST_CASE("native endpoint coalesces STREAM data that continues a waiting fragment")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_bidi = 2;
+    const buffer chunk(1000, std::byte{0x61});
+    quic::wire::frame f{};
+    f.type = 0x0a;
+    f.id = 0;
+    // The first packet is lost; the 200 behind it arrive in order and wait in one fragment.
+    for (std::uint64_t i = 1; i <= 200; ++i)
+    {
+        f.offset = i * chunk.size();
+        f.data = chunk;
+        c.stream_frame(f, false);
+    }
+    const auto& stream = *c.streams.at(0);
+    CHECK(stream.fragments.parts.size() == 1);
+    CHECK(*c.stream_fragments == 1);
+    f.offset = 0;
+    c.stream_frame(f, false);
+    CHECK(stream.fragments.parts.empty());
+    CHECK(*c.stream_fragments == 0);
+    CHECK(stream.fragments.next == 201 * chunk.size());
+    // A reset stream returns its fragments to the connection's count.
+    f.id = 4;
+    f.offset = 10;
+    c.stream_frame(f, false);
+    CHECK(*c.stream_fragments == 1);
+    c.streams.at(4)->clear_receive();
+    CHECK(*c.stream_fragments == 0);
+}
 } // namespace

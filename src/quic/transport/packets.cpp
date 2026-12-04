@@ -681,7 +681,8 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
             level.rx.reset();
             level.tx.reset();
             level.offset = 0;
-            level.fragments = {};
+            level.fragments.clear();
+            level.fragments.next = 0;
             level.messages.clear();
         }
         flight = 0;
