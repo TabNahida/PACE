@@ -1,4 +1,4 @@
-<!-- source-hash: 23db88f1826b -->
+<!-- source-hash: 3cb9c4d5aa61 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -53,7 +53,10 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   设置 `groups = {named_group::x25519, named_group::p256, named_group::p384}`。`tls13_ciphers` 按优先级列出 TLS 1.3
   密码套件；为空时依次为 `aes_128_gcm`、`aes_256_gcm` 和 `chacha20_poly1305`。任一列表含重复或不支持的值时，
   创建流、session 或握手对象会抛出 `std::invalid_argument`。
-  `version` 可限制 TCP 的 TLS 版本，QUIC 使用 TLS 1.3。`record_size_limit` 限制入站记录保护后的明文长度。
+  `version` 可限制 TCP 的 TLS 版本，QUIC 使用 TLS 1.3。允许 TLS 1.2 的客户端还会在 signature_algorithms 中提供
+  `rsa_pkcs1_sha256` 和 `rsa_pkcs1_sha384`，RFC 8446 允许为 TLS 1.2 服务端这样做；TLS 1.2 ServerKeyExchange 使用
+  ClientHello 未提供的签名方案时以 `illegal_parameter` 失败，TLS 1.3 CertificateVerify 始终不接受 PKCS #1。
+  `record_size_limit` 限制入站记录保护后的明文长度。
   `certificate_compression` 包配置以逗号分隔列出要构建的 TLS 1.3 证书压缩编解码器，例如 `"brotli,zlib"` 或
   `"zlib,brotli,zstd"`。客户端提供其中全部编解码器并能解压任意一种；服务端使用列表中客户端也提供的第一个编解码器
   压缩证书。

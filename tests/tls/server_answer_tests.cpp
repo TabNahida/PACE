@@ -517,39 +517,89 @@ TEST_CASE("a server compresses its certificate with its first configured codec t
     }
 }
 
-TEST_CASE("a client without a template accepts any TLS 1.2 ServerKeyExchange scheme it verifies")
+TEST_CASE("a client offers RSA PKCS #1 signatures only with TLS 1.2 and accepts only offered schemes")
 {
-    // PACE's own ClientHello lists only its TLS 1.3 schemes, but a TLS 1.2 server may sign with RSA PKCS #1.
+    // The signature_algorithms list of a client's first ClientHello record.
+    auto offered = [](const config& settings)
+    {
+        auto client = session::client(settings, "localhost");
+        const auto record = client.start();
+        wire::reader hello(bytes(record).subspan(5 + 4));
+        (void)hello.take(2 + 32);
+        (void)hello.vector(1);
+        (void)hello.vector(2);
+        (void)hello.vector(1);
+        wire::reader extensions(hello.vector(2));
+        std::vector<std::uint16_t> result;
+        while (!extensions.empty())
+        {
+            const auto type = extensions.integer(2);
+            wire::reader value(extensions.vector(2));
+            if (type == 13)
+            {
+                wire::reader list(value.vector(2));
+                while (!list.empty())
+                {
+                    result.push_back(static_cast<std::uint16_t>(list.integer(2)));
+                }
+            }
+        }
+        return result;
+    };
+    config automatic;
+    automatic.verify_peer = [](const certificate_chain&) { return true; };
+    // RFC 8446 section 4.2.3 allows rsa_pkcs1_sha256 and rsa_pkcs1_sha384 for TLS 1.2 servers.
+    const auto both = offered(automatic);
+    CHECK(std::ranges::count(both, 0x0401) == 1);
+    CHECK(std::ranges::count(both, 0x0501) == 1);
+    auto tls13 = automatic;
+    tls13.version = protocol_version::tls13;
+    const auto only13 = offered(tls13);
+    CHECK(std::ranges::count(only13, 0x0401) == 0);
+    CHECK(std::ranges::count(only13, 0x0501) == 0);
+    // A TLS 1.2 server that sees a ClientHello allowing only rsa_pkcs1_sha256 (0x0401) signs with that scheme; the
+    // client accepts the signature only if its own ClientHello offered the scheme (RFC 5246 section 7.4.1.4.1).
     const auto key = generate_key(EVP_PKEY_RSA);
     const auto leaf = make_leaf(key.get(), std::time(nullptr) - 3600, {.delegation_usage = false});
     config server_settings;
     server_settings.identity =
         std::make_shared<const credentials>(certificate_chain{certificate_der(leaf.get())}, private_der(key.get()));
     server_settings.version = protocol_version::tls12;
-    config client_settings;
-    client_settings.verify_peer = [](const certificate_chain&) { return true; };
-    auto client = session::client(client_settings, "localhost");
-    auto server = session::server(server_settings);
-    // The server sees a ClientHello that allows only rsa_pkcs1_sha256 (0x0401), so it signs with that scheme.
-    const auto record = client.start();
-    wire::reader hello(bytes(record).subspan(5 + 4));
-    buffer body;
-    wire::append(body, hello.take(2 + 32));
-    wire::vector(body, 1, hello.vector(1));
-    wire::vector(body, 2, hello.vector(2));
-    wire::vector(body, 1, hello.vector(1));
-    wire::reader extensions(hello.vector(2));
-    hello.end();
-    buffer list;
-    while (!extensions.empty())
+    auto answer = [&](const config& client_settings)
     {
-        const auto type = static_cast<std::uint16_t>(extensions.integer(2));
-        const auto value = extensions.vector(2);
-        wire::extension(list, type, type == 13 ? bytes(pace::test::bytes_of(0, 2, 4, 1)) : value);
-    }
-    wire::vector(body, 2, list);
-    auto edited = pace::test::bytes_of(22, record[1], record[2]);
-    wire::vector(edited, 2, wire::framed(1, body));
-    const auto reply = server.receive(edited);
-    CHECK_NOTHROW((void)client.receive(reply.outbound));
+        auto client = session::client(client_settings, "localhost");
+        auto server = session::server(server_settings);
+        const auto record = client.start();
+        wire::reader hello(bytes(record).subspan(5 + 4));
+        buffer body;
+        wire::append(body, hello.take(2 + 32));
+        wire::vector(body, 1, hello.vector(1));
+        wire::vector(body, 2, hello.vector(2));
+        wire::vector(body, 1, hello.vector(1));
+        wire::reader extensions(hello.vector(2));
+        hello.end();
+        buffer list;
+        while (!extensions.empty())
+        {
+            const auto type = static_cast<std::uint16_t>(extensions.integer(2));
+            const auto value = extensions.vector(2);
+            wire::extension(list, type, type == 13 ? bytes(pace::test::bytes_of(0, 2, 4, 1)) : value);
+        }
+        wire::vector(body, 2, list);
+        auto edited = pace::test::bytes_of(22, record[1], record[2]);
+        wire::vector(edited, 2, wire::framed(1, body));
+        const auto reply = server.receive(edited);
+        return alert_of([&] { (void)client.receive(reply.outbound); });
+    };
+    CHECK_FALSE(answer(automatic).has_value());
+    // A template without rsa_pkcs1 schemes does not accept them.
+    auto layout = *chrome_template();
+    auto& schemes =
+        std::ranges::find(layout.extensions, extension_type::signature_algorithms, &client_hello_extension::type)
+            ->values;
+    std::erase_if(schemes, [](std::uint16_t scheme) { return (scheme & 0xff) == 1; });
+    CHECK(
+        answer(client_settings(std::make_shared<const client_hello_template>(std::move(layout))))
+        == alert_description::illegal_parameter
+    );
 }

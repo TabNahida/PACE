@@ -61,8 +61,10 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   `groups = {named_group::x25519, named_group::p256, named_group::p384}`. `tls13_ciphers` lists the TLS 1.3 cipher
   suites in preference order; empty selects `aes_128_gcm`, `aes_256_gcm` and `chacha20_poly1305`. A duplicate or
   unsupported entry in either list throws `std::invalid_argument` when the stream, session or handshake is created.
-  `version` can restrict TCP to one version. QUIC uses TLS 1.3. `record_size_limit` bounds incoming protected
-  plaintext. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
+  `version` can restrict TCP to one version. QUIC uses TLS 1.3. A client that allows TLS 1.2 also offers
+  `rsa_pkcs1_sha256` and `rsa_pkcs1_sha384` in signature_algorithms, as RFC 8446 permits for TLS 1.2 servers; a TLS
+  1.2 ServerKeyExchange signed with a scheme the ClientHello did not offer fails with `illegal_parameter`, and TLS 1.3
+  CertificateVerify never accepts PKCS #1. `record_size_limit` bounds incoming protected plaintext. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
   build, separated by commas, for example `"brotli,zlib"` or `"zlib,brotli,zstd"`. Clients offer all of them and
   decode any of them; servers compress with the first listed codec that the client offers.
 - **Diagnostics.** `key_log` receives NSS-format lines without a trailing newline. These contain connection

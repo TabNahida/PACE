@@ -1098,7 +1098,19 @@ struct handshake13::implementation
             extension(extensions, 5, buffer_of(1, 0, 0, 0, 0));
         }
         algorithm_extension(extensions, 10, groups, grease_group);
-        algorithm_extension(extensions, 13, signatures, grease_signature);
+        if (offer_tls12)
+        {
+            // RFC 8446 section 4.2.3 allows rsa_pkcs1 schemes here for TLS 1.2, which needs them for older RSA
+            // servers. TLS 1.3 CertificateVerify still accepts only `signatures`.
+            std::vector<signature_scheme> schemes(signatures.begin(), signatures.end());
+            schemes.push_back(signature_scheme::rsa_pkcs1_sha256);
+            schemes.push_back(signature_scheme::rsa_pkcs1_sha384);
+            algorithm_extension(extensions, 13, schemes, grease_signature);
+        }
+        else
+        {
+            algorithm_extension(extensions, 13, signatures, grease_signature);
+        }
         // X.509 is the only negotiated certificate representation.
         // RFC 7250 omits server_certificate_type when X.509 is the only supported type.
         certificate_signature_extension(extensions);
