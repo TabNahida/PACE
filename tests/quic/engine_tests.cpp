@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <string>
@@ -4197,5 +4198,271 @@ TEST_CASE("qlog traces every policy set and a failing sink leaves transport usab
     // Both endpoints trace, default policies included; each sink fails on its first record.
     CHECK(opens == 2);
     CHECK(writes == 2);
+}
+
+// ---- Server admission ----
+struct injected_server_policies : quic::default_policies
+{
+    using packet_io = quic::io::injected;
+};
+
+struct recorded_datagram
+{
+    pace::udp::endpoint peer;
+    buffer data;
+};
+
+pace::task<std::size_t> record_datagram(
+    std::shared_ptr<std::vector<recorded_datagram>> log,
+    buffer data,
+    pace::udp::endpoint peer
+)
+{
+    const auto size = data.size();
+    log->push_back({std::move(peer), std::move(data)});
+    co_return size;
+}
+
+// A client Initial of exactly 1200 bytes holding only PING and PADDING: valid, yet it never starts a handshake.
+buffer silent_initial(std::span<const std::byte> dcid, std::span<const std::byte> token = {}, std::size_t size = 1200)
+{
+    const buffer scid(8, std::byte{0x5a});
+    auto header = quic::wire::prefix(quic::wire::kind::initial, quic::wire::v1, dcid, scid);
+    header.front() |= std::byte{3};
+    quic::wire::vector(header, token);
+    const auto payload_size = size - (header.size() + 2 + 4) - 16;
+    quic::wire::varint(header, 4 + payload_size + 16);
+    quic::wire::integer(header, 4, 0);
+    buffer payload(payload_size);
+    payload[0] = std::byte{1};
+    auto sealer = quic::wire::protection::initial(quic::wire::v1, dcid, false, pace::crypto::direction::encrypt);
+    auto packet = sealer.seal(header, payload, 0);
+    REQUIRE(packet.size() == size);
+    return packet;
+}
+
+buffer random_cid()
+{
+    buffer id(8);
+    pace::crypto::random_bytes(id);
+    return id;
+}
+
+// A server engine on an injected port: datagrams go in through inject() and every reply is recorded.
+struct admission_test
+{
+    std::shared_ptr<std::vector<recorded_datagram>> sent = std::make_shared<std::vector<recorded_datagram>>();
+    std::shared_ptr<quic::detail::engine> owner;
+
+    explicit admission_test(pace::io_context& io, const quic::transport_options& options = {})
+    {
+        using namespace quic::detail;
+        settings config;
+        const pace::udp::endpoint local{"127.0.0.1", 4433};
+        auto factory = engine_access::factory<injected_server_policies>(
+            [] { return quic::cid::random{}; },
+            quic::io::injected{
+                local,
+                [log = sent](auto bytes, auto peer, auto)
+                { return record_datagram(log, buffer(bytes.begin(), bytes.end()), std::move(peer)); }
+            }
+        );
+        owner = std::make_shared<engine>(
+            io,
+            local,
+            std::make_shared<configuration>(config.server, role::server, options),
+            std::move(factory)
+        );
+        owner->start();
+    }
+
+    ~admission_test()
+    {
+        owner->close();
+    }
+
+    admission_test(const admission_test&) = delete;
+    admission_test& operator=(const admission_test&) = delete;
+
+    void initial(
+        const pace::udp::endpoint& peer,
+        std::span<const std::byte> dcid,
+        std::span<const std::byte> token = {}
+    )
+    {
+        owner->inject(silent_initial(dcid, token), peer, {});
+    }
+
+    // Answers the Retry the last datagram to `peer` holds with a fresh Initial carrying its token.
+    void follow_retry(const pace::udp::endpoint& peer)
+    {
+        const auto h = quic::wire::inspect(last_to(peer).data, 0);
+        REQUIRE(h.type == quic::wire::kind::retry);
+        const buffer dcid(h.source.begin(), h.source.end());
+        const buffer token(h.token.begin(), h.token.end());
+        initial(peer, dcid, token);
+    }
+
+    const recorded_datagram& last_to(const pace::udp::endpoint& peer) const
+    {
+        const auto it = std::ranges::find_if(
+            std::views::reverse(*sent),
+            [&](const auto& d) { return d.peer.address == peer.address && d.peer.port == peer.port; }
+        );
+        REQUIRE(it != std::views::reverse(*sent).end());
+        return *it;
+    }
+
+    std::size_t count(quic::wire::kind type) const
+    {
+        return static_cast<std::size_t>(
+            std::ranges::count_if(*sent, [&](const auto& d) { return quic::wire::inspect(d.data, 0).type == type; })
+        );
+    }
+};
+
+TEST_CASE("native server answers Initials past its unvalidated handshake share with Retry")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            // 256 silent Initials once filled the accept queue and locked out every new client for good.
+            for (std::uint16_t i = 0; i < 256; ++i)
+            {
+                server.initial({"192.0.2.1", static_cast<std::uint16_t>(1000 + i)}, random_cid());
+            }
+            co_await io.sleep_for(20ms);
+            CHECK(server.owner->handshakes.size() == engine::unvalidated_limit);
+            CHECK(server.owner->pending.empty());
+            CHECK(server.count(kind::retry) == 256 - engine::unvalidated_limit);
+            // A client that proves its address with the Retry token still gets a handshake.
+            const pace::udp::endpoint client{"198.51.100.7", 443};
+            server.initial(client, random_cid());
+            co_await io.sleep_for(5ms);
+            server.follow_retry(client);
+            REQUIRE(server.owner->handshakes.size() == engine::unvalidated_limit + 1);
+            CHECK(server.owner->handshakes.back()->address_valid);
+        }
+    );
+}
+
+TEST_CASE("native server shares a full handshake table between validated address groups")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io);
+            // One host completes Retry for every slot and never finishes a handshake.
+            for (std::uint16_t i = 0; i < engine::handshake_limit; ++i)
+            {
+                const pace::udp::endpoint peer{"192.0.2.1", static_cast<std::uint16_t>(1000 + i)};
+                server.initial(peer, random_cid());
+                if (i >= engine::unvalidated_limit)
+                {
+                    co_await io.sleep_for(1ms);
+                    server.follow_retry(peer);
+                }
+            }
+            REQUIRE(server.owner->handshakes.size() == engine::handshake_limit);
+            const auto oldest = server.owner->handshakes.front();
+            // A validated client of another group takes the oldest slot of the group holding the most.
+            const pace::udp::endpoint other{"2001:db8:1:2::7", 443};
+            server.initial(other, random_cid());
+            co_await io.sleep_for(5ms);
+            server.follow_retry(other);
+            CHECK(server.owner->handshakes.size() == engine::handshake_limit);
+            CHECK_FALSE(oldest->open);
+            CHECK(server.owner->handshakes.back()->peer.address == "2001:db8:1:2::7");
+            // Another validated client of the group that fills the table is refused with CONNECTION_REFUSED.
+            const pace::udp::endpoint same{"192.0.2.1", 999};
+            server.initial(same, random_cid());
+            co_await io.sleep_for(5ms);
+            const auto retry = quic::wire::inspect(server.last_to(same).data, 0);
+            REQUIRE(retry.type == kind::retry);
+            const buffer original(retry.source.begin(), retry.source.end());
+            server.follow_retry(same);
+            co_await io.sleep_for(5ms);
+            CHECK(server.owner->handshakes.size() == engine::handshake_limit);
+            CHECK(server.owner->handshakes.back()->peer.address == "2001:db8:1:2::7");
+            const auto refusal = server.last_to(same);
+            const auto h = quic::wire::inspect(refusal.data, 0);
+            REQUIRE(h.type == kind::initial);
+            auto keys =
+                quic::wire::protection::initial(quic::wire::v1, original, true, pace::crypto::direction::decrypt);
+            const auto plain = keys.open(std::span(refusal.data).first(h.size), h.number_offset, 0);
+            REQUIRE(plain);
+            CHECK(plain->payload == control({0x1c, 2, 0, 0}));
+        }
+    );
+}
+
+TEST_CASE("native server abandons a silent handshake when its timeout expires")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            admission_test server(io, {.handshake_timeout = 50ms});
+            server.initial({"192.0.2.1", 1000}, random_cid());
+            REQUIRE(server.owner->handshakes.size() == 1);
+            const auto silent = server.owner->handshakes.front();
+            CHECK(silent->open);
+            // The timeout runs from the first Initial, not from accept().
+            co_await io.sleep_for(200ms);
+            CHECK_FALSE(silent->open);
+            CHECK(server.owner->pending.empty());
+        }
+    );
+}
+
+pace::task<void> send_silent_initials(pace::udp::socket& from, const pace::udp::endpoint& to, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i)
+    {
+        co_await from.send_to(silent_initial(random_cid()), to);
+    }
+}
+
+TEST_CASE("native listener admits a client after 256 silent Initials")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            pace::udp::socket attacker(io, {"127.0.0.1", 0});
+            co_await send_silent_initials(attacker, server.local_endpoint(), 256);
+            co_await io.sleep_for(100ms);
+            quic::connection client(io, config.client, {.handshake_timeout = 2s});
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await pace::with_deadline(pace::deadline::after(2s), [&] { return server.accept(); });
+            auto out = co_await client.open_stream();
+            co_await out.write_all(pace::as_bytes("a"));
+            auto in = co_await peer.accept_stream();
+            CHECK(pace::as_string_view(co_await pace::read_exact(in, 1)) == "a");
+        }
+    );
+}
+
+TEST_CASE("native accept returns a completed handshake while a silent one is still pending")
+{
+    settings config;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            // The silent connection keeps the default 10-second handshake timeout.
+            quic::listener server(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+            pace::udp::socket attacker(io, {"127.0.0.1", 0});
+            co_await send_silent_initials(attacker, server.local_endpoint(), 1);
+            co_await io.sleep_for(50ms);
+            quic::connection client(io, config.client, {.handshake_timeout = 2s});
+            co_await client.connect(server.local_endpoint(), "localhost");
+            auto peer = co_await pace::with_deadline(pace::deadline::after(2s), [&] { return server.accept(); });
+            CHECK(peer.is_open());
+        }
+    );
 }
 } // namespace

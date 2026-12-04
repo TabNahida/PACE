@@ -1,4 +1,4 @@
-<!-- source-hash: f6885bf074ae -->
+<!-- source-hash: 1b47bf9b02c2 -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -481,7 +481,7 @@ struct transport_options
 |:--|:--|:--|:--|
 | `versions` | `std::vector<version>` | `{version::v1, version::v2}` | 客户端提供或服务端接受的版本，按偏好排序：一个，或两个不同的版本 |
 | `initial_version` | `std::optional<version>` | 空：`versions.front()` | 客户端首个 Initial 包的版本，必须在 `versions` 中 |
-| `handshake_timeout` | `std::optional<std::chrono::milliseconds>` | 10 秒 | 限制客户端握手；在服务端限制 `accept()` 从队列取出的每个连接的握手，超时抛出 `timed_out`。为空时只有空闲超时和外层边界限制握手。必须为正 |
+| `handshake_timeout` | `std::optional<std::chrono::milliseconds>` | 10 秒 | 限制客户端握手，超时抛出 `timed_out`；在服务端从客户端的第一个 Initial 起限制每个传入握手，超时的连接在 `accept()` 看到之前就被放弃。为空时只有空闲超时和外层边界限制握手。必须为正 |
 | `require_retry` | `bool` | `false` | 服务端：先用 Retry 验证每个新客户端的地址，代价是多一次往返 |
 | `tokens` | `std::shared_ptr<token_cache>` | 新建的缓存 | 客户端：保存地址验证令牌，供之后连接同一服务端时使用。选项的副本共享该缓存。为空指针时不保存令牌 |
 | `idle_timeout` | `std::optional<std::chrono::milliseconds>` | 30 秒 | 无活动达到该时长后关闭连接（`max_idle_timeout`），对端的值更短时以对端为准。为空时本端不设空闲超时。必须为正，最多一年 |
@@ -507,7 +507,8 @@ options.max_datagram_frame_size = 0; // Do not offer DATAGRAM.
 协程成员不接受超时参数，适用以下三种限制：
 
 - `transport_options::handshake_timeout` 限制 `connect`、`connect_early`、`connect_early_batch` 和 `quic::connect`
-  的握手。在服务端，它从 `accept()` 把连接取出队列时开始，限制该连接的握手，不限制等待新对端的时间。
+  的握手。在服务端，它从客户端的第一个 Initial 包起限制每个传入握手；握手超时的连接会被放弃，不会到达
+  `accept()`。它不限制等待新对端的时间。
 - `add_path`、`rebind`、`migrate` 和 `hop_ports` 中的路径验证在连续三次探测超时后放弃（RFC 9000 第 8.2.4 节），
   报告 `std::errc::timed_out`，原路径仍可使用。
 - 其余等待（`accept()` 等待对端，探测前等待握手确认、连接 ID 或路径 ID，等待流数据、流额度或数据报）只受外层边界
@@ -784,9 +785,13 @@ using listener = basic_listener<>;
   都会被复制。IPv6 端点以仅 IPv6 方式绑定。其他构造函数用应用持有的端口代替 `local`，或额外接受连接 ID 签发器、
   包变换，也可以组合使用。
 - `inject(payload, peer, info)` 把应用持有的端口收到的一个数据报交给监听器。
-- `accept()` 从接受队列取出下一个连接并完成其握手。`transport_options::handshake_timeout` 从连接离开队列时开始计时；
-  等待新对端的时间只受外层边界限制。握手失败（证书、ALPN 或超时）会抛出异常，但只要 `is_open()` 为 true，
-  监听器就继续接受连接。同时只能有一个 `accept()`。
+- `accept()` 返回下一个已完成握手的连接；等待新对端的时间只受外层边界限制。监听器并发执行握手，因此缓慢或
+  沉默的对端不会拖延排在其后的连接；失败或超时的握手（证书、ALPN 或超时）不会到达 `accept()`。同时只能有一个
+  `accept()`。
+- 监听器最多同时持有 256 个进行中的握手，以及 256 个尚未被 `accept()` 取走的已完成连接。当来自未验证地址的
+  进行中握手达到 64 个，或任一上限已满时，新客户端会先收到 Retry 以验证地址，与 `require_retry` 对每个客户端的
+  做法相同。地址已验证但仍无空位的客户端会收到 CONNECTION_REFUSED；但如果持有最多握手的地址组（一个 IPv4 地址
+  或一个 IPv6 /64）比该客户端所在地址组接纳后的数量还多，则关闭该组最早的握手来腾出空位。
 
 ### 统计
 

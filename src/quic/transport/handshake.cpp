@@ -328,6 +328,7 @@ void connection_state::sync()
         install(kind::application, crypto::direction::decrypt);
         if (server())
         {
+            owner->handshake_complete(shared_from_this());
             confirmed = true;
             early_expiry = clock::now() + 3 * pto(true);
             address_valid = true;

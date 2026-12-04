@@ -552,7 +552,7 @@ An aggregate: set the fields with designated initializers, in this order, or ass
 |:--|:--|:--|:--|
 | `versions` | `std::vector<version>` | `{version::v1, version::v2}` | Versions offered (client) or accepted (server), in preference order: one, or two different ones |
 | `initial_version` | `std::optional<version>` | empty: `versions.front()` | Version of a client's first Initial packet; must be in `versions` |
-| `handshake_timeout` | `std::optional<std::chrono::milliseconds>` | 10 s | Bounds a client handshake and, on a server, the handshake of each connection `accept()` takes from the queue; expiry throws `timed_out`. Empty: only the idle timeout and the enclosing boundary bound the handshake. Must be positive |
+| `handshake_timeout` | `std::optional<std::chrono::milliseconds>` | 10 s | Bounds a client handshake, where expiry throws `timed_out`, and on a server each incoming handshake from the client's first Initial, where expiry abandons the connection before `accept()` sees it. Empty: only the idle timeout and the enclosing boundary bound the handshake. Must be positive |
 | `require_retry` | `bool` | `false` | Server: answer each new client with a Retry to validate its address first, at the cost of a round trip |
 | `tokens` | `std::shared_ptr<token_cache>` | a new cache | Client: where address-validation tokens are kept for later connections to the same server. Copies of the options share it. Null keeps no tokens |
 | `idle_timeout` | `std::optional<std::chrono::milliseconds>` | 30 s | Close a connection after this long without activity (`max_idle_timeout`); the peer's shorter value wins. Empty: no idle timeout from this endpoint. Positive and at most a year |
@@ -578,8 +578,9 @@ options.max_datagram_frame_size = 0; // Do not offer DATAGRAM.
 Coroutine members take no timeout parameter. Three limits apply:
 
 - `transport_options::handshake_timeout` bounds the handshake of `connect`, `connect_early`, `connect_early_batch`
-  and `quic::connect`. On a server it bounds the handshake of each connection `accept()` takes from the queue,
-  from that moment; it does not bound the wait for a new peer.
+  and `quic::connect`. On a server it bounds each incoming handshake from the client's first Initial packet; a
+  connection whose handshake expires is abandoned and never reaches `accept()`. It does not bound the wait for a new
+  peer.
 - Path validation in `add_path`, `rebind`, `migrate` and `hop_ports` gives up after three probe timeouts
   (RFC 9000 section 8.2.4) with `std::errc::timed_out`, and the previous path stays usable.
 - Every other wait (for a peer in `accept()`, for handshake confirmation, a connection ID or a path ID before a
@@ -872,10 +873,16 @@ A listener whose accepted connections use `Policies`. The other members are thos
   constructors take an application-owned port instead of `local`, a connection ID issuer, a packet transform, or a
   combination.
 - `inject(payload, peer, info)` feeds one received datagram from the application-owned port.
-- `accept()` takes the next connection from the accept queue and completes its handshake, bounded by
-  `transport_options::handshake_timeout` from the moment the connection leaves the queue; nothing bounds the wait
-  for a new peer except the enclosing boundary. A failed handshake (certificate, ALPN or timeout) throws, but the
-  listener keeps accepting while `is_open()` is true. Only one `accept()` may be outstanding.
+- `accept()` returns the next connection whose handshake has completed; nothing bounds the wait for a new peer
+  except the enclosing boundary. The listener runs handshakes concurrently, so a slow or silent peer cannot delay
+  the connections behind it, and a failed or expired handshake (certificate, ALPN or timeout) never reaches
+  `accept()`. Only one `accept()` may be outstanding.
+- A listener holds at most 256 handshakes in progress and 256 completed connections that `accept()` has not taken.
+  Once 64 handshakes from unvalidated addresses are in progress, or either limit is reached, a new client is first
+  sent a Retry to validate its address, as `require_retry` does for every client. A client with a validated address
+  that still finds no room is refused with CONNECTION_REFUSED, unless the address group (an IPv4 address or an IPv6
+  /64) holding the most handshakes holds more than the client's own group would; then that group's oldest
+  handshake is closed to make room.
 
 ### Statistics
 

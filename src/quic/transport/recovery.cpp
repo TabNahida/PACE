@@ -1294,7 +1294,13 @@ void connection_state::refresh()
 {
     auto now = clock::now();
     auto when = std::min(
-        {idle_deadline(), validation_deadline(), ecn_deadline, mtu_deadline(0), previous_expiry, early_expiry}
+        {idle_deadline(),
+         validation_deadline(),
+         connected ? never : handshake_deadline,
+         ecn_deadline,
+         mtu_deadline(0),
+         previous_expiry,
+         early_expiry}
     );
     if (candidate)
     {
@@ -1447,6 +1453,14 @@ void connection_state::timeout()
         {
             finish_log("local", "idle_timeout");
         }
+        stop();
+        return;
+    }
+    if (!connected && now >= handshake_deadline)
+    {
+        // Abandon the handshake silently, like an idle timeout: the peer may never have sent more than one Initial.
+        // qlog has no handshake timeout trigger; stop() records the close as aborted.
+        failure = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::timed_out)));
         stop();
         return;
     }

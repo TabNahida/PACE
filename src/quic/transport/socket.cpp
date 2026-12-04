@@ -1,3 +1,4 @@
+#include "net/socket_address.hpp"
 #include "net/udp_batch.hpp"
 #if defined(_WIN32)
 #include <winsock2.h>
@@ -31,6 +32,34 @@ std::uint64_t seconds_now()
 bool unspecified(const udp::endpoint& local)
 {
     return local.address == "0.0.0.0" || local.address == "::";
+}
+
+// The group a client's handshake counts against in engine::admit: its IPv4 address, or the /64 prefix of an IPv6
+// address, the block one subscriber is usually assigned. An IPv4-mapped address keeps its whole IPv4 address.
+std::string handshake_source_of(const udp::endpoint& peer)
+{
+    try
+    {
+        const auto address = net::parse_socket_address(peer.address, 0, peer.family);
+        if (address.family() != address_family::ipv6)
+        {
+            return peer.address;
+        }
+        sockaddr_in6 v6{};
+        std::memcpy(&v6, &address.storage, sizeof(v6));
+        std::array<char, 16> raw{};
+        std::memcpy(raw.data(), &v6.sin6_addr, raw.size());
+        constexpr std::array<char, 12> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '\xff', '\xff'};
+        if (std::equal(mapped.begin(), mapped.end(), raw.begin()))
+        {
+            return peer.address;
+        }
+        return "/64:" + std::string(raw.data(), 8);
+    }
+    catch (const std::invalid_argument&)
+    {
+        return peer.address;
+    }
 }
 
 template <bool tracing>
@@ -629,6 +658,7 @@ void engine::close()
     terminal.clear();
     reset_routes.clear();
     pending.clear();
+    handshakes.clear();
 }
 
 bool engine::send(
@@ -932,11 +962,7 @@ void engine::receive(
                 send(peer, std::move(reset), nullptr, false, false, {}, 0, arrival);
                 return;
             }
-            if (pending.size() >= 256)
-            {
-                std::erase_if(pending, [](const auto& conn) { return !conn->open; });
-            }
-            if (h.type != kind::initial || received < 1200 || pending.size() >= 256)
+            if (h.type != kind::initial || received < 1200)
             {
                 return;
             }
@@ -993,7 +1019,14 @@ void engine::receive(
             {
                 return; // A shorter Initial DCID is valid only if we issued it in Retry.
             }
-            if (!validated && config->retry)
+            auto source = handshake_source_of(peer);
+            const auto admission = admit(source, validated);
+            if (admission == admission::refuse)
+            {
+                refuse(h, peer, arrival);
+                return;
+            }
+            if (!validated && (config->retry || admission == admission::retry))
             {
                 auto scid = cid();
                 auto contents = buffer_of(0);
@@ -1032,6 +1065,13 @@ void engine::receive(
             c->first_peer.assign(h.source.begin(), h.source.end());
             c->destination = c->first_peer;
             c->version = c->chosen = h.version;
+            c->handshake_source = std::move(source);
+            if (const auto timeout = config->handshake_timeout)
+            {
+                const auto now = clock::now();
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(never - now);
+                c->handshake_deadline = *timeout >= remaining ? never : now + *timeout;
+            }
             try
             {
                 c->start({});
@@ -1043,8 +1083,7 @@ void engine::receive(
                 return;
             }
             routes[id] = c;
-            pending.push_back(c);
-            events.notify();
+            handshakes.push_back(c);
         }
         if (!c || !c->open)
         {
@@ -1081,6 +1120,84 @@ void engine::receive(
             return;
         }
     }
+}
+
+engine::admission engine::admit(const std::string& source, bool validated)
+{
+    const auto closed = [](const auto& c) { return !c->open; };
+    std::erase_if(handshakes, closed);
+    std::erase_if(pending, closed);
+    if (!validated)
+    {
+        const auto unvalidated = std::ranges::count_if(handshakes, [](const auto& c) { return !c->address_valid; });
+        return std::cmp_less(unvalidated, unvalidated_limit) && handshakes.size() < handshake_limit
+                       && pending.size() < backlog_limit
+                   ? admission::start
+                   : admission::retry;
+    }
+    if (pending.size() >= backlog_limit)
+    {
+        return admission::refuse;
+    }
+    if (handshakes.size() < handshake_limit)
+    {
+        return admission::start;
+    }
+    // Every slot holds a handshake, and this client has proved its address. Take the oldest slot of the source group
+    // holding the most, if that group still holds more than this client's group would after admission, so one host
+    // (or IPv6 /64) that completes Retry for many stalled handshakes cannot keep every other client out.
+    std::map<std::string_view, std::size_t> counts;
+    for (const auto& c : handshakes)
+    {
+        ++counts[c->handshake_source];
+    }
+    const auto heaviest = std::ranges::max_element(counts, {}, [](const auto& entry) { return entry.second; });
+    const auto own = counts.find(source);
+    if (heaviest->second <= (own == counts.end() ? 0 : own->second) + 1)
+    {
+        return admission::refuse;
+    }
+    const auto victim = std::ranges::find_if(
+        handshakes,
+        [group = heaviest->first](const auto& c) { return c->handshake_source == group; }
+    );
+    auto evicted = std::move(*victim);
+    handshakes.erase(victim);
+    try
+    {
+        evicted->close(2, false); // CONNECTION_REFUSED
+    }
+    catch (...)
+    {
+        evicted->stop();
+    }
+    return admission::start;
+}
+
+void engine::refuse(const wire::header& h, const udp::endpoint& peer, const udp::packet_info* arrival)
+{
+    // A stateless Initial with CONNECTION_CLOSE(CONNECTION_REFUSED) (RFC 9000, Section 5.2.2) lets a client fail at
+    // once instead of retrying until its handshake times out. It is smaller than the 1200-byte datagram it answers.
+    auto header = wire::prefix(kind::initial, h.version, h.source, cid());
+    header.front() |= std::byte{3};
+    const auto payload = control({0x1c, 2, 0, 0});
+    wire::varint(header, 0); // token
+    wire::varint(header, 4 + payload.size() + 16);
+    wire::integer(header, 4, 0);
+    auto keys = wire::protection::initial(h.version, h.destination, true, crypto::direction::encrypt);
+    send(peer, keys.seal(std::move(header), payload, 0), nullptr, false, false, {}, 0, arrival);
+}
+
+void engine::handshake_complete(const std::shared_ptr<connection_state>& c)
+{
+    const auto it = std::ranges::find(handshakes, c);
+    if (it == handshakes.end())
+    {
+        return;
+    }
+    handshakes.erase(it);
+    pending.push_back(c);
+    events.notify();
 }
 
 connection_state::connection_state(std::shared_ptr<engine> socket)

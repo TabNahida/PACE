@@ -634,25 +634,18 @@ task<connection_base> listener_base::accept_connection()
     for (;;)
     {
         state->check();
-        if (!state->pending.empty())
+        // Only completed handshakes are queued; skip a connection that closed while it waited.
+        while (!state->pending.empty())
         {
-            break;
+            auto c = std::move(state->pending.front());
+            state->pending.pop_front();
+            if (c->open)
+            {
+                co_return connection_base(std::move(c));
+            }
         }
         co_await state->events.wait();
     }
-    auto c = std::move(state->pending.front());
-    state->pending.pop_front();
-    connection_base result(c);
-    try
-    {
-        co_await handshake(c);
-    }
-    catch (...)
-    {
-        result.close();
-        throw;
-    }
-    co_return result;
 }
 } // namespace pace::quic
 

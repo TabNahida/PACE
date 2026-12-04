@@ -457,7 +457,17 @@ struct engine : std::enable_shared_from_this<engine>
     std::map<buffer, std::weak_ptr<connection_state>> routes;
     std::map<buffer, std::shared_ptr<terminal_route>> terminal;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
-    std::deque<std::shared_ptr<connection_state>> pending;
+    // A server runs every handshake inside the engine (`handshakes`, in arrival order) and queues a connection for
+    // accept() (`pending`) only once its handshake completes, so a peer that never finishes holds no place in the
+    // accept queue and cannot delay the connections behind it (RFC 9000, Sections 8 and 21.1.1.1).
+    // backlog_limit: completed connections the application has not accepted yet.
+    // handshake_limit: handshakes in progress. Each holds connection and TLS state until it completes or its
+    //   handshake timeout, which runs from the first Initial, expires.
+    // unvalidated_limit: handshakes in progress from addresses not yet validated. Such an Initial costs a sender one
+    //   datagram it may spoof, so beyond this share new clients are answered with a stateless Retry instead: a real
+    //   client returns with a token and continues, a spoofed source never does.
+    static constexpr std::size_t backlog_limit = 256, handshake_limit = 256, unvalidated_limit = 64;
+    std::deque<std::shared_ptr<connection_state>> pending, handshakes;
     tls::ticket_keys tokens{std::chrono::seconds(30)};
     std::array<std::byte, 32> reset_key{};
     std::size_t cid_length{};
@@ -499,6 +509,15 @@ struct engine : std::enable_shared_from_this<engine>
         const udp::packet_info* arrival = nullptr
     );
     void socket_failed(const socket_binding&);
+    enum class admission
+    {
+        start,
+        retry,
+        refuse
+    };
+    admission admit(const std::string& source, bool validated);
+    void refuse(const wire::header&, const udp::endpoint&, const udp::packet_info*);
+    void handshake_complete(const std::shared_ptr<connection_state>&);
     buffer cid();
     buffer new_token(const udp::endpoint&, std::uint32_t version);
     void retain_terminal(const connection_state&, buffer);
@@ -724,6 +743,10 @@ struct connection_state
     std::uint64_t authentication_failures{};
     stamp idle_deadline() const;
     stamp validation_deadline() const;
+    // A server bounds each handshake from its first Initial (transport_options::handshake_timeout).
+    stamp handshake_deadline = never;
+    // The address group a server admits this client's handshake under (see engine::admit).
+    std::string handshake_source;
     io_context::timer_handle timer;
     std::exception_ptr failure;
     explicit connection_state(std::shared_ptr<engine>);

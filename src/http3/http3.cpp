@@ -2801,8 +2801,8 @@ task<void> serve(transport_listener& listener, http::handler handle, server_opti
                     {
                         co_return;
                     }
-                    // accept includes the TLS handshake. A failed peer must not stop
-                    // the listener, while an actual engine failure must propagate.
+                    // accept() returns completed handshakes only, so one slow peer cannot hold this loop.
+                    // A per-peer error still must not stop the listener; an engine failure propagates.
                     if (error.code() == std::errc::protocol_error || error.code() == std::errc::connection_aborted
                         || error.code() == std::errc::timed_out)
                     {

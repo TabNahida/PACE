@@ -111,10 +111,11 @@ struct transport_options
     std::optional<version> initial_version{};
 
     // Handshake and address validation.
-    /// Bounds a client handshake (connect, connect_early, connect_early_batch) and, on a server, the handshake of each
-    /// connection accept() takes from the queue (from that moment, not while waiting for a peer); expiry throws
-    /// std::system_error(timed_out). A transport policy, like the idle timeout, so it has a finite default. Empty: only
-    /// the idle timeout and the enclosing boundary bound the handshake. Must be positive.
+    /// Bounds a client handshake (connect, connect_early, connect_early_batch), where expiry throws
+    /// std::system_error(timed_out), and, on a server, each incoming handshake from the client's first Initial packet,
+    /// where expiry silently abandons the connection before accept() sees it. A transport policy, like the idle
+    /// timeout, so it has a finite default. Empty: only the idle timeout and the enclosing boundary bound the
+    /// handshake. Must be positive.
     std::optional<std::chrono::milliseconds> handshake_timeout = std::chrono::seconds(10);
     /// Server: answer each new client with a Retry to validate its address first, at the cost of a round trip.
     bool require_retry = false;
@@ -465,9 +466,9 @@ public:
         const transport_options& = {}
     );
 
-    /// Waits for a new connection and completes its handshake, bounded by transport_options::handshake_timeout from
-    /// the moment the connection leaves the accept queue. A handshake failure throws, but the listener stays usable
-    /// while is_open() is true.
+    /// Waits for the next connection whose handshake has completed. The listener runs handshakes concurrently, each
+    /// bounded by transport_options::handshake_timeout from its first packet; one that fails or expires never reaches
+    /// accept().
     task<basic_connection<Policies>> accept();
 };
 extern template class basic_connection<default_policies>;
