@@ -17,7 +17,7 @@ enum class batch_mode
 struct batch_input
 {
     std::span<std::byte> storage;
-    datagram result{};
+    datagram received{};
     packet_info info{};
 };
 

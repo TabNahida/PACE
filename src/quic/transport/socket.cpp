@@ -108,7 +108,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                 if (!count)
                 {
                     batch[0].info = {};
-                    batch[0].result = co_await port.receive(port.state.get(), batch[0].storage, batch[0].info);
+                    batch[0].received = co_await port.receive(port.state.get(), batch[0].storage, batch[0].info);
                     count = 1;
                 }
                 auto owner = weak.lock();
@@ -118,11 +118,11 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                 }
                 for (const auto& packet : std::span(batch).first(count))
                 {
-                    if (packet.result.truncated)
+                    if (packet.received.truncated)
                     {
                         continue;
                     }
-                    const auto size = packet.result.size;
+                    const auto size = packet.received.size;
                     const auto segment = packet.info.segment_size ? std::size_t{packet.info.segment_size} : size;
                     for (std::size_t offset = 0; offset < size; offset += segment)
                     {
@@ -133,7 +133,7 @@ task<void> receive_packets(std::weak_ptr<engine> weak, socket_binding port)
                         deliver(
                             *owner,
                             packet.storage.subspan(offset, std::min(size - offset, segment)),
-                            packet.result.sender,
+                            packet.received.sender,
                             packet.info
                         );
                     }
