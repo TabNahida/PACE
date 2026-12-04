@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta.2 — 2026-12-04
+
+Second beta: PACE runs on its own protocol engines and finishes the gateway and performance work (P9). QUIC,
+HTTP/2, HTTP/3 and TLS over TCP use PACE's implementations; ngtcp2, nghttp2, nghttp3 and libssl are removed, and
+OpenSSL's libcrypto or AWS-LC only supplies cryptographic primitives. The gateway adds HTTP/2 and HTTP/3 upstreams, a
+shared SOCKS5 port and split-mode ECH. Linux sockets can complete through io_uring and Windows sockets through IOCP,
+and native QUIC batches datagrams with UDP segmentation offload and paced bursts. The `pace` package now comes from
+[repo-xmake](https://github.com/TabNahida/repo-xmake). Same-host comparisons with nginx, H2O, ngtcp2, quiche, MsQuic
+and OpenSSL are in [Comparisons](docs/performance/comparisons.md).
 
 - Publish the `pace` package recipe for every release in [repo-xmake](https://github.com/TabNahida/repo-xmake) and
   remove the package recipes from this repository. Add `tab-repo https://github.com/TabNahida/repo-xmake.git`
