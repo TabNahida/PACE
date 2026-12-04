@@ -59,14 +59,14 @@ enum class reply : std::uint8_t
 /// RFC 1929 username and password, each 1 to 255 bytes on the wire. Both travel in cleartext.
 struct credentials
 {
-    std::string username, password;
+    std::string username{}, password{};
 };
 
 /// A complete UDP datagram and its SOCKS destination or source.
 struct datagram
 {
-    address target;
-    std::vector<std::byte> data;
+    address target{};
+    std::vector<std::byte> data{};
 };
 
 /// The SOCKS5 wire format (RFC 1928, RFC 1929, RFC 1961) as pure functions over bytes, for tools and custom relays.
@@ -102,14 +102,14 @@ enum class phase
 struct request_frame
 {
     command cmd = command::connect;
-    address target;
+    address target{};
 };
 
 /// A decoded reply.
 struct reply_frame
 {
     reply status = reply::failure;
-    address bound;
+    address bound{};
 };
 
 [[nodiscard]] std::vector<std::byte> encode_request(command cmd, const address& target);
@@ -120,9 +120,9 @@ struct reply_frame
 /// One UDP relay packet. `data` borrows from the packet passed to decode_udp.
 struct udp_fragment
 {
-    address target;
+    address target{};
     std::uint8_t sequence{};
-    std::span<const std::byte> data;
+    std::span<const std::byte> data{};
 };
 
 /// Decodes a UDP relay packet of at most 65,535 bytes. The fragment borrows `packet`.

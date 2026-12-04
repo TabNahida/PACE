@@ -180,7 +180,7 @@ struct client_hello_handoff
     Transport transport;
     /// Every byte already read in wire order, including the constructor prefix
     /// and any bytes read ahead after the ClientHello.
-    std::vector<std::byte> pre_read;
+    std::vector<std::byte> pre_read{};
 };
 
 /// The result of stream::detach().
@@ -190,7 +190,7 @@ struct detached_transport
     /// The original, still-open transport.
     Transport transport;
     /// Every byte read from the transport that TLS has not processed, in wire order.
-    std::vector<std::byte> unread;
+    std::vector<std::byte> unread{};
 };
 
 /// Move-only TLS over an owned byte stream. After the handshake, a full-duplex transport supports
@@ -445,9 +445,9 @@ private:
 struct inspected_hello
 {
     /// Every byte read from the transport, in wire order: the ClientHello records and anything after them.
-    std::vector<std::byte> records;
+    std::vector<std::byte> records{};
     /// The ClientHello handshake message with its four-byte header.
-    std::vector<std::byte> message;
+    std::vector<std::byte> message{};
 
     /// Parses `message`; throws std::system_error(protocol_error) if it is not a valid ClientHello.
     [[nodiscard]] client_hello hello() const

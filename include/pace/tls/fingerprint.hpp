@@ -52,11 +52,11 @@ struct client_hello_extension
     extension_type type{};
     /// Ordered code points: groups, signature schemes, versions, PSK modes, compression algorithms or
     /// the groups that get a key share. May contain `tls::grease`.
-    std::vector<std::uint16_t> values;
+    std::vector<std::uint16_t> values{};
     /// ALPN or ALPS protocols.
-    std::vector<std::string> protocols;
+    std::vector<std::string> protocols{};
     /// The body of a GREASE or send-only extension, or the client's ALPS settings.
-    std::vector<std::byte> data;
+    std::vector<std::byte> data{};
     /// For `record_size_limit`: the limit to send, or 0 to send `config::record_size_limit`.
     std::uint16_t record_size_limit = 0;
 };
@@ -65,8 +65,8 @@ struct client_hello_extension
 struct client_hello_template
 {
     /// Wire order, including suites PACE cannot negotiate. May contain `tls::grease`.
-    std::vector<std::uint16_t> cipher_suites;
-    std::vector<client_hello_extension> extensions;
+    std::vector<std::uint16_t> cipher_suites{};
+    std::vector<client_hello_extension> extensions{};
     /// Permute the extensions on each connection, keeping GREASE, padding and pre_shared_key in place.
     bool shuffle_extensions = false;
     /// Send the X25519 component of the X25519MLKEM768 share as the plain X25519 share.

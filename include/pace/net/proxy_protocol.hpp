@@ -13,7 +13,7 @@ enum class version
 struct tlv
 {
     std::uint8_t type = 0;
-    std::vector<std::byte> value;
+    std::vector<std::byte> value{};
 };
 
 struct header
@@ -30,7 +30,7 @@ struct header
 
 struct parsed_header
 {
-    header value;
+    header value{};
     std::size_t consumed = 0;
 };
 

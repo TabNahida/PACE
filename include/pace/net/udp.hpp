@@ -61,7 +61,7 @@ struct bind_options
 /// Per-datagram control information. A missing address, zero interface or absent ECN lets the OS choose on send.
 struct packet_info
 {
-    std::string local_address;
+    std::string local_address{};
     unsigned interface_index = 0;
     std::optional<unsigned> ecn{};
     /// GSO/USO segment size on send, GRO/URO segment size on receive (zero for an ordinary datagram).
@@ -76,7 +76,7 @@ struct datagram
     /// Bytes copied; a zero-length datagram is not EOF.
     std::size_t size = 0;
     /// Source address and port.
-    endpoint sender;
+    endpoint sender{};
     /// The datagram was larger than the buffer; its remainder was discarded.
     bool truncated = false;
 };
@@ -84,14 +84,14 @@ struct datagram
 /// One borrowed payload and its destination for send_batch().
 struct outgoing_datagram
 {
-    std::span<const std::byte> bytes;
-    endpoint destination;
+    std::span<const std::byte> bytes{};
+    endpoint destination{};
 };
 
 /// One caller-owned receive buffer and its result for receive_batch().
 struct incoming_datagram
 {
-    std::span<std::byte> buffer;
+    std::span<std::byte> buffer{};
     datagram received{};
 };
 
@@ -99,9 +99,9 @@ struct incoming_datagram
 struct packet
 {
     /// The received bytes.
-    std::vector<std::byte> data;
+    std::vector<std::byte> data{};
     /// Source address and port.
-    endpoint sender;
+    endpoint sender{};
     /// The datagram was larger than the capacity; its remainder was discarded.
     bool truncated = false;
 };

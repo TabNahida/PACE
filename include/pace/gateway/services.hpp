@@ -45,7 +45,7 @@ struct cache_statistics
 struct cache_hit
 {
     /// The immutable snapshot; it stays valid after eviction or clear().
-    std::shared_ptr<const http::response> response;
+    std::shared_ptr<const http::response> response{};
     /// Time since insertion.
     std::chrono::seconds age{};
 };
@@ -54,7 +54,7 @@ struct cache_hit
 struct cache_copy
 {
     /// An owned copy of the stored response.
-    http::response response;
+    http::response response{};
     /// Time since insertion.
     std::chrono::seconds age{};
 };

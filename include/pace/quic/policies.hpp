@@ -66,9 +66,9 @@ struct injected
 {
     using sender = std::function<task<std::size_t>(std::span<const std::byte>, udp::endpoint, udp::packet_info)>;
     /// The port's bound address; its port must not be 0.
-    udp::endpoint local;
+    udp::endpoint local{};
     /// Sends one datagram and returns the bytes sent.
-    sender send;
+    sender send{};
     /// Whether `send` honours packet_info::ecn and whether the port sets don't-fragment (enabling path MTU probes).
     bool supports_ecn{}, dont_fragment{};
 

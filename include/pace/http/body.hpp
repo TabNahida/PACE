@@ -104,11 +104,11 @@ using streamed_response_handler = std::function<task<void>(const response&, body
 struct request_stream
 {
     /// Returns the next chunk of the request body; an empty chunk ends it.
-    std::function<task<std::string>()> upload;
+    std::function<task<std::string>()> upload{};
     /// Receives the final response head and reads its body.
-    streamed_response_handler receive;
+    streamed_response_handler receive{};
     /// Declared length of the upload, sent as Content-Length; empty sends none.
-    std::optional<std::size_t> content_length;
+    std::optional<std::size_t> content_length{};
     /// Called once after the upload ends to obtain request trailers.
     std::function<header_map()> trailers{};
     /// Receives informational heads in wire order, before receive.

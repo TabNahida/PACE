@@ -108,7 +108,7 @@ struct transport_options
     /// Versions offered (client) or accepted (server), in preference order: one, or two different ones.
     std::vector<version> versions{version::v1, version::v2};
     /// The version of a client's first Initial packet; must be in `versions`. Empty selects versions.front().
-    std::optional<version> initial_version;
+    std::optional<version> initial_version{};
 
     // Handshake and address validation.
     /// Bounds a client handshake (connect, connect_early, connect_early_batch) and, on a server, the handshake of each
@@ -132,7 +132,7 @@ struct transport_options
     bool active_migration = true;
     /// Offer multipath QUIC (RFC 10069) with this initial path ID limit; 0 negotiates path 0 only. Empty: no multipath.
     /// At most 8.
-    std::optional<std::uint32_t> initial_max_path_id;
+    std::optional<std::uint32_t> initial_max_path_id{};
 
     // Datagrams.
     /// Largest incoming DATAGRAM frame in bytes, including framing; 0 does not offer DATAGRAM. At most 65527.
@@ -140,7 +140,7 @@ struct transport_options
 
     // Diagnostics.
     /// Write a qlog trace for every connection through this destination, whatever the policies. Empty: no qlog.
-    std::optional<trace::qlog> qlog;
+    std::optional<trace::qlog> qlog{};
 };
 
 /// One QUIC stream of a connection. Move-only; the handle keeps its connection's state alive.

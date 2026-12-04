@@ -18,12 +18,12 @@ namespace pace::proxy
 struct access_request
 {
     /// The client: the socket peer, or the client a trusted PROXY header reports.
-    tcp::endpoint source;
+    tcp::endpoint source{};
     /// The authenticated identity, or empty.
-    std::string user;
+    std::string user{};
     command cmd = command::connect;
     /// The requested destination; for UDP ASSOCIATE, the client's declared source.
-    address target;
+    address target{};
 };
 
 /// An authorization answer. A default-constructed decision denies: set `allow = true` to grant.

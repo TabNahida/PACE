@@ -82,10 +82,10 @@ private:
 
     struct hop
     {
-        std::string scheme;
-        address proxy;
-        std::optional<credentials> login;
-        client_authenticator auth;
+        std::string scheme{};
+        address proxy{};
+        std::optional<credentials> login{};
+        client_authenticator auth{};
     };
 
     void append_hop(std::string_view url, client_authenticator auth);

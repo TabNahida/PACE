@@ -71,13 +71,13 @@ struct limits
 struct upgrade_request
 {
     /// Request target: origin-form path and query.
-    std::string target;
+    std::string target{};
     /// Host field.
-    std::string host;
+    std::string host{};
     /// Origin field, or empty.
-    std::string origin;
+    std::string origin{};
     /// Offered subprotocols, in the client's order.
-    std::vector<std::string> protocols;
+    std::vector<std::string> protocols{};
 };
 
 /// A WebSocket protocol violation, by the peer or in the upgrade exchange. After the upgrade the stream sends the

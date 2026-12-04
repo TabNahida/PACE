@@ -24,7 +24,7 @@ struct ech_route
 {
     /// The ClientHelloInner's server name after a successful decryption, otherwise the outer one: the public
     /// name for a client whose ECH configuration is stale, or the real name for a client without ECH.
-    std::string server_name;
+    std::string server_name{};
     /// True when the frontend decrypted the ClientHello and forwards ClientHelloInner. A backend for a false
     /// route sees the original ClientHello; serving the public name there lets the client receive retry_configs.
     bool ech_accepted = false;

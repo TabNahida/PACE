@@ -27,27 +27,27 @@ enum class record_type : std::uint16_t
 
 struct mail_exchange
 {
-    std::uint16_t preference;
-    std::string exchange;
+    std::uint16_t preference{};
+    std::string exchange{};
 };
 
 struct service_location
 {
-    std::uint16_t priority, weight, port;
-    std::string target;
+    std::uint16_t priority{}, weight{}, port{};
+    std::string target{};
 };
 
 struct service_parameter
 {
-    std::uint16_t key;
-    std::vector<std::byte> value; ///< Binary SvcParamValue in network byte order (RFC 9460).
+    std::uint16_t key{};
+    std::vector<std::byte> value{}; ///< Binary SvcParamValue in network byte order (RFC 9460).
 };
 
 struct service_binding
 {
-    std::uint16_t priority;
-    std::string target;
-    std::vector<service_parameter> parameters;
+    std::uint16_t priority{};
+    std::string target{};
+    std::vector<service_parameter> parameters{};
 
     /// The advertised ALPN IDs, in preference order. Empty when absent.
     [[nodiscard]] std::vector<std::string> alpn() const;
@@ -63,12 +63,12 @@ struct service_binding
 /// Address and domain-name RDATA use presentation text. TXT retains its character-strings as binary bytes.
 struct record
 {
-    std::string owner;
-    record_type type;
+    std::string owner{};
+    record_type type{};
     /// Time to live; on a cache hit, the remaining lifetime bounded by resolver_options::max_ttl.
     std::chrono::seconds ttl{};
     std::variant<std::string, std::vector<std::vector<std::byte>>, mail_exchange, service_location, service_binding>
-        data;
+        data{};
 
     /// Accessors borrow the matching RDATA or return nullptr for another record type.
     [[nodiscard]] const std::string* as_address() const noexcept
@@ -104,8 +104,8 @@ struct record
 
 struct answer
 {
-    std::string canonical_name;
-    std::vector<record> records;
+    std::string canonical_name{};
+    std::vector<record> records{};
 };
 } // namespace pace::dns
 #endif

@@ -84,15 +84,15 @@ struct client_options
 struct request_head
 {
     /// Method token.
-    std::string_view method;
+    std::string_view method{};
     /// Request target, not decoded.
-    std::string_view target;
+    std::string_view target{};
     /// "HTTP/1.0" or "HTTP/1.1".
-    std::string_view version;
+    std::string_view version{};
     /// Header fields.
-    std::span<const http::header_field> headers;
+    std::span<const http::header_field> headers{};
     /// Declared Content-Length; empty for a chunked request or one without a length.
-    std::optional<std::size_t> content_length;
+    std::optional<std::size_t> content_length{};
     /// The body uses chunked transfer coding.
     bool chunked = false;
     /// The client asked to keep the connection open.
@@ -107,9 +107,9 @@ struct request_head
 struct admission
 {
     /// Body limit for this request only, replacing limits::max_body_bytes; empty keeps it, zero allows no body.
-    std::optional<std::size_t> max_body_bytes;
+    std::optional<std::size_t> max_body_bytes{};
     /// When set, this response is sent instead of reading the body and running the handler.
-    std::optional<http::response> rejection;
+    std::optional<http::response> rejection{};
 
     /// Accept the request, reading its body with `maximum` (or the default limit when empty).
     [[nodiscard]] static admission accept(std::optional<std::size_t> maximum = {})

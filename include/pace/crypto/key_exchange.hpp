@@ -17,8 +17,8 @@ enum class named_group : std::uint16_t
 /// The responder's share and the shared secret of key_exchange::accept.
 struct exchange_result
 {
-    std::vector<std::byte> share;
-    secret_buffer secret;
+    std::vector<std::byte> share{};
+    secret_buffer secret{};
 };
 
 /// A fresh ephemeral TLS 1.3 key share. An invalid peer share throws std::system_error(protocol_error).

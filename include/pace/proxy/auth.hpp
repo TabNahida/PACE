@@ -83,9 +83,9 @@ struct no_auth
 /// What a server's password check sees.
 struct password_request
 {
-    credentials login;
+    credentials login{};
     /// The client: the socket peer, or the client a trusted PROXY header reports.
-    tcp::endpoint source;
+    tcp::endpoint source{};
 };
 
 /// RFC 1929 username and password (method 2). A client sends `login`; a server accepts the peers for which `verify`

@@ -15,8 +15,8 @@ namespace pace::http
 /// An owned field with its original name spelling.
 struct header_field
 {
-    std::string name;
-    std::string value;
+    std::string name{};
+    std::string value{};
     /// Preserve the HPACK/QPACK never-indexed instruction when forwarding this field.
     bool never_index = false;
 };

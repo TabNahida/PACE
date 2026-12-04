@@ -20,9 +20,9 @@ namespace pace::gateway
 struct ech_backend_route
 {
     /// Virtual-host pattern, matched at port 443. An empty pattern is the default.
-    std::string host;
+    std::string host{};
     /// Numeric address of a TLS listener, local or remote.
-    tcp::endpoint endpoint;
+    tcp::endpoint endpoint{};
     /// Send this PROXY header before the ClientHello. The backend must trust this frontend.
     std::optional<proxy_protocol::version> proxy_protocol{};
 };
@@ -30,8 +30,8 @@ struct ech_backend_route
 /// The frontend routes on a separate table with the same pattern rules as HTTP virtual hosts.
 struct ech_frontend_options
 {
-    tls::ech_keys keys;
-    std::vector<ech_backend_route> backends;
+    tls::ech_keys keys{};
+    std::vector<ech_backend_route> backends{};
     /// The established client-backend relay: idle for 5 minutes ends it; an empty idle_timeout disables that.
     relay_options relay{.idle_timeout = std::chrono::minutes(5)};
 };

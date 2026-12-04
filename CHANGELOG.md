@@ -271,6 +271,9 @@
   waits for the peer's side of the close; zero closes without waiting and a negative linger throws
   `std::invalid_argument` (it used to mean zero on streams). HTTP/2's two `close_gracefully` overloads are one, and
   `http1::client_options::close_timeout` is `close_linger` (`pool_options::h1_close_linger`).
+- Every field of a public aggregate (messages, options, records, results) has a default member initializer, so a
+  designated initializer that leaves fields out, such as `http::response{.status = 404}`, no longer warns under
+  Clang 19's `-Wmissing-designated-field-initializers`; scalar fields that were left indeterminate are now zero.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

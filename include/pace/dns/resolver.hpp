@@ -34,16 +34,16 @@ struct address
     /// ipv4 or ipv6, never any.
     family type = family::ipv4;
     /// Numeric address text, usable in tcp::endpoint and udp::endpoint.
-    std::string text;
+    std::string text{};
 };
 
 /// A successful address lookup: at least one address, deduplicated, in answer order.
 struct resolution
 {
     /// Canonical name after CNAMEs.
-    std::string canonical_name;
+    std::string canonical_name{};
     /// Resolved addresses.
-    std::vector<address> addresses;
+    std::vector<address> addresses{};
 };
 
 /// Immutable upstream configuration supplied by the encrypted DNS module.

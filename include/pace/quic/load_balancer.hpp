@@ -15,7 +15,7 @@ struct lb_options
     std::size_t server_id_size = 0;
     std::size_t nonce_size = 0;
     /// Empty for plaintext CIDs, or a 16-byte AES key to encrypt them.
-    std::vector<std::byte> key;
+    std::vector<std::byte> key{};
     /// Whether the first octet encodes the CID length.
     bool encode_length = true;
 };

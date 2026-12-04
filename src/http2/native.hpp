@@ -62,17 +62,17 @@ struct session;
 
 struct frame
 {
-    frame_header hd;
+    frame_header hd{};
 
     struct
     {
         int cat = hcat_headers;
-    } headers;
+    } headers{};
 
     struct
     {
         std::uint32_t error_code = 0;
-    } goaway;
+    } goaway{};
 };
 
 struct setting

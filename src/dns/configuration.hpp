@@ -15,12 +15,12 @@ namespace pace::dns
 {
 struct system_config
 {
-    std::vector<tcp::endpoint> servers;
-    std::vector<std::string> search;
+    std::vector<tcp::endpoint> servers{};
+    std::vector<std::string> search{};
     unsigned ndots = 1, attempts = 2;
     std::chrono::milliseconds attempt_timeout{1000};
     bool rotate = false;
-    std::string server_key;
+    std::string server_key{};
 };
 
 void add_windows_server(system_config& config, tcp::endpoint server);

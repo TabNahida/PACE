@@ -124,9 +124,9 @@ constexpr bool multipath_frame(std::uint64_t type)
 struct frame
 {
     std::uint64_t type{}, id{}, offset{}, value{};
-    bytes data, token;
+    bytes data{}, token{};
     bool fin{};
-    std::vector<range> ranges;
+    std::vector<range> ranges{};
     std::array<std::uint64_t, 3> ecn{};
     std::uint64_t path_id{};
 };

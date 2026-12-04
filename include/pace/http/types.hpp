@@ -41,15 +41,15 @@ struct connection_info
 struct request
 {
     /// Method token, case-sensitive.
-    std::string method;
+    std::string method{};
     /// Origin-form target (path and query), never URL-decoded.
-    std::string target;
+    std::string target{};
     /// "HTTP/1.0", "HTTP/1.1", "HTTP/2" or "HTTP/3"; an HTTP/1 client treats empty as "HTTP/1.1".
-    std::string version;
+    std::string version{};
     /// Header fields other than the protocol-managed ones.
     header_map headers{};
     /// The complete de-framed body; may be binary.
-    std::string body;
+    std::string body{};
     /// HTTP/1 only: keep the connection open after this exchange.
     bool keep_alive = true;
     /// Trailer fields, never merged into headers.
@@ -78,7 +78,7 @@ struct response
     /// Status code; a server response must be in [200, 599].
     unsigned status = 200;
     /// The complete body.
-    std::string body;
+    std::string body{};
     /// Sent as Content-Type (empty sends none); on a received response, the peer's Content-Type or empty.
     std::string content_type = "text/plain; charset=utf-8";
     /// Other header fields. Framing fields and Content-Type are managed by the protocol and must not be added.

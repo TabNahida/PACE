@@ -13,7 +13,7 @@ namespace pace::proxy
 struct connection
 {
     stream transport;
-    address bound;
+    address bound{};
 };
 
 namespace detail

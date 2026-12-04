@@ -32,8 +32,8 @@ enum class encryption_level
 
 struct handshake_message
 {
-    encryption_level level;
-    std::vector<std::byte> data;
+    encryption_level level{};
+    std::vector<std::byte> data{};
 };
 
 enum class protocol_version
@@ -56,10 +56,10 @@ enum class client_authentication
 
 struct client_certificate_request
 {
-    std::span<const std::vector<std::byte>> authorities; // DER-encoded distinguished names.
-    std::span<const std::uint16_t> signature_algorithms;
-    std::span<const std::uint16_t> signature_algorithms_cert;
-    std::span<const std::byte> certificate_types; // TLS 1.2 ClientCertificateType values.
+    std::span<const std::vector<std::byte>> authorities{}; // DER-encoded distinguished names.
+    std::span<const std::uint16_t> signature_algorithms{};
+    std::span<const std::uint16_t> signature_algorithms_cert{};
+    std::span<const std::byte> certificate_types{}; // TLS 1.2 ClientCertificateType values.
 };
 
 struct config;
@@ -99,65 +99,66 @@ private:
 
 struct config
 {
-    std::shared_ptr<const crypto::credentials> identity;
-    std::shared_ptr<const crypto::trust_store> trust;
-    std::vector<std::string> alpn;
+    std::shared_ptr<const crypto::credentials> identity{};
+    std::shared_ptr<const crypto::trust_store> trust{};
+    std::vector<std::string> alpn{};
     // On the server, called with the SNI name and the raw ClientHello message (the authenticated ECH inner hello,
     // or the ordinary ClientHello) to choose credentials. A null result rejects the handshake. The message is
     // borrowed for the call.
     std::function<std::shared_ptr<const crypto::credentials>(std::string_view, std::span<const std::byte>)>
-        select_identity;
+        select_identity{};
     // Peer verification. Set at most one of certificate_pin (SHA-256 of the leaf certificate), spki_pin
     // (crypto::spki_sha256 of the leaf), verify_peer and insecure_skip_verify; none selects CA chain verification
     // against `trust`. Setting two throws std::invalid_argument when the stream or session is created. Clients still
     // verify the server's name or IP address under a pin. verify_peer receives the peer's DER chain, leaf first.
-    std::optional<std::array<std::byte, 32>> certificate_pin, spki_pin;
-    std::function<bool(const crypto::certificate_chain&)> verify_peer;
+    std::optional<std::array<std::byte, 32>> certificate_pin{}, spki_pin{};
+    std::function<bool(const crypto::certificate_chain&)> verify_peer{};
     bool insecure_skip_verify = false;
     bool request_ocsp = false;
-    std::vector<std::byte> ocsp_staple;
-    std::function<void(std::string_view)> key_log;
+    std::vector<std::byte> ocsp_staple{};
+    std::function<void(std::string_view)> key_log{};
     // TCP record protocol. QUIC always requires TLS 1.3.
     protocol_version version = protocol_version::automatic;
     // Key exchange groups, in preference order. Empty selects x25519_mlkem768, x25519, p256, p384. A client sends
     // key shares for the X25519 groups listed, or for the first group when it lists neither. TLS 1.2 uses the
     // listed groups it supports (x25519, p256, p384). A duplicate throws std::invalid_argument.
-    std::vector<crypto::named_group> groups;
+    std::vector<crypto::named_group> groups{};
     // TLS 1.3 cipher suites, in preference order. Empty selects aes_128_gcm, aes_256_gcm, chacha20_poly1305.
-    std::vector<crypto::cipher> tls13_ciphers;
+    std::vector<crypto::cipher> tls13_ciphers{};
     // Maximum incoming protected plaintext. Zero omits the RFC 8449 extension.
     std::uint16_t record_size_limit = 0;
-    std::shared_ptr<ticket_keys> tickets;
-    std::shared_ptr<const session_ticket> resume;
-    std::function<void(std::shared_ptr<const session_ticket>)> on_ticket;
+    std::shared_ptr<ticket_keys> tickets{};
+    std::shared_ptr<const session_ticket> resume{};
+    std::function<void(std::shared_ptr<const session_ticket>)> on_ticket{};
     // Zero disables early data. Both endpoints must opt in. A shared ring enforces single use locally.
     std::uint32_t max_early_data = 0;
     // Optional additional atomic replay check (for example, a shared cache across workers).
     // Receives SHA-256(ticket) and its expiration after local single-use validation.
-    std::function<bool(std::span<const std::byte>, std::chrono::steady_clock::time_point)> accept_early_data;
-    std::vector<std::byte> ech_configs;
-    ech_keys decryption_keys;
+    std::function<bool(std::span<const std::byte>, std::chrono::steady_clock::time_point)> accept_early_data{};
+    std::vector<std::byte> ech_configs{};
+    ech_keys decryption_keys{};
     // Enable only for a trusted connection carrying reconstructed ClientHelloInner from a frontend.
     bool ech_backend = false;
     // On the client, overrides identity when the server requests authentication. Views are borrowed.
-    std::function<std::shared_ptr<const crypto::credentials>(const client_certificate_request&)> select_client_identity;
+    std::function<std::shared_ptr<const crypto::credentials>(const client_certificate_request&)>
+        select_client_identity{};
     // On the server, whether to ask clients for a fresh certificate. A certificate a client sends is verified under
     // the configured verification policy. Both request and require disable tickets.
     client_authentication client_auth = client_authentication::none;
     // Override the client SNI independently of peer verification. An empty string suppresses SNI.
-    std::optional<std::string> server_name;
+    std::optional<std::string> server_name{};
     // Virtual hosts. Fill it only with add_server_name, which normalizes the keys (lower case, "*." for a wildcard)
     // and validates the hosts; a server rejects a table with any other key with std::invalid_argument.
-    std::map<std::string, std::shared_ptr<const config>, std::less<>> server_names;
+    std::map<std::string, std::shared_ptr<const config>, std::less<>> server_names{};
     sni_policy missing_sni = sni_policy::use_default;
     sni_policy unknown_sni = sni_policy::use_default;
     // TCP only. Called once with the first wire ClientHello, before the handshake writes any bytes.
-    std::function<client_hello_action(const client_hello&)> on_client_hello;
+    std::function<client_hello_action(const client_hello&)> on_client_hello{};
     // TCP clients only. Send this ClientHello layout instead of PACE's own; see tls::fingerprints.
-    std::shared_ptr<const client_hello_template> fingerprint;
+    std::shared_ptr<const client_hello_template> fingerprint{};
     // TCP clients only. Called for each ClientHello after its key shares exist and before it enters the
     // transcript and is sent; with ECH it receives the encrypted inner ClientHello.
-    std::function<void(client_hello_builder&)> finalize_client_hello;
+    std::function<void(client_hello_builder&)> finalize_client_hello{};
 };
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.

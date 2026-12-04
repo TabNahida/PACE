@@ -259,10 +259,10 @@ buffer edit_certificate(bytes message, const extension_list& added)
 // CertificateVerify and Finished recomputed over the rewritten transcript.
 struct server_rewrite
 {
-    extension_list encrypted_extensions;
-    extension_list leaf_extensions;
-    std::optional<buffer> certificate; // Replaces the Certificate message.
-    EVP_PKEY* verify_key = nullptr;    // Signs CertificateVerify with ecdsa_secp256r1_sha256.
+    extension_list encrypted_extensions{};
+    extension_list leaf_extensions{};
+    std::optional<buffer> certificate{}; // Replaces the Certificate message.
+    EVP_PKEY* verify_key = nullptr;      // Signs CertificateVerify with ecdsa_secp256r1_sha256.
 };
 
 // Runs the client through a rewritten server flight. Throws what the client throws.

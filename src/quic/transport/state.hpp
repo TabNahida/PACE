@@ -182,15 +182,15 @@ struct stream_buffer
 
 struct transmission
 {
-    buffer data;
-    std::weak_ptr<stream_buffer> stream;
+    buffer data{};
+    std::weak_ptr<stream_buffer> stream{};
     std::size_t bytes{};
     std::uint64_t offset{};
     bool fin{}, done{}, queued = true, unreliable{};
     std::optional<std::uint64_t> latest_packet{};
     // A bundle carries several queued frames in one packet. Its parts are acknowledged and
     // retransmitted individually; the bundle itself only holds the concatenated frames.
-    std::vector<std::shared_ptr<transmission>> parts;
+    std::vector<std::shared_ptr<transmission>> parts{};
 
     bool carries_stream_data() const
     {
@@ -202,11 +202,11 @@ using item = std::shared_ptr<transmission>;
 
 struct sent_packet
 {
-    item content;
-    stamp time;
+    item content{};
+    stamp time{};
     std::size_t size{};
     std::uint64_t delivered{};
-    stamp delivery_time, delivery_sent;
+    stamp delivery_time{}, delivery_sent{};
     bool limited{}, phase{};
     kind packet_type{};
     std::uint64_t send_order{}, route_id{};

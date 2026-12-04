@@ -64,7 +64,7 @@ struct endpoint
 /// Require a PROXY v1 or v2 header from one of these numeric CIDR networks.
 struct proxy_protocol_options
 {
-    std::vector<std::string> trusted_sources;
+    std::vector<std::string> trusted_sources{};
     std::chrono::milliseconds timeout{1000};
     std::size_t max_header_bytes = 4096;
 };

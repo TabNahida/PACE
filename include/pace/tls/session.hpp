@@ -9,9 +9,9 @@ namespace pace::tls
 // A requested KeyUpdate is sent before the next outbound application record.
 struct session_output
 {
-    std::vector<std::byte> outbound;
-    std::vector<std::byte> application;
-    std::vector<std::byte> early_data;
+    std::vector<std::byte> outbound{};
+    std::vector<std::byte> application{};
+    std::vector<std::byte> early_data{};
     /// Input bytes processed or buffered as an incomplete record. Input after a close_notify is not consumed.
     std::size_t consumed = 0;
     /// Whether a complete application-data record was processed. Its plaintext, possibly empty, is in
@@ -24,9 +24,9 @@ struct detached_session
 {
     /// Records the session would still send, such as a requested KeyUpdate response. A KeyUpdate response is only
     /// owed before another application record; a caller switching to raw bytes normally drops it.
-    std::vector<std::byte> outbound;
+    std::vector<std::byte> outbound{};
     /// Ciphertext the session buffered but did not process, in wire order; empty at a record boundary.
-    std::vector<std::byte> unread;
+    std::vector<std::byte> unread{};
 };
 
 /// TLS over a caller-driven byte transport (sans-I/O). Every returned buffer of records must be sent in order: dropping
