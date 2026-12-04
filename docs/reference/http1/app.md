@@ -17,6 +17,11 @@ thread with `run`, on several worker threads with `run_workers`, or as a task on
 and the HTTP/1 [`serve`](server.md). It installs no signal handler, starts no background thread on its own and
 has no middleware, path parameters or URL decoding.
 
+**`http1::app` or `http::app`.** [`http::app`](../http/app.md) is the multi-protocol server: several cleartext and
+TLS listeners with HTTP/1.1, HTTP/2 and HTTP/3, sites with their own certificates, graceful stop on signals and
+certificate reloads. Its sites have the same `route`, `get`, `post`, `mount` and `proxy` members, so routes move
+between the two unchanged. `http1::app` stays the small HTTP/1-only application.
+
 ## Synopsis
 
 ```cpp

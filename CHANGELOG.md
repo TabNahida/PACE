@@ -247,6 +247,18 @@
 - `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
   service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
   `upstream_ca_file`.
+- New `pace::http::app` (`<pace/http/app.hpp>`, included by `<pace/gateway.hpp>`, exported by `pace.gateway`), an
+  nginx-style multi-protocol server configured in C++. Cleartext listeners serve HTTP/1.1 and h2c, or redirect to
+  https with `308`; TLS listeners serve HTTP/1.1 and HTTP/2 by ALPN and optionally HTTP/3 on the same port number,
+  advertised with `Alt-Svc`. Sites (`app.site({"example.com", "*.example.org"})`) have their own routes, static
+  mounts, reverse proxies and certificates: requests are routed by `Host` or `:authority`, certificates are chosen
+  by SNI, and a request the connection's certificate does not cover is answered `421`. `run()` serves on worker
+  threads, stops gracefully on `SIGINT` and `SIGTERM` (console events on Windows) with a bounded drain, and reloads
+  certificate files on `SIGHUP` without a restart, keeping the old certificates when a reload fails; `serve()` is
+  the embeddable task, and `stop()` and `reload_certificates()` work from any thread. Misconfiguration throws
+  `std::invalid_argument` before anything is bound. The beta.3 `http::app` is `http1::app`, which stays the
+  HTTP/1-only application; see the [migration guide](docs/migration/0.6-to-1.0.md#http-namespaces). Example:
+  `examples/multi_site_server.cpp`; guide: [run a multi-protocol server](docs/guides/multi-protocol-server.md).
 - The HTTP/1 server sends the reason phrases of 303, 307 and 308.
 - Freeze the WebSocket API: a message holds a `std::string` (text) or a `std::vector<std::byte>` (binary) in
   `payload`, and `send_binary`, `ping` and `pong` take bytes. The WebSocket over HTTP/2 and HTTP/3 is one type,

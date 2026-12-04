@@ -1,4 +1,4 @@
-<!-- source-hash: beb871df6b6b -->
+<!-- source-hash: 58c631a36d0b -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -14,6 +14,10 @@
 `<pace/http1.hpp>` 只声明 `mount` 和 `proxy` 的选项类型而不定义它们：要传入选项，请包含 `<pace/gateway.hpp>`。
 
 `app` 只是 [`router`](../http/router.zh.md)、[`static_files`、`reverse_proxy`](../gateway/README.zh.md) 和 HTTP/1 [`serve`](server.zh.md) 之上的薄层。它不安装信号处理器，不会自行启动后台线程，也没有中间件、路径参数或 URL 解码。
+
+**`http1::app` 还是 `http::app`。** [`http::app`](../http/app.zh.md) 是多协议服务器：多个明文与 TLS 监听器，支持 HTTP/1.1、HTTP/2 和
+HTTP/3，各站点有自己的证书，收到信号时优雅停止，并可重新加载证书。它的站点具有同样的 `route`、`get`、`post`、`mount` 和
+`proxy` 成员，路由可以原样在两者之间迁移。`http1::app` 仍是只支持 HTTP/1 的小型应用。
 
 ## 概要
 

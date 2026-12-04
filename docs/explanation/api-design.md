@@ -124,7 +124,7 @@ Each module has one namespace, named after it, and a name means the same thing i
 |---|---|---|
 | `pace` | The runtime and the names every module shares | `<pace/runtime.hpp>`, `pace.runtime` |
 | `pace::tcp`, `pace::udp`, `pace::tls`, `pace::quic`, `pace::dns`, `pace::proxy`, `pace::websocket`, … | One protocol each | `<pace/net.hpp>`, `<pace/tls.hpp>`, … |
-| `pace::http` | What every HTTP version shares: messages, headers, handlers, the router, and the unified client with its URL calls `http::get`, `post`, `fetch` and their `async_` forms | `<pace/http.hpp>` (`pace.http`), `<pace/http_client.hpp>` (`pace.http_client`) |
+| `pace::http` | What every HTTP version shares: messages, headers, handlers, the router, the unified client with its URL calls `http::get`, `post`, `fetch` and their `async_` forms, and the multi-protocol server `http::app` | `<pace/http.hpp>` (`pace.http`), `<pace/http_client.hpp>` (`pace.http_client`), `<pace/http/app.hpp>` (`pace.gateway`) |
 | `pace::http1`, `pace::http2`, `pace::http3` | One HTTP version each: its `limits`, client and server options, connections, `serve` and `serve_connection`, and URL calls that take that version's limits | `<pace/http1.hpp>`, `<pace/http2.hpp>`, `<pace/http3.hpp>` |
 | `pace::gateway` | The gateway services: `static_files`, `reverse_proxy`, `response_cache` and the shared listener `serve_gateway` | `<pace/gateway.hpp>`, `pace.gateway` |
 
@@ -132,7 +132,10 @@ Each module has one namespace, named after it, and a name means the same thing i
 `pool_options{}.version` (HTTP/1.1 when it is built, offering HTTP/2 on `https://` when that is built too, else
 HTTP/2, else HTTP/3) and takes no protocol limits. `http1::get(url, wait, limits, options)` and its HTTP/2 and
 HTTP/3 counterparts choose the version explicitly. `http1::app` is the small HTTP/1 application; its `mount` and
-`proxy` mount `gateway::static_files` and `gateway::reverse_proxy`.
+`proxy` mount `gateway::static_files` and `gateway::reverse_proxy`. `http::app` serves every HTTP version the build
+has, from one configuration, so it is in `pace::http`; it is declared in `<pace/http/app.hpp>` and exported by
+`pace.gateway`, the module whose library implements it, and its TLS, HTTP/2 and HTTP/3 parts are absent from builds
+without those modules.
 
 Implementation support that a header has to declare lives in a `detail` namespace of its module (`pace::detail`,
 `pace::http::detail`, …); see [Compatibility](#compatibility).

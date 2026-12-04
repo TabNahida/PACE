@@ -1,0 +1,361 @@
+<!-- source-hash: a74c0b08ce1d -->
+# 多协议服务器
+
+[English](app.md) · [HTTP](README.zh.md)
+
+## 概述
+
+`http::app` 是一个用 C++ 配置的 nginx 风格服务器：若干 TCP 监听器提供 HTTP/1.1 与 HTTP/2，并可在 TLS 监听器的端口号上
+提供 HTTP/3；请求按 `Host` 字段或 `:authority` 分发到各虚拟主机（站点），TLS 证书按 SNI 选择，收到 `SIGHUP` 时重新加载。
+`run` 在工作线程上提供服务，收到 `SIGINT` 和 `SIGTERM` 时优雅停止；`serve` 是同一个服务器，作为 task 运行在你自己运行的
+上下文上。
+
+| 头文件 | 包 config |
+|:--|:--|
+| `<pace/http/app.hpp>`，由 `<pace/gateway.hpp>` 包含 | `http1`（默认开启）；TLS、HTTP/2 和 HTTP/3 部分分别需要 `tls`、`http2`、`http3` |
+
+这些名字位于命名空间 `pace::http`，由命名模块 `pace.gateway` 导出。应用建立在网关监听器（[`serve_gateway`](../gateway/README.zh.md#共用-tcp-监听器)）、
+HTTP/1、HTTP/2 与 HTTP/3 服务器及其 `server_options`、[路由器](router.zh.md)和[网关服务](../gateway/README.zh.md)之上，
+自己不实现任何协议。它没有配置文件格式。
+
+构建中没有的功能在编译期就不出现在 API 中：没有 TLS 时没有 `listen_tls`、`tls_listen_options`、`certificate`、
+`reload_certificates` 和 `run_options::on_reload`；没有 HTTP/2 时没有 `http2` 字段，监听器只提供 HTTP/1.1；没有 HTTP/3
+时没有 `http3_listen_options` 和 `tls_listen_options::http3`。剩下的部分在每种构建中含义都相同。
+
+### `http1::app` 与 `http::app`
+
+| | [`http1::app`](../http1/app.zh.md) | `http::app` |
+|:--|:--|:--|
+| 协议 | HTTP/1.1 | HTTP/1.1、h2c、TLS 上的 HTTP/1.1 与 HTTP/2、HTTP/3 |
+| 监听器 | 一个端点 | 任意多个：明文、TLS 或重定向 |
+| 虚拟主机 | 通过 `router::host` | 站点，各有自己的路由和证书 |
+| 信号 | 无 | `SIGINT`/`SIGTERM` 时优雅停止，`SIGHUP` 时重新加载证书 |
+| 在代码中停止 | 停止你自己的上下文 | `stop()` |
+
+两者有相同的 `route`、`get`、`post`、`mount` 和 `proxy` 成员，路由可以原样在两者之间迁移。`http1::app` 仍是小型的
+HTTP/1 专用应用；`http::app` 并不取代它。
+
+## 概要
+
+```cpp
+#include <pace/gateway.hpp>
+
+int main()
+{
+    pace::http::app app;
+    app.get("/", [] { return pace::http::text("default site\n"); });
+    app.site({"example.com", "www.example.com"})
+        .get("/", [] { return pace::http::text("example.com\n"); })
+        .mount("/assets", "./public");
+    app.site({"*.api.example.com"}).proxy("/", "http://127.0.0.1:9000");
+    app.listen({"127.0.0.1", 8080});
+    app.run(); // until SIGINT or SIGTERM
+}
+```
+
+带 TLS、HTTP/3 和重定向（需要包含 TLS 与 HTTP/3 的构建）：
+
+```cpp
+pace::http::app app;
+app.certificate("default.pem", "default-key.pem");
+app.site({"example.com"}).certificate("example.pem", "example-key.pem").get("/", handler);
+app.listen({"0.0.0.0", 80}, {.https_redirect = pace::http::https_redirect_options{}});
+app.listen_tls({"0.0.0.0", 443}, {.http3 = pace::http::http3_listen_options{}});
+app.run({.workers = 4});
+```
+
+## 类型
+
+### `app`
+
+```cpp
+class app
+{
+public:
+    app();
+    app(app&&) noexcept;
+    app& operator=(app&&) noexcept;
+
+    // The default site
+    template <class Function> app& route(std::string method, std::string path, Function&& function);
+    template <class Function> app& get(std::string path, Function&& function);
+    template <class Function> app& post(std::string path, Function&& function);
+    app& mount(std::string prefix, std::filesystem::path directory);
+    app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams);   // and the five other proxy overloads
+    app& certificate(std::filesystem::path chain, std::filesystem::path key);           // TLS builds
+    app& certificate(std::shared_ptr<const crypto::credentials> identity);              // TLS builds
+    [[nodiscard]] http::site& default_site() noexcept;
+
+    http::site& site(std::vector<std::string> names);
+    app& listen(tcp::endpoint endpoint, listen_options options = {});
+    app& listen_tls(tcp::endpoint endpoint, tls_listen_options options = {});           // TLS builds
+
+    void run(run_options options = {}) const;
+    [[nodiscard]] task<void> serve(serve_options options = {}) const;
+    void stop();
+    void reload_certificates();                                                         // TLS builds
+};
+```
+
+**配置。** 直接设置在应用上的路由、挂载、代理和证书属于默认站点；这些成员的行为与 [`site`](#site) 上的相同，并返回
+`*this`。`site(names)` 添加一个站点并返回它，该引用在应用存活期间一直有效。`listen` 和 `listen_tls` 添加监听器，一个应用
+可以有任意多个。请在开始服务前于同一个线程上完成配置：配置不做同步，正在运行的服务器保留它启动时的配置。
+
+**服务。**
+
+| 成员 | 作用 |
+|:--|:--|
+| `run(options)` | 校验配置、加载证书，在 `options.workers` 个新上下文上绑定所有监听器（调用线程运行第一个），一直服务到优雅停止完成。处理信号（见[生命周期](#生命周期)） |
+| `serve(options)` | 返回前校验配置并加载证书，然后返回一个 task：它开始时在当前上下文上绑定所有监听器，一直服务到优雅停止完成。不安装信号处理器。该 task 不借用应用。取消它会立即关闭所有连接 |
+| `stop()` | 对这个应用正在进行的每个 `run` 和 `serve` 发起优雅停止，并立即返回。在没有任何 `run` 或 `serve` 进行时请求的停止，会让下一个在绑定完监听器后立即停止 |
+| `reload_certificates()` | 为每个正在进行的 `run` 和 `serve` 重新读取所有以文件形式给出的证书；见[证书](#证书) |
+
+`stop` 和 `reload_certificates` 是线程安全的，其他成员不是。被移出的应用只能被销毁或被赋值；此时 `stop` 与
+`reload_certificates` 什么也不做。
+
+### `site`
+
+```cpp
+class site
+{
+public:
+    template <class Function> site& route(std::string method, std::string path, Function&& function);
+    template <class Function> site& get(std::string path, Function&& function);
+    template <class Function> site& post(std::string path, Function&& function);
+    site& mount(std::string prefix, std::filesystem::path directory);
+    site& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
+    site& proxy(std::string prefix, std::vector<std::string> upstreams);
+    site& proxy(std::string prefix, std::vector<std::string> upstreams, gateway::reverse_proxy_options options);
+    site& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
+    site& proxy(std::string prefix, std::initializer_list<std::string> upstreams, gateway::reverse_proxy_options options);
+    site& proxy(std::string prefix, std::string upstream);
+    site& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
+    site& certificate(std::filesystem::path chain, std::filesystem::path key);           // TLS builds
+    site& certificate(std::shared_ptr<const crypto::credentials> identity);              // TLS builds
+
+    [[nodiscard]] const std::vector<std::string>& names() const noexcept;
+    [[nodiscard]] router routes() const;
+};
+```
+
+站点由 `app::site` 创建并归应用所有；它不能复制，也不能单独创建。
+
+| 成员 | 作用 |
+|:--|:--|
+| `route`、`get`、`post` | 在站点的路由上调用 `router::add`：一条精确路由，处理器可以是 [`make_handler`](router.zh.md#make_handler) 接受的任何东西 |
+| `mount(prefix, directory, options)` | 在 `prefix` 下挂载一个 [`static_files`](../gateway/README.zh.md#static_files) 服务 |
+| `proxy(prefix, upstreams, options)` | 在 `prefix` 下挂载一个指向一个或多个上游基础 URL 的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy) |
+| `certificate(chain, key)` | 站点的 TLS 证书：PEM 证书链（叶证书在前）及其未加密的 PEM 私钥，开始服务时读取，每次重新加载时再读取 |
+| `certificate(identity)` | 站点的 TLS 证书，已经加载好；重新加载时保留它 |
+| `names()` | 规范化后的主机名；默认站点为空 |
+| `routes()` | 路由的副本 |
+
+这些配置成员就是 [`http1::app`](../http1/app.zh.md) 的成员，遵循同样的匹配规则。
+
+### `listen_options`
+
+```cpp
+struct listen_options
+{
+    pace::tcp::listen_options tcp{};
+    std::chrono::milliseconds accept_timeout{5000};
+    pace::http1::server_options http1{};
+    pace::http2::server_options http2{};                     // HTTP/2 builds
+    std::optional<https_redirect_options> https_redirect{};
+};
+```
+
+明文监听器：HTTP/1.1，在构建了 HTTP/2 时还在同一端口上提供先验知识方式的 HTTP/2（h2c）。
+
+| 字段 | 含义 |
+|:--|:--|
+| `tcp` | 套接字设置（[`tcp::listen_options`](../net/tcp.zh.md)）：backlog、仅 IPv6、套接字选项、受信任的 PROXY 协议。运行多个工作线程时，应用自己设置 `reuse_port` |
+| `accept_timeout` | 从接受连接，经过协议识别，到收到第一个请求头的时间；必须为正 |
+| `http1`、`http2` | 各服务器的限制和超时（[HTTP/1](../http1/server.zh.md#server_options)、[HTTP/2](../http2/README.zh.md)） |
+| `https_redirect` | 设置后，每个请求都以重定向到 https 作答，而不是提供服务 |
+
+### `https_redirect_options`
+
+```cpp
+struct https_redirect_options
+{
+    std::uint16_t port = 443;
+};
+```
+
+重定向监听器对每个请求（无论方法）都回答 `308 Permanent Redirect` 和 `Location: https://<host>[:port]<target>`：
+去掉端口的请求主机（IPv6 地址带方括号），`port`（443 时省略），以及请求目标。没有有效 `Host` 的请求得到 400。`port`
+不能为零。
+
+### `tls_listen_options`
+
+```cpp
+struct tls_listen_options
+{
+    pace::tcp::listen_options tcp{};
+    std::chrono::milliseconds accept_timeout{5000};
+    pace::http1::server_options http1{};
+    pace::http2::server_options http2{};                     // HTTP/2 builds
+    pace::tls::config tls{};
+    std::optional<http3_listen_options> http3{};             // HTTP/3 builds
+};
+```
+
+TLS 监听器：HTTP/1.1，在构建了 HTTP/2 时还有 HTTP/2，由 ALPN（`h2`、`http/1.1`）选择。仅限 TLS 构建。
+
+| 字段 | 含义 |
+|:--|:--|
+| `tcp`、`accept_timeout`、`http1`、`http2` | 与 `listen_options` 相同；`accept_timeout` 还约束 TLS 握手 |
+| `tls` | 所有站点共用的 TLS 设置：版本、密钥交换组、密码套件、会话票据、客户端认证、ECH 密钥、密钥日志。证书和 ALPN 由应用选择，因此 `identity`、`select_identity`、`server_names` 和 `alpn` 必须为空，`missing_sni` 和 `unknown_sni` 必须为 `use_default`。会被复制 |
+| `http3` | 设置后，还在与 TCP 端口号相同的 UDP 端口上通过 QUIC 提供 HTTP/3 |
+
+### `http3_listen_options`
+
+```cpp
+struct http3_listen_options
+{
+    pace::http3::server_options server{};
+    pace::quic::transport_options transport{};
+    std::optional<std::chrono::seconds> alt_svc_max_age = std::chrono::hours(24);
+};
+```
+
+仅限 HTTP/3 构建。
+
+| 字段 | 含义 |
+|:--|:--|
+| `server` | HTTP/3 的限制和超时（[HTTP/3](../http3/README.zh.md)） |
+| `transport` | 监听器的 QUIC 设置（[QUIC](../quic/README.zh.md)） |
+| `alt_svc_max_age` | TCP 监听器在其 HTTP/1 与 HTTP/2 响应上添加 `Alt-Svc: h3=":<port>"; ma=<seconds>`（处理器自己设置了 `Alt-Svc` 时除外），让客户端发现 HTTP/3。为空：不添加 `Alt-Svc`。不能为负 |
+
+HTTP/3 响应不带 `Alt-Svc`。端口为 0 时，应用选一个空闲 TCP 端口，并在相同端口号上绑定 UDP。
+
+### `run_options`
+
+```cpp
+struct run_options
+{
+    std::size_t workers = 1;
+    std::optional<std::chrono::milliseconds> drain_timeout = std::chrono::seconds(30);
+    std::function<void(std::span<const tcp::endpoint>)> on_listening{};
+    std::function<void(std::exception_ptr)> on_reload{};      // TLS builds
+};
+```
+
+| 字段 | 含义 |
+|:--|:--|
+| `workers` | 工作线程数，每个线程有自己的 `io_context` 和自己的 TCP 监听器；不能为零 |
+| `drain_timeout` | 请求停止之后，正在处理的请求最多还能占用多久，之后关闭剩余的连接。为空：一直等它们完成。设置的值必须为正 |
+| `on_listening` | 绑定完成后、开始服务前调用一次，参数是按 `listen` 顺序排列的已绑定端点（端口 0 已解析）。在其中发起的连接会在监听队列中等待 |
+| `on_reload` | 每次由 `SIGHUP` 触发的重新加载结束后，在第一个工作线程上调用：成功时参数为空指针，否则为错误。它不能阻塞；它抛出的异常会被忽略 |
+
+### `serve_options`
+
+```cpp
+struct serve_options
+{
+    std::optional<std::chrono::milliseconds> drain_timeout = std::chrono::seconds(30);
+    std::function<void(std::span<const tcp::endpoint>)> on_listening{};
+};
+```
+
+与 `run_options` 中的同名字段相同，用于 `serve`。
+
+## 虚拟主机
+
+**名字。** 站点有一个或多个名字：精确的 DNS 名（`example.com`）、通配符（`*.example.com`，匹配 `.example.com` 前面的
+一个或多个标签，但不匹配 `example.com` 本身）以及 IP 地址。匹配时不区分大小写，忽略末尾的点和端口；名字中不能带端口。
+两个站点使用同一个名字是错误。精确名字优先于通配符，较长的通配符优先。
+
+**路由。** 请求交给声明了它 `Host` 字段（HTTP/1）或 `:authority`（HTTP/2、HTTP/3）中名字的站点。没有站点声明其主机，
+或者没有主机的请求，交给默认站点，也就是直接设置在应用上的路由。经典 `CONNECT` 给出的是被代理的目标，而不是本服务器，
+因此它的站点按 TLS SNI 选择（明文监听器上为默认站点）。无效的主机得到 400。
+
+**证书。** 在 TLS 监听器上（TCP 或 QUIC），证书按 SNI 以同样的名字规则选择：声明该 SNI 名字的站点的证书。没有证书的站点、
+没有站点声明的名字以及不带 SNI 的握手，都使用默认站点的证书；默认站点也没有证书时，这些握手失败。TLS 监听器要求至少有
+一个站点有证书。
+
+**错误投递的请求。** TLS 客户端可能在为一个主机建立的连接上发送另一个主机的请求（HTTP/2 的连接复用就会这样）。应用按主机
+路由，并在连接协商的证书不服务于该主机所属站点时回答 `421 Misdirected Request`：如果该站点使用这张证书（它自己的，或在它
+没有证书时使用的默认证书），或者这张证书对该主机名有效，就提供服务；否则回答 421，客户端会在持有正确证书的连接上重试。
+HTTP/1 在 421 之后关闭连接。明文监听器从不回答 421。
+
+## 生命周期
+
+**绑定。** `run` 和 `serve` 先校验整个配置并加载证书文件，然后绑定所有监听器，全部绑定后调用一次 `on_listening`。校验或
+加载失败时什么也不会绑定。
+
+**优雅停止。** `SIGINT`、`SIGTERM`（在 `run` 中）和 `stop()` 发起优雅停止：所有 TCP 监听器关闭，新的连接被拒绝；HTTP/2 与
+HTTP/3 连接收到 GOAWAY 并完成已打开的流；保持连接（keep-alive）且正在等待下一个请求的 HTTP/1 连接被关闭，正在处理的
+请求以 `Connection: close` 作答；停止期间到达的 HTTP/3 连接立即收到 GOAWAY。停止前刚被接受的连接仍会在 `accept_timeout`
+内得到第一个请求的回答。所有连接结束后，`run` 或 `serve` 返回。已升级的连接和隧道（WebSocket、`CONNECT`）不会因停止本身
+而中断。经过 `drain_timeout` 后，剩余的连接被关闭。第二个 `SIGINT` 或 `SIGTERM` 会立即关闭它们。
+
+**重新加载。** 在 `run` 中，`SIGHUP` 重新加载证书，并把结果报告给 `on_reload`。
+
+**Windows。** `run` 在 Ctrl+C、Ctrl+Break、关闭控制台、注销和关机时优雅停止（即 [`process_signal`](../runtime/handles-and-signals.zh.md)
+背后的控制台控制事件）。Windows 没有 `SIGHUP`：调用 `reload_certificates()`，或用
+`pace::deliver_signal(pace::process_signal::hangup)` 触达 `run` 的处理器。服务控制处理器调用 `stop()`。
+
+## 证书
+
+以文件形式给出的证书在开始服务时读取，每次重新加载时再读取；以已加载的 `crypto::credentials` 给出的证书保持不变。重新加载
+在改变任何东西之前先加载所有文件：成功后，每个工作线程和监听器上新的 TLS 与 QUIC 握手都使用新证书，已建立的连接保留原来的
+证书。只要有一个文件无法加载，所有站点都保留之前的证书，错误被报告出来：`reload_certificates()` 抛出它，`SIGHUP` 之后
+则传给 `on_reload`。启用 HTTP/3 时，每张证书都必须能签署 TLS 1.3 握手（ECDSA、RSA-PSS 或 Ed25519 密钥），开始服务时和
+每次重新加载时都会检查。
+
+## 工作线程与 HTTP/3
+
+`workers` 大于一时，每个工作线程为每个 TCP 监听器以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定自己的套接字，
+由内核把连接分散到它们上面；没有 `SO_REUSEPORT` 的系统（Windows）上，多个工作线程的 `run` 会抛出异常。HTTP/3 只在第一个
+工作线程上运行：一个 UDP 套接字，因此即使客户端地址改变（NAT 重新绑定、连接迁移），QUIC 连接的每个数据报也都会到达拥有该
+连接的工作线程。把一个 UDP 端口分散到多个工作线程需要按连接 ID 路由，而内核的四元组哈希做不到这一点。
+
+## 错误
+
+| 情形 | 异常 |
+|:--|:--|
+| `site` 没有名字、名字无效、名字带端口或名字已属于另一个站点 | `site` 抛出 `std::invalid_argument` |
+| `certificate` 的路径为空或身份为空指针 | `certificate` 抛出 `std::invalid_argument` |
+| 没有监听器；工作线程数为零；排空超时、接受超时或服务器超时不为正；重定向端口为 0；`alt_svc_max_age` 为负 | `run` 或 `serve` 在绑定之前抛出 `std::invalid_argument` |
+| TLS 监听器没有任何证书；`tls_listen_options::tls` 设置了身份、`select_identity`、`server_names`、ALPN 或 SNI 策略 | `run` 或 `serve` 在绑定之前抛出 `std::invalid_argument` |
+| 证书文件无法读取 | 绑定之前抛出带操作系统错误码的 `std::system_error` |
+| 无效的 PEM、不匹配的私钥、HTTP/3 无法使用的证书 | 绑定之前抛出 `std::invalid_argument` |
+| 在已经运行 PACE 上下文的线程上调用 `run` | `std::logic_error` |
+| 绑定失败；多个工作线程但缺少 `SO_REUSEPORT` | `run` 或 `serve` 的 task 抛出 `std::system_error` |
+| 重新加载失败 | 由 `reload_certificates()` 抛出，或传给 `on_reload`；之前的证书保持不变 |
+| 使某个监听器终止的错误 | 其他监听器优雅停止；随后 `run` 或 `serve` 抛出该错误 |
+
+单个请求和连接的错误由各服务器处理，不会离开 `run` 或 `serve`。
+
+## 线程与并发
+
+处理器运行在接受该连接的工作线程上；有多个工作线程时，它们会在多个线程上并发运行，因此它们共享的状态必须同步。`stop`、
+`reload_certificates` 和各回调可以在任意线程上安全使用；`on_listening` 运行在调用 `run` 的线程上（`serve` 时运行在其
+上下文上），`on_reload` 运行在第一个工作线程上。
+
+## 生命周期与所有权
+
+应用拥有它的站点。`run` 和 `serve` 对路由、监听器和证书来源做快照，因此 `serve` 的 task 不借用应用，之后修改的配置也不会
+影响正在运行的服务器。`stop` 和 `reload_certificates` 能触达由该应用启动的每个服务器。
+
+## 限制与默认值
+
+| 项目 | 默认值 |
+|:--|:--|
+| `workers` | 1 |
+| `drain_timeout` | 30 秒 |
+| `accept_timeout` | 5 秒 |
+| 服务器限制与超时 | `http1`、`http2` 和 `http3::server_options` 的默认值 |
+| HTTP/3 | 关闭；用 `tls_listen_options::http3` 开启 |
+| `alt_svc_max_age` | 开启 HTTP/3 时为 24 小时 |
+| HTTPS 重定向 | 关闭 |
+| TLS 监听器上的 ALPN | `h2`、`http/1.1`（没有 HTTP/2 时只有 `http/1.1`）；QUIC 上为 `h3` |
+
+## 另请参阅
+
+- [指南：运行多协议服务器](../../guides/multi-protocol-server.zh.md)
+- [HTTP/1 应用](../http1/app.zh.md)、[路由](router.zh.md)、[网关服务与监听器](../gateway/README.zh.md)
+- [TLS](../tls/README.zh.md)、[信号](../runtime/handles-and-signals.zh.md)

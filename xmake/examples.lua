@@ -5,6 +5,9 @@ local pace_root = path.directory(os.scriptdir())
 if has_config("examples") then
     local servers = {"echo_server"}
     if has_config("http1") then table.insert(servers, "http_server") end
+    if has_config("http1") and (has_config("tls") or has_config("quic") or has_config("http3")) then
+        table.insert(servers, "multi_site_server")
+    end
     for _, name in ipairs(servers) do
         target(name)
             set_kind("binary")

@@ -1,4 +1,4 @@
-<!-- source-hash: 97a4fd380fee -->
+<!-- source-hash: ea2c30485834 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -110,13 +110,15 @@ Datagram 的载荷也是字节。
 |---|---|---|
 | `pace` | 运行时，以及所有模块共用的名字 | `<pace/runtime.hpp>`、`pace.runtime` |
 | `pace::tcp`、`pace::udp`、`pace::tls`、`pace::quic`、`pace::dns`、`pace::proxy`、`pace::websocket` 等 | 各自一个协议 | `<pace/net.hpp>`、`<pace/tls.hpp>` 等 |
-| `pace::http` | 所有 HTTP 版本共用的部分：消息、头部、handler、路由器，以及统一客户端和它的 URL 调用 `http::get`、`post`、`fetch` 及其 `async_` 形式 | `<pace/http.hpp>`（`pace.http`）、`<pace/http_client.hpp>`（`pace.http_client`） |
+| `pace::http` | 所有 HTTP 版本共用的部分：消息、头部、handler、路由器，统一客户端和它的 URL 调用 `http::get`、`post`、`fetch` 及其 `async_` 形式，以及多协议服务器 `http::app` | `<pace/http.hpp>`（`pace.http`）、`<pace/http_client.hpp>`（`pace.http_client`）、`<pace/http/app.hpp>`（`pace.gateway`） |
 | `pace::http1`、`pace::http2`、`pace::http3` | 各自一个 HTTP 版本：它的 `limits`、客户端与服务端选项、连接、`serve` 与 `serve_connection`，以及接受该版本限制的 URL 调用 | `<pace/http1.hpp>`、`<pace/http2.hpp>`、`<pace/http3.hpp>` |
 | `pace::gateway` | 网关服务：`static_files`、`reverse_proxy`、`response_cache` 以及共用监听器 `serve_gateway` | `<pace/gateway.hpp>`、`pace.gateway` |
 
 只要构建中有统一客户端，`http::get(url)` 的声明就完全相同：它用 `pool_options{}.version` 发送一个请求（构建了
 HTTP/1.1 时用 HTTP/1.1，同时构建了 HTTP/2 时在 `https://` 上提供 HTTP/2；否则用 HTTP/2，再否则用 HTTP/3），不接受协议限制参数。
 `http1::get(url, wait, limits, options)` 以及 HTTP/2、HTTP/3 中的对应调用显式选择版本。`http1::app` 是小型 HTTP/1 应用，它的 `mount` 和 `proxy` 挂载 `gateway::static_files` 与 `gateway::reverse_proxy`。
+`http::app` 用一份配置提供构建中所有的 HTTP 版本，因此位于 `pace::http`；它声明在 `<pace/http/app.hpp>`，由实现它的库所对应的模块
+`pace.gateway` 导出，没有 TLS、HTTP/2 或 HTTP/3 模块的构建中也就没有相应的部分。
 
 头文件必须声明的实现辅助位于所属模块的 `detail` 命名空间（`pace::detail`、`pace::http::detail` 等）；见[兼容性](#兼容性)。
 

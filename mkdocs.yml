@@ -120,6 +120,7 @@ nav:
       - tutorial/16-edge-gateway.md
   - Guides:
       - guides/README.md
+      - guides/multi-protocol-server.md
       - guides/http-recipes.md
       - guides/protocol-tuning.md
       - guides/tun-devices.md
@@ -151,6 +152,7 @@ nav:
           - reference/http/README.md
           - reference/http/router.md
           - reference/http/clients.md
+          - reference/http/app.md
       - HTTP/1.1:
           - reference/http1/README.md
           - reference/http1/server.md

@@ -1,4 +1,4 @@
-<!-- source-hash: 2a595c770e45 -->
+<!-- source-hash: 86593484fba1 -->
 # HTTP 消息与处理器
 
 [English](README.md) · [参考](../README.zh.md)
@@ -26,6 +26,7 @@ HTTP 中与协议版本无关的部分：HTTP/1、HTTP/2 和 HTTP/3 共用的请
 | 本页 | 消息（`request`、`response`、`header_map`、`connection_info`、`scheme`）、`text`/`html`/`json`、`protocol_error`、`handler`、`body_reader`/`body_writer`、`request_stream`、`tunnel`、`datagram_tunnel` |
 | [路由](router.zh.md) | `make_handler`、`router`：处理器适配与精确路由 |
 | [URL 客户端](clients.zh.md) | 统一客户端：`client`、`pool_options` 以及 URL 调用 `http::get`/`post`/`fetch` 与 `async_get`/`async_post`/`async_fetch`（`<pace/http_client.hpp>`） |
+| [多协议服务器](app.zh.md) | `app`、`site` 及其选项：HTTP/1.1、HTTP/2 与 HTTP/3 监听器，虚拟主机，证书，优雅停止（`<pace/http/app.hpp>`，模块 `pace.gateway`） |
 
 ## 概要
 
