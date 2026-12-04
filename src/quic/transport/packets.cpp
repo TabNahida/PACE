@@ -159,9 +159,22 @@ bool connection_state::send_packet(
     {
         throw wire::error(0xf, "exhausted QUIC packet numbers");
     }
-    if (level == kind::application && tx_generation_count >= (1U << 22))
+    // RFC 9001, Section 6.6: AES-GCM may protect 2^23 packets with one key. Update keys from 2^21 packets on, so an
+    // acknowledgement in the current phase, which a key update requires, has 2^21 packets to arrive. A peer that
+    // never acknowledges one gets the connection closed with AEAD_LIMIT_REACHED at 2^22, before the limit is at
+    // risk; the close itself is the only packet sent after that.
+    if (level == kind::application && !closing)
     {
-        change_keys();
+        constexpr std::uint64_t update_after = std::uint64_t{1} << 21;
+        constexpr std::uint64_t packet_limit = std::uint64_t{1} << 22;
+        if (tx_generation_count >= update_after && confirmed && phase_acked)
+        {
+            change_keys();
+        }
+        if (tx_generation_count >= packet_limit)
+        {
+            throw wire::error(0xf, "QUIC AEAD confidentiality limit reached");
+        }
     }
     // Once a fresh non-probing packet announces a move, even HANDSHAKE_DONE
     // and ACKs must reach the new address. Charge them to that path's credit.

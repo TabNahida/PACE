@@ -5162,4 +5162,42 @@ TEST_CASE("native frame decoder reports retire_prior_to above the sequence numbe
         }
     }
 }
+
+TEST_CASE("native endpoint updates keys before the AEAD limit and closes with AEAD_LIMIT_REACHED at it")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = true;
+    // Halfway to the limit, without an acknowledgement in this phase, sending simply goes on.
+    c.tx_generation_count = std::uint64_t{1} << 21;
+    CHECK(c.send_packet<false>(kind::application, control({1})));
+    // Once one arrives, the key update starts: this harness has no TLS secrets, so reaching for them throws.
+    c.phase_acked = true;
+    CHECK_THROWS_WITH_AS(
+        (void)c.send_packet<false>(kind::application, control({1})),
+        "QUIC TLS handshake has not started",
+        std::logic_error
+    );
+    // At the limit, a peer that never acknowledged the phase gets AEAD_LIMIT_REACHED, not an internal error.
+    c.phase_acked = false;
+    c.tx_generation_count = std::uint64_t{1} << 22;
+    try
+    {
+        (void)c.send_packet<false>(kind::application, control({1}));
+        FAIL("sent past the AEAD limit");
+    }
+    catch (const quic::wire::error& e)
+    {
+        CHECK(e.code == 0xf);
+    }
+    c.tls.emplace(pace::tls::handshake13::client({}, "localhost"));
+    const auto packets = c.traffic.packets_sent;
+    c.fail(std::make_exception_ptr(quic::wire::error(0xf, "QUIC AEAD confidentiality limit reached")));
+    CHECK_FALSE(c.open);
+    CHECK(error_code(c.failure) == 0xf);
+    // The CONNECTION_CLOSE itself still went out.
+    CHECK(c.traffic.packets_sent == packets + 1);
+}
 } // namespace
