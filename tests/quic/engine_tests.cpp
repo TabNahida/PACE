@@ -317,6 +317,13 @@ struct settings
         client.trust =
             pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
     }
+
+    // Writes both ends' traces to QLOGDIR when it is set; tests/quic/check_qlog.py validates them.
+    void trace_to_qlogdir()
+    {
+        server_transport.qlog = quic::trace::qlog{};
+        client_transport.qlog = quic::trace::qlog{};
+    }
 };
 
 struct framing_counts
@@ -3041,6 +3048,7 @@ TEST_CASE("path policy advertises an additional path as backup and retires a sil
 TEST_CASE("native multipath isolates MTU discovery and ECN feedback across paths")
 {
     settings config;
+    config.trace_to_qlogdir();
     config.client_transport.initial_max_path_id = 1;
     config.server_transport.initial_max_path_id = 1;
     config.server_transport.max_datagram_frame_size = 4096;
@@ -3257,6 +3265,7 @@ TEST_CASE("native primary backup delivers in-flight streams after the primary go
         socket_error = true;
     }
     settings config;
+    config.trace_to_qlogdir();
     config.client_transport.initial_max_path_id = 1;
     config.server_transport.initial_max_path_id = 1;
     network_log::clear(false);
@@ -3330,6 +3339,7 @@ TEST_CASE("native primary backup delivers in-flight streams after the primary go
 TEST_CASE("native min RTT schedules application data on the peer's available path")
 {
     settings config;
+    config.trace_to_qlogdir();
     config.client_transport.initial_max_path_id = 1;
     config.server_transport.initial_max_path_id = 1;
     network_log::clear(false);
@@ -3361,6 +3371,7 @@ TEST_CASE("native min RTT schedules application data on the peer's available pat
 TEST_CASE("native multipath establishes distinct and shared tuples and abandons a silent path")
 {
     settings config;
+    config.trace_to_qlogdir();
     config.client_transport.initial_max_path_id = 4;
     config.server_transport.initial_max_path_id = 3;
     network_log::clear(false);
