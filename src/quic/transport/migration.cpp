@@ -295,7 +295,7 @@ void connection_state::retire_peer_id(std::uint64_t id)
     }
     if (open)
     {
-        enqueue(kind::application, control({0x19, id}));
+        retire_peer_cid(0, id, false);
     }
     owner->reset_routes.erase(it->second.reset_index);
     peer_ids.erase(it);

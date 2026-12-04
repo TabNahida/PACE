@@ -399,6 +399,7 @@ struct multipath_route
     packet_space packets;
     std::map<std::uint64_t, peer_cid> peer_ids;
     std::map<std::uint64_t, issued_path_cid> local_ids;
+    std::map<std::uint64_t, item> peer_retirements;
     std::uint64_t next_id{}, retire_before{};
     bool requested_peer_cid{};
     bool abandoned{};
@@ -645,6 +646,17 @@ struct connection_state
     }
 
     void retire_peer_id(std::uint64_t);
+    // RETIRE_CONNECTION_ID (or PATH_RETIRE_CONNECTION_ID) frames for peer CIDs that await acknowledgement, by
+    // sequence number, on path zero; each multipath_route keeps its own. A sequence number is retired once while its
+    // frame is outstanding (RFC 9000, Section 19.15), and when a peer makes more than
+    // max_unacknowledged_retirements of them outstanding on one path the connection closes with
+    // CONNECTION_ID_LIMIT_ERROR (RFC 9000, Section 5.1.2). 32 is eight complete replacements of the four CIDs this
+    // endpoint accepts (active_connection_id_limit 4): a peer that rotates CIDs every round trip leaves a handful
+    // unacknowledged, while one that withholds ACKs or replays stale NEW_CONNECTION_ID frames reaches it quickly.
+    std::map<std::uint64_t, item> peer_retirements;
+    static constexpr std::size_t max_unacknowledged_retirements = 32;
+    // `from_peer` applies the limit to retirements a peer's frames force; local ones stay unlimited.
+    void retire_peer_cid(std::uint32_t path_id, std::uint64_t sequence, bool from_peer);
     std::unique_ptr<qlog_trace> log;
     pace::detail::reactor_signal events;
     udp::endpoint peer;

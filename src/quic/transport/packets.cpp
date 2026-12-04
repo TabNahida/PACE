@@ -1197,7 +1197,7 @@ void connection_state::handle(kind level, const wire::frame& f)
             retire_before = std::max(retire_before, f.value);
             if (f.id < retire_before || (f.id <= used_peer_id && !peer_ids.contains(f.id)))
             {
-                enqueue(kind::application, control({0x19, f.id}));
+                retire_peer_cid(0, f.id, true);
                 break;
             }
             auto [it, inserted] = peer_ids.try_emplace(
@@ -1231,7 +1231,7 @@ void connection_state::handle(kind level, const wire::frame& f)
             }
             while (!peer_ids.empty() && peer_ids.begin()->first < retire_before)
             {
-                enqueue(kind::application, control({0x19, peer_ids.begin()->first}));
+                retire_peer_cid(0, peer_ids.begin()->first, true);
                 owner->reset_routes.erase(peer_ids.begin()->second.reset_index);
                 peer_ids.erase(peer_ids.begin());
             }
@@ -1328,6 +1328,22 @@ void connection_state::issue_id()
     id_announcements.emplace(next_id++, enqueue(kind::application, std::move(data)));
 }
 
+void connection_state::retire_peer_cid(std::uint32_t path_id, std::uint64_t sequence, bool from_peer)
+{
+    auto& retiring = path_id ? paths.at(path_id).peer_retirements : peer_retirements;
+    std::erase_if(retiring, [](const auto& entry) { return entry.second->done; });
+    if (retiring.contains(sequence))
+    {
+        return;
+    }
+    if (from_peer && retiring.size() >= max_unacknowledged_retirements)
+    {
+        throw wire::error(9, "too many unacknowledged QUIC CID retirements");
+    }
+    auto frame = path_id ? control({wire::path_retire_cid, path_id, sequence}) : control({0x19, sequence});
+    retiring.emplace(sequence, enqueue(kind::application, std::move(frame)));
+}
+
 void connection_state::rotate()
 {
     check();
@@ -1340,7 +1356,7 @@ void connection_state::rotate()
     {
         throw std::logic_error("peer has no spare QUIC connection ID");
     }
-    enqueue(kind::application, control({0x19, current_id}));
+    retire_peer_cid(0, current_id, false);
     owner->reset_routes.erase(peer_ids.at(current_id).reset_index);
     retire_before = it->first;
     peer_ids.erase(current_id);

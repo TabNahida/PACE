@@ -396,7 +396,7 @@ void connection_state::multipath_control(const wire::frame& f)
     p.retire_before = std::max(p.retire_before, f.value);
     if (f.id < p.retire_before)
     {
-        enqueue(kind::application, control({wire::path_retire_cid, id, f.id}));
+        retire_peer_cid(id, f.id, true);
         return;
     }
     auto [it, added] = p.peer_ids.try_emplace(f.id);
@@ -425,7 +425,7 @@ void connection_state::multipath_control(const wire::frame& f)
     {
         auto old = p.peer_ids.extract(p.peer_ids.begin());
         owner->reset_routes.erase(old.mapped().reset_index);
-        enqueue(kind::application, control({wire::path_retire_cid, id, old.key()}));
+        retire_peer_cid(id, old.key(), true);
     }
     if (p.peer_ids.size() > local.cid_limit)
     {

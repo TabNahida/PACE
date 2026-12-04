@@ -4608,4 +4608,100 @@ TEST_CASE("native multipath endpoint rejects retirement of a path CID it has not
     CHECK(c.paths.at(1).local_ids.size() == 1);
     CHECK(c.paths.at(1).local_ids.begin()->first == 1);
 }
+
+buffer new_connection_id(std::uint64_t sequence, std::uint64_t retire_prior_to, std::byte fill)
+{
+    auto frame = quic::detail::control({0x18, sequence, retire_prior_to});
+    quic::wire::integer(frame, 1, 8);
+    quic::wire::append(frame, buffer(8, fill));
+    quic::wire::append(frame, buffer(16, fill));
+    return frame;
+}
+
+std::size_t queued_retirements(const quic::detail::connection_state& c, std::uint64_t sequence)
+{
+    const auto frame = quic::detail::control({0x19, sequence});
+    return static_cast<std::size_t>(std::ranges::count_if(
+        c.spaces[2].pending,
+        [&](const auto& content) { return !content->done && content->data == frame; }
+    ));
+}
+
+TEST_CASE("native endpoint retires a stale peer CID once however often it arrives")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    c.peer_ids[0] = {c.destination, buffer(16, std::byte{0x77}), {}};
+    peer.deliver(new_connection_id(10, 10, std::byte{0x21}));
+    REQUIRE(c.open);
+    // Each stale NEW_CONNECTION_ID frame queued another RETIRE_CONNECTION_ID(1), without bound.
+    for (unsigned packet = 0; packet < 100; ++packet)
+    {
+        buffer payload;
+        while (payload.size() < 1150)
+        {
+            quic::wire::append(payload, new_connection_id(1, 0, std::byte{0x33}));
+        }
+        peer.deliver(payload);
+        REQUIRE(c.open);
+    }
+    CHECK(queued_retirements(c, 1) == 1);
+    CHECK(queued_retirements(c, 0) == 1);
+}
+
+TEST_CASE("native endpoint closes when a peer leaves too many CID retirements unacknowledged")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    c.peer_ids[0] = {c.destination, buffer(16, std::byte{0x77}), {}};
+    peer.deliver(new_connection_id(1000, 1000, std::byte{0x21}));
+    // Sequence 0 is now retired; every distinct stale sequence number needs a retirement of its own.
+    buffer payload;
+    for (std::uint64_t sequence = 1; sequence < connection_state::max_unacknowledged_retirements; ++sequence)
+    {
+        quic::wire::append(payload, new_connection_id(sequence, 0, std::byte{0x33}));
+    }
+    peer.deliver(payload);
+    REQUIRE(c.open);
+    CHECK(c.peer_retirements.size() == connection_state::max_unacknowledged_retirements);
+    // Acknowledged retirements no longer count.
+    c.settle(c.peer_retirements.begin()->second);
+    peer.deliver(new_connection_id(500, 0, std::byte{0x33}));
+    REQUIRE(c.open);
+    peer.deliver(new_connection_id(501, 0, std::byte{0x33}));
+    CHECK_FALSE(c.open);
+    CHECK(error_code(c.failure) == 9);
+}
+
+TEST_CASE("native multipath endpoint retires a stale path CID once")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& p = c.paths[1];
+    p.peer_ids[5] = {buffer(8, std::byte{0x44}), buffer(16, std::byte{0x44}), {}};
+    p.retire_before = 5;
+    const buffer cid(8, std::byte{0x33}), token(16, std::byte{0x33});
+    quic::wire::frame stale{};
+    stale.type = quic::wire::path_new_cid;
+    stale.path_id = 1;
+    stale.id = 1;
+    stale.data = cid;
+    stale.token = token;
+    for (unsigned i = 0; i < 100; ++i)
+    {
+        c.multipath_control(stale);
+    }
+    const auto retire = control({quic::wire::path_retire_cid, 1, 1});
+    CHECK(
+        std::ranges::count_if(c.spaces[2].pending, [&](const auto& content) { return content->data == retire; }) == 1
+    );
+}
 } // namespace
