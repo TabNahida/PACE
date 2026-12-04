@@ -421,6 +421,13 @@
     silently skipped the name check. See the [migration guide](docs/migration/0.6-to-1.0.md#tls).
   - Document that `request_ocsp` is soft-fail: a server without a staple is accepted, and must-staple is not
     enforced.
+- One-shot HTTP/3 calls send their QUIC CONNECTION_CLOSE before they complete. `http3::async_exchange` and
+  `async_get`, the HTTP/3 URL calls (also through a `masque://` proxy, whose connection they now close gracefully),
+  `serve_connection`, `serve_for_handoff` after a rejection and `http3::connection::close_gracefully()` return once
+  the packet has been written to the socket, after at most a 100 ms linger. The close used to be only queued, so a
+  context that stopped right after the call (a `pace::run` entry returning) never sent it and the peer waited for its
+  30-second idle timeout. `quic::connection_base::close()` keeps its semantics, and its documentation now says that
+  it only queues the packet.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

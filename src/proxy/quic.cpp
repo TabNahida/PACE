@@ -7,6 +7,11 @@
 #include "http3/proxy_client.hpp"
 #include "proxy/connect_udp.hpp"
 
+#include <chrono>
+#include <exception>
+#include <optional>
+#include <type_traits>
+
 namespace pace::http3
 {
 namespace
@@ -16,17 +21,83 @@ struct proxy_packet_policies : quic::default_policies
     using packet_io = quic::io::injected;
 };
 
+// A call that owns the tunnelled QUIC connection may be the last work on its context, so its end is bounded by a
+// short protocol linger rather than left to the context: the relay's last packets and the proxy connection's close.
+constexpr auto close_linger = std::chrono::milliseconds(100);
+
+task<void> send_rest(
+    proxy::udp_association& association,
+    const proxy::address& target,
+    channel<std::vector<std::byte>>& output,
+    std::optional<std::vector<std::byte>> packet
+)
+{
+    if (!packet)
+    {
+        packet = output.try_receive();
+    }
+    for (; packet; packet = output.try_receive())
+    {
+        if (packet->size() <= association.max_payload_size())
+        {
+            co_await association.send_to(*packet, target);
+        }
+    }
+}
+
 task<void> forward_quic_packets(
     proxy::udp_association& association,
     const proxy::address& target,
     channel<std::vector<std::byte>>& output
 )
 {
-    while (auto packet = co_await output.receive())
+    const auto token = co_await this_task::cancellation();
+    std::optional<std::vector<std::byte>> packet;
+    try
     {
-        if (packet->size() <= association.max_payload_size())
+        while ((packet = co_await output.receive()))
         {
-            co_await association.send_to(*packet, target);
+            if (packet->size() <= association.max_payload_size())
+            {
+                co_await association.send_to(*packet, target);
+            }
+            packet.reset();
+        }
+        co_return;
+    }
+    catch (...)
+    {
+        // An interrupted capsule write can also fail as a reset HTTP stream.
+        if (!token.error())
+        {
+            throw;
+        }
+    }
+    // The call has ended and cancelled the relay: the connection's last packets, its CONNECTION_CLOSE among them,
+    // may still be queued here, or be the one whose send the cancellation interrupted.
+    try
+    {
+        co_await shield(
+            with_deadline(deadline::after(close_linger), send_rest(association, target, output, std::move(packet)))
+        );
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the relay ends cancelled either way
+    {
+    }
+    token.throw_if_cancelled();
+}
+
+// Close an HTTP/3 proxy connection gracefully, so that its CONNECTION_CLOSE leaves before the call completes.
+task<void> close_association(proxy::udp_association& association)
+{
+    if (const auto session = proxy::udp_association_access::http3_session(association))
+    {
+        try
+        {
+            co_await shield(with_deadline(deadline::after(close_linger), session->close_gracefully()));
+        }
+        catch (const std::exception&) // NOLINT(bugprone-empty-catch): the association closes abortively instead
+        {
         }
     }
 }
@@ -156,20 +227,49 @@ static task<Result> with_proxy_transport(
     const auto* host = port.local.family == address_family::ipv6 ? "::1" : "127.0.0.1";
     const udp::endpoint logical_peer{host, target.port};
     quic::basic_connection<proxy_packet_policies> transport(io, trust, std::move(port), transport_options);
-    co_return co_await with_task_group(
-        [&](task_group& group)
+    auto relay = [&]
+    {
+        return with_task_group(
+            [&](task_group& group)
+            {
+                return run_proxy_relay(
+                    group,
+                    transport,
+                    logical_peer,
+                    target.host,
+                    work,
+                    forward_quic_packets(association, target, *output),
+                    receive_quic_packets(association, transport, logical_peer)
+                );
+            }
+        );
+    };
+    std::exception_ptr failure;
+    std::optional<std::conditional_t<std::is_void_v<Result>, bool, Result>> value;
+    try
+    {
+        if constexpr (std::is_void_v<Result>)
         {
-            return run_proxy_relay(
-                group,
-                transport,
-                logical_peer,
-                target.host,
-                work,
-                forward_quic_packets(association, target, *output),
-                receive_quic_packets(association, transport, logical_peer)
-            );
+            co_await relay();
         }
-    );
+        else
+        {
+            value.emplace(co_await relay());
+        }
+    }
+    catch (...)
+    {
+        failure = std::current_exception();
+    }
+    co_await close_association(association);
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
+    if constexpr (!std::is_void_v<Result>)
+    {
+        co_return std::move(*value);
+    }
 }
 
 task<http::response> fetch_proxied(

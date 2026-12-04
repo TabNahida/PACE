@@ -13,6 +13,7 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -1169,6 +1170,57 @@ TEST_CASE("HTTP/3 requests work over a mutually authenticated QUIC connection")
     test.io.spawn(serve());
     test.io.spawn(fetch());
     test.io.run();
+}
+
+TEST_CASE("a one-shot HTTP/3 GET sends its close before its pace::run entry returns")
+{
+    // The client's context stops as soon as its entry returns. A CONNECTION_CLOSE that is only queued then never
+    // leaves, and the server would wait for the QUIC idle timeout (30 seconds).
+    fixture test(certificates());
+    const auto endpoint = test.listener->local_endpoint();
+    auto served = std::chrono::steady_clock::time_point::max();
+    auto serve = [&]() -> pace::task<void>
+    {
+        try
+        {
+            co_await pace::with_deadline(
+                pace::deadline::after(5s),
+                pace::http3::serve_connection(
+                    co_await test.listener->accept(),
+                    pace::http::make_handler([] { return pace::http::text("ok"); })
+                )
+            );
+            served = std::chrono::steady_clock::now();
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): `served` stays unset and the check fails
+        {
+        }
+        test.io.stop();
+    };
+    test.io.spawn(serve());
+    std::thread server([&] { test.io.run(); });
+    pace::http::response reply;
+    try
+    {
+        reply = pace::run(
+            [&]() -> pace::task<pace::http::response>
+            {
+                auto connection = co_await pace::quic::connect(test.client, endpoint, "localhost");
+                co_return co_await pace::http3::async_get(std::move(connection), "localhost", "/");
+            }
+        );
+    }
+    catch (...)
+    {
+        test.io.stop();
+        server.join();
+        throw;
+    }
+    const auto returned = std::chrono::steady_clock::now();
+    server.join();
+    CHECK(reply.body == "ok");
+    REQUIRE(served != std::chrono::steady_clock::time_point::max());
+    CHECK(served - returned < 1s);
 }
 
 #ifdef PACE_HAS_HTTP_CLIENT

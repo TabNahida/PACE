@@ -1,4 +1,4 @@
-<!-- source-hash: 574d8f9df83c -->
+<!-- source-hash: 3979472febb2 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -324,7 +324,9 @@ context 中调用时会抛出 `std::logic_error`。
 
 ## 生命周期与所有权
 
-- `async_exchange`、`async_get`、`serve_connection` 和 URL 客户端接管各自的连接，并在完成前关闭它。
+- `async_exchange`、`async_get`、`serve_connection` 和 URL 客户端接管各自的连接，并在完成前关闭它：CONNECTION_CLOSE
+  写入套接字后才返回；套接字无法接收时，最多逗留 100 ms。因此即使调用之后 context 立即停止，关闭包也会发出。经 `masque://`
+  代理时，URL 客户端还会在同样的逗留时间内优雅关闭到代理的 HTTP/3 连接。
 - `serve()` 借用 `listener`，它必须比调用活得更久。关闭监听器会在 `serve()` 返回前取消并等待所有已接受的连接。
 - 每条连接打开自己的控制流以及 QPACK 编码器流和解码器流。响应正文块保持存活，直到 QUIC 接收。
 - 连接结束时，排队中的请求被丢弃，正在运行的 handler 被取消，并在调用返回前等待它们结束。handler 内的 PACE 等待
@@ -357,7 +359,8 @@ context 中调用时会抛出 `std::logic_error`。
 两种引擎都按 Priority 字段和 PRIORITY_UPDATE（RFC 9218）调度响应，每发送 64 KiB 就给等待中的低优先级流一次机会。已结束流的优先级更新会被忽略。
 
 服务端达到请求数上限时发送 GOAWAY，处理完已接受的流并确保响应 FIN 送达。客户端收到 GOAWAY 后停止打开新流，
-并取消服务端拒绝的流。`connection::close_gracefully()` 等待本地请求完成，再发送客户端 GOAWAY。
+并取消服务端拒绝的流。`connection::close_gracefully()` 等待本地请求完成，再发送客户端 GOAWAY 并关闭连接；
+CONNECTION_CLOSE 写入套接字后才完成。
 `http::client` 可在另一条连接上重试一次被对端重置拒绝的缓冲请求。GOAWAY 拒绝已提交的流时会报告
 `http::request_refused`，显式连接和一次性调用也会报告这项错误。对于批量请求，该结果只描述其中一个流，
 能否重试应逐个请求判断。共用路由器按 authority 和 QUIC SNI 选择虚拟主机，两者指向不同主机时返回 421。

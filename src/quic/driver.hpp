@@ -119,6 +119,21 @@ struct driver
 
     static void wake(connection_base&);
 
+    // close() only queues the CONNECTION_CLOSE. If the context stops before its socket writer runs, it never leaves
+    // and the peer waits for its idle timeout. A one-shot call that owns its connection, and so may be the last work
+    // on its context, therefore awaits one of these before it completes.
+    //
+    // Waits until a CONNECTION_CLOSE this connection queued, if any, has been handed to the socket: at most a short
+    // protocol linger, regardless of the caller's cancellation. io_context::stop() still ends the wait, by throwing.
+    static task<void> flush_close(connection_base&);
+
+    // close(application_error), then flush_close().
+    static task<void> close_flushed(connection_base& c, std::uint64_t application_error)
+    {
+        c.close(application_error);
+        co_await flush_close(c);
+    }
+
     static auto accept(listener_base& listener)
     {
         return listener.accept_connection();

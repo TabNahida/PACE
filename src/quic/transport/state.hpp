@@ -470,6 +470,8 @@ struct socket_output
     static constexpr std::size_t limit = 4096;
     std::deque<outgoing_packet> packets;
     std::map<std::pair<const connection_state*, std::uint32_t>, std::weak_ptr<connection_state>> waiters;
+    // Packets ever queued, and ever finished (sent, failed or discarded); both count in queue order.
+    std::uint64_t queued{}, finished{};
     bool writing{};
 
     void available();
@@ -485,6 +487,8 @@ struct engine : std::enable_shared_from_this<engine>
     wire::preferred_address advertised;
     std::map<std::uint32_t, socket_binding> path_sockets;
     pace::detail::reactor_signal events;
+    // Notified as the socket writers finish packets.
+    pace::detail::reactor_signal sent;
     std::map<buffer, std::weak_ptr<connection_state>> routes;
     std::map<buffer, std::shared_ptr<terminal_route>> terminal;
     std::map<buffer, std::weak_ptr<connection_state>> reset_routes;
@@ -749,6 +753,9 @@ struct connection_state
     }
 
     buffer close_packet, packet_destination;
+    // Where our CONNECTION_CLOSE was queued, and its place in that queue.
+    std::shared_ptr<socket_output> close_output;
+    std::uint64_t close_sequence{};
     bool version_locked{}, peer_validated{};
     std::optional<wire::protection> original_rx;
     std::map<std::uint64_t, std::shared_ptr<stream_buffer>> streams;

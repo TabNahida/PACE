@@ -670,12 +670,14 @@ task<udp_association> chain::associate(address destination, client_options optio
         auto local = transport.local_endpoint();
         auto connection = std::make_shared<http3::connection>(std::move(transport), authority);
         auto tunnel = co_await with_deadline(expires, connection->open_datagrams(std::move(request)));
+        std::shared_ptr<void> session = connection;
         co_return udp_association(
             std::make_shared<udp_association::masque_state>(
-                std::move(connection),
+                std::move(session),
                 std::move(tunnel),
                 std::move(destination),
-                std::move(local)
+                std::move(local),
+                std::move(connection)
             )
         );
 #else
@@ -706,7 +708,8 @@ task<udp_association> chain::associate(address destination, client_options optio
                 std::move(connection),
                 std::move(tunnel),
                 std::move(destination),
-                std::move(local)
+                std::move(local),
+                nullptr
             )
         );
     }
@@ -717,7 +720,8 @@ task<udp_association> chain::associate(address destination, client_options optio
             std::shared_ptr<void>{},
             std::move(tunnel),
             std::move(destination),
-            std::move(local)
+            std::move(local),
+            nullptr
         )
     );
 }

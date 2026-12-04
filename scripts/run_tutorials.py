@@ -265,12 +265,11 @@ def one_connection(runner, server, client, port, text, udp=False):
     """Start a server that serves one connection, then run its client; the server must exit cleanly."""
     runner.binary(client)
     if udp:
-        # The QUIC client's CONNECTION_CLOSE is best-effort and the client exits right after its request, so the
-        # server may only see the end at its 30-second idle timeout: check that it is still healthy, then stop it.
+        # The client exits right after its request, but its one-shot HTTP/3 call returns only once the QUIC
+        # CONNECTION_CLOSE has been written: the server sees the end and exits well before its 30-second idle timeout.
         with runner.server(server, [port], udp=True) as process:
             runner.run(client, text)
-            if process.poll() not in (None, 0):
-                raise Failure(f"{server} exited with status {process.returncode}")
+            finished(process, server)
         return
     # Probing a one-connection TCP server would use up its connection: retry the client while it is refused.
     if tcp_open(port):

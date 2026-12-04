@@ -52,6 +52,11 @@ inline task<bool> send_udp(http::datagram_tunnel& tunnel, std::span<const std::b
 }
 } // namespace pace::proxy
 
+namespace pace::http3
+{
+class connection;
+} // namespace pace::http3
+
 namespace pace::proxy
 {
 struct udp_association::masque_state
@@ -60,6 +65,9 @@ struct udp_association::masque_state
     http::datagram_tunnel tunnel;
     address target;
     udp::endpoint local;
+    // The session again when it is an HTTP/3 connection, so that a call that owns the association can close it
+    // gracefully: an abortive QUIC close is only queued and can be lost if the context stops.
+    std::shared_ptr<http3::connection> http3_session;
 
     task<datagram> receive()
     {
@@ -85,6 +93,11 @@ struct udp_association::masque_state
 
 struct udp_association_access
 {
+    static std::shared_ptr<http3::connection> http3_session(const udp_association& association)
+    {
+        return association.masque_ ? association.masque_->http3_session : nullptr;
+    }
+
     static task<bool> wait_payload_size(const udp_association& association, std::size_t minimum)
     {
         return http::datagram_access::wait_payload_size(association.masque_->tunnel, minimum + 1);

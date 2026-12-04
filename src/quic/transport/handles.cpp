@@ -1,4 +1,5 @@
 #include <pace/quic/connection.hpp>
+#include <pace/runtime/operation.hpp>
 #include "net/socket_address.hpp"
 #include "quic/driver.hpp"
 #include "quic/transport/state.hpp"
@@ -651,6 +652,32 @@ task<connection_base> listener_base::accept_connection()
 
 namespace pace::quic::detail
 {
+namespace
+{
+// Long enough for a writable socket, short enough that a full send buffer cannot hold a call: handing one
+// datagram to the socket is all that is awaited, not the peer.
+constexpr auto close_linger = std::chrono::milliseconds(100);
+
+task<void> await_sent(std::shared_ptr<engine> owner, std::shared_ptr<socket_output> output, std::uint64_t sequence)
+{
+    const auto until = clock::now() + close_linger;
+    while (output->finished < sequence && owner->open && !owner->io.stopped() && clock::now() < until)
+    {
+        co_await owner->sent.wait(until);
+    }
+}
+} // namespace
+
+task<void> driver::flush_close(connection_base& c)
+{
+    if (!c.state_ || !c.state_->close_output)
+    {
+        co_return;
+    }
+    auto& state = *c.state_;
+    co_await shield(await_sent(state.owner, std::exchange(state.close_output, {}), state.close_sequence));
+}
+
 void driver::wake(connection_base& c)
 {
     if (c.state_)

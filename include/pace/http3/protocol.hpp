@@ -113,7 +113,8 @@ public:
     /// Open an extended CONNECT carrying HTTP datagrams.
     task<http::datagram_tunnel> open_datagrams(http::request outgoing);
 
-    /// Declines new requests, finishes the active streams, sends GOAWAY and closes.
+    /// Declines new requests, finishes the active streams, sends GOAWAY and closes; completes once the
+    /// CONNECTION_CLOSE has been written to the socket.
     task<void> close_gracefully();
     void close() noexcept;
     [[nodiscard]] bool is_open() const noexcept;

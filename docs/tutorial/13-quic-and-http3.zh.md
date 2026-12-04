@@ -1,4 +1,4 @@
-<!-- source-hash: 335491df4a69 -->
+<!-- source-hash: aae81f842f8f -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
@@ -233,7 +233,7 @@ int main()
 }
 ```
 
-先运行 `xmake run -w <PACE 源码目录> h3_server`，再在另一个终端运行 `xmake run -w <PACE 源码目录> h3_client`。预期输出 `200 ok`。客户端立即退出；服务器在发现连接结束后退出。客户端的关闭是尽力而为的，如果关闭包丢失，服务器会等到 QUIC 空闲超时（30 秒）才退出。下一次请求之前要重新启动服务器。要在循环中接受连接，把 `serve_connection(co_await listener.accept(), routes)` 换成 `serve(listener, routes)`。测试证书仅用于这个本地练习。
+先运行 `xmake run -w <PACE 源码目录> h3_server`，再在另一个终端运行 `xmake run -w <PACE 源码目录> h3_client`。预期输出 `200 ok`。客户端立即退出；服务器在发现连接结束后退出。`async_get` 要等 CONNECTION_CLOSE 写入套接字后才返回，所以即使客户端的 context 随即停止，关闭包也会发出。已退出的客户端无法再次发送它，如果数据包在网络上丢失，服务器会等到 QUIC 空闲超时（30 秒）才退出。下一次请求之前要重新启动服务器。要在循环中接受连接，把 `serve_connection(co_await listener.accept(), routes)` 换成 `serve(listener, routes)`。测试证书仅用于这个本地练习。
 
 在 QUIC 配套程序中，客户端读到回复的 FIN 之后仍保持存活，直到服务器看到它的确认：它会一直等待连接事件，直到两端都结束。收到 FIN 并不意味着远端发送方已经完成。
 

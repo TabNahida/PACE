@@ -1564,6 +1564,20 @@ task<void> isolated(
     }
 }
 
+// A one-shot call owns its connection, and its context may stop as soon as it completes: send the CONNECTION_CLOSE
+// before the call's failure propagates. Only a stopping context ends that wait early, and it does not replace the
+// failure.
+task<void> close_after_failure(transport_connection& transport, std::uint64_t code)
+{
+    try
+    {
+        co_await pace::quic::detail::driver::close_flushed(transport, code);
+    }
+    catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the call's own failure propagates instead
+    {
+    }
+}
+
 task<std::vector<http::response>> run_client(
     session& state,
     transport_connection& transport,
@@ -1585,6 +1599,8 @@ task<std::vector<http::response>> run_client(
         const auto status = state.responses.front().status;
         return status < 200 || status >= 300;
     };
+    std::exception_ptr failure;
+    std::uint64_t code = wire::internal_error;
     try
     {
         co_await state.initialize(transport);
@@ -1617,7 +1633,7 @@ task<std::vector<http::response>> run_client(
                 }
                 if (!handoff)
                 {
-                    transport.close(wire::no_error);
+                    co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
                 }
                 break;
             }
@@ -1634,21 +1650,24 @@ task<std::vector<http::response>> run_client(
     }
     catch (const wire::connection_error& error)
     {
-        transport.close(error.code);
-        throw;
+        failure = std::current_exception();
+        code = error.code;
     }
     catch (const std::system_error& error)
     {
         if (error.code() != std::errc::connection_aborted || !rejected())
         {
-            transport.close(wire::internal_error);
-            throw;
+            failure = std::current_exception();
         }
     }
     catch (...)
     {
-        transport.close(wire::internal_error);
-        throw;
+        failure = std::current_exception();
+    }
+    if (failure)
+    {
+        co_await close_after_failure(transport, code);
+        std::rethrow_exception(failure);
     }
     co_return std::move(state.responses);
 }
@@ -1987,6 +2006,18 @@ task<bool> run_server(
     }
     dispatch->close();
     co_await dispatch->drain();
+    // The server may also be the last work on its context: let a CONNECTION_CLOSE queued above leave first.
+    try
+    {
+        co_await pace::quic::detail::driver::flush_close(transport);
+    }
+    catch (const std::system_error&)
+    {
+        if (!failure)
+        {
+            failure = std::current_exception();
+        }
+    }
     if (failure)
     {
         std::rethrow_exception(failure);
@@ -2133,7 +2164,8 @@ static task<void> drive_pool_impl(
             progress = state.retire_streams() || progress;
             if (goaway_sent && state.drained())
             {
-                transport.close(wire::no_error);
+                // close_gracefully() completes when the CONNECTION_CLOSE has left.
+                co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
                 break;
             }
             pool.refresh();
@@ -2739,7 +2771,7 @@ task<std::pair<http::response, std::optional<handed_off_connection>>> exchange_f
     }
     else
     {
-        transport.close(wire::no_error);
+        co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
     }
     co_return std::make_pair(std::move(response), std::move(next));
 }
@@ -2778,7 +2810,7 @@ task<std::optional<handed_off_connection>> serve_for_handoff(
     {
         co_return handed_off_connection(std::move(transport), state.take_streams());
     }
-    transport.close(wire::no_error);
+    co_await pace::quic::detail::driver::close_flushed(transport, wire::no_error);
     co_return std::nullopt;
 }
 

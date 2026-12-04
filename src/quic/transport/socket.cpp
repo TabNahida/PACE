@@ -381,6 +381,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                     auto connection = std::move(packet.connection);
                     const auto id = packet.path_id;
                     output.packets.pop_front();
+                    ++output.finished;
                     if (metadata)
                     {
                         if (auto c = connection.lock())
@@ -391,6 +392,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                     }
                 }
                 output.available();
+                owner->sent.notify();
                 sent_since_yield += count;
                 if (sent_since_yield >= 64)
                 {
@@ -412,6 +414,8 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                 packet,
                 sent == udp::send_access::check::rejected ? output_result::invalidated : output_result::sent
             );
+            ++output.finished;
+            owner->sent.notify();
         }
         catch (const std::system_error& error)
         {
@@ -424,6 +428,8 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
                 : interrupted ? output_result::interrupted
                               : output_result::failed
             );
+            ++output.finished;
+            owner->sent.notify();
             if (too_large || !owner->open || !owner->holds(socket))
             {
                 continue;
@@ -449,8 +455,10 @@ task<void> send_packets(std::shared_ptr<engine> owner, socket_binding socket)
         }
     }
     output.packets.clear();
+    output.finished = output.queued;
     output.available();
     output.writing = false;
+    owner->sent.notify();
 }
 } // namespace
 
@@ -467,6 +475,7 @@ engine::engine(io_context& io_context, udp::endpoint local, std::shared_ptr<conf
     , policies(std::move(factory))
     , port(policies.socket(io, std::move(local)))
     , events(io)
+    , sent(io)
 {
     cid_length = cid().size();
     crypto::random_bytes(reset_key);
@@ -647,6 +656,7 @@ void engine::close()
         clear_output(binding);
     }
     events.notify();
+    sent.notify();
     auto connections = std::move(routes);
     for (const auto& [id, weak] : connections)
     {
@@ -700,6 +710,7 @@ bool engine::send(
          path_id,
          quic}
     );
+    ++output.queued;
     if (!std::exchange(output.writing, true))
     {
         io.spawn(send_packets(shared_from_this(), socket));

@@ -269,8 +269,10 @@ int main()
 
 Start `xmake run -w <PACE checkout> h3_server`, then `xmake run -w <PACE checkout> h3_client` in another
 terminal. Expect `200 ok`. The client exits at once; the server exits when it sees the
-connection end. The client's close is best-effort, so if it is lost the server waits for the QUIC idle timeout
-(30 seconds). Start the server again for the next request. To accept connections in a loop, replace
+connection end. `async_get` returns only once its CONNECTION_CLOSE has been written to the socket, so the close goes
+out even though the client's context stops right afterwards. The exited client cannot send it again, so if the
+packet were lost on the network the server would wait for the QUIC idle timeout (30 seconds). Start the server again
+for the next request. To accept connections in a loop, replace
 `serve_connection(co_await listener.accept(), routes)` with `serve(listener, routes)`. The test certificates are for
 this local exercise only.
 

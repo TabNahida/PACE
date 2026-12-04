@@ -390,6 +390,11 @@ bool connection_state::send_packet(
     {
         s.awaiting_send.push_back(pn);
     }
+    if (accepted && closing)
+    {
+        close_output = socket.output;
+        close_sequence = socket.output->queued;
+    }
     if (!accepted)
     {
         s.skip(pn);

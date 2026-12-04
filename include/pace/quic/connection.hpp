@@ -314,8 +314,9 @@ public:
     [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
     /// False after close, a connection failure, when the owning context has stopped, or when moved-from.
     [[nodiscard]] bool is_open() const noexcept;
-    /// Sends CONNECTION_CLOSE best-effort, discards unacknowledged output and invalidates every stream of this
-    /// connection. Pending operations fail. Other connections on the same listener are not affected.
+    /// Queues CONNECTION_CLOSE, best effort, discards unacknowledged output and invalidates every stream of this
+    /// connection. Pending operations fail. Other connections on the same listener are not affected. The packet is
+    /// written when the owning context next runs, so a context stopped right after close() may never send it.
     void close(std::uint64_t application_error = 0) noexcept;
 
 private:

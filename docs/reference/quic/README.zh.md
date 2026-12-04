@@ -1,4 +1,4 @@
-<!-- source-hash: e07bcb75e353 -->
+<!-- source-hash: 42d6d01bbecd -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -627,8 +627,10 @@ public:
   [连接迁移与 NAT rebinding](#连接迁移与-nat-rebinding)。
 - `selected_protocol()` 返回协商出的 ALPN 协议；握手完成前返回空字符串。
 - `close()` 之后、连接失败之后、所属 context 停止之后以及被移动后，`is_open()` 为 false。
-- `close(application_error)` 立即尽力发送带 `application_error` 的 CONNECTION_CLOSE。它丢弃尚未确认的输出，
-  使该连接的所有流失效并唤醒它们挂起的操作。没有优雅排空。关闭一个已接受的连接不影响同一监听器上的其他连接。
+- `close(application_error)` 尽力把带 `application_error` 的 CONNECTION_CLOSE 排入发送队列。它丢弃尚未确认的输出，
+  使该连接的所有流失效并唤醒它们挂起的操作。没有优雅排空。数据包在所属 context 下一次运行时才写出，因此
+  `close()` 之后立即停止的 context（例如返回的 `pace::run` 入口）可能根本没有发送它，对端只能等到空闲超时。
+  关闭一个已接受的连接不影响同一监听器上的其他连接。
 
 ### `basic_connection` 与 `connection`
 

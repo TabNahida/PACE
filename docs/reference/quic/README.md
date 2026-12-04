@@ -706,9 +706,11 @@ so code that does not depend on the policies can take a `connection_base&`. It i
 - `selected_protocol()` returns the negotiated ALPN protocol, or an empty string before the handshake.
 - `is_open()` is false after `close()`, after a connection failure, once the owning context has stopped and for a
   moved-from connection.
-- `close(application_error)` sends CONNECTION_CLOSE with `application_error`, best effort and immediately. It
-  discards unacknowledged output, invalidates every stream of the connection and wakes their pending operations.
-  There is no graceful drain. Closing one accepted connection leaves the listener's other connections running.
+- `close(application_error)` queues CONNECTION_CLOSE with `application_error`, best effort. It discards
+  unacknowledged output, invalidates every stream of the connection and wakes their pending operations. There is no
+  graceful drain. The packet is written when the owning context next runs, so a context that stops right after
+  `close()` (for example a `pace::run` entry that returns) may never send it, and the peer then waits for its idle
+  timeout. Closing one accepted connection leaves the listener's other connections running.
 
 ### `basic_connection` and `connection`
 

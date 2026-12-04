@@ -5,6 +5,8 @@
 #include "support/connect_udp.hpp"
 #include "support/pace_test.hpp"
 
+#include <thread>
+
 namespace
 {
 using namespace pace;
@@ -527,6 +529,79 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
     );
 }
 #endif
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("a one-shot HTTP/3 GET through MASQUE closes both connections before its pace::run entry returns")
+{
+    // The client's context stops as soon as its entry returns. Its CONNECTION_CLOSEs, to the origin through the
+    // tunnel and to the proxy, must have left by then, or each server waits for its QUIC idle timeout.
+    quic_configs config;
+    io_context io;
+    quic::listener proxy_listener(io, {"127.0.0.1", 0}, config.server);
+    quic::listener origin(io, {"127.0.0.1", 0}, config.server);
+    proxy::chain route({"masque://127.0.0.1:" + std::to_string(proxy_listener.local_endpoint().port)});
+    route.quic_trust = &config.client;
+    const auto url = "https://127.0.0.1:" + std::to_string(origin.local_endpoint().port) + "/";
+    proxy::connect_udp_options options;
+    options.authorize = [](const proxy::access_request& req)
+    { return proxy::access_decision{.allow = req.target.host == "127.0.0.1"}; };
+    const auto unset = std::chrono::steady_clock::time_point::max();
+    auto origin_done = unset;
+    auto proxy_done = unset;
+    auto serve_one =
+        [](quic::listener& listener, http::handler handle, std::chrono::steady_clock::time_point& done) -> task<void>
+    {
+        try
+        {
+            co_await with_deadline(
+                deadline::after(5s),
+                http3::serve_connection(co_await listener.accept(), std::move(handle))
+            );
+            done = std::chrono::steady_clock::now();
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): `done` stays unset and the check fails
+        {
+        }
+    };
+    auto servers = [&]() -> task<void>
+    {
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                (void)group.spawn(serve_one(proxy_listener, proxy::connect_udp(std::move(options)), proxy_done));
+                (void)group.spawn(
+                    serve_one(origin, http::make_handler([] { return http::text("tunneled QUIC"); }), origin_done)
+                );
+                co_return;
+            }
+        );
+        io.stop();
+    };
+    io.spawn(servers());
+    std::thread server([&] { io.run(); });
+    std::string body;
+    try
+    {
+        body = pace::run(
+                   [&]() -> task<http::response>
+                   { co_return co_await http3::async_get(this_context(), config.client, url, {}, {.proxy = &route}); }
+        ).body;
+    }
+    catch (...)
+    {
+        io.stop();
+        server.join();
+        throw;
+    }
+    const auto returned = std::chrono::steady_clock::now();
+    server.join();
+    CHECK(body == "tunneled QUIC");
+    CHECK(origin_done != unset);
+    CHECK(proxy_done != unset);
+    CHECK(origin_done - returned < 1s);
+    CHECK(proxy_done - returned < 1s);
+}
+#endif
+
 #ifdef PACE_HAS_HTTP3
 task<void> limit_path(udp::socket& socket, const udp::endpoint& proxy, bool& dropped_probe, bool& dropped_oversize)
 {

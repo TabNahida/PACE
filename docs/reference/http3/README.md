@@ -353,7 +353,9 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 ## Lifetime and ownership
 
 - `async_exchange`, `async_get`, `serve_connection` and the URL client own their connection and close it before
-  completing.
+  completing: they return once the CONNECTION_CLOSE has been written to the socket, or after a 100 ms linger if the
+  socket cannot take it, so it is sent even when the context stops right after the call. Through a `masque://`
+  proxy, the URL client also closes its HTTP/3 connection to the proxy gracefully, within the same linger.
 - `serve()` borrows `listener`, which must outlive the call. Closing the listener cancels and joins every accepted
   connection before `serve()` returns.
 - Each connection opens its own control stream and QPACK encoder and decoder streams. Response bodies stay alive
@@ -392,7 +394,8 @@ lower-priority streams a turn every 64 KiB. Updates for retired streams are igno
 
 Reaching the server's request limit sends GOAWAY and drains accepted streams, including delivery of their
 response FINs. The client stops opening streams after GOAWAY and cancels the streams the server refused.
-`connection::close_gracefully()` drains the client's requests and sends a client GOAWAY.
+`connection::close_gracefully()` drains the client's requests, sends a client GOAWAY and closes the connection; it
+completes once the CONNECTION_CLOSE has been written to the socket.
 `http::client` can retry a buffered request rejected by a peer reset once on another connection.
 GOAWAY refusals on submitted streams, explicit connections and one-shot calls report
 `http::request_refused`. For batches, this result describes a single stream. Replay each request
