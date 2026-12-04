@@ -212,6 +212,9 @@
   `max_qpack_table_bytes` is `max_dynamic_table_bytes` and `max_peer_resets_per_second` is `max_resets_per_window`
   with `abuse_window`; `max_request_body_bytes` is gone, and `max_body_bytes` bounds only received bodies. HTTP/2
   limits default to 8 informational responses and 8 KiB / 32 trailer fields instead of unlimited.
+- The fields of `http2::limits`, `http3::limits` and `http::pool_options` are grouped by purpose, so a designated
+  initializer that names them in the old order no longer compiles; the
+  [migration guide](docs/migration/0.6-to-1.0.md#http) lists the new order.
 - Servers have finite timeouts by default. HTTP/1 closes a connection whose next request head has not arrived within
   60 seconds (`header_timeout`) and bounds each request to 5 minutes (`request_timeout`); HTTP/2 and HTTP/3 send
   GOAWAY after 60 seconds without open streams (`idle_timeout`) and reset a request that has not arrived within
@@ -244,6 +247,8 @@
   with an `as_handler()` member through it. `response_cache::get` and `get_copy` are `const` and return
   `std::optional<cache_hit>` and `std::optional<cache_copy>` with the response and its age instead of writing the
   age through a pointer. See the [migration guide](docs/migration/0.6-to-1.0.md#gateway).
+- `gateway::gateway_options::http2` is an `http2::server_options`, like `http1` an `http1::server_options`, instead of
+  `http2::limits`: write `{.http2 = {.bounds = limits}}` where `{.http2 = limits}` was.
 - The reverse proxy bounds tunnels and idle streams by default: `max_tunnels` is 32 per upstream and worker (it was
   unlimited), an established tunnel closes after 5 minutes without traffic and a streamed response after 60 seconds
   without progress, and a tunnel to an HTTP/1 upstream keeps its `max_connections` slot until it closes. The
