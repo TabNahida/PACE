@@ -1,10 +1,10 @@
 #pragma once
 #include <pace/quic/connection.hpp>
 
-namespace pace::quic
+namespace pace::quic::detail
 {
 // Internal transport operations for multiplexed application protocols.
-struct quic_driver
+struct driver
 {
     static task<connection> dial(
         io_context& io,
@@ -14,10 +14,10 @@ struct quic_driver
         const transport_options& options = {}
     )
     {
-        return quic::connect(io, settings, peer, name, std::chrono::seconds(10), options);
+        return quic::connect(io, settings, peer, name, options);
     }
 
-    static task<void> wait_events(native::connection& handle)
+    static task<void> wait_events(connection_base& handle)
     {
         return handle.wait_events();
     }
@@ -52,12 +52,12 @@ struct quic_driver
         return s.stop_read(code);
     }
 
-    static std::uint64_t peer_bidi_limit(const native::connection& c)
+    static std::uint64_t peer_bidi_limit(const connection_base& c)
     {
         return c.peer_bidi_limit();
     }
 
-    static std::uint64_t outgoing_bidi_credit(const native::connection& c)
+    static std::uint64_t outgoing_bidi_credit(const connection_base& c)
     {
         return c.outgoing_bidi_credit();
     }
@@ -77,7 +77,7 @@ struct quic_driver
         return s.try_write(bytes);
     }
 
-    static auto server_name(const native::connection& c)
+    static auto server_name(const connection_base& c)
     {
         return c.server_name();
     }
@@ -87,43 +87,43 @@ struct quic_driver
         return handshake.server_name();
     }
 
-    static auto try_open_stream(native::connection& c, stream_type type = stream_type::bidirectional)
+    static auto try_open_stream(connection_base& c, stream_type type = stream_type::bidirectional)
     {
         return c.try_open_stream(type);
     }
 
-    static auto try_accept_stream(native::connection& c)
+    static auto try_accept_stream(connection_base& c)
     {
         return c.try_accept_stream();
     }
 
-    static bool datagrams_negotiated(const native::connection& c) noexcept
+    static bool datagrams_negotiated(const connection_base& c) noexcept
     {
         return c.datagrams_negotiated();
     }
 
-    static std::size_t max_receive_datagram_size(const native::connection& c) noexcept
+    static std::size_t max_receive_datagram_size(const connection_base& c) noexcept
     {
         return c.max_receive_datagram_size();
     }
 
-    static std::size_t max_send_datagram_size(const native::connection& c) noexcept
+    static std::size_t max_send_datagram_size(const connection_base& c) noexcept
     {
         return c.max_send_datagram_size();
     }
 
-    static auto try_receive_datagram(native::connection& c)
+    static auto try_receive_datagram(connection_base& c)
     {
         return c.try_receive_datagram();
     }
 
-    static void wake(native::connection&);
+    static void wake(connection_base&);
 
-    static auto accept(native::listener& listener)
+    static auto accept(listener_base& listener)
     {
-        return listener.accept_connection(std::chrono::seconds(10));
+        return listener.accept_connection();
     }
 
-    static void limit_initial_streams(native::listener&, std::uint64_t bidi, std::uint64_t uni);
+    static void limit_initial_streams(listener_base&, std::uint64_t bidi, std::uint64_t uni);
 };
-} // namespace pace::quic
+} // namespace pace::quic::detail

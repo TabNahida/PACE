@@ -111,15 +111,14 @@ rather than falling back. Read the [HTTP/2](../reference/http2/README.md) and
 
 ## QUIC
 
-Configure trust and ALPN before the first connection. `quic::connect` defaults to
-a 10-second handshake budget, independent of application request or stream deadlines.
+Configure trust and ALPN before the first connection. `transport_options::handshake_timeout` bounds the
+`quic::connect` handshake, 10 seconds by default; other QUIC waits are bounded by the enclosing deadline.
 `finish_write()` (or `co_await shutdown_write()`, its `pace::byte_stream` form) sends FIN for one stream
 direction; the peer can still reply.
 Keep the connection alive while streams operate, and the listener alive for its
 accepted connections. `pace::write` / `write_all` hand bytes to the transport;
-they do not mean the peer acknowledged them. Before disposing of a sender, keep awaiting
-progress while `pending_write_bytes()` is nonzero, as the
-[QUIC example](../../examples/tutorial_quic.cpp) does.
+they do not mean the peer acknowledged them. Before disposing of a sender, use `co_await stream.drain()` to wait
+until the peer has acknowledged the queued bytes, as the [QUIC example](../../examples/tutorial_quic.cpp) does.
 An immediate `connection.close()` is best effort, not delivery confirmation.
 
 In the local QUIC exchange, the client also stays alive after reading the reply

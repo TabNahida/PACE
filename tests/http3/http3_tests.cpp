@@ -251,7 +251,7 @@ pace::task<void> raw_server(fixture& test, bool malformed)
         {
             for (;;)
             {
-                co_await pace::quic::quic_driver::wait_events(connection);
+                co_await pace::quic::detail::driver::wait_events(connection);
             }
         }
         catch (const std::system_error&)
@@ -714,7 +714,7 @@ pace::task<void> silent_server(fixture& test, bool stop)
         {
             for (;;)
             {
-                co_await pace::quic::quic_driver::wait_events(connection);
+                co_await pace::quic::detail::driver::wait_events(connection);
             }
         }
         catch (const std::system_error&)
@@ -754,8 +754,8 @@ pace::task<void> rejected_peer_then_valid(fixture& test, const std::filesystem::
     bool rejected = false;
     try
     {
-        pace::quic::connection bad(test.io, wrong_protocol);
-        co_await bad.connect(test.listener->local_endpoint(), "localhost", 100ms);
+        pace::quic::connection bad(test.io, wrong_protocol, {.handshake_timeout = 100ms});
+        co_await bad.connect(test.listener->local_endpoint(), "localhost");
     }
     catch (const std::system_error&)
     {
@@ -1032,7 +1032,7 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
     {
         for (int i = 0; i < 3; ++i)
         {
-            io.spawn(pace::http3::serve_connection(co_await listener.accept(4s), std::ref(handler)));
+            io.spawn(pace::http3::serve_connection(co_await listener.accept(), std::ref(handler)));
         }
     };
     auto client = [&]() -> pace::task<void>
@@ -1043,8 +1043,7 @@ TEST_CASE("HTTP/3 over 0-RTT answers unsafe methods with 425 and marks safe earl
             const bool offered_early = static_cast<bool>(cc.resume);
             pace::quic::connection conn(io, cc);
             auto stream =
-                co_await conn
-                    .connect_early(listener.local_endpoint(), "localhost", pace::as_bytes(request(method)), 4s);
+                co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes(request(method)));
             stream.finish_write();
             auto controls = co_await raw_controls(conn);
             const auto response = co_await read_all(stream);
@@ -1141,7 +1140,7 @@ TEST_CASE("HTTP/3 requests work over a mutually authenticated QUIC connection")
         (certs / "client-ed25519.pem").string(),
         (certs / "client-ed25519-key.pem").string()
     );
-    test.server.require_client_certificate = true;
+    test.server.client_auth = pace::tls::client_authentication::require;
     test.server.trust = pace::crypto::trust_store(pace::crypto::trust_roots::none)
                             .with_roots_from_pem_file((certs / "client-ca.pem").string());
     auto listener = pace::quic::listen(test.io, {"127.0.0.1", 0}, test.server);
@@ -1664,7 +1663,7 @@ TEST_CASE("HTTP/3 accepts peer critical streams behind a full request queue")
                 CHECK(response.ends_with("ok"));
                 const auto refused = co_await as_result(read_all(requests.back()));
                 CHECK_FALSE(refused);
-                CHECK(quic::quic_driver::peer_reset(requests.back()) == http3::wire::request_rejected);
+                CHECK(quic::detail::driver::peer_reset(requests.back()) == http3::wire::request_rejected);
                 group.cancel();
             }
         );
@@ -1743,7 +1742,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
                 continue;
             }
             (void)co_await waiting.receive();
-            stopped = pace::quic::quic_driver::stop_read(stream, pace::http3::wire::no_error);
+            stopped = pace::quic::detail::driver::stop_read(stream, pace::http3::wire::no_error);
             // QPACK literal :status=413 and a short response body.
             auto response = bytes({1, 8, 0, 0, 0x5f, 9, 3, '4', '1', '3', 0, 4}) + "stop";
             co_await test.io.sleep_for(30ms);
@@ -1978,12 +1977,12 @@ TEST_CASE("HTTP/3 rejected datagram CONNECT carries an ordinary response body")
         append_frame(response, 0, "proxy credentials required");
         co_await stream.write_all(as_bytes(response));
         stream.finish_write();
-        while (!quic::quic_driver::peer_reset(stream))
+        while (!quic::detail::driver::peer_reset(stream))
         {
-            co_await quic::quic_driver::wait_events(stream);
+            co_await quic::detail::driver::wait_events(stream);
         }
         require(
-            quic::quic_driver::peer_reset(stream) == http3::wire::request_cancelled,
+            quic::detail::driver::peer_reset(stream) == http3::wire::request_cancelled,
             "the rejection body was parsed as a capsule"
         );
         complete = true;
@@ -2108,9 +2107,9 @@ TEST_CASE("HTTP/3 resets a malformed request capsule with H3_MESSAGE_ERROR")
         append_frame(broken_capsule, 0, bytes({0, 2, 'x'}));
         co_await stream.write_all(as_bytes(broken_capsule));
         stream.finish_write();
-        while (!(reset = quic::quic_driver::peer_reset(stream)))
+        while (!(reset = quic::detail::driver::peer_reset(stream)))
         {
-            co_await quic::quic_driver::wait_events(stream);
+            co_await quic::detail::driver::wait_events(stream);
         }
         test.io.stop();
     };
@@ -2150,9 +2149,9 @@ TEST_CASE("HTTP/3 rejects a datagram associated with a byte-only extended CONNEC
         std::array<std::byte, 32> response{};
         require(co_await stream.read_some(response) != 0, "the byte tunnel was not established");
         connection.send_datagram(as_bytes(bytes({0, 0})));
-        while (!(reset = quic::quic_driver::peer_reset(stream)))
+        while (!(reset = quic::detail::driver::peer_reset(stream)))
         {
-            co_await quic::quic_driver::wait_events(stream);
+            co_await quic::detail::driver::wait_events(stream);
         }
         test.io.stop();
     };
@@ -2298,9 +2297,9 @@ TEST_CASE("HTTP/3 server WebSocket abort sends H3_REQUEST_CANCELLED")
         append_frame(frames, 1, field_section);
         append_frame(frames, 0, bytes({0x81, 0x80, 0, 0, 0, 0}));
         co_await stream.write_all(pace::as_bytes(frames));
-        while (!(reset = pace::quic::quic_driver::peer_reset(stream)))
+        while (!(reset = pace::quic::detail::driver::peer_reset(stream)))
         {
-            co_await pace::quic::quic_driver::wait_events(stream);
+            co_await pace::quic::detail::driver::wait_events(stream);
         }
         test.io.stop();
     };
@@ -2354,9 +2353,9 @@ TEST_CASE("HTTP/3 client cancels the upload of a stream refused by GOAWAY")
                 continue;
             }
             co_await controls.front().write_all(pace::as_bytes(bytes({7, 1, 0})));
-            while (!(reset = pace::quic::quic_driver::peer_reset(stream)))
+            while (!(reset = pace::quic::detail::driver::peer_reset(stream)))
             {
-                co_await pace::quic::quic_driver::wait_events(stream);
+                co_await pace::quic::detail::driver::wait_events(stream);
             }
             (void)reset_seen.try_send(true);
             (void)co_await upload.receive();
@@ -2474,9 +2473,9 @@ TEST_CASE("HTTP/3 rejects outgoing trailers on a successful CONNECT")
         append_frame(request, 1, section);
         co_await stream.write_all(pace::as_bytes(request));
         std::optional<std::uint64_t> reset;
-        while (!(reset = pace::quic::quic_driver::peer_reset(stream)))
+        while (!(reset = pace::quic::detail::driver::peer_reset(stream)))
         {
-            co_await pace::quic::quic_driver::wait_events(stream);
+            co_await pace::quic::detail::driver::wait_events(stream);
         }
         CHECK(reset == pace::http3::wire::frame_unexpected);
         test.io.stop();

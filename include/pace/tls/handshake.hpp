@@ -8,16 +8,17 @@
 #include <pace/tls/fingerprint.hpp>
 #include <pace/tls/ticket.hpp>
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
 #include <span>
 #include <string>
 
-namespace pace::quic
+namespace pace::quic::detail
 {
-struct quic_driver;
-} // namespace pace::quic
+struct driver;
+} // namespace pace::quic::detail
 
 namespace pace::tls
 {
@@ -42,6 +43,17 @@ enum class protocol_version
     tls13
 };
 
+/// Whether a server asks its clients for a certificate.
+enum class client_authentication
+{
+    /// Never ask.
+    none,
+    /// Ask, and accept a client that sends no certificate.
+    request,
+    /// Ask, and fail the handshake unless the client sends a certificate.
+    require
+};
+
 struct client_certificate_request
 {
     std::span<const std::vector<std::byte>> authorities; // DER-encoded distinguished names.
@@ -62,10 +74,14 @@ enum class sni_policy
 class client_hello_action
 {
 public:
-    static client_hello_action proceed() noexcept;
-    static client_hello_action select(const config& configuration);
-    static client_hello_action reject() noexcept;
-    static client_hello_action handoff() noexcept;
+    /// Continue the handshake with the listener's configuration.
+    [[nodiscard]] static client_hello_action proceed() noexcept;
+    /// Continue the handshake with a copy of `configuration`.
+    [[nodiscard]] static client_hello_action select(const config& configuration);
+    /// Fail the handshake with an alert.
+    [[nodiscard]] static client_hello_action reject() noexcept;
+    /// Stop before writing any TLS bytes and return the transport (stream::handshake_with_handoff).
+    [[nodiscard]] static client_hello_action handoff() noexcept;
 
 private:
     enum class kind
@@ -86,12 +102,15 @@ struct config
     std::shared_ptr<const crypto::credentials> identity;
     std::shared_ptr<const crypto::trust_store> trust;
     std::vector<std::string> alpn;
-    // When provided, called on the authenticated ECH inner hello or on the ordinary ClientHello.
-    // A null result rejects the handshake. The raw message is borrowed for the callback.
+    // On the server, called with the SNI name and the raw ClientHello message (the authenticated ECH inner hello,
+    // or the ordinary ClientHello) to choose credentials. A null result rejects the handshake. The message is
+    // borrowed for the call.
     std::function<std::shared_ptr<const crypto::credentials>(std::string_view, std::span<const std::byte>)>
         select_identity;
-    // A pin or verification callback replaces CA chain verification.
-    // Clients still verify the server's name/IP. A callback receives the peer-supplied DER chain, leaf first.
+    // Peer verification. Set at most one of certificate_pin (SHA-256 of the leaf certificate), spki_pin
+    // (crypto::spki_sha256 of the leaf), verify_peer and insecure_skip_verify; none selects CA chain verification
+    // against `trust`. Setting two throws std::invalid_argument when the stream or session is created. Clients still
+    // verify the server's name or IP address under a pin. verify_peer receives the peer's DER chain, leaf first.
     std::optional<std::array<std::byte, 32>> certificate_pin, spki_pin;
     std::function<bool(const crypto::certificate_chain&)> verify_peer;
     bool insecure_skip_verify = false;
@@ -100,10 +119,12 @@ struct config
     std::function<void(std::string_view)> key_log;
     // TCP record protocol. QUIC always requires TLS 1.3.
     protocol_version version = protocol_version::automatic;
-    bool hybrid = true;
-    // Optional restrictions on ephemeral key exchange and TLS 1.3 cipher negotiation.
-    std::optional<crypto::named_group> key_exchange_group;
-    std::optional<crypto::cipher> tls13_cipher;
+    // Key exchange groups, in preference order. Empty selects x25519_mlkem768, x25519, p256, p384. A client sends
+    // key shares for the X25519 groups listed, or for the first group when it lists neither. TLS 1.2 uses the
+    // listed groups it supports (x25519, p256, p384). A duplicate throws std::invalid_argument.
+    std::vector<crypto::named_group> groups;
+    // TLS 1.3 cipher suites, in preference order. Empty selects aes_128_gcm, aes_256_gcm, chacha20_poly1305.
+    std::vector<crypto::cipher> tls13_ciphers;
     // Maximum incoming protected plaintext. Zero omits the RFC 8449 extension.
     std::uint16_t record_size_limit = 0;
     std::shared_ptr<ticket_keys> tickets;
@@ -118,22 +139,20 @@ struct config
     ech_keys decryption_keys;
     // Enable only for a trusted connection carrying reconstructed ClientHelloInner from a frontend.
     bool ech_backend = false;
-    // Present for QUIC, including an empty block. Parameters are opaque to TLS.
-    std::optional<std::vector<std::byte>> quic_parameters;
     // On the client, overrides identity when the server requests authentication. Views are borrowed.
     std::function<std::shared_ptr<const crypto::credentials>(const client_certificate_request&)> select_client_identity;
-    // On the server, require a fresh client certificate and apply the configured verification policy.
-    bool require_client_certificate = false;
+    // On the server, whether to ask clients for a fresh certificate. A certificate a client sends is verified under
+    // the configured verification policy. Both request and require disable tickets.
+    client_authentication client_auth = client_authentication::none;
     // Override the client SNI independently of peer verification. An empty string suppresses SNI.
     std::optional<std::string> server_name;
+    // Virtual hosts. Fill it only with add_server_name, which normalizes the keys (lower case, "*." for a wildcard)
+    // and validates the hosts; a server rejects a table with any other key with std::invalid_argument.
     std::map<std::string, std::shared_ptr<const config>, std::less<>> server_names;
     sni_policy missing_sni = sni_policy::use_default;
     sni_policy unknown_sni = sni_policy::use_default;
     // TCP only. Called once with the first wire ClientHello, before the handshake writes any bytes.
     std::function<client_hello_action(const client_hello&)> on_client_hello;
-    // On the server, request a fresh client certificate and accept an empty Certificate.
-    // Both client authentication modes disable tickets.
-    bool request_client_certificate = false;
     // TCP clients only. Send this ClientHello layout instead of PACE's own; see tls::fingerprints.
     std::shared_ptr<const client_hello_template> fingerprint;
     // TCP clients only. Called for each ClientHello after its key shares exist and before it enters the
@@ -143,53 +162,72 @@ struct config
 
 /// Add a retained virtual host. Exact DNS names win over the longest matching wildcard suffix.
 void add_server_name(config& configuration, std::string_view name, const config& selected);
-/// Extend the configured trust store. A null store uses platform roots.
-void load_verify_file(config& configuration, const std::string& path);
+/// Extend the configured trust store (platform roots when it is null) with the PEM certificates in a file.
+/// Throws std::system_error with the operating system's code for an unreadable file, std::invalid_argument for
+/// invalid PEM or an empty path.
+void load_verify_file(config& configuration, const std::filesystem::path& path);
+/// Extend the configured trust store with PEM certificates. Throws std::invalid_argument for invalid PEM.
 void load_verify_pem(config& configuration, std::string_view pem);
-/// Load a PEM chain and matching private key.
-void use_certificate_chain(config& configuration, const std::string& chain, const std::string& key);
+/// Load a PEM chain and its matching private key; errors as for load_verify_file.
+void use_certificate_chain(config& configuration, const std::filesystem::path& chain, const std::filesystem::path& key);
 
 class handshake12;
 
 // TLS 1.3 certificate handshake. Each input and output is a complete handshake
 // message with its four-byte header. TCP adapters add records; QUIC adapters use CRYPTO frames.
+// Views returned by accessors stay valid until the object is next modified, moved or destroyed. A moved-from
+// handshake may only be destroyed or assigned to; its const accessors then report "not connected" and empty values.
 class handshake13
 {
 public:
-    static handshake13 client(config configuration, std::string peer_name);
-    using transport_parameters_callback = std::function<std::vector<std::byte>(std::span<const std::byte>)>;
-    static handshake13 server(config configuration, transport_parameters_callback negotiate = {});
-    // A compatible QUIC version change can change the scope of newly issued tickets after PSK selection.
-    static handshake13 server(
+    /// A TLS 1.3 client for TLS over TCP.
+    [[nodiscard]] static handshake13 client(config configuration, std::string peer_name);
+    /// A QUIC client sending `quic_parameters` (opaque to TLS, possibly empty) as its quic_transport_parameters.
+    [[nodiscard]] static handshake13 client(
         config configuration,
-        transport_parameters_callback negotiate,
-        std::function<std::vector<std::byte>()> issued_ticket_parameters
+        std::string peer_name,
+        std::vector<std::byte> quic_parameters
+    );
+    using transport_parameters_callback = std::function<std::vector<std::byte>(std::span<const std::byte>)>;
+    /// A TLS 1.3 server for TLS over TCP.
+    [[nodiscard]] static handshake13 server(config configuration);
+    /// A QUIC server. `quic_parameters` scope its tickets and are sent unless `negotiate` is set, in which case
+    /// `negotiate` receives the client's parameters and returns the server's. A compatible QUIC version change can
+    /// change the scope of newly issued tickets after PSK selection: `issued_ticket_parameters`, when set, returns it.
+    [[nodiscard]] static handshake13 server(
+        config configuration,
+        std::vector<std::byte> quic_parameters,
+        transport_parameters_callback negotiate = {},
+        std::function<std::vector<std::byte>()> issued_ticket_parameters = {}
     );
     ~handshake13();
     handshake13(handshake13&&) noexcept;
     handshake13& operator=(handshake13&&) noexcept;
 
-    handshake_message start();
-    std::vector<handshake_message> receive(encryption_level level, std::span<const std::byte> message);
-    bool has_handshake_keys() const noexcept;
-    bool connected() const noexcept;
-    bool ech_accepted() const noexcept;
-    bool hello_retried() const noexcept;
-    bool resumed() const noexcept;
-    bool early_data_offered() const noexcept;
-    bool early_data_accepted() const noexcept;
-    std::uint32_t early_data_limit() const noexcept;
-    crypto::cipher cipher_suite() const;
-    std::span<const std::byte> traffic_secret(encryption_level level, crypto::direction direction) const;
-    std::string_view alpn() const noexcept;
-    const crypto::certificate_chain& peer_certificates() const noexcept;
+    /// The client's first message. Send it.
+    [[nodiscard]] handshake_message start();
+    /// Processes one message and returns the messages to send, in order.
+    [[nodiscard]] std::vector<handshake_message> receive(encryption_level level, std::span<const std::byte> message);
+    [[nodiscard]] bool has_handshake_keys() const noexcept;
+    [[nodiscard]] bool connected() const noexcept;
+    [[nodiscard]] bool ech_accepted() const noexcept;
+    [[nodiscard]] bool hello_retried() const noexcept;
+    [[nodiscard]] bool resumed() const noexcept;
+    [[nodiscard]] bool early_data_offered() const noexcept;
+    [[nodiscard]] bool early_data_accepted() const noexcept;
+    [[nodiscard]] std::uint32_t early_data_limit() const noexcept;
+    [[nodiscard]] crypto::cipher cipher_suite() const;
+    [[nodiscard]] std::span<const std::byte> traffic_secret(encryption_level level, crypto::direction direction) const;
+    /// The negotiated ALPN protocol, or an empty view.
+    [[nodiscard]] std::string_view selected_protocol() const noexcept;
+    [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
     // For transport key installation. Treat these parameters as provisional until Finished.
-    std::optional<std::span<const std::byte>> received_quic_parameters() const noexcept;
-    std::span<const std::byte> peer_quic_parameters() const;
+    [[nodiscard]] std::optional<std::span<const std::byte>> received_quic_parameters() const noexcept;
+    [[nodiscard]] std::span<const std::byte> peer_quic_parameters() const;
 
 private:
     friend class session;
-    friend struct quic::quic_driver;
+    friend struct quic::detail::driver;
     void continue_tls12(handshake12& fallback, std::span<const std::byte> client_hello);
     std::string_view server_name() const noexcept;
     bool peer_verified() const noexcept;

@@ -269,7 +269,7 @@ task<quic::connection> start_h3(
 {
     auto settings = configuration;
     settings.alpn = {"h3"};
-    return quic::quic_driver::dial(
+    return quic::detail::driver::dial(
         this_context(),
         settings,
         {peer.address, peer.port, peer.family, peer.scope_id},

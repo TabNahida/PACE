@@ -1,9 +1,11 @@
 // Standard-library headers precede the import; no PACE headers in this TU.
 #include <chrono>
+#include <concepts>
 #include <coroutine>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 import pace;
@@ -72,17 +74,25 @@ int main()
 #endif
 #ifdef PACE_HAS_TLS
             pace::tls::config tls{
-                .trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)
+                .trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none),
+                .client_auth = pace::tls::client_authentication::request
             };
+            static_assert(std::derived_from<pace::tls::ech_retry_error, std::system_error>);
 #endif
 #ifdef PACE_HAS_DNS
             pace::dns::resolver dns(io);
             (void)pace::dns::error_category();
 #endif
 #ifdef PACE_HAS_QUIC
-            pace::quic::transport_options transport;
-            transport.set_idle_timeout(std::chrono::seconds(20));
+            pace::quic::transport_options transport{
+                .versions = {pace::quic::version::v1},
+                .idle_timeout = std::chrono::seconds(20)
+            };
             pace::quic::connection quic(io, pace::tls::config{}, transport);
+            static_assert(pace::quic::policy_set<pace::quic::default_policies>);
+            static_assert(std::derived_from<pace::quic::listener, pace::quic::listener_base>);
+            pace::quic::connection_base& base = quic;
+            (void)base.negotiated_version();
 #endif
 #ifdef PACE_HAS_HTTP2
             pace::http2::limits h2;

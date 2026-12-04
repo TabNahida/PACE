@@ -1,4 +1,4 @@
-<!-- source-hash: 8cbc3a35ec64 -->
+<!-- source-hash: 9c4d524823ac -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
@@ -74,7 +74,7 @@ stream.finish_write();
 服务端使用上文的 TLS 配置。可另起一个并发任务，通过 `listener.accept()` 接受并处理 QUIC 连接。
 
 ```cpp
-#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/custom_policies.hpp>
 #include <pace/runtime.hpp>
 
 #include <algorithm>
@@ -89,7 +89,7 @@ struct shared_udp : pace::quic::default_policies
 pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& server_config)
 {
     auto port = pace::udp::bind(io, {"127.0.0.1", 9094});
-    pace::quic::basic_endpoint<shared_udp> listener(
+    pace::quic::basic_listener<shared_udp> listener(
         io, server_config, pace::quic::io::injected::share(port)
     );
 
@@ -150,7 +150,7 @@ xmake run tutorial_http3
 
 配套程序 [`tutorial_http3.cpp`](../../examples/tutorial_http3.cpp) 先用 `http3::async_get` 发送一个 GET，再用 `http3::async_exchange` 把 `/one` 和 `/two` 作为一批发送，输出 `Hello over HTTP/3, /one!` 和 `Hello over HTTP/3, /two!`。在你的副本中，改掉一端的 ALPN，确认连接失败：能访问 UDP 端口并不等于建立了经过认证的 HTTP/3 会话。使用 0-RTT 时，请在两端配置会话票据和早期数据。限制和所有权规则见 [QUIC](../reference/quic/README.zh.md) 和 [HTTP/3](../reference/http3/README.zh.md) 参考。
 
-如需双向 TLS，设置 `server.require_client_certificate = true`，并将签发客户端证书的 CA 加入 `server.trust`。
+如需双向 TLS，设置 `server.client_auth = pace::tls::client_authentication::require`，并将签发客户端证书的 CA 加入 `server.trust`。
 调用 `crypto::credentials::from_pem_files` 加载客户端证书链和私钥，再赋给 `client.identity`。客户端仍使用自己的
 信任配置验证服务端。[客户端证书](../reference/tls/README.zh.md#客户端证书)
 

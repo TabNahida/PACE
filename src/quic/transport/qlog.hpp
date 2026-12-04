@@ -8,7 +8,7 @@
 #include <map>
 #include <tuple>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 struct connection_state;
 
@@ -83,4 +83,4 @@ private:
     std::map<std::uint32_t, path_history> path_history_;
     std::array<std::uint64_t, 2> generation_{};
 };
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

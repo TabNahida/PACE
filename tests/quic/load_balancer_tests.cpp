@@ -1,4 +1,4 @@
-#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/custom_policies.hpp>
 #include <pace/quic/load_balancer.hpp>
 #include <pace/runtime.hpp>
 #include "crypto/hex.hpp"
@@ -45,33 +45,80 @@ TEST_CASE("QUIC-LB matches the draft and QUICHE routing vectors in both directio
         REQUIRE(cfg.decode(cid) == id);
     };
     // draft-ietf-quic-load-balancers-22 section 5.4.2.4 and Appendix B.
-    check({0, 3, 4, hex("fdf726a9893ec05c0632d3956680baf0")}, "31441a", "9c69c275", "0767947d29be054a");
-    check({0, 3, 4}, "c4605e", "4504cc4f", "07c4605e4504cc4f");
+    check(
+        lb_config(
+            {.rotation = 0, .server_id_size = 3, .nonce_size = 4, .key = hex("fdf726a9893ec05c0632d3956680baf0")}
+        ),
+        "31441a",
+        "9c69c275",
+        "0767947d29be054a"
+    );
+    check(lb_config({.rotation = 0, .server_id_size = 3, .nonce_size = 4}), "c4605e", "4504cc4f", "07c4605e4504cc4f");
     // B.1 row 2 has an odd number of nonce nibbles. Exercise the octet-aligned
     // encoding and a separate, published QUICHE cleartext vector.
-    check({1, 5, 5}, "350d28b420", "03487d970b", "2a350d28b42003487d970b");
-    check({1, 8, 5}, "ed793a51d49b8f5f", "ee15da27c4", "2ded793a51d49b8f5fee15da27c4");
-    check({0, 3, 4, key}, "ed793a", "ee080dbf", "0720b1d07b359d3c");
-    check({1, 10, 5, key}, "ed793a51d49b8f5fab65", "ee080dbf48", "2fcc381bc74cb4fbad2823a3d1f8fed2");
-    check({2, 8, 8, key}, "ed793a51d49b8f5f", "ee080dbf48c0d1e5", "504dd2d05a7b0de9b2b9907afb5ecf8cc3");
+    check(
+        lb_config({.rotation = 1, .server_id_size = 5, .nonce_size = 5}),
+        "350d28b420",
+        "03487d970b",
+        "2a350d28b42003487d970b"
+    );
+    check(
+        lb_config({.rotation = 1, .server_id_size = 8, .nonce_size = 5}),
+        "ed793a51d49b8f5f",
+        "ee15da27c4",
+        "2ded793a51d49b8f5fee15da27c4"
+    );
+    check(
+        lb_config({.rotation = 0, .server_id_size = 3, .nonce_size = 4, .key = key}),
+        "ed793a",
+        "ee080dbf",
+        "0720b1d07b359d3c"
+    );
+    check(
+        lb_config({.rotation = 1, .server_id_size = 10, .nonce_size = 5, .key = key}),
+        "ed793a51d49b8f5fab65",
+        "ee080dbf48",
+        "2fcc381bc74cb4fbad2823a3d1f8fed2"
+    );
+    check(
+        lb_config({.rotation = 2, .server_id_size = 8, .nonce_size = 8, .key = key}),
+        "ed793a51d49b8f5f",
+        "ee080dbf48c0d1e5",
+        "504dd2d05a7b0de9b2b9907afb5ecf8cc3"
+    );
     // B.2 prints slot 3 beside a slot-0 CID. QUICHE's DecoderTestVectors uses slot 0.
-    check({0, 9, 9, key}, "ed793a51d49b8f5fab", "ee080dbf48c0d1e55d", "125779c9cc86beb3a3a4a3ca96fce4bfe0cdbc");
-    check({3, 9, 9, key}, "ed793a51d49b8f5fab", "ee080dbf48c0d1e55d", "725779c9cc86beb3a3a4a3ca96fce4bfe0cdbc");
+    check(
+        lb_config({.rotation = 0, .server_id_size = 9, .nonce_size = 9, .key = key}),
+        "ed793a51d49b8f5fab",
+        "ee080dbf48c0d1e55d",
+        "125779c9cc86beb3a3a4a3ca96fce4bfe0cdbc"
+    );
+    check(
+        lb_config({.rotation = 3, .server_id_size = 9, .nonce_size = 9, .key = key}),
+        "ed793a51d49b8f5fab",
+        "ee080dbf48c0d1e55d",
+        "725779c9cc86beb3a3a4a3ca96fce4bfe0cdbc"
+    );
 }
 
 TEST_CASE("QUIC-LB validates configuration and decodes bounded server-use suffixes")
 {
-    CHECK_THROWS_AS(lb_config(7, 1, 4), std::invalid_argument);
-    CHECK_THROWS_AS(lb_config(0, 0, 4), std::invalid_argument);
-    CHECK_THROWS_AS(lb_config(0, 1, 3), std::invalid_argument);
-    CHECK_THROWS_AS(lb_config(0, 1, SIZE_MAX), std::invalid_argument);
-    CHECK_THROWS_AS(lb_config(0, 1, 4, buffer(15)), std::invalid_argument);
+    CHECK_THROWS_AS(lb_config({.rotation = 7, .server_id_size = 1, .nonce_size = 4}), std::invalid_argument);
+    CHECK_THROWS_AS(lb_config({.rotation = 0, .server_id_size = 0, .nonce_size = 4}), std::invalid_argument);
+    CHECK_THROWS_AS(lb_config({.rotation = 0, .server_id_size = 1, .nonce_size = 3}), std::invalid_argument);
+    CHECK_THROWS_AS(lb_config({.rotation = 0, .server_id_size = 1, .nonce_size = SIZE_MAX}), std::invalid_argument);
+    CHECK_THROWS_AS(
+        lb_config({.rotation = 0, .server_id_size = 1, .nonce_size = 4, .key = buffer(15)}),
+        std::invalid_argument
+    );
     const buffer key(16, std::byte{123});
     for (std::size_t sid = 1; sid <= 15; ++sid)
     {
         for (std::size_t nonce = 4; sid + nonce <= 19; ++nonce)
         {
-            lb_config cfg(6, sid, nonce, key, false);
+            lb_config cfg(
+                {.rotation = 6, .server_id_size = sid, .nonce_size = nonce, .key = key, .encode_length = false}
+            );
             buffer server(sid, std::byte{42});
             auto cid = cfg.encode(server, buffer(nonce, std::byte{0xc6}));
             CHECK(cfg.decode(cid) == server);
@@ -83,7 +130,7 @@ TEST_CASE("QUIC-LB validates configuration and decodes bounded server-use suffix
             CHECK_FALSE(cfg.decode(cid));
         }
     }
-    const lb_config cfg(0, 1, 4);
+    const lb_config cfg({.rotation = 0, .server_id_size = 1, .nonce_size = 4});
     auto cid = cfg.encode(pace::test::bytes_of(3), buffer(4));
     cid.push_back(std::byte{0x48});
     CHECK_FALSE(cfg.decode(cid));
@@ -96,7 +143,8 @@ TEST_CASE("QUIC-LB validates configuration and decodes bounded server-use suffix
 
 TEST_CASE("QUIC-LB shares nonce allocation and rotates issuers without changing old routing slots")
 {
-    lb_config first(0, 1, 4), next(5, 1, 4, buffer(16, std::byte{11}));
+    lb_config first({.rotation = 0, .server_id_size = 1, .nonce_size = 4}),
+        next({.rotation = 5, .server_id_size = 1, .nonce_size = 4, .key = buffer(16, std::byte{11})});
     const auto sid = pace::test::bytes_of(7);
     quic_lb issuer(first, sid), copy = issuer;
     std::set<buffer> seen;
@@ -108,10 +156,19 @@ TEST_CASE("QUIC-LB shares nonce allocation and rotates issuers without changing 
     }
     CHECK_THROWS_AS(copy.rotate(next, {}), std::invalid_argument);
     CHECK_THROWS_AS(copy.rotate(first, sid), std::invalid_argument);
-    CHECK_THROWS_AS(copy.rotate({1, 1, 5}, sid), std::invalid_argument);
+    CHECK_THROWS_AS(
+        copy.rotate(lb_config({.rotation = 1, .server_id_size = 1, .nonce_size = 5}), sid),
+        std::invalid_argument
+    );
     auto before = copy();
     issuer.rotate(next, pace::test::bytes_of(9));
-    CHECK_THROWS_AS(copy.rotate({6, 1, 4, buffer(16, std::byte{11})}, pace::test::bytes_of(9)), std::invalid_argument);
+    CHECK_THROWS_AS(
+        copy.rotate(
+            lb_config({.rotation = 6, .server_id_size = 1, .nonce_size = 4, .key = buffer(16, std::byte{11})}),
+            pace::test::bytes_of(9)
+        ),
+        std::invalid_argument
+    );
     auto after = copy();
     CHECK(first.decode(before) == sid);
     CHECK(next.decode(after) == pace::test::bytes_of(9));
@@ -153,15 +210,16 @@ TEST_CASE("native listener issues routable six-byte CIDs on Retry and handshake 
         (certs / "localhost-key.pem").string()
     );
     quic::transport_options transport;
-    transport.require_retry(true);
+    transport.require_retry = true;
     client.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
-    lb_config first(1, 1, 4, buffer(16, std::byte{37})), next(2, 1, 4, buffer(16, std::byte{89}));
+    lb_config first({.rotation = 1, .server_id_size = 1, .nonce_size = 4, .key = buffer(16, std::byte{37})}),
+        next({.rotation = 2, .server_id_size = 1, .nonce_size = 4, .key = buffer(16, std::byte{89})});
     auto sid = pace::test::bytes_of(23);
     quic_lb issuer(first, sid);
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
-            quic::basic_endpoint<routed> listener(io, {"127.0.0.1", 0}, server, issuer, transport);
+            quic::basic_listener<routed> listener(io, {"127.0.0.1", 0}, server, issuer, transport);
             quic::connection original(io, client);
             observing_socket::sent_cids.clear();
             co_await original.connect(listener.local_endpoint(), "localhost");

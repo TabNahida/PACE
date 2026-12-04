@@ -31,9 +31,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* input, std::size_t siz
     {
     }
     static const std::array<pace::quic::cid::lb_config, 3> routing{
-        pace::quic::cid::lb_config(0, 3, 4),
-        pace::quic::cid::lb_config(1, 3, 4, buffer(16), false),
-        pace::quic::cid::lb_config(2, 8, 8, buffer(16), false)
+        pace::quic::cid::lb_config({.rotation = 0, .server_id_size = 3, .nonce_size = 4}),
+        pace::quic::cid::lb_config(
+            {.rotation = 1, .server_id_size = 3, .nonce_size = 4, .key = buffer(16), .encode_length = false}
+        ),
+        pace::quic::cid::lb_config(
+            {.rotation = 2, .server_id_size = 8, .nonce_size = 8, .key = buffer(16), .encode_length = false}
+        )
     };
     for (const auto& config : routing)
     {

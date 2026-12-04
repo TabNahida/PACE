@@ -3,9 +3,16 @@
 #include "crypto/cleanse.hpp"
 #include "tls/authentication.hpp"
 #include "tls/record.hpp"
+#include "tls/ticket_state.hpp"
 
 namespace pace::tls
 {
+// The ticket a configuration resumes. Requires config::resume.
+inline const detail::ticket_state& resumed_ticket(const config& configuration) noexcept
+{
+    return detail::ticket_access::state(*configuration.resume);
+}
+
 inline crypto::hash suite_hash(crypto::cipher suite)
 {
     return suite == crypto::cipher::aes_256_gcm ? crypto::hash::sha384 : crypto::hash::sha256;
@@ -125,9 +132,9 @@ struct ticket_verification
         return now >= period.not_before && now < period.not_after;
     }
 
-    static const ticket_verification* find(const session_ticket& ticket, const policy& expected)
+    static const ticket_verification* find(const detail::ticket_state& ticket, const policy& expected)
     {
-        const auto& cached = ticket.verification_;
+        const auto& cached = ticket.verification;
         if (cached && expected == cached->verified_policy && current(cached->validity)
             && ticket.identity == cached->snapshot.identity && ticket.secret == cached->snapshot.secret
             && ticket.peer_name == cached->snapshot.peer_name && ticket.chain == cached->snapshot.chain
@@ -140,17 +147,17 @@ struct ticket_verification
     }
 
     static void retain(
-        session_ticket& ticket,
+        detail::ticket_state& ticket,
         const policy& checked,
         const crypto::detail::verification_period& validity
     )
     {
         auto verified = std::make_shared<ticket_verification>(ticket, checked, validity);
-        verified->snapshot.verification_.reset();
-        ticket.verification_ = std::move(verified);
+        verified->snapshot.verification.reset();
+        ticket.verification = std::move(verified);
     }
 
-    session_ticket snapshot;
+    detail::ticket_state snapshot;
     policy verified_policy;
     crypto::detail::verification_period validity;
 };
@@ -188,7 +195,7 @@ public:
             return accepted_ && ticket_verification::current(validity_);
         }
         checked_ = true;
-        const auto& ticket = *cfg.resume;
+        const auto& ticket = resumed_ticket(cfg);
         policy_.reset();
         if (!cfg.verify_peer && !cfg.insecure_skip_verify)
         {
@@ -214,7 +221,7 @@ public:
         }
     }
 
-    void seed(session_ticket& ticket) const
+    void seed(detail::ticket_state& ticket) const
     {
         if (policy_ && ticket_verification::current(validity_))
         {
@@ -230,28 +237,32 @@ private:
 
 inline bool usable_tls12_ticket(const config& cfg, std::string_view name, resumable_authentication& authentication)
 {
-    const auto& t = cfg.resume;
-    return t && t->tls12_suite && !t->quic && t->peer_name == name && !t->identity.empty()
-           && t->identity.size() <= 65535 && t->secret.size() == 48 && t->lifetime > std::chrono::seconds(0)
-           && t->lifetime <= std::chrono::hours(168) && std::chrono::steady_clock::now() - t->received < t->lifetime
-           && authentication.verify_ticket(cfg);
+    if (!cfg.resume)
+    {
+        return false;
+    }
+    const auto* t = &resumed_ticket(cfg);
+    return t->tls12_suite && !t->quic && t->peer_name == name && !t->identity.empty() && t->identity.size() <= 65535
+           && t->secret.size() == 48 && t->lifetime > std::chrono::seconds(0) && t->lifetime <= std::chrono::hours(168)
+           && std::chrono::steady_clock::now() - t->received < t->lifetime && authentication.verify_ticket(cfg);
 }
 
 inline std::vector<std::byte> resumption_scope(
     std::string_view sni,
     std::string_view alpn,
     const config& cfg,
+    const std::optional<std::vector<std::byte>>& quic_parameters,
     bool inner
 )
 {
-    auto scope = crypto::detail::buffer_of('T', 'L', 'S', 1, 3, inner, cfg.quic_parameters.has_value());
+    auto scope = crypto::detail::buffer_of('T', 'L', 'S', 1, 3, inner, quic_parameters.has_value());
     wire::vector(scope, 2, wire::text(sni));
     wire::vector(scope, 1, wire::text(alpn));
     wire::append(scope, crypto::digest(crypto::hash::sha256, cfg.identity->chain().front()));
     wire::integer(scope, 2, cfg.record_size_limit);
-    if (cfg.quic_parameters)
+    if (quic_parameters)
     {
-        wire::append(scope, *cfg.quic_parameters);
+        wire::append(scope, *quic_parameters);
     }
     return crypto::digest(crypto::hash::sha256, scope);
 }

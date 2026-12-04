@@ -93,7 +93,7 @@ An application can put QUIC and a plaintext datagram service on one bound port. 
 Add your QUIC connection handler as a concurrent task that awaits `listener.accept()`.
 
 ```cpp
-#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/custom_policies.hpp>
 #include <pace/runtime.hpp>
 
 #include <algorithm>
@@ -108,7 +108,7 @@ struct shared_udp : pace::quic::default_policies
 pace::task<void> serve_shared(pace::io_context& io, const pace::tls::config& server_config)
 {
     auto port = pace::udp::bind(io, {"127.0.0.1", 9094});
-    pace::quic::basic_endpoint<shared_udp> listener(
+    pace::quic::basic_listener<shared_udp> listener(
         io, server_config, pace::quic::io::injected::share(port)
     );
 
@@ -178,9 +178,10 @@ The companion [`tutorial_http3.cpp`](../../examples/tutorial_http3.cpp) sends on
 UDP port does not establish an authenticated HTTP/3 session. For 0-RTT, configure tickets and early data on both peers. The [QUIC](../reference/quic/README.md) and [HTTP/3](../reference/http3/README.md) references give the limits
 and ownership rules.
 
-To require mutual TLS, set `server.require_client_certificate = true` and load the CA that issues your client
-certificates into `server.trust`. Set `client.identity` to the client's certificate chain and private key with
-`crypto::credentials::from_pem_files`. The client still verifies the server with its own trust settings.
+To require mutual TLS, set `server.client_auth = pace::tls::client_authentication::require` and load the CA that
+issues your client certificates into `server.trust`. Set `client.identity` to the client's certificate chain and
+private key with `crypto::credentials::from_pem_files`. The client still verifies the server with its own trust
+settings.
 [Client certificates](../reference/tls/README.md#client-certificates)
 
 ## Write a complete single-request service

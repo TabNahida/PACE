@@ -2,6 +2,8 @@
 #include "tls/configuration.hpp"
 #include "tls/handshake_fields.hpp"
 
+#include <algorithm>
+
 namespace pace::tls
 {
 namespace
@@ -74,6 +76,25 @@ void add_server_name(config& configuration, std::string_view name, const config&
     }
 }
 
+void validate_server_names(const config& configuration)
+{
+    for (const auto& [key, host] : configuration.server_names)
+    {
+        // add_server_name stores lower-case DNS names, wildcards as "*." plus a name, without a trailing dot.
+        const std::string_view name = key.starts_with("*.") ? std::string_view(key).substr(2) : std::string_view(key);
+        const bool normalized =
+            !name.empty() && !name.ends_with('.') && !name.starts_with('.')
+            && std::ranges::all_of(
+                name,
+                [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'; }
+            );
+        if (!normalized || !host || host.get() == &configuration || !host->server_names.empty())
+        {
+            throw std::invalid_argument("TLS server_names must be filled with tls::add_server_name");
+        }
+    }
+}
+
 const config* select_server_name(const config& configuration, std::string_view name)
 {
     if (!name.empty() && !configuration.server_names.empty())
@@ -113,21 +134,21 @@ const config* select_hello_host(const config& configuration, std::span<const std
     {
         return nullptr;
     }
+    client_hello hello;
     try
     {
-        auto hello = parse_client_hello(message);
-        return select_server_name(configuration, hello.server_name);
+        hello = parse_client_hello(message);
     }
-    catch (const std::invalid_argument& error)
+    catch (const std::system_error& error)
     {
         wire::reject(error.what());
     }
+    return select_server_name(configuration, hello.server_name);
 }
 
 config server_host_settings(const config& listener, const config& host)
 {
     auto selected = host;
-    selected.quic_parameters = listener.quic_parameters;
     selected.decryption_keys = listener.decryption_keys;
     selected.ech_backend = listener.ech_backend;
     selected.record_size_limit = listener.record_size_limit;
@@ -154,30 +175,21 @@ bool peer_name_required(const config& configuration) noexcept
            && !configuration.spki_pin;
 }
 
-void load_verify_file(config& configuration, const std::string& path)
+void load_verify_file(config& configuration, const std::filesystem::path& path)
 {
-    if (path.empty() || path.find('\0') != std::string::npos)
+    if (path.empty())
     {
-        throw std::invalid_argument("TLS PEM path must be nonempty without NUL bytes");
+        throw std::invalid_argument("TLS PEM path must not be empty");
     }
     configuration.trust = roots(configuration).with_roots_from_pem_file(path);
 }
 
 void load_verify_pem(config& configuration, std::string_view pem)
 {
-    crypto::certificate_chain certificates;
-    try
-    {
-        certificates = crypto::certificates_from_pem(pem);
-    }
-    catch (const std::runtime_error& error)
-    {
-        throw std::system_error(std::make_error_code(std::errc::protocol_error), error.what());
-    }
-    configuration.trust = roots(configuration).with_roots(certificates);
+    configuration.trust = roots(configuration).with_roots(crypto::certificates_from_pem(pem));
 }
 
-void use_certificate_chain(config& configuration, const std::string& chain, const std::string& key)
+void use_certificate_chain(config& configuration, const std::filesystem::path& chain, const std::filesystem::path& key)
 {
     configuration.identity = crypto::credentials::from_pem_files(chain, key);
 }

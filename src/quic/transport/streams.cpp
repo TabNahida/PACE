@@ -4,7 +4,7 @@
 #include <iterator>
 #include <limits>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 void assembler::insert(std::uint64_t offset, bytes data)
 {
@@ -541,8 +541,15 @@ std::size_t write(stream_state& state, std::span<const std::byte> in)
 }
 } // namespace
 
+} // namespace pace::quic::detail
+
+namespace pace::quic
+{
+using namespace detail;
+
 stream::stream(std::shared_ptr<stream_state> state)
     : state_(std::move(state))
+    , context_(&state_->owner->owner->io)
 {
 }
 
@@ -552,7 +559,7 @@ stream::~stream() = default;
 
 std::uint64_t stream::id() const noexcept
 {
-    return state_->data->id;
+    return state_ ? state_->data->id : 0;
 }
 
 bool stream::is_unidirectional() const noexcept
@@ -562,12 +569,12 @@ bool stream::is_unidirectional() const noexcept
 
 bool stream::is_local() const noexcept
 {
-    return (id() & 1) == state_->owner->server();
+    return state_ && (id() & 1) == state_->owner->server();
 }
 
 io_context& stream::context() const noexcept
 {
-    return state_->owner->owner->io;
+    return *context_;
 }
 
 bool stream::received_early_data() const noexcept
@@ -577,17 +584,17 @@ bool stream::received_early_data() const noexcept
 
 std::optional<std::uint64_t> stream::peer_reset() const noexcept
 {
-    return state_->data->peer_reset;
+    return state_ ? state_->data->peer_reset : std::nullopt;
 }
 
 std::optional<std::uint64_t> stream::peer_stop() const noexcept
 {
-    return state_->data->peer_stop;
+    return state_ ? state_->data->peer_stop : std::nullopt;
 }
 
 bool stream::send_complete() const noexcept
 {
-    return state_->data->fin_acked;
+    return state_ && state_->data->fin_acked;
 }
 
 bool stream::stop_read(std::uint64_t application_error)
@@ -744,4 +751,4 @@ void stream::reset(std::uint64_t application_error) noexcept
     }
     c.events.notify();
 }
-} // namespace pace::quic::native
+} // namespace pace::quic

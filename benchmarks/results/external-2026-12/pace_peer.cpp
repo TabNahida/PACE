@@ -94,7 +94,7 @@ pace::task<void> perf_stream(pace::quic::stream stream)
     }
 }
 
-pace::task<void> perf_connection(pace::quic::native::connection connection)
+pace::task<void> perf_connection(pace::quic::connection connection)
 {
     try
     {
@@ -114,7 +114,7 @@ pace::task<void> perf_server(pace::quic::listener& listener)
 {
     while (true)
     {
-        auto connection = co_await listener.accept(24h);
+        auto connection = co_await listener.accept();
         listener.context().spawn(perf_connection(std::move(connection)));
     }
 }
@@ -126,8 +126,8 @@ void serve(int argc, char** argv)
     const auto workers = std::stoul(argv[3]);
     pace::tls::config settings;
     settings.version = pace::tls::protocol_version::tls13;
-    settings.key_exchange_group = pace::crypto::group::x25519;
-    settings.tls13_cipher = pace::crypto::cipher::aes_128_gcm;
+    settings.groups = {pace::crypto::named_group::x25519};
+    settings.tls13_ciphers = {pace::crypto::cipher::aes_128_gcm};
     if (argc >= 6)
     {
         pace::tls::use_certificate_chain(settings, argv[4], argv[5]);
@@ -140,7 +140,7 @@ void serve(int argc, char** argv)
         }
         if (std::string_view(argv[7]) == "P-256")
         {
-            settings.key_exchange_group = pace::crypto::group::p256;
+            settings.groups = {pace::crypto::named_group::p256};
         }
         if (std::string_view(argv[8]) == "resumed")
         {
@@ -162,7 +162,7 @@ void serve(int argc, char** argv)
         {
             io.spawn(perf_server(listener));
         }
-        std::cout << "ready " << pace::backend_name(io.backend()) << std::endl;
+        std::cout << "ready " << pace::to_string(io.backend()) << std::endl;
         io.run();
         return;
     }
@@ -217,7 +217,7 @@ void serve(int argc, char** argv)
             }
         }
     }
-    std::cout << "ready " << pace::backend_name(pool.context(0).backend()) << std::endl;
+    std::cout << "ready " << pace::to_string(pool.context(0).backend()) << std::endl;
     pool.run_on_current_thread();
 }
 
@@ -288,9 +288,8 @@ void load_h3(char** argv)
     const auto streams = static_cast<unsigned>(std::stoul(argv[7]));
     pace::tls::config settings;
     settings.alpn = {"h3"};
-    settings.hybrid = false;
-    settings.key_exchange_group = pace::crypto::group::x25519;
-    settings.tls13_cipher = pace::crypto::cipher::aes_128_gcm;
+    settings.groups = {pace::crypto::named_group::x25519};
+    settings.tls13_ciphers = {pace::crypto::cipher::aes_128_gcm};
     pace::tls::load_verify_file(settings, argv[8]);
     std::vector<histogram> latencies(connections);
     std::vector<std::exception_ptr> errors(threads);

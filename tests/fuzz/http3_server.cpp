@@ -52,7 +52,7 @@ pace::task<void> exercise(pace::quic::listener& listener, const configuration& c
                     configs.client,
                     listener.local_endpoint(),
                     "localhost",
-                    250ms
+                    {.handshake_timeout = 250ms}
                 );
                 std::vector<pace::quic::stream> streams;
                 for (unsigned kind = 0; kind < 4 && !input.empty(); ++kind)

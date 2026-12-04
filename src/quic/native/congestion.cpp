@@ -22,12 +22,12 @@ void new_reno::on_loss(const sample& e)
     }
 }
 
-void window_controller::collapse_window()
+void detail::window_controller::collapse_window()
 {
     window_ = 2 * mss;
 }
 
-std::uint64_t window_controller::pacing_rate() const
+std::uint64_t detail::window_controller::pacing_rate() const
 {
     return static_cast<std::uint64_t>(
         window_ * 1.25e6 / static_cast<double>(std::max<std::int64_t>(1000, rtt_.count()))

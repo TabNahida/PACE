@@ -1,6 +1,6 @@
 #include "quic/transport/state.hpp"
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 namespace
 {
@@ -211,7 +211,11 @@ void connection_state::retire_data_path(std::uint32_t id, std::string_view reaso
     events.notify();
 }
 
-void connection::set_path_backup(std::uint32_t id, bool backup)
+} // namespace pace::quic::detail
+
+namespace pace::quic
+{
+void connection_base::set_path_backup(std::uint32_t id, bool backup)
 {
     auto& c = *state_;
     c.check();
@@ -221,6 +225,10 @@ void connection::set_path_backup(std::uint32_t id, bool backup)
     }
     c.advertise_backup(id, backup);
 }
+} // namespace pace::quic
+
+namespace pace::quic::detail
+{
 
 void connection_state::advertise_backup(std::uint32_t id, bool backup)
 {
@@ -515,12 +523,18 @@ void connection_state::abandon_extra(std::uint32_t id)
     events.notify();
 }
 
-bool connection::multipath_negotiated() const noexcept
+} // namespace pace::quic::detail
+
+namespace pace::quic
+{
+using namespace detail;
+
+bool connection_base::multipath_negotiated() const noexcept
 {
     return state_ && state_->multipath();
 }
 
-void connection::increase_max_path_id(std::uint32_t limit)
+void connection_base::increase_max_path_id(std::uint32_t limit)
 {
     auto& c = *state_;
     c.check();
@@ -542,7 +556,7 @@ void connection::increase_max_path_id(std::uint32_t limit)
     c.events.notify();
 }
 
-std::vector<std::uint32_t> connection::validated_paths() const
+std::vector<std::uint32_t> connection_base::validated_paths() const
 {
     state_->check();
     std::vector<std::uint32_t> result;
@@ -560,17 +574,12 @@ std::vector<std::uint32_t> connection::validated_paths() const
     return result;
 }
 
-task<std::uint32_t> connection::add_path(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds timeout)
+task<std::uint32_t> connection_base::add_path(udp::endpoint local, udp::endpoint remote)
 {
-    return add_path(std::move(local), std::move(remote), 0, timeout);
+    return add_path(std::move(local), std::move(remote), 0);
 }
 
-task<std::uint32_t> connection::add_path(
-    udp::endpoint local,
-    udp::endpoint remote,
-    unsigned interface_index,
-    std::chrono::milliseconds timeout
-)
+task<std::uint32_t> connection_base::add_path(udp::endpoint local, udp::endpoint remote, unsigned interface_index)
 {
     auto c = state_;
     c->check();
@@ -589,16 +598,12 @@ task<std::uint32_t> connection::add_path(
     {
         throw std::system_error(std::make_error_code(std::errc::permission_denied));
     }
-    const auto now = clock::now();
-    auto end = timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(never - now)
-                   ? never
-                   : now + std::max(timeout, std::chrono::milliseconds::zero());
-    auto id = claim_path(*c, end);
+    auto id = claim_path(*c, never);
     while (!id)
     {
-        co_await c->events.wait(end);
+        co_await c->events.wait();
         c->check();
-        id = claim_path(*c, end);
+        id = claim_path(*c, never);
     }
     auto& owner = *c->owner;
     auto& v = c->paths.at(id).validation;
@@ -619,7 +624,7 @@ task<std::uint32_t> connection::add_path(
     v.retry_at = clock::now();
     v.socket = socket;
     v.peer = remote;
-    v.deadline = std::min(end, clock::now() + 3 * probe_interval(*c));
+    v.deadline = clock::now() + 3 * probe_interval(*c);
     try
     {
         owner.path_sockets.emplace(id, socket);
@@ -647,4 +652,4 @@ task<std::uint32_t> connection::add_path(
     }
     co_return id;
 }
-} // namespace pace::quic::native
+} // namespace pace::quic

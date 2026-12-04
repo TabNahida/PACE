@@ -97,9 +97,26 @@ struct handshake12::implementation
     std::vector<std::uint16_t> offered_suites, offered_groups, offered_signatures;
     bool offered_status = false, offered_timestamps = false, offered_resumption = false;
     std::shared_ptr<session_ticket> pending_ticket;
+    detail::ticket_state* pending_state = nullptr;
     std::optional<record_protection> read, write;
     std::uint16_t peer_limit = 0;
     bool read_encrypted = false, write_encrypted = false;
+
+    // The TLS 1.2 ECDHE groups config::groups allows, in its order; all of them when it is empty.
+    std::vector<named_group> allowed_groups() const
+    {
+        if (configuration.groups.empty())
+        {
+            return {groups12.begin(), groups12.end()};
+        }
+        std::vector<named_group> result;
+        std::ranges::copy_if(
+            configuration.groups,
+            std::back_inserter(result),
+            [](named_group g) { return contains(groups12, g); }
+        );
+        return result;
+    }
 
     implementation(config value, bool is_client, std::string name)
         : configuration(std::move(value))
@@ -108,12 +125,11 @@ struct handshake12::implementation
         , state(client ? step::start : step::client_hello)
     {
         validate_record_limit(configuration.record_size_limit);
-        if (configuration.key_exchange_group && !contains(groups12, *configuration.key_exchange_group))
+        if (allowed_groups().empty())
         {
             throw std::invalid_argument("unsupported TLS 1.2 group");
         }
-        if (configuration.quic_parameters || !configuration.ech_configs.empty()
-            || !configuration.decryption_keys.empty() || configuration.ech_backend)
+        if (!configuration.ech_configs.empty() || !configuration.decryption_keys.empty() || configuration.ech_backend)
         {
             throw std::invalid_argument("ECH and QUIC require TLS 1.3");
         }
@@ -247,13 +263,13 @@ struct handshake12::implementation
         cleanse clean(claims);
         buffer body;
         integer(body, 4, configuration.tickets->lifetime().count());
-        vector(body, 2, configuration.tickets->seal(claims));
+        vector(body, 2, detail::ticket_keys_access::seal(*configuration.tickets, claims));
         emit(out, 4, body);
     }
 
     bool restore(bytes identity)
     {
-        auto claims = configuration.tickets->open(identity);
+        auto claims = detail::ticket_keys_access::open(*configuration.tickets, identity);
         if (!claims)
         {
             return false;
@@ -304,18 +320,11 @@ struct handshake12::implementation
         const bool ticket = configuration.on_ticket || !sid.empty();
         if (ticket)
         {
-            extension(ext, 35, sid.empty() ? bytes{} : bytes(configuration.resume->identity));
+            extension(ext, 35, sid.empty() ? bytes{} : bytes(resumed_ticket(configuration).identity));
         }
         extension(ext, 23, {});
         extension(ext, 0xff01, buffer_of(0));
-        if (configuration.key_exchange_group)
-        {
-            algorithm_extension(ext, 10, std::span(&*configuration.key_exchange_group, 1));
-        }
-        else
-        {
-            algorithm_extension(ext, 10, groups12);
-        }
+        algorithm_extension(ext, 10, allowed_groups());
         algorithm_extension(ext, 13, sigs12);
         if (configuration.request_ocsp)
         {
@@ -501,15 +510,13 @@ struct handshake12::implementation
         }
         // An iterator: MSVC's array iterators are not pointers.
         // NOLINTNEXTLINE(readability-qualified-auto)
+        const auto allowed = allowed_groups();
         auto g = std::ranges::find_if(
-            groups12,
+            allowed,
             [&](named_group value)
-            {
-                return (!configuration.key_exchange_group || value == *configuration.key_exchange_group)
-                       && (supported.empty() || contains(supported, static_cast<std::uint16_t>(value)));
-            }
+            { return supported.empty() || contains(supported, static_cast<std::uint16_t>(value)); }
         );
-        if (g == groups12.end())
+        if (g == allowed.end())
         {
             reject("no common ECDHE group", wire::alert_description::handshake_failure);
         }
@@ -586,7 +593,7 @@ struct handshake12::implementation
         }
         if (configuration.tickets && ticket_requested)
         {
-            scope = resumption_scope(sni, selected_alpn, configuration, false);
+            scope = resumption_scope(sni, selected_alpn, configuration, std::nullopt, false);
             if (!offered_ticket.empty())
             {
                 resumed = restore(offered_ticket);
@@ -768,7 +775,7 @@ struct handshake12::implementation
         }
         if (offered_resumption && equal(sid, echoed))
         {
-            const auto& t = *configuration.resume;
+            const auto& t = resumed_ticket(configuration);
             if (suite->id != t.tls12_suite || selected_alpn != t.alpn)
             {
                 reject("TLS resumption parameters changed");
@@ -807,7 +814,7 @@ struct handshake12::implementation
         {
             if (chain.empty())
             {
-                if (configuration.require_client_certificate)
+                if (configuration.client_auth == client_authentication::require)
                 {
                     reject("client certificate required", wire::alert_description::handshake_failure);
                 }
@@ -881,7 +888,7 @@ struct handshake12::implementation
         {
             reject("unoffered TLS group", wire::alert_description::illegal_parameter);
         }
-        if (!contains(groups12, g) || (configuration.key_exchange_group && *configuration.key_exchange_group != g))
+        if (!contains(allowed_groups(), g))
         {
             reject("unsupported TLS 1.2 group", wire::alert_description::handshake_failure);
         }
@@ -938,16 +945,16 @@ struct handshake12::implementation
             {
                 finish_flight(out);
             }
-            if (client && pending_ticket && configuration.on_ticket && !pending_ticket->identity.empty())
+            if (client && pending_ticket && configuration.on_ticket && !pending_state->identity.empty())
             {
-                pending_ticket->secret.assign(master.begin(), master.end());
-                pending_ticket->tls12_suite = suite->id;
-                pending_ticket->cipher_suite = suite->aead;
-                pending_ticket->peer_name = peer_name;
-                pending_ticket->alpn = selected_alpn;
-                pending_ticket->chain = chain;
-                pending_ticket->ocsp = peer_ocsp;
-                authentication.seed(*pending_ticket);
+                pending_state->secret.assign(master.begin(), master.end());
+                pending_state->tls12_suite = suite->id;
+                pending_state->cipher_suite = suite->aead;
+                pending_state->peer_name = peer_name;
+                pending_state->alpn = selected_alpn;
+                pending_state->chain = chain;
+                pending_state->ocsp = peer_ocsp;
+                authentication.seed(*pending_state);
                 configuration.on_ticket(std::move(pending_ticket));
             }
             state = step::connected;
@@ -974,11 +981,12 @@ struct handshake12::implementation
         record(message);
         if (client && state == step::ccs && type == 4 && ticket_promised && !pending_ticket)
         {
-            pending_ticket = std::make_shared<session_ticket>();
-            pending_ticket->received = std::chrono::steady_clock::now();
+            pending_ticket = detail::ticket_access::make();
+            pending_state = &detail::ticket_access::state(*pending_ticket);
+            pending_state->received = std::chrono::steady_clock::now();
             auto lifetime = in.integer(4);
-            pending_ticket->lifetime = std::chrono::seconds(lifetime ? std::min(lifetime, 604800u) : 3600);
-            pending_ticket->identity = copy(in.vector(2));
+            pending_state->lifetime = std::chrono::seconds(lifetime ? std::min(lifetime, 604800u) : 3600);
+            pending_state->identity = copy(in.vector(2));
             in.end();
             return;
         }

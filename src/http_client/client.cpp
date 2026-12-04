@@ -296,7 +296,7 @@ void configure_alpn(tls::stream& transport, const pool_options& options, bool re
 {
     if (permits_http2_upgrade(options))
     {
-        tls::tls_driver::set_client_alpn(transport, {"h2", "http/1.1"});
+        tls::detail::driver::set_client_alpn(transport, {"h2", "http/1.1"});
     }
     else if (
         require_alpn
@@ -305,7 +305,7 @@ void configure_alpn(tls::stream& transport, const pool_options& options, bool re
 #endif
     )
     {
-        tls::tls_driver::set_client_alpn(transport, {options.version == protocol::http2 ? "h2" : "http/1.1"});
+        tls::detail::driver::set_client_alpn(transport, {options.version == protocol::http2 ? "h2" : "http/1.1"});
     }
 }
 
@@ -356,11 +356,11 @@ task<tls::stream> connect_secure(
     {
         if (service->h2 && service->h1)
         {
-            tls::tls_driver::set_client_alpn(*secure, {"h2", "http/1.1"});
+            tls::detail::driver::set_client_alpn(*secure, {"h2", "http/1.1"});
         }
         else
         {
-            tls::tls_driver::set_client_alpn(*secure, {service->h2 ? "h2" : "http/1.1"});
+            tls::detail::driver::set_client_alpn(*secure, {service->h2 ? "h2" : "http/1.1"});
         }
     }
     else

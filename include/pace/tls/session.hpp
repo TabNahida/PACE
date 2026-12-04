@@ -29,42 +29,48 @@ struct detached_session
     std::vector<std::byte> unread;
 };
 
+/// TLS over a caller-driven byte transport (sans-I/O). Every returned buffer of records must be sent in order: dropping
+/// one desynchronizes the connection. Views returned by accessors stay valid until the session is next modified,
+/// moved or destroyed. A moved-from session may only be destroyed or assigned to; its const accessors then report
+/// "not connected" and empty values.
 class session
 {
 public:
-    static session client(config configuration, std::string peer_name);
-    static session server(config configuration);
+    [[nodiscard]] static session client(config configuration, std::string peer_name);
+    [[nodiscard]] static session server(config configuration);
     ~session();
     session(session&&) noexcept;
     session& operator=(session&&) noexcept;
 
-    std::vector<std::byte> start();
-    session_output receive(std::span<const std::byte> ciphertext);
+    /// The client's first flight. Send it.
+    [[nodiscard]] std::vector<std::byte> start();
+    [[nodiscard]] session_output receive(std::span<const std::byte> ciphertext);
     /// Processes at most one complete record and reports in `consumed` how much input it used. Input that does not
     /// complete a record is buffered and reported consumed. Unconsumed input starts at the next record boundary.
-    session_output receive_record(std::span<const std::byte> ciphertext);
+    [[nodiscard]] session_output receive_record(std::span<const std::byte> ciphertext);
     // After a TLS alert error, drain once and send in wire order.
-    std::vector<std::byte> take_pending_alert() noexcept;
-    std::vector<std::byte> write(std::span<const std::byte> plaintext);
-    std::vector<std::byte> write_early(std::span<const std::byte> plaintext);
+    [[nodiscard]] std::vector<std::byte> take_pending_alert() noexcept;
+    [[nodiscard]] std::vector<std::byte> write(std::span<const std::byte> plaintext);
+    [[nodiscard]] std::vector<std::byte> write_early(std::span<const std::byte> plaintext);
     // Server response to accepted 0-RTT, protected with its application keys before client Finished.
-    std::vector<std::byte> write_early_response(std::span<const std::byte> plaintext);
-    bool ech_accepted() const noexcept;
-    bool hello_retried() const noexcept;
-    bool resumed() const noexcept;
-    std::uint32_t early_write_capacity() const noexcept;
-    bool early_data_accepted() const noexcept;
-    std::vector<std::byte> key_update(bool request_peer_update);
-    std::vector<std::byte> close_notify();
+    [[nodiscard]] std::vector<std::byte> write_early_response(std::span<const std::byte> plaintext);
+    [[nodiscard]] bool ech_accepted() const noexcept;
+    [[nodiscard]] bool hello_retried() const noexcept;
+    [[nodiscard]] bool resumed() const noexcept;
+    [[nodiscard]] std::uint32_t early_write_capacity() const noexcept;
+    [[nodiscard]] bool early_data_accepted() const noexcept;
+    [[nodiscard]] std::vector<std::byte> key_update(bool request_peer_update);
+    [[nodiscard]] std::vector<std::byte> close_notify();
     /// Leaves the record layer after a completed handshake without close_notify. The session is unusable
     /// afterwards: every operation that would use it throws std::logic_error.
-    detached_session detach();
-    bool connected() const noexcept;
-    bool peer_closed() const noexcept;
-    std::string_view alpn() const noexcept;
-    std::string_view server_name() const noexcept;
-    bool peer_verified() const noexcept;
-    const crypto::certificate_chain& peer_certificates() const noexcept;
+    [[nodiscard]] detached_session detach();
+    [[nodiscard]] bool connected() const noexcept;
+    [[nodiscard]] bool peer_closed() const noexcept;
+    /// The negotiated ALPN protocol, or an empty view.
+    [[nodiscard]] std::string_view selected_protocol() const noexcept;
+    [[nodiscard]] std::string_view server_name() const noexcept;
+    [[nodiscard]] bool peer_verified() const noexcept;
+    [[nodiscard]] const crypto::certificate_chain& peer_certificates() const noexcept;
 
 private:
     friend class stream;

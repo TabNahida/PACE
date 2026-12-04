@@ -78,11 +78,11 @@ task<response> send_url(
 #ifdef PACE_HAS_HTTP2
         if (options.auto_upgrade_http2)
         {
-            tls::tls_driver::set_client_alpn(transport, {"h2", "http/1.1"});
+            tls::detail::driver::set_client_alpn(transport, {"h2", "http/1.1"});
         }
         else
         {
-            tls::tls_driver::set_client_alpn(transport, {"http/1.1"});
+            tls::detail::driver::set_client_alpn(transport, {"http/1.1"});
         }
 #endif
         co_await transport.handshake(destination.host);

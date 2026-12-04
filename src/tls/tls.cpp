@@ -16,7 +16,7 @@ namespace pace::tls
 struct stream::implementation
 {
     std::optional<tcp::stream> socket;
-    std::unique_ptr<tls_transport> transport;
+    std::unique_ptr<detail::transport> transport;
     config configuration;
     role mode;
     std::optional<session> engine;
@@ -35,7 +35,12 @@ struct stream::implementation
     {
     }
 
-    implementation(std::unique_ptr<tls_transport> wire, config settings, std::span<const std::byte> pre_read, role side)
+    implementation(
+        std::unique_ptr<detail::transport> wire,
+        config settings,
+        std::span<const std::byte> pre_read,
+        role side
+    )
         : transport(std::move(wire))
         , configuration(std::move(settings))
         , mode(side)
@@ -430,29 +435,29 @@ struct stream::implementation
     }
 };
 
-stream::stream(io_context& io, const config& configuration)
-    : stream(tcp::stream(io), configuration, {}, role::client)
+stream::stream(io_context& io, config configuration)
+    : stream(tcp::stream(io), std::move(configuration), {}, role::client)
 {
 }
 
-stream::stream(tcp::stream transport, const config& configuration, role mode)
-    : stream(std::move(transport), configuration, {}, mode)
+stream::stream(tcp::stream transport, config configuration, role mode)
+    : stream(std::move(transport), std::move(configuration), {}, mode)
 {
 }
 
-stream::stream(tcp::stream transport, const config& configuration, std::span<const std::byte> pre_read, role mode)
-    : impl_(std::make_unique<implementation>(std::move(transport), configuration, pre_read, mode))
+stream::stream(tcp::stream transport, config configuration, std::span<const std::byte> pre_read, role mode)
+    : impl_(std::make_unique<implementation>(std::move(transport), std::move(configuration), pre_read, mode))
     , context_(&impl_->context())
 {
 }
 
 stream::stream(
-    std::unique_ptr<tls_transport> transport,
-    const config& configuration,
+    std::unique_ptr<detail::transport> transport,
+    config configuration,
     std::span<const std::byte> pre_read,
     role mode
 )
-    : impl_(std::make_unique<implementation>(std::move(transport), configuration, pre_read, mode))
+    : impl_(std::make_unique<implementation>(std::move(transport), std::move(configuration), pre_read, mode))
     , context_(&impl_->context())
 {
 }
@@ -506,7 +511,7 @@ void stream::set_no_delay(bool enabled)
 std::string stream::selected_protocol() const
 {
     const auto& engine = state().engine;
-    return engine ? std::string(engine->alpn()) : std::string{};
+    return engine ? std::string(engine->selected_protocol()) : std::string{};
 }
 
 std::string stream::server_name() const
@@ -577,7 +582,7 @@ bool stream::handoff_requested() const noexcept
     return impl_ && impl_->handed_off;
 }
 
-tls_transport* stream::generic_transport() const noexcept
+detail::transport* stream::generic_transport() const noexcept
 {
     return impl_ ? impl_->transport.get() : nullptr;
 }
@@ -598,7 +603,7 @@ client_hello_handoff<tcp::stream> stream::release_tcp()
     return result;
 }
 
-client_hello_handoff<std::unique_ptr<tls_transport>> stream::release_generic()
+client_hello_handoff<std::unique_ptr<detail::transport>> stream::release_generic()
 {
     auto prefix = std::move(impl_->prefix);
     auto owner = std::move(impl_);
@@ -647,11 +652,6 @@ task<void> stream::connect(tcp::endpoint endpoint, std::string peer_name)
     return connect_impl(std::move(endpoint), std::move(peer_name), std::nullopt);
 }
 
-task<void> stream::connect(tcp::endpoint endpoint, std::string peer_name, std::string server_name)
-{
-    return connect_impl(std::move(endpoint), std::move(peer_name), std::move(server_name));
-}
-
 task<void> stream::connect_impl(
     tcp::endpoint endpoint,
     std::string peer_name,
@@ -690,11 +690,6 @@ task<void> stream::handshake(std::string peer_name)
     return handshake_impl(std::move(peer_name), std::nullopt, false);
 }
 
-task<void> stream::handshake(std::string peer_name, std::string server_name)
-{
-    return handshake_impl(std::move(peer_name), std::move(server_name), false);
-}
-
 task<void> stream::handshake_impl(std::string peer_name, std::optional<std::string> server_name, bool allow_handoff)
 {
     auto& current = state();
@@ -706,7 +701,7 @@ task<void> stream::handshake_impl(std::string peer_name, std::optional<std::stri
     (void)co_await perform_handshake(std::move(peer_name), std::move(server_name), allow_handoff, {});
 }
 
-task<bool> stream::try_early_handshake(std::string peer_name, std::span<const std::byte> early_data)
+task<bool> stream::handshake_with_early_data(std::string peer_name, std::span<const std::byte> early_data)
 {
     auto& current = state();
     if (current.mode != role::client)
@@ -742,7 +737,7 @@ task<bool> stream::perform_handshake(
             {
                 throw std::invalid_argument("TLS server handshake does not take a peer or SNI name");
             }
-            if (current.socket && detail::proxy_policy::pending(*current.socket))
+            if (current.socket && pace::detail::proxy_policy::pending(*current.socket))
             {
                 co_await current.socket->prepare_proxy_header();
             }
@@ -752,7 +747,7 @@ task<bool> stream::perform_handshake(
                 bool rejected = false;
                 try
                 {
-                    auto captured = co_await inspect_client_hello(current, std::move(current.prefix));
+                    auto captured = co_await detail::inspect_client_hello_owned(current, std::move(current.prefix));
                     alert = wire::alert_description::internal_error;
                     auto decision = current.configuration.on_client_hello(captured.hello());
                     current.prefix = std::move(captured.records);
@@ -1089,12 +1084,12 @@ void stream::relay_view::close() noexcept
     owner_.close();
 }
 
-const tcp::stream* tls_driver::tcp_transport(const stream& stream) noexcept
+const tcp::stream* detail::driver::tcp_transport(const stream& stream) noexcept
 {
     return stream.impl_ && stream.impl_->socket ? &*stream.impl_->socket : nullptr;
 }
 
-void tls_driver::set_client_alpn(stream& stream, std::initializer_list<std::string_view> protocols)
+void detail::driver::set_client_alpn(stream& stream, std::initializer_list<std::string_view> protocols)
 {
     auto& current = stream.state();
     if (current.in_handshake || current.engine || current.mode != role::client)
@@ -1108,12 +1103,30 @@ task<stream> connect(tcp::endpoint peer, std::string expected_name, client_optio
 {
     auto handshake = [&]() -> task<stream>
     {
-        std::optional<tls::config> system_trust;
-        const auto& config = options.tls ? *options.tls : system_trust.emplace();
-        stream connection(this_context(), config);
-        co_await connection
-            .connect_impl(std::move(peer), std::move(expected_name), std::nullopt, std::move(options.transport));
-        co_return std::move(connection);
+        std::optional<tls::config> owned;
+        const auto* config = options.tls ? options.tls : &owned.emplace();
+        for (unsigned attempt = 0;; ++attempt)
+        {
+            stream connection(this_context(), *config);
+            try
+            {
+                co_await connection.connect_impl(peer, expected_name, std::nullopt, options.transport);
+                co_return std::move(connection);
+            }
+            catch (const ech_retry_error& retry)
+            {
+                if (attempt || retry.retry_configs().empty())
+                {
+                    throw;
+                }
+                auto next = *config;
+                next.ech_configs = retry.retry_configs();
+                next.resume.reset();
+                next.max_early_data = 0;
+                owned = std::move(next);
+                config = &*owned;
+            }
+        }
     };
     auto start = [&] { return net::client_operation(options, handshake()); };
     co_return co_await start();
@@ -1193,13 +1206,13 @@ task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoin
             co_await start();
             co_return result;
         }
-        catch (const ech_retry& retry)
+        catch (const ech_retry_error& retry)
         {
-            if (attempt || retry.configs().empty())
+            if (attempt || retry.retry_configs().empty())
             {
                 throw;
             }
-            configuration.ech_configs = retry.configs();
+            configuration.ech_configs = retry.retry_configs();
             configuration.resume.reset();
             configuration.max_early_data = 0;
         }

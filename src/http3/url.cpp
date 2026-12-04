@@ -23,7 +23,7 @@ task<quic::connection> connect_url(
 )
 {
     auto connect = [&](std::string address)
-    { return quic::quic_driver::dial(io, trust, {std::move(address), url.port}, url.host, options); };
+    { return quic::detail::driver::dial(io, trust, {std::move(address), url.port}, url.host, options); };
 #ifdef PACE_HAS_DNS
     if (!url.numeric)
     {

@@ -16,26 +16,51 @@ namespace pace::quic::cc
 {
 using clock = std::chrono::steady_clock;
 
+/// One congestion event on a path. Every event sets `now`, `sent`, `bytes` and `in_flight`; only acknowledgments
+/// (on_ack) set the delivery and RTT fields, which otherwise keep their defaults.
 struct sample
 {
-    clock::time_point now{}, sent{};
-    std::uint64_t bytes{}, in_flight{}, delivered{}, delivered_at_send{}, delivery_rate{};
+    /// When the event happened.
+    clock::time_point now{};
+    /// When the packet concerned was sent; for an ECN or persistent-congestion event, the newest such packet.
+    clock::time_point sent{};
+    /// The packet's size in bytes; 0 for ECN and persistent-congestion events.
+    std::uint64_t bytes{};
+    /// Bytes in flight on the path after the event.
+    std::uint64_t in_flight{};
+    /// Acknowledgments: total bytes the path has delivered, including this packet.
+    std::uint64_t delivered{};
+    /// Acknowledgments: `delivered` when this packet was sent.
+    std::uint64_t delivered_at_send{};
+    /// Acknowledgments: bytes per second delivered while this packet was in flight.
+    std::uint64_t delivery_rate{};
+    /// Acknowledgments: the smoothed and the latest RTT. Other events carry 333 ms, the RFC 9002 initial RTT.
     std::chrono::microseconds rtt{333000}, latest_rtt{333000};
-    /// Validated ECT(0), ECT(1), and CE counts relative to the active path baseline.
+    /// Acknowledgments and on_ecn_ce: validated ECT(0), ECT(1) and CE counts relative to the path's baseline.
     std::array<std::uint64_t, 3> ecn{};
+    /// Acknowledgments: whether the sender was application-limited when this packet was sent.
     bool application_limited{};
 };
 
+/// A congestion controller, as Policies::congestion_control. One controller is default-constructed per path, and all
+/// calls run on the connection's context. Optional members, checked when present:
+/// - `void on_ecn_ce(const sample&)`: an ECN congestion signal; without it, on_loss is called instead.
+/// - `void reset_path()`: the path's peer address changed; without it, the controller is replaced by a fresh one.
+/// - `std::string_view state_name(clock::time_point sent) const`: the state name qlog records for a packet.
 template <class Controller>
-concept controller = requires(Controller c, const Controller view, const sample& event) {
-    c.on_packet_sent(event);
-    c.on_ack(event);
-    c.on_loss(event);
-    c.on_persistent_congestion(event);
-    { view.congestion_window() } -> std::convertible_to<std::uint64_t>;
-    { view.pacing_rate() } -> std::convertible_to<std::uint64_t>;
-};
+concept controller =
+    std::default_initializable<Controller> && requires(Controller c, const Controller view, const sample& event) {
+        c.on_packet_sent(event);
+        c.on_ack(event);
+        c.on_loss(event);
+        c.on_persistent_congestion(event);
+        { view.congestion_window() } -> std::convertible_to<std::uint64_t>;
+        { view.pacing_rate() } -> std::convertible_to<std::uint64_t>;
+    };
 
+namespace detail
+{
+// The shared window logic of new_reno and cubic.
 class window_controller
 {
 public:
@@ -69,7 +94,10 @@ protected:
     std::chrono::microseconds rtt_{333000};
 };
 
-class new_reno : public window_controller
+} // namespace detail
+
+/// NewReno (RFC 9002 section 7).
+class new_reno : public detail::window_controller
 {
 public:
     void on_persistent_congestion(const sample&)
@@ -81,7 +109,8 @@ public:
     void on_loss(const sample&);
 };
 
-class cubic : public window_controller
+/// CUBIC (RFC 9438).
+class cubic : public detail::window_controller
 {
 public:
     void on_ack(const sample&);
@@ -93,6 +122,7 @@ private:
     clock::time_point epoch_{}, last_ack_{};
 };
 
+/// BBR version 1.
 class bbr_v1
 {
 public:
@@ -133,10 +163,12 @@ private:
     double gain() const;
 };
 
+/// Holds one of `Algorithms`, the first by default; use<>() switches. Forwards every hook to the current algorithm.
 template <controller... Algorithms>
 class select
 {
 public:
+    /// The current algorithm's state name, or empty if it has none.
     std::string_view state_name(clock::time_point sent) const
     {
         return std::visit(
@@ -152,6 +184,7 @@ public:
         );
     }
 
+    /// Resets the current algorithm, keeping the choice.
     void reset_path()
     {
         std::visit(
@@ -170,6 +203,7 @@ public:
         );
     }
 
+    /// Replaces the current algorithm with a new `Algorithm` built from `args`.
     template <class Algorithm, class... Args>
     Algorithm& use(Args&&... args)
     {

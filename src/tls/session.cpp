@@ -5,6 +5,7 @@
 #include "tls/handshake12.hpp"
 #include "tls/handshake_fields.hpp"
 #include "tls/record.hpp"
+#include "tls/ticket_state.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -193,10 +194,16 @@ struct session::implementation
 
     implementation(config configuration, bool client, std::string name)
         : local_limit(configuration.record_size_limit)
-        , remembered_limit(configuration.resume ? configuration.resume->peer_record_limit : 0)
+        , remembered_limit(
+              configuration.resume ? detail::ticket_access::state(*configuration.resume).peer_record_limit : 0
+          )
         , client_side(client)
     {
         validate_record_limit(configuration.record_size_limit);
+        if (!client)
+        {
+            validate_server_names(configuration);
+        }
         if (!client && (configuration.version == protocol_version::automatic || !configuration.server_names.empty()))
         {
             listener.emplace(std::move(configuration));
@@ -384,7 +391,7 @@ struct session::implementation
             {
                 if (type == 4 && client_side)
                 {
-                    tls13().receive(encryption_level::application, message);
+                    (void)tls13().receive(encryption_level::application, message);
                 }
                 else if (type == 24)
                 {
@@ -721,19 +728,11 @@ session& session::operator=(session&&) noexcept = default;
 
 session session::client(config configuration, std::string peer_name)
 {
-    if (configuration.quic_parameters)
-    {
-        throw std::invalid_argument("TLS records cannot carry QUIC");
-    }
     return session(std::make_unique<implementation>(std::move(configuration), true, std::move(peer_name)));
 }
 
 session session::server(config configuration)
 {
-    if (configuration.quic_parameters)
-    {
-        throw std::invalid_argument("TLS records cannot carry QUIC");
-    }
     return session(std::make_unique<implementation>(std::move(configuration), false, std::string{}));
 }
 
@@ -802,7 +801,7 @@ session_output session::receive_input(bytes ciphertext, bool single_record)
         impl_->fail(std::move(result.outbound), error.description);
         throw;
     }
-    catch (const ech_retry&)
+    catch (const ech_retry_error&)
     {
         impl_->fail(std::move(result.outbound), alert_description::ech_required);
         throw;
@@ -816,7 +815,7 @@ session_output session::receive_input(bytes ciphertext, bool single_record)
 
 buffer session::take_pending_alert() noexcept
 {
-    return std::exchange(impl_->pending_alert, {});
+    return impl_ ? std::exchange(impl_->pending_alert, {}) : buffer{};
 }
 
 buffer session::write(bytes plaintext)
@@ -904,7 +903,7 @@ buffer session::write_early(bytes plaintext)
     }
     if (plaintext.size() > impl_->early_remaining)
     {
-        throw std::length_error("TLS early data limit exceeded");
+        throw std::invalid_argument("TLS early data exceeds early_write_capacity()");
     }
     buffer result;
     impl_->early_remaining -= static_cast<std::uint32_t>(plaintext.size());
@@ -936,7 +935,7 @@ buffer session::write_early(bytes plaintext)
 
 std::uint32_t session::early_write_capacity() const noexcept
 {
-    return !impl_->failed && impl_->early_write && !impl_->read.installed() ? impl_->early_remaining : 0;
+    return impl_ && !impl_->failed && impl_->early_write && !impl_->read.installed() ? impl_->early_remaining : 0;
 }
 
 bool session::ech_accepted() const noexcept
@@ -946,22 +945,22 @@ bool session::ech_accepted() const noexcept
 
 bool session::hello_retried() const noexcept
 {
-    return impl_->engine && impl_->tls13().hello_retried();
+    return impl_ && impl_->engine && impl_->tls13().hello_retried();
 }
 
 bool session::early_data_offered() const noexcept
 {
-    return impl_->engine && impl_->tls13().early_data_offered();
+    return impl_ && impl_->engine && impl_->tls13().early_data_offered();
 }
 
 bool session::early_data_accepted() const noexcept
 {
-    return impl_->engine && impl_->tls13().early_data_accepted();
+    return impl_ && impl_->engine && impl_->tls13().early_data_accepted();
 }
 
 bool session::resumed() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->resumed() : impl_->engine && impl_->tls13().resumed();
+    return impl_ && (impl_->tls12 ? impl_->tls12->resumed() : impl_->engine && impl_->tls13().resumed());
 }
 
 buffer session::key_update(bool request)
@@ -1036,28 +1035,37 @@ detached_session session::detach()
 
 bool session::connected() const noexcept
 {
-    return !impl_->failed && impl_->connected();
+    return impl_ && !impl_->failed && impl_->connected();
 }
 
 bool session::peer_closed() const noexcept
 {
-    return impl_->peer_close;
+    return impl_ && impl_->peer_close;
 }
 
-std::string_view session::alpn() const noexcept
+std::string_view session::selected_protocol() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->alpn() : (impl_->engine ? impl_->tls13().alpn() : std::string_view{});
+    if (!impl_)
+    {
+        return {};
+    }
+    return impl_->tls12 ? impl_->tls12->alpn()
+                        : (impl_->engine ? impl_->tls13().selected_protocol() : std::string_view{});
 }
 
 std::string_view session::server_name() const noexcept
 {
+    if (!impl_)
+    {
+        return {};
+    }
     return impl_->tls12 ? impl_->tls12->server_name()
                         : (impl_->engine ? impl_->tls13().server_name() : std::string_view{});
 }
 
 bool session::peer_verified() const noexcept
 {
-    return impl_->tls12 ? impl_->tls12->peer_verified() : impl_->engine && impl_->tls13().peer_verified();
+    return impl_ && (impl_->tls12 ? impl_->tls12->peer_verified() : impl_->engine && impl_->tls13().peer_verified());
 }
 
 const crypto::certificate_chain& session::peer_certificates() const noexcept

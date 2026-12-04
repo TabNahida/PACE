@@ -3,9 +3,10 @@
 #include <winsock2.h>
 #endif
 #include "quic/transport/state.hpp"
+#include "tls/ticket_state.hpp"
 #include "tls/wire.hpp"
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 namespace
 {
@@ -508,7 +509,7 @@ void engine::inject(std::span<const std::byte> payload, udp::endpoint peer, cons
     }
     peer = canonical(peer);
     const auto* arrival = !info.local_address.empty() && unspecified(port.local(port.state.get())) ? &info : nullptr;
-    if (policies.qlog_enabled)
+    if (config->log_destination)
     {
         receive<true>(port, peer, data, info.ecn.value_or(0), arrival);
     }
@@ -524,7 +525,7 @@ void engine::listen_on(const socket_binding& socket)
     {
         return;
     }
-    if (policies.qlog_enabled)
+    if (config->log_destination)
     {
         io.spawn(receive_packets<true>(weak_from_this(), socket));
     }
@@ -703,14 +704,14 @@ void connection_state::clear_output_waiter(std::uint32_t id)
     }
 }
 
-buffer token_cache::take_token(const cache_key& key)
+buffer token_store::take_token(const cache_key& key)
 {
     std::scoped_lock lock(mutex);
     auto node = cached_tokens.extract(key);
     return node.empty() ? buffer{} : std::move(node.mapped());
 }
 
-void token_cache::save_token(cache_key key, bytes value)
+void token_store::save_token(cache_key key, bytes value)
 {
     // Bound the size of the token that can fit alongside a fragmented Initial.
     if (value.size() > 160)
@@ -732,7 +733,7 @@ buffer engine::new_token(const udp::endpoint& peer, std::uint32_t version)
     auto contents = buffer_of(1);
     wire::append(contents, address_token(bound, version));
     wire::integer(contents, 8, seconds_now());
-    return tokens.seal(contents);
+    return tls::detail::ticket_keys_access::seal(tokens, contents);
 }
 
 buffer engine::register_reset(bytes token, const std::shared_ptr<connection_state>& c)
@@ -947,7 +948,7 @@ void engine::receive(
             {
                 // A Retry token binds both CIDs and the full address. NEW_TOKEN binds the IP,
                 // interface scope and version and permits the client's ephemeral port to change.
-                if (auto plain = tokens.open(h.token); plain && !plain->empty())
+                if (auto plain = tls::detail::ticket_keys_access::open(tokens, h.token); plain && !plain->empty())
                 {
                     wire::reader r{*plain};
                     const bool is_retry = r.integer(1) == 0;
@@ -1001,7 +1002,7 @@ void engine::receive(
                 wire::vector(contents, id);
                 wire::append(contents, scid);
                 auto response = wire::prefix(kind::retry, h.version, h.source, scid);
-                wire::append(response, tokens.seal(contents));
+                wire::append(response, tls::detail::ticket_keys_access::seal(tokens, contents));
                 wire::append(response, wire::retry_tag(h.version, id, response));
                 send(peer, std::move(response), nullptr, false, false, {}, 0, arrival);
                 return;
@@ -1241,4 +1242,4 @@ void connection_state::fail(const std::exception_ptr& exception)
         stop();
     }
 }
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

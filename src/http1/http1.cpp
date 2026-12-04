@@ -2313,7 +2313,7 @@ task<response> async_fetch(
     outgoing.keep_alive = false;
     const auto encoded = encode_request(outgoing);
     const bool eligible =
-        early_method(outgoing.method) && configuration.resume && configuration.resume->alpn == "http/1.1";
+        early_method(outgoing.method) && configuration.resume && configuration.resume->alpn() == "http/1.1";
     bool ech_retried = false;
     bool retry_ordinary = !eligible;
     for (;;)
@@ -2329,19 +2329,19 @@ task<response> async_fetch(
         bool accepted;
         try
         {
-            accepted = co_await stream.try_early_handshake(
+            accepted = co_await stream.handshake_with_early_data(
                 peer_name,
                 configuration.max_early_data ? early : std::span<const std::byte>{}
             );
         }
-        catch (const tls::ech_retry& retry)
+        catch (const tls::ech_retry_error& retry)
         {
-            if (ech_retried || retry.configs().empty())
+            if (ech_retried || retry.retry_configs().empty())
             {
                 throw;
             }
             ech_retried = retry_ordinary = true;
-            configuration.ech_configs = retry.configs();
+            configuration.ech_configs = retry.retry_configs();
             configuration.resume.reset();
             continue;
         }
@@ -2548,7 +2548,7 @@ task<void> serve_tls_connection(tls::stream stream, Handler handle, server_optio
     try
     {
         check_http_protocol(stream);
-        if (tls::tls_driver::tcp_transport(stream))
+        if (tls::detail::driver::tcp_transport(stream))
         {
             stream.set_no_delay();
         }

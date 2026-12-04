@@ -1,5 +1,6 @@
 #include <pace/tls/ticket.hpp>
 #include "crypto/bytes.hpp"
+#include "tls/ticket_state.hpp"
 
 #include <algorithm>
 #include <map>
@@ -41,6 +42,50 @@ struct generation
 
 using clock = std::chrono::steady_clock;
 } // namespace
+
+session_ticket::session_ticket(std::unique_ptr<detail::ticket_state> state) noexcept
+    : state_(std::move(state))
+{
+}
+
+session_ticket::session_ticket(const session_ticket& other)
+    : state_(other.state_ ? std::make_unique<detail::ticket_state>(*other.state_) : nullptr)
+{
+}
+
+session_ticket::session_ticket(session_ticket&& other) noexcept = default;
+
+session_ticket& session_ticket::operator=(const session_ticket& other)
+{
+    if (this != &other)
+    {
+        state_ = other.state_ ? std::make_unique<detail::ticket_state>(*other.state_) : nullptr;
+    }
+    return *this;
+}
+
+session_ticket& session_ticket::operator=(session_ticket&& other) noexcept = default;
+session_ticket::~session_ticket() = default;
+
+std::string_view session_ticket::peer_name() const noexcept
+{
+    return state_ ? std::string_view(state_->peer_name) : std::string_view{};
+}
+
+std::string_view session_ticket::alpn() const noexcept
+{
+    return state_ ? std::string_view(state_->alpn) : std::string_view{};
+}
+
+std::chrono::seconds session_ticket::lifetime() const noexcept
+{
+    return state_ ? state_->lifetime : std::chrono::seconds{};
+}
+
+std::uint32_t session_ticket::max_early_data() const noexcept
+{
+    return state_ ? state_->max_early_data : 0;
+}
 
 struct ticket_keys::implementation
 {

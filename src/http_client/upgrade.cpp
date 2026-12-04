@@ -3,6 +3,7 @@
 
 #include "http/pool.hpp"
 #include "quic/driver.hpp"
+#include "tls/ticket_state.hpp"
 #ifdef PACE_HAS_DNS
 #include "dns/happy_eyeballs.hpp"
 #endif
@@ -538,7 +539,7 @@ tls::config quic_trust(const pool_options& options, std::span<const std::byte> e
         settings.record_size_limit = 0;
         settings.version = tls::protocol_version::tls13;
         settings.on_client_hello = {};
-        if (settings.resume && !settings.resume->quic)
+        if (settings.resume && !tls::detail::ticket_access::state(*settings.resume).quic)
         {
             settings.resume.reset();
         }
@@ -563,7 +564,7 @@ task<quic::connection> connect_service(
     const auto& endpoint = service.endpoint;
     auto dial = [&](std::string address) -> task<quic::connection>
     {
-        auto connection = co_await quic::quic_driver::dial(
+        auto connection = co_await quic::detail::driver::dial(
             io,
             trust,
             {std::move(address), endpoint.port},

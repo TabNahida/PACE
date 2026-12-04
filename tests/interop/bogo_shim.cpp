@@ -301,7 +301,7 @@ int main(int argc, char** argv)
             }
             else if (arg == "-pace-group")
             {
-                cfg.key_exchange_group = static_cast<crypto::named_group>(std::stoul(value()));
+                cfg.groups = {static_cast<crypto::named_group>(std::stoul(value()))};
             }
             else if (arg == "-pace-tls13-cipher")
             {
@@ -310,11 +310,11 @@ int main(int argc, char** argv)
                 {
                     throw std::invalid_argument("invalid TLS 1.3 suite");
                 }
-                cfg.tls13_cipher = std::array{
+                cfg.tls13_ciphers = {std::array{
                     crypto::cipher::aes_128_gcm,
                     crypto::cipher::aes_256_gcm,
                     crypto::cipher::chacha20_poly1305
-                }[id - 0x1301];
+                }[id - 0x1301]};
             }
             else if (arg == "-ech-config-list")
             {
@@ -423,7 +423,7 @@ int main(int argc, char** argv)
             }
             cfg.on_ticket = [&](auto ticket)
             {
-                if (o.ticket_early && !ticket->max_early_data)
+                if (o.ticket_early && !ticket->max_early_data())
                 {
                     throw std::runtime_error("ticket missing early data allowance");
                 }

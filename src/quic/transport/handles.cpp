@@ -3,15 +3,16 @@
 #include "quic/driver.hpp"
 #include "quic/transport/state.hpp"
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 namespace
 {
-task<void> handshake(std::shared_ptr<connection_state> state, std::chrono::milliseconds timeout)
+task<void> handshake(std::shared_ptr<connection_state> state)
 {
+    const auto timeout = state->owner->config->handshake_timeout;
     auto now = clock::now();
     auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(never - now);
-    auto until = timeout >= max_wait ? never : now + std::max(timeout, std::chrono::milliseconds::zero());
+    auto until = !timeout || *timeout >= max_wait ? never : now + *timeout;
     while (!state->connected)
     {
         state->check(false);
@@ -49,101 +50,64 @@ std::shared_ptr<stream_state> incoming(const std::shared_ptr<connection_state>& 
 }
 } // namespace
 
-} // namespace pace::quic::native
+} // namespace pace::quic::detail
 
 namespace pace::quic
 {
-transport_options::transport_options()
-    : tokens_(std::make_shared<native::token_cache>())
+token_cache::token_cache()
+    : store_(std::make_shared<detail::token_store>())
 {
 }
 
-void transport_options::set_max_datagram_frame_size(std::size_t bytes)
+token_cache::~token_cache() = default;
+} // namespace pace::quic
+
+namespace pace::quic::detail
 {
-    if (bytes > 65527)
+configuration::configuration(tls::config cfg, role value, const transport_options& options)
+    : settings(std::move(cfg))
+    , mode(value)
+    , initial_version(
+          static_cast<std::uint32_t>(
+              options.initial_version.value_or(options.versions.empty() ? version::v1 : options.versions.front())
+          )
+      )
+    , datagram_limit(options.max_datagram_frame_size)
+    , initial_max_path_id(options.initial_max_path_id)
+    , retry(options.require_retry)
+    , disable_migration(!options.active_migration)
+    , log_destination(options.qlog)
+    , idle_timeout(options.idle_timeout.value_or(std::chrono::milliseconds::zero()))
+    , handshake_timeout(options.handshake_timeout)
+    , tokens(options.tokens ? options.tokens->store_ : nullptr)
+{
+    for (auto v : options.versions)
     {
-        throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
+        versions.push_back(static_cast<std::uint32_t>(v));
     }
-    datagram_limit_ = bytes;
-}
-
-void transport_options::set_version(std::uint32_t version)
-{
-    if (version != wire::v1 && version != wire::v2)
-    {
-        throw std::invalid_argument("unsupported QUIC version");
-    }
-    set_versions({version, version == wire::v1 ? wire::v2 : wire::v1});
-}
-
-void transport_options::set_versions(std::vector<std::uint32_t> versions)
-{
-    const auto initial = versions.empty() ? 0 : versions.front();
-    set_versions(std::move(versions), initial);
-}
-
-void transport_options::set_versions(std::vector<std::uint32_t> versions, std::uint32_t initial)
-{
-    if (versions.size() > 2 || std::ranges::find(versions, initial) == versions.end()
+    if (versions.empty() || versions.size() > 2 || std::ranges::find(versions, initial_version) == versions.end()
         || std::ranges::any_of(versions, [](auto v) { return v != wire::v1 && v != wire::v2; })
         || (versions.size() == 2 && versions.front() == versions.back()))
     {
         throw std::invalid_argument("invalid QUIC version list");
     }
-    versions_ = std::move(versions);
-    initial_version_ = initial;
-}
-
-void transport_options::set_idle_timeout(std::chrono::milliseconds timeout)
-{
-    if (timeout.count() < 0 || timeout > std::chrono::hours(24 * 365))
+    if (options.max_datagram_frame_size > 65527)
     {
-        throw std::invalid_argument("invalid native QUIC idle timeout");
+        throw std::invalid_argument("QUIC DATAGRAM limit exceeds the QUIC UDP payload limit");
     }
-    idle_timeout_ = timeout;
-}
-
-void transport_options::set_qlog(trace::qlog destination)
-{
-    log_destination_ = std::move(destination);
-}
-
-void transport_options::set_initial_max_path_id(std::optional<std::uint32_t> limit)
-{
-    if (limit && *limit > native::max_additional_paths)
+    if (options.idle_timeout
+        && (options.idle_timeout->count() <= 0 || *options.idle_timeout > std::chrono::hours(24 * 365)))
+    {
+        throw std::invalid_argument("invalid QUIC idle timeout");
+    }
+    if (options.handshake_timeout && options.handshake_timeout->count() <= 0)
+    {
+        throw std::invalid_argument("invalid QUIC handshake timeout");
+    }
+    if (options.initial_max_path_id && *options.initial_max_path_id > max_additional_paths)
     {
         throw std::invalid_argument("native QUIC supports up to eight additional paths");
     }
-    initial_max_path_id_ = limit;
-}
-
-void transport_options::disable_active_migration(bool disable)
-{
-    disable_migration_ = disable;
-}
-
-void transport_options::require_retry(bool enable)
-{
-    retry_ = enable;
-}
-
-} // namespace pace::quic
-
-namespace pace::quic::native
-{
-configuration::configuration(tls::config cfg, role value, const transport_options& options)
-    : settings(std::move(cfg))
-    , mode(value)
-    , versions(options.versions_)
-    , initial_version(options.initial_version_)
-    , datagram_limit(options.datagram_limit_)
-    , initial_max_path_id(options.initial_max_path_id_)
-    , retry(options.retry_)
-    , disable_migration(options.disable_migration_)
-    , log_destination(options.log_destination_)
-    , idle_timeout(options.idle_timeout_)
-    , tokens(options.tokens_)
-{
     if (settings.alpn.empty())
     {
         settings.alpn = {"pace-quic"};
@@ -163,17 +127,28 @@ configuration::configuration(tls::config cfg, role value, const transport_option
     }
 }
 
-void connection::receive_external(std::span<const std::byte> payload, udp::endpoint peer, const udp::packet_info& info)
+} // namespace pace::quic::detail
+
+namespace pace::quic
+{
+using namespace detail;
+
+void connection_base::receive_external(
+    std::span<const std::byte> payload,
+    udp::endpoint peer,
+    const udp::packet_info& info
+)
 {
     state_->owner->inject(payload, std::move(peer), info);
 }
 
-connection::connection(
+connection_base::connection_base(
     io_context& io,
     const tls::config& settings,
     const transport_options& options,
     policy_factory factory
 )
+    : context_(&io)
 {
     auto config = std::make_shared<configuration>(settings, role::client, options);
     state_ = std::make_shared<connection_state>(
@@ -181,55 +156,56 @@ connection::connection(
     );
 }
 
-connection::connection(std::shared_ptr<connection_state> state)
+connection_base::connection_base(std::shared_ptr<connection_state> state)
     : state_(std::move(state))
+    , context_(&state_->owner->io)
 {
 }
 
-connection::connection(connection&&) noexcept = default;
-connection& connection::operator=(connection&&) noexcept = default;
-connection::~connection() = default;
+connection_base::connection_base(connection_base&&) noexcept = default;
+connection_base& connection_base::operator=(connection_base&&) noexcept = default;
+connection_base::~connection_base() = default;
 
-io_context& connection::context() const noexcept
+io_context& connection_base::context() const noexcept
 {
-    return state_->owner->io;
+    return *context_;
 }
 
-bool connection::is_open() const noexcept
+bool connection_base::is_open() const noexcept
 {
-    return state_ && state_->open && state_->owner->open && !context().stopped();
+    return state_ && state_->open && state_->owner->open && !state_->owner->io.stopped();
 }
 
-std::string connection::server_name() const
+std::string connection_base::server_name() const
 {
     return state_ && state_->tls && state_->connected
-               ? std::string(pace::quic::quic_driver::server_name(std::as_const(*state_->tls)))
+               ? std::string(pace::quic::detail::driver::server_name(std::as_const(*state_->tls)))
                : std::string{};
 }
 
-std::string connection::selected_protocol() const
+std::string connection_base::selected_protocol() const
 {
-    return state_ && state_->tls && state_->connected ? std::string(state_->tls->alpn()) : std::string{};
+    return state_ && state_->tls && state_->connected ? std::string(state_->tls->selected_protocol()) : std::string{};
 }
 
-const crypto::certificate_chain& connection::peer_certificates() const noexcept
+const crypto::certificate_chain& connection_base::peer_certificates() const noexcept
 {
     static const crypto::certificate_chain empty;
     return state_ && state_->tls && state_->connected ? state_->tls->peer_certificates() : empty;
 }
 
-std::uint64_t connection::peer_bidi_limit() const
+std::uint64_t connection_base::peer_bidi_limit() const
 {
     return state_->local.max_bidi;
 }
 
-std::uint64_t connection::outgoing_bidi_credit() const
+std::uint64_t connection_base::outgoing_bidi_credit() const
 {
     const auto opened = state_->opened[false];
     return std::max(state_->remote.max_bidi, opened) - opened;
 }
 
-void connection::close(std::uint64_t application_error) noexcept
+void connection_base::close(std::uint64_t application_error) noexcept
 {
     if (state_)
     {
@@ -244,7 +220,7 @@ void connection::close(std::uint64_t application_error) noexcept
     }
 }
 
-task<void> connection::connect(udp::endpoint peer, std::string name, std::chrono::milliseconds timeout)
+task<void> connection_base::connect(udp::endpoint peer, std::string name)
 {
     auto state = state_;
     guard operation(state->connecting);
@@ -272,7 +248,7 @@ task<void> connection::connect(udp::endpoint peer, std::string name, std::chrono
         state->peer = net::socket_endpoint<udp::endpoint>(address.data(), address.length);
         state->start(std::move(name));
         state->owner->start();
-        co_await handshake(state, timeout);
+        co_await handshake(state);
     }
     catch (...)
     {
@@ -284,15 +260,14 @@ task<void> connection::connect(udp::endpoint peer, std::string name, std::chrono
 namespace
 {
 task<stream> connect_early_owned(
-    connection& owner,
+    connection_base& owner,
     udp::endpoint peer,
     std::string name,
-    std::vector<std::byte> request,
-    std::chrono::milliseconds timeout
+    std::vector<std::byte> request
 )
 {
     std::vector<std::vector<std::byte>> requests{request};
-    auto streams = co_await owner.connect_early_batch(std::move(peer), std::move(name), std::move(requests), timeout);
+    auto streams = co_await owner.connect_early_batch(std::move(peer), std::move(name), std::move(requests));
     if (!streams.empty())
     {
         co_return std::move(streams.front());
@@ -303,40 +278,24 @@ task<stream> connect_early_owned(
 }
 } // namespace
 
-task<stream> connection::connect_early(
-    udp::endpoint peer,
-    std::string name,
-    std::span<const std::byte> request,
-    std::chrono::milliseconds timeout
-)
+task<stream> connection_base::connect_early(udp::endpoint peer, std::string name, std::span<const std::byte> request)
 {
     return connect_early_owned(
         *this,
         std::move(peer),
         std::move(name),
-        std::vector<std::byte>(request.begin(), request.end()),
-        timeout
+        std::vector<std::byte>(request.begin(), request.end())
     );
 }
 
-task<std::vector<stream>> connection::connect_early_batch(
+task<std::vector<stream>> connection_base::connect_early_batch(
     udp::endpoint peer,
     std::string name,
     std::vector<std::vector<std::byte>> requests,
-    std::chrono::milliseconds timeout
+    early_fin end
 )
 {
-    return connect_early_batch(std::move(peer), std::move(name), std::move(requests), timeout, false);
-}
-
-task<std::vector<stream>> connection::connect_early_batch(
-    udp::endpoint peer,
-    std::string name,
-    std::vector<std::vector<std::byte>> requests,
-    std::chrono::milliseconds timeout,
-    bool finish_requests
-)
-{
+    const bool finish_requests = end == early_fin::finish;
     auto state = state_;
     state->check(false);
     if (state->connecting || state->tls)
@@ -347,7 +306,7 @@ task<std::vector<stream>> connection::connect_early_batch(
     state->early_requests = std::move(requests);
     try
     {
-        co_await connect(std::move(peer), std::move(name), timeout);
+        co_await connect(std::move(peer), std::move(name));
     }
     catch (...)
     {
@@ -364,29 +323,39 @@ task<std::vector<stream>> connection::connect_early_batch(
     co_return accepted;
 }
 
-bool connection::resumed() const noexcept
+bool connection_base::resumed() const noexcept
 {
     return state_ && state_->tls && state_->tls->resumed();
 }
 
-bool connection::ech_accepted() const noexcept
+bool connection_base::ech_accepted() const noexcept
 {
     return state_ && state_->tls && state_->tls->ech_accepted();
 }
 
-bool connection::early_data_accepted() const noexcept
+bool connection_base::early_data_accepted() const noexcept
 {
     return state_ && state_->tls && state_->tls->early_data_accepted();
 }
 
-void* connection::congestion_state() const
+void* connection_base::congestion_state(std::uint32_t path_id) const
 {
-    return state_->controller_for(state_->selected_path).controller;
+    const auto& paths = state_->paths;
+    const auto found = paths.find(path_id);
+    if (path_id ? found == paths.end() || found->second.abandoned : state_->zero_abandoned)
+    {
+        throw std::invalid_argument("unknown or abandoned QUIC path");
+    }
+    return state_->controller_for(path_id).controller;
 }
 
-std::uint32_t connection::negotiated_version() const noexcept
+std::optional<version> connection_base::negotiated_version() const noexcept
 {
-    return state_ && state_->connected ? state_->version : 0;
+    if (!state_ || !state_->connected)
+    {
+        return std::nullopt;
+    }
+    return static_cast<version>(state_->version);
 }
 
 path_statistics connection_state::statistics_for(std::uint32_t id) const
@@ -413,7 +382,7 @@ path_statistics connection_state::statistics_for(std::uint32_t id) const
     };
 }
 
-std::optional<path_statistics> connection::statistics(std::uint32_t id) const
+std::optional<path_statistics> connection_base::statistics(std::uint32_t id) const
 {
     state_->check();
     if (!state_->usable(id))
@@ -423,7 +392,7 @@ std::optional<path_statistics> connection::statistics(std::uint32_t id) const
     return state_->statistics_for(id);
 }
 
-transport_statistics connection::statistics() const
+transport_statistics connection_base::statistics() const
 {
     state_->owner->check();
     const auto& s = *state_;
@@ -450,7 +419,7 @@ transport_statistics connection::statistics() const
     };
 }
 
-std::size_t connection::max_datagram_size() const
+std::size_t connection_base::max_datagram_size() const
 {
     state_->check();
     const auto limit = state_->remote.max_datagram_frame_size;
@@ -460,13 +429,13 @@ std::size_t connection::max_datagram_size() const
                  : 0;
 }
 
-std::size_t connection::max_receive_datagram_size() const noexcept
+std::size_t connection_base::max_receive_datagram_size() const noexcept
 {
     const auto limit = state_->local.max_datagram_frame_size;
     return limit ? static_cast<std::size_t>(limit - 1) : 0;
 }
 
-std::size_t connection::max_send_datagram_size() const noexcept
+std::size_t connection_base::max_send_datagram_size() const noexcept
 {
     const auto limit = state_->remote.max_datagram_frame_size;
     return limit ? static_cast<std::size_t>(
@@ -475,7 +444,7 @@ std::size_t connection::max_send_datagram_size() const noexcept
                  : 0;
 }
 
-void connection::send_datagram(std::span<const std::byte> data)
+void connection_base::send_datagram(std::span<const std::byte> data)
 {
     const auto max_size = max_datagram_size();
     if (!state_->remote.max_datagram_frame_size)
@@ -484,7 +453,7 @@ void connection::send_datagram(std::span<const std::byte> data)
     }
     if (data.size() > max_size)
     {
-        throw std::length_error("QUIC DATAGRAM too large");
+        throw std::system_error(std::make_error_code(std::errc::message_size), "QUIC DATAGRAM too large");
     }
     if (state_->queued_datagrams >= connection_state::datagram_queue_limit)
     {
@@ -499,12 +468,12 @@ void connection::send_datagram(std::span<const std::byte> data)
     state_->schedule();
 }
 
-bool connection::datagrams_negotiated() const noexcept
+bool connection_base::datagrams_negotiated() const noexcept
 {
     return state_->local.max_datagram_frame_size && state_->remote.max_datagram_frame_size;
 }
 
-std::optional<std::vector<std::byte>> connection::try_receive_datagram()
+std::optional<std::vector<std::byte>> connection_base::try_receive_datagram()
 {
     if (state_->datagrams.empty())
     {
@@ -515,7 +484,7 @@ std::optional<std::vector<std::byte>> connection::try_receive_datagram()
     return result;
 }
 
-task<std::vector<std::byte>> connection::receive_datagram()
+task<std::vector<std::byte>> connection_base::receive_datagram()
 {
     auto state = state_;
     state->check();
@@ -534,24 +503,24 @@ task<std::vector<std::byte>> connection::receive_datagram()
     co_return result;
 }
 
-bool connection::can_update_keys() const noexcept
+bool connection_base::can_update_keys() const noexcept
 {
     return is_open() && state_->confirmed && state_->phase_acked;
 }
 
-void connection::update_keys()
+void connection_base::update_keys()
 {
     state_->check();
     state_->change_keys();
     state_->enqueue(kind::application, control({1}));
 }
 
-void connection::rotate_connection_id()
+void connection_base::rotate_connection_id()
 {
     state_->rotate();
 }
 
-task<stream> connection::open_stream(stream_type type)
+task<stream> connection_base::open_stream(stream_type type)
 {
     auto state = state_;
     guard operation(state->opening);
@@ -566,7 +535,7 @@ task<stream> connection::open_stream(stream_type type)
     }
 }
 
-std::optional<stream> connection::try_open_stream(stream_type type)
+std::optional<stream> connection_base::try_open_stream(stream_type type)
 {
     guard operation(state_->opening);
     state_->check();
@@ -577,7 +546,7 @@ std::optional<stream> connection::try_open_stream(stream_type type)
     return {};
 }
 
-std::optional<stream> connection::try_accept_stream()
+std::optional<stream> connection_base::try_accept_stream()
 {
     guard operation(state_->accepting);
     if (auto s = incoming(state_))
@@ -587,7 +556,7 @@ std::optional<stream> connection::try_accept_stream()
     return {};
 }
 
-task<stream> connection::accept_stream()
+task<stream> connection_base::accept_stream()
 {
     auto state = state_;
     guard operation(state->accepting);
@@ -601,7 +570,7 @@ task<stream> connection::accept_stream()
     }
 }
 
-task<void> connection::wait_events()
+task<void> connection_base::wait_events()
 {
     auto state = state_;
     state->check();
@@ -609,12 +578,16 @@ task<void> connection::wait_events()
     state->check();
 }
 
-void listener::receive_external(std::span<const std::byte> payload, udp::endpoint peer, const udp::packet_info& info)
+void listener_base::receive_external(
+    std::span<const std::byte> payload,
+    udp::endpoint peer,
+    const udp::packet_info& info
+)
 {
     state_->inject(payload, std::move(peer), info);
 }
 
-listener::listener(
+listener_base::listener_base(
     io_context& io,
     udp::endpoint local,
     const tls::config& cfg,
@@ -624,43 +597,37 @@ listener::listener(
 {
     auto config = std::make_shared<configuration>(cfg, role::server, options);
     // Reject unusable TLS settings here: a connection started by an Initial has nobody to tell.
-    auto settings = config->settings;
-    if (settings.quic_parameters)
-    {
-        throw std::invalid_argument("QUIC owns its TLS transport parameters");
-    }
-    settings.quic_parameters = std::vector<std::byte>{std::byte{0}};
-    (void)tls::handshake13::server(std::move(settings));
+    (void)tls::handshake13::server(config->settings, std::vector<std::byte>{std::byte{0}});
     state_ = std::make_shared<engine>(io, std::move(local), std::move(config), std::move(factory));
     state_->start();
 }
 
-listener::~listener()
+listener_base::~listener_base()
 {
     close();
 }
 
-void listener::close() noexcept
+void listener_base::close() noexcept
 {
     state_->close();
 }
 
-bool listener::is_open() const noexcept
+bool listener_base::is_open() const noexcept
 {
     return state_->open && !state_->io.stopped();
 }
 
-io_context& listener::context() const noexcept
+io_context& listener_base::context() const noexcept
 {
     return state_->io;
 }
 
-udp::endpoint listener::local_endpoint() const
+udp::endpoint listener_base::local_endpoint() const
 {
     return state_->port.local(state_->port.state.get());
 }
 
-task<connection> listener::accept_connection(std::chrono::milliseconds handshake_timeout)
+task<connection_base> listener_base::accept_connection()
 {
     auto state = state_;
     guard operation(state->accepting);
@@ -675,10 +642,10 @@ task<connection> listener::accept_connection(std::chrono::milliseconds handshake
     }
     auto c = std::move(state->pending.front());
     state->pending.pop_front();
-    connection result(c);
+    connection_base result(c);
     try
     {
-        co_await handshake(c, handshake_timeout);
+        co_await handshake(c);
     }
     catch (...)
     {
@@ -687,11 +654,11 @@ task<connection> listener::accept_connection(std::chrono::milliseconds handshake
     }
     co_return result;
 }
-} // namespace pace::quic::native
+} // namespace pace::quic
 
-namespace pace::quic
+namespace pace::quic::detail
 {
-void quic_driver::wake(native::connection& c)
+void driver::wake(connection_base& c)
 {
     if (c.state_)
     {
@@ -699,9 +666,9 @@ void quic_driver::wake(native::connection& c)
     }
 }
 
-void quic_driver::limit_initial_streams(native::listener& listener, std::uint64_t bidi, std::uint64_t uni)
+void driver::limit_initial_streams(listener_base& listener, std::uint64_t bidi, std::uint64_t uni)
 {
     listener.state_->config->initial_bidi_streams = bidi;
     listener.state_->config->initial_uni_streams = uni;
 }
-} // namespace pace::quic
+} // namespace pace::quic::detail

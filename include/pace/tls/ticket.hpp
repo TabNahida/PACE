@@ -4,56 +4,71 @@
 #include <pace/crypto/certificates.hpp>
 
 #include <chrono>
+#include <cstdint>
+#include <memory>
 #include <optional>
-#include <string>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace pace::tls
 {
-struct session_ticket
+namespace detail
 {
-    std::vector<std::byte> identity, secret;
-    crypto::cipher cipher_suite{};
-    std::chrono::steady_clock::time_point received;
-    std::chrono::seconds lifetime{};
-    std::uint32_t age_add{}, max_early_data{};
-    std::string peer_name, alpn;
-    crypto::certificate_chain chain;
-    std::vector<std::byte> ocsp;
-    bool ech = false, quic = false;
-    std::uint16_t tls12_suite = 0, peer_record_limit = 0;
-    std::vector<std::byte> peer_quic_parameters;
+struct ticket_state;
+struct ticket_access;
+struct ticket_keys_access;
+} // namespace detail
 
-    session_ticket() = default;
-    session_ticket(const session_ticket&) = default;
-    session_ticket(session_ticket&&) noexcept = default;
-    session_ticket& operator=(const session_ticket&) = default;
-    session_ticket& operator=(session_ticket&&) noexcept = default;
+/// A resumption ticket a client received through config::on_ticket, offered again through config::resume. Its
+/// contents are opaque: only PACE's handshake reads them. Copies are independent, and every copy wipes its secret
+/// when it is destroyed. A moved-from ticket may only be destroyed or assigned to; its accessors return empty values.
+class session_ticket
+{
+public:
+    session_ticket(const session_ticket& other);
+    session_ticket(session_ticket&& other) noexcept;
+    session_ticket& operator=(const session_ticket& other);
+    session_ticket& operator=(session_ticket&& other) noexcept;
+    ~session_ticket();
 
-    ~session_ticket()
-    {
-        crypto::erase(secret);
-    }
+    /// The name the server was authenticated for when the ticket was received.
+    [[nodiscard]] std::string_view peer_name() const noexcept;
+    /// The ALPN protocol of the connection that received the ticket, or an empty string.
+    [[nodiscard]] std::string_view alpn() const noexcept;
+    /// The lifetime the server granted, counted from when the ticket was received.
+    [[nodiscard]] std::chrono::seconds lifetime() const noexcept;
+    /// The largest early data the server accepts with this ticket; 0 when it accepts none.
+    [[nodiscard]] std::uint32_t max_early_data() const noexcept;
 
 private:
-    friend struct ticket_verification;
-    std::shared_ptr<const struct ticket_verification> verification_;
+    friend struct detail::ticket_access;
+    explicit session_ticket(std::unique_ptr<detail::ticket_state> state) noexcept;
+    std::unique_ptr<detail::ticket_state> state_;
 };
 
-// Share one ring across connections in the same resumption domain. Rotation retains one previous
-// key for decryption. Replay state is local to this ring and shared across its concurrent users.
+/// The key ring that seals and opens a server's session tickets. Share one ring (through config::tickets) across
+/// the connections of one resumption domain; it is safe to use from several threads. Rotation keeps the previous
+/// key for decryption. The ring also remembers which tickets were already used for early data, so a ticket is
+/// accepted for 0-RTT at most once per ring.
 class ticket_keys
 {
 public:
+    /// Tickets live for `ttl`, which must be positive and at most seven days. Throws std::invalid_argument otherwise.
     explicit ticket_keys(std::chrono::seconds ttl = std::chrono::hours(1));
     ~ticket_keys();
+    ticket_keys(const ticket_keys&) = delete;
+    ticket_keys& operator=(const ticket_keys&) = delete;
+    /// Starts a new key; tickets sealed with the previous key still open until the next rotation.
     void rotate();
-    std::chrono::seconds lifetime() const noexcept;
+    /// The lifetime given at construction.
+    [[nodiscard]] std::chrono::seconds lifetime() const noexcept;
 
+private:
+    friend struct detail::ticket_keys_access;
     std::vector<std::byte> seal(std::span<const std::byte> contents);
     std::optional<std::vector<std::byte>> open(std::span<const std::byte> ticket) const;
     bool use_once(std::span<const std::byte> ticket, std::chrono::steady_clock::time_point expires);
-
-private:
     struct implementation;
     std::unique_ptr<implementation> impl_;
 };

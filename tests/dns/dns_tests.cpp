@@ -3378,7 +3378,7 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                 {
                     security.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
                     pace::tls::load_verify_file(security, (certs / "client-ca.pem").string());
-                    security.require_client_certificate = true;
+                    security.client_auth = pace::tls::client_authentication::require;
                     pace::tls::use_certificate_chain(
                         trust,
                         (certs / "client-ecdsa.pem").string(),
@@ -3450,7 +3450,7 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
             auto identity = dot_identity();
             identity.alpn = {"h3"};
             auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
-            pace::quic::quic_driver::limit_initial_streams(listener, 64, 0);
+            pace::quic::detail::driver::limit_initial_streams(listener, 64, 0);
             const auto port = listener.local_endpoint().port;
             pace::dns::options settings;
             settings.servers = "127.0.0.1";
@@ -3482,7 +3482,7 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
                     }
                     co_await std::move(first);
                     require(timed_out && accepted, "did not cancel during HTTP/3 setup");
-                    pace::quic::quic_driver::limit_initial_streams(listener, 64, 64);
+                    pace::quic::detail::driver::limit_initial_streams(listener, 64, 64);
                     const auto handler = pace::http::make_handler(
                         [](const pace::http::request& request)
                         {
@@ -3729,7 +3729,7 @@ TEST_CASE("DoQ retries another server after the first peer closes while stream c
             auto identity = dot_identity();
             identity.alpn = {"doq"};
             auto first = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
-            pace::quic::quic_driver::limit_initial_streams(first, 0, 64);
+            pace::quic::detail::driver::limit_initial_streams(first, 0, 64);
             auto second = pace::quic::listen(io, {"127.0.0.1", 0}, identity);
             pace::dns::options settings;
             settings.tries = 1;

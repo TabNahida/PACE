@@ -39,6 +39,7 @@ struct client_hello
     std::span<const std::byte> raw_message;
 };
 
-/// Parse a complete ClientHello handshake frame. Returned views borrow the supplied message.
-client_hello parse_client_hello(std::span<const std::byte> message);
+/// Parse a complete ClientHello handshake message, including its four-byte header. Returned views borrow the
+/// supplied message. A malformed ClientHello throws std::system_error(protocol_error): the bytes come from a peer.
+[[nodiscard]] client_hello parse_client_hello(std::span<const std::byte> message);
 } // namespace pace::tls

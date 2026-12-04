@@ -13,8 +13,8 @@ class chain;
 namespace pace::http3
 {
 // The native transport keeps the selected policies in its per-connection state.
-using transport_connection = quic::native::connection;
-using transport_listener = quic::native::listener;
+using transport_connection = quic::connection_base;
+using transport_listener = quic::listener_base;
 
 /// Per-connection bounds for clients and servers, applied to incoming and outgoing messages.
 /// Header byte and field limits and max_requests_per_connection must be nonzero; the two concurrency limits must

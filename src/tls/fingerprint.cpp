@@ -244,10 +244,6 @@ std::vector<crypto::named_group> fingerprint_groups(const client_hello_template&
 
 void prepare_fingerprint(config& configuration, bool tls12)
 {
-    if (configuration.quic_parameters && (configuration.fingerprint || configuration.finalize_client_hello))
-    {
-        invalid("TLS fingerprint templates and finalize_client_hello apply to TLS over TCP, not QUIC");
-    }
     if (configuration.finalize_client_hello && configuration.version == protocol_version::tls12)
     {
         invalid("finalize_client_hello requires a configuration that allows TLS 1.3");
@@ -266,12 +262,15 @@ void prepare_fingerprint(config& configuration, bool tls12)
     {
         invalid("TLS fingerprint cipher suites must include a PACE TLS 1.3 suite");
     }
-    if (configuration.tls13_cipher)
+    if (!configuration.tls13_ciphers.empty())
     {
         constexpr std::array<std::uint16_t, 3> ids{0x1301, 0x1302, 0x1303};
-        if (!contains(ciphers, ids.at(static_cast<std::size_t>(*configuration.tls13_cipher))))
+        if (!std::ranges::any_of(
+                configuration.tls13_ciphers,
+                [&](crypto::cipher c) { return contains(ciphers, ids.at(static_cast<std::size_t>(c))); }
+            ))
         {
-            invalid("TLS fingerprint does not offer config.tls13_cipher");
+            invalid("TLS fingerprint offers none of config.tls13_ciphers");
         }
     }
     std::bitset<65536> seen;
@@ -323,8 +322,7 @@ void prepare_fingerprint(config& configuration, bool tls12)
     }
     for (auto g : offered)
     {
-        if ((g == named_group::x25519_mlkem768 && !configuration.hybrid)
-            || (configuration.key_exchange_group && g != *configuration.key_exchange_group))
+        if (!configuration.groups.empty() && !contains(configuration.groups, g))
         {
             invalid("TLS fingerprint offers a group the configuration disables");
         }
@@ -374,7 +372,7 @@ void prepare_fingerprint(config& configuration, bool tls12)
     }
 }
 
-client_hello_builder::client_hello_builder(client_hello_draft& draft) noexcept
+client_hello_builder::client_hello_builder(detail::client_hello_draft& draft) noexcept
     : draft_(&draft)
 {
 }
@@ -389,7 +387,7 @@ std::span<const std::byte> client_hello_builder::session_id() const noexcept
     return *draft_->session_id;
 }
 
-void client_hello_draft::writable() const
+void detail::client_hello_draft::writable() const
 {
     if (retry)
     {
@@ -414,12 +412,12 @@ void client_hello_builder::resize_session_id(std::size_t size)
     draft_->writable();
     if (size > 32)
     {
-        throw std::length_error("TLS session ID exceeds 32 bytes");
+        throw std::invalid_argument("TLS session ID exceeds 32 bytes");
     }
     draft_->session_id->resize(size);
 }
 
-bool client_hello_builder::hello_retry() const noexcept
+bool client_hello_builder::hello_retried() const noexcept
 {
     return draft_->retry;
 }

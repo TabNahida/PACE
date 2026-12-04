@@ -9,9 +9,9 @@ crypto library. The optional named modules are `pace.tls` and `pace.crypto`.
 
 ## Configuration
 
-Use `tls::config` for both TCP and QUIC, on clients and servers. A stream copies it when constructed. Identity,
-trust roots, ticket keys and routed configurations have shared ownership. Finish configuring a copy before publishing
-it to other threads. Callbacks can run concurrently on different reactors.
+Use `tls::config` for both TCP and QUIC, on clients and servers. Streams, sessions and handshakes take it by value:
+pass an rvalue to move it in. Identity, trust roots, ticket keys and routed configurations have shared ownership.
+Finish configuring a copy before publishing it to other threads. Callbacks can run concurrently on different reactors.
 
 ```cpp
 pace::tls::config server;
@@ -27,12 +27,15 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **Trust.** Clients verify the chain and the expected DNS name or IP address. An empty `trust` uses the shared
   platform roots, loaded on first use; [Platform roots](#platform-roots) lists where they come from. To trust only
   application roots, initialize `trust` with
-  `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`. `load_verify_file(config, path)` and
-  `load_verify_pem(config, pem)` extend the configured store, including platform roots when `trust` is empty.
-  The PEM input can be released after the call. Empty or mixed-content PEM throws `std::invalid_argument`.
-- **Verification.** Set one of `certificate_pin`, `spki_pin` or `verify_peer` to replace CA verification.
-  Pins are SHA-256 digests of the leaf certificate DER or its DER SubjectPublicKeyInfo;
-  `crypto::spki_sha256(certificate)` computes the `spki_pin` value.
+  `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`. `load_verify_file(config, path)`
+  (a `std::filesystem::path`) and `load_verify_pem(config, pem)` extend the configured store, including platform
+  roots when `trust` is empty. The PEM input can be released after the call. An unreadable file throws
+  `std::system_error` with the operating system's code; an empty path and empty, invalid or mixed-content PEM throw
+  `std::invalid_argument`.
+- **Verification.** Set at most one of `certificate_pin`, `spki_pin`, `verify_peer` and `insecure_skip_verify`;
+  none selects CA chain verification against `trust`. Setting two throws `std::invalid_argument` when the stream,
+  session or handshake is created. Pins are SHA-256 digests of the leaf certificate DER or its DER
+  SubjectPublicKeyInfo; `crypto::spki_sha256(certificate)` computes the `spki_pin` value.
   `verify_peer` receives the peer-supplied DER chain, leaf first. Returning false or throwing rejects the peer.
   Pins and callbacks still check any supplied DNS name or IP address. To rely on one of these policies alone,
   pass an empty peer name. `insecure_skip_verify = true` disables certificate and name checks.
@@ -43,19 +46,25 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   or callback the server must send the leaf issuer with the chain if it staples a response. A revoked,
   stale or unauthenticated staple fails the handshake. OCSP requires peer verification.
 - **Identity.** `use_certificate_chain(config, chain, key)` installs a leaf-first PEM chain and matching
-  unencrypted private key. An unreadable file reports `std::system_error` with the operating system's code; invalid
-  PEM blocks and mismatched keys throw `std::invalid_argument`. A failed load leaves the previous identity in place.
+  unencrypted private key, both given as `std::filesystem::path`. An unreadable file reports `std::system_error`
+  with the operating system's code; an empty path, invalid PEM blocks and mismatched keys throw
+  `std::invalid_argument`. A failed load leaves the previous identity in place.
   You can supply `identity` directly, including credentials with an external signing callback.
   `select_identity` runs with the authenticated ECH inner ClientHello, or the ordinary ClientHello.
 - **ALPN.** `alpn` lists protocols in preference order. A server selects its first match from the offered
   list. An empty list disables negotiation. If both lists are present and disjoint, the handshake fails.
   Each identifier is 1–255 bytes and the encoded list can occupy up to 65535 bytes.
-- **Protocol.** Defaults negotiate TLS 1.2 or 1.3, with hybrid X25519MLKEM768 preferred in TLS 1.3. Set
-  `hybrid = false` for classical groups. `version` can restrict TCP to one version. QUIC uses TLS 1.3.
-  `record_size_limit` bounds incoming protected plaintext. The `certificate_compression` package config lists the
-  TLS 1.3 certificate compression codecs to build, separated by commas, for example `"brotli,zlib"` or
-  `"zlib,brotli,zstd"`. Clients offer all of them and decode any of them; servers compress with the first listed
-  codec that the client offers.
+- **Protocol.** Defaults negotiate TLS 1.2 or 1.3, with hybrid X25519MLKEM768 preferred in TLS 1.3. `groups` lists
+  the key exchange groups in preference order; empty selects `x25519_mlkem768`, `x25519`, `p256` and `p384`. A client
+  sends key shares for the X25519 groups listed, or for the first group when it lists neither. TLS 1.2 uses the listed
+  groups it supports (`x25519`, `p256`, `p384`). For classical groups only, set
+  `groups = {named_group::x25519, named_group::p256, named_group::p384}`. `tls13_ciphers` lists the TLS 1.3 cipher
+  suites in preference order; empty selects `aes_128_gcm`, `aes_256_gcm` and `chacha20_poly1305`. A duplicate or
+  unsupported entry in either list throws `std::invalid_argument` when the stream, session or handshake is created.
+  `version` can restrict TCP to one version. QUIC uses TLS 1.3. `record_size_limit` bounds incoming protected
+  plaintext. The `certificate_compression` package config lists the TLS 1.3 certificate compression codecs to
+  build, separated by commas, for example `"brotli,zlib"` or `"zlib,brotli,zstd"`. Clients offer all of them and
+  decode any of them; servers compress with the first listed codec that the client offers.
 - **Diagnostics.** `key_log` receives NSS-format lines without a trailing newline. These contain connection
   secrets. Exceptions from the callback are ignored.
 
@@ -95,10 +104,17 @@ The callback receives the server's DER CA distinguished names and wire signature
 certificate signature schemes, and TLS 1.2 certificate types. The views are valid during the call.
 When no compatible identity is chosen, the client sends an empty Certificate.
 
-A server sets `request_client_certificate = true` to request a certificate and allow an empty Certificate.
-Set `require_client_certificate = true` to require the client to present a certificate. Configure `trust`, a pin
-or `verify_peer` to authenticate the chain. PACE also verifies the client's proof of private-key possession.
-Both modes disable resumption tickets and perform client authentication in the initial handshake.
+A server chooses with `client_auth`, a `tls::client_authentication`:
+
+| `client_auth` | Effect |
+|:--|:--|
+| `none` (default) | Never ask for a certificate |
+| `request` | Ask for a certificate and accept a client that sends an empty Certificate |
+| `require` | Ask for a certificate and fail the handshake unless the client presents one |
+
+Configure `trust`, a pin or `verify_peer` to authenticate the chain. PACE also verifies the client's proof of
+private-key possession. `request` and `require` disable resumption tickets and perform client authentication in the
+initial handshake.
 After the handshake, `peer_verified()` reports whether the client authenticated, and
 `peer_certificates()` returns its chain on `stream`, `session` and `handshake13`.
 
@@ -112,7 +128,9 @@ pace::tls::add_server_name(server, "a.example", domain);
 server.unknown_sni = pace::tls::sni_policy::reject;
 ```
 
-`add_server_name(config, name, target)` retains a snapshot of the target's settings. Exact ASCII DNS names
+`add_server_name(config, name, target)` retains a snapshot of the target's settings. It is the only way to fill
+`server_names`: it normalizes the keys (lower case, `*.` for a wildcard), and a server rejects a table with any other
+key with `std::invalid_argument`. Exact ASCII DNS names
 win over wildcard suffixes. A wildcard such as `*.example.com` requires at least one preceding label.
 The longest matching suffix wins. Matching ignores ASCII case and one trailing dot. Invalid DNS names,
 IP addresses, duplicates, self-registration and targets with their own SNI table throw
@@ -129,8 +147,9 @@ A stream server's `on_client_hello` runs on its reactor once, on the first wire 
 TLS bytes. The `client_hello` contains borrowed views of the raw handshake frame, SNI, offered ALPN,
 versions, cipher suites and key shares, in wire order. Binary fields (`raw_message`, `session_id` and each key
 share's `key_exchange`) are `std::span<const std::byte>`; SNI and ALPN names are `std::string_view`.
-`parse_client_hello(message)` parses a complete handshake frame given as a `std::span<const std::byte>`. A thrown
-callback rejects the handshake.
+`parse_client_hello(message)` parses a complete handshake frame, including its four-byte header, given as a
+`std::span<const std::byte>`; the returned views borrow `message`. The bytes come from a peer, so a malformed
+ClientHello throws `std::system_error(std::errc::protocol_error)`. A thrown callback rejects the handshake.
 
 | `client_hello_action` | Effect |
 |:--|:--|
@@ -141,7 +160,27 @@ callback rejects the handshake.
 
 A handoff returns the original transport and a `std::vector<std::byte>` holding every byte already read, including
 the constructor prefix. When continuing with a TLS handshake on another stream, pass those bytes as `pre_read`.
-Use `inspect_client_hello` when borrowing a transport for inspection and routing it yourself.
+
+Use `inspect_client_hello` when borrowing a transport for inspection and routing it yourself:
+
+```cpp
+template <class Transport>
+task<inspected_hello> inspect_client_hello(Transport& transport, std::span<const std::byte> pre_read = {});
+
+struct inspected_hello
+{
+    std::vector<std::byte> records; // every byte read, in wire order: the ClientHello records and anything after them
+    std::vector<std::byte> message; // the ClientHello handshake message with its four-byte header
+    [[nodiscard]] client_hello hello() const; // parse_client_hello(message)
+};
+```
+
+It reads the first ClientHello from a borrowed transport whose `read_some` returns `task<std::size_t>`, and stops
+before writing any TLS bytes. `pre_read` holds bytes already read from the transport; it is copied before the task
+is returned. Hand the transport and `records` to the selected backend, or replay `records` as `pre_read` through a
+TLS stream on this endpoint. Keep the `inspected_hello` alive and unmoved while using the views from `hello()`.
+A malformed record or ClientHello, or end of stream before it completes, throws
+`std::system_error(std::errc::protocol_error)`.
 
 ### Browser ClientHello fingerprints
 
@@ -220,8 +259,9 @@ throws `std::invalid_argument` when:
 - supported_groups, signature_algorithms, supported_versions or key_share is missing, or an extension is listed
   twice, or more than two GREASE extensions are listed;
 - a key share names a group outside supported_groups or one PACE does not implement, or the template offers a
-  group that `hybrid = false` or `key_exchange_group` disables;
-- no TLS 1.3 cipher suite, signature scheme or group is one PACE supports, or the template omits `tls13_cipher`;
+  group PACE implements that a non-empty `groups` leaves out;
+- no TLS 1.3 cipher suite, signature scheme or group is one PACE supports, or the template offers none of a
+  non-empty `tls13_ciphers`;
 - supported_versions omits TLS 1.3, or TLS 1.2 while `version` allows it; with TLS 1.2 allowed the template must
   also be able to negotiate it (extended_master_secret, renegotiation_info and a PACE TLS 1.2 suite and group);
 - the configuration uses SNI, ALPN, `record_size_limit`, `request_ocsp` or `ech_configs` and the template has no
@@ -230,7 +270,8 @@ throws `std::invalid_argument` when:
 - compress_certificate offers a codec that the build cannot decode, or psk_key_exchange_modes offers psk_ke (0)
   without psk_dhe_ke (1);
 - pre_shared_key is not last, or the template lists cookie, QUIC transport parameters or ECH outer extensions;
-- the configuration is for QUIC or `version = tls12`. QUIC ClientHellos follow RFC 9001 instead, without a session ID.
+- the client is a QUIC client (`handshake13::client` with transport parameters) or the configuration sets
+  `version = tls12`. QUIC ClientHellos follow RFC 9001 instead, without a session ID.
 
 Templates may offer cipher suites, groups, signature schemes and versions that PACE cannot negotiate, as browsers
 do. A server that selects one (a cipher suite in its ServerHello, a group in a HelloRetryRequest, a signature scheme)
@@ -262,26 +303,27 @@ it carries the ALPN list as Chrome's does.
 
 `finalize_client_hello` runs on a TCP client for each ClientHello after its key shares exist and before the message
 enters the transcript and goes on the wire, with or without a template. After a HelloRetryRequest it runs again
-with the new key share. A QUIC configuration or one with `version = tls12` throws `std::invalid_argument` when the
-client is created. The `client_hello_builder` is valid during the call:
+with the new key share. A QUIC client or a configuration with `version = tls12` throws `std::invalid_argument` when
+the client is created. The `client_hello_builder` is valid during the call:
 
 ```cpp
-std::span<const std::byte, 32> random() const noexcept;
-std::span<const std::byte> session_id() const noexcept;
-std::span<std::byte, 32> mutable_random();         // not after a HelloRetryRequest
-std::span<std::byte> mutable_session_id();         // not after a HelloRetryRequest
-void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
-bool hello_retry() const noexcept;
-std::vector<crypto::named_group> key_share_groups() const;
-std::vector<std::byte> key_share(crypto::named_group group) const;
-crypto::secret_buffer ephemeral_private_key(crypto::named_group group) const;
-std::vector<std::byte> serialized_without_session_id() const;
+[[nodiscard]] std::span<const std::byte, 32> random() const noexcept;
+[[nodiscard]] std::span<const std::byte> session_id() const noexcept;
+[[nodiscard]] std::span<std::byte, 32> mutable_random();    // not after a HelloRetryRequest
+[[nodiscard]] std::span<std::byte> mutable_session_id();    // not after a HelloRetryRequest
+void resize_session_id(std::size_t size);                   // at most 32 bytes; new bytes are zero; not after a retry
+[[nodiscard]] bool hello_retried() const noexcept;
+[[nodiscard]] std::vector<crypto::named_group> key_share_groups() const;
+[[nodiscard]] std::vector<std::byte> key_share(crypto::named_group named_group) const;
+[[nodiscard]] crypto::secret_buffer ephemeral_private_key(crypto::named_group named_group) const;
+[[nodiscard]] std::vector<std::byte> serialized_without_session_id() const;
 ```
 
-Changes to the random and the session ID are part of the transcript and the sent message. RFC 8446 requires the
-second ClientHello after a HelloRetryRequest to repeat the first one's random and session ID, so when
-`hello_retry()` is true, `mutable_random`, `mutable_session_id` and `resize_session_id` throw `std::logic_error`;
-a callback that changes them some other way fails the handshake with `internal_error`.
+Changes to the random and the session ID are part of the transcript and the sent message. `resize_session_id`
+throws `std::invalid_argument` above 32 bytes. RFC 8446 requires the second ClientHello after a HelloRetryRequest
+to repeat the first one's random and session ID, so when `hello_retried()` is true, `mutable_random`,
+`mutable_session_id` and `resize_session_id` throw `std::logic_error`; a callback that changes them some other way
+fails the handshake with `internal_error`.
 `ephemeral_private_key` returns the X25519 private key (for X25519MLKEM768, its X25519 component) or the
 big-endian P-256 or P-384 scalar of an offered share, in a buffer that is wiped on release. `key_share` and
 `ephemeral_private_key` throw `std::invalid_argument` for a group without a share in this ClientHello; after a
@@ -302,7 +344,7 @@ client.fingerprint = pace::tls::fingerprints::chrome();
 client.alpn = {"h2", "http/1.1"};
 client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& hello) {
     using namespace pace::crypto;
-    if (hello.hello_retry()) {
+    if (hello.hello_retried()) {
         return; // the token stays bound to the first ClientHello, whose session ID is repeated
     }
     const auto info = pace::as_bytes("REALITY");
@@ -332,9 +374,9 @@ ClientHello has no X25519 share can use the X25519 component of its X25519MLKEM7
 `tls::stream(io, config)` owns a new TCP socket. Await `connect(endpoint, peer_name)`. For an accepted or
 already connected TCP socket, construct `tls::stream(std::move(socket), config)` and await `handshake()` on
 the server. For an already connected client, pass `tls::role::client` to the constructor and the expected
-peer name to `handshake(peer_name)`. Both `connect` and `handshake` accept an optional explicit SNI argument
-separate from the verified name. `config.server_name` sets the default override. An empty override suppresses SNI.
-An unmodified client sends its DNS peer name as SNI and omits SNI for a numeric IP address.
+peer name to `handshake(peer_name)`. Every constructor takes the configuration by value; pass an rvalue to move it
+in. To send an SNI other than the verified name, set `config.server_name`; an empty string suppresses SNI. Without
+it, a client sends its DNS peer name as SNI and omits SNI for a numeric IP address.
 
 Use `selected_protocol()` to check ALPN, `server_name()` for SNI and `peer_certificates()` for the
 peer's DER chain. `peer_verified()` reports whether the configured verification policy authenticated the
@@ -389,8 +431,9 @@ auto [socket, unread] = co_await secure.detach();
 ## Functions
 
 ```cpp
+task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoint, std::string peer_name);
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
-task<stream> accept(tcp::stream transport, const config& configuration);
+task<stream> accept(tcp::stream transport, config configuration);
 task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expected_name,
                                             std::span<const std::byte> request, std::size_t reply_size,
                                             client_options options = {});
@@ -399,12 +442,15 @@ task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expe
                                               blocking_options wait = {}, client_options options = {});
 ```
 
-`connect` verifies `expected_name` on the running context. Pass `{.tls = &configuration}` for custom settings.
-`accept` owns the accepted transport and borrows the configuration through task completion. The two
-exchange calls use one budget for TCP connect, TLS handshake, request, exact-length reply and shutdown: the
-operation boundary the coroutine form runs in (`pace::with_deadline`), or the blocking form's `wait`, a 30-second
-total budget by default. `max_reply_size` defaults to 1 MiB. On a listener with PROXY protocol,
-`stream.remote_endpoint()` throws `std::logic_error` until the TCP transport's header has been read, as
+The first `connect` owns its configuration. The second verifies `expected_name` on the running context; pass
+`{.tls = &configuration}` for custom settings, which must outlive the task, and null uses system trust. When the
+server rejects ECH and authenticates retry configurations, both overloads retry once on a fresh connection with
+them, without resumption or early data. `accept` owns the accepted transport and its configuration, so the task
+can be stored or spawned. `async_exchange` copies `request` before returning. The two exchange calls use one
+budget for TCP connect, TLS handshake, request, exact-length reply and shutdown: the operation boundary the
+coroutine form runs in (`pace::with_deadline`), or the blocking form's `wait`, a 30-second total budget by default.
+`max_reply_size` defaults to 1 MiB. On a listener with PROXY protocol, `stream.remote_endpoint()` throws
+`std::logic_error` until the TCP transport's header has been read, as
 [`tcp::stream::remote_endpoint()`](../net/tcp.md#proxy-protocol) does.
 
 With the proxy module, pass `{.proxy = chain}` to the proxy-aware `connect` overload. Configure trust for
@@ -421,9 +467,12 @@ throws `std::logic_error`. Handshake and full shutdown require exclusive access.
 `shutdown` and `close_gracefully` default to a 100 ms bound. Apply a deadline to bound a handshake.
 
 TLS protocol errors, including a write after `shutdown_write`, close or fail the operation with
-`std::system_error(std::errc::protocol_error)`. Invalid arguments such as a malformed SNI name, an invalid ALPN
-list or an empty peer name with CA verification throw `std::invalid_argument`. An operation on a closed
-transport throws `std::errc::bad_file_descriptor` in a `std::system_error`.
+`std::system_error(std::errc::protocol_error)`. So does a malformed ClientHello given to `parse_client_hello`,
+`inspect_client_hello` or `serve_ech_frontend`, because those bytes come from a peer. A rejected ECH offer with
+authenticated retry configurations throws `tls::ech_retry_error`, a `std::system_error` with the same code
+([ECH](#ech)). Invalid arguments such as a malformed SNI name, an invalid ALPN list or an empty peer name with CA
+verification throw `std::invalid_argument`. An operation on a closed transport throws
+`std::errc::bad_file_descriptor` in a `std::system_error`.
 [Deadlines and cancellation](../runtime/structured-concurrency.md)
 
 TLS 1.2 AES-GCM send keys allow at most ⌊2^24.5⌋ records, including the final `close_notify`.
@@ -434,35 +483,146 @@ by `take_pending_alert()`. TLS 1.3 sends a KeyUpdate before its AES-GCM key limi
 
 ## Resumption, early data and ECH
 
-Share a `ticket_keys` instance across server connections in one resumption domain. Cache immutable client
-tickets with `on_ticket` and pass the applicable ticket through `resume`. Both endpoints set
-`max_early_data` for 0-RTT. A TLS server on a byte stream advertises and accepts early data only for
-`http/1.1`. A stream transport with serialized I/O disables early data. QUIC applies its own application
-policy. The server enforces ticket scope, age and single use, and may use `accept_early_data` to atomically
-check a shared replay cache.
+Share a `ticket_keys` instance across server connections in one resumption domain. Cache client tickets with
+`on_ticket` and pass the applicable ticket through `resume`. Both endpoints set `max_early_data` for 0-RTT. A TLS
+server on a byte stream advertises and accepts early data only for `http/1.1`. A stream transport with serialized
+I/O disables early data. QUIC applies its own application policy. The server enforces ticket scope, age and single
+use, and may use `accept_early_data` to atomically check a shared replay cache.
 
 Resumption reuses an authenticated chain while the ticket, chain validity and OCSP freshness remain current
 under the same name and verification policy. PACE reruns `verify_peer` on each connection. If the cached
 certificate fails verification, the client drops the PSK and proceeds with a full handshake.
 
-On a client, `try_early_handshake(peer_name, bytes)` reports whether it sent the entire buffer and the
-server accepted it. The server gets accepted bytes separately with `take_early_data()`.
+On a client, the stream's `handshake_with_early_data(peer_name, bytes)` offers the whole buffer as 0-RTT when a
+ticket permits it and reports whether it sent the entire buffer and the server accepted it; on false, send the
+buffer after the handshake. The buffer is borrowed until the task completes. The server gets accepted bytes
+separately with `take_early_data()`.
 The HTTP/1 client overload `async_fetch(io, endpoint, config, peer_name, request, limits)` uses 0-RTT for
 GET, HEAD and OPTIONS and retries a direct early request once at 1-RTT after 425. HTTP/1 and HTTP/3 servers
 set `request.early_data` and reject other methods received early with 425. The reverse proxy forwards
 `Early-Data: 1`. QUIC applications can use `connection::connect_early` for replay-safe data.
 
-Supply a binary ECHConfigList in `ech_configs`. Shared-mode servers set `decryption_keys`. In split mode,
-`serve_ech_frontend(client, keys, route)` forwards the decrypted ClientHelloInner to a backend chosen by
-`route(ech_route)`. A HelloRetryRequest keeps the same ECH decryption context. If decryption fails,
-the route sees the outer name and the original ClientHello. Enable `ech_backend` only on backends that
-trust their frontend. The owned-config TCP `connect(io, config, endpoint, peer_name)` overload retries one
-authenticated ECH configuration update on a fresh connection. Application-managed transports can handle
-`ech_retry` to recover.
+### Session tickets
+
+A client receives each ticket through `on_ticket` as a `std::shared_ptr<const session_ticket>` and offers one again
+through `resume`. The ticket is opaque: only PACE's handshake reads its contents. Copies are independent, and every
+copy wipes its secret when it is destroyed. A moved-from ticket may only be destroyed or assigned to; its accessors
+then return empty values. The accessors help pick the ticket for a connection:
+
+| `session_ticket` member | Returns |
+|:--|:--|
+| `peer_name()` | The name the server was authenticated for when the ticket was received |
+| `alpn()` | The ALPN protocol of the connection that received the ticket, or an empty `std::string_view` |
+| `lifetime()` | The lifetime the server granted, in `std::chrono::seconds`, counted from when the ticket was received |
+| `max_early_data()` | The largest early data the server accepts with this ticket; 0 when it accepts none |
+
+A server seals and opens tickets with a `ticket_keys` ring, set through `config::tickets`. It is not copyable and is
+safe to use from several threads. `ticket_keys(ttl)` sets the ticket lifetime, one hour by default; it must be
+positive and at most seven days, otherwise the constructor throws `std::invalid_argument`. `rotate()` starts a new
+key, and tickets sealed with the previous key still open until the next rotation. `lifetime()` returns the `ttl`
+given at construction. The ring also remembers which tickets were used for early data, so a ticket is accepted for
+0-RTT at most once per ring.
+
+```cpp
+server.tickets = std::make_shared<pace::tls::ticket_keys>(std::chrono::hours(12));
+
+client.on_ticket = [&cache](std::shared_ptr<const pace::tls::session_ticket> ticket) {
+    cache.store(std::string(ticket->peer_name()), std::move(ticket)); // may run on any reactor
+};
+client.resume = cache.find("api.example.com");
+```
+
+### ECH
+
+Supply a binary ECHConfigList in `ech_configs`. Shared-mode servers set `decryption_keys`. When the server rejects
+ECH and sends retry configurations authenticated under its public name, the client handshake throws
+`tls::ech_retry_error`. It derives from `std::system_error`, its code is `std::errc::protocol_error`, and
+`retry_configs()` returns the server's ECHConfigList. Both `tls::connect` overloads catch it and retry once on a
+fresh connection with `retry_configs()` as `ech_configs`, without resumption or early data. An application that
+manages its own transport does the same: retry once with the new configurations.
+
+In split mode, `serve_ech_frontend(client, keys, route, options)` decrypts the ClientHello on `client`, forwards the
+ClientHelloInner to a backend chosen by `route`, and then relays both directions unchanged with `options`, returning
+the `relay_result`. The frontend never terminates TLS. `Route` must be invocable with `const ech_route&`; it is
+called once and returns a task or other awaitable yielding a connected byte stream. `ech_route::server_name` is the
+inner name after a successful decryption and the outer name otherwise, and `ech_route::ech_accepted` reports
+whether the backend receives ClientHelloInner. If decryption fails, the backend sees the original ClientHello; a
+backend that serves the public name there lets the client receive retry configurations. A HelloRetryRequest keeps
+the same ECH decryption context. The ClientHello exchange, including the route call, is bounded by 5 seconds as a
+server policy against slow clients; the enclosing boundary's deadline and cancellation apply too. A malformed
+ClientHello or backend reply throws `std::system_error(std::errc::protocol_error)`. Both streams belong to the
+running context. Enable `ech_backend` only on backends that trust their frontend, for connections from it.
+
+### Server ECH keys
+
+```cpp
+std::array<std::byte, 32> private_key = load_x25519_private_key();
+auto key = std::make_shared<const pace::tls::ech_key>(1, "public.example", 0, private_key);
+pace::tls::ech_keys keys{key};
+server.decryption_keys = keys;                         // shared mode
+auto published = pace::tls::ech_config_list(keys);     // the ech parameter of the HTTPS DNS record
+```
+
+| Name | Purpose |
+|:--|:--|
+| `ech_key(id, public_name, maximum_name_length, private_key)` | A new X25519 ECHConfig with config ID `id`, outer SNI `public_name` (a DNS name the client-facing server can authenticate) and the RFC 9849 padding hint `maximum_name_length` (0 lets clients choose). It offers HKDF-SHA256 with AES-128-GCM and ChaCha20-Poly1305. An invalid public name or private key throws `std::invalid_argument` |
+| `ech_key(encoded, private_key)` | Imports a provisioned ECHConfig exactly as distributed, validating its X25519 public key. A configuration whose public key does not match `private_key` throws `std::invalid_argument` |
+| `ech_key::encoded()` | The serialized ECHConfig, valid while the key lives |
+| `ech_keys` | `std::vector<std::shared_ptr<const ech_key>>`, the keys a server or frontend decrypts with. The first key's configuration is the one retry configurations advertise |
+| `ech_config_list(keys)` | The ECHConfigList of `keys`, in order, as published in DNS |
+| `ech_frontend(keys)` | The client-facing half of split-mode ECH for one connection, for a frontend that relays on its own. Retain it until the HelloRetryRequest exchange is complete, since the second ClientHello is decrypted with the same HPKE context |
+| `ech_frontend::open(client_hello)` | The complete ClientHelloInner handshake message, or `std::nullopt` when the ClientHello offers no ECH that one of the keys decrypts. A malformed ECH extension throws `std::system_error(std::errc::protocol_error)` |
+
+An `ech_key` is neither copyable nor movable; share it through `ech_keys`.
+
+## Sans-I/O session and handshake
 
 `tls::session` provides a sans-I/O record layer, and `handshake13` exposes handshake frames and traffic
-secrets for transports such as QUIC. `session::receive_record(ciphertext)` processes at most one record and reports
-the input it used in `session_output::consumed`. Input that does not complete a record is buffered and counted as
+secrets for transports such as QUIC. Both take the configuration by value. Their factories:
+
+```cpp
+class session
+{
+public:
+    [[nodiscard]] static session client(config configuration, std::string peer_name);
+    [[nodiscard]] static session server(config configuration);
+    // ...
+};
+
+class handshake13
+{
+public:
+    using transport_parameters_callback = std::function<std::vector<std::byte>(std::span<const std::byte>)>;
+
+    // TLS 1.3 over TCP.
+    [[nodiscard]] static handshake13 client(config configuration, std::string peer_name);
+    [[nodiscard]] static handshake13 server(config configuration);
+    // QUIC.
+    [[nodiscard]] static handshake13 client(config configuration, std::string peer_name,
+                                            std::vector<std::byte> quic_parameters);
+    [[nodiscard]] static handshake13 server(config configuration, std::vector<std::byte> quic_parameters,
+                                            transport_parameters_callback negotiate = {},
+                                            std::function<std::vector<std::byte>()> issued_ticket_parameters = {});
+    // ...
+};
+```
+
+A QUIC client sends `quic_parameters` (opaque to TLS, possibly empty) as its quic_transport_parameters extension.
+On a QUIC server, `quic_parameters` scope its tickets and are sent unless `negotiate` is set, in which case
+`negotiate` receives the client's parameters and returns the server's. A compatible QUIC version change can change
+the scope of newly issued tickets after PSK selection; `issued_ticket_parameters`, when set, returns it.
+`received_quic_parameters()` and `peer_quic_parameters()` report the peer's parameters; treat them as provisional
+until Finished.
+
+Every output of `session` and `handshake13` is `[[nodiscard]]`. Send every returned record buffer in order:
+dropping one desynchronizes the connection. `selected_protocol()` returns the negotiated ALPN protocol, or an empty
+view, as on `stream`. `hello_retried()` reports whether the handshake went through a HelloRetryRequest.
+`session::write_early` beyond `early_write_capacity()` throws `std::invalid_argument`. Views returned by accessors
+stay valid until the object is next modified, moved or destroyed. A moved-from `session` or `handshake13` may only be
+destroyed or assigned to; a moved-from session's const accessors report "not connected" and empty values.
+
+`session::receive_record(ciphertext)` processes at most one record and reports the input it used in
+`session_output::consumed`. Input that does not complete a record is buffered and counted as
 consumed. `application_record` reports whether the call completed an application-data record.
 `session::detach()` returns a `detached_session` with the records the session would still send (`outbound`, for
 example a requested KeyUpdate response, which a caller switching to raw bytes normally drops) and the buffered

@@ -1,7 +1,7 @@
 #include "net/socket_address.hpp"
 #include "quic/transport/state.hpp"
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 micros probe_interval(const connection_state& c)
 {
@@ -398,20 +398,26 @@ void connection_state::activate_path()
     schedule();
 }
 
-udp::endpoint connection::local_endpoint() const
+} // namespace pace::quic::detail
+
+namespace pace::quic
+{
+using namespace detail;
+
+udp::endpoint connection_base::local_endpoint() const
 {
     state_->check(false);
     const auto& socket = state_->route_for(state_->zero_abandoned ? state_->selected_path : 0).socket;
     return socket.local(socket.state.get());
 }
 
-udp::endpoint connection::peer_endpoint() const
+udp::endpoint connection_base::remote_endpoint() const
 {
     state_->check();
     return state_->route_for(state_->zero_abandoned ? state_->selected_path : 0).peer;
 }
 
-udp::endpoint listener::set_preferred_address(udp::endpoint local)
+udp::endpoint listener_base::set_preferred_address(udp::endpoint local)
 {
     auto& e = *state_;
     e.check();
@@ -442,7 +448,7 @@ udp::endpoint listener::set_preferred_address(udp::endpoint local)
     return bound;
 }
 
-std::vector<udp::endpoint> connection::preferred_addresses() const
+std::vector<udp::endpoint> connection_base::preferred_addresses() const
 {
     state_->check();
     std::vector<udp::endpoint> addresses;
@@ -467,21 +473,16 @@ std::vector<udp::endpoint> connection::preferred_addresses() const
     return addresses;
 }
 
-task<void> connection::rebind(udp::endpoint local, std::chrono::milliseconds timeout)
+task<void> connection_base::rebind(udp::endpoint local)
 {
-    return migrate(std::move(local), peer_endpoint(), timeout);
+    return migrate(std::move(local), remote_endpoint());
 }
 
-task<void> connection::hop_ports(
-    std::vector<std::uint16_t> ports,
-    std::chrono::milliseconds interval,
-    std::chrono::milliseconds validation_timeout
-)
+task<void> connection_base::hop_ports(std::vector<std::uint16_t> ports, std::chrono::milliseconds interval)
 {
     auto c = state_;
     c->check();
-    if (ports.empty() || std::ranges::find(ports, 0) != ports.end() || interval.count() <= 0
-        || validation_timeout.count() <= 0)
+    if (ports.empty() || std::ranges::find(ports, 0) != ports.end() || interval.count() <= 0)
     {
         throw std::invalid_argument("invalid QUIC port hopping schedule");
     }
@@ -490,7 +491,7 @@ task<void> connection::hop_ports(
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
     guard exclusive(c->hopping);
-    connection active(c);
+    connection_base active(c);
     for (const auto port : ports)
     {
         const auto start = clock::now();
@@ -501,13 +502,13 @@ task<void> connection::hop_ports(
             co_await c->events.wait(deadline);
             c->check();
         }
-        auto peer = active.peer_endpoint();
+        auto peer = active.remote_endpoint();
         peer.port = port;
-        co_await active.migrate(active.local_endpoint(), std::move(peer), validation_timeout);
+        co_await active.migrate(active.local_endpoint(), std::move(peer));
     }
 }
 
-task<void> connection::migrate(udp::endpoint local, udp::endpoint remote, std::chrono::milliseconds timeout)
+task<void> connection_base::migrate(udp::endpoint local, udp::endpoint remote)
 {
     auto c = state_;
     c->check();
@@ -541,27 +542,16 @@ task<void> connection::migrate(udp::endpoint local, udp::endpoint remote, std::c
     {
         co_return;
     }
-    const auto now = clock::now();
-    const auto max_wait = std::chrono::duration_cast<std::chrono::milliseconds>(never - now);
-    const auto end = timeout >= max_wait ? never : now + std::max(timeout, std::chrono::milliseconds::zero());
     while (!c->confirmed || (!c->destination.empty() && c->peer_ids.upper_bound(c->used_peer_id) == c->peer_ids.end()))
     {
-        if (clock::now() >= end)
-        {
-            throw std::system_error(std::make_error_code(std::errc::timed_out));
-        }
-        co_await c->events.wait(end);
+        co_await c->events.wait();
         c->check();
-    }
-    if (clock::now() >= end)
-    {
-        throw std::system_error(std::make_error_code(std::errc::timed_out));
     }
     auto p = std::make_shared<path_validation>();
     p->initiated = true;
     p->id = ++c->next_route_id;
     p->peer = remote;
-    p->deadline = std::min(end, clock::now() + 3 * probe_interval(*c));
+    p->deadline = clock::now() + 3 * probe_interval(*c);
     p->retry_at = clock::now();
     p->cid = c->destination.empty() ? c->current_id : c->peer_ids.upper_bound(c->used_peer_id)->first;
     p->socket = same_endpoint(old_local, local) ? engine.port : engine.policies.socket(engine.io, local);
@@ -596,4 +586,4 @@ task<void> connection::migrate(udp::endpoint local, udp::endpoint remote, std::c
         throw;
     }
 }
-} // namespace pace::quic::native
+} // namespace pace::quic

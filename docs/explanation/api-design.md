@@ -140,7 +140,8 @@ defaults, and 0 never means unlimited either.
 
 Coroutine forms take no implicit deadline and no defaulted timeout parameter: the enclosing boundary
 (`with_deadline`, `with_options`) bounds them, or an explicit optional field when a protocol needs a handshake
-timeout of its own. Blocking calls take `blocking_options` with a 30-second budget, including
+timeout of its own (`quic::transport_options::handshake_timeout`, which a QUIC listener also applies to each
+connection it accepts). Blocking calls take `blocking_options` with a 30-second budget, including
 `channel::blocking_send`. Servers are the exception in the other direction: their request, idle and tunnel limits
 default to finite values, because they are a policy against peers rather than a deadline on the caller.
 

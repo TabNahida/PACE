@@ -76,7 +76,10 @@ struct client_hello_template
     std::vector<std::uint16_t> grease_ech_payload_lengths{128, 160, 192, 224};
 };
 
+namespace detail
+{
 struct client_hello_draft;
+} // namespace detail
 
 /// The ClientHello that `config::finalize_client_hello` may change before it is sent.
 class client_hello_builder
@@ -86,59 +89,59 @@ public:
     client_hello_builder& operator=(const client_hello_builder&) = delete;
     ~client_hello_builder() = default;
 
-    /// ClientHello.random.
-    std::span<const std::byte, 32> random() const noexcept;
-    /// legacy_session_id at its current length.
-    std::span<const std::byte> session_id() const noexcept;
+    /// ClientHello.random, valid until the hook returns.
+    [[nodiscard]] std::span<const std::byte, 32> random() const noexcept;
+    /// legacy_session_id at its current length, valid until it is resized or the hook returns.
+    [[nodiscard]] std::span<const std::byte> session_id() const noexcept;
     /// ClientHello.random for writing. Throws std::logic_error after a HelloRetryRequest, where RFC 8446
     /// requires the first ClientHello's value.
-    std::span<std::byte, 32> mutable_random();
+    [[nodiscard]] std::span<std::byte, 32> mutable_random();
     /// legacy_session_id for writing. Throws std::logic_error after a HelloRetryRequest.
-    std::span<std::byte> mutable_session_id();
-    /// Set the session ID length, at most 32 bytes. Added bytes are zero. Throws std::logic_error after a
-    /// HelloRetryRequest.
+    [[nodiscard]] std::span<std::byte> mutable_session_id();
+    /// Set the session ID length, at most 32 bytes (std::invalid_argument otherwise). Added bytes are zero. Throws
+    /// std::logic_error after a HelloRetryRequest.
     void resize_session_id(std::size_t size);
     /// True for the second ClientHello after a HelloRetryRequest. Its random and session ID are the first
     /// ClientHello's and cannot change.
-    bool hello_retry() const noexcept;
+    [[nodiscard]] bool hello_retried() const noexcept;
     /// Groups that carry a key share, in wire order, without GREASE.
-    std::vector<crypto::named_group> key_share_groups() const;
+    [[nodiscard]] std::vector<crypto::named_group> key_share_groups() const;
     /// The key_exchange bytes sent for a group.
-    std::vector<std::byte> key_share(crypto::named_group named_group) const;
+    [[nodiscard]] std::vector<std::byte> key_share(crypto::named_group named_group) const;
     /// The ephemeral classical private key for a group with a key share: the X25519 scalar (for
     /// x25519_mlkem768, its X25519 component) or the big-endian P-256 or P-384 scalar. Throws
     /// std::invalid_argument for a group without a key share.
-    crypto::secret_buffer ephemeral_private_key(crypto::named_group named_group) const;
+    [[nodiscard]] crypto::secret_buffer ephemeral_private_key(crypto::named_group named_group) const;
     /// The handshake message with its four-byte header as it will be sent, with the session ID bytes zeroed
     /// and any PSK binders zero.
-    std::vector<std::byte> serialized_without_session_id() const;
+    [[nodiscard]] std::vector<std::byte> serialized_without_session_id() const;
 
 private:
-    friend struct client_hello_draft;
-    explicit client_hello_builder(client_hello_draft& draft) noexcept;
-    client_hello_draft* draft_;
+    friend struct detail::client_hello_draft;
+    explicit client_hello_builder(detail::client_hello_draft& draft) noexcept;
+    detail::client_hello_draft* draft_;
 };
 
 /// Built-in browser templates. Versioned names are fixed; the unversioned names follow the newest preset
 /// of each browser and change between PACE releases.
 namespace fingerprints
 {
-std::shared_ptr<const client_hello_template> chrome_131();
-std::shared_ptr<const client_hello_template> chrome_133();
-std::shared_ptr<const client_hello_template> chrome_155();
-std::shared_ptr<const client_hello_template> edge_106();
-std::shared_ptr<const client_hello_template> firefox_148();
-std::shared_ptr<const client_hello_template> ios_14();
-std::shared_ptr<const client_hello_template> safari_16_0();
-std::shared_ptr<const client_hello_template> safari_26_3();
+[[nodiscard]] std::shared_ptr<const client_hello_template> chrome_131();
+[[nodiscard]] std::shared_ptr<const client_hello_template> chrome_133();
+[[nodiscard]] std::shared_ptr<const client_hello_template> chrome_155();
+[[nodiscard]] std::shared_ptr<const client_hello_template> edge_106();
+[[nodiscard]] std::shared_ptr<const client_hello_template> firefox_148();
+[[nodiscard]] std::shared_ptr<const client_hello_template> ios_14();
+[[nodiscard]] std::shared_ptr<const client_hello_template> safari_16_0();
+[[nodiscard]] std::shared_ptr<const client_hello_template> safari_26_3();
 /// Currently chrome_155().
-std::shared_ptr<const client_hello_template> chrome();
+[[nodiscard]] std::shared_ptr<const client_hello_template> chrome();
 /// Chromium-based: currently chrome_155().
-std::shared_ptr<const client_hello_template> edge();
+[[nodiscard]] std::shared_ptr<const client_hello_template> edge();
 /// Currently firefox_148().
-std::shared_ptr<const client_hello_template> firefox();
+[[nodiscard]] std::shared_ptr<const client_hello_template> firefox();
 /// Currently safari_26_3().
-std::shared_ptr<const client_hello_template> safari();
+[[nodiscard]] std::shared_ptr<const client_hello_template> safari();
 } // namespace fingerprints
 } // namespace pace::tls
 #endif

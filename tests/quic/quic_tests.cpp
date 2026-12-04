@@ -1,5 +1,5 @@
 #include <pace/quic/connection.hpp>
-#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/custom_policies.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/operation.hpp>
 #include "quic/driver.hpp"
@@ -291,7 +291,7 @@ pace::task<void> accept_failure(pace::quic::listener& listener)
 {
     try
     {
-        auto connection = co_await listener.accept(2s);
+        auto connection = co_await listener.accept();
     }
     catch (const std::system_error&)
     {
@@ -306,10 +306,10 @@ pace::task<void> rejecting_client(
     bool& rejected
 )
 {
-    pace::quic::connection connection(io, config);
+    pace::quic::connection connection(io, config, {.handshake_timeout = 2s});
     try
     {
-        co_await connection.connect(endpoint, std::move(name), 2s);
+        co_await connection.connect(endpoint, std::move(name));
     }
     catch (const std::system_error& error)
     {
@@ -361,10 +361,15 @@ pace::task<void> stop_soon(pace::io_context& io)
 pace::task<void> no_reply(pace::io_context& io, pace::udp::endpoint endpoint, bool cancel, bool& completed)
 {
     pace::tls::config config;
-    pace::quic::connection connection(io, config);
+    // Without a handshake timeout, only stop_soon's cancellation ends the attempt.
+    pace::quic::connection connection(
+        io,
+        config,
+        {.handshake_timeout = cancel ? std::optional<std::chrono::milliseconds>{} : std::optional{15ms}}
+    );
     try
     {
-        co_await connection.connect(endpoint, "localhost", cancel ? 1h : 15ms);
+        co_await connection.connect(endpoint, "localhost");
     }
     catch (const std::system_error& error)
     {
@@ -705,7 +710,7 @@ pace::task<void> interop_server(Listener& listener)
     // The client's entire request can arrive before its ACK of HANDSHAKE_DONE.
     while (!connection.can_update_keys())
     {
-        co_await pace::quic::quic_driver::wait_events(connection);
+        co_await pace::quic::detail::driver::wait_events(connection);
     }
     connection.update_keys();
     co_await stream.write_all(pace::as_bytes(message));
@@ -727,9 +732,9 @@ pace::task<void> interop_client(pace::quic::connection& connection, pace::udp::e
     const auto data = pace::as_bytes(message);
     const auto half = data.size() / 2;
     co_await stream.write_all(data.first(half));
-    while (pace::quic::quic_driver::pending_write_bytes(stream) || !connection.can_update_keys())
+    while (pace::quic::detail::driver::pending_write_bytes(stream) || !connection.can_update_keys())
     {
-        co_await pace::quic::quic_driver::wait_events(stream);
+        co_await pace::quic::detail::driver::wait_events(stream);
     }
     connection.update_keys();
     co_await stream.write_all(data.subspan(half));
@@ -750,12 +755,9 @@ void interop(const std::filesystem::path& fixtures, bool server, uint16_t port, 
     configurations config(fixtures);
     if (trace_rebinding)
     {
-        struct observed : pace::quic::default_policies
-        {
-            using trace = pace::quic::trace::qlog;
-        };
-
-        pace::quic::basic_endpoint<observed> listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
+        // Trace to QLOGDIR when the harness sets it.
+        config.server_transport.qlog = pace::quic::trace::qlog{};
+        pace::quic::listener listener(io, {"127.0.0.1", 0}, config.server, config.server_transport);
         std::cout << listener.local_endpoint().port << std::endl;
         io.spawn(interop_server(listener));
         io.run();
@@ -811,7 +813,7 @@ int run_multipath_client(int argc, char** argv)
     {
         const pace::udp::endpoint remote{"127.0.0.1", static_cast<std::uint16_t>(std::stoul(argv[2]))};
         configurations config(certificates());
-        config.client_transport.set_initial_max_path_id(2);
+        config.client_transport.initial_max_path_id = 2;
         config.client.alpn = {"hq-interop"};
 
         // Exercise the public scheduler callback and require interop data on path 1.
@@ -826,8 +828,9 @@ int run_multipath_client(int argc, char** argv)
         struct observed : pace::quic::default_policies
         {
             using scheduler = secondary_first;
-            using trace = pace::quic::trace::qlog;
         };
+
+        config.client_transport.qlog = pace::quic::trace::qlog{};
 
         pace::run(
             [&](pace::io_context& io) -> pace::task<void>
@@ -856,8 +859,8 @@ int run_netns_peer(int argc, char** argv)
 {
     require(argc == (std::string_view(argv[1]) == "--netns-server" ? 2 : 3), "unexpected netns peer arguments");
     configurations config(certificates());
-    config.server_transport.set_initial_max_path_id(1);
-    config.client_transport.set_initial_max_path_id(1);
+    config.server_transport.initial_max_path_id = 1;
+    config.client_transport.initial_max_path_id = 1;
 
     struct standby : pace::quic::default_policies
     {
@@ -869,7 +872,7 @@ int run_netns_peer(int argc, char** argv)
         {
             if (std::string_view(argv[1]) == "--netns-server")
             {
-                pace::quic::basic_endpoint<standby>
+                pace::quic::basic_listener<standby>
                     server(io, {"0.0.0.0", 4433}, config.server, config.server_transport);
                 std::cout << "listening" << std::endl;
                 auto peer = co_await server.accept();
@@ -959,17 +962,17 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
     using pace::crypto::cipher;
     SUBCASE("AES-128-GCM")
     {
-        sc.tls13_cipher = cipher::aes_128_gcm;
+        sc.tls13_ciphers = {cipher::aes_128_gcm};
     }
     SUBCASE("AES-256-GCM")
     {
-        sc.tls13_cipher = cipher::aes_256_gcm;
+        sc.tls13_ciphers = {cipher::aes_256_gcm};
     }
     SUBCASE("ChaCha20-Poly1305")
     {
-        sc.tls13_cipher = cipher::chacha20_poly1305;
+        sc.tls13_ciphers = {cipher::chacha20_poly1305};
     }
-    cc.tls13_cipher = sc.tls13_cipher;
+    cc.tls13_ciphers = sc.tls13_ciphers;
     auto key = load("localhost-key.pem");
     sc.identity = std::make_shared<pace::crypto::credentials>(
         pace::crypto::certificates_from_pem(load("localhost.pem")),
@@ -999,7 +1002,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
     {
         for (int i = 0; i < 3; ++i)
         {
-            auto conn = co_await listener.accept(4s);
+            auto conn = co_await listener.accept();
             require(conn.ech_accepted(), "server did not accept ECH");
             auto stream = co_await conn.accept_stream();
             auto request = co_await pace::read_exact(stream, 4);
@@ -1019,8 +1022,7 @@ TEST_CASE("native QUIC carries ECH, tickets and replay-protected 0-RTT over UDP"
         {
             cc.resume = ticket;
             pace::quic::connection conn(io, cc);
-            auto stream =
-                co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes("ping"), 4s);
+            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes("ping"));
             stream.finish_write();
             require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "pong", "QUIC response");
             require(conn.ech_accepted() && conn.resumed() == (i != 0), "QUIC ECH or resumption state");
@@ -1075,7 +1077,7 @@ TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TL
     {
         for (int i = 0; i < 2; ++i)
         {
-            auto conn = co_await listener.accept(4s);
+            auto conn = co_await listener.accept();
             auto stream = co_await conn.accept_stream();
             require(
                 pace::as_string_view(co_await pace::read_exact(stream, request.size())) == request,
@@ -1094,8 +1096,7 @@ TEST_CASE("QUIC 0-RTT is bounded by remembered flow control, not the server's TL
         {
             cc.resume = ticket;
             pace::quic::connection conn(io, cc);
-            auto stream =
-                co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes(request), 4s);
+            auto stream = co_await conn.connect_early(listener.local_endpoint(), "localhost", pace::as_bytes(request));
             stream.finish_write();
             require(pace::as_string_view(co_await pace::read_exact(stream, 4)) == "done", "QUIC response");
             require(conn.early_data_accepted() == (i == 1), "QUIC early-data state");

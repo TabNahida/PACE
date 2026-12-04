@@ -1,13 +1,15 @@
 #pragma once
+// The member definitions of basic_connection and basic_listener. Include this header to use a policy set other than
+// default_policies; <pace/quic.hpp> provides the default ones.
 #ifdef PACE_HAS_QUIC
 #include <pace/quic/connection.hpp>
 
-namespace pace::quic
+namespace pace::quic::detail
 {
 struct engine_access
 {
     template <class P>
-    static basic_connection<P> wrap(native::connection c)
+    static basic_connection<P> wrap(connection_base c)
     {
         return basic_connection<P>(std::move(c));
     }
@@ -17,10 +19,10 @@ struct engine_access
         conditional_t<std::is_same_v<typename P::packet_io, io::injected>, std::optional<io::injected>, std::nullptr_t>;
 
     template <class P, class MakeCid, class MakeTransform>
-    static native::policy_factory factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
+    static policy_factory factory(MakeCid make_cid, external_port<P> external, MakeTransform make_transform)
     {
         using controller = typename P::congestion_control;
-        static_assert(cc::controller<controller>);
+        static_assert(check_policies<P>());
 
         struct path_state
         {
@@ -221,8 +223,7 @@ struct engine_access
 
             [[no_unique_address]] typename P::packet_transform transform;
             [[no_unique_address]] typename P::connection_id cid;
-            [[no_unique_address]] std::
-                conditional_t<std::is_same_v<typename P::trace, trace::qlog>, trace::none, typename P::trace> trace;
+            [[no_unique_address]] P::tracer tracer;
 
             bool can_probe_mtu{};
 
@@ -265,10 +266,8 @@ struct engine_access
             }
         };
 
-        constexpr bool tracing = std::is_same_v<typename P::trace, trace::qlog>;
         return {
-            tracing,
-            []() -> native::path_binding
+            []() -> path_binding
             {
                 auto path = std::make_shared<path_state>();
                 return {
@@ -294,7 +293,7 @@ struct engine_access
                     [](void* p) -> std::uint64_t { return static_cast<controller*>(p)->pacing_rate(); },
                     [](void* p, cc::clock::time_point sent) -> std::string_view
                     {
-                        if constexpr (tracing && requires(controller& c) { c.state_name(sent); })
+                        if constexpr (requires(controller& c) { c.state_name(sent); })
                         {
                             return static_cast<controller*>(p)->state_name(sent);
                         }
@@ -327,58 +326,28 @@ struct engine_access
                     [](void* p, std::uint32_t id, const udp::endpoint& local, const udp::endpoint& remote)
                     {
                         auto& policy = static_cast<path_state*>(p)->path;
-                        if constexpr (requires { policy.initially_backup(id, local, remote); })
-                        {
-                            return static_cast<bool>(policy.initially_backup(id, local, remote));
-                        }
-                        return false;
+                        return static_cast<bool>(policy.initially_backup(id, local, remote));
                     },
                     [](void* p, std::uint32_t id, unsigned consecutive)
                     {
                         auto& policy = static_cast<path_state*>(p)->path;
-                        if constexpr (requires { policy.abandon_after_pto(id, consecutive); })
-                        {
-                            return static_cast<bool>(policy.abandon_after_pto(id, consecutive));
-                        }
-                        return path::standard{}.abandon_after_pto(id, consecutive);
+                        return static_cast<bool>(policy.abandon_after_pto(id, consecutive));
                     },
                     [](void* p, std::span<const sched::path_candidate> candidates) -> std::uint32_t
-                    {
-                        auto& scheduler = static_cast<path_state*>(p)->scheduler;
-                        if constexpr (requires { scheduler(candidates); })
-                        {
-                            return scheduler(candidates);
-                        }
-                        else
-                        {
-                            return sched::min_rtt{}(candidates);
-                        }
-                    },
+                    { return static_cast<std::uint32_t>(static_cast<path_state*>(p)->scheduler(candidates)); },
                     std::is_same_v<typename P::scheduler, sched::primary_backup> ? "primary_backup"
                     : std::is_same_v<typename P::scheduler, sched::min_rtt>      ? "min_rtt"
-                                                                                 : "custom",
-                    [](void* p, const udp::endpoint& a) -> udp::endpoint
-                    {
-                        auto& scheduler = static_cast<path_state*>(p)->scheduler;
-                        if constexpr (requires { scheduler(a); })
-                        {
-                            return scheduler(a);
-                        }
-                        else
-                        {
-                            return a;
-                        }
-                    }
+                                                                                 : "custom"
                 };
             },
             [make_cid = std::move(make_cid),
              make_transform = std::move(make_transform),
              external = std::move(external)](io_context& io, udp::endpoint local, unsigned interface_index) mutable
-                -> native::socket_binding
+                -> socket_binding
             {
                 auto socket =
                     std::make_shared<port>(io, std::move(local), make_cid, external, make_transform, interface_index);
-                decltype(native::socket_binding::receive) receive = nullptr;
+                decltype(socket_binding::receive) receive = nullptr;
                 if constexpr (!std::is_same_v<packet_io, quic::io::injected>)
                 {
                     receive = [](void* p, std::span<std::byte> data, udp::packet_info& info) -> task<udp::datagram>
@@ -405,7 +374,7 @@ struct engine_access
                         co_return co_await binding.socket.receive_from(data);
                     };
                 }
-                native::socket_binding binding{
+                socket_binding binding{
                     socket,
                     [](void* p) { return static_cast<port*>(p)->socket.local_endpoint(); },
                     [](void* p) { static_cast<port*>(p)->socket.close(); },
@@ -420,20 +389,14 @@ struct engine_access
                     [](void* p, std::vector<std::byte>& data)
                     {
                         auto& s = *static_cast<port*>(p);
-                        if constexpr (!tracing)
-                        {
-                            s.trace.packet(true, data.size());
-                        }
-                        return s.transform.encode(data);
+                        s.tracer.packet(true, data.size());
+                        return static_cast<bool>(s.transform.encode(data));
                     },
                     [](void* p, std::vector<std::byte>& data)
                     {
                         auto& s = *static_cast<port*>(p);
-                        if constexpr (!tracing)
-                        {
-                            s.trace.packet(false, data.size());
-                        }
-                        return s.transform.decode(data);
+                        s.tracer.packet(false, data.size());
+                        return static_cast<bool>(s.transform.decode(data));
                     },
                     [](void* p) { return static_cast<port*>(p)->cid(); },
                     socket->can_probe_mtu,
@@ -451,18 +414,27 @@ struct engine_access
     }
 
     template <class P, class MakeCid>
-    static native::policy_factory factory(MakeCid make_cid, external_port<P> external = {})
+    static policy_factory factory(MakeCid make_cid, external_port<P> external = {})
     {
         return factory<P>(std::move(make_cid), std::move(external), [] { return typename P::packet_transform{}; });
     }
 
     template <class P>
-    static native::policy_factory factory()
+    static policy_factory factory()
     {
         return factory<P>([] { return typename P::connection_id{}; });
     }
 };
 
+template <class P>
+task<basic_connection<P>> accept_native(task<connection_base> pending)
+{
+    co_return engine_access::wrap<P>(co_await std::move(pending));
+}
+} // namespace pace::quic::detail
+
+namespace pace::quic
+{
 template <class Policies>
 basic_connection<Policies>::basic_connection(
     io_context& loop,
@@ -471,11 +443,11 @@ basic_connection<Policies>::basic_connection(
     const transport_options& options
 )
 requires injected_io<Policies>
-    : native::connection(
+    : connection_base(
           loop,
           cfg,
           options,
-          engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
+          detail::engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
       )
 {
 }
@@ -489,11 +461,11 @@ basic_connection<Policies>::basic_connection(
     const transport_options& options
 )
 requires injected_io<Policies>
-    : native::connection(
+    : connection_base(
           loop,
           cfg,
           options,
-          engine_access::factory<Policies>(
+          detail::engine_access::factory<Policies>(
               [] { return typename Policies::connection_id{}; },
               std::move(port),
               [transform = std::move(transform)] { return transform; }
@@ -504,7 +476,7 @@ requires injected_io<Policies>
 
 template <class P>
 basic_connection<P>::basic_connection(io_context& io, const tls::config& cfg, const transport_options& options)
-    : native::connection(io, cfg, options, engine_access::factory<P>())
+    : connection_base(io, cfg, options, detail::engine_access::factory<P>())
 {
 }
 
@@ -515,11 +487,11 @@ basic_connection<P>::basic_connection(
     P::packet_transform transform,
     const transport_options& options
 )
-    : native::connection(
+    : connection_base(
           io,
           cfg,
           options,
-          engine_access::factory<P>(
+          detail::engine_access::factory<P>(
               [] { return typename P::connection_id{}; },
               {},
               [transform = std::move(transform)] { return transform; }
@@ -529,37 +501,37 @@ basic_connection<P>::basic_connection(
 }
 
 template <class P>
-basic_connection<P>::basic_connection(native::connection c)
-    : native::connection(std::move(c))
+basic_connection<P>::basic_connection(connection_base c)
+    : connection_base(std::move(c))
 {
 }
 
 template <class P>
-typename P::congestion_control& basic_connection<P>::congestion()
+P::congestion_control& basic_connection<P>::congestion(std::uint32_t path_id)
 {
-    return *static_cast<typename P::congestion_control*>(congestion_state());
+    return *static_cast<P::congestion_control*>(congestion_state(path_id));
 }
 
 template <class Policies>
-basic_endpoint<Policies>::basic_endpoint(
+basic_listener<Policies>::basic_listener(
     io_context& loop,
     const tls::config& cfg,
     io::injected port,
     const transport_options& options
 )
 requires injected_io<Policies>
-    : native::listener(
+    : listener_base(
           loop,
           udp::endpoint{},
           cfg,
           options,
-          engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
+          detail::engine_access::factory<Policies>([] { return typename Policies::connection_id{}; }, std::move(port))
       )
 {
 }
 
 template <class Policies>
-basic_endpoint<Policies>::basic_endpoint(
+basic_listener<Policies>::basic_listener(
     io_context& loop,
     const tls::config& cfg,
     io::injected port,
@@ -567,12 +539,12 @@ basic_endpoint<Policies>::basic_endpoint(
     const transport_options& options
 )
 requires injected_io<Policies>
-    : native::listener(
+    : listener_base(
           loop,
           udp::endpoint{},
           cfg,
           options,
-          engine_access::factory<Policies>(
+          detail::engine_access::factory<Policies>(
               [] { return typename Policies::connection_id{}; },
               std::move(port),
               [transform = std::move(transform)] { return transform; }
@@ -582,36 +554,36 @@ requires injected_io<Policies>
 }
 
 template <class P>
-basic_endpoint<P>::basic_endpoint(
+basic_listener<P>::basic_listener(
     io_context& io,
     udp::endpoint local,
     const tls::config& cfg,
     const transport_options& options
 )
-    : native::listener(io, std::move(local), cfg, options, engine_access::factory<P>())
+    : listener_base(io, std::move(local), cfg, options, detail::engine_access::factory<P>())
 {
 }
 
 template <class P>
-basic_endpoint<P>::basic_endpoint(
+basic_listener<P>::basic_listener(
     io_context& io,
     udp::endpoint local,
     const tls::config& cfg,
     P::connection_id issuer,
     const transport_options& options
 )
-    : native::listener(
+    : listener_base(
           io,
           std::move(local),
           cfg,
           options,
-          engine_access::factory<P>([issuer = std::move(issuer)] { return issuer; })
+          detail::engine_access::factory<P>([issuer = std::move(issuer)] { return issuer; })
       )
 {
 }
 
 template <class P>
-basic_endpoint<P>::basic_endpoint(
+basic_listener<P>::basic_listener(
     io_context& io,
     udp::endpoint local,
     const tls::config& cfg,
@@ -619,12 +591,12 @@ basic_endpoint<P>::basic_endpoint(
     P::packet_transform transform,
     const transport_options& options
 )
-    : native::listener(
+    : listener_base(
           io,
           std::move(local),
           cfg,
           options,
-          engine_access::factory<P>(
+          detail::engine_access::factory<P>(
               [issuer = std::move(issuer)] { return issuer; },
               {},
               [transform = std::move(transform)] { return transform; }
@@ -634,15 +606,9 @@ basic_endpoint<P>::basic_endpoint(
 }
 
 template <class P>
-task<basic_connection<P>> accept_native(task<native::connection> pending)
+task<basic_connection<P>> basic_listener<P>::accept()
 {
-    co_return engine_access::wrap<P>(co_await std::move(pending));
-}
-
-template <class P>
-task<basic_connection<P>> basic_endpoint<P>::accept(std::chrono::milliseconds timeout)
-{
-    return accept_native<P>(native::listener::accept_connection(timeout));
+    return detail::accept_native<P>(listener_base::accept_connection());
 }
 } // namespace pace::quic
 #endif

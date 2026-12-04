@@ -117,14 +117,16 @@ struct lb_config::parameters
     }
 };
 
-lb_config::lb_config(
-    unsigned rotation,
-    std::size_t server_id_size,
-    std::size_t nonce_size,
-    bytes key,
-    bool encode_length
-)
-    : params_(std::make_shared<parameters>(rotation, server_id_size, nonce_size, key, encode_length))
+lb_config::lb_config(const lb_options& options)
+    : params_(
+          std::make_shared<parameters>(
+              options.rotation,
+              options.server_id_size,
+              options.nonce_size,
+              options.key,
+              options.encode_length
+          )
+      )
 {
 }
 

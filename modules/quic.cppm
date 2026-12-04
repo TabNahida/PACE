@@ -16,7 +16,7 @@ export module pace.quic;
 export namespace pace::quic
 {
 using ::pace::quic::basic_connection;
-using ::pace::quic::basic_endpoint;
+using ::pace::quic::basic_listener;
 } // namespace pace::quic
 #endif
 
@@ -37,6 +37,7 @@ using ::pace::quic::cc::select;
 export namespace pace::quic::cid
 {
 using ::pace::quic::cid::lb_config;
+using ::pace::quic::cid::lb_options;
 using ::pace::quic::cid::quic_lb;
 using ::pace::quic::cid::random;
 } // namespace pace::quic::cid
@@ -47,8 +48,14 @@ export namespace pace::quic
 {
 using ::pace::quic::connect;
 using ::pace::quic::connection;
+using ::pace::quic::connection_base;
+using ::pace::quic::connection_id_generator;
+using ::pace::quic::datagram_port;
+using ::pace::quic::datagram_transform;
 using ::pace::quic::default_policies;
+using ::pace::quic::early_fin;
 using ::pace::quic::ecn_state;
+using ::pace::quic::injected_io;
 } // namespace pace::quic
 #endif
 
@@ -65,6 +72,8 @@ export namespace pace::quic
 {
 using ::pace::quic::listen;
 using ::pace::quic::listener;
+using ::pace::quic::listener_base;
+using ::pace::quic::packet_tracer;
 } // namespace pace::quic
 #endif
 
@@ -78,7 +87,10 @@ using ::pace::quic::path::standard;
 #if defined(PACE_HAS_QUIC)
 export namespace pace::quic
 {
+using ::pace::quic::path_policy;
+using ::pace::quic::path_scheduler;
 using ::pace::quic::path_statistics;
+using ::pace::quic::policy_set;
 } // namespace pace::quic
 #endif
 
@@ -96,14 +108,8 @@ export namespace pace::quic
 {
 using ::pace::quic::stream;
 using ::pace::quic::stream_type;
+using ::pace::quic::token_cache;
 } // namespace pace::quic
-#endif
-
-#if defined(PACE_HAS_QUIC)
-export namespace pace::quic::testing
-{
-using ::pace::quic::testing::simulator;
-} // namespace pace::quic::testing
 #endif
 
 #if defined(PACE_HAS_QUIC)
@@ -126,5 +132,6 @@ export namespace pace::quic
 {
 using ::pace::quic::transport_options;
 using ::pace::quic::transport_statistics;
+using ::pace::quic::version;
 } // namespace pace::quic
 #endif

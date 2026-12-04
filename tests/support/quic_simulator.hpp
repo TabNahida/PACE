@@ -1,13 +1,13 @@
 #pragma once
-#ifdef PACE_HAS_QUIC
-#include <pace/crypto/primitives.hpp>
-
+// A deterministic datagram network for QUIC transport tests.
 #include <chrono>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <utility>
+#include <vector>
 
-namespace pace::quic::testing
+namespace pace::test
 {
 // Each send supplies its simulated transit time. A missing delay drops the datagram.
 // Equal arrival times preserve send order. No wall-clock sleeps or sockets are involved.
@@ -37,5 +37,4 @@ public:
 private:
     std::multimap<time, std::vector<std::byte>> packets_;
 };
-} // namespace pace::quic::testing
-#endif
+} // namespace pace::test

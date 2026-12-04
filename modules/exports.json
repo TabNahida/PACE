@@ -674,6 +674,10 @@
           "requires": "PACE_HAS_TLS"
         },
         {
+          "name": "pace::tls::client_authentication",
+          "requires": "PACE_HAS_TLS"
+        },
+        {
           "name": "pace::tls::client_certificate_request",
           "requires": "PACE_HAS_TLS"
         },
@@ -726,15 +730,11 @@
           "requires": "PACE_HAS_TLS"
         },
         {
-          "name": "pace::tls::ech_retry",
+          "name": "pace::tls::ech_retry_error",
           "requires": "PACE_HAS_TLS"
         },
         {
           "name": "pace::tls::ech_route",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::ech_split_access",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -795,10 +795,6 @@
         },
         {
           "name": "pace::tls::fingerprints::safari_26_3",
-          "requires": "PACE_HAS_TLS"
-        },
-        {
-          "name": "pace::tls::forward_tls_record",
           "requires": "PACE_HAS_TLS"
         },
         {
@@ -988,7 +984,7 @@
           "requires": null
         },
         {
-          "name": "pace::quic::basic_endpoint",
+          "name": "pace::quic::basic_listener",
           "requires": null
         },
         {
@@ -1024,6 +1020,10 @@
           "requires": null
         },
         {
+          "name": "pace::quic::cid::lb_options",
+          "requires": null
+        },
+        {
           "name": "pace::quic::cid::quic_lb",
           "requires": null
         },
@@ -1040,11 +1040,35 @@
           "requires": null
         },
         {
+          "name": "pace::quic::connection_base",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::connection_id_generator",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::datagram_port",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::datagram_transform",
+          "requires": null
+        },
+        {
           "name": "pace::quic::default_policies",
           "requires": null
         },
         {
+          "name": "pace::quic::early_fin",
+          "requires": null
+        },
+        {
           "name": "pace::quic::ecn_state",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::injected_io",
           "requires": null
         },
         {
@@ -1064,11 +1088,31 @@
           "requires": null
         },
         {
+          "name": "pace::quic::listener_base",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::packet_tracer",
+          "requires": null
+        },
+        {
           "name": "pace::quic::path::standard",
           "requires": null
         },
         {
+          "name": "pace::quic::path_policy",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::path_scheduler",
+          "requires": null
+        },
+        {
           "name": "pace::quic::path_statistics",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::policy_set",
           "requires": null
         },
         {
@@ -1092,7 +1136,7 @@
           "requires": null
         },
         {
-          "name": "pace::quic::testing::simulator",
+          "name": "pace::quic::token_cache",
           "requires": null
         },
         {
@@ -1113,6 +1157,10 @@
         },
         {
           "name": "pace::quic::transport_statistics",
+          "requires": null
+        },
+        {
+          "name": "pace::quic::version",
           "requires": null
         }
       ]

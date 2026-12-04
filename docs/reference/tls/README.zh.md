@@ -1,4 +1,4 @@
-<!-- source-hash: 81860a431023 -->
+<!-- source-hash: 4b0907dc1e05 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -9,8 +9,8 @@ QUIC 和 HTTP/3 也会启用这个模块。`crypto` 配置选择 OpenSSL 3.5+（
 
 ## 配置
 
-TCP 和 QUIC 的客户端与服务端都使用 `tls::config`。流在构造时复制配置。身份凭据、信任根、票据密钥和
-路由目标配置采用共享所有权。请在把配置交给其他线程之前完成设置。不同 reactor 上的回调可以并发执行。
+TCP 和 QUIC 的客户端与服务端都使用 `tls::config`。流、session 和握手对象按值接收配置，传入右值即可移入。身份凭据、
+信任根、票据密钥和路由目标配置采用共享所有权。请在把配置交给其他线程之前完成设置。不同 reactor 上的回调可以并发执行。
 
 ```cpp
 pace::tls::config server;
@@ -26,9 +26,11 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **信任根。** 客户端验证证书链和预期的 DNS 名称或 IP 地址。`trust` 为空时使用首次访问时加载的共享系统信任根，
   其来源见[平台信任根](#平台信任根)。
   若只信任应用提供的根证书，将 `trust` 初始化为 `std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none)`。
-  `load_verify_file(config, path)` 和 `load_verify_pem(config, pem)` 扩充当前信任库，`trust` 为空时保留系统信任根。
-  调用返回后即可释放 PEM 输入。空输入或混有其他内容的 PEM 会抛出 `std::invalid_argument`。
-- **验证。** 可设置 `certificate_pin`、`spki_pin` 或 `verify_peer` 之一，替代 CA 验证。
+  `load_verify_file(config, path)`（路径为 `std::filesystem::path`）和 `load_verify_pem(config, pem)` 扩充当前信任库，
+  `trust` 为空时保留系统信任根。调用返回后即可释放 PEM 输入。文件不可读时抛出带有操作系统错误码的
+  `std::system_error`；空路径以及空的、无效的或混有其他内容的 PEM 会抛出 `std::invalid_argument`。
+- **验证。** `certificate_pin`、`spki_pin`、`verify_peer` 和 `insecure_skip_verify` 至多设置一项；都不设置时按
+  `trust` 验证 CA 证书链。设置了两项时，创建流、session 或握手对象会抛出 `std::invalid_argument`。
   pin 的值是叶证书 DER 或其 DER SubjectPublicKeyInfo 的 SHA-256 摘要；
   `crypto::spki_sha256(certificate)` 计算 `spki_pin` 的值。
   `verify_peer` 接收对端提供的 DER 证书链，叶证书在前。回调返回 false 或抛出异常时拒绝握手。
@@ -39,13 +41,18 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 - **OCSP。** 设置 `request_ocsp` 后，客户端请求服务端附带 OCSP 响应，并在收到时验证。
   使用 pin 或回调验证时，服务端如附带响应，须在证书链中提供叶证书的签发者。
   响应显示证书已吊销、响应已过期或响应认证失败时，握手失败。OCSP 要求启用对端验证。
-- **身份凭据。** `use_certificate_chain(config, chain, key)` 加载叶证书在前的 PEM 证书链及匹配的未加密私钥。
-  文件不可读时抛出带有操作系统错误码的 `std::system_error`；PEM 块无效或密钥不匹配时抛出
-  `std::invalid_argument`。加载失败时保留原有凭据。也可直接设置 `identity`，其中可以包含外部密钥签名回调。
+- **身份凭据。** `use_certificate_chain(config, chain, key)` 加载叶证书在前的 PEM 证书链及匹配的未加密私钥，
+  两者均以 `std::filesystem::path` 给出。文件不可读时抛出带有操作系统错误码的 `std::system_error`；路径为空、
+  PEM 块无效或密钥不匹配时抛出 `std::invalid_argument`。加载失败时保留原有凭据。也可直接设置 `identity`，其中可以包含外部密钥签名回调。
   `select_identity` 接收已认证的 ECH 内层 ClientHello 或普通的 ClientHello。
 - **ALPN。** `alpn` 按优先级列出协议。服务端按自己的顺序选择客户端也提供的第一个协议。
   空列表关闭 ALPN。双方都提供列表但没有交集时握手失败。每个标识符可占 1–255 字节，编码后的列表最多 65535 字节。
-- **协议。** 默认协商 TLS 1.2 或 1.3，TLS 1.3 优先使用混合组 X25519MLKEM768。设置 `hybrid = false` 可使用经典组。
+- **协议。** 默认协商 TLS 1.2 或 1.3，TLS 1.3 优先使用混合组 X25519MLKEM768。`groups` 按优先级列出密钥交换组；
+  为空时依次为 `x25519_mlkem768`、`x25519`、`p256` 和 `p384`。客户端为列出的 X25519 组发送 key share；两个
+  X25519 组都未列出时，只为第一个组发送。TLS 1.2 使用列表中它支持的组（`x25519`、`p256`、`p384`）。只用经典组时，
+  设置 `groups = {named_group::x25519, named_group::p256, named_group::p384}`。`tls13_ciphers` 按优先级列出 TLS 1.3
+  密码套件；为空时依次为 `aes_128_gcm`、`aes_256_gcm` 和 `chacha20_poly1305`。任一列表含重复或不支持的值时，
+  创建流、session 或握手对象会抛出 `std::invalid_argument`。
   `version` 可限制 TCP 的 TLS 版本，QUIC 使用 TLS 1.3。`record_size_limit` 限制入站记录保护后的明文长度。
   `certificate_compression` 包配置以逗号分隔列出要构建的 TLS 1.3 证书压缩编解码器，例如 `"brotli,zlib"` 或
   `"zlib,brotli,zstd"`。客户端提供其中全部编解码器并能解压任意一种；服务端使用列表中客户端也提供的第一个编解码器
@@ -84,9 +91,16 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
 可分辨名称、签名方案编号、单独的证书签名方案列表，以及 TLS 1.2 证书类型。视图仅在回调期间有效。
 没有选中兼容凭据时，客户端发送空的 Certificate。
 
-服务端设置 `request_client_certificate = true` 时会请求客户端证书，并接受空的 Certificate。
-设置 `require_client_certificate = true` 则要求客户端提供证书。用 `trust`、pin 或 `verify_peer`
-认证证书链，PACE 同时核验客户端对私钥的持有证明。两种模式都禁用会话恢复票据，并在初始握手中完成客户端认证。
+服务端通过 `client_auth`（类型为 `tls::client_authentication`）选择：
+
+| `client_auth` | 行为 |
+|:--|:--|
+| `none`（默认） | 从不请求证书 |
+| `request` | 请求证书，并接受发送空 Certificate 的客户端 |
+| `require` | 请求证书，客户端未提供证书时握手失败 |
+
+用 `trust`、pin 或 `verify_peer` 认证证书链，PACE 同时核验客户端对私钥的持有证明。`request` 和 `require`
+都禁用会话恢复票据，并在初始握手中完成客户端认证。
 握手后，`stream`、`session` 和 `handshake13` 的 `peer_verified()` 报告客户端是否已认证，
 `peer_certificates()` 返回其证书链。
 
@@ -100,7 +114,8 @@ pace::tls::add_server_name(server, "a.example", domain);
 server.unknown_sni = pace::tls::sni_policy::reject;
 ```
 
-`add_server_name(config, name, target)` 保存目标配置的快照。精确的 ASCII DNS 名称优先于通配后缀。
+`add_server_name(config, name, target)` 保存目标配置的快照。`server_names` 只能通过它填充：它会规范化键（小写，
+通配名以 `*.` 开头），服务端遇到含其他键的表会抛出 `std::invalid_argument`。精确的 ASCII DNS 名称优先于通配后缀。
 `*.example.com` 这样的通配名要求前面至少还有一个标签；多个后缀匹配时取最长的一个。
 匹配时忽略 ASCII 大小写以及末尾的一个点。无效名称、IP 地址、重复名称、自引用和带有自己 SNI 表的目标
 都会抛出 `std::invalid_argument`。`missing_sni` 和 `unknown_sni` 分别处理缺失和未知的名称。
@@ -115,7 +130,8 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 且在发送任何 TLS 数据之前执行。`client_hello` 按线上顺序提供原始握手帧、SNI、ALPN、版本、
 密码套件和 key share 的借用视图。二进制字段（`raw_message`、`session_id` 以及每个 key share 的 `key_exchange`）为
 `std::span<const std::byte>`；SNI 和 ALPN 名称为 `std::string_view`。`parse_client_hello(message)` 解析以
-`std::span<const std::byte>` 给出的完整握手帧。回调抛出异常时拒绝握手。
+`std::span<const std::byte>` 给出的完整握手帧（含四字节头部），返回的视图借用 `message`。这些字节来自对端，
+因此格式错误的 ClientHello 会抛出 `std::system_error(std::errc::protocol_error)`。回调抛出异常时拒绝握手。
 
 | `client_hello_action` | 行为 |
 |:--|:--|
@@ -126,7 +142,26 @@ TCP 服务端先选择虚拟主机，再协商该主机允许的 TLS 版本。TL
 
 接管结果包含原始传输流和一个 `std::vector<std::byte>`，其中是此前读取的全部字节，包括构造参数中传入的前缀。
 在另一条流上继续 TLS 握手时，将这些字节作为 `pre_read` 传入。
-应用自行借用传输并检查 ClientHello 时，可使用 `inspect_client_hello`。
+
+应用自行借用传输并检查 ClientHello 时，可使用 `inspect_client_hello`：
+
+```cpp
+template <class Transport>
+task<inspected_hello> inspect_client_hello(Transport& transport, std::span<const std::byte> pre_read = {});
+
+struct inspected_hello
+{
+    std::vector<std::byte> records; // every byte read, in wire order: the ClientHello records and anything after them
+    std::vector<std::byte> message; // the ClientHello handshake message with its four-byte header
+    [[nodiscard]] client_hello hello() const; // parse_client_hello(message)
+};
+```
+
+它从借用的传输（其 `read_some` 返回 `task<std::size_t>`）读取首个 ClientHello，并在写入任何 TLS 数据之前停止。
+`pre_read` 是已从该传输读取的字节，在返回 task 之前复制。可将传输和 `records` 交给选中的后端，或在本端把
+`records` 作为 `pre_read` 传给 TLS 流重放。使用 `hello()` 返回的视图期间，请保持 `inspected_hello` 存活且不要
+移动它。记录或 ClientHello 格式错误，或者 ClientHello 完整之前流已结束，会抛出
+`std::system_error(std::errc::protocol_error)`。
 
 ### 浏览器 ClientHello 指纹
 
@@ -197,9 +232,8 @@ ALPN 扩展按顺序携带 `config.alpn`。预设对应的浏览器提供 `h2, h
 
 - 缺少 supported_groups、signature_algorithms、supported_versions 或 key_share，某个扩展重复出现，或 GREASE
   扩展超过两个；
-- key share 的组不在 supported_groups 中或 PACE 未实现，或者模板提供了 `hybrid = false` 或
-  `key_exchange_group` 所禁用的组；
-- 没有 PACE 支持的 TLS 1.3 密码套件、签名方案或组，或者模板未包含 `tls13_cipher`；
+- key share 的组不在 supported_groups 中或 PACE 未实现，或者模板提供了 PACE 已实现、但非空的 `groups` 未列出的组；
+- 没有 PACE 支持的 TLS 1.3 密码套件、签名方案或组，或者模板没有提供非空 `tls13_ciphers` 中的任何一个；
 - supported_versions 未包含 TLS 1.3，或者 `version` 允许 TLS 1.2 时未包含 TLS 1.2；允许 TLS 1.2 时模板还必须
   能够协商它（extended_master_secret、renegotiation_info，以及 PACE 支持的 TLS 1.2 套件和组）；
 - 配置使用了 SNI、ALPN、`record_size_limit`、`request_ocsp` 或 `ech_configs`，而模板没有对应位置；记录大小限制
@@ -207,7 +241,8 @@ ALPN 扩展按顺序携带 `config.alpn`。预设对应的浏览器提供 `h2, h
 - compress_certificate 提供了构建无法解压的编解码器，或者 psk_key_exchange_modes 提供了 psk_ke（0）却没有
   psk_dhe_ke（1）；
 - pre_shared_key 不在最后，或者模板列出了 cookie、QUIC 传输参数或 ECH outer extensions；
-- 配置用于 QUIC 或 `version = tls12`。QUIC 的 ClientHello 遵循 RFC 9001，不带会话 ID。
+- 客户端是 QUIC 客户端（带传输参数的 `handshake13::client`），或配置设置了 `version = tls12`。QUIC 的 ClientHello
+  遵循 RFC 9001，不带会话 ID。
 
 模板可以像浏览器一样提供 PACE 无法协商的密码套件、组、签名方案和版本。服务端选中其中之一时（ServerHello 中的
 密码套件、HelloRetryRequest 中的组、签名方案），握手以 `handshake_failure` 失败；选中客户端未提供的值，或在 TLS 1.3
@@ -233,24 +268,25 @@ extended_master_secret、renegotiation_info、ec_point_formats 和 session_ticke
 ### 定稿 ClientHello
 
 无论是否使用模板，`finalize_client_hello` 都会在 TCP 客户端每个 ClientHello 的 key share 生成之后、消息进入
-transcript 并发送之前运行。HelloRetryRequest 之后会带着新的 key share 再次运行。用于 QUIC 或设置了
+transcript 并发送之前运行。HelloRetryRequest 之后会带着新的 key share 再次运行。QUIC 客户端或设置了
 `version = tls12` 的配置在创建客户端时抛出 `std::invalid_argument`。`client_hello_builder` 在调用期间有效：
 
 ```cpp
-std::span<const std::byte, 32> random() const noexcept;
-std::span<const std::byte> session_id() const noexcept;
-std::span<std::byte, 32> mutable_random();         // not after a HelloRetryRequest
-std::span<std::byte> mutable_session_id();         // not after a HelloRetryRequest
-void resize_session_id(std::size_t size);          // at most 32 bytes; new bytes are zero; not after a retry
-bool hello_retry() const noexcept;
-std::vector<crypto::named_group> key_share_groups() const;
-std::vector<std::byte> key_share(crypto::named_group group) const;
-crypto::secret_buffer ephemeral_private_key(crypto::named_group group) const;
-std::vector<std::byte> serialized_without_session_id() const;
+[[nodiscard]] std::span<const std::byte, 32> random() const noexcept;
+[[nodiscard]] std::span<const std::byte> session_id() const noexcept;
+[[nodiscard]] std::span<std::byte, 32> mutable_random();    // not after a HelloRetryRequest
+[[nodiscard]] std::span<std::byte> mutable_session_id();    // not after a HelloRetryRequest
+void resize_session_id(std::size_t size);                   // at most 32 bytes; new bytes are zero; not after a retry
+[[nodiscard]] bool hello_retried() const noexcept;
+[[nodiscard]] std::vector<crypto::named_group> key_share_groups() const;
+[[nodiscard]] std::vector<std::byte> key_share(crypto::named_group named_group) const;
+[[nodiscard]] crypto::secret_buffer ephemeral_private_key(crypto::named_group named_group) const;
+[[nodiscard]] std::vector<std::byte> serialized_without_session_id() const;
 ```
 
-对 random 和会话 ID 的修改会进入 transcript 和发出的消息。RFC 8446 要求 HelloRetryRequest 之后的第二个
-ClientHello 重复第一个 ClientHello 的 random 和会话 ID，因此 `hello_retry()` 为 true 时，`mutable_random`、
+对 random 和会话 ID 的修改会进入 transcript 和发出的消息。`resize_session_id` 的长度超过 32 字节时抛出
+`std::invalid_argument`。RFC 8446 要求 HelloRetryRequest 之后的第二个 ClientHello 重复第一个 ClientHello 的
+random 和会话 ID，因此 `hello_retried()` 为 true 时，`mutable_random`、
 `mutable_session_id` 和 `resize_session_id` 抛出 `std::logic_error`；回调以其他方式改动它们时，握手以
 `internal_error` 失败。`ephemeral_private_key` 返回所提供 share 的 X25519 私钥（X25519MLKEM768 返回其 X25519
 部分），或大端序的 P-256、P-384 标量，存放在释放时清零的缓冲区中。对于本次 ClientHello 中没有 share 的组，
@@ -270,7 +306,7 @@ client.fingerprint = pace::tls::fingerprints::chrome();
 client.alpn = {"h2", "http/1.1"};
 client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& hello) {
     using namespace pace::crypto;
-    if (hello.hello_retry()) {
+    if (hello.hello_retried()) {
         return; // the token stays bound to the first ClientHello, whose session ID is repeated
     }
     const auto info = pace::as_bytes("REALITY");
@@ -298,8 +334,8 @@ client.finalize_client_hello = [server_public](pace::tls::client_hello_builder& 
 `tls::stream(io, config)` 持有一个新的 TCP socket，可等待 `connect(endpoint, peer_name)`。
 服务端可用已接受或连接的 TCP 流构造 `tls::stream(std::move(socket), config)`，再等待 `handshake()`。
 客户端包装已连接的流时，构造函数传入 `tls::role::client`，并通过 `handshake(peer_name)` 指定要验证的名称。
-`connect` 和 `handshake` 都可显式传入不同于验证名称的 SNI。`config.server_name` 可设置默认覆盖值，
-空字符串表示不发送 SNI。没有覆盖值时，客户端以对端 DNS 名称作为 SNI，目标是数字 IP 时不发送 SNI。
+每个构造函数都按值接收配置，传入右值即可移入。要发送不同于验证名称的 SNI，设置 `config.server_name`；
+空字符串表示不发送 SNI。未设置时，客户端以对端 DNS 名称作为 SNI，目标是数字 IP 时不发送 SNI。
 
 用 `selected_protocol()` 查询 ALPN，`server_name()` 查询 SNI，`peer_certificates()` 查询对端 DER 证书链。
 `peer_verified()` 报告是否按照配置的验证策略认证了对端。`resumed()`、`early_data_accepted()` 和
@@ -346,8 +382,9 @@ auto [socket, unread] = co_await secure.detach();
 ## 函数
 
 ```cpp
+task<stream> connect(io_context& io, config configuration, tcp::endpoint endpoint, std::string peer_name);
 task<stream> connect(tcp::endpoint peer, std::string expected_name, client_options options = {});
-task<stream> accept(tcp::stream transport, const config& configuration);
+task<stream> accept(tcp::stream transport, config configuration);
 task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expected_name,
                                             std::span<const std::byte> request, std::size_t reply_size,
                                             client_options options = {});
@@ -356,9 +393,11 @@ task<std::vector<std::byte>> async_exchange(tcp::endpoint peer, std::string expe
                                               blocking_options wait = {}, client_options options = {});
 ```
 
-`connect` 在当前运行的上下文上验证 `expected_name`，可用 `{.tls = &configuration}` 传入自定义设置。
-`accept` 持有所接受的传输流，并在 task 结束前借用配置。两种 exchange 调用用同一预算覆盖 TCP 建连、
-TLS 握手、请求、定长应答及关闭：协程形式使用它所在的操作边界（`pace::with_deadline`），阻塞形式使用 `wait`，
+第一个 `connect` 持有自己的配置。第二个在当前运行的上下文上验证 `expected_name`，可用
+`{.tls = &configuration}` 传入自定义设置，该配置必须在 task 结束前保持有效；为空时使用系统信任根。服务端拒绝 ECH
+并认证了重试配置时，两个重载都会用这些配置在新连接上重试一次，不使用会话恢复和早期数据。`accept` 持有所接受的
+传输流及其配置，因此 task 可以保存或派生执行。`async_exchange` 在返回前复制 `request`。两种 exchange 调用用同一
+预算覆盖 TCP 建连、TLS 握手、请求、定长应答及关闭：协程形式使用它所在的操作边界（`pace::with_deadline`），阻塞形式使用 `wait`，
 默认总预算为 30 秒。`max_reply_size` 默认为 1 MiB。在启用 PROXY 协议的监听器上，TCP 传输的头部读取之前，
 `stream.remote_endpoint()` 会抛出 `std::logic_error`，与 [`tcp::stream::remote_endpoint()`](../net/tcp.zh.md#proxy-协议)
 相同。
@@ -374,7 +413,9 @@ HTTPS 代理跳点的信任根。[代理参考](../proxy/README.zh.md)
 100 毫秒。可以使用截止时间限制握手。
 
 TLS 协议错误（包括 `shutdown_write` 后继续写入）会使操作失败，可能同时关闭流，并抛出
-`std::system_error`，错误码为 `std::errc::protocol_error`。非法 SNI 名称、无效的 ALPN 列表、
+`std::system_error`，错误码为 `std::errc::protocol_error`。交给 `parse_client_hello`、`inspect_client_hello` 或
+`serve_ech_frontend` 的 ClientHello 格式错误时也是如此，因为这些字节来自对端。ECH 被拒绝且服务端提供了经过认证的
+重试配置时，抛出错误码相同的 `std::system_error` 子类 `tls::ech_retry_error`（见 [ECH](#ech)）。非法 SNI 名称、无效的 ALPN 列表、
 CA 验证时未指定对端名称等参数错误会抛出 `std::invalid_argument`。在已关闭的传输上操作会抛出
 `std::system_error`，错误码为 `std::errc::bad_file_descriptor`。
 [截止时间与取消](../runtime/structured-concurrency.zh.md)
@@ -387,29 +428,133 @@ TLS 1.2 AES-GCM 每个发送密钥最多保护 ⌊2^24.5⌋ 条记录，包括�
 
 ## 会话恢复、早期数据与 ECH
 
-同一会话恢复域的服务端连接共享一个 `ticket_keys` 实例。客户端通过 `on_ticket` 缓存不可变票据，
-再通过 `resume` 传入适用的票据。双方都设置 `max_early_data` 才能使用 0-RTT。字节流上的 TLS
-服务端只为 `http/1.1` 通告和接受早期数据。串行读写的流传输禁用早期数据。QUIC 使用自己的应用策略。
-服务端检查票据作用域、有效期和单次使用，也可通过 `accept_early_data` 原子地查询共享的防重放缓存。
+同一会话恢复域的服务端连接共享一个 `ticket_keys` 实例。客户端通过 `on_ticket` 缓存票据，再通过 `resume`
+传入适用的票据。双方都设置 `max_early_data` 才能使用 0-RTT。字节流上的 TLS 服务端只为 `http/1.1` 通告和
+接受早期数据。串行读写的流传输禁用早期数据。QUIC 使用自己的应用策略。服务端检查票据作用域、有效期和单次使用，
+也可通过 `accept_early_data` 原子地查询共享的防重放缓存。
 
 同一对端名称和验证策略下，票据、证书链和 OCSP 响应均有效期间可复用已认证的证书链。
 PACE 每条连接都会重新执行 `verify_peer`。缓存证书验证失败时，客户端会放弃 PSK，继续完整握手。
 
-客户端调用 `try_early_handshake(peer_name, bytes)`，返回是否已发送全部字节且对端接受了早期数据。
+客户端调用流的 `handshake_with_early_data(peer_name, bytes)`，在票据允许时把整个缓冲区作为 0-RTT 发送，并返回是否
+已发送全部字节且服务端接受了早期数据；返回 false 时，在握手后再发送该缓冲区。task 完成前缓冲区一直被借用。
 服务端通过 `take_early_data()` 单独取出已接受的数据。HTTP/1 客户端重载
 `async_fetch(io, endpoint, config, peer_name, request, limits)` 可让 GET、HEAD 和 OPTIONS 使用
 0-RTT，直连请求收到 425 后会用 1-RTT 重试一次。HTTP/1 与 HTTP/3 服务端设置 `request.early_data`，
 其他 HTTP 方法出现在早期数据中时返回 425。反向代理转发 `Early-Data: 1`。QUIC 应用可用
 `connection::connect_early` 发送可安全重放的数据。
 
-客户端通过 `ech_configs` 设置二进制 ECHConfigList。共享模式服务端设置 `decryption_keys`。
-分离模式下，`serve_ech_frontend(client, keys, route)` 转发解密后的 ClientHelloInner，由
-`route(ech_route)` 选择后端。收到 HelloRetryRequest 后继续使用同一个 ECH 解密上下文。
-解密失败时，路由使用外层名称及原始 ClientHello。只有信任前端的后端才能启用 `ech_backend`。
-拥有配置的 TCP 重载 `connect(io, config, endpoint, peer_name)` 收到经过认证的 ECH 配置更新后，
-会用新连接重试一次。应用自行管理传输时可以处理 `ech_retry`。
+### 会话票据
 
-`tls::session` 提供与 I/O 分离的记录层。`handshake13` 为 QUIC 等传输提供握手帧和流量密钥。
+客户端通过 `on_ticket` 以 `std::shared_ptr<const session_ticket>` 收到每张票据，再通过 `resume` 重新提供。
+票据内容不透明，只有 PACE 的握手会读取。各个副本相互独立，每个副本在销毁时都会清除其中的密钥。已移出的票据只能
+销毁或被赋值，其访问器此时返回空值。可以用这些访问器为连接挑选票据：
+
+| `session_ticket` 成员 | 返回值 |
+|:--|:--|
+| `peer_name()` | 收到票据时服务端通过认证所用的名称 |
+| `alpn()` | 收到票据的连接所协商的 ALPN 协议，没有时为空的 `std::string_view` |
+| `lifetime()` | 服务端授予的有效期（`std::chrono::seconds`），从收到票据时起算 |
+| `max_early_data()` | 服务端对这张票据接受的最大早期数据量；不接受时为 0 |
+
+服务端用通过 `config::tickets` 设置的 `ticket_keys` 密钥环加密和解密票据。它不可复制，可在多个线程中使用。
+`ticket_keys(ttl)` 设置票据有效期，默认一小时；`ttl` 必须为正且不超过七天，否则构造函数抛出
+`std::invalid_argument`。`rotate()` 启用新密钥，用上一个密钥加密的票据在下次轮换之前仍可解密。`lifetime()` 返回构造时
+给出的 `ttl`。密钥环还会记录哪些票据已用于早期数据，因此在同一个密钥环中，每张票据至多被接受一次 0-RTT。
+
+```cpp
+server.tickets = std::make_shared<pace::tls::ticket_keys>(std::chrono::hours(12));
+
+client.on_ticket = [&cache](std::shared_ptr<const pace::tls::session_ticket> ticket) {
+    cache.store(std::string(ticket->peer_name()), std::move(ticket)); // may run on any reactor
+};
+client.resume = cache.find("api.example.com");
+```
+
+### ECH
+
+客户端通过 `ech_configs` 设置二进制 ECHConfigList。共享模式服务端设置 `decryption_keys`。服务端拒绝 ECH 并发送
+以其公开名称认证的重试配置时，客户端握手抛出 `tls::ech_retry_error`。它派生自 `std::system_error`，错误码为
+`std::errc::protocol_error`，`retry_configs()` 返回服务端的 ECHConfigList。两个 `tls::connect` 重载都会捕获它，
+以 `retry_configs()` 作为 `ech_configs` 在新连接上重试一次，不使用会话恢复和早期数据。自行管理传输的应用也照此处理：
+用新配置重试一次。
+
+分离模式下，`serve_ech_frontend(client, keys, route, options)` 解密 `client` 上的 ClientHello，把 ClientHelloInner
+转发给由 `route` 选择的后端，然后按 `options` 原样转发两个方向的数据，并返回 `relay_result`。前端从不终结 TLS。
+`Route` 必须能以 `const ech_route&` 调用；它只调用一次，返回 task 或其他可等待对象，产出一个已连接的字节流。
+解密成功时 `ech_route::server_name` 是内层名称，否则是外层名称；`ech_route::ech_accepted` 表示后端是否收到
+ClientHelloInner。解密失败时，后端看到原始 ClientHello；后端在此以公开名称提供服务，客户端就能收到重试配置。
+收到 HelloRetryRequest 后继续使用同一个 ECH 解密上下文。作为防范慢速客户端的服务端策略，ClientHello 交换
+（包括 route 调用）限时 5 秒；外层边界的截止时间和取消同样生效。ClientHello 或后端应答格式错误时抛出
+`std::system_error(std::errc::protocol_error)`。两个流都属于当前运行的上下文。只有信任前端的后端才能启用
+`ech_backend`，且只用于来自该前端的连接。
+
+### 服务端 ECH 密钥
+
+```cpp
+std::array<std::byte, 32> private_key = load_x25519_private_key();
+auto key = std::make_shared<const pace::tls::ech_key>(1, "public.example", 0, private_key);
+pace::tls::ech_keys keys{key};
+server.decryption_keys = keys;                         // shared mode
+auto published = pace::tls::ech_config_list(keys);     // the ech parameter of the HTTPS DNS record
+```
+
+| 名称 | 用途 |
+|:--|:--|
+| `ech_key(id, public_name, maximum_name_length, private_key)` | 新建 X25519 ECHConfig：配置 ID 为 `id`，外层 SNI 为 `public_name`（面向客户端的服务端能够认证的 DNS 名称），`maximum_name_length` 是 RFC 9849 的填充提示（0 表示由客户端决定）。它提供 HKDF-SHA256 与 AES-128-GCM、ChaCha20-Poly1305 的组合。公开名称或私钥无效时抛出 `std::invalid_argument` |
+| `ech_key(encoded, private_key)` | 按分发时的原样导入预先配置的 ECHConfig，并校验其 X25519 公钥。公钥与 `private_key` 不匹配时抛出 `std::invalid_argument` |
+| `ech_key::encoded()` | 序列化的 ECHConfig，在密钥存活期间有效 |
+| `ech_keys` | `std::vector<std::shared_ptr<const ech_key>>`，服务端或前端用于解密的密钥。重试配置通告的是第一个密钥的配置 |
+| `ech_config_list(keys)` | 按顺序由 `keys` 组成的 ECHConfigList，即发布到 DNS 的形式 |
+| `ech_frontend(keys)` | 单条连接上分离模式 ECH 的面向客户端一半，供自行转发的前端使用。HelloRetryRequest 交换完成之前请保留它，因为第二个 ClientHello 要用同一个 HPKE 上下文解密 |
+| `ech_frontend::open(client_hello)` | 完整的 ClientHelloInner 握手消息；ClientHello 没有提供任何密钥能解密的 ECH 时为 `std::nullopt`。ECH 扩展格式错误时抛出 `std::system_error(std::errc::protocol_error)` |
+
+`ech_key` 既不可复制也不可移动，请通过 `ech_keys` 共享。
+
+## 与 I/O 分离的 session 和握手
+
+`tls::session` 提供与 I/O 分离的记录层。`handshake13` 为 QUIC 等传输提供握手帧和流量密钥。两者都按值接收配置。
+它们的工厂函数：
+
+```cpp
+class session
+{
+public:
+    [[nodiscard]] static session client(config configuration, std::string peer_name);
+    [[nodiscard]] static session server(config configuration);
+    // ...
+};
+
+class handshake13
+{
+public:
+    using transport_parameters_callback = std::function<std::vector<std::byte>(std::span<const std::byte>)>;
+
+    // TLS 1.3 over TCP.
+    [[nodiscard]] static handshake13 client(config configuration, std::string peer_name);
+    [[nodiscard]] static handshake13 server(config configuration);
+    // QUIC.
+    [[nodiscard]] static handshake13 client(config configuration, std::string peer_name,
+                                            std::vector<std::byte> quic_parameters);
+    [[nodiscard]] static handshake13 server(config configuration, std::vector<std::byte> quic_parameters,
+                                            transport_parameters_callback negotiate = {},
+                                            std::function<std::vector<std::byte>()> issued_ticket_parameters = {});
+    // ...
+};
+```
+
+QUIC 客户端把 `quic_parameters`（对 TLS 不透明，可以为空）作为 quic_transport_parameters 扩展发送。在 QUIC 服务端上，
+`quic_parameters` 确定其票据的作用域；未设置 `negotiate` 时直接发送，设置了 `negotiate` 时，由它接收客户端的参数并
+返回服务端的参数。兼容的 QUIC 版本切换可能在选定 PSK 之后改变新签发票据的作用域；设置了 `issued_ticket_parameters`
+时由它返回该作用域。`received_quic_parameters()` 和 `peer_quic_parameters()` 报告对端的参数，在 Finished 之前
+应视为暂定值。
+
+`session` 和 `handshake13` 的每个输出都标有 `[[nodiscard]]`。返回的每个记录缓冲区都要按顺序发送：丢掉任何一个都会
+使连接失去同步。`selected_protocol()` 返回协商的 ALPN 协议，没有时为空视图，与 `stream` 相同。`hello_retried()`
+报告握手是否经历了 HelloRetryRequest。`session::write_early` 超出 `early_write_capacity()` 时抛出
+`std::invalid_argument`。访问器返回的视图在对象下次修改、移动或销毁之前有效。已移出的 `session` 或 `handshake13`
+只能销毁或被赋值；已移出 session 的 const 访问器报告“未连接”和空值。
+
 `session::receive_record(ciphertext)` 每次至多处理一条记录，并在 `session_output::consumed` 中报告用掉的输入；
 不足一条完整记录的输入会被缓存，也计为已消耗。`application_record` 表示本次调用是否处理完一条应用数据记录。
 `session::detach()` 返回 `detached_session`，其中 `outbound` 是会话仍会发送的记录（例如对方请求的 KeyUpdate

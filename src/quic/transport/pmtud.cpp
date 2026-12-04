@@ -1,6 +1,6 @@
 #include "quic/transport/state.hpp"
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 using phase = mtu_discovery::phase;
 
@@ -232,4 +232,4 @@ void connection_state::probe_mtu(std::uint32_t id, stamp now)
 
 template void connection_state::probe_mtu<true>(std::uint32_t, stamp);
 template void connection_state::probe_mtu<false>(std::uint32_t, stamp);
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

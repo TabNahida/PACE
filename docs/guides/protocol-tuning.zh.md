@@ -1,4 +1,4 @@
-<!-- source-hash: 2547de4587c5 -->
+<!-- source-hash: 7fcfa34a1482 -->
 # 协议调优与显式控制
 
 [English](protocol-tuning.md) · [指南](README.zh.md) · [教程](../tutorial/README.zh.md) · [API 参考](../reference/README.zh.md)
@@ -90,11 +90,12 @@ runtime worker，并同步 handler 之间共享的状态。连接退出前会取
 
 ## QUIC
 
-在第一次连接之前配置信任和 ALPN。`quic::connect` 默认的握手预算为 10 秒，与应用的请求或流期限相互独立。
+在第一次连接之前配置信任和 ALPN。`quic::connect` 的握手由 `transport_options::handshake_timeout` 限制，默认 10 秒；
+其他 QUIC 等待受外层截止时间限制。
 `finish_write()`（或其 `pace::byte_stream` 形式 `co_await shutdown_write()`）为一个流的单个方向发送 FIN，对端
 仍然可以回复。流在操作期间要保持连接存活；
 listener 也要活到其接受的连接结束。`pace::write` / `write_all` 只是把字节交给传输层，并不代表对端已经确认。
-销毁发送方之前，只要 `pending_write_bytes()` 不为零就继续 await 进展，做法见
+销毁发送方之前，用 `co_await stream.drain()` 等待对端确认已排队的字节，做法见
 [QUIC 示例](../../examples/tutorial_quic.cpp)。立即调用 `connection.close()` 只是尽力而为，不是送达确认。
 
 在本地 QUIC 交换中，客户端读到回复的 FIN 之后仍保持存活，直到服务端观察到它的确认。

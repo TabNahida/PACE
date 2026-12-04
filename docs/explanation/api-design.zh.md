@@ -1,4 +1,4 @@
-<!-- source-hash: 5ff96e286502 -->
+<!-- source-hash: 6328cda40505 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -123,7 +123,8 @@ PACE 的命名方式与标准库一致：处处使用 `lower_case`，模板参�
 大小与数量是带有限默认值的 `std::size_t`，0 同样从不表示无限制。
 
 协程形式没有隐含的截止时间，也没有带默认值的超时参数：由外层边界（`with_deadline`、`with_options`）约束它们；
-当协议需要自己的握手超时时，使用一个显式的可选字段。阻塞调用接受 `blocking_options`，预算为 30 秒，
+当协议需要自己的握手超时时，使用一个显式的可选字段（`quic::transport_options::handshake_timeout`，QUIC 监听器
+也对它接受的每个连接应用该值）。阻塞调用接受 `blocking_options`，预算为 30 秒，
 `channel::blocking_send` 也是如此。服务端则在另一个方向上是例外：它们的请求、空闲和隧道限额默认取有限值，
 因为这些是针对对端的策略，而不是对调用方的截止时间。
 

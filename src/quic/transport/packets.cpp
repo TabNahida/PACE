@@ -3,7 +3,7 @@
 #include <iterator>
 #include <limits>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 bool same(bytes a, bytes b)
 {
@@ -330,7 +330,7 @@ bool connection_state::send_packet(
     {
         close_packet = packet;
     }
-    auto target = probe ? probe->peer : path.destination(path.state.get(), peer);
+    auto target = probe ? probe->peer : peer;
     const auto* source = probe ? probe->source : primary_source(socket);
     std::optional<std::size_t> tuple;
     if constexpr (tracing)
@@ -1132,7 +1132,10 @@ void connection_state::handle(kind level, const wire::frame& f)
             {
                 throw wire::error(10, "client sent NEW_TOKEN");
             }
-            owner->config->tokens->save_token(token_key(), f.token);
+            if (owner->config->tokens)
+            {
+                owner->config->tokens->save_token(token_key(), f.token);
+            }
             break;
         case 0x10:
             remote.max_data = std::max(remote.max_data, f.value);
@@ -1342,4 +1345,4 @@ template bool connection_state::send_packet<
     true>(kind, bytes, item, const path_view*, bytes, packet_probe, stamp, std::optional<std::uint32_t>);
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

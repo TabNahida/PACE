@@ -233,8 +233,8 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 Each call sends one request on the winning QUIC connection and returns its response. Only `https://` URLs are
 accepted. The default is system trust. A `tls::config` supplies trust, pins, verification callbacks, ECH, tickets,
 client credentials and key logging. The URL client sets ALPN to `h3`. On the server, pass a `tls::config` with
-ALPN `{"h3"}` to `quic::listen`. Set `require_client_certificate` there for mutual TLS.
-[Client certificates](../tls/README.md#client-certificates)
+ALPN `{"h3"}` to `quic::listen`. Set `client_auth = pace::tls::client_authentication::require` there for mutual
+TLS. [Client certificates](../tls/README.md#client-certificates)
 
 Set `limits::quic_transport` for origin QUIC settings such as a version restriction. The options are borrowed
 until the call completes. Reuse the options to share the address-validation token cache across calls.

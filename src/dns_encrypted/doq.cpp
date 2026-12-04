@@ -41,20 +41,20 @@ task<std::size_t> read_doq(quic::stream& stream, std::span<std::byte> bytes)
 {
     for (;;)
     {
-        if (quic::quic_driver::peer_reset(stream))
+        if (quic::detail::driver::peer_reset(stream))
         {
             throw std::system_error(std::make_error_code(std::errc::connection_reset), "DoQ stream was reset");
         }
         // STOP_SENDING can arrive after our FIN while the reply is still pending.
-        if (quic::quic_driver::peer_stop(stream))
+        if (quic::detail::driver::peer_stop(stream))
         {
             wire::malformed();
         }
-        if (auto size = quic::quic_driver::try_read(stream, bytes))
+        if (auto size = quic::detail::driver::try_read(stream, bytes))
         {
             co_return *size;
         }
-        co_await quic::quic_driver::wait_events(stream);
+        co_await quic::detail::driver::wait_events(stream);
     }
 }
 
@@ -181,8 +181,8 @@ struct doq_driver
         if (configure_early && safe && settings.max_early_data && settings.resume)
         {
             std::vector<std::vector<std::byte>> queries{{as_bytes(frame).begin(), as_bytes(frame).end()}};
-            auto streams = co_await connection
-                               ->connect_early_batch(peer, name, std::move(queries), std::chrono::seconds(10), true);
+            auto streams =
+                co_await connection->connect_early_batch(peer, name, std::move(queries), quic::early_fin::finish);
             if (!streams.empty())
             {
                 opened.emplace(std::move(streams.front()));
@@ -292,7 +292,7 @@ struct doq_driver
             }
             else if (
                 error.code().category() == error_category()
-                || (stream && !quic::quic_driver::peer_reset(*stream) && quic::quic_driver::peer_stop(*stream))
+                || (stream && !quic::detail::driver::peer_reset(*stream) && quic::detail::driver::peer_stop(*stream))
             )
             {
                 connection->close(doq_protocol_error);

@@ -85,7 +85,7 @@ struct h3_tls
 
 task<http3::connection> h3_client(io_context& io, const h3_tls& settings, std::uint16_t port, std::string host)
 {
-    auto transport = co_await quic::quic_driver::dial(io, settings.client, {"127.0.0.1", port}, "127.0.0.1");
+    auto transport = co_await quic::detail::driver::dial(io, settings.client, {"127.0.0.1", port}, "127.0.0.1");
     co_return http3::connection(std::move(transport), std::move(host));
 }
 #endif
@@ -793,7 +793,7 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
             auto remote = native_server("b.example");
             auto fallback = native_server("a.example");
             local.ech_backend = remote.ech_backend = true;
-            remote.key_exchange_group = crypto::named_group::p256;
+            remote.groups = {crypto::named_group::p256};
             fallback.decryption_keys = keys;
             auto roots = std::make_shared<crypto::trust_store>(pace::crypto::trust_roots::none);
             roots->add_root(crypto::certificates_from_pem(fixture("ca.pem")).front());
@@ -837,10 +837,13 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
                         co_await ech_request(endpoint, client, "b.example", "remote backend");
                         require(false, "stale ECH configuration was accepted");
                     }
-                    catch (const tls::ech_retry& retry)
+                    catch (const tls::ech_retry_error& retry)
                     {
-                        require(retry.configs() == tls::ech_config_list(keys), "outer backend omitted retry configs");
-                        client.ech_configs = retry.configs();
+                        require(
+                            retry.retry_configs() == tls::ech_config_list(keys),
+                            "outer backend omitted retry configs"
+                        );
+                        client.ech_configs = retry.retry_configs();
                     }
                     co_await ech_request(endpoint, client, "b.example", "remote backend");
                     group.cancel();
@@ -1433,7 +1436,7 @@ TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
         {
             h3_tls settings;
             quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
-            quic::quic_driver::limit_initial_streams(origin, 1, 3);
+            quic::detail::driver::limit_initial_streams(origin, 1, 3);
             tcp::listener edge(io, {"127.0.0.1", 0});
             const auto gateway = h::reverse_proxy(
                                      "/",

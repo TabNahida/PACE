@@ -1,6 +1,6 @@
 #include "quic/transport/state.hpp"
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 void connection_state::set_ecn(std::uint32_t id, ecn_state next, std::string_view trigger)
 {
@@ -207,4 +207,4 @@ void connection_state::validate_ecn(std::uint32_t id, packet_space& s, const wir
         }
     }
 }
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

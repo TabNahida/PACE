@@ -268,7 +268,7 @@ struct server_rewrite
 // Runs the client through a rewritten server flight. Throws what the client throws.
 void run(handshake13& client, config server_settings, const server_rewrite& rewrite)
 {
-    server_settings.tls13_cipher = cipher::aes_128_gcm;
+    server_settings.tls13_ciphers = {cipher::aes_128_gcm};
     auto hello = client.start();
     auto server = handshake13::server(std::move(server_settings));
     auto flight = server.receive(hello.level, hello.data);

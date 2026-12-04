@@ -1,6 +1,6 @@
 #include <pace/proxy/chain.hpp>
 #ifdef PACE_HAS_HTTP3
-#include <pace/quic/engine_impl.hpp>
+#include <pace/quic/custom_policies.hpp>
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/task_group.hpp>
 #include "http3/pool.hpp"

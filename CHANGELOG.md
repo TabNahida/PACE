@@ -79,6 +79,53 @@
   certificates, keys and PEM from the caller throw `std::invalid_argument`; and the PEM file loaders, which now take
   `std::filesystem::path`, report an unreadable file as `std::system_error` with the operating system's code. Every
   function whose only effect is its result is `[[nodiscard]]`, and the crypto reference documents every exported name.
+- Freeze the TLS API. `tls::config` replaces `hybrid`, `key_exchange_group` and `tls13_cipher` with the preference
+  lists `groups` and `tls13_ciphers`, and the two client-certificate bools with
+  `client_auth = tls::client_authentication::{none, request, require}`; `quic_parameters` leaves the configuration and
+  goes to the QUIC overloads of `handshake13::client` and `handshake13::server`. `session_ticket` is opaque, with
+  `peer_name()`, `alpn()`, `lifetime()` and `max_early_data()`, and `ticket_keys` keeps only `rotate()` and
+  `lifetime()` public. `ech_retry` becomes `ech_retry_error`, a `std::system_error` with `retry_configs()`.
+  `session::alpn()` and `handshake13::alpn()` become `selected_protocol()`, `client_hello_builder::hello_retry()`
+  becomes `hello_retried()` and `stream::try_early_handshake` becomes `handshake_with_early_data`. The two-string
+  `stream::connect` and `stream::handshake` overloads are removed in favour of `config::server_name`.
+  `load_verify_file` and `use_certificate_chain` take `std::filesystem::path`. See the
+  [migration guide](docs/migration/0.6-to-1.0.md#tls).
+- TLS errors follow the error rules: a malformed ClientHello in `parse_client_hello`, `inspect_client_hello` or
+  `serve_ech_frontend`, and a malformed reply from an ECH backend, throw `std::system_error(protocol_error)` instead
+  of `std::invalid_argument`; invalid PEM in `load_verify_pem` and a malformed ECHConfig given to `ech_key` throw
+  `std::invalid_argument`; `session::write_early` and `client_hello_builder::resize_session_id` throw
+  `std::invalid_argument` instead of `std::length_error`. A server rejects a `server_names` table that
+  `add_server_name` did not build.
+- `tls::accept(tcp::stream, config)` owns its configuration, so a stored or spawned accept task no longer dangles,
+  and `tls::stream` constructors take their configuration by value. `inspect_client_hello` takes the bytes already
+  read as `std::span<const std::byte>` and copies them. `tls::connect(endpoint, name, client_options)` retries one
+  authenticated ECH reconfiguration, like the overload that owns its configuration. The outputs and accessors of
+  `session` and `handshake13`, `parse_client_hello`, the ECH helpers and the ClientHello presets are
+  `[[nodiscard]]`, and a moved-from `session` or `handshake13` answers its accessors instead of crashing.
+  Implementation types (`tls_transport`, `tls_driver`, `client_hello_draft`, `forward_tls_record`) moved to
+  `tls::detail`; `stream::release_tcp()` is private.
+- Freeze the QUIC API. `basic_endpoint` is renamed `basic_listener`, and the policy-independent classes are
+  `quic::stream`, `quic::connection_base` and `quic::listener_base`; the engine types moved from `quic::native` to
+  `quic::detail`, and `<pace/quic/engine_impl.hpp>` is renamed `<pace/quic/custom_policies.hpp>`.
+  `transport_options` is an aggregate (`versions`, `initial_version`, `handshake_timeout`, `require_retry`,
+  `tokens`, `idle_timeout`, `active_migration`, `initial_max_path_id`, `max_datagram_frame_size`, `qlog`) with
+  `quic::version` instead of raw version numbers and a public `quic::token_cache`. Coroutine calls lose their
+  defaulted timeouts: `connect`, `connect_early`, `connect_early_batch`, `accept` and `quic::connect` use
+  `transport_options::handshake_timeout`, and path validation in `add_path`, `rebind`, `migrate` and `hop_ports` ends
+  after three probe timeouts. `connect_early_batch` takes `quic::early_fin` instead of a `bool`, `peer_endpoint()`
+  becomes `remote_endpoint()`, `negotiated_version()` returns `std::optional<quic::version>`, `congestion()` takes a
+  path ID (path 0 by default) and `cid::lb_config` takes `cid::lb_options`. See the
+  [migration guide](docs/migration/0.6-to-1.0.md#quic).
+- qlog is configured in one place: `transport_options::qlog` traces connections of every policy set, where `set_qlog`
+  used to be ignored unless the policies selected `trace::qlog`. The policy member `trace` is renamed `tracer`.
+  Policy sets are checked with the published concepts `path_scheduler`, `path_policy`, `datagram_transform`,
+  `connection_id_generator`, `packet_tracer`, `datagram_port` and `policy_set` (and `cc::controller`, which now
+  requires a default constructor), with a readable `static_assert` per member instead of a silent fallback to the
+  default. `<pace/quic.hpp>` no longer includes the test network simulator, which is no longer public.
+- QUIC accessors and factories are `[[nodiscard]]`, statistics are value-initialized, a moved-from stream or
+  connection answers `context()`, `is_open()` and `close()`, an oversized `send_datagram` throws
+  `std::system_error(message_size)` instead of `std::length_error`, and a failing qlog writer reports
+  `std::system_error(io_error)`.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

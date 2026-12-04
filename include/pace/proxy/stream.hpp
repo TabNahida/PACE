@@ -6,11 +6,11 @@
 #include <functional>
 #include <memory>
 
-namespace pace::tls
+namespace pace::tls::detail
 {
 template <byte_stream Transport>
-class tls_transport_model;
-} // namespace pace::tls
+class transport_model;
+} // namespace pace::tls::detail
 
 namespace pace::proxy
 {
@@ -47,7 +47,7 @@ private:
     friend class chain;
     friend struct pace::relay_access;
     template <byte_stream Transport>
-    friend class pace::tls::tls_transport_model;
+    friend class pace::tls::detail::transport_model;
     tcp::stream* relay_socket(bool reading) noexcept;
     task<std::size_t> read_interruptible(std::span<std::byte> bytes);
     task<std::size_t> read_impl(std::span<std::byte> bytes, bool interruptible);

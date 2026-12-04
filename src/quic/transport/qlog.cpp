@@ -38,7 +38,7 @@ qlog qlog::directory(std::filesystem::path dir)
                 if (std::fwrite(record.data(), 1, record.size(), file.get()) != record.size()
                     || std::fflush(file.get()))
                 {
-                    throw std::runtime_error("qlog file write failed");
+                    throw std::system_error(std::make_error_code(std::errc::io_error), "qlog file write failed");
                 }
             };
         }
@@ -60,7 +60,7 @@ qlog qlog::streams(stream_factory open)
                 stream->write(record.data(), static_cast<std::streamsize>(record.size()));
                 if (!*stream)
                 {
-                    throw std::runtime_error("qlog stream write failed");
+                    throw std::system_error(std::make_error_code(std::errc::io_error), "qlog stream write failed");
                 }
             };
         }
@@ -81,7 +81,7 @@ qlog::writer qlog::open(std::string_view name) const
 }
 } // namespace pace::quic::trace
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 namespace
 {
@@ -410,13 +410,18 @@ std::string frame_json(const wire::frame& f, std::size_t size)
 
 std::unique_ptr<qlog_trace> qlog_trace::start(const connection_state& c)
 {
+    const auto& destination = c.owner->config->log_destination;
+    if (!destination)
+    {
+        return {};
+    }
     auto log = std::make_unique<qlog_trace>();
     const std::string side = c.server() ? "server" : "client";
     const auto group = hex(c.original);
     const auto filename = group + "-" + side + "-" + hex(c.source) + ".sqlog";
     try
     {
-        log->write_ = c.owner->config->log_destination.open(filename);
+        log->write_ = destination->open(filename);
     }
     catch (...)
     {
@@ -824,4 +829,4 @@ void qlog_trace::closed(
     event("connection_closed", d.json());
     write_ = {};
 }
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

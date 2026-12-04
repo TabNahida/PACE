@@ -252,7 +252,7 @@ std::optional<ech_parameters> select_ech(bytes encoded)
 
 ech_key::ech_key(
     std::uint8_t id,
-    const std::string& public_name,
+    std::string_view public_name,
     std::uint8_t maximum_name_length,
     std::span<const std::byte, 32> private_key
 )
@@ -273,6 +273,7 @@ ech_key::ech_key(
 }
 
 ech_key::ech_key(bytes encoded, std::span<const std::byte, 32> private_key)
+try
 {
     buffer list;
     vector(list, 2, encoded);
@@ -304,6 +305,11 @@ ech_key::ech_key(bytes encoded, std::span<const std::byte, 32> private_key)
     }
     config_ = copy(encoded);
     std::ranges::copy(private_key, private_key_.begin());
+}
+catch (const std::system_error& error)
+{
+    // The configuration comes from the caller, not from a peer.
+    throw std::invalid_argument(error.what());
 }
 
 ech_key::~ech_key()
@@ -604,14 +610,14 @@ std::optional<buffer> ech_frontend::open(bytes client_hello)
     return {};
 }
 
-ech_retry::ech_retry(buffer configs)
-    : std::runtime_error("TLS peer rejected ECH")
-    , configs_(std::move(configs))
+ech_retry_error::ech_retry_error(buffer retry_configs)
+    : std::system_error(std::make_error_code(std::errc::protocol_error), "TLS peer rejected ECH")
+    , retry_configs_(std::move(retry_configs))
 {
 }
 
-const buffer& ech_retry::configs() const noexcept
+const buffer& ech_retry_error::retry_configs() const noexcept
 {
-    return configs_;
+    return retry_configs_;
 }
 } // namespace pace::tls

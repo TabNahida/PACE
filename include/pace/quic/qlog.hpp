@@ -8,9 +8,9 @@
 
 namespace pace::quic::trace
 {
-// Select as Policies::trace to enable structured events. Each connection opens one
-// independent writer. Writers run synchronously on its IO context, one JSON-SEQ
-// record per call. The string_view is valid only during that call.
+/// Where qlog traces go; set transport_options::qlog to one to enable tracing. Each connection opens one independent
+/// writer. Writers run synchronously on its IO context, one JSON-SEQ record per call. The string_view is valid only
+/// during that call. A writer that throws stops that connection's trace.
 class qlog
 {
 public:
@@ -18,13 +18,16 @@ public:
     using writer_factory = std::function<writer(std::string_view filename)>;
     using stream_factory = std::function<std::shared_ptr<std::ostream>(std::string_view filename)>;
 
-    // With this policy explicitly selected, the default destination is QLOGDIR.
+    /// Writes one file per connection to the directory named by the QLOGDIR environment variable, if it is set.
     qlog() = default;
+    /// Calls `open` once per connection with a suggested file name; an empty writer skips that connection.
     explicit qlog(writer_factory open);
-    static qlog directory(std::filesystem::path directory);
-    // Return a fresh stream per connection, e.g. std::ostringstream for in-memory traces.
-    static qlog streams(stream_factory open);
-    writer open(std::string_view filename) const;
+    /// Writes one file per connection to `directory`.
+    [[nodiscard]] static qlog directory(std::filesystem::path directory);
+    /// Return a fresh stream per connection, e.g. std::ostringstream for in-memory traces.
+    [[nodiscard]] static qlog streams(stream_factory open);
+    /// The writer for one connection's trace; empty when nothing should be written.
+    [[nodiscard]] writer open(std::string_view filename) const;
 
 private:
     writer_factory factory_;

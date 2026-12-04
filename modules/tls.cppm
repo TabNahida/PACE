@@ -28,6 +28,7 @@ export namespace pace::tls
 using ::pace::tls::accept;
 using ::pace::tls::add_server_name;
 using ::pace::tls::async_exchange;
+using ::pace::tls::client_authentication;
 using ::pace::tls::client_certificate_request;
 using ::pace::tls::client_hello_action;
 using ::pace::tls::client_hello_builder;
@@ -41,9 +42,8 @@ using ::pace::tls::ech_config_list;
 using ::pace::tls::ech_frontend;
 using ::pace::tls::ech_key;
 using ::pace::tls::ech_keys;
-using ::pace::tls::ech_retry;
+using ::pace::tls::ech_retry_error;
 using ::pace::tls::ech_route;
-using ::pace::tls::ech_split_access;
 using ::pace::tls::encryption_level;
 using ::pace::tls::exchange;
 using ::pace::tls::extension_type;
@@ -71,7 +71,6 @@ using ::pace::tls::fingerprints::safari_26_3;
 #if defined(PACE_HAS_TLS)
 export namespace pace::tls
 {
-using ::pace::tls::forward_tls_record;
 using ::pace::tls::grease;
 using ::pace::tls::handshake13;
 using ::pace::tls::handshake_message;

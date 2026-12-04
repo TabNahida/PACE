@@ -62,12 +62,11 @@ struct settings
         tls::use_certificate_chain(server, chain, key);
         const bool hybrid = std::string_view(test.group) == "X25519MLKEM768";
         client.version = server.version = tls::protocol_version::tls13;
-        client.hybrid = server.hybrid = hybrid;
-        client.key_exchange_group = server.key_exchange_group =
-            hybrid ? crypto::named_group::x25519_mlkem768 : crypto::named_group::x25519;
-        client.tls13_cipher = server.tls13_cipher = std::string_view(test.cipher) == "TLS_AES_128_GCM_SHA256"
-                                                        ? crypto::cipher::aes_128_gcm
-                                                        : crypto::cipher::chacha20_poly1305;
+        client.groups = server.groups = {hybrid ? crypto::named_group::x25519_mlkem768 : crypto::named_group::x25519};
+        client.tls13_ciphers = server.tls13_ciphers = {
+            std::string_view(test.cipher) == "TLS_AES_128_GCM_SHA256" ? crypto::cipher::aes_128_gcm
+                                                                      : crypto::cipher::chacha20_poly1305
+        };
         if (test.mode == operation::resumed)
         {
             server.tickets = std::make_shared<tls::ticket_keys>();

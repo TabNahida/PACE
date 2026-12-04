@@ -232,7 +232,7 @@ int main(int argc, char** argv)
                   {"native_ech_chacha", pace::crypto::cipher::chacha20_poly1305}})
             {
                 auto restricted = native;
-                restricted.tls13_cipher = suite;
+                restricted.tls13_ciphers = {suite};
                 io.spawn(native_https(listen(name), std::move(restricted)));
             }
             io.spawn(native_https(listen("native_ech_https"), std::move(native)));

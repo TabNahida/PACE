@@ -10,7 +10,7 @@ describes the categories they all use.
 
 | Header | Package config |
 |:--|:--|
-| standard `<system_error>`, `<stdexcept>`; `<pace/http.hpp>`, `<pace/websocket.hpp>`, `<pace/dns.hpp>` for the module-specific types | — |
+| standard `<system_error>`, `<stdexcept>`; `<pace/http.hpp>`, `<pace/websocket.hpp>`, `<pace/tls.hpp>`, `<pace/dns.hpp>` for the module-specific types | — |
 
 ## Types
 
@@ -20,7 +20,7 @@ Who caused a failure decides how it is reported. A failure caused by the peer or
 | Exception | Means | Typical causes |
 |:--|:--|:--|
 | `std::system_error` | The operation failed at run time, because of the network, the peer or the environment | A socket error from the OS (`connection_reset`, `broken_pipe`, …); cancellation; a deadline; a malformed message, a protocol violation or a peer exceeding a limit; a TLS handshake or verification failure; a DNS lookup failure |
-| `pace::http::protocol_error`, `pace::websocket::protocol_error`, … | A peer violated a protocol; derived from `std::system_error`, so it is caught and mapped like one | A malformed or truncated HTTP response; an invalid WebSocket frame (`close_code()` returns the close code sent to the peer) |
+| `pace::http::protocol_error`, `pace::websocket::protocol_error`, `pace::tls::ech_retry_error`, … | A peer violated a protocol or refused what was offered; derived from `std::system_error`, so it is caught and mapped like one | A malformed or truncated HTTP response; an invalid WebSocket frame (`close_code()` returns the close code sent to the peer); a TLS server that rejects ECH and sends authenticated retry configurations (`ech_retry_error`, code `protocol_error`; `retry_configs()` returns them, and `tls::connect` retries once with them) |
 | `std::invalid_argument` | An argument is malformed | An unparsable address, endpoint or URL; an invalid header name or value; a limit or option out of range |
 | `std::out_of_range` | An index is out of range | `runtime::context(index)` with `index >= size()` |
 | `std::logic_error` | The call is not allowed in the object's current state, or comes in the wrong order | An operation from a thread other than its context's; a second concurrent operation where one is allowed; using a stream before its handshake; a blocking client called inside a running context; a nested `pace::run` |

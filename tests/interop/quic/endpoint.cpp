@@ -1,6 +1,6 @@
 // HTTP/0.9 and HTTP/3 endpoints for the QUIC Interop Runner.
 #include <pace/http3/protocol.hpp>
-#include <pace/quic/engine_impl.hpp>
+#include <pace/quic.hpp>
 #include <pace/runtime.hpp>
 
 #include <array>
@@ -14,12 +14,7 @@ using namespace pace;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
-struct observed : quic::default_policies
-{
-    using trace = quic::trace::qlog;
-};
-
-using peer = quic::basic_connection<observed>;
+using peer = quic::connection;
 
 std::string env(const char* name, const char* fallback)
 {
@@ -119,7 +114,7 @@ task<void> serve(tls::config cfg, quic::transport_options transport, udp::endpoi
     auto& io = this_context();
     if (h3)
     {
-        quic::basic_endpoint<observed> server(io, local, cfg, transport);
+        quic::listener server(io, local, cfg, transport);
         co_await http3::serve(
             server,
             [](http::request request) -> task<http::response>
@@ -133,7 +128,7 @@ task<void> serve(tls::config cfg, quic::transport_options transport, udp::endpoi
     }
     else
     {
-        quic::basic_endpoint<observed> server(io, local, cfg, transport);
+        quic::listener server(io, local, cfg, transport);
         const auto test = env("TESTCASE", "");
         if (test == "connectionmigration")
         {
@@ -147,7 +142,7 @@ task<void> serve(tls::config cfg, quic::transport_options transport, udp::endpoi
         {
             try
             {
-                io.spawn(serve_hq(co_await server.accept(test == "multiconnect" ? 90s : 30s)));
+                io.spawn(serve_hq(co_await server.accept()));
             }
             catch (const std::system_error& e)
             {
@@ -189,23 +184,26 @@ task<void> fetch(
 )
 {
     auto cfg = tls;
-    quic::transport_options transport;
+    // qlog goes to QLOGDIR when the runner sets it.
+    quic::transport_options transport{.qlog = quic::trace::qlog{}};
     cfg.trust = pace::crypto::trust_store::system_default()->with_roots_from_pem_file(
         (fs::path(env("CERTS", "/certs")) / "ca.pem").string()
     );
     if (test == "v2")
     {
-        transport.set_versions({0x6b3343cf, 1}, 1);
+        transport.versions = {pace::quic::version::v2, pace::quic::version::v1};
+        transport.initial_version = pace::quic::version::v1;
     }
     const auto handshake_timeout = test == "multiconnect" ? 90s : 30s;
+    transport.handshake_timeout = handshake_timeout;
     if (test == "multiconnect")
     {
-        transport.set_idle_timeout(handshake_timeout);
+        transport.idle_timeout = handshake_timeout;
     }
     if (test == "http3")
     {
         peer client(this_context(), cfg, transport);
-        co_await client.connect(remote, host, handshake_timeout);
+        co_await client.connect(remote, host);
         std::vector<http::request> requests;
         for (auto& path : paths)
         {
@@ -235,7 +233,7 @@ task<void> fetch(
             const auto bytes = as_bytes(request);
             requests.emplace_back(bytes.begin(), bytes.end());
         }
-        early = co_await client.connect_early_batch(remote, host, std::move(requests), 30s, true);
+        early = co_await client.connect_early_batch(remote, host, std::move(requests), quic::early_fin::finish);
         if (early.empty())
         {
             throw std::runtime_error("no 0-RTT request accepted");
@@ -243,7 +241,7 @@ task<void> fetch(
     }
     else
     {
-        co_await client.connect(remote, host, handshake_timeout);
+        co_await client.connect(remote, host);
     }
     for (auto preferred : client.preferred_addresses())
     {
@@ -337,10 +335,10 @@ int main(int argc, char** argv)
         tls::config tls;
         tls.alpn = {test == "http3" ? "h3" : "hq-interop"};
         // Use a common key share that fits the ClientHello in one QUIC Initial.
-        tls.key_exchange_group = crypto::named_group::x25519;
+        tls.groups = {crypto::named_group::x25519};
         if (test == "chacha20")
         {
-            tls.tls13_cipher = crypto::cipher::chacha20_poly1305;
+            tls.tls13_ciphers = {crypto::cipher::chacha20_poly1305};
         }
         if (const auto path = std::getenv("SSLKEYLOGFILE"))
         {
@@ -355,18 +353,21 @@ int main(int argc, char** argv)
         {
             tls.tickets = std::make_shared<tls::ticket_keys>();
             auto cfg = tls;
-            quic::transport_options transport;
+            quic::transport_options transport{
+                .handshake_timeout = test == "multiconnect" ? 90s : 30s,
+                .qlog = quic::trace::qlog{}
+            };
             if (test == "multiconnect")
             {
-                transport.set_idle_timeout(90s);
+                transport.idle_timeout = 90s;
             }
             auto certs = fs::path(env("CERTS", "/certs"));
             cfg.identity =
                 pace::crypto::credentials::from_pem_files((certs / "cert.pem").string(), (certs / "priv.key").string());
-            transport.require_retry(test == "retry");
+            transport.require_retry = test == "retry";
             if (test == "v2")
             {
-                transport.set_version(0x6b3343cf);
+                transport.versions = {pace::quic::version::v2, pace::quic::version::v1};
             }
             io_context io;
             for (auto address : {"0.0.0.0", "::"})

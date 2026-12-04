@@ -32,6 +32,8 @@ void prepare_fingerprint(config& configuration, bool tls12);
 // The PACE TLS 1.3 groups that a template offers, in template order.
 std::vector<crypto::named_group> fingerprint_groups(const client_hello_template& layout);
 
+namespace detail
+{
 struct client_hello_draft
 {
     std::span<std::byte, 32> random;
@@ -50,4 +52,5 @@ struct client_hello_draft
     // Throws std::logic_error on the second ClientHello, whose random and session ID are fixed.
     void writable() const;
 };
+} // namespace detail
 } // namespace pace::tls

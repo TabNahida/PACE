@@ -232,7 +232,7 @@ inline void read_certificate_message(
 
 inline bool requests_client_certificate(const config& cfg) noexcept
 {
-    return cfg.request_client_certificate || cfg.require_client_certificate;
+    return cfg.client_auth != client_authentication::none;
 }
 
 inline void prepare_verification(config& cfg)

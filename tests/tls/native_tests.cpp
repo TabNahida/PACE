@@ -8,6 +8,7 @@
 #include "tls/authentication.hpp"
 #include "tls/ech_client.hpp"
 #include "tls/record.hpp"
+#include "tls/ticket_state.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -225,7 +226,10 @@ void interop(
     {
         cc.version = sc.version = protocol_version::tls12;
     }
-    cc.tls13_cipher = sc.tls13_cipher = tls13_suite;
+    if (tls13_suite)
+    {
+        cc.tls13_ciphers = sc.tls13_ciphers = {*tls13_suite};
+    }
     peer other(native_client, groups, keys, sk, tls12_cipher != nullptr, tls12_cipher);
     if (request_client_certificate)
     {
@@ -282,7 +286,7 @@ void interop(
     int result = SSL_read(other.ssl.get(), got.data(), got.size());
     CHECK(SSL_get_error(other.ssl.get(), result) == SSL_ERROR_ZERO_RETURN);
     SSL_shutdown(other.ssl.get());
-    native.receive(other.take());
+    (void)native.receive(other.take());
     CHECK(native.peer_closed());
 }
 
@@ -326,10 +330,9 @@ TEST_CASE("QUIC TLS authenticates transport parameters and exports both traffic 
     auto cc = client_config();
     cc.alpn = {"h3"};
     sc.alpn = {"h3"};
-    sc.quic_parameters = pace::test::bytes_of(0x0c, 0);
-    cc.quic_parameters = buffer{};
-    auto client = handshake13::client(cc, "localhost");
-    auto server = handshake13::server(sc);
+    const auto server_parameters = pace::test::bytes_of(0x0c, 0);
+    auto client = handshake13::client(cc, "localhost", buffer{});
+    auto server = handshake13::server(sc, server_parameters);
     auto hello = client.start();
     auto messages = server.receive(hello.level, hello.data);
     REQUIRE(messages.size() == 5);
@@ -337,13 +340,13 @@ TEST_CASE("QUIC TLS authenticates transport parameters and exports both traffic 
     {
         for (const auto& answer : client.receive(msg.level, msg.data))
         {
-            server.receive(answer.level, answer.data);
+            (void)server.receive(answer.level, answer.data);
         }
     }
     REQUIRE(server.connected());
     REQUIRE(client.connected());
-    CHECK(server.alpn() == "h3");
-    CHECK(std::ranges::equal(client.peer_quic_parameters(), *sc.quic_parameters));
+    CHECK(server.selected_protocol() == "h3");
+    CHECK(std::ranges::equal(client.peer_quic_parameters(), server_parameters));
     CHECK(server.peer_quic_parameters().empty());
     for (auto level : {encryption_level::handshake, encryption_level::application})
     {
@@ -387,7 +390,7 @@ TEST_CASE("native TLS authenticates ECDSA, RSA-PSS and Ed25519 client certificat
             auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
             trust->add_root(identity->chain().back());
             sc.trust = std::move(trust);
-            sc.require_client_certificate = true;
+            sc.client_auth = pace::tls::client_authentication::require;
             auto client = session::client(cc, "localhost");
             auto server = session::server(sc);
             CHECK(server.peer_certificates().empty());
@@ -409,7 +412,7 @@ TEST_CASE("native TLS verifies required client certificates with trust, pins or 
         auto sc = server_config();
         cc.version = sc.version = version;
         cc.identity = client_credentials("ecdsa");
-        sc.require_client_certificate = true;
+        sc.client_auth = pace::tls::client_authentication::require;
         sc.trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
         auto client = session::client(cc, "localhost");
         auto untrusted = session::server(sc);
@@ -537,13 +540,13 @@ TEST_CASE("a rejecting HelloRetryRequest authenticates the outer transcript befo
         {
             other.put(client.receive(output).outbound);
         }
-        catch (const ech_retry& retry)
+        catch (const ech_retry_error& retry)
         {
             authenticated = true;
 #ifdef OPENSSL_IS_AWSLC
-            CHECK(retry.configs() == ech_config_list(replacement));
+            CHECK(retry.retry_configs() == ech_config_list(replacement));
 #else
-            CHECK(retry.configs().empty());
+            CHECK(retry.retry_configs().empty());
 #endif
             CHECK_FALSE(client.take_pending_alert().empty());
         }
@@ -668,7 +671,7 @@ TEST_CASE("TLS verifies OCSP with a pin or callback and uses the selected TLS 1.
         }
         cc.verify_peer = {};
         cc.insecure_skip_verify = true;
-        CHECK_THROWS_AS(session::client(cc, "localhost"), std::invalid_argument);
+        CHECK_THROWS_AS((void)session::client(cc, "localhost"), std::invalid_argument);
     }
 }
 
@@ -679,7 +682,7 @@ TEST_CASE("optional client authentication accepts an empty chain and verifies a 
         auto cc = client_config();
         auto sc = server_config();
         cc.version = sc.version = version;
-        sc.request_client_certificate = true;
+        sc.client_auth = pace::tls::client_authentication::request;
         sc.tickets = std::make_shared<ticket_keys>();
         auto identity = client_credentials("ecdsa");
         auto trust = std::make_shared<trust_store>(pace::crypto::trust_roots::none);
@@ -735,9 +738,9 @@ TEST_CASE("an automatic client negotiates the version of its SNI-selected host")
     server = session::server(sc);
     connect_sessions(client, server);
     REQUIRE(server.connected());
-    CHECK(server.alpn() == "legacy");
+    CHECK(server.selected_protocol() == "legacy");
     CHECK(server.server_name() == "legacy.example");
-    CHECK_THROWS_AS(server.key_update(false), std::logic_error);
+    CHECK_THROWS_AS((void)server.key_update(false), std::logic_error);
 }
 
 TEST_CASE("ECH rejects an unauthenticated outer name as bad_certificate")
@@ -760,21 +763,21 @@ TEST_CASE("native TLS rejects out-of-order messages and wrong identities")
     auto messages = server.receive(hello.level, hello.data);
     for (std::size_t i = 0; i < 2; ++i)
     {
-        client.receive(messages[i].level, messages[i].data);
+        (void)client.receive(messages[i].level, messages[i].data);
     }
-    CHECK_THROWS(client.receive(messages[2].level, messages[2].data));
+    CHECK_THROWS((void)client.receive(messages[2].level, messages[2].data));
     CHECK_FALSE(client.connected());
-    CHECK_THROWS(client.traffic_secret(encryption_level::handshake, direction::encrypt));
+    CHECK_THROWS((void)client.traffic_secret(encryption_level::handshake, direction::encrypt));
     auto other = handshake13::client(client_config(), "localhost");
-    other.start();
-    CHECK_THROWS(other.receive(messages.back().level, messages.back().data));
+    (void)other.start();
+    CHECK_THROWS((void)other.receive(messages.back().level, messages.back().data));
 }
 } // namespace
 
 TEST_CASE("failed sessions emit one fatal alert under the active write keys")
 {
     auto server = session::server(server_config());
-    CHECK_THROWS(server.receive(pace::test::bytes_of(21, 3, 3, 0, 1, 0)));
+    CHECK_THROWS((void)server.receive(pace::test::bytes_of(21, 3, 3, 0, 1, 0)));
     CHECK(server.take_pending_alert() == pace::test::bytes_of(21, 3, 3, 0, 2, 2, 50));
     CHECK(server.take_pending_alert().empty());
     for (auto version : {protocol_version::tls12, protocol_version::tls13})
@@ -791,10 +794,10 @@ TEST_CASE("failed sessions emit one fatal alert under the active write keys")
         REQUIRE(peer.connected());
         auto corrupted = client.write(pace::test::bytes_of(0x42));
         corrupted.back() ^= std::byte{1};
-        CHECK_THROWS(peer.receive(corrupted));
+        CHECK_THROWS((void)peer.receive(corrupted));
         auto alert = peer.take_pending_alert();
         REQUIRE(alert.size() > 7);
-        CHECK_THROWS(client.receive(alert));
+        CHECK_THROWS((void)client.receive(alert));
         CHECK(client.take_pending_alert().empty());
     }
 }
@@ -846,7 +849,7 @@ TEST_CASE("an ECH inner host can use TLS 1.3 on a TLS 1.2 default listener")
     auto server = session::server(listener);
     connect_sessions(plain, server);
     REQUIRE(server.connected());
-    CHECK_THROWS_AS(server.key_update(false), std::logic_error);
+    CHECK_THROWS_AS((void)server.key_update(false), std::logic_error);
 
     client.server_name.reset();
     client.ech_configs = ech_config_list(listener.decryption_keys);
@@ -856,7 +859,7 @@ TEST_CASE("an ECH inner host can use TLS 1.3 on a TLS 1.2 default listener")
     connect_sessions(encrypted, server);
     CHECK(server.ech_accepted());
     CHECK(server.server_name() == "localhost");
-    CHECK(server.alpn() == "http/1.1");
+    CHECK(server.selected_protocol() == "http/1.1");
 }
 
 TEST_CASE("TLS virtual hosts select the inner name even when ECH retries the key share")
@@ -868,7 +871,7 @@ TEST_CASE("TLS virtual hosts select the inner name even when ECH retries the key
     router.decryption_keys = {std::make_shared<ech_key>(42, "public.example", 64, secret)};
     auto selected = server_config();
     selected.alpn = {"tenant"};
-    selected.key_exchange_group = named_group::p256;
+    selected.groups = {named_group::p256};
     add_server_name(router, "localhost", selected);
     selected.alpn.clear();
     auto settings = client_config();
@@ -881,7 +884,7 @@ TEST_CASE("TLS virtual hosts select the inner name even when ECH retries the key
     CHECK(server.ech_accepted());
     CHECK(server.hello_retried());
     CHECK(server.server_name() == "localhost");
-    CHECK(client.alpn() == "tenant");
+    CHECK(client.selected_protocol() == "tenant");
     CHECK(client.peer_verified());
 }
 
@@ -921,7 +924,7 @@ TEST_CASE("ECH authenticates the inner handshake in shared and split deployments
         {
             for (const auto& fin : client.receive(msg.level, msg.data))
             {
-                server.receive(fin.level, fin.data);
+                (void)server.receive(fin.level, fin.data);
             }
         }
         CHECK(client.connected());
@@ -945,16 +948,16 @@ TEST_CASE("ECH retry configurations reach the client only after authenticating t
     REQUIRE(messages.size() == 5);
     for (unsigned i = 0; i < 4; ++i)
     {
-        client.receive(messages[i].level, messages[i].data);
+        (void)client.receive(messages[i].level, messages[i].data);
     }
     try
     {
-        client.receive(messages[4].level, messages[4].data);
+        (void)client.receive(messages[4].level, messages[4].data);
         FAIL("ECH rejection reported a successful connection");
     }
-    catch (const ech_retry& retry)
+    catch (const ech_retry_error& retry)
     {
-        CHECK(retry.configs() == ech_config_list(sc.decryption_keys));
+        CHECK(retry.retry_configs() == ech_config_list(sc.decryption_keys));
     }
     CHECK_FALSE(client.connected());
 }
@@ -1067,7 +1070,7 @@ TEST_CASE("a split-mode ECH frontend routes by the inner name and relays an auth
             sc.ech_backend = use_ech; // Trust ClientHelloInner only from the frontend connection.
             if (retry)
             {
-                sc.key_exchange_group = named_group::p256; // Forces a HelloRetryRequest for the client's key shares.
+                sc.groups = {named_group::p256}; // Forces a HelloRetryRequest for the client's key shares.
             }
             auto cc = client_config();
             if (use_ech)
@@ -1144,13 +1147,13 @@ TEST_CASE("TLS 1.3 PSK, key rotation, opt-in early data, and single-use replay p
         auto ch = client.start();
         if (send_early)
         {
-            CHECK_THROWS_AS(client.write_early(buffer(257)), std::length_error);
+            CHECK_THROWS_AS((void)client.write_early(buffer(257)), std::invalid_argument);
             auto data = client.write_early(request);
             ch.insert(ch.end(), data.begin(), data.end());
         }
         else
         {
-            CHECK_THROWS_AS(client.write_early(request), std::logic_error);
+            CHECK_THROWS_AS((void)client.write_early(request), std::logic_error);
         }
         auto sh = server.receive(ch);
         CHECK(sh.early_data == (accept_early ? request : buffer{}));
@@ -1164,7 +1167,7 @@ TEST_CASE("TLS 1.3 PSK, key rotation, opt-in early data, and single-use replay p
         CHECK(client.early_data_accepted() == accept_early);
         CHECK(server.early_data_accepted() == accept_early);
         CHECK_FALSE(nst.outbound.empty());
-        client.receive(nst.outbound);
+        (void)client.receive(nst.outbound);
         CHECK(server.receive(client.write(request)).application == request);
     };
     exchange(false, false, false);
@@ -1193,10 +1196,10 @@ TEST_CASE("h2 tickets resume but TCP discards offered HTTP/2 early data")
     auto server = session::server(sc);
     connect_sessions(client, server);
     REQUIRE(cc.resume);
-    CHECK(cc.resume->max_early_data == 0);
+    CHECK(cc.resume->max_early_data() == 0);
 
     auto offered = std::make_shared<session_ticket>(*cc.resume);
-    offered->max_early_data = 1024;
+    pace::tls::detail::ticket_access::state(*offered).max_early_data = 1024;
     cc.resume = std::move(offered);
     cc.max_early_data = 1024;
     client = session::client(cc, "localhost");
@@ -1206,7 +1209,7 @@ TEST_CASE("h2 tickets resume but TCP discards offered HTTP/2 early data")
     auto flight = server.receive(hello);
     CHECK(flight.early_data.empty());
     auto response = client.receive(flight.outbound);
-    server.receive(response.outbound);
+    (void)server.receive(response.outbound);
     CHECK(client.resumed());
     CHECK(server.resumed());
     CHECK_FALSE(client.early_data_accepted());
@@ -1230,7 +1233,7 @@ TEST_CASE("a rejected cached certificate falls back to a full handshake")
         REQUIRE(ticket);
 
         auto expired = std::make_shared<session_ticket>(*ticket);
-        expired->chain = certificates_from_pem(fixture("expired.pem"));
+        pace::tls::detail::ticket_access::state(*expired).chain = certificates_from_pem(fixture("expired.pem"));
         cc.resume = std::move(expired);
         cc.max_early_data = 1024;
         client = session::client(cc, "localhost");
@@ -1286,7 +1289,7 @@ TEST_CASE("ticket verification reruns callbacks on each connection and once acro
     auto cc = client_config();
     auto sc = server_config();
     sc.version = cc.version = protocol_version::tls13;
-    sc.key_exchange_group = named_group::p256;
+    sc.groups = {named_group::p256};
     sc.tickets = std::make_shared<ticket_keys>();
     int verifications = 0;
     cc.verify_peer = [&](const auto&) { return ++verifications != 3; };
@@ -1320,7 +1323,7 @@ TEST_CASE("a server that rejects ECH skips the client's early data and asks it t
         auto server = session::server(sc);
         auto sh = server.receive(client.start());
         auto fin = client.receive(sh.outbound);
-        client.receive(server.receive(fin.outbound).outbound);
+        (void)client.receive(server.receive(fin.outbound).outbound);
         REQUIRE(client.ech_accepted());
         REQUIRE(ticket);
     }
@@ -1336,7 +1339,7 @@ TEST_CASE("a server that rejects ECH skips the client's early data and asks it t
         auto sh = server.receive(ch);
         CHECK(sh.early_data == pace::test::bytes_of(0x41));
         auto fin = client.receive(sh.outbound);
-        server.receive(fin.outbound);
+        (void)server.receive(fin.outbound);
         CHECK(client.ech_accepted());
         CHECK(server.resumed());
     }
@@ -1352,7 +1355,7 @@ TEST_CASE("a server that rejects ECH skips the client's early data and asks it t
     auto sh = server.receive(ch);
     CHECK(sh.early_data.empty());
     CHECK_FALSE(server.resumed());
-    CHECK_THROWS_AS(client.receive(sh.outbound), ech_retry);
+    CHECK_THROWS_AS((void)client.receive(sh.outbound), ech_retry_error);
 }
 
 namespace
@@ -1399,7 +1402,7 @@ std::map<std::uint16_t, buffer> hello_extensions(bytes hello, std::uint16_t& fir
 TEST_CASE("an explicitly selected TLS 1.3 cipher is the only suite in a TLS 1.3 ClientHello")
 {
     auto cfg = client_config();
-    cfg.tls13_cipher = cipher::chacha20_poly1305;
+    cfg.tls13_ciphers = {cipher::chacha20_poly1305};
     auto client = handshake13::client(cfg, "localhost");
     const auto hello = client.start();
     constexpr std::size_t session_id_length_offset = 4 + 2 + 32;
@@ -1413,7 +1416,10 @@ TEST_CASE("a ClientHello carries RFC 8701 GREASE in every list and avoids the 25
     for (bool hybrid : {true, false})
     {
         auto cc = client_config();
-        cc.hybrid = hybrid;
+        if (!hybrid)
+        {
+            cc.groups = {named_group::x25519, named_group::p256, named_group::p384};
+        }
         auto client = handshake13::client(cc, "localhost");
         const auto hello = client.start();
         CAPTURE(hybrid);
@@ -1440,7 +1446,7 @@ TEST_CASE("a ClientHello carries RFC 8701 GREASE in every list and avoids the 25
         {
             for (const auto& reply : client.receive(message.level, message.data))
             {
-                server.receive(reply.level, reply.data);
+                (void)server.receive(reply.level, reply.data);
             }
         }
         CHECK(client.connected());
@@ -1485,7 +1491,7 @@ TEST_CASE("a HelloRetryRequest carries a cookie that the second ClientHello must
         CAPTURE(tamper);
         auto cc = client_config();
         auto sc = server_config();
-        sc.key_exchange_group = named_group::p256; // The client's first key shares are X25519 and the hybrid group.
+        sc.groups = {named_group::p256}; // The client's first key shares are X25519 and the hybrid group.
         auto client = handshake13::client(cc, "localhost");
         auto server = handshake13::server(sc);
         auto first = client.start();
@@ -1523,14 +1529,14 @@ TEST_CASE("a HelloRetryRequest carries a cookie that the second ClientHello must
             auto found = std::ranges::search(echoed, cookie);
             REQUIRE_FALSE(found.empty());
             found.front() ^= std::byte{1};
-            CHECK_THROWS(server.receive(second[0].level, echoed));
+            CHECK_THROWS((void)server.receive(second[0].level, echoed));
             continue;
         }
         for (const auto& message : server.receive(second[0].level, echoed))
         {
             for (const auto& reply : client.receive(message.level, message.data))
             {
-                server.receive(reply.level, reply.data);
+                (void)server.receive(reply.level, reply.data);
             }
         }
         CHECK(client.connected());
@@ -1667,7 +1673,7 @@ pace::task<void> http_early_client(pace::io_context& io, pace::tcp::endpoint end
     constexpr std::string_view post =
         "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const auto raw = bytes(reinterpret_cast<const std::byte*>(post.data()), post.size());
-    pace::test::require(co_await stream.try_early_handshake("localhost", raw), "server accepted early records");
+    pace::test::require(co_await stream.handshake_with_early_data("localhost", raw), "server accepted early records");
     std::array<std::byte, 13> status{};
     std::size_t offset = 0;
     while (offset < status.size())
@@ -1708,8 +1714,8 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
 {
     auto cc = client_config(), sc = server_config();
     cc.alpn = sc.alpn = {"h3"};
-    cc.quic_parameters = pace::test::bytes_of(1, 0);
-    sc.quic_parameters = pace::test::bytes_of(2, 0);
+    const auto client_parameters = pace::test::bytes_of(1, 0);
+    const auto server_parameters = pace::test::bytes_of(2, 0);
     cc.max_early_data = sc.max_early_data = 1024;
     sc.tickets = std::make_shared<ticket_keys>();
     cc.on_ticket = [&](auto t) { cc.resume = std::move(t); };
@@ -1719,8 +1725,8 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
         {
             sc.accept_early_data = [](bytes, auto) { return false; };
         }
-        auto client = handshake13::client(cc, "localhost");
-        auto server = handshake13::server(sc);
+        auto client = handshake13::client(cc, "localhost", client_parameters);
+        auto server = handshake13::server(sc, server_parameters);
         auto ch = client.start();
         auto flight = server.receive(ch.level, ch.data);
         CHECK(server.early_data_accepted() == (round == 1));
@@ -1741,15 +1747,15 @@ TEST_CASE("QUIC exports 0-RTT keys only for an eligible ticket and keeps early b
                 CHECK(answer.data.front() == std::byte{20});
                 for (const auto& ticket : server.receive(answer.level, answer.data))
                 {
-                    client.receive(ticket.level, ticket.data);
+                    (void)client.receive(ticket.level, ticket.data);
                 }
             }
         }
         REQUIRE(client.connected());
         REQUIRE(server.connected());
         REQUIRE(cc.resume);
-        CHECK(cc.resume->max_early_data == UINT32_MAX);
-        CHECK(cc.resume->peer_quic_parameters == *sc.quic_parameters);
+        CHECK(cc.resume->max_early_data() == UINT32_MAX);
+        CHECK(pace::tls::detail::ticket_access::state(*cc.resume).peer_quic_parameters == server_parameters);
         CHECK(client.resumed() == (round != 0));
         CHECK(client.early_data_accepted() == (round == 1));
     }
@@ -1874,7 +1880,7 @@ TEST_CASE("TLS drains a large rejected early flight while sending a large certif
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn([&] { return server.handshake(); });
-                    CHECK_FALSE(co_await client.try_early_handshake("localhost", data));
+                    CHECK_FALSE(co_await client.handshake_with_early_data("localhost", data));
                     CHECK_FALSE(client.resumed());
                     co_await group.join();
                     CHECK(server.take_early_data().empty());
@@ -2018,7 +2024,7 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
                     const auto first = co_await read_record();
                     CHECK(client.receive(first).application == buffer(16384, std::byte{'x'}));
                     const auto alert = co_await read_record();
-                    check_alert([&] { client.receive(alert); }, wire::alert_description::decode_error);
+                    check_alert([&] { (void)client.receive(alert); }, wire::alert_description::decode_error);
                     CHECK(client.take_pending_alert().empty());
                     co_await group.join();
                     CHECK(write_failed);
@@ -2046,12 +2052,12 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
         auto server = session::server(sc);
         auto answer = server.receive(client.start());
         auto finished = client.receive(answer.outbound);
-        client.receive(server.receive(finished.outbound).outbound);
+        (void)client.receive(server.receive(finished.outbound).outbound);
         REQUIRE(cc.resume);
     }
     sc.decryption_keys.clear();
     sc.ech_backend = true;
-    sc.key_exchange_group = named_group::p256;
+    sc.groups = {named_group::p256};
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
@@ -2086,7 +2092,7 @@ TEST_CASE("Split ECH skips a resuming client's early records on HelloRetryReques
                     auto socket = co_await pace::tcp::connect(front.local_endpoint());
                     native_tcp client(std::move(socket), cc, {}, role::client);
                     const buffer early(768, std::byte{0x41});
-                    (void)co_await client.try_early_handshake("localhost", early);
+                    (void)co_await client.handshake_with_early_data("localhost", early);
                     pace::test::require(client.ech_accepted() && !client.early_data_accepted(), "ECH HRR negotiation");
                     pace::test::require(
                         pace::as_string_view(co_await pace::read_exact(client, 2)) == "ok",
@@ -2306,7 +2312,7 @@ TEST_CASE("session receive_record processes one record per call and detach retur
 {
     auto client = session::client(client_config(), "localhost");
     auto server = session::server(server_config());
-    CHECK_THROWS_AS(server.detach(), std::logic_error);
+    CHECK_THROWS_AS((void)server.detach(), std::logic_error);
     connect_sessions(client, server);
     REQUIRE(client.connected());
     REQUIRE(server.connected());
@@ -2363,12 +2369,12 @@ TEST_CASE("session receive_record processes one record per call and detach retur
     output = client.receive(detached.outbound);
     CHECK(output.consumed == detached.outbound.size());
     CHECK_FALSE(output.application_record);
-    CHECK_THROWS_AS(server.receive(seven), std::logic_error);
-    CHECK_THROWS_AS(server.receive_record(seven), std::logic_error);
-    CHECK_THROWS_AS(server.write(wire::text("x")), std::logic_error);
-    CHECK_THROWS_AS(server.key_update(false), std::logic_error);
-    CHECK_THROWS_AS(server.close_notify(), std::logic_error);
-    CHECK_THROWS_AS(server.detach(), std::logic_error);
+    CHECK_THROWS_AS((void)server.receive(seven), std::logic_error);
+    CHECK_THROWS_AS((void)server.receive_record(seven), std::logic_error);
+    CHECK_THROWS_AS((void)server.write(wire::text("x")), std::logic_error);
+    CHECK_THROWS_AS((void)server.key_update(false), std::logic_error);
+    CHECK_THROWS_AS((void)server.close_notify(), std::logic_error);
+    CHECK_THROWS_AS((void)server.detach(), std::logic_error);
 
     // Nothing after a close_notify is consumed.
     auto closing_client = session::client(client_config(), "localhost");

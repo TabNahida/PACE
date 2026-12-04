@@ -4,7 +4,7 @@
 #include <iterator>
 #include <ranges>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 std::uint64_t loss_history::sent(stamp when)
 {
@@ -1523,4 +1523,4 @@ void connection_state::timeout()
 
 template void connection_state::ack<false>(kind, const wire::frame&, bool, std::uint32_t);
 template void connection_state::ack<true>(kind, const wire::frame&, bool, std::uint32_t);
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

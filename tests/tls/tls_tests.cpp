@@ -779,31 +779,22 @@ pace::task<void> selected_client(
         co_await pace::read_exact(transport, pace::as_writable_bytes(ready));
         require(std::string_view(ready.data(), ready.size()) == "220 ready\r\n", "STARTTLS reply mismatch");
     }
-    pace::tls::stream socket(std::move(transport), config, pace::tls::role::client);
+    auto settings = config;
+    if (test.server_name)
+    {
+        settings.server_name = *test.server_name;
+    }
+    pace::tls::stream socket(std::move(transport), std::move(settings), pace::tls::role::client);
     bool accepted = false;
     try
     {
         if (starttls)
         {
-            if (test.server_name)
-            {
-                co_await socket.handshake(test.name, *test.server_name);
-            }
-            else
-            {
-                co_await socket.handshake(test.name);
-            }
+            co_await socket.handshake(test.name);
         }
         else
         {
-            if (test.server_name)
-            {
-                co_await socket.connect(endpoint, test.name, *test.server_name);
-            }
-            else
-            {
-                co_await socket.connect(endpoint, test.name);
-            }
+            co_await socket.connect(endpoint, test.name);
         }
         accepted = true;
     }
@@ -1248,8 +1239,7 @@ client_hello_fixture fragmented_client_hello()
 {
     pace::tls::config configuration;
     configuration.insecure_skip_verify = true;
-    configuration.hybrid = false;
-    configuration.key_exchange_group = pace::crypto::named_group::x25519;
+    configuration.groups = {pace::crypto::named_group::x25519};
     configuration.alpn = {"h2", "http/1.1"};
     auto client = pace::tls::session::client(configuration, "Route.example");
     const auto record = client.start();

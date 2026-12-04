@@ -404,11 +404,11 @@ task<void> stream::start_proxy_tls(std::string peer, const tls::config* trust, b
     tls::stream secure(std::move(*this), *trust, {}, tls::role::client);
     if (negotiate_http2)
     {
-        tls::tls_driver::set_client_alpn(secure, {"h2", "http/1.1"});
+        tls::detail::driver::set_client_alpn(secure, {"h2", "http/1.1"});
     }
     else if (http1_only)
     {
-        tls::tls_driver::set_client_alpn(secure, {"http/1.1"});
+        tls::detail::driver::set_client_alpn(secure, {"http/1.1"});
     }
     co_await secure.handshake(std::move(peer));
     impl_ = std::make_unique<implementation>(std::move(secure), std::move(local), std::move(remote), true);

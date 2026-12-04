@@ -1,8 +1,9 @@
 #include "quic/transport/state.hpp"
+#include "tls/ticket_state.hpp"
 
 #include <string>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 namespace
 {
@@ -44,9 +45,12 @@ void connection_state::start(std::string name)
         peer_name = name;
         chosen = version = negotiated_retry ? negotiated_retry : owner->config->initial_version;
         original = destination = owner->cid();
-        token = owner->config->tokens->take_token(token_key());
+        if (owner->config->tokens)
+        {
+            token = owner->config->tokens->take_token(token_key());
+        }
     }
-    if (owner->policies.qlog_enabled && !log)
+    if (owner->config->log_destination && !log)
     {
         log = qlog_trace::start(*this);
     }
@@ -61,15 +65,11 @@ void connection_state::start(std::string name)
     local.disable_migration = owner->config->disable_migration;
     local.cid_limit = 4;
     auto cfg = owner->config->settings;
-    if (cfg.quic_parameters)
-    {
-        throw std::invalid_argument("QUIC owns its TLS transport parameters");
-    }
     // Bind tickets to persistent early-data limits before adding connection-specific identifiers.
     local.chosen = version;
     auto stable = local;
     local.initial_max_path_id = owner->config->initial_max_path_id;
-    cfg.quic_parameters = stable.encode();
+    auto ticket_parameters = stable.encode();
     local.initial = source;
     local.chosen = version;
     local.versions = owner->config->versions;
@@ -93,6 +93,7 @@ void connection_state::start(std::string name)
         tls.emplace(
             tls::handshake13::server(
                 std::move(cfg),
+                std::move(ticket_parameters),
                 [this](bytes peer_params)
                 {
                     apply_parameters(peer_params);
@@ -110,19 +111,19 @@ void connection_state::start(std::string name)
     {
         if (cfg.resume)
         {
-            auto remembered = wire::parameters::decode(cfg.resume->peer_quic_parameters, true);
+            auto remembered =
+                wire::parameters::decode(tls::detail::ticket_access::state(*cfg.resume).peer_quic_parameters, true);
             if ((remembered.chosen ? remembered.chosen : wire::v1) != version)
             {
                 cfg.resume.reset();
             }
         }
         auto ticket = cfg.resume;
-        cfg.quic_parameters = local.encode();
-        tls.emplace(tls::handshake13::client(std::move(cfg), std::move(name)));
+        tls.emplace(tls::handshake13::client(std::move(cfg), std::move(name), local.encode()));
         submit(handshake_engine().start());
         if (handshake_engine().early_data_offered() && ticket && !early_requests.empty())
         {
-            remote = wire::parameters::decode(ticket->peer_quic_parameters, true);
+            remote = wire::parameters::decode(tls::detail::ticket_access::state(*ticket).peer_quic_parameters, true);
             remote.initial_max_path_id.reset();
             // Early requests are queued whole, so each must fit the peer's credit and our own
             // send buffers, which later writes on the returned streams also count against.
@@ -406,4 +407,4 @@ void connection_state::receive_crypto(kind level, const wire::frame& f)
     }
     state.messages.erase(state.messages.begin(), state.messages.begin() + static_cast<std::ptrdiff_t>(used));
 }
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

@@ -74,7 +74,10 @@ struct Driver
             crypto::certificates_from_pem(pem("tests/certs/localhost.pem")),
             std::as_bytes(std::span(key))
         );
-        cc.hybrid = sc.hybrid = hybrid;
+        if (!hybrid)
+        {
+            cc.groups = sc.groups = {crypto::named_group::x25519, crypto::named_group::p256, crypto::named_group::p384};
+        }
         cc.version = sc.version = v12 ? tls::protocol_version::tls12 : tls::protocol_version::tls13;
     }
 

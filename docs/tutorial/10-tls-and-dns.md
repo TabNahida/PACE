@@ -96,10 +96,11 @@ on TCP; the greeting here is exactly 25 bytes. The endpoint can be `127.0.0.1` w
 `localhost`. For a real host, keep the hostname you resolved as the peer name. TLS ends a stream with an
 authenticated close notification: a bare TCP end of stream is not a successful end of a TLS message.
 
-To let clients authenticate when they have a certificate, set `server_config.request_client_certificate = true`
-and load the CA that issued the client certificates. A client can set `client_config.identity` or use
-`use_certificate_chain(client_config, chain, key)`. After accepting the TLS stream, check
-`connection.peer_verified()` before granting access that requires a client identity.
+To let clients authenticate when they have a certificate, set
+`server_config.client_auth = pace::tls::client_authentication::request` and load the CA that issued the client
+certificates. A client can set `client_config.identity` or use `use_certificate_chain(client_config, chain, key)`.
+After accepting the TLS stream, check `connection.peer_verified()` before granting access that requires a client
+identity.
 [Client certificates](../reference/tls/README.md#client-certificates)
 
 ## Run both sides and then try a failure

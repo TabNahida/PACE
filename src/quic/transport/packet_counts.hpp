@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 struct packet_counts
 {
@@ -19,4 +19,4 @@ struct packet_counts
         return *this;
     }
 };
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

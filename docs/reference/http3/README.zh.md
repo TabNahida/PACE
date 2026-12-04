@@ -1,4 +1,4 @@
-<!-- source-hash: 7f980670ed7f -->
+<!-- source-hash: e915d5243112 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -217,7 +217,8 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 
 每次调用通过首条成功建立的 QUIC 连接发送一个请求并返回响应。只接受 `https://` URL。默认使用系统信任库，ALPN 为
 `h3`。调用者可通过 `tls::config` 设置验证策略、ECH、票据、客户端凭据和密钥日志，调用仍使用 ALPN `h3`。
-服务端向 `quic::listen` 传入 ALPN 为 `{"h3"}` 的 TLS 配置，并可设置 `require_client_certificate` 启用双向 TLS。
+服务端向 `quic::listen` 传入 ALPN 为 `{"h3"}` 的 TLS 配置，并可设置 `client_auth = pace::tls::client_authentication::require`
+启用双向 TLS。
 [客户端证书](../tls/README.zh.md#客户端证书)
 
 通过 `limits::quic_transport` 配置源站 QUIC 版本等传输参数。调用完成前，这些借用的选项必须保持有效。

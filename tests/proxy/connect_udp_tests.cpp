@@ -491,7 +491,7 @@ TEST_CASE("HTTP/3 through CONNECT-UDP fails if DATAGRAM overhead leaves less tha
         {
             quic_configs config;
             quic::transport_options transport;
-            transport.set_max_datagram_frame_size(1200);
+            transport.max_datagram_frame_size = 1200;
             auto listener =
                 quic::listen(io, {"127.0.0.1", 0}, config.server, reverse ? quic::transport_options{} : transport);
             proxy::chain route({"masque://127.0.0.1:" + std::to_string(listener.local_endpoint().port)});
@@ -601,10 +601,10 @@ TEST_CASE("HTTP/3 through IPv4 and IPv6 MASQUE waits for a lost first MTU probe"
                 {std::string("masque://") + authority + ":" + std::to_string(link.local_endpoint().port)}
             );
             route.quic_trust = &proxy_trust;
-            route.quic_transport.set_versions({1});
+            route.quic_transport.versions = {pace::quic::version::v1};
             quic::transport_options origin_transport;
-            constexpr std::uint32_t v2 = 0x6b3343cf;
-            origin_transport.set_versions({v2});
+            constexpr auto v2 = pace::quic::version::v2;
+            origin_transport.versions = {v2};
             proxy::connect_udp_options options;
             options.authorize = [](const proxy::access_request& req)
             { return proxy::access_decision{.allow = req.target.host == "127.0.0.1"}; };

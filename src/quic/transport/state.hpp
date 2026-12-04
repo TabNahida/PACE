@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-namespace pace::quic::native
+namespace pace::quic::detail
 {
 using wire::as_uint;
 using wire::buffer;
@@ -93,7 +93,7 @@ enum class role
     server
 };
 
-struct token_cache
+struct token_store
 {
     using cache_key = std::tuple<std::string, std::uint16_t, std::uint32_t, std::string, std::uint32_t>;
     std::mutex mutex;
@@ -113,9 +113,12 @@ struct configuration
     std::uint64_t initial_bidi_streams = 64, initial_uni_streams = 64;
     std::optional<std::uint32_t> initial_max_path_id;
     bool retry, disable_migration;
-    trace::qlog log_destination;
+    std::optional<trace::qlog> log_destination;
+    // Zero advertises no idle timeout.
     std::chrono::milliseconds idle_timeout;
-    std::shared_ptr<token_cache> tokens;
+    std::optional<std::chrono::milliseconds> handshake_timeout;
+    // Null keeps no address-validation tokens.
+    std::shared_ptr<token_store> tokens;
 
     configuration(tls::config cfg, role value, const transport_options& options = {});
 };
@@ -674,7 +677,7 @@ struct connection_state
     std::uint32_t version{}, chosen{}, negotiated_retry{};
     std::string peer_name;
 
-    token_cache::cache_key token_key() const
+    token_store::cache_key token_key() const
     {
         return {peer.address, peer.port, peer.scope_id, peer_name, version};
     }
@@ -836,4 +839,4 @@ micros probe_interval(const connection_state&);
 udp::endpoint canonical(const udp::endpoint&);
 buffer control(std::initializer_list<std::uint64_t> fields);
 bool same(bytes a, bytes b);
-} // namespace pace::quic::native
+} // namespace pace::quic::detail

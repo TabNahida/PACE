@@ -171,7 +171,7 @@ struct transport_state
 template <class Transport>
 limits transport_limits(Transport& transport, limits bounds)
 {
-    bounds.enable_datagrams = bounds.enable_datagrams && quic::quic_driver::datagrams_negotiated(transport);
+    bounds.enable_datagrams = bounds.enable_datagrams && quic::detail::driver::datagrams_negotiated(transport);
     return bounds;
 }
 
@@ -286,17 +286,17 @@ struct session
             };
             inbox.quic_receive_limit = [this, id]
             {
-                const auto limit = quic::quic_driver::max_receive_datagram_size(*datagram_transport);
+                const auto limit = quic::detail::driver::max_receive_datagram_size(*datagram_transport);
                 const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
                 return limit > prefix ? limit - prefix : 0;
             };
             inbox.quic_send_ceiling = [this, id]
             {
-                const auto limit = quic::quic_driver::max_send_datagram_size(*datagram_transport);
+                const auto limit = quic::detail::driver::max_send_datagram_size(*datagram_transport);
                 const auto prefix = http::varint_size(static_cast<std::uint64_t>(id) / 4);
                 return limit > prefix ? limit - prefix : 0;
             };
-            inbox.quic_wait = [this] { return quic::quic_driver::wait_events(*datagram_transport); };
+            inbox.quic_wait = [this] { return quic::detail::driver::wait_events(*datagram_transport); };
             inbox.quic_send = [this, id](std::span<const std::byte> bytes)
             {
                 const auto& transport = transports.at(id);
@@ -338,7 +338,7 @@ struct session
         bool progress = false;
         for (unsigned batch = 0; batch < 64; ++batch)
         {
-            auto bytes = quic::quic_driver::try_receive_datagram(*datagram_transport);
+            auto bytes = quic::detail::driver::try_receive_datagram(*datagram_transport);
             if (!bytes)
             {
                 break;
@@ -818,7 +818,7 @@ struct session
         const auto found = self.transports.find(id);
         if (bytes && found != self.transports.end())
         {
-            quic::quic_driver::credit(found->second.stream, bytes);
+            quic::detail::driver::credit(found->second.stream, bytes);
         }
     }
 
@@ -907,7 +907,7 @@ struct session
     void stop_upload(wire::stream_id id)
     {
         auto& transport = transports.at(id);
-        if (!transport.read_fin && quic::quic_driver::stop_read(transport.stream, wire::no_error))
+        if (!transport.read_fin && quic::detail::driver::stop_read(transport.stream, wire::no_error))
         {
             transport.read_fin = transport.stopped_input = true;
         }
@@ -1099,7 +1099,7 @@ struct session
         bool progress = false;
         for (; next < requests.size(); ++next)
         {
-            auto stream = pace::quic::quic_driver::try_open_stream(connection);
+            auto stream = pace::quic::detail::driver::try_open_stream(connection);
             if (!stream)
             {
                 break;
@@ -1237,7 +1237,7 @@ struct session
         constexpr std::size_t extra_request_streams = 10;
         datagram_transport = &connection;
         bool progress = false;
-        while (auto stream = quic::quic_driver::try_accept_stream(connection))
+        while (auto stream = quic::detail::driver::try_accept_stream(connection))
         {
             progress = true;
             const auto id = static_cast<wire::stream_id>(stream->id());
@@ -1272,7 +1272,7 @@ struct session
         }
         if (server)
         {
-            engine.peer_bidi_limit(quic::quic_driver::peer_bidi_limit(connection));
+            engine.peer_bidi_limit(quic::detail::driver::peer_bidi_limit(connection));
         }
         // try_read initializes the returned prefix before the frame decoder uses it.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
@@ -1280,12 +1280,12 @@ struct session
         for (auto it = transports.begin(); it != transports.end();)
         {
             auto& [id, transport] = *it++;
-            auto reset_code = quic::quic_driver::peer_reset(transport.stream);
+            auto reset_code = quic::detail::driver::peer_reset(transport.stream);
             if (transport.stopped_input && reset_code == wire::no_error)
             {
                 reset_code.reset();
             }
-            const auto stop_code = quic::quic_driver::peer_stop(transport.stream);
+            const auto stop_code = quic::detail::driver::peer_stop(transport.stream);
             if (reset_code || (stop_code && !transport.stopped))
             {
                 engine.peer_reset(id);
@@ -1340,7 +1340,8 @@ struct session
                         break;
                     }
                 }
-                const auto size = quic::quic_driver::try_read(transport.stream, pace::as_writable_bytes(input), true);
+                const auto size =
+                    quic::detail::driver::try_read(transport.stream, pace::as_writable_bytes(input), true);
                 if (!size)
                 {
                     break;
@@ -1353,7 +1354,7 @@ struct session
                 const auto consumed = engine.read(id, received, !*size);
                 if (!resets.contains(id) && consumed)
                 {
-                    quic::quic_driver::credit(transport.stream, consumed);
+                    quic::detail::driver::credit(transport.stream, consumed);
                 }
                 progress = true;
                 if (!*size)
@@ -1406,7 +1407,7 @@ struct session
                 {
                     continue;
                 }
-                const auto size = quic::quic_driver::try_write(transport.stream, pace::as_bytes(chunk));
+                const auto size = quic::detail::driver::try_write(transport.stream, pace::as_bytes(chunk));
                 if (output.id == control_id && size)
                 {
                     note_settings_output(chunk.substr(0, size), transport.written + written);
@@ -1447,7 +1448,7 @@ struct session
                        const auto& value = entry.second;
                        return value.stream.is_unidirectional()
                               && (!value.stream.is_local()
-                                  || (!value.blocked && quic::quic_driver::pending_write_bytes(value.stream) == 0));
+                                  || (!value.blocked && quic::detail::driver::pending_write_bytes(value.stream) == 0));
                    }
                );
     }
@@ -1481,7 +1482,7 @@ struct session
                 ++it;
                 continue;
             }
-            const auto pending = transport.stopped ? 0 : quic::quic_driver::pending_write_bytes(transport.stream);
+            const auto pending = transport.stopped ? 0 : quic::detail::driver::pending_write_bytes(transport.stream);
             const bool done =
                 transport.read_fin && (transport.write_fin || transport.stopped) && !engine.blocked_input(id);
             if (done)
@@ -1491,7 +1492,7 @@ struct session
                     --request_slots;
                 }
             }
-            if (done && !pending && (transport.stopped || quic::quic_driver::send_complete(transport.stream)))
+            if (done && !pending && (transport.stopped || quic::detail::driver::send_complete(transport.stream)))
             {
                 if (auto found = streams.find(id); found != streams.end())
                 {
@@ -1603,7 +1604,7 @@ task<std::vector<http::response>> run_client(
             }
             else
             {
-                co_await pace::quic::quic_driver::wait_events(transport);
+                co_await pace::quic::detail::driver::wait_events(transport);
             }
         }
         co_return std::move(state.responses);
@@ -1633,7 +1634,7 @@ task<std::vector<http::response>> run_client(
 // throw (MSVC x86 can destroy such a temporary again while unwinding).
 io_context::timer_handle wake_at(transport_connection& transport, std::chrono::steady_clock::time_point deadline)
 {
-    return transport.context().call_at(deadline, [&transport] { pace::quic::quic_driver::wake(transport); });
+    return transport.context().call_at(deadline, [&transport] { pace::quic::detail::driver::wake(transport); });
 }
 
 task<bool> run_server(session& state, transport_connection& transport, http::handler handle, bool handoff)
@@ -1650,8 +1651,8 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     );
     auto connection_info = std::make_shared<http::connection_info>();
     connection_info->secure = true;
-    connection_info->server_name = quic::quic_driver::server_name(transport);
-    const auto peer = transport.peer_endpoint();
+    connection_info->server_name = quic::detail::driver::server_name(transport);
+    const auto peer = transport.remote_endpoint();
     connection_info->peer.emplace(peer.address, peer.port, peer.family, peer.scope_id);
     state.connection_info = std::move(connection_info);
     state.handoff = handoff;
@@ -1659,7 +1660,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     dispatch->connect_tunnels = !handoff;
     dispatch->unsupported_extended_connect = 501;
     std::exception_ptr failure;
-    dispatch->wake = [&] { pace::quic::quic_driver::wake(transport); };
+    dispatch->wake = [&] { pace::quic::detail::driver::wake(transport); };
     pace::http::close_http_dispatch close{*dispatch};
     try
     {
@@ -1807,7 +1808,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
                     auto timer = wake_at(transport, deadline);
                     while (std::chrono::steady_clock::now() < deadline)
                     {
-                        co_await pace::quic::quic_driver::wait_events(transport);
+                        co_await pace::quic::detail::driver::wait_events(transport);
                     }
                 }
                 break;
@@ -1818,7 +1819,7 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
             }
             else
             {
-                co_await pace::quic::quic_driver::wait_events(transport);
+                co_await pace::quic::detail::driver::wait_events(transport);
             }
         }
     }
@@ -1898,7 +1899,7 @@ static task<void> drive_pool_impl(
 
     const http::reset_pool_wake reset(pool);
 
-    pool.wake = [&] { pace::quic::quic_driver::wake(transport); };
+    pool.wake = [&] { pace::quic::detail::driver::wake(transport); };
     bool goaway_sent = false;
     try
     {
@@ -1913,7 +1914,7 @@ static task<void> drive_pool_impl(
             if (pool.on_settings && state.engine.settings_received())
             {
                 auto limit = bounds.max_concurrent_streams;
-                const auto available = pace::quic::quic_driver::outgoing_bidi_credit(transport);
+                const auto available = pace::quic::detail::driver::outgoing_bidi_credit(transport);
                 limit = state.streams.size() + static_cast<std::size_t>(std::min<std::uint64_t>(available, limit));
                 pool.observe_settings(limit, state.engine.extended_connect());
             }
@@ -1967,7 +1968,7 @@ static task<void> drive_pool_impl(
                             [&]
                             {
                                 auto headers = state.request_headers(job->authority, job->outgoing, job->flow.get());
-                                auto stream = pace::quic::quic_driver::try_open_stream(transport);
+                                auto stream = pace::quic::detail::driver::try_open_stream(transport);
                                 if (!stream)
                                 {
                                     return false;
@@ -2010,7 +2011,7 @@ static task<void> drive_pool_impl(
             }
             else
             {
-                co_await pace::quic::quic_driver::wait_events(transport);
+                co_await pace::quic::detail::driver::wait_events(transport);
             }
         }
     }
@@ -2639,7 +2640,7 @@ task<void> serve(transport_listener& listener, http::handler handle, limits boun
             {
                 try
                 {
-                    (void)group.spawn(isolated(co_await quic::quic_driver::accept(listener), handle, bounds));
+                    (void)group.spawn(isolated(co_await quic::detail::driver::accept(listener), handle, bounds));
                 }
                 catch (const std::system_error& error)
                 {

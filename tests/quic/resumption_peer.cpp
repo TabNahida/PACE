@@ -46,7 +46,7 @@ pace::task<void> request(pace::io_context& io, pace::udp::endpoint remote)
 {
     pace::tls::config cfg;
     cfg.max_early_data = 512;
-    cfg.key_exchange_group = pace::crypto::named_group::x25519;
+    cfg.groups = {pace::crypto::named_group::x25519};
     std::shared_ptr<const pace::tls::session_ticket> first;
     cfg.on_ticket = [&](auto t)
     {
@@ -59,7 +59,7 @@ pace::task<void> request(pace::io_context& io, pace::udp::endpoint remote)
         (pace::test::certificates() / "ca.pem").string()
     );
     quic::transport_options transport;
-    transport.set_version(0x6b3343cf);
+    transport.versions = {pace::quic::version::v2, pace::quic::version::v1};
     for (unsigned i = 0; i < 3; ++i)
     {
         cfg.resume = first;
@@ -122,7 +122,7 @@ int run_peer(int argc, char** argv)
             pace::tls::config cfg;
             cfg.tickets = std::make_shared<pace::tls::ticket_keys>();
             cfg.max_early_data = 512;
-            cfg.key_exchange_group = pace::crypto::named_group::x25519;
+            cfg.groups = {pace::crypto::named_group::x25519};
             pace::tls::config settings = cfg;
             const auto dir = pace::test::certificates();
             settings.identity = pace::crypto::credentials::from_pem_files(
@@ -130,8 +130,8 @@ int run_peer(int argc, char** argv)
                 (dir / "localhost-key.pem").string()
             );
             quic::transport_options transport;
-            transport.require_retry(true);
-            transport.set_version(0x6b3343cf);
+            transport.require_retry = true;
+            transport.versions = {pace::quic::version::v2, pace::quic::version::v1};
             quic::listener listener(io, {"127.0.0.1", 0}, settings, transport);
             std::cout << listener.local_endpoint().port << std::endl;
             io.spawn(command == "--reset-server" ? forget_connection(listener) : serve(listener));

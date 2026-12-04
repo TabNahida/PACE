@@ -83,6 +83,42 @@ constexpr auto retry_random = octets(
     0x9c
 );
 constexpr std::array default_suites{cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305};
+constexpr std::array
+    default_groups{named_group::x25519_mlkem768, named_group::x25519, named_group::p256, named_group::p384};
+
+template <class Value, std::size_t size>
+std::vector<Value> preference_list(
+    const std::vector<Value>& configured,
+    const std::array<Value, size>& supported,
+    const char* error
+)
+{
+    if (configured.empty())
+    {
+        return {supported.begin(), supported.end()};
+    }
+    std::vector<Value> result;
+    for (auto value : configured)
+    {
+        if (!contains(supported, value) || contains(result, value))
+        {
+            throw std::invalid_argument(error);
+        }
+        result.push_back(value);
+    }
+    return result;
+}
+
+std::vector<named_group> tls13_groups(const config& configuration)
+{
+    return preference_list(configuration.groups, default_groups, "invalid TLS group list");
+}
+
+std::vector<cipher> tls13_ciphers(const config& configuration)
+{
+    return preference_list(configuration.tls13_ciphers, default_suites, "invalid TLS 1.3 cipher list");
+}
+
 constexpr std::array signatures{
     signature_scheme::ed25519,
     signature_scheme::ecdsa_p256_sha256,
@@ -217,11 +253,13 @@ struct handshake13::implementation
     transport_parameters_callback negotiate_parameters;
     std::function<std::vector<std::byte>()> issued_ticket_parameters;
     config configuration;
+    // The local quic_transport_parameters extension: present (even empty) for QUIC, absent for TLS over TCP.
+    std::optional<buffer> quic_parameters;
     std::string peer_name;
     bool client_side;
     phase state;
     std::vector<named_group> groups;
-    std::span<const cipher> suites;
+    std::vector<cipher> suites;
     std::map<named_group, std::unique_ptr<key_exchange>> shares;
     std::optional<cipher> suite;
     signature_scheme selected_signature = signature_scheme::ecdsa_p256_sha256; // Chosen during negotiation.
@@ -278,19 +316,24 @@ struct handshake13::implementation
     buffer scope, peer_ocsp;
     secret_buffer psk_early, res_master, early_traffic, master, client_hs, server_hs, client_app, server_app;
 
-    implementation(config value, bool client, std::string name)
+    implementation(config value, bool client, std::string name, std::optional<buffer> quic = std::nullopt)
         : configuration(std::move(value))
+        , quic_parameters(std::move(quic))
         , peer_name(std::move(name))
         , client_side(client)
         , state(client ? phase::fresh_client : phase::client_hello)
     {
         validate_record_limit(configuration.record_size_limit);
-        if (configuration.quic_parameters && configuration.record_size_limit)
+        if (!client)
+        {
+            validate_server_names(configuration);
+        }
+        if (quic_parameters && configuration.record_size_limit)
         {
             throw std::invalid_argument("QUIC has no TLS records");
         }
         if (configuration.version == protocol_version::tls12
-            && (client || configuration.quic_parameters || configuration.server_names.empty()
+            && (client || quic_parameters || configuration.server_names.empty()
                 || (!configuration.ech_backend && configuration.decryption_keys.empty())))
         {
             throw std::invalid_argument("TLS 1.3 engine requires TLS 1.3 configuration");
@@ -300,6 +343,12 @@ struct handshake13::implementation
                 || peer_name.find('\0') != std::string::npos))
         {
             throw std::invalid_argument("TLS client requires a peer identity");
+        }
+        if (quic_parameters && (configuration.fingerprint || configuration.finalize_client_hello))
+        {
+            throw std::invalid_argument(
+                "TLS ClientHello templates and finalize_client_hello apply to TLS over TCP, not QUIC"
+            );
         }
         if (client)
         {
@@ -351,7 +400,7 @@ struct handshake13::implementation
                 throw std::invalid_argument("invalid ALPN name");
             }
         }
-        if (configuration.quic_parameters && configuration.alpn.empty())
+        if (quic_parameters && configuration.alpn.empty())
         {
             throw std::invalid_argument("QUIC requires ALPN");
         }
@@ -360,28 +409,8 @@ struct handshake13::implementation
             configure_fingerprint(*configuration.fingerprint);
             return;
         }
-        groups = {named_group::x25519, named_group::p256, named_group::p384};
-        if (configuration.hybrid)
-        {
-            groups.insert(groups.begin(), named_group::x25519_mlkem768);
-        }
-        if (configuration.key_exchange_group)
-        {
-            if (!contains(groups, *configuration.key_exchange_group))
-            {
-                throw std::invalid_argument("disabled TLS group");
-            }
-            groups = {*configuration.key_exchange_group};
-        }
-        suites = default_suites;
-        if (configuration.tls13_cipher)
-        {
-            if (!contains(suites, *configuration.tls13_cipher))
-            {
-                throw std::invalid_argument("invalid TLS 1.3 cipher");
-            }
-            suites = std::span<const cipher>(&*configuration.tls13_cipher, 1);
-        }
+        groups = tls13_groups(configuration);
+        suites = tls13_ciphers(configuration);
         offered_suites.clear();
         for (auto c : suites)
         {
@@ -417,7 +446,8 @@ struct handshake13::implementation
             // An iterator: MSVC's array iterators are not pointers.
             // NOLINTNEXTLINE(readability-qualified-auto)
             const auto c = std::ranges::find_if(default_suites, [id](cipher value) { return suite_id(value) == id; });
-            if (c != default_suites.end() && (!configuration.tls13_cipher || *configuration.tls13_cipher == *c))
+            if (c != default_suites.end()
+                && (configuration.tls13_ciphers.empty() || contains(configuration.tls13_ciphers, *c)))
             {
                 template_suites.push_back(*c);
             }
@@ -686,11 +716,15 @@ struct handshake13::implementation
 
     bool usable_ticket()
     {
-        const auto& t = configuration.resume;
-        if (!t || !offers_psk_dhe() || t->tls12_suite || !contains(suites, t->cipher_suite) || t->peer_name != peer_name
+        if (!configuration.resume)
+        {
+            return false;
+        }
+        const auto* t = &resumed_ticket(configuration);
+        if (!offers_psk_dhe() || t->tls12_suite || !contains(suites, t->cipher_suite) || t->peer_name != peer_name
             || t->identity.empty() || t->identity.size() > 65535
             || t->secret.size() != hash_size(suite_hash(t->cipher_suite)) || t->ech != ech.has_value()
-            || t->quic != configuration.quic_parameters.has_value() || t->lifetime <= std::chrono::seconds(0)
+            || t->quic != quic_parameters.has_value() || t->lifetime <= std::chrono::seconds(0)
             || t->lifetime > std::chrono::hours(168) || std::chrono::steady_clock::now() - t->received >= t->lifetime
             || (retried && suite_hash(t->cipher_suite) != algorithm()))
         {
@@ -712,7 +746,7 @@ struct handshake13::implementation
         offered_psk = usable_ticket();
         if (offered_psk)
         {
-            const auto& t = *configuration.resume;
+            const auto& t = resumed_ticket(configuration);
             bool same_alpn = t.alpn.empty() ? configuration.alpn.empty() : contains(configuration.alpn, t.alpn);
             early_offered = !retried && configuration.max_early_data && t.max_early_data && same_alpn;
             early_limit = early_offered ? std::min(configuration.max_early_data, t.max_early_data) : 0;
@@ -722,7 +756,7 @@ struct handshake13::implementation
     // The pre_shared_key value with zero binders. finish_offer() computes them once the hello is final.
     buffer psk_value() const
     {
-        const auto& t = *configuration.resume;
+        const auto& t = resumed_ticket(configuration);
         buffer identity;
         vector(identity, 2, t.identity);
         auto age = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t.received)
@@ -741,7 +775,7 @@ struct handshake13::implementation
     {
         if (offered_psk)
         {
-            const auto& t = *configuration.resume;
+            const auto& t = resumed_ticket(configuration);
             auto end = message.size() - t.secret.size();
             const auto hash = suite_hash(t.cipher_suite);
             if (psk_early.empty())
@@ -770,7 +804,7 @@ struct handshake13::implementation
             return;
         }
         const auto& entry = offer.entries.front();
-        auto contents = configuration.tickets->open(entry.identity);
+        auto contents = detail::ticket_keys_access::open(*configuration.tickets, entry.identity);
         if (!contents)
         {
             return;
@@ -804,7 +838,7 @@ struct handshake13::implementation
         if (early_offered && !retried && limit && server_early_data_limit() && std::abs(age - claimed) <= 10000)
         {
             auto expires = std::chrono::steady_clock::now() + std::chrono::milliseconds(lifetime_ms - age);
-            early_accepted = configuration.tickets->use_once(entry.identity, expires);
+            early_accepted = detail::ticket_keys_access::use_once(*configuration.tickets, entry.identity, expires);
             if (early_accepted && configuration.accept_early_data)
             {
                 early_accepted = configuration.accept_early_data(digest(hash::sha256, entry.identity), expires);
@@ -819,7 +853,7 @@ struct handshake13::implementation
 
     std::uint32_t server_early_data_limit() const noexcept
     {
-        return configuration.quic_parameters || selected_alpn == "http/1.1" ? configuration.max_early_data : 0;
+        return quic_parameters || selected_alpn == "http/1.1" ? configuration.max_early_data : 0;
     }
 
     handshake_message issue_ticket()
@@ -840,7 +874,7 @@ struct handshake13::implementation
         cleanse clean_secret(secret);
         vector(claims, 1, secret);
         cleanse clean_claims(claims);
-        auto ticket = configuration.tickets->seal(claims);
+        auto ticket = detail::ticket_keys_access::seal(*configuration.tickets, claims);
         buffer body;
         buffer exts;
         integer(body, 4, configuration.tickets->lifetime().count());
@@ -850,7 +884,7 @@ struct handshake13::implementation
         if (const auto limit = server_early_data_limit())
         {
             buffer value;
-            integer(value, 4, configuration.quic_parameters ? UINT32_MAX : limit);
+            integer(value, 4, quic_parameters ? UINT32_MAX : limit);
             extension(exts, 42, value);
         }
         vector(body, 2, exts);
@@ -859,7 +893,8 @@ struct handshake13::implementation
 
     void accept_ticket(reader& in)
     {
-        auto t = std::make_shared<session_ticket>();
+        auto ticket = detail::ticket_access::make();
+        auto* t = &detail::ticket_access::state(*ticket);
         t->lifetime = std::chrono::seconds(in.integer(4));
         t->age_add = in.integer(4);
         auto nonce = in.vector(1);
@@ -877,7 +912,7 @@ struct handshake13::implementation
                     reader ext(value);
                     t->max_early_data = ext.integer(4);
                     ext.end();
-                    if (configuration.quic_parameters && t->max_early_data != UINT32_MAX)
+                    if (quic_parameters && t->max_early_data != UINT32_MAX)
                     {
                         reject("invalid QUIC early data allowance");
                     }
@@ -906,9 +941,9 @@ struct handshake13::implementation
         }
         t->peer_record_limit = peer_limit;
         t->ech = ech.has_value();
-        t->quic = configuration.quic_parameters.has_value();
+        t->quic = quic_parameters.has_value();
         authentication.seed(*t);
-        configuration.on_ticket(std::move(t));
+        configuration.on_ticket(std::move(ticket));
     }
 
     bool has_share(named_group g) const
@@ -989,10 +1024,16 @@ struct handshake13::implementation
                 integer(keys, 2, grease_group);
                 vector(keys, 2, buffer_of(0));
             }
+            // Shares for the X25519 groups offered, or for the first group when neither X25519 group is.
+            const bool x25519_offered = std::ranges::any_of(
+                groups,
+                [](named_group g) { return g == named_group::x25519 || g == named_group::x25519_mlkem768; }
+            );
             for (auto g : groups)
             {
-                if (retry_group ? g != *retry_group
-                                : (groups.size() > 1 && g != named_group::x25519 && g != named_group::x25519_mlkem768))
+                const bool shared = x25519_offered ? g == named_group::x25519 || g == named_group::x25519_mlkem768
+                                                   : g == groups.front();
+                if (retry_group ? g != *retry_group : !shared)
                 {
                     continue;
                 }
@@ -1007,7 +1048,7 @@ struct handshake13::implementation
     hello_plan default_plan(bytes key_list, bytes psk)
     {
         hello_plan plan;
-        if (!configuration.tls13_cipher)
+        if (configuration.tls13_ciphers.empty())
         {
             integer(plan.ciphers, 2, grease_suite);
         }
@@ -1039,7 +1080,11 @@ struct handshake13::implementation
         {
             if (configuration.on_ticket || tls12_ticket_offered)
             {
-                extension(extensions, 35, tls12_ticket_offered ? bytes(configuration.resume->identity) : bytes{});
+                extension(
+                    extensions,
+                    35,
+                    tls12_ticket_offered ? bytes(resumed_ticket(configuration).identity) : bytes{}
+                );
             }
             extension(extensions, 23, {});
             extension(extensions, 0xff01, buffer_of(0));
@@ -1084,9 +1129,9 @@ struct handshake13::implementation
             extension(extensions, 0, names);
         }
         alpn_extension(extensions, configuration.alpn);
-        if (configuration.quic_parameters)
+        if (quic_parameters)
         {
-            extension(extensions, 57, *configuration.quic_parameters);
+            extension(extensions, 57, *quic_parameters);
         }
         split_extensions(extensions, plan.extensions);
         if (ech)
@@ -1203,7 +1248,10 @@ struct handshake13::implementation
                     out.emplace_back(type, buffer_of(1, 0, 0, 0, 0));
                     break;
                 case extension_type::session_ticket:
-                    out.emplace_back(type, tls12_ticket_offered ? copy(configuration.resume->identity) : buffer{});
+                    out.emplace_back(
+                        type,
+                        tls12_ticket_offered ? copy(resumed_ticket(configuration).identity) : buffer{}
+                    );
                     break;
                 case extension_type::supported_groups:
                     out.emplace_back(type, list(entry.values, 2, g.group));
@@ -1346,7 +1394,7 @@ struct handshake13::implementation
         {
             return;
         }
-        client_hello_draft draft{
+        detail::client_hello_draft draft{
             client_random,
             &session_id,
             retried,
@@ -1499,8 +1547,7 @@ struct handshake13::implementation
         std::ranges::copy(random_field, client_random.begin());
         session_id = copy(hello.vector(1));
         auto offered = list16(hello.vector(2));
-        if (session_id.size() > 32 || (configuration.quic_parameters && !session_id.empty())
-            || !equal(hello.vector(1), buffer_of(0)))
+        if (session_id.size() > 32 || (quic_parameters && !session_id.empty()) || !equal(hello.vector(1), buffer_of(0)))
         {
             reject("invalid TLS 1.3 legacy parameters");
         }
@@ -1553,7 +1600,7 @@ struct handshake13::implementation
                         sni = tls::server_name(value);
                         return;
                     case 28:
-                        if (configuration.quic_parameters)
+                        if (quic_parameters)
                         {
                             reject("record_size_limit in QUIC");
                         }
@@ -1670,7 +1717,7 @@ struct handshake13::implementation
                         break;
                     }
                     case 57:
-                        if (configuration.quic_parameters)
+                        if (quic_parameters)
                         {
                             remote_parameters = copy(value);
                         }
@@ -1685,7 +1732,7 @@ struct handshake13::implementation
         {
             reject("early data without PSK");
         }
-        if (!tls13 || !suite || sigs.empty() || (configuration.quic_parameters && !remote_parameters))
+        if (!tls13 || !suite || sigs.empty() || (quic_parameters && !remote_parameters))
         {
             reject("missing common TLS parameters", wire::alert_description::handshake_failure);
         }
@@ -1770,14 +1817,14 @@ struct handshake13::implementation
                 break;
             }
         }
-        if ((configuration.quic_parameters || (!names.empty() && !configuration.alpn.empty())) && selected_alpn.empty())
+        if ((quic_parameters || (!names.empty() && !configuration.alpn.empty())) && selected_alpn.empty())
         {
             reject("no common ALPN protocol", wire::alert_description::no_application_protocol);
         }
 
         if (configuration.tickets)
         {
-            scope = resumption_scope(sni, selected_alpn, configuration, ech_inner);
+            scope = resumption_scope(sni, selected_alpn, configuration, quic_parameters, ech_inner);
         }
         received_sni = sni;
         choose_psk(offer, message, dhe);
@@ -1841,19 +1888,19 @@ struct handshake13::implementation
         {
             alpn_extension(ext, {selected_alpn});
         }
-        if (configuration.quic_parameters)
+        if (quic_parameters)
         {
             if (negotiate_parameters)
             {
                 auto negotiated_parameters = negotiate_parameters(*remote_parameters);
                 if (configuration.tickets && issued_ticket_parameters)
                 {
-                    configuration.quic_parameters = issued_ticket_parameters();
-                    scope = resumption_scope(sni, selected_alpn, configuration, ech_inner);
+                    quic_parameters = issued_ticket_parameters();
+                    scope = resumption_scope(sni, selected_alpn, configuration, quic_parameters, ech_inner);
                 }
-                configuration.quic_parameters = std::move(negotiated_parameters);
+                quic_parameters = std::move(negotiated_parameters);
             }
-            extension(ext, 57, *configuration.quic_parameters);
+            extension(ext, 57, *quic_parameters);
         }
         body.clear();
         vector(body, 2, ext);
@@ -1908,7 +1955,7 @@ struct handshake13::implementation
         }
         else
         {
-            state = early_accepted && !configuration.quic_parameters ? phase::early_end : phase::client_finished;
+            state = early_accepted && !quic_parameters ? phase::early_end : phase::client_finished;
         }
         return result;
     }
@@ -1986,13 +2033,13 @@ struct handshake13::implementation
                 else if (!retry && type == 41)
                 {
                     if (!offered_psk || ext.integer(2) != 0
-                        || algorithm() != suite_hash(configuration.resume->cipher_suite))
+                        || algorithm() != suite_hash(resumed_ticket(configuration).cipher_suite))
                     {
                         reject("server selected unoffered PSK");
                     }
                     resumed = true;
-                    peer_chain = configuration.resume->chain;
-                    peer_ocsp = configuration.resume->ocsp;
+                    peer_chain = resumed_ticket(configuration).chain;
+                    peer_ocsp = resumed_ticket(configuration).ocsp;
                 }
                 else if (retry && type == 0xfe0d)
                 {
@@ -2116,7 +2163,7 @@ struct handshake13::implementation
                     }
                     case 42:
                         if (!early_offered || !resumed || retried || !value.empty()
-                            || negotiated() != configuration.resume->cipher_suite)
+                            || negotiated() != resumed_ticket(configuration).cipher_suite)
                         {
                             reject(
                                 "unsolicited TLS early data acknowledgement",
@@ -2137,7 +2184,7 @@ struct handshake13::implementation
                         }
                         break;
                     case 57:
-                        if (!configuration.quic_parameters)
+                        if (!quic_parameters)
                         {
                             reject(
                                 "unsolicited QUIC transport parameters",
@@ -2163,11 +2210,11 @@ struct handshake13::implementation
         {
             reject("unsolicited TLS application settings", wire::alert_description::unsupported_extension);
         }
-        if (early_accepted && selected_alpn != configuration.resume->alpn)
+        if (early_accepted && selected_alpn != resumed_ticket(configuration).alpn)
         {
             reject("early data ALPN changed");
         }
-        if (configuration.quic_parameters && (!remote_parameters || selected_alpn.empty()))
+        if (quic_parameters && (!remote_parameters || selected_alpn.empty()))
         {
             reject("missing QUIC transport parameters or ALPN");
         }
@@ -2327,7 +2374,7 @@ struct handshake13::implementation
             wire::read_certificate_message(in, {}, peer_chain, peer_ocsp);
             if (peer_chain.empty())
             {
-                if (configuration.require_client_certificate)
+                if (configuration.client_auth == client_authentication::require)
                 {
                     reject("client certificate required", wire::alert_description::certificate_required);
                 }
@@ -2385,7 +2432,7 @@ struct handshake13::implementation
             }
             if (ech_rejected)
             {
-                throw ech_retry(std::move(retry_configs));
+                throw ech_retry_error(std::move(retry_configs));
             }
             record(message);
             state = phase::connected;
@@ -2393,7 +2440,7 @@ struct handshake13::implementation
             {
                 application_keys();
                 flight output;
-                if (early_accepted && !configuration.quic_parameters)
+                if (early_accepted && !quic_parameters)
                 {
                     output.push_back(emit(encryption_level::early_data, 5, {}));
                 }
@@ -2443,18 +2490,27 @@ handshake13 handshake13::client(config configuration, std::string name)
     return handshake13(std::make_unique<implementation>(std::move(configuration), true, std::move(name)));
 }
 
-handshake13 handshake13::server(config configuration, transport_parameters_callback negotiate)
+handshake13 handshake13::client(config configuration, std::string name, std::vector<std::byte> quic_parameters)
 {
-    return server(std::move(configuration), std::move(negotiate), {});
+    return handshake13(
+        std::make_unique<implementation>(std::move(configuration), true, std::move(name), std::move(quic_parameters))
+    );
+}
+
+handshake13 handshake13::server(config configuration)
+{
+    return handshake13(std::make_unique<implementation>(std::move(configuration), false, std::string{}));
 }
 
 handshake13 handshake13::server(
     config configuration,
+    std::vector<std::byte> quic_parameters,
     transport_parameters_callback negotiate,
     std::function<std::vector<std::byte>()> issued_ticket_parameters
 )
 {
-    auto impl = std::make_unique<implementation>(std::move(configuration), false, std::string{});
+    auto impl =
+        std::make_unique<implementation>(std::move(configuration), false, std::string{}, std::move(quic_parameters));
     impl->issued_ticket_parameters = std::move(issued_ticket_parameters);
     impl->negotiate_parameters = std::move(negotiate);
     return handshake13(std::move(impl));
@@ -2502,27 +2558,28 @@ flight handshake13::receive(encryption_level level, bytes message)
 
 bool handshake13::has_handshake_keys() const noexcept
 {
-    return impl_->state != phase::failed && !impl_->client_hs.empty();
+    return impl_ && impl_->state != phase::failed && !impl_->client_hs.empty();
 }
 
 bool handshake13::connected() const noexcept
 {
-    return impl_->state == phase::connected;
+    return impl_ && impl_->state == phase::connected;
 }
 
 bool handshake13::resumed() const noexcept
 {
-    return impl_->resumed;
+    return impl_ && impl_->resumed;
 }
 
 bool handshake13::early_data_offered() const noexcept
 {
-    return impl_->early_offered || (impl_->rejected_early_before_retry && impl_->state == phase::client_hello);
+    return impl_
+           && (impl_->early_offered || (impl_->rejected_early_before_retry && impl_->state == phase::client_hello));
 }
 
 std::uint16_t handshake13::peer_record_limit() const noexcept
 {
-    return impl_->peer_limit;
+    return impl_ ? impl_->peer_limit : 0;
 }
 
 bool handshake13::ech_accepted() const noexcept
@@ -2532,17 +2589,17 @@ bool handshake13::ech_accepted() const noexcept
 
 bool handshake13::hello_retried() const noexcept
 {
-    return impl_->retried;
+    return impl_ && impl_->retried;
 }
 
 bool handshake13::early_data_accepted() const noexcept
 {
-    return impl_->early_accepted;
+    return impl_ && impl_->early_accepted;
 }
 
 std::uint32_t handshake13::early_data_limit() const noexcept
 {
-    return impl_->early_limit;
+    return impl_ ? impl_->early_limit : 0;
 }
 
 crypto::cipher handshake13::cipher_suite() const
@@ -2553,7 +2610,7 @@ crypto::cipher handshake13::cipher_suite() const
     }
     if (impl_->offered_psk)
     {
-        return impl_->configuration.resume->cipher_suite;
+        return resumed_ticket(impl_->configuration).cipher_suite;
     }
     throw std::logic_error("no negotiated TLS cipher");
 }
@@ -2584,12 +2641,16 @@ std::span<const std::byte> handshake13::traffic_secret(encryption_level level, c
 
 std::string_view handshake13::server_name() const noexcept
 {
+    if (!impl_)
+    {
+        return {};
+    }
     return impl_->client_side ? impl_->offered_sni : impl_->received_sni;
 }
 
-std::string_view handshake13::alpn() const noexcept
+std::string_view handshake13::selected_protocol() const noexcept
 {
-    return impl_->selected_alpn;
+    return impl_ ? std::string_view(impl_->selected_alpn) : std::string_view{};
 }
 
 bool handshake13::peer_verified() const noexcept
@@ -2605,7 +2666,7 @@ const crypto::certificate_chain& handshake13::peer_certificates() const noexcept
 
 std::optional<std::span<const std::byte>> handshake13::received_quic_parameters() const noexcept
 {
-    if (!impl_->remote_parameters || impl_->state == phase::failed)
+    if (!impl_ || !impl_->remote_parameters || impl_->state == phase::failed)
     {
         return std::nullopt;
     }
