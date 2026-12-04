@@ -27,6 +27,7 @@ defaults. Headers under `src/` are internal and not documented here.
 | Across modules | |
 |:--|:--|
 | [Errors](errors.md) | Exception types and error codes used everywhere |
+| [Customization points](customization-points.md) | Every type and callable an application plugs in, its concept and a minimal implementation |
 | [Build options](build-options.md) | Package configs, source-build options and targets, named modules, diagnostics |
 | [Platform support](platform-support.md) | Systems, compilers, I/O backends, native handles |
 

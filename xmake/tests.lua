@@ -24,6 +24,7 @@ local test_modules = {
     proxy = "proxy", network = "net", udp = "net", direct_client = "net",
     crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway", http_app = "gateway",
+    customization = "customization",
     http2 = "http2", http3 = "http3", websocket = "websocket",
 }
 local function test_file(name)
@@ -47,6 +48,8 @@ if has_config("tests") then
         "version"
     }
     if has_config("proxy") or has_config("socks5_gssapi") then table.insert(test_names, "proxy") end
+    -- The custom implementation of every customization point the build has, as the reference page shows them.
+    table.insert(test_names, "customization")
     if has_config("http1") or has_config("http2") or has_config("http3") then table.insert(test_names, "unified_client") end
     if has_config("http1") then
         table.insert(test_names, "http_extended")

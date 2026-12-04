@@ -93,7 +93,8 @@ command)` and satisfies `command_aware_method`; `negotiate` then passes the comm
 A whole policy satisfies `authentication_policy`: a const `negotiate(stream&, role, handshake_options, command)`
 returning the identity and a constant `requires_authentication`. `authentication<Methods...>` sets it to true when
 no method is `no_auth` (id 0), so a custom method with a nonzero id counts as authenticating its peer. `serve`,
-`serve_gateway`, `open` and `chain::append` check their policy with `static_assert`s that name the missing member.
+`serve_gateway`, `open` and `chain::append` check their policy, and `authentication` its methods, with
+`static_assert`s that name the missing member ([minimal implementations](../customization-points.md#socks5-authentication)).
 `password_method` sends RFC 1929 `login` credentials on the client. The server accepts the peers for which
 `verify(const password_request&)` answers true; the request holds the `login` and the client's `source` endpoint.
 An empty `verify` rejects everyone, and `verify` may be a plain function or a coroutine returning `task<bool>`.

@@ -184,7 +184,10 @@ Policy callbacks that a server consults on each request (`proxy::server_options:
 `authenticate`, a password check) are `proxy::policy_callback`s: they accept a plain function or a coroutine
 returning `task<T>`, so a policy can wait for a database or a rate limiter without blocking the reactor.
 Customization points that are types (QUIC policies, SOCKS authentication policies) are checked by published concepts
-and `static_assert`s that name the missing member, never by silently falling back to a default.
+and `static_assert`s that name the missing member, never by silently falling back to a default. A misused
+customization point fails with one message naming the requirement, not with errors from deep inside PACE; functions
+whose name other overloads share stay constrained instead, so that `requires` expressions can test them.
+[Customization points](../reference/customization-points.md) lists every one with a minimal implementation.
 
 PACE has exactly one process-wide setting: `dns::set_default_servers`, which replaces the platform's DNS servers for
 every resolver in the process (Android exposes none to native code). Everything else is configured per object.

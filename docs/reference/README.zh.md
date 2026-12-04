@@ -1,4 +1,4 @@
-<!-- source-hash: fc11af791840 -->
+<!-- source-hash: 309c7a6157fe -->
 # 参考
 
 [English](README.md) · [文档](../README.zh.md)
@@ -27,6 +27,7 @@
 | 跨模块 | |
 |:--|:--|
 | [错误](errors.zh.md) | 各处通用的异常类型和错误码 |
+| [定制点](customization-points.zh.md) | 应用可以接入的每种类型和可调用对象、它的 concept 和一个最小实现 |
 | [构建选项](build-options.zh.md) | 包 config、源码构建选项与 target、具名模块、诊断 |
 | [平台支持](platform-support.zh.md) | 操作系统、编译器、I/O 后端、原生句柄 |
 

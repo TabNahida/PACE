@@ -37,6 +37,12 @@ UndefinedBehaviorSanitizer). Tests must not depend on wall-clock timing: synchro
 CI also builds each module on its own and compiles every public header alone (`--header_check=y`), so a header
 must include what it uses.
 
+A customization point (see [the reference](../reference/customization-points.md)) comes with three things: a
+`static_assert` per requirement whose message names the member, a misuse in `tests/compile_fail/` with
+`// expect:` lines and a `PACE_FIXED` repair, checked by `python3 scripts/check_compile_fail.py --cxx clang++`
+(and `g++`), and a minimal implementation in `tests/customization/` between `// [doc:NAME]` markers, shown on the
+reference page and checked by `python3 scripts/check_snippets.py`.
+
 ## Style
 
 - Formatting is clang-format 22.1.8 with the repository's `.clang-format` (Allman braces, 120 columns, braces on

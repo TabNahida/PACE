@@ -260,6 +260,19 @@
   HTTP/1-only application; see the [migration guide](docs/migration/0.6-to-1.0.md#http-namespaces). Example:
   `examples/multi_site_server.cpp`; guide: [run a multi-protocol server](docs/guides/multi-protocol-server.md).
 - The HTTP/1 server sends the reason phrases of 303, 307 and 308.
+- Report a misused customization point with one message that names the requirement. QUIC policy sets are checked
+  member by member (for example `QUIC congestion_control: needs a member std::uint64_t pacing_rate() const`, or a
+  missing member type named), and so are SOCKS5 authentication methods and policies, HTTP handlers (a wrong
+  result type, a wrong parameter, an `as_handler()` that does not return `http::handler`), relay observers and the
+  route of `tls::serve_ech_frontend`; nothing else is instantiated after the message, so it is the only error.
+  Assigning an unsuitable callable to a `proxy::policy_callback` fails with a message instead of a failed
+  conversion (the constructor accepts any callable and rejects it in its body), and `pace::relay` no longer
+  constrains its observer: both report through `static_assert`. `http1::basic_connection` and
+  `websocket::basic_stream` with a transport PACE does not build them for fail to compile instead of to link. A new
+  reference page, [Customization points](docs/reference/customization-points.md), shows a minimal implementation of
+  each, compiled and run by `tests/customization/`; `tests/compile_fail/` and `scripts/check_compile_fail.py` check
+  every message with GCC and Clang in CI, and `scripts/check_snippets.py` keeps the page in step with the tests and
+  compiles every complete program in the documentation.
 - The HTTP/1 server and the WebSocket server handshake check the whole `Host` grammar (RFC 9112 section 3.2): a
   request with a `Host` that is not `uri-host[:port]` (a path, userinfo, a bad port or an unterminated IPv6 literal,
   for example) is answered with 400, like an HTTP/1.1 request without `Host` or any request with two `Host` lines;

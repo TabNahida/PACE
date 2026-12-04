@@ -163,6 +163,7 @@ nav:
       - reference/websocket/README.md
       - reference/gateway/README.md
       - reference/errors.md
+      - reference/customization-points.md
       - reference/build-options.md
       - reference/platform-support.md
   - Explanation:

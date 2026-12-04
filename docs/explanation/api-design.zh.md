@@ -1,4 +1,4 @@
-<!-- source-hash: ea2c30485834 -->
+<!-- source-hash: f091278fdb8b -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -160,6 +160,8 @@ PACE 的命名方式与标准库一致：处处使用 `lower_case`，模板参�
 服务端对每个请求调用的策略回调（`proxy::server_options::authorize`、CONNECT-UDP 的 `authenticate`、密码检查）是
 `proxy::policy_callback`：可接受普通函数，也可接受返回 `task<T>` 的协程，因此策略可以等待数据库或限速器而不阻塞反应器。
 以类型表示的定制点（QUIC 策略、SOCKS 认证策略）由公开的概念和指出缺失成员的 `static_assert` 检查，从不悄悄回退到默认值。
+误用的定制点以一条点名该要求的消息失败，而不是 PACE 内部深处的错误；与其他重载同名的函数则保留约束，以便 `requires`
+表达式可以测试它们。[定制点](../reference/customization-points.zh.md)列出了每个定制点及其最小实现。
 
 PACE 只有一个进程级设置：`dns::set_default_servers`，它为进程中所有解析器替换平台的 DNS 服务器（Android 不向原生代码
 提供这些服务器）。其他一切都按对象配置。

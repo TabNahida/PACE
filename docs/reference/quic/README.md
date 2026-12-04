@@ -942,10 +942,13 @@ struct default_policies
 
 `quic::policy_set<P>` holds when all seven members satisfy their concepts. `quic::injected_io<P>` holds when
 `P::packet_io` is `io::injected`; it enables the injected-port constructors and `inject()`. `basic_connection` and
-`basic_listener` check a set when they are instantiated, with one `static_assert` per member, so a wrong policy fails
-to compile with a message that names the member and the concept, for example `QUIC policies: scheduler must satisfy
-quic::path_scheduler (...)`. A set that still declares a member `trace` is rejected with a message pointing to
-`tracer` and `transport_options::qlog`. There is no silent fallback to a default.
+`basic_listener` check a set when they are instantiated, with one `static_assert` per requirement of each member, so
+a wrong policy fails to compile with one message that names the member and the signature it lacks, for example
+`QUIC scheduler: needs an operator()(std::span<const sched::path_candidate>) returning the std::uint32_t ID of one
+candidate`; a missing member type is named too (`QUIC policies: missing member type ...`). A set that still declares
+a member `trace` is rejected with a message pointing to `tracer` and `transport_options::qlog`. There is no silent
+fallback to a default. [Customization points](../customization-points.md) shows a minimal implementation of every
+member.
 
 ### Congestion control
 

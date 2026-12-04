@@ -146,7 +146,11 @@ enabled tests, including the cross-translation-unit ABI test.
   `python scripts/generate_modules.py --check` to make sure the named module interfaces match
   `modules/exports.json`, `python scripts/check_exports.py` to make sure every namespace-scope name in a public
   header is exported or visibly internal (`detail`, `*_access`), and `python scripts/check_version.py` to make sure `set_version` in `xmake.lua` and the
-  macros in `include/pace/version.hpp` name the same version.
+  macros in `include/pace/version.hpp` name the same version. It then runs `python scripts/check_compile_fail.py`
+  with the runner's GCC and Clang: every misuse in `tests/compile_fail/` must fail with the message it names and at
+  most one error, and compile once repaired (see [customization points](../reference/customization-points.md)).
+  Last, `python scripts/check_snippets.py --compile` compiles every complete program in the documentation and checks
+  that each snippet marked `<!-- snippet: NAME -->` equals the region of the test that compiles and runs it.
 - `tidy.yml` configures every protocol on Linux, exports compile commands and runs the pinned clang-tidy 22.1.8
   on every library source file in `src/` (with the headers they include), then on the lines of `include/` and
   `src/` that the change touches; any warning fails the job. `.clang-tidy` lists

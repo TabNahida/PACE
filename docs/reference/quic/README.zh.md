@@ -1,4 +1,4 @@
-<!-- source-hash: 29d17487b22d -->
+<!-- source-hash: f6885bf074ae -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -850,9 +850,11 @@ struct default_policies
 
 七个成员都满足各自的概念时，`quic::policy_set<P>` 成立。`P::packet_io` 为 `io::injected` 时，`quic::injected_io<P>`
 成立，启用注入端口的构造函数和 `inject()`。`basic_connection` 和 `basic_listener` 实例化时逐个成员用 `static_assert`
-检查策略集，因此错误的策略在编译期失败，消息会指出成员和概念，例如 `QUIC policies: scheduler must satisfy
-quic::path_scheduler (...)`。仍声明成员 `trace` 的策略集会被拒绝，消息提示改用 `tracer` 和 `transport_options::qlog`。
-不会悄悄回退到默认策略。
+检查策略集的每个成员的每项要求，因此错误的策略在编译期以一条消息失败，消息会指出成员及其缺少的签名，例如
+`QUIC scheduler: needs an operator()(std::span<const sched::path_candidate>) returning the std::uint32_t ID of one
+candidate`；缺少的成员类型也会被点名（`QUIC policies: missing member type ...`）。仍声明成员 `trace` 的策略集会被拒绝，
+消息提示改用 `tracer` 和 `transport_options::qlog`。不会悄悄回退到默认策略。[定制点](../customization-points.zh.md)
+给出了每个成员的最小实现。
 
 ### 拥塞控制
 

@@ -1,4 +1,4 @@
-<!-- source-hash: 38fbd0f56aed -->
+<!-- source-hash: 2416c46399b9 -->
 # 持续集成与架构覆盖
 
 [English](ci.md) · [参与贡献](README.zh.md)
@@ -132,8 +132,12 @@ NAT 端口变化、多路径切换和 qlog。
 - `style.yml` 安装固定版本的 clang-format 22.1.8，运行 `python scripts/format.py --check`，再运行
   `python scripts/generate_modules.py --check`，确认命名模块接口与 `modules/exports.json` 一致，再运行
   `python scripts/check_exports.py`，确认公开头文件中每个命名空间作用域的名字要么已导出、要么明显属于内部
-  （`detail`、`*_access`），最后运行
+  （`detail`、`*_access`），再运行
   `python scripts/check_version.py`，确认 `xmake.lua` 的 `set_version` 与 `include/pace/version.hpp` 中的宏是同一个版本。
+  接着用运行器自带的 GCC 和 Clang 运行 `python scripts/check_compile_fail.py`：`tests/compile_fail/` 中的每个误用
+  都必须以它点名的消息失败、至多一个错误，并在修正后能够编译（见[定制点](../reference/customization-points.zh.md)）。
+  最后，`python scripts/check_snippets.py --compile` 编译文档中的每个完整程序，并检查每个标为
+  `<!-- snippet: NAME -->` 的片段与编译并运行它的测试区域一致。
 - `tidy.yml` 在 Linux 上启用全部协议，导出编译命令，并用固定版本的 clang-tidy 22.1.8 检查 `src/` 中的每个库
   源文件（连同它们包含的头文件），再检查改动涉及的 `include/` 和 `src/` 中的行；任何警告都会让任务失败。`.clang-tidy` 列出了启用的检查以及关闭某些检查的理由。
 - `fuzz.yml` 用 libFuzzer、ASan 和 UBSan（Clang 21，`--fuzz=libfuzzer`）构建协议解析器目标，推送和

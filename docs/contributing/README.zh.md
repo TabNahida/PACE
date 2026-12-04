@@ -1,4 +1,4 @@
-<!-- source-hash: 0f76c28dfa35 -->
+<!-- source-hash: 917ec35bacb2 -->
 # 参与开发
 
 [English](README.md) · [文档](../README.zh.md)
@@ -35,6 +35,11 @@ xmake run pace_network_tests   # 单个程序；-tc="name*" 等 doctest 选项�
 而不是靠 sleep。
 
 CI 还会单独构建每个模块，并单独编译每个公开头文件（`--header_check=y`），因此头文件必须自行包含它用到的一切。
+
+定制点（见[参考](../reference/customization-points.zh.md)）需要三样东西：每项要求一个 `static_assert`，其消息点名
+该成员；`tests/compile_fail/` 中的一个误用示例，带有 `// expect:` 行和 `PACE_FIXED` 修正，由
+`python3 scripts/check_compile_fail.py --cxx clang++`（以及 `g++`）检查；以及 `tests/customization/` 中位于
+`// [doc:NAME]` 标记之间的最小实现，显示在参考页上，由 `python3 scripts/check_snippets.py` 检查。
 
 ## 代码风格
 

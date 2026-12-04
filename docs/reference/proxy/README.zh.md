@@ -1,4 +1,4 @@
-<!-- source-hash: 8b666701bf58 -->
+<!-- source-hash: 81b7ae570a11 -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -76,7 +76,7 @@ HTTP CONNECT 交换。
 `negotiate` 会传入命令。完整的策略满足 `authentication_policy`：返回身份的 const `negotiate(stream&, role, handshake_options, command)`
 和常量 `requires_authentication`。`authentication<Methods...>` 在没有任何方法是 `no_auth`（id 0）时将其设为 true，
 因此 id 非零的自定义方法视为会认证对端。`serve`、`serve_gateway`、`open` 和 `chain::append` 用 `static_assert` 检查策略，
-并指出缺少的成员。
+`authentication` 也这样检查它的方法，并指出缺少的成员（[最小实现](../customization-points.zh.md#socks5-认证)）。
 客户端的 `password_method` 发送 RFC 1929 凭据 `login`。服务端接受 `verify(const password_request&)` 返回 true 的对端；
 请求包含 `login` 和客户端的 `source` 端点。`verify` 为空时拒绝所有人，它可以是普通函数，也可以是返回 `task<bool>` 的协程。
 用户名与密码在 SOCKS 传输层上以明文传输。
