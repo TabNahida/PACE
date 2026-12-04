@@ -205,7 +205,8 @@ linger of 100 ms by default: the longest the close waits for the peer's half of 
 closes anyway. Reaching it is normal completion, not an error (WebSocket reports it as `false`), so a protocol can
 finish its close politely without the caller choosing a deadline; zero sends the local close without waiting, and a
 negative linger throws `std::invalid_argument`. The enclosing boundary still bounds the whole call. QUIC and HTTP/3
-take no linger: QUIC's closing period is defined by the protocol.
+take no linger: QUIC's closing period is defined by the protocol. (`relay_options::linger` is a different bound: how
+long a relay keeps one direction open after the other has finished, an optional duration like the other limits.)
 
 ## Awaiters and `[[nodiscard]]`
 
@@ -238,6 +239,9 @@ members of those types. A header must declare more than that, and these names ar
 - `*_access` structs and anything documented as implementation support;
 - the members of awaiter and promise types;
 - which other headers a PACE header includes.
+
+CI keeps the two in step: `scripts/check_exports.py` fails when a namespace-scope name in a public header is neither
+exported nor in one of the first two groups.
 
 Using them is unsupported, and they change without notice. As in the standard library, a minor release may add
 overloads, default arguments, members, enumerators and options fields. Code that takes the address of a PACE

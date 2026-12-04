@@ -1,4 +1,4 @@
-<!-- source-hash: b272763b6ed5 -->
+<!-- source-hash: 1dc6959cd4a4 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -177,7 +177,8 @@ PACE 只有一个进程级设置：`dns::set_default_servers`，它为进程中�
 `http::pool_options::h1_close_linger`），都接受一个 `std::chrono::milliseconds` 类型、默认 100 ms 的逗留时间：
 关闭在放弃等待并直接关闭之前，最多等待对端完成它那一半关闭握手这么久。达到它是正常完成而不是错误（WebSocket 以
 `false` 报告），因此协议可以体面地完成关闭，而无需调用方选择截止时间；为零时发送本端关闭而不等待，为负数时抛出
-`std::invalid_argument`。外层边界仍然约束整个调用。QUIC 与 HTTP/3 不接受逗留时间：QUIC 的关闭期由协议本身规定。
+`std::invalid_argument`。外层边界仍然约束整个调用。QUIC 与 HTTP/3 不接受逗留时间：QUIC 的关闭期由协议本身规定。（`relay_options::linger`
+是另一种上限：一个方向结束后，中继让另一个方向保持打开多久；它与其他限额一样是可选时长。）
 
 ## awaiter 与 `[[nodiscard]]`
 
@@ -206,6 +207,9 @@ API，promise 类型的成员也不属于。任务和 join handle 通过等待�
 - `*_access` 结构体，以及任何标明为实现支持的内容；
 - awaiter 和 promise 类型的成员；
 - PACE 头文件包含了哪些其他头文件。
+
+CI 让两者保持一致：公开头文件中某个命名空间作用域的名字既未导出、又不属于前两类时，`scripts/check_exports.py`
+就会失败。
 
 使用它们不受支持，它们会在不另行通知的情况下改变。与标准库一样，次版本可以增加重载、默认实参、成员、枚举项
 和选项字段。获取 PACE 函数地址、自行声明 PACE 名字或按位置初始化选项的代码，在这种情况下可能需要修改。

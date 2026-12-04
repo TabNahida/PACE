@@ -43,8 +43,8 @@
   the ClientHello fields, `tls::stream` and HTTP/1 pre-read prefixes, QUIC early requests, HTTP datagrams, the SOCKS5
   wire codecs, proxy handoffs and DNS TXT and SvcParam values move from strings to bytes. Calls that take bytes copy
   them before returning their task. `pace::as_text` is renamed `pace::as_string_view`, and
-  `pace::write(stream, std::vector<std::byte>)` writes owned bytes. HTTP bodies and WebSocket messages keep
-  `std::string`. See the [migration guide](docs/migration/0.6-to-1.0.md#bytes).
+  `pace::write(stream, std::vector<std::byte>)` writes owned bytes. HTTP bodies keep `std::string`; binary
+  WebSocket messages became bytes with the WebSocket freeze below. See the [migration guide](docs/migration/0.6-to-1.0.md#bytes).
 - Freeze the net API. `pace::client_options` no longer carries `timeout`, `cancellation` or `deadline`: coroutine
   calls inherit the enclosing boundary (`with_deadline`, `with_options`), and the blocking `tcp::exchange`,
   `udp::exchange`, `udp::send` and `tls::exchange` take `blocking_options` before their `client_options`.
@@ -178,8 +178,8 @@
   `std::system_error(message_size)` instead of `std::length_error`.
 - Split the HTTP namespaces. `pace::http` keeps what every HTTP version shares (messages, headers, handlers, the
   router and the unified client), and the HTTP/1 names move to a real `pace::http1` namespace like `pace::http2`
-  and `pace::http3`: `limits`, `client_options`, `server_options`, `serve`, `serve_connection`, `connection_client`,
-  `secure_client`, `basic_client`, `app` and the HTTP/1 one-shot and URL calls. `pace::http1` is no longer an alias
+  and `pace::http3`: `limits`, `client_options`, `server_options`, `serve`, `serve_connection`, the persistent
+  clients (renamed below), `app` and the HTTP/1 one-shot and URL calls. `pace::http1` is no longer an alias
   of `pace::http`. See the [migration guide](docs/migration/0.6-to-1.0.md#http-namespaces).
 - `http::get`, `post`, `fetch` and their `async_` forms are the unified client's calls (`<pace/http_client.hpp>`)
   with the same declaration and meaning in every build: they used to be the HTTP/1 calls, taking HTTP/1 limits,
@@ -193,22 +193,6 @@
   `immediate_response`, `url_calls`, …) into `pace::http::detail`; `router::stream_for` is private.
   `<pace/http1.hpp>` no longer includes the gateway services or the runtime's `run` and `runtime` headers, and
   `http1::app` is declared in `<pace/http1/app.hpp>`.
-- Move the gateway services from `pace::http` to `pace::gateway`, matching `<pace/gateway.hpp>` and
-  `pace.gateway`: `static_files`, `reverse_proxy`, `response_cache`, `serve_gateway` and their options.
-  `static_options` and `proxy_options` are renamed `static_files_options` and `reverse_proxy_options`,
-  `ech_backend` is renamed `ech_backend_route`, and the services' `cache_stats()` is renamed `cache_statistics()`.
-  The `make_handler(reverse_proxy)` overload is removed: `http::make_handler` and `router::mount` adapt any service
-  with an `as_handler()` member through it. `response_cache::get` and `get_copy` are `const` and return
-  `std::optional<cache_hit>` and `std::optional<cache_copy>` with the response and its age instead of writing the
-  age through a pointer. See the [migration guide](docs/migration/0.6-to-1.0.md#gateway).
-- The reverse proxy bounds tunnels and idle streams by default: `max_tunnels` is 32 per upstream and worker (it was
-  unlimited), an established tunnel closes after 5 minutes without traffic and a streamed response after 60 seconds
-  without progress, and a tunnel to an HTTP/1 upstream keeps its `max_connections` slot until it closes. The
-  tunnel and stream timeouts are `std::optional` durations (empty disables, a set value must be positive) instead
-  of 0 meaning off, `idle_timeout` is in milliseconds, and the options are grouped by purpose.
-- `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
-  service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
-  `upstream_ca_file`.
 - HTTP errors follow the error rules on every version: `http::protocol_error` (and `request_refused`) derive from
   `std::system_error`, with code `protocol_error`, or `message_size` when the peer exceeded a limit. HTTP/2 no longer
   throws `std::runtime_error`, and HTTP/2 and HTTP/3 no longer throw `std::length_error`, for peer input; caller-built
@@ -247,6 +231,22 @@
 - Content-Type has one source, `response::content_type`: received responses no longer repeat it in `headers`, every
   server rejects a response whose `headers` contain it, and no Content-Type is sent on 204. `response::version`
   defaults to empty.
+- Move the gateway services from `pace::http` to `pace::gateway`, matching `<pace/gateway.hpp>` and
+  `pace.gateway`: `static_files`, `reverse_proxy`, `response_cache`, `serve_gateway` and their options.
+  `static_options` and `proxy_options` are renamed `static_files_options` and `reverse_proxy_options`,
+  `ech_backend` is renamed `ech_backend_route`, and the services' `cache_stats()` is renamed `cache_statistics()`.
+  The `make_handler(reverse_proxy)` overload is removed: `http::make_handler` and `router::mount` adapt any service
+  with an `as_handler()` member through it. `response_cache::get` and `get_copy` are `const` and return
+  `std::optional<cache_hit>` and `std::optional<cache_copy>` with the response and its age instead of writing the
+  age through a pointer. See the [migration guide](docs/migration/0.6-to-1.0.md#gateway).
+- The reverse proxy bounds tunnels and idle streams by default: `max_tunnels` is 32 per upstream and worker (it was
+  unlimited), an established tunnel closes after 5 minutes without traffic and a streamed response after 60 seconds
+  without progress, and a tunnel to an HTTP/1 upstream keeps its `max_connections` slot until it closes. The
+  tunnel and stream timeouts are `std::optional` durations (empty disables, a set value must be positive) instead
+  of 0 meaning off, `idle_timeout` is in milliseconds, and the options are grouped by purpose.
+- `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
+  service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
+  `upstream_ca_file`.
 - Freeze the WebSocket API: a message holds a `std::string` (text) or a `std::vector<std::byte>` (binary) in
   `payload`, and `send_binary`, `ping` and `pong` take bytes. The WebSocket over HTTP/2 and HTTP/3 is one type,
   `tunneled_stream`, opened with `websocket::connect(connection, …)` and served with `websocket::accept_handler(…)`,
