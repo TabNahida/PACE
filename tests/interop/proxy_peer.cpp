@@ -132,24 +132,25 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
     const address target{client_host, echo.local_endpoint().port};
     const auto wildcard = binding.bound.host == "0.0.0.0" || binding.bound.host == "::";
     const udp::endpoint relay{wildcard ? proxy.host : binding.bound.host, binding.bound.port};
-    auto request = binding.transport.protect_packet(encode_udp(target, "request").front());
-    const auto request_sequence = gss_token_sequence(std::string_view(request).substr(4));
-    co_await socket.send(std::move(request), relay);
+    const auto text = [](std::span<const std::byte> bytes) { return pace::as_string_view(bytes); };
+    auto request = binding.transport.protect_packet(encode_udp(target, pace::as_bytes("request")).front());
+    const auto request_sequence = gss_token_sequence(text(request).substr(4));
+    co_await socket.send(request, relay);
     auto forwarded = co_await with_deadline(deadline::after(3s), echo.receive());
-    expect(forwarded.data == "request");
-    auto next = binding.transport.protect_packet(encode_udp(target, "next").front());
-    const auto next_sequence = gss_token_sequence(std::string_view(next).substr(4));
+    expect(text(forwarded.data) == "request");
+    auto next = binding.transport.protect_packet(encode_udp(target, pace::as_bytes("next")).front());
+    const auto next_sequence = gss_token_sequence(text(next).substr(4));
     expect(request_sequence && next_sequence && *next_sequence == *request_sequence + 1);
-    co_await socket.send(std::move(next), relay);
-    expect((co_await with_deadline(deadline::after(3s), echo.receive())).data == "next");
+    co_await socket.send(next, relay);
+    expect(text((co_await with_deadline(deadline::after(3s), echo.receive())).data) == "next");
 
-    auto reply_packet = [&](const char* payload) -> task<std::string>
+    auto reply_packet = [&](std::string_view payload) -> task<std::vector<std::byte>>
     {
-        co_await echo.send(payload, forwarded.sender);
+        co_await echo.send(pace::as_bytes(payload), forwarded.sender);
         auto packet = co_await with_deadline(deadline::after(3s), socket.receive());
         co_return std::move(packet.data);
     };
-    auto reject = [&](const std::string& packet)
+    auto reject = [&](const std::vector<std::byte>& packet)
     {
         try
         {
@@ -162,17 +163,19 @@ task<void> exercise_udp_order(address proxy, const authentication<gss_method>& a
         }
         expect(false);
     };
+    const auto payload_of = [&](const std::vector<std::byte>& packet)
+    { return std::string(text(decode_udp(binding.transport.unprotect_packet(packet)).data)); };
     (void)co_await reply_packet("lost");
     const auto early = co_await reply_packet("early");
     const auto late = co_await reply_packet("late");
-    expect(decode_udp(binding.transport.unprotect_packet(late)).data == "late");
-    expect(decode_udp(binding.transport.unprotect_packet(early)).data == "early");
+    expect(payload_of(late) == "late");
+    expect(payload_of(early) == "early");
     reject(late);
     auto altered = co_await reply_packet("tampered");
-    altered.back() ^= 1;
+    altered.back() ^= std::byte{1};
     reject(altered);
     const auto valid = co_await reply_packet("valid");
-    expect(decode_udp(binding.transport.unprotect_packet(valid)).data == "valid");
+    expect(payload_of(valid) == "valid");
 }
 #endif
 
