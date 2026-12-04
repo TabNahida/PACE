@@ -11,7 +11,6 @@ using http::header_map;
 using http::request;
 using http::response;
 using http::response_head_handler;
-using http::streaming_handler;
 using http::tunnel;
 namespace http_url = http::http_url;
 

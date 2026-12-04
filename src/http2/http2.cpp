@@ -320,7 +320,7 @@ task<void> drive_transport(Stream& transport, Run run)
     if constexpr (std::same_as<Stream, tls::stream>)
     {
         auto duplex = relay_access::endpoint(transport);
-        http::tunnel tunnel(duplex);
+        auto tunnel = http::tunnel::borrow(duplex);
         tunnel_driver driver(tunnel);
         co_await with_task_group(
             [&](task_group& group) -> task<void>
@@ -2294,7 +2294,7 @@ struct connection::impl : http::pool_connection
         }
         job.flow = std::make_shared<http::stream_exchange>(
             self->io,
-            http::streaming_handler{},
+            http::detail::streaming_function{},
             [owner = std::weak_ptr(self)]
             {
                 if (const auto current = owner.lock())

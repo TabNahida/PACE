@@ -34,7 +34,6 @@ using ::pace::http::response_head_handler;
 using ::pace::http::router;
 using ::pace::http::scheme;
 using ::pace::http::streamed_response_handler;
-using ::pace::http::streaming_handler;
 using ::pace::http::text;
 using ::pace::http::tunnel;
 } // namespace pace::http

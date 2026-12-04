@@ -40,7 +40,6 @@ using http::response;
 using http::response_head_handler;
 using http::serve_group;
 using http::streamed_response_handler;
-using http::streaming_handler;
 using http::tunnel;
 namespace http_url = http::http_url;
 
@@ -1522,7 +1521,7 @@ task<bool> serve_stream(
     Transport& stream,
     std::string& pending,
     parsed_request& incoming,
-    const streaming_handler& handle,
+    const http::detail::streaming_function& handle,
     limits bounds,
     std::optional<std::size_t> admitted_body_limit,
     bool keep_alive,
@@ -1546,7 +1545,7 @@ task<bool> serve_stream(
     request_body_cursor<Transport> cursor{stream, pending, incoming.frame, input_bounds, read_deadline, length};
     bool body_read = false;
     std::optional<raw_connection<Transport>> raw;
-    body_reader reader{
+    auto reader = http::detail::body_access::reader(
         [&]
         {
             if (raw)
@@ -1566,7 +1565,7 @@ task<bool> serve_stream(
             keep_alive = keep_alive && cursor.finished();
         },
         bounds.max_body_bytes
-    };
+    );
     const bool head = incoming.message.method == "HEAD";
     const bool connect = incoming.message.method == "CONNECT";
     const bool upgrade = !incoming.message.header("Upgrade").empty()
@@ -1631,7 +1630,7 @@ task<bool> serve_stream(
             remaining = 0;
         }
     };
-    body_writer writer{
+    auto writer = http::detail::body_access::writer(
         buffered_response_start{start},
         [&](std::string_view bytes) -> task<void>
         {
@@ -1682,7 +1681,7 @@ task<bool> serve_stream(
             }
             raw.emplace(stream, pending);
             committed = true;
-            co_return tunnel(*raw);
+            co_return tunnel::borrow(*raw);
         },
         [&](header_map fields) -> task<void>
         {
@@ -1723,7 +1722,7 @@ task<bool> serve_stream(
             encoded += "\r\n";
             co_await stream.write_all(pace::as_bytes(encoded));
         }
-    };
+    );
     auto work = handle(std::move(incoming.message), reader, writer);
     if (write_stop)
     {

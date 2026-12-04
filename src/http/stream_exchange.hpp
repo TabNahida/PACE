@@ -27,7 +27,7 @@ struct stream_exchange
         return writer.start_.target<buffered_response_start>();
     }
 
-    streaming_handler handle;
+    detail::streaming_function handle;
     std::function<void()> wake;
     channel<bool> readable, writable;
     cancellation_source cancellation;
@@ -53,7 +53,7 @@ struct stream_exchange
 
     stream_exchange(
         io_context& io,
-        streaming_handler route,
+        detail::streaming_function route,
         std::function<void()> notify,
         std::optional<std::size_t> maximum,
         pace::deadline expires = {}
@@ -164,7 +164,7 @@ struct stream_exchange
 
     task<void> deliver_response(const response& metadata, const streamed_response_handler& receive)
     {
-        body_reader reader{[this] { return read(); }, trailers};
+        auto reader = detail::body_access::reader([this] { return read(); }, trailers);
         co_await receive(metadata, reader);
         while (!(co_await read()).empty())
         {
@@ -276,7 +276,7 @@ struct stream_exchange
         bool claimed = false;
         bool body_read = false;
         tunnel_stream stream{*this, this_context()};
-        body_reader reader{
+        auto reader = detail::body_access::reader(
             [&]
             {
                 if (claimed)
@@ -287,10 +287,10 @@ struct stream_exchange
                 return read();
             },
             trailers,
-            {},
+            std::function<void()>{},
             buffered_limit
-        };
-        body_writer writer{
+        );
+        auto writer = detail::body_access::writer(
             [&](response metadata, std::optional<std::size_t> size) -> task<void>
             {
                 start_output(std::move(metadata), size, head_request);
@@ -314,7 +314,7 @@ struct stream_exchange
                 start_output(std::move(*metadata), {}, false, true);
                 accept_tunnel();
                 claimed = true;
-                co_return tunnel(stream);
+                co_return tunnel::borrow(stream);
             },
             [&](header_map fields)
             {
@@ -338,7 +338,7 @@ struct stream_exchange
                 wake();
                 co_return;
             }
-        };
+        );
         writer.datagrams_ = datagrams;
         writer.datagram_protocol_ = incoming.connect_protocol.empty() ? nullptr : &datagram_protocol;
         co_await handle(std::move(incoming), reader, writer);

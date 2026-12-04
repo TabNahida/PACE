@@ -22,7 +22,7 @@ task<void> connect_http2(
 );
 
 /// Return a handler suitable for a CONNECT route. The stream is valid until the callback returns.
-http::streaming_handler accept_http2(
+http::handler accept_http2(
     http2_handler handle,
     std::vector<std::string> protocols = {},
     std::function<bool(const upgrade_request&)> authorize = {},

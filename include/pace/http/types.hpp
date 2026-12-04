@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -55,7 +56,9 @@ struct request
     header_map trailers{};
     /// HTTP/1 only: the body uses chunked transfer coding.
     bool chunked = false;
-    /// Some bytes of this incoming request arrived as TLS early data.
+    /// Some bytes of this incoming request arrived as TLS early data (0-RTT), which an attacker can replay; servers
+    /// answer 425 to unsafe methods. Set by HTTP/1 and HTTP/3 servers; always false on HTTP/2, whose servers do not
+    /// accept early data.
     bool early_data = false;
     /// HTTP/2 extended CONNECT protocol. Empty on ordinary requests.
     std::string connect_protocol{};
@@ -146,9 +149,5 @@ class request_refused : public protocol_error
 public:
     using protocol_error::protocol_error;
 };
-
-/// Server handler of HTTP/1, HTTP/2 and HTTP/3: receives the complete request, returns the complete response.
-/// A server copies it into every connection; copies may run concurrently on different worker threads.
-using handler = std::function<task<response>(request)>;
 
 } // namespace pace::http

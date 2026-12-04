@@ -2267,7 +2267,7 @@ struct connection::impl : http::pool_connection
         }
         job.flow = std::make_shared<http::stream_exchange>(
             self->io,
-            http::streaming_handler{},
+            http::detail::streaming_function{},
             [owner = std::weak_ptr(self)]
             {
                 if (const auto current = owner.lock())

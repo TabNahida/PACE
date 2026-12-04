@@ -22,7 +22,7 @@ task<void> connect_http3(
 );
 
 /// Return a handler for a streaming CONNECT route.
-http::streaming_handler accept_http3(
+http::handler accept_http3(
     http3_handler handle,
     std::vector<std::string> protocols = {},
     std::function<bool(const upgrade_request&)> authorize = {},

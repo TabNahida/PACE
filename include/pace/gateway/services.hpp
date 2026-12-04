@@ -1,5 +1,5 @@
 #pragma once
-#include <pace/http/types.hpp>
+#include <pace/http/router.hpp>
 #include <pace/net/proxy_protocol.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/handshake.hpp>

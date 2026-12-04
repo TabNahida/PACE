@@ -486,7 +486,7 @@ task<void> drive_secure(
             pool.capacity = options.h2.max_concurrent_streams;
             pool.request_limit = options.h2.max_requests_per_connection;
             auto duplex = relay_access::endpoint(transport);
-            co_await http2::drive_pool(pool, http::tunnel(duplex), options.h2, scheme::https);
+            co_await http2::drive_pool(pool, http::tunnel::borrow(duplex), options.h2, scheme::https);
             co_return;
         }
 #endif

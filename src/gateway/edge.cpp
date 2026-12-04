@@ -26,7 +26,6 @@ using http::parse_authority;
 #endif
 using http::response_head_handler;
 using http::serve_group;
-using http::streaming_handler;
 
 namespace
 {

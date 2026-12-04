@@ -47,7 +47,6 @@ using http::stream_exchange;
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 using http::stream_failure;
 #endif
-using http::streaming_handler;
 using http::text;
 using http::tunnel;
 namespace http_url = http::http_url;
@@ -1804,7 +1803,7 @@ struct reverse_proxy::implementation
 
         header_map trailers() const
         {
-            auto fields = input->trailers;
+            auto fields = input->trailers();
             sanitize_trailers(fields);
             return fields;
         }
@@ -1844,7 +1843,7 @@ struct reverse_proxy::implementation
                 co_await output.write(chunk);
                 budget.progress();
             }
-            auto fields = body.trailers;
+            auto fields = body.trailers();
             sanitize_trailers(fields);
             co_await output.finish(std::move(fields));
         }
@@ -2175,13 +2174,13 @@ struct reverse_proxy::implementation
         {
             for (auto chunk = co_await reader->read(); !chunk.empty(); chunk = co_await reader->read())
             {
-                if (chunk.size() > reader->buffered_limit.value_or(http1::limits{}.max_body_bytes) - req.body.size())
+                if (chunk.size() > reader->buffered_limit().value_or(http1::limits{}.max_body_bytes) - req.body.size())
                 {
                     co_return text("Request body exceeds the gateway limit\n", 413);
                 }
                 req.body += chunk;
             }
-            req.trailers = reader->trailers;
+            req.trailers = reader->trailers();
         }
         auto suffix =
             self->options.strip_prefix && self->prefix != "/" ? req.target.substr(self->prefix.size()) : req.target;
@@ -2345,7 +2344,7 @@ struct reverse_proxy::implementation
                     result = co_await task_access::bind(std::move(exchange), budget.stop.token());
                     if (*committed)
                     {
-                        if (!duplex.upload_complete && reader->abandon)
+                        if (!duplex.upload_complete)
                         {
                             reader->abandon();
                         }
@@ -2446,14 +2445,14 @@ struct reverse_proxy::implementation
         {
             for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
             {
-                if (chunk.size() > reader.buffered_limit.value_or(http1::limits{}.max_body_bytes) - req.body.size())
+                if (chunk.size() > reader.buffered_limit().value_or(http1::limits{}.max_body_bytes) - req.body.size())
                 {
                     co_await writer.start({.status = 413, .body = {}}, 0);
                     co_return;
                 }
                 req.body += chunk;
             }
-            req.trailers = reader.trailers;
+            req.trailers = reader.trailers();
         }
         const bool http10 = req.version == "HTTP/1.0";
         bool committed = false;

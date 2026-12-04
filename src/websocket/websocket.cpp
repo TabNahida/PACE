@@ -1611,7 +1611,7 @@ task<void> connect_stream(
     }
 }
 
-http::streaming_handler accept_connect(
+http::handler accept_connect(
     connect_handler handle,
     std::vector<std::string> protocols,
     std::function<bool(const upgrade_request&)> authorize,
@@ -1650,7 +1650,7 @@ task<void> connect_http2(
     );
 }
 
-http::streaming_handler accept_http2(
+http::handler accept_http2(
     http2_handler handle,
     std::vector<std::string> protocols,
     std::function<bool(const upgrade_request&)> authorize,
@@ -1679,7 +1679,7 @@ task<void> connect_http3(
     );
 }
 
-http::streaming_handler accept_http3(
+http::handler accept_http3(
     http3_handler handle,
     std::vector<std::string> protocols,
     std::function<bool(const upgrade_request&)> authorize,

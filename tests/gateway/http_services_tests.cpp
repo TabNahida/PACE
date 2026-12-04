@@ -642,7 +642,8 @@ pace::task<void> proxy_test(
         const auto* stream = h::detail::select_stream(route, request);
         require(stream, "reverse proxy stream handler");
         const h::header_map trailers;
-        h::body_reader reader{[]() -> pace::task<std::string> { co_return std::string{}; }, trailers};
+        auto reader =
+            h::detail::body_access::reader([]() -> pace::task<std::string> { co_return std::string{}; }, trailers);
         unsigned writes = 0;
         auto start = [&](h::response reply, std::optional<std::size_t> size, bool buffered) -> pace::task<void>
         {
@@ -654,17 +655,15 @@ pace::task<void> proxy_test(
             );
             co_return;
         };
-        h::body_writer writer{
+        auto writer = h::detail::body_access::writer(
             h::buffered_response_start{start},
             [](std::string_view) -> pace::task<void>
             {
                 throw std::logic_error("buffered reply sent a separate body");
                 co_return;
             }
-        };
-        auto copy = writer;
-        auto moved = std::move(copy);
-        co_await (*stream)(std::move(request), reader, moved);
+        );
+        co_await (*stream)(std::move(request), reader, writer);
         require(writes == 1, "one buffered send");
     }
     // HEAD must preserve the upstream representation size without leaking body

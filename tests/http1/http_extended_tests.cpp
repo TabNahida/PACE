@@ -1987,7 +1987,7 @@ TEST_CASE("HTTP/1 streaming sends a body chunk before the request finishes and p
                         }
                         co_await out.write(bytes);
                     }
-                    co_await out.write(in.trailers.get("X-End"));
+                    co_await out.write(in.trailers().get("X-End"));
                 }
             );
             routes.get("/", [] { return pace::http::text("second"); });
@@ -2193,7 +2193,7 @@ TEST_CASE("HTTP streaming adapters retain a request passed by reference")
                     );
                     auto wrapped = pace::http::make_handler(std::move(handle));
                     require(
-                        wrapped.template target<pace::http::detail::streaming_route>() != nullptr,
+                        pace::http::detail::select_stream(wrapped, message("GET", target)) != nullptr,
                         "stream adapter was hidden"
                     );
                     streamed = wrapped(message("GET", target));

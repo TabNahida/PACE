@@ -346,7 +346,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                         require(chunk.size() <= window, "upstream client exceeded its flow-control window");
                         co_await out.write(chunk);
                     }
-                    received_trailers = in.trailers.get("upload-status") == "done";
+                    received_trailers = in.trailers().get("upload-status") == "done";
                     h::header_map status{{"grpc-status", "0"}};
                     co_await out.finish(std::move(status));
                 }
@@ -1144,7 +1144,7 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
                     {
                         co_await out.write(chunk);
                     }
-                    require(in.trailers.get("Upload-Status") == "done", "HTTP/3 upstream lost request trailers");
+                    require(in.trailers().get("Upload-Status") == "done", "HTTP/3 upstream lost request trailers");
                     h::header_map trailers{{"Reply-Status", "done"}};
                     co_await out.finish(std::move(trailers));
                 }

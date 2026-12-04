@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/http/datagram.hpp>
+#include <pace/http/router.hpp>
 #include <pace/http/url_calls.hpp>
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/blocking.hpp>

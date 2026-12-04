@@ -1612,7 +1612,7 @@ TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests
                     {
                         co_await writer.write(chunk);
                     }
-                    require(reader.trailers.get("x-check") == "end", "incoming request trailers");
+                    require(reader.trailers().get("x-check") == "end", "incoming request trailers");
                 }
             );
             co_await pace::with_task_group(

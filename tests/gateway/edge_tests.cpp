@@ -595,7 +595,7 @@ TEST_CASE("HTTP/2 duplex RPC returns trailers and bounds buffering with flow con
                         co_await out.write(chunk);
                     }
                     require(
-                        received == 16 * frame.size() && in.trailers.get("client-status") == "done",
+                        received == 16 * frame.size() && in.trailers().get("client-status") == "done",
                         "RPC upload not complete"
                     );
                     h::header_map trailers{{"grpc-status", "0"}};
@@ -1493,7 +1493,7 @@ TEST_CASE("HTTP/1 and HTTP/2 serve TLS over a CONNECT tunnel without TCP endpoin
                         if (h2)
                         {
                             auto duplex = relay_access::endpoint(secure);
-                            http2::connection inner(h::tunnel(duplex), "localhost", h::scheme::https);
+                            http2::connection inner(h::tunnel::borrow(duplex), "localhost", h::scheme::https);
                             require((co_await inner.request(get())).body == "intercepted", "inner HTTP/2 response");
                             co_await inner.close_gracefully();
                         }

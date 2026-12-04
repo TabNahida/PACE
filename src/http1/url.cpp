@@ -26,7 +26,6 @@ using http::request;
 using http::response;
 using http::response_head_handler;
 using http::streamed_response_handler;
-using http::streaming_handler;
 
 namespace
 {
