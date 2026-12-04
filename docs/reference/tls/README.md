@@ -46,7 +46,10 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   and applies to server, client and OCSP responder chains.
 - **OCSP.** Set `request_ocsp` to ask the server for a staple and validate it when received. With a pin
   or callback the server must send the leaf issuer with the chain if it staples a response. A revoked,
-  stale or unauthenticated staple fails the handshake. OCSP requires peer verification.
+  stale or unauthenticated staple fails the handshake. OCSP requires peer verification. Checking is soft-fail,
+  as in browsers: a server that sends no staple is accepted, and the TLS Feature (must-staple) certificate
+  extension is not enforced, so `request_ocsp` does not stop an attacker who holds a revoked certificate and its key
+  from omitting the staple.
 - **Identity.** `use_certificate_chain(config, chain, key)` installs a leaf-first PEM chain and matching
   unencrypted private key, both given as `std::filesystem::path`. An unreadable file reports `std::system_error`
   with the operating system's code; an empty path, invalid PEM blocks and mismatched keys throw

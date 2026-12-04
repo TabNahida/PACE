@@ -808,3 +808,17 @@ TEST_CASE("a server compresses each Certificate body once and reuses the result"
     CHECK(wire::certificate_compression_count() <= count + 1);
 }
 #endif
+
+TEST_CASE("request_ocsp is soft-fail: a server without a staple is accepted")
+{
+    for (const auto version : {protocol_version::tls13, protocol_version::tls12})
+    {
+        auto cc = client_config();
+        auto sc = server_config();
+        cc.request_ocsp = true;
+        cc.version = sc.version = version;
+        connected_pair pair(cc, sc);
+        CHECK(pair.client.connected());
+        CHECK(pair.client.peer_verified());
+    }
+}

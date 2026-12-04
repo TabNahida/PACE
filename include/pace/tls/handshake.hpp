@@ -118,6 +118,8 @@ struct config
     // Clients only. With a pin or verify_peer, accept an empty peer name, so that the pin or callback alone
     // authenticates the server. Otherwise an empty peer name throws std::invalid_argument, as under CA verification.
     bool allow_empty_peer_name = false;
+    // Ask the server for an OCSP staple and verify one that it sends. A missing staple is accepted (soft-fail, as
+    // browsers do); the TLS Feature (must-staple) certificate extension is not enforced.
     bool request_ocsp = false;
     std::vector<std::byte> ocsp_staple{};
     std::function<void(std::string_view)> key_log{};

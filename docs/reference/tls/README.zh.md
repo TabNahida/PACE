@@ -1,4 +1,4 @@
-<!-- source-hash: 9fa28f554e1c -->
+<!-- source-hash: 5062aca653b7 -->
 # TLS（`pace/tls.hpp`）
 
 [English](README.md) · [参考](../README.zh.md)
@@ -42,7 +42,9 @@ auto connection = co_await pace::tls::connect(endpoint, "api.example.com", {.tls
   EC 密钥至少为 224 位。签名强度要求豁免信任锚的自签名，适用于服务端、客户端和 OCSP 响应签名者的证书链。
 - **OCSP。** 设置 `request_ocsp` 后，客户端请求服务端附带 OCSP 响应，并在收到时验证。
   使用 pin 或回调验证时，服务端如附带响应，须在证书链中提供叶证书的签发者。
-  响应显示证书已吊销、响应已过期或响应认证失败时，握手失败。OCSP 要求启用对端验证。
+  响应显示证书已吊销、响应已过期或响应认证失败时，握手失败。OCSP 要求启用对端验证。检查与浏览器一样是软失败：
+  服务端不附带响应时仍接受握手，也不强制证书的 TLS Feature（must-staple）扩展，因此持有已吊销证书及其私钥的
+  攻击者只需省略响应，`request_ocsp` 无法阻止。
 - **身份凭据。** `use_certificate_chain(config, chain, key)` 加载叶证书在前的 PEM 证书链及匹配的未加密私钥，
   两者均以 `std::filesystem::path` 给出。文件不可读时抛出带有操作系统错误码的 `std::system_error`；路径为空、
   PEM 块无效或密钥不匹配时抛出 `std::invalid_argument`。加载失败时保留原有凭据。也可直接设置 `identity`，其中可以包含外部密钥签名回调。
