@@ -483,6 +483,29 @@ std::size_t qlog_trace::assign_tuple(const udp::endpoint& local, const udp::endp
     return it->second;
 }
 
+std::optional<std::size_t> qlog_trace::known_tuple(const udp::endpoint& local, const udp::endpoint& peer) const
+{
+    const auto it =
+        tuples_.find({{local.address, local.port, local.scope_id}, {peer.address, peer.port, peer.scope_id}});
+    return it == tuples_.end() ? std::nullopt : std::optional(it->second);
+}
+
+void qlog_trace::unauthenticated_drop(
+    kind level,
+    std::size_t size,
+    std::string_view trigger,
+    std::optional<std::size_t> tuple,
+    std::uint32_t path_id
+)
+{
+    if (!drop_budget_)
+    {
+        return;
+    }
+    --drop_budget_;
+    packet("packet_dropped", level, {}, size, {}, trigger, tuple, false, path_id);
+}
+
 void qlog_trace::multipath(std::uint32_t id, std::string_view state, std::optional<std::size_t> tuple)
 {
     object d;
@@ -580,6 +603,10 @@ void qlog_trace::packet(
     std::uint32_t path_id
 )
 {
+    if (name == "packet_received" && drop_budget_ < max_drop_budget)
+    {
+        ++drop_budget_;
+    }
     constexpr std::array types{"initial", "0RTT", "handshake", "retry", "1RTT", "version_negotiation", "unknown"};
     object data;
     object header;

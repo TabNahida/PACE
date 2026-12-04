@@ -546,15 +546,11 @@ void connection_state::receive(const wire::header& h, bytes packet, path_view ro
         {
             if (log)
             {
-                log->packet(
-                    "packet_dropped",
+                log->unauthenticated_drop(
                     h.type,
-                    {},
                     packet.size(),
-                    {},
                     reason,
-                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer),
-                    false,
+                    log->known_tuple(route.socket.local(route.socket.state.get()), route.peer),
                     route.path_id
                 );
             }
@@ -927,6 +923,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
         {
             if (log)
             {
+                // A replayed packet can come from any address: it assigns no tuple.
                 log->packet(
                     "packet_dropped",
                     level,
@@ -934,7 +931,7 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
                     packet_size,
                     {},
                     "duplicate",
-                    log->assign_tuple(route.socket.local(route.socket.state.get()), route.peer),
+                    log->known_tuple(route.socket.local(route.socket.state.get()), route.peer),
                     false,
                     route.path_id
                 );

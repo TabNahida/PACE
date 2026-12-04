@@ -1097,7 +1097,7 @@ void engine::receive(
             {
                 if (c->log)
                 {
-                    c->log->packet("packet_dropped", h.type, {}, packet.size(), {}, "rejected");
+                    c->log->unauthenticated_drop(h.type, packet.size(), "rejected", {});
                 }
             }
             return;

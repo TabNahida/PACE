@@ -4502,7 +4502,14 @@ struct short_header_peer
         const auto h = quic::wire::inspect(packet, test.owner->cid_length);
         try
         {
-            c.receive<false>(h, packet, c.route_for(0));
+            if (c.log)
+            {
+                c.receive<true>(h, packet, c.route_for(0));
+            }
+            else
+            {
+                c.receive<false>(h, packet, c.route_for(0));
+            }
         }
         catch (...)
         {
@@ -5065,5 +5072,46 @@ TEST_CASE("native stream ID gaps a peer leaves stay within its stream limit")
     CHECK(completed == initial - 1);
     CHECK(c.closed_streams[2].size() == completed);
     CHECK(c.local.max_uni == initial + completed);
+}
+
+TEST_CASE("native qlog neither assigns tuples to nor fully records unauthenticated packets")
+{
+    using namespace quic::detail;
+    // The trace outlives the connection, which writes its last record when destroyed.
+    std::vector<std::string> records;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    test.owner->config->log_destination = quic::trace::qlog(
+        [&](std::string_view) -> quic::trace::qlog::writer
+        { return [&](std::string_view record) { records.emplace_back(record); }; }
+    );
+    c.log = qlog_trace::start(c);
+    REQUIRE(c.log);
+    // Next-phase keys that the test has at hand instead of a TLS handshake.
+    c.next_rx.emplace(
+        quic::wire::protection::initial(c.version, buffer(8, std::byte{0x99}), true, pace::crypto::direction::decrypt)
+    );
+    const auto events = [&](std::string_view name)
+    { return std::ranges::count_if(records, [&](const auto& r) { return r.find(name) != std::string::npos; }); };
+    const auto tuples = events("tuple_assigned");
+    // Anyone who knows the CID can send undecryptable packets from as many addresses as it likes.
+    auto junk = quic::wire::prefix(kind::application, c.version, c.source, {});
+    junk.resize(junk.size() + 60, std::byte{0x5a});
+    const auto h = quic::wire::inspect(junk, test.owner->cid_length);
+    for (std::uint16_t port = 1; port <= 1000; ++port)
+    {
+        const pace::udp::endpoint spoofed{"192.0.2.9", port};
+        c.receive<true>(h, junk, {c.primary_port(), spoofed});
+        REQUIRE(c.open);
+    }
+    CHECK(events("tuple_assigned") == tuples);
+    CHECK(events("packet_dropped") == 64);
+    // Authenticated packets top the budget up again, one each.
+    peer.deliver(control({1}));
+    c.receive<true>(h, junk, {c.primary_port(), c.peer});
+    c.receive<true>(h, junk, {c.primary_port(), c.peer});
+    CHECK(events("packet_dropped") == 65);
 }
 } // namespace

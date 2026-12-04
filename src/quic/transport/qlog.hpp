@@ -28,6 +28,17 @@ public:
         std::uint32_t path_id = 0
     );
     std::size_t assign_tuple(const udp::endpoint& local, const udp::endpoint& peer);
+    std::optional<std::size_t> known_tuple(const udp::endpoint& local, const udp::endpoint& peer) const;
+    // Records a packet dropped before it was authenticated. Anyone who knows a CID can send those, from any address,
+    // so they assign no tuple, and their events draw on a budget of 64 that each packet received tops up by one:
+    // junk cannot outgrow the connection's own traffic in the trace.
+    void unauthenticated_drop(
+        wire::kind,
+        std::size_t size,
+        std::string_view trigger,
+        std::optional<std::size_t> tuple,
+        std::uint32_t path_id = 0
+    );
     void multipath(std::uint32_t id, std::string_view state, std::optional<std::size_t> tuple);
     void selection(
         std::uint32_t id,
@@ -72,6 +83,8 @@ private:
     std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
     using endpoint_key = std::tuple<std::string, std::uint16_t, std::uint32_t>;
     std::map<std::pair<endpoint_key, endpoint_key>, std::size_t> tuples_;
+    static constexpr unsigned max_drop_budget = 64;
+    unsigned drop_budget_ = max_drop_budget;
 
     struct path_history
     {
