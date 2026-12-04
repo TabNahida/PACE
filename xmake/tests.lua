@@ -23,7 +23,7 @@ local test_modules = {
     cross_context = "runtime", file_watch = "runtime", version = "runtime",
     proxy = "proxy", network = "net", udp = "net", direct_client = "net",
     crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
-    unified_client = "http", http_extended = "http1", http_services = "gateway",
+    unified_client = "http", http_extended = "http1", http_services = "gateway", http_app = "gateway",
     http2 = "http2", http3 = "http3", websocket = "websocket",
 }
 local function test_file(name)
@@ -51,6 +51,7 @@ if has_config("tests") then
     if has_config("http1") then
         table.insert(test_names, "http_extended")
         table.insert(test_names, "http_services")
+        table.insert(test_names, "http_app")
     end
     if has_config("websocket") then table.insert(test_names, "websocket") end
     if tls_enabled then

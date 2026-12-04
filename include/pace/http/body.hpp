@@ -311,6 +311,18 @@ private:
     {
     }
 
+    // `inner`'s operations with another start function.
+    body_writer(const body_writer& inner, start_function begin)
+        : start_(std::move(begin))
+        , write_(inner.write_)
+        , takeover_(inner.takeover_)
+        , finish_(inner.finish_)
+        , inform_(inner.inform_)
+        , datagrams_(inner.datagrams_)
+        , datagram_protocol_(inner.datagram_protocol_)
+    {
+    }
+
     start_function start_;
     write_function write_;
     takeover_function takeover_;
@@ -334,6 +346,15 @@ struct body_access
     [[nodiscard]] static body_writer writer(Arguments&&... arguments)
     {
         return body_writer(std::forward<Arguments>(arguments)...);
+    }
+
+    /// A writer with `inner`'s operations whose final response head goes through `start` (http::app adds fields).
+    [[nodiscard]] static body_writer with_start(
+        const body_writer& inner,
+        std::function<task<void>(response, std::optional<std::size_t>)> start
+    )
+    {
+        return {inner, std::move(start)};
     }
 };
 } // namespace detail

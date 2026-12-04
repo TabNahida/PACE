@@ -76,6 +76,8 @@ struct handler_access
     }
 
     static const handler_base* get(const handler& handle) noexcept;
+    /// A handler around `implementation` (http::app's site dispatch).
+    static handler make(std::shared_ptr<const handler_base> implementation) noexcept;
 };
 
 // Coroutines in public headers stay namespace-scope functions: GCC 16 cannot read a class-scope coroutine back
@@ -683,6 +685,13 @@ private:
 inline const handler_base* handler_access::get(const handler& handle) noexcept
 {
     return handle.impl_.get();
+}
+
+inline handler handler_access::make(std::shared_ptr<const handler_base> implementation) noexcept
+{
+    handler result;
+    result.impl_ = std::move(implementation);
+    return result;
 }
 
 inline unsigned route_authority_status(const handler& handle, const request& incoming)

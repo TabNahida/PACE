@@ -1,0 +1,888 @@
+#include <pace/pace.hpp>
+#include <pace/runtime/operation.hpp>
+#include <pace/runtime/task_group.hpp>
+#include "support/pace_test.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <iterator>
+#include <mutex>
+#include <set>
+#include <span>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace
+{
+using namespace std::chrono_literals;
+using namespace pace;
+using test::require;
+namespace g = pace::gateway;
+namespace h = pace::http;
+namespace h1 = pace::http1;
+
+h::request get(std::string host, std::string target = "/")
+{
+    h::request request{.method = "GET", .target = std::move(target)};
+    if (!host.empty())
+    {
+        request.headers.push_back({"Host", std::move(host)});
+    }
+    return request;
+}
+
+std::string header(const h::response& reply, std::string_view name)
+{
+    const auto* field = reply.headers.find(name);
+    return field != reply.headers.end() ? field->value : std::string{};
+}
+
+// Serves `app` on one context next to `client`, which receives the bound endpoints; then stops the app and waits for
+// its graceful stop.
+template <class Client>
+void with_server(h::app& app, Client client)
+{
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    co_await client(io, bound);
+                    app.stop();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
+// Runs `app.run(options)` on a thread until the guard is destroyed or the app stops by itself.
+class running_app
+{
+public:
+    running_app(h::app& app, h::run_options options)
+        : app_(app)
+    {
+        auto ready = std::make_shared<std::promise<std::vector<tcp::endpoint>>>();
+        auto bound = ready->get_future();
+        options.on_listening = [ready](std::span<const tcp::endpoint> endpoints)
+        { ready->set_value({endpoints.begin(), endpoints.end()}); };
+        thread_ = std::thread(
+            [this, options = std::move(options)]() mutable
+            {
+                try
+                {
+                    app_.run(std::move(options));
+                }
+                catch (...)
+                {
+                    failure_ = std::current_exception();
+                }
+            }
+        );
+        endpoints_ = bound.get();
+    }
+
+    running_app(const running_app&) = delete;
+    running_app& operator=(const running_app&) = delete;
+
+    ~running_app()
+    {
+        if (thread_.joinable())
+        {
+            app_.stop();
+            thread_.join();
+        }
+    }
+
+    [[nodiscard]] const std::vector<tcp::endpoint>& endpoints() const noexcept
+    {
+        return endpoints_;
+    }
+
+    // Waits for run() to return and rethrows what it threw.
+    void join()
+    {
+        thread_.join();
+        if (failure_)
+        {
+            std::rethrow_exception(failure_);
+        }
+    }
+
+private:
+    h::app& app_;
+    std::thread thread_;
+    std::vector<tcp::endpoint> endpoints_;
+    std::exception_ptr failure_;
+};
+
+void send_signal([[maybe_unused]] process_signal value)
+{
+#ifdef _WIN32
+    pace::deliver_signal(value);
+#else
+    // A real signal: PACE's handler turns it into a delivery for every subscribed signal_set.
+    require(std::raise(value == process_signal::hangup ? SIGHUP : SIGTERM) == 0, "raise a signal");
+#endif
+}
+
+task<bool> refused(tcp::endpoint endpoint)
+{
+    try
+    {
+        auto stream = co_await tcp::connect(endpoint);
+        co_return false;
+    }
+    catch (const std::system_error& error)
+    {
+        co_return error.code() == std::errc::connection_refused;
+    }
+}
+
+#ifdef PACE_HAS_TLS
+std::string file_text(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+std::vector<std::byte> leaf(std::string_view name)
+{
+    return crypto::certificates_from_pem(file_text(test::certificates() / (std::string(name) + ".pem"))).front();
+}
+
+tls::config client_config(std::vector<std::string> alpn)
+{
+    tls::config trust{.trust = std::make_shared<crypto::trust_store>(crypto::trust_roots::none)};
+    tls::load_verify_file(trust, test::certificates() / "ca.pem");
+    tls::load_verify_file(trust, test::certificates() / "sni-ca.pem");
+    trust.alpn = std::move(alpn);
+    return trust;
+}
+
+// The leaf certificate a TLS client sees on `endpoint` when it asks for `server_name`, without verifying it.
+task<std::vector<std::byte>> served_leaf(io_context& io, tcp::endpoint endpoint, std::string server_name)
+{
+    tls::config any{.insecure_skip_verify = true};
+    any.alpn = {"http/1.1"};
+    auto stream = co_await tls::connect(io, std::move(any), endpoint, std::move(server_name));
+    co_return stream.peer_certificates().front();
+}
+
+std::filesystem::path scratch_directory(std::string_view name)
+{
+    auto directory = std::filesystem::temp_directory_path()
+                     / ("pace-http-app-" + std::string(name) + "-"
+                        + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(directory);
+    return directory;
+}
+
+void copy_identity(std::string_view name, const std::filesystem::path& directory)
+{
+    const auto root = test::certificates();
+    std::filesystem::copy_file(
+        root / (std::string(name) + ".pem"),
+        directory / "chain.pem",
+        std::filesystem::copy_options::overwrite_existing
+    );
+    std::filesystem::copy_file(
+        root / (std::string(name) + "-key.pem"),
+        directory / "key.pem",
+        std::filesystem::copy_options::overwrite_existing
+    );
+}
+#endif
+} // namespace
+
+TEST_CASE("http::app serves HTTP/1.1 and h2c on a cleartext listener and selects sites by Host")
+{
+    h::app app;
+    app.get("/", [] { return h::text("default"); });
+    app.site({"a.example"}).get("/", [] { return h::text("a"); });
+    app.site({"*.b.example", "B2.Example."}).get("/", [] { return h::text("b"); });
+    app.listen({"127.0.0.1", 0});
+    require(app.site({"c.example"}).names() == std::vector<std::string>{"c.example"}, "normalized name");
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(bound[0]));
+            require((co_await client.request(get("a.example"))).body == "a", "exact host");
+            require((co_await client.request(get("A.EXAMPLE:8080"))).body == "a", "case and port ignored");
+            require((co_await client.request(get("x.y.b.example"))).body == "b", "wildcard host");
+            require((co_await client.request(get("b2.example"))).body == "b", "second host name");
+            require((co_await client.request(get("b.example"))).body == "default", "a wildcard needs a label");
+            require((co_await client.request(get("other.example"))).body == "default", "default site");
+            require((co_await client.request(get("c.example"))).status == 404, "a site without the route");
+            require((co_await client.request(get("a..example"))).status == 400, "invalid Host");
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(bound[0]), "a.example");
+            const auto reply = co_await h2c.request({.method = "GET", .target = "/"});
+            require(reply.body == "a" && reply.version == "HTTP/2", "h2c prior knowledge on the same port");
+            co_await h2c.close_gracefully();
+#endif
+        }
+    );
+}
+
+TEST_CASE("http::app redirects a cleartext listener to https")
+{
+    h::app app;
+    app.get("/", [] { return h::text("not served"); });
+    app.listen({"127.0.0.1", 0}, {.https_redirect = h::https_redirect_options{.port = 8443}});
+    app.listen({"127.0.0.1", 0}, {.https_redirect = h::https_redirect_options{}});
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection custom(co_await tcp::connect(bound[0]));
+            auto reply = co_await custom.request(get("A.Example:80", "/p?q=1"));
+            require(reply.status == 308, "permanent redirect");
+            require(header(reply, "Location") == "https://a.example:8443/p?q=1", "redirect to the HTTPS port");
+            h1::connection standard(co_await tcp::connect(bound[1]));
+            reply = co_await standard.request(get("[::1]:80", "/"));
+            require(header(reply, "Location") == "https://[::1]/", "443 is left out and IPv6 keeps brackets");
+            reply = co_await standard.request({.method = "POST", .target = "/form", .headers = {{"Host", "x"}}});
+            require(reply.status == 308 && header(reply, "Location") == "https://x/form", "308 for every method");
+        }
+    );
+}
+
+TEST_CASE("http::app mounts static files and proxies through a site")
+{
+    const auto directory =
+        std::filesystem::temp_directory_path()
+        / ("pace-http-app-static-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(directory);
+    std::ofstream(directory / "hello.txt") << "hello from disk";
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            tcp::listener origin(io, {"127.0.0.1", 0});
+            h::router upstream;
+            upstream.get("/x", [](h::request incoming) { return h::text("upstream " + incoming.target); });
+            h::app app;
+            app.site({"files.example"}).mount("/static", directory);
+            app.site({"api.example"}).proxy("/api", "http://127.0.0.1:" + std::to_string(origin.local_endpoint().port));
+            app.listen({"127.0.0.1", 0});
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(h1::serve(origin, upstream));
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    h1::connection client(co_await tcp::connect(bound[0]));
+                    auto reply = co_await client.request(get("files.example", "/static/hello.txt"));
+                    require(reply.status == 200 && reply.body == "hello from disk", "static mount on a site");
+                    reply = co_await client.request(get("api.example", "/api/x"));
+                    require(reply.status == 200 && reply.body == "upstream /x", "reverse proxy on a site");
+                    reply = co_await client.request(get("files.example", "/api/x"));
+                    require(reply.status == 404, "the proxy belongs to its site only");
+                    app.stop();
+                    co_await std::move(server);
+                    group.cancel();
+                }
+            );
+        }
+    );
+    std::filesystem::remove_all(directory);
+}
+
+TEST_CASE("http::app::stop drains: requests in flight finish and new connections are refused")
+{
+    h::app app;
+    int started = 0;
+    bool release = false;
+    app.get(
+        "/slow",
+        [&]() -> task<h::response>
+        {
+            ++started;
+            while (!release)
+            {
+                co_await pace::sleep_for(1ms);
+            }
+            co_return h::text("done");
+        }
+    );
+    app.get("/", [] { return h::text("fast"); });
+    app.listen({"127.0.0.1", 0});
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto server = group.spawn(app.serve(
+                        {.on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    h1::connection busy(co_await tcp::connect(bound[0]));
+                    auto first = group.spawn(busy.request(get("x", "/slow")));
+                    int expected = 1;
+#ifdef PACE_HAS_HTTP2
+                    http2::connection multiplexed(co_await tcp::connect(bound[0]), "x");
+                    auto second = group.spawn(multiplexed.request({.method = "GET", .target = "/slow"}));
+                    ++expected;
+#endif
+                    h1::connection idle(co_await tcp::connect(bound[0]));
+                    require((co_await idle.request(get("x"))).body == "fast", "keep-alive connection");
+                    while (started < expected)
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    app.stop();
+                    co_await io.sleep_for(20ms);
+                    require(co_await refused(bound[0]), "the listener closed");
+                    bool idle_closed = false;
+                    try
+                    {
+                        (void)co_await idle.request(get("x"));
+                    }
+                    catch (const std::exception&)
+                    {
+                        idle_closed = true;
+                    }
+                    require(idle_closed, "an idle HTTP/1 connection closes");
+                    release = true;
+                    const auto reply = co_await std::move(first);
+                    require(reply.body == "done" && reply.close, "the HTTP/1 request finished with Connection: close");
+#ifdef PACE_HAS_HTTP2
+                    require((co_await std::move(second)).body == "done", "the HTTP/2 stream finished after GOAWAY");
+#endif
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("http::app closes what is still busy when the drain timeout passes")
+{
+    h::app app;
+    bool started = false;
+    app.get(
+        "/",
+        [&]() -> task<h::response>
+        {
+            started = true;
+            co_await pace::sleep_for(1h);
+            co_return h::text("late");
+        }
+    );
+    app.listen({"127.0.0.1", 0});
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            std::vector<tcp::endpoint> bound;
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto server = group.spawn(app.serve(
+                        {.drain_timeout = 50ms,
+                         .on_listening = [&](std::span<const tcp::endpoint> endpoints)
+                         { bound.assign(endpoints.begin(), endpoints.end()); }}
+                    ));
+                    while (bound.empty())
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    h1::connection client(co_await tcp::connect(bound[0]));
+                    auto pending = group.spawn(
+                        [&]() -> task<bool>
+                        {
+                            try
+                            {
+                                (void)co_await client.request(get("x"));
+                                co_return false;
+                            }
+                            catch (const std::exception&)
+                            {
+                                co_return true;
+                            }
+                        }
+                    );
+                    while (!started)
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    const auto stopped = std::chrono::steady_clock::now();
+                    app.stop();
+                    co_await std::move(server);
+                    require(std::chrono::steady_clock::now() - stopped < 5s, "the drain was bounded");
+                    require(co_await std::move(pending), "the busy connection was closed");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("http::app::run stops gracefully on SIGTERM")
+{
+    h::app app;
+    std::atomic<bool> started = false, release = false;
+    app.get(
+        "/",
+        [&]() -> task<h::response>
+        {
+            started = true;
+            while (!release)
+            {
+                co_await pace::sleep_for(2ms);
+            }
+            co_return h::text("finished");
+        }
+    );
+    app.listen({"127.0.0.1", 0});
+    running_app server(app, {});
+    const auto endpoint = server.endpoints().front();
+    pace::run(
+        [&](io_context& io) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(endpoint));
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto pending = group.spawn(client.request(get("x")));
+                    while (!started)
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    send_signal(process_signal::terminate);
+                    co_await io.sleep_for(50ms);
+                    require(co_await refused(endpoint), "SIGTERM closed the listener");
+                    release = true;
+                    const auto reply = co_await std::move(pending);
+                    require(reply.body == "finished" && reply.close, "the request in flight finished");
+                }
+            );
+        }
+    );
+    server.join();
+}
+
+TEST_CASE("http::app::run serves on several workers and stop() ends it")
+{
+    h::app app;
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+    app.get(
+        "/",
+        [&]
+        {
+            const std::scoped_lock lock(mutex);
+            threads.insert(std::this_thread::get_id());
+            return h::text("ok");
+        }
+    );
+    app.listen({"127.0.0.1", 0});
+    {
+#ifdef _WIN32
+        constexpr std::size_t workers = 1; // No SO_REUSEPORT.
+#else
+        constexpr std::size_t workers = 3;
+#endif
+        running_app server(app, {.workers = workers});
+        pace::run(
+            [&](io_context&) -> task<void>
+            {
+                for (int i = 0; i < 24; ++i)
+                {
+                    h1::connection client(co_await tcp::connect(server.endpoints().front()));
+                    require((co_await client.request(get("x"))).body == "ok", "a worker answered");
+                }
+            }
+        );
+        app.stop();
+        server.join();
+    }
+    require(!threads.empty(), "workers served requests");
+    // A stop requested while nothing runs ends the next run once it has bound its listeners.
+    app.stop();
+    running_app again(app, {});
+    again.join();
+}
+
+TEST_CASE("http::app rejects misconfiguration before binding")
+{
+    const auto invalid = [](h::app& app, h::run_options options = {})
+    {
+        bool thrown = false;
+        try
+        {
+            app.run(std::move(options));
+        }
+        catch (const std::invalid_argument&)
+        {
+            thrown = true;
+        }
+        return thrown;
+    };
+    {
+        h::app app;
+        require(invalid(app), "no listener");
+        app.listen({"127.0.0.1", 0});
+        require(invalid(app, {.workers = 0}), "no worker");
+        require(invalid(app, {.drain_timeout = 0ms}), "drain timeout zero");
+    }
+    {
+        h::app app;
+        app.site({"a.example", "*.b.example"});
+        CHECK_THROWS_AS(app.site({"A.example."}), std::invalid_argument);
+        CHECK_THROWS_AS(app.site({"x.example", "*.B.example"}), std::invalid_argument);
+        CHECK_THROWS_AS(app.site({}), std::invalid_argument);
+        CHECK_THROWS_AS(app.site({"port.example:80"}), std::invalid_argument);
+        CHECK_THROWS_AS(app.site({"bad host"}), std::invalid_argument);
+        CHECK_THROWS_AS(app.site({"*.127.0.0.1"}), std::invalid_argument);
+        CHECK_THROWS_AS(app.site({"dup.example", "DUP.example"}), std::invalid_argument);
+    }
+    {
+        h::app app;
+        app.listen({"127.0.0.1", 0}, {.accept_timeout = 0ms});
+        require(invalid(app), "accept timeout zero");
+    }
+    {
+        h::app app;
+        app.listen({"127.0.0.1", 0}, {.http1 = {.header_timeout = 0ms}});
+        require(invalid(app), "HTTP/1 timeout zero");
+    }
+    {
+        h::app app;
+        app.listen({"127.0.0.1", 0}, {.https_redirect = h::https_redirect_options{.port = 0}});
+        require(invalid(app), "redirect port zero");
+    }
+#ifdef PACE_HAS_TLS
+    const auto root = test::certificates();
+    {
+        h::app app;
+        app.listen_tls({"127.0.0.1", 0});
+        require(invalid(app), "TLS listener without a certificate");
+    }
+    {
+        h::app app;
+        app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+        tls::config base;
+        base.alpn = {"h2"};
+        app.listen_tls({"127.0.0.1", 0}, {.tls = base});
+        require(invalid(app), "the app owns ALPN");
+    }
+    {
+        h::app app;
+        app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+        tls::config base;
+        base.unknown_sni = tls::sni_policy::reject;
+        app.listen_tls({"127.0.0.1", 0}, {.tls = base});
+        require(invalid(app), "the app owns SNI selection");
+    }
+    {
+        h::app app;
+        CHECK_THROWS_AS(app.certificate(nullptr), std::invalid_argument);
+        app.certificate(root / "missing.pem", root / "missing-key.pem");
+        app.listen_tls({"127.0.0.1", 0});
+        bool missing = false;
+        try
+        {
+            app.run();
+        }
+        catch (const std::system_error& error)
+        {
+            missing = error.code() == std::errc::no_such_file_or_directory;
+        }
+        require(missing, "an unreadable certificate file fails before binding");
+    }
+#ifdef PACE_HAS_HTTP3
+    {
+        h::app app;
+        app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+        app.listen_tls(
+            {"127.0.0.1", 0},
+            {.http3 = h::http3_listen_options{.alt_svc_max_age = std::chrono::seconds(-1)}}
+        );
+        require(invalid(app), "negative Alt-Svc max age");
+    }
+#endif
+#endif
+    {
+        h::app app;
+        app.listen({"127.0.0.1", 0});
+        bool nested = false;
+        pace::run(
+            [&](io_context&) -> task<void>
+            {
+                try
+                {
+                    app.run();
+                }
+                catch (const std::logic_error&)
+                {
+                    nested = true;
+                }
+                co_return;
+            }
+        );
+        require(nested, "run inside a running context");
+    }
+}
+
+#ifdef PACE_HAS_TLS
+TEST_CASE("http::app selects certificates by SNI, negotiates ALPN and answers 421 to a misdirected Host")
+{
+    const auto root = test::certificates();
+    h::app app;
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    app.get("/", [] { return h::text("default"); });
+    app.site({"a.example"})
+        .certificate(root / "a.example.pem", root / "a.example-key.pem")
+        .get("/", [] { return h::text("a"); });
+    app.site({"b.example"})
+        .certificate(root / "b.example.pem", root / "b.example-key.pem")
+        .get("/", [] { return h::text("b"); });
+    // Served with the default certificate.
+    app.site({"localhost"}).get("/", [] { return h::text("localhost"); });
+    // Its own certificate does not cover the address, but the default certificate does: connection reuse.
+    app.site({"127.0.0.1"})
+        .certificate(root / "b.example.pem", root / "b.example-key.pem")
+        .get("/", [] { return h::text("address"); });
+    app.listen_tls({"127.0.0.1", 0});
+    with_server(
+        app,
+        [&](io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            auto first = co_await tls::connect(io, client_config({"http/1.1"}), bound[0], "a.example");
+            require(first.peer_certificates().front() == leaf("a.example"), "SNI a.example chose its certificate");
+            require(first.selected_protocol() == "http/1.1", "ALPN http/1.1");
+            h1::secure_connection a(std::move(first));
+            require((co_await a.request(get("a.example"))).body == "a", "site by Host");
+            // HTTP/1 closes the connection after a 421: the client retries on a new one.
+            const auto misdirected = [&](std::string sni, std::string host) -> task<unsigned>
+            {
+                h1::secure_connection client(co_await tls::connect(io, client_config({"http/1.1"}), bound[0], sni));
+                co_return (co_await client.request(get(std::move(host)))).status;
+            };
+            require(co_await misdirected("a.example", "b.example") == 421, "a's certificate does not cover b");
+            require(co_await misdirected("a.example", "unknown.example") == 421, "nor the default site");
+            require(co_await misdirected("127.0.0.1", "a.example") == 421, "the default certificate does not cover a");
+
+#ifdef PACE_HAS_HTTP2
+            auto second = co_await tls::connect(io, client_config({"h2", "http/1.1"}), bound[0], "b.example");
+            require(second.peer_certificates().front() == leaf("b.example"), "SNI b.example chose its certificate");
+            require(second.selected_protocol() == "h2", "ALPN h2");
+            http2::connection b(std::move(second), "b.example");
+            const auto reply = co_await b.request({.method = "GET", .target = "/"});
+            require(reply.body == "b" && reply.version == "HTTP/2", "HTTP/2 over TLS");
+            co_await b.close_gracefully();
+#endif
+
+            auto third = co_await tls::connect(io, client_config({"http/1.1"}), bound[0], "127.0.0.1");
+            require(third.peer_certificates().front() == leaf("localhost"), "no SNI: the default certificate");
+            h1::secure_connection plain(std::move(third));
+            require((co_await plain.request(get("localhost"))).body == "localhost", "a site without a certificate");
+            require((co_await plain.request(get("127.0.0.1"))).body == "address", "a covered site");
+            require((co_await plain.request(get("other.example"))).body == "default", "default site fallback");
+
+            auto unknown_sni = client_config({"http/1.1"});
+            unknown_sni.server_name = "unknown.example";
+            auto fourth = co_await tls::connect(io, std::move(unknown_sni), bound[0], "localhost");
+            require(fourth.peer_certificates().front() == leaf("localhost"), "unknown SNI: the default certificate");
+        }
+    );
+}
+
+TEST_CASE("http::app reloads certificates on SIGHUP and on request, keeping them when a reload fails")
+{
+    const auto directory = scratch_directory("reload");
+    copy_identity("localhost", directory);
+    h::app app;
+    app.certificate(directory / "chain.pem", directory / "key.pem");
+    app.get("/", [] { return h::text("ok"); });
+    h::tls_listen_options options;
+#ifdef PACE_HAS_HTTP3
+    options.http3 = h::http3_listen_options{};
+#endif
+    app.listen_tls({"127.0.0.1", 0}, std::move(options));
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::exception_ptr> reloads;
+    const auto next_reload = [&]
+    {
+        std::unique_lock lock(mutex);
+        const auto seen = reloads.size();
+        send_signal(process_signal::hangup);
+        require(changed.wait_for(lock, 10s, [&] { return reloads.size() > seen; }), "SIGHUP reloaded");
+        return reloads.back();
+    };
+    running_app server(
+        app,
+        {.on_reload = [&](std::exception_ptr error)
+         {
+             const std::scoped_lock lock(mutex);
+             reloads.push_back(std::move(error));
+             changed.notify_all();
+         }}
+    );
+    const auto endpoint = server.endpoints().front();
+    const auto seen = [&]
+    {
+        std::vector<std::byte> tcp_leaf;
+        pace::run([&](io_context& io) -> task<void> { tcp_leaf = co_await served_leaf(io, endpoint, "localhost"); });
+#ifdef PACE_HAS_HTTP3
+        std::vector<std::byte> quic_leaf;
+        pace::run(
+            [&](io_context& io) -> task<void>
+            {
+                tls::config any{.insecure_skip_verify = true};
+                any.alpn = {"h3"};
+                auto connection =
+                    co_await quic::connect(io, std::move(any), udp::endpoint{"127.0.0.1", endpoint.port}, "localhost");
+                quic_leaf = connection.peer_certificates().front();
+                connection.close();
+            }
+        );
+        require(tcp_leaf == quic_leaf, "TCP and QUIC serve the same certificate");
+#endif
+        return tcp_leaf;
+    };
+    require(seen() == leaf("localhost"), "initial certificate");
+
+    copy_identity("a.example", directory);
+    require(!next_reload(), "SIGHUP reload succeeded");
+    require(seen() == leaf("a.example"), "SIGHUP installed the new certificate");
+
+    std::ofstream(directory / "chain.pem", std::ios::trunc) << "not a certificate";
+    CHECK_THROWS_AS(app.reload_certificates(), std::invalid_argument);
+    require(seen() == leaf("a.example"), "a failed explicit reload kept the certificate");
+    require(next_reload() != nullptr, "a failed SIGHUP reload is reported");
+    require(seen() == leaf("a.example"), "a failed SIGHUP reload kept the certificate");
+
+    copy_identity("localhost", directory);
+    app.reload_certificates();
+    require(seen() == leaf("localhost"), "an explicit reload installed the certificate");
+    app.stop();
+    server.join();
+    std::filesystem::remove_all(directory);
+}
+#endif
+
+#ifdef PACE_HAS_HTTP3
+TEST_CASE("http::app serves HTTP/3 on a TLS listener's port and advertises it with Alt-Svc")
+{
+    const auto root = test::certificates();
+    h::app app;
+    app.certificate(root / "localhost.pem", root / "localhost-key.pem");
+    app.get("/", [] { return h::text("hello"); });
+    app.get(
+        "/stream",
+        [](h::request, h::body_reader&, h::body_writer& out) -> task<void>
+        {
+            co_await out.start({.status = 200}, 6);
+            co_await out.write("stream");
+        }
+    );
+    app.get(
+        "/own",
+        []
+        {
+            h::response reply = h::text("own");
+            reply.headers.push_back({"Alt-Svc", "clear"});
+            return reply;
+        }
+    );
+    bool started = false, release = false;
+    app.get(
+        "/slow",
+        [&]() -> task<h::response>
+        {
+            started = true;
+            while (!release)
+            {
+                co_await pace::sleep_for(1ms);
+            }
+            co_return h::text("drained");
+        }
+    );
+    app.listen_tls({"127.0.0.1", 0}, {.http3 = h::http3_listen_options{}});
+    with_server(
+        app,
+        [&](io_context& io, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            const auto expected = "h3=\":" + std::to_string(bound[0].port) + "\"; ma=86400";
+            h1::secure_connection one(co_await tls::connect(io, client_config({"http/1.1"}), bound[0], "localhost"));
+            auto reply = co_await one.request(get("localhost"));
+            require(reply.body == "hello" && header(reply, "Alt-Svc") == expected, "Alt-Svc on HTTP/1");
+            reply = co_await one.request(get("localhost", "/stream"));
+            require(reply.body == "stream" && header(reply, "Alt-Svc") == expected, "Alt-Svc on a streamed response");
+            reply = co_await one.request(get("localhost", "/own"));
+            require(header(reply, "Alt-Svc") == "clear", "a handler's own Alt-Svc wins");
+#ifdef PACE_HAS_HTTP2
+            http2::connection two(co_await tls::connect(io, client_config({"h2"}), bound[0], "localhost"), "localhost");
+            reply = co_await two.request({.method = "GET", .target = "/"});
+            require(reply.version == "HTTP/2" && header(reply, "Alt-Svc") == expected, "Alt-Svc on HTTP/2");
+            co_await two.close_gracefully();
+#endif
+            auto connection = co_await quic::connect(
+                io,
+                client_config({"h3"}),
+                udp::endpoint{"127.0.0.1", bound[0].port},
+                "localhost"
+            );
+            reply = co_await http3::async_get(std::move(connection), "localhost", "/");
+            require(reply.body == "hello" && reply.version == "HTTP/3", "HTTP/3 on the TLS port number");
+            require(header(reply, "Alt-Svc").empty(), "no Alt-Svc over HTTP/3");
+
+            // A graceful stop sends GOAWAY and lets the HTTP/3 request in flight finish.
+            auto busy = co_await quic::connect(
+                io,
+                client_config({"h3"}),
+                udp::endpoint{"127.0.0.1", bound[0].port},
+                "localhost"
+            );
+            co_await with_task_group(
+                [&](task_group& group) -> task<void>
+                {
+                    auto pending = group.spawn(http3::async_get(std::move(busy), "localhost", "/slow"));
+                    while (!started)
+                    {
+                        co_await io.sleep_for(1ms);
+                    }
+                    app.stop();
+                    co_await io.sleep_for(20ms);
+                    require(co_await refused(bound[0]), "the TCP listener closed");
+                    release = true;
+                    require((co_await std::move(pending)).body == "drained", "the HTTP/3 request finished");
+                }
+            );
+        }
+    );
+}
+#endif

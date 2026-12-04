@@ -8,9 +8,9 @@ namespace pace::http
 {
 struct parsed_authority
 {
-    std::string name;
-    std::optional<std::uint16_t> port;
-    bool numeric;
+    std::string name{};
+    std::optional<std::uint16_t> port{};
+    bool numeric = false;
 };
 
 parsed_authority parse_authority(std::string_view value);

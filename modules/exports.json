@@ -631,6 +631,38 @@
         {
           "name": "pace::gateway::static_files_options",
           "requires": null
+        },
+        {
+          "name": "pace::http::app",
+          "requires": null
+        },
+        {
+          "name": "pace::http::http3_listen_options",
+          "requires": "PACE_HAS_HTTP3"
+        },
+        {
+          "name": "pace::http::https_redirect_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::listen_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::run_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::serve_options",
+          "requires": null
+        },
+        {
+          "name": "pace::http::site",
+          "requires": null
+        },
+        {
+          "name": "pace::http::tls_listen_options",
+          "requires": "PACE_HAS_TLS"
         }
       ]
     },

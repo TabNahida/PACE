@@ -43,3 +43,35 @@ using ::pace::gateway::static_files;
 using ::pace::gateway::static_files_options;
 } // namespace pace::gateway
 #endif
+
+#if defined(PACE_HAS_HTTP1)
+export namespace pace::http
+{
+using ::pace::http::app;
+} // namespace pace::http
+#endif
+
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_HTTP3)
+export namespace pace::http
+{
+using ::pace::http::http3_listen_options;
+} // namespace pace::http
+#endif
+
+#if defined(PACE_HAS_HTTP1)
+export namespace pace::http
+{
+using ::pace::http::https_redirect_options;
+using ::pace::http::listen_options;
+using ::pace::http::run_options;
+using ::pace::http::serve_options;
+using ::pace::http::site;
+} // namespace pace::http
+#endif
+
+#if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
+export namespace pace::http
+{
+using ::pace::http::tls_listen_options;
+} // namespace pace::http
+#endif

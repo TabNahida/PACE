@@ -2,7 +2,9 @@
 #include <chrono>
 #include <concepts>
 #include <coroutine>
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -69,6 +71,21 @@ int main()
             pace::http1::app app;
             app.get("/", [] { return pace::http::text("module"); });
             pace::http1::connection http(std::move(client));
+            // pace.gateway exports the multi-protocol app; serve() validates before it returns a task.
+            pace::http::app server;
+            server.site({"module.example"}).get("/", [] { return pace::http::text("site"); });
+            server.listen({"127.0.0.1", 0}, {.https_redirect = pace::http::https_redirect_options{.port = 8443}});
+            static_assert(std::is_same_v<decltype(server.serve()), pace::task<void>>);
+            static_assert(std::is_same_v<decltype(pace::http::run_options{}.workers), std::size_t>);
+#ifdef PACE_HAS_TLS
+            static_assert(std::is_same_v<decltype(pace::http::tls_listen_options{}.tls), pace::tls::config>);
+#endif
+#ifdef PACE_HAS_HTTP3
+            static_assert(std::is_same_v<
+                          decltype(pace::http::http3_listen_options{}.alt_svc_max_age),
+                          std::optional<std::chrono::seconds>>);
+#endif
+            server.stop();
 #endif
 #ifdef PACE_HAS_WEBSOCKET
             static_assert(pace::byte_stream<pace::websocket::message_stream<pace::tcp::stream>>);
