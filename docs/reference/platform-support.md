@@ -130,9 +130,11 @@ declarations are on the [`io_context`](runtime/io-context.md) page. The platform
 - On Windows, PACE initializes Winsock (`WSAStartup` 2.2, once per process) before it creates its first socket or
   poller; applications do not call `WSAStartup` for PACE. PACE creates overlapped, non-inheritable sockets.
 - On Windows, `<pace/runtime/platform.hpp>` includes `<winsock2.h>` and `<ws2tcpip.h>` and defines `NOMINMAX` and
-  `WIN32_LEAN_AND_MEAN` if they are not defined yet. The `pace_runtime` target also defines `_WIN32_WINNT=0x0A00`
-  (Windows 10) and links `ws2_32` and `bcrypt` for its dependents. In your own platform code, include Winsock
-  headers before any header that pulls in the legacy `<winsock.h>`.
+  `WIN32_LEAN_AND_MEAN` if they are not defined yet, and leaves them defined; this stays so for every 1.x release.
+  The `pace_runtime` target and the `pace` package define both, and `_WIN32_WINNT=0x0A00` (Windows 10), for their
+  dependents, and link `ws2_32` and `bcrypt`. A translation unit that includes `<windows.h>` before any PACE header
+  must define `NOMINMAX` first, because PACE's headers call `std::min`, `std::max` and `numeric_limits::max`. In
+  your own platform code, include Winsock headers before any header that pulls in the legacy `<winsock.h>`.
 
 ## See also
 

@@ -10,7 +10,9 @@ global context or a macro DSL. This page explains the choices behind the short c
 
 ## Direct calls and their coroutine forms
 
-Every client operation has a blocking form and a coroutine form with the same name and an `async_` prefix:
+A one-shot client call (one that talks to a peer and returns owned data: a response, a datagram, a list of
+addresses) has a blocking form named after the operation and a coroutine form with the same name and an `async_`
+prefix:
 
 | Blocking, on a plain thread | Coroutine, inside a context | Module |
 |---|---|---|
@@ -25,6 +27,19 @@ by default, because a blocking call without a deadline can hang a thread that ha
 `std::logic_error` when called on a thread that is already running a PACE context: blocking there would stall
 every coroutine on that reactor, so the coroutine form is the only correct choice. The coroutine forms take
 no implicit deadline; they inherit cancellation and deadlines from the operation boundary they run in.
+
+The prefix marks exactly that pairing. A free one-shot call is named `async_<name>` even while it has no blocking
+twin, so that a blocking `<name>` can be added later without a rename. Three kinds of call carry no prefix and never
+get a blocking twin with the same name:
+
+- member functions of objects bound to a context: streams, listeners, connections, clients and resolvers
+  (`stream.read_some`, `connection.request`, `client.get`);
+- free functions that return such an object rather than data, which is useless outside a running context
+  (`tcp::connect`, `tls::connect`, `udp::open`);
+- runtime waits and scopes (`sleep_for`, `yield`, `wait_for_signal`, `with_deadline`, `with_task_group`, `on`).
+
+Whether a call blocks is therefore visible in its name: an unprefixed free function that returns data blocks, and
+everything that returns a `task` is either `async_` or one of the three kinds above.
 
 The URL calls own their arguments, parse the URL lazily and choose DNS and TLS according to the build: a hostname
 needs `dns = true` and `https` needs `tls = true`, numeric `http` URLs work with the default package. They keep the
@@ -84,3 +99,83 @@ explicit API. The tutorials teach both forms step by step, including their lifet
 [learning path](../tutorial/README.md).
 
 For streaming work, the router selects the handler after decoding the head. A `body_reader` exposes transport flow control to the application and a `body_writer` can start the response while input is arriving. Repeated client calls on one context can share connections by origin. [Router](../reference/http/router.md) · [Client](../reference/http/clients.md)
+
+## Names
+
+PACE spells names like the standard library: `lower_case` everywhere, template parameters in `CamelCase`. Each
+protocol has its own namespace (`pace::tcp`, `pace::tls`, `pace::http2`, …) and `pace::` itself holds the runtime and
+the names every module shares. Beyond that:
+
+- **Endpoints and roles.** A connected object reports `local_endpoint()` and `remote_endpoint()`. Which end of a
+  protocol an object plays is its `role` (`role::client`, `role::server`).
+- **Configuration.** A struct that configures behaviour is `*_options`. `limits` is only for pure receive bounds,
+  the sizes and counts a peer can push against. `tls::config` keeps its name.
+- **Cancellation.** The spelling is "cancel", "cancelled", "cancellation", in identifiers and in prose; only the
+  standard library's `std::errc::operation_canceled` differs. A `cancellation_source` is cancelled with
+  `request_cancellation()` (or `request_timeout()`) and hands out tokens with `token()`; a `cancellation_token`
+  answers `can_be_cancelled()`, `cancelled()`, `error()` and `expires()` and has `throw_if_cancelled()`; a
+  `cancellation_registration` or `io_context::on_cancel` subscribes to one. Objects with pending work have a
+  `cancel()` member.
+- **Enum text.** An enum that has a textual form has `std::string_view to_string(E) noexcept` in its own namespace,
+  found by argument-dependent lookup: `to_string(io.backend())`.
+- **Argument order.** A boundary helper takes what the boundary adds first and the work last:
+  `with_options(options, work)`, `with_deadline(when, work)`, `with_cancellation(token, work)`,
+  `with_task_group(options, factory)`, `on(context, factory)`. A call that does the work itself takes its options
+  last, with a default: `blocking_call(factory, options)`, `tcp::exchange(peer, request, size, options)`.
+
+## Options, durations and sizes
+
+Options are aggregates with public fields, set with designated initializers (`{.timeout = 5s}`); there are no setter
+classes. Their fields are grouped by purpose and keep their relative order, so designated initializers keep
+compiling; positional initialization is not supported, because later 1.x releases may add fields anywhere.
+
+An options struct never holds a reference. Large configuration that an operation only borrows (`tls::config`,
+`proxy::chain`, `quic::transport_options`) is a `const T*` field: null selects the documented default, and the
+object must outlive the operation. Long-lived objects such as pools, listeners and servers copy or own what they keep.
+
+Durations are `std::chrono` types, and their names carry no unit suffix (`timeout`, not `timeout_ms`). "No limit" or
+"disabled" is an empty `std::optional<duration>`; zero or a negative duration never means unlimited, and a duration
+that must be positive is rejected with `std::invalid_argument`. Sizes and counts are `std::size_t` with finite
+defaults, and 0 never means unlimited either.
+
+Coroutine forms take no implicit deadline and no defaulted timeout parameter: the enclosing boundary
+(`with_deadline`, `with_options`) bounds them, or an explicit optional field when a protocol needs a handshake
+timeout of its own. Blocking calls take `blocking_options` with a 30-second budget, including
+`channel::blocking_send`. Servers are the exception in the other direction: their request, idle and tunnel limits
+default to finite values, because they are a policy against peers rather than a deadline on the caller.
+
+## Awaiters and `[[nodiscard]]`
+
+A function that returns an awaiter (`sleep_for`, `yield`, `wait_readable`, `channel::send`, `signal_set::wait`, …)
+returns an opaque type: the only supported use is to `co_await` the returned object at once, on the context it
+belongs to. Its members, constructors and layout are not part of the API, and neither are the members of promise
+types. Tasks and join handles are consumed by awaiting them, so only an rvalue can be awaited:
+`co_await std::move(work)`.
+
+`[[nodiscard]]` marks awaiter types, `task`, handles (`join_handle`, `timer_handle`, …), results and error codes,
+factory functions, verification results and non-void `const` accessors. Forgetting `co_await` or ignoring a status
+therefore warns. Write `(void)` to discard one on purpose, for example a `join_handle` whose child the group joins
+anyway, or a `try_send` status under `overflow_policy::drop_oldest`.
+
+## Compatibility
+
+From 1.0.0, PACE follows semantic versioning for its **source API**: a program that compiles against a 1.x release
+and uses only the public API compiles, with the same meaning, against every later 1.x release. Breaking changes wait
+for 2.0; a name that will go is marked `[[deprecated]]` first.
+
+There is **no ABI promise**. Class layouts, inline functions and symbols may change in any release, and the static
+libraries and packages are built per release: rebuild the application with the PACE version it links.
+
+The public API is what the named modules export (`import pace.<module>;`, generated from
+[`modules/exports.json`](https://github.com/TabNahida/PACE/blob/main/modules/exports.json)), with the documented
+members of those types. A header must declare more than that, and these names are not public even though a
+`#include` sees them:
+
+- anything in a `detail` namespace (`pace::detail`, `pace::crypto::detail`, …);
+- `*_access` structs and anything documented as implementation support;
+- the members of awaiter and promise types;
+- which other headers a PACE header includes.
+
+Using them is unsupported, and they change without notice. As in the standard library, a minor release may add
+overloads, default arguments, members, enumerators and options fields. Code that takes the address of a PACE
+function, declares PACE names itself, or initializes options positionally can need a change when that happens.

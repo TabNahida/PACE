@@ -1,4 +1,4 @@
-<!-- source-hash: 574246a72902 -->
+<!-- source-hash: 28b38f71b543 -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -14,20 +14,24 @@ PACE 默认用异常报告失败。等待一个任务时，会重新抛出该任
 
 ## 类型
 
+失败由谁造成，决定了它如何报告。由对端或网络造成的失败是 `std::system_error`；调用程序自身的错误是
+`std::logic_error` 或它的某个标准子类。
+
 | 异常 | 含义 | 常见原因 |
 |:--|:--|:--|
-| `std::system_error` | 操作在运行时失败 | 操作系统报告的套接字错误（`connection_reset`、`broken_pipe` 等）；取消；截止时间到期；TLS 握手或证书验证失败；DNS 查询失败 |
+| `std::system_error` | 操作在运行时失败，原因在于网络、对端或运行环境 | 操作系统报告的套接字错误（`connection_reset`、`broken_pipe` 等）；取消；截止时间到期；格式错误的消息、违反协议或对端超出限制；TLS 握手或证书验证失败；DNS 查询失败 |
+| `pace::http::protocol_error`、`pace::websocket::protocol_error` 等 | 对端违反了协议；派生自 `std::system_error`，因此像它一样被捕获和映射 | 格式错误或被截断的 HTTP 响应；非法的 WebSocket 帧（`close_code()` 返回发给对端的关闭码） |
 | `std::invalid_argument` | 参数格式不正确 | 无法解析的地址、端点或 URL；非法的头部名称或值；超出范围的限制值或选项 |
-| `std::logic_error` | 对象当前的状态不允许这次调用 | 从上下文以外的线程发起操作；在只允许一个操作的地方发起第二个并发操作；握手之前就使用流；在正在运行的上下文中调用阻塞式客户端；嵌套调用 `pace::run` |
-| `std::length_error` | 超出了配置的限制 | 消息体、头部块或流的数量超过对应的 `limits` 值 |
-| `std::overflow_error` | 长度计算会溢出 | 长度接近 `std::size_t` 的上限 |
-| `pace::http::protocol_error` | HTTP 对端违反了协议 | 客户端收到格式错误或被截断的响应；连接随之关闭 |
-| `pace::websocket::protocol_error` | WebSocket 对端违反了协议 | `close_code()` 返回发给对端的关闭码 |
-| `std::runtime_error` | 协议实现内部的其他失败 | HTTP/2 会话错误，例如对端发送 `GOAWAY` 或重置流 |
+| `std::out_of_range` | 下标越界 | `index >= size()` 时调用 `runtime::context(index)` |
+| `std::logic_error` | 对象当前的状态不允许这次调用，或调用顺序不对 | 从上下文以外的线程发起操作；在只允许一个操作的地方发起第二个并发操作；握手之前就使用流；在正在运行的上下文中调用阻塞式客户端；嵌套调用 `pace::run` |
+| `std::overflow_error` | 一个不得回绕的计数器已经耗尽 | HPKE 上下文的序列号；内部的 64 位标识（实际上不会发生） |
 | `std::bad_alloc` | 内存分配失败 | 任何会分配内存的操作都可能抛出 |
 
-`std::logic_error` 和 `std::invalid_argument` 说明程序本身有错：应当修正调用，而不是重试。`std::system_error`
-和协议错误描述的是网络和对端的情况，在正确的程序里也会出现。
+`std::logic_error` 这一族说明程序本身有错：应当修正调用，而不是重试。PACE 从不用它们报告对端发来的任何内容。
+来自对端的输入，无论错在哪里，都报告为 `std::system_error`，其错误码与 `std::errc::protocol_error` 相等，或与
+更具体的 `std::errc` 值相等，例如对端超出大小限制时的 `message_size`。对于对端输入，PACE 不会抛出
+`std::length_error`、`std::runtime_error` 或文档未列出的类型。`std::system_error` 和协议错误描述的是网络和对端的
+情况，在正确的程序里也会出现。
 
 ## 以结果值返回错误
 
@@ -56,9 +60,9 @@ if (!read) {
 同方向重复发起 TCP 读、写、接受，或 UDP 发送、接收，会得到 `operation_in_progress`。
 
 已有任务（包括 TLS、QUIC 操作）可通过 `co_await pace::as_result(task)` 适配，底层任务的运行时失败会转换为结果。
-`task<result<T>>` 保留 `std::system_error` 的错误码和类别。无效参数映射为 `invalid_argument`，长度错误映射为
-`message_size`，任务体内的内存分配失败映射为 `not_enough_memory`，其他 `std::runtime_error`（例如 HTTP、WebSocket
-协议错误）映射为 `io_error`。其余 `std::logic_error`（对象当前状态不允许的调用）以及上述类型之外的异常，都会在
+`task<result<T>>` 保留 `std::system_error` 的错误码和类别，PACE 报告的所有对端错误和协议错误都属于这种情况。
+无效参数映射为 `invalid_argument`，任务体内的内存分配失败映射为 `not_enough_memory`；对于来自 PACE 之外代码的异常，
+`std::length_error` 映射为 `message_size`，其他 `std::runtime_error` 映射为 `io_error`。其余 `std::logic_error`（对象当前状态不允许的调用）以及上述类型之外的异常，都会在
 `co_await` 处重新抛出：误用不会被报告成网络故障。求值参数及创建任务时遵循 C++ 常规的分配和异常规则。
 
 ## 错误码
@@ -70,13 +74,15 @@ if (!read) {
 | `std::errc::operation_canceled` | 操作挂起期间，上下文被停止、取消令牌被触发，或套接字被关闭 |
 | `std::errc::timed_out` | 截止时间到期：`blocking_options` 的截止时间、作用域的截止时间、HTTP 截止时间，或整个 DNS 查询的时限 |
 | `std::errc::bad_file_descriptor` | 套接字或流已经关闭 |
-| `std::errc::protocol_error` | TLS 握手、证书验证或记录层失败；消息中包含 OpenSSL 给出的原因 |
+| `std::errc::protocol_error` | 对端违反了协议：格式错误或被截断的输入、非法的帧或记录、TLS 握手、证书验证或记录层失败；消息中写明原因 |
 | `std::errc::not_supported`、`operation_not_supported`、`address_family_not_supported` | 平台或当前构建不具备该功能，例如操作系统不提供的选项 |
-| `std::errc::message_size`、`no_buffer_space` | 数据报放不下，或操作系统无法将其排队 |
+| `std::errc::message_size` | 对端的消息超出了配置的限制，或数据报放不下 |
+| `std::errc::no_buffer_space` | 操作系统无法将数据报排队 |
 | 其他任何值 | 直接来自操作系统（`std::system_category()` 或 `std::generic_category()`） |
 
 DNS 失败在 `pace::dns::error_category()` 中保留历史数值错误码；DNS 查询被取消或整个查询超时，则改用通用的
-`operation_canceled` 和 `timed_out`。
+`operation_canceled` 和 `timed_out`。更细的按模块划分的类别（例如 TLS 警报）可能在某个 1.x 版本中加入；它们的错误码
+仍然与上面的通用值相等。
 
 ```cpp
 try

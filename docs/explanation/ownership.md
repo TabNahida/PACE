@@ -3,8 +3,9 @@
 [简体中文](ownership.zh.md) · [Explanation](README.md)
 
 PACE never keeps an object alive behind your back. There is no hidden reference counting on sockets, buffers or
-handlers: whoever holds a value owns it, and borrowing is visible in the type. This page explains the rules that
-follow from that and the mistakes they prevent. The rules themselves are summarized in the
+handlers: whoever holds a value owns it, and borrowing is visible in the type. The few handles that share their
+state on purpose say so in their type and documentation ([below](#deliberately-shared-handles)). This page explains
+the rules that follow from that and the mistakes they prevent. The rules themselves are summarized in the
 [runtime reference](../reference/runtime/README.md); the mechanics are in [Architecture](architecture.md#tasks-and-object-ownership).
 
 ## Why explicit ownership
@@ -24,6 +25,9 @@ and either consumes it. A `task` is move-only, and an lvalue task cannot be awai
 auto pending = stream.read_some(buffer);
 co_await std::move(pending);   // explicit: this task is used up here
 ```
+
+A `join_handle` from `task_group::spawn` follows the same rule: awaiting it moves the child's result out, so it is
+written `co_await std::move(handle)`.
 
 Laziness is what makes the rest predictable: nothing runs before its owner decides, so there is never a task
 racing ahead of the code that is supposed to own its result.
@@ -69,16 +73,48 @@ than `lambda()`.
   destroy it until every operation on it has completed.
 - Close it on its own context. `close()` cancels its pending operations, which resume with
   `std::errc::operation_canceled`; destroy the object after they have unwound.
+- On every transport, `close()` is abortive and never flushes. For an orderly end use `shutdown()`,
+  `close_gracefully()`, or `finish_write()` followed by draining the peer's data.
 - The `io_context` outlives every socket, listener and timer created on it.
 - The teardown order of an application is therefore: stop the context, join the thread that ran it, destroy
   sockets and listeners, destroy the context. `pace::run` and `runtime::run` do the first two for you.
+
+## Moved-from handles
+
+Every move-only handle (sockets, streams, listeners, connections, tasks, join handles, timer handles) is empty
+after a move. A moved-from object may only be destroyed, assigned to, or asked `is_open()` or `close()` where it
+has them; those never crash, and `close()` does nothing. Anything else on a moved-from object is a bug, not a
+reported error.
+
+## Options borrow, long-lived objects own
+
+Options structs never hold references. Large configuration that an operation only borrows is passed as a
+`const T*` field (`tls::config`, `proxy::chain`, `quic::transport_options`): the pointed-to object must outlive
+the operation, and null selects the documented default. Pools, listeners and servers, which outlive the call
+that creates them, copy or own the configuration they keep.
 
 ## Results own their data
 
 Calls that return data return it by value: the direct clients return a complete `response`, `udp::exchange`
 returns the datagram, `pace::run` returns the entry's value. Nothing returned refers into a context that has
-already stopped or a buffer that will be reused. Views (`std::span`, `std::string_view`) appear only as
-parameters, where the caller controls the lifetime, never as results that outlive the call.
+already stopped or a buffer that will be reused. Views (`std::span`, `std::string_view`) are parameters, where the
+caller controls the lifetime, or accessors into an object the caller owns, valid while that object lives and is not
+modified. A few accessors document a narrower scope:
+
+- `snapshot::get()` returns a reference that is valid until the calling coroutine next suspends;
+- `task_group::own()` returns a reference that is valid until the group's scope has joined its children;
+- `io_context::find_local_state()` returns a pointer that is valid until the context is destroyed.
+
+## Deliberately shared handles
+
+These types share their state between copies by design, and that sharing is their purpose:
+
+- `channel` and `snapshot`: copies are handles to one queue or one published value;
+- `cancellation_source` and `cancellation_token`: copies observe one cancellation state;
+- configuration that many connections use at once, held through `std::shared_ptr`: crypto identities and trust
+  stores, ECH keys, ClientHello templates, and the `proxy_protocol::header` a TCP stream received.
+
+Everything else has a single owner.
 
 ## Shared state between workers
 

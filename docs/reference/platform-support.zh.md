@@ -1,4 +1,4 @@
-<!-- source-hash: 1c25a85e3e2c -->
+<!-- source-hash: 2a887df39593 -->
 # 平台支持
 
 [English](platform-support.md) · [参考](README.zh.md)
@@ -123,9 +123,11 @@ Android 上不提供 io_uring 和 SOCKS5 GSS-API。
 - 在 Windows 上，PACE 在创建第一个套接字或轮询器之前初始化 Winsock（`WSAStartup` 2.2，每个进程一次）；应用无需为
   PACE 调用 `WSAStartup`。PACE 创建的套接字是重叠式且不可继承的。
 - 在 Windows 上，`<pace/runtime/platform.hpp>` 会包含 `<winsock2.h>` 和 `<ws2tcpip.h>`，并在 `NOMINMAX` 和
-  `WIN32_LEAN_AND_MEAN` 尚未定义时定义它们。`pace_runtime` 目标还为依赖它的目标定义 `_WIN32_WINNT=0x0A00`
-  （Windows 10），并链接 `ws2_32` 和 `bcrypt`。在你自己的平台相关代码中，先包含 Winsock 头文件，再包含任何会引入
-  旧式 `<winsock.h>` 的头文件。
+  `WIN32_LEAN_AND_MEAN` 尚未定义时定义它们，之后也不取消定义；这一点在所有 1.x 版本中保持不变。`pace_runtime`
+  目标和 `pace` 包为依赖它们的目标定义这两个宏以及 `_WIN32_WINNT=0x0A00`（Windows 10），并链接 `ws2_32` 和
+  `bcrypt`。在任何 PACE 头文件之前包含 `<windows.h>` 的翻译单元必须先定义 `NOMINMAX`，因为 PACE 的头文件会调用
+  `std::min`、`std::max` 和 `numeric_limits::max`。在你自己的平台相关代码中，先包含 Winsock 头文件，再包含任何会
+  引入旧式 `<winsock.h>` 的头文件。
 
 ## 参见
 

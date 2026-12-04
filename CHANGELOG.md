@@ -12,6 +12,11 @@
   version type as `proxy_protocol::version`.
 - Check in CI that `set_version` in `xmake.lua` and the macros in `<pace/version.hpp>` name the same version
   (`scripts/check_version.py`).
+- Document the 1.0 API rules in [API design](docs/explanation/api-design.md), [Ownership](docs/explanation/ownership.md)
+  and [Errors](docs/reference/errors.md): 1.0 freezes the source API but promises no ABI; names in `detail`
+  namespaces, `*_access` structs and awaiter members are not public; naming, argument order, options, duration,
+  `[[nodiscard]]` and `async_` rules; the moved-from and `close()` rules; and the error taxonomy (peer input is always
+  a `std::system_error`, misuse a `std::logic_error`). The errors page no longer mentions OpenSSL.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

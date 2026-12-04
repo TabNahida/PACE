@@ -1,4 +1,4 @@
-<!-- source-hash: 418568f13799 -->
+<!-- source-hash: 5ff96e286502 -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -10,7 +10,8 @@ worker 池、隐藏的全局上下文或宏 DSL。本页说明简短调用背后
 
 ## 直接调用及其协程形式
 
-每个客户端操作都有一个阻塞形式和一个同名、带 `async_` 前缀的协程形式：
+一次性的客户端调用（与对端通信并返回持有数据的结果：一个响应、一个数据报、一组地址）有一个以操作命名的阻塞形式，
+以及一个同名、带 `async_` 前缀的协程形式：
 
 | 阻塞形式，在普通线程上调用 | 协程形式，在上下文内调用 | 模块 |
 |---|---|---|
@@ -23,6 +24,18 @@ worker 池、隐藏的全局上下文或宏 DSL。本页说明简短调用背后
 总截止时间，因为没有截止时间的阻塞调用可能让一个别无出路的线程永远挂起。在已经运行 PACE 上下文的线程上
 调用阻塞形式会抛出 `std::logic_error`：在那里阻塞会卡住该反应器上的所有协程，所以协程形式是唯一正确的选择。
 协程形式没有隐含的截止时间，它们从所在的操作边界继承取消和截止时间。
+
+这个前缀恰好标记这种配对。一个自由的一次性调用即使暂时没有阻塞形式，也命名为 `async_<name>`，这样以后可以
+增加阻塞的 `<name>` 而不必改名。有三类调用不带前缀，也永远不会有同名的阻塞形式：
+
+- 绑定到上下文的对象的成员函数：流、listener、连接、客户端和解析器
+  （`stream.read_some`、`connection.request`、`client.get`）；
+- 返回这类对象而不是数据的自由函数，这类对象离开正在运行的上下文就毫无用处
+  （`tcp::connect`、`tls::connect`、`udp::open`）；
+- 运行时的等待与作用域（`sleep_for`、`yield`、`wait_for_signal`、`with_deadline`、`with_task_group`、`on`）。
+
+因此，一个调用是否阻塞从名字上就能看出：不带前缀、返回数据的自由函数会阻塞；凡是返回 `task` 的调用，要么带
+`async_` 前缀，要么属于上述三类之一。
 
 URL 调用持有自己的参数，惰性解析 URL，并按构建配置选择 DNS 和 TLS：主机名需要 `dns = true`，`https` 需要
 `tls = true`，数字地址的 `http` URL 在默认的包中即可使用。它们沿用显式 API 的协议限额，不增加重试、重定向、
@@ -74,3 +87,73 @@ worker 线程；`run_workers` 是显式启用“每个 worker 一个 listener”
 形式及其生命周期限制：[学习路线](../tutorial/README.zh.md)。
 
 处理流式请求时，路由器会在解出请求头后选择处理器。应用通过 `body_reader` 按需读取，在请求正文仍在到达时即可用 `body_writer` 开始响应。同一 context 上的客户端调用可按源复用连接。[路由器](../reference/http/router.zh.md) · [客户端](../reference/http/clients.zh.md)
+
+## 命名
+
+PACE 的命名方式与标准库一致：处处使用 `lower_case`，模板参数使用 `CamelCase`。每个协议有自己的命名空间
+（`pace::tcp`、`pace::tls`、`pace::http2`……），`pace::` 本身容纳运行时以及所有模块共用的名字。此外：
+
+- **端点与角色。** 已连接的对象提供 `local_endpoint()` 和 `remote_endpoint()`。对象在协议中扮演哪一端是它的
+  `role`（`role::client`、`role::server`）。
+- **配置。** 配置行为的结构体叫 `*_options`。`limits` 只用于纯粹的接收上限，即对端可以施压的大小与数量。
+  `tls::config` 保留原名。
+- **取消。** 无论在标识符还是行文中，拼写都是 "cancel"、"cancelled"、"cancellation"；只有标准库的
+  `std::errc::operation_canceled` 例外。`cancellation_source` 用 `request_cancellation()`（或
+  `request_timeout()`）取消，并用 `token()` 发放令牌；`cancellation_token` 提供 `can_be_cancelled()`、
+  `cancelled()`、`error()` 和 `expires()`，以及 `throw_if_cancelled()`；`cancellation_registration` 或
+  `io_context::on_cancel` 订阅令牌。有挂起工作的对象有一个 `cancel()` 成员。
+- **枚举的文本形式。** 有文本形式的枚举在它自己的命名空间中提供 `std::string_view to_string(E) noexcept`，
+  通过实参依赖查找找到：`to_string(io.backend())`。
+- **参数顺序。** 边界辅助函数先接受边界附加的东西，最后接受工作本身：
+  `with_options(options, work)`、`with_deadline(when, work)`、`with_cancellation(token, work)`、
+  `with_task_group(options, factory)`、`on(context, factory)`。自己执行工作的调用把选项放在最后，并带默认值：
+  `blocking_call(factory, options)`、`tcp::exchange(peer, request, size, options)`。
+
+## 选项、时长与大小
+
+选项是带公开字段的聚合体，用指派初始化器设置（`{.timeout = 5s}`）；没有 setter 类。字段按用途分组并保持相对
+顺序，因此指派初始化器可以继续编译；不支持按位置初始化，因为后续的 1.x 版本可能在任意位置增加字段。
+
+选项结构体从不持有引用。操作只借用的大型配置（`tls::config`、`proxy::chain`、`quic::transport_options`）是
+`const T*` 字段：空指针选择文档规定的默认值，对象必须比操作活得更久。连接池、listener、服务端这类长期存在的
+对象会复制或持有自己要保留的东西。
+
+时长使用 `std::chrono` 类型，名字不带单位后缀（是 `timeout`，而不是 `timeout_ms`）。“无限制”或“禁用”用空的
+`std::optional<duration>` 表示；零或负的时长从不表示无限制，必须为正的时长会以 `std::invalid_argument` 拒绝。
+大小与数量是带有限默认值的 `std::size_t`，0 同样从不表示无限制。
+
+协程形式没有隐含的截止时间，也没有带默认值的超时参数：由外层边界（`with_deadline`、`with_options`）约束它们；
+当协议需要自己的握手超时时，使用一个显式的可选字段。阻塞调用接受 `blocking_options`，预算为 30 秒，
+`channel::blocking_send` 也是如此。服务端则在另一个方向上是例外：它们的请求、空闲和隧道限额默认取有限值，
+因为这些是针对对端的策略，而不是对调用方的截止时间。
+
+## awaiter 与 `[[nodiscard]]`
+
+返回 awaiter 的函数（`sleep_for`、`yield`、`wait_readable`、`channel::send`、`signal_set::wait`……）返回一个
+不透明类型：唯一受支持的用法是立即在它所属的上下文上 `co_await` 返回的对象。它的成员、构造函数和布局不属于
+API，promise 类型的成员也不属于。任务和 join handle 通过等待来消耗，因此只能等待右值：
+`co_await std::move(work)`。
+
+`[[nodiscard]]` 标记 awaiter 类型、`task`、各种句柄（`join_handle`、`timer_handle`……）、结果与错误码、工厂函数、
+校验结果以及非 void 的 `const` 访问器。因此忘记 `co_await` 或忽略状态会产生警告。有意丢弃时写 `(void)`，例如
+一个其子任务反正会由任务组 join 的 `join_handle`，或 `overflow_policy::drop_oldest` 下的 `try_send` 状态。
+
+## 兼容性
+
+从 1.0.0 起，PACE 对其**源码 API** 遵循语义化版本：一个针对某个 1.x 版本编译、只使用公开 API 的程序，在之后
+每个 1.x 版本上都能编译，且含义不变。破坏性变更留到 2.0；将要移除的名字会先标记为 `[[deprecated]]`。
+
+**不承诺 ABI**。类布局、内联函数和符号在任何版本中都可能改变，静态库和包按版本构建：请用应用所链接的 PACE
+版本重新构建应用。
+
+公开 API 是具名模块导出的内容（`import pace.<module>;`，由
+[`modules/exports.json`](https://github.com/TabNahida/PACE/blob/main/modules/exports.json) 生成），以及这些类型中
+有文档说明的成员。头文件不得不声明更多内容，下面这些名字即使 `#include` 能看到，也不是公开的：
+
+- `detail` 命名空间（`pace::detail`、`pace::crypto::detail`……）中的一切；
+- `*_access` 结构体，以及任何标明为实现支持的内容；
+- awaiter 和 promise 类型的成员；
+- PACE 头文件包含了哪些其他头文件。
+
+使用它们不受支持，它们会在不另行通知的情况下改变。与标准库一样，次版本可以增加重载、默认实参、成员、枚举项
+和选项字段。获取 PACE 函数地址、自行声明 PACE 名字或按位置初始化选项的代码，在这种情况下可能需要修改。
