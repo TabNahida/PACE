@@ -17,6 +17,8 @@ target("pace_runtime")
     set_kind("static")
     add_files(path.join(pace_root, "src/runtime/*.cpp"))
     module_headers("runtime")
+    -- The runtime library defines pace::version(), so it installs the header that declares it.
+    add_headerfiles(path.join(pace_root, "include/(pace/version.hpp)"))
     add_includedirs(path.join(pace_root, "include"), {public = true})
     if has_config("uring") and is_plat("linux") then
         add_packages("liburing", {public = true})

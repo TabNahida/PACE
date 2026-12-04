@@ -752,7 +752,7 @@ TEST_CASE("trusted PROXY headers carry client addresses and preserve v2 TLVs thr
                     return h::text("proxy " + std::to_string(header->format == version::v2 ? 2 : 1));
                 }
             );
-            const auto handler = [&](version format)
+            const auto handler = [&](proxy_protocol::version format)
             { return h::reverse_proxy("/", {url(origin)}, {.upstream_proxy_protocol = format}).as_handler(); };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>

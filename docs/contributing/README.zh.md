@@ -1,4 +1,4 @@
-<!-- source-hash: e90c9e4ff36f -->
+<!-- source-hash: c86f01ffeb01 -->
 # 参与开发
 
 [English](README.md) · [文档](../README.zh.md)
@@ -86,3 +86,15 @@ python3 tests/interop/run_interop.py --build-dir build/<name>
 
 每个提交只包含一个逻辑上的改动，主题行用祈使语气，正文说明改了什么、为什么改。大规模的机械性改动（格式化、移动
 文件）单独提交，并加入 `.git-blame-ignore-revs`。
+
+## 发布
+
+改动随提交写入 `CHANGELOG.md` 的 `## Unreleased` 下。一次发布是一个提交，它：
+
+1. 在 `xmake.lua` 的 `set_version` 和 `include/pace/version.hpp` 的 `PACE_VERSION_MAJOR`、`MINOR`、`PATCH`、
+   `PRERELEASE`、`STRING` 宏中设置新版本（正式版的 `PACE_VERSION_PRERELEASE` 为 `""`）。代码风格工作流运行的
+   `python3 scripts/check_version.py` 会在两者不一致时失败；
+2. 把 `## Unreleased` 改名为 `## <version> — <date>`，并加一段发布概述。
+
+发布打上 `v<version>` 标签，[repo-xmake](https://github.com/TabNahida/repo-xmake) 中的 `pace` 配方再加入新版本及该标签
+归档的 SHA-256。

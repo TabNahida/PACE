@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Expose the PACE version. `<pace/version.hpp>`, included by `<pace/runtime.hpp>`, defines `PACE_VERSION_MAJOR`,
+  `PACE_VERSION_MINOR`, `PACE_VERSION_PATCH`, `PACE_VERSION_PRERELEASE`, `PACE_VERSION_STRING` and the comparable
+  `PACE_VERSION_NUMBER` (major × 1000000 + minor × 1000 + patch), and `pace::header_version` holds the same values
+  as a `pace::version_info`. `pace::version()` returns the version the linked library was built with, so a program
+  can detect headers and a library from different releases. `import pace.runtime;` exports the function, the type
+  and the constant; module users include `<pace/version.hpp>` for the macros. Code that has both
+  `using namespace pace;` and `using namespace pace::proxy_protocol;` in scope now names the PROXY protocol
+  version type as `proxy_protocol::version`.
+- Check in CI that `set_version` in `xmake.lua` and the macros in `<pace/version.hpp>` name the same version
+  (`scripts/check_version.py`).
+
 ## 1.0.0-beta.3 — 2026-12-04
 
 Third beta: the APIs downstream proxy and VPN projects asked for, before the P10 API freeze. `pace::crypto` adds the

@@ -58,6 +58,10 @@
           "requires": null
         },
         {
+          "name": "pace::header_version",
+          "requires": null
+        },
+        {
           "name": "pace::invalid_socket",
           "requires": null
         },
@@ -151,6 +155,14 @@
         },
         {
           "name": "pace::unique_function",
+          "requires": null
+        },
+        {
+          "name": "pace::version",
+          "requires": null
+        },
+        {
+          "name": "pace::version_info",
           "requires": null
         },
         {

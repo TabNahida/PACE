@@ -24,6 +24,7 @@ target("consumer")
     set_kind("binary")
     add_files("main.cpp")
     add_packages("pace")
+    if os.getenv("PACE_PACKAGE_SOURCEDIR") then add_defines("PACE_PACKAGE_CURRENT") end
     if os.getenv("PACE_PACKAGE_SOURCEDIR") and (configs.tls or configs.quic or configs.http3) then
         before_build(function (target)
             local licences = path.join(target:pkg("pace"):installdir(), "share/licenses/pace")

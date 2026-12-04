@@ -19,7 +19,7 @@ and on pull requests, and can be started by hand.
 | Architecture portability | `portability.yml` | QEMU execution on four Linux architectures, Android and iOS compilation, MinGW |
 | Protocols and modern compilers | `quic-backends.yml` | All protocols on GCC 15, GCC 16 and Clang 21, named modules and QUIC transport tests |
 | C++ named modules | `modules.yml` | `import pace` with Clang 18 in three configurations |
-| Code style | `style.yml` | clang-format, generated module interfaces |
+| Code style | `style.yml` | clang-format, generated module interfaces, version consistency |
 | Static analysis | `tidy.yml` | clang-tidy on the lines a change touches |
 | Documentation | `docs.yml` | Translations, structure, links and README figures checked; site built with `mkdocs build --strict` and published to GitHub Pages from `main` once Pages is enabled |
 | Fuzz | `fuzz.yml` | libFuzzer on protocol parsers; seed corpus replay on Linux, macOS and Windows |
@@ -143,7 +143,8 @@ enabled tests, including the cross-translation-unit ABI test.
 
 - `style.yml` installs the pinned clang-format 22.1.8 and runs `python scripts/format.py --check`, then
   `python scripts/generate_modules.py --check` to make sure the named module interfaces match
-  `modules/exports.json`.
+  `modules/exports.json`, and `python scripts/check_version.py` to make sure `set_version` in `xmake.lua` and the
+  macros in `include/pace/version.hpp` name the same version.
 - `tidy.yml` configures every protocol on Linux, exports compile commands and runs the pinned clang-tidy 22.1.8
   on the lines of `include/` and `src/` that the change touches; any warning fails the job. `.clang-tidy` lists
   the checks and the reasons for the ones that are off.

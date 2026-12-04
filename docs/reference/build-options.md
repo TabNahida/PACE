@@ -232,7 +232,8 @@ import pace.net;
 `import pace;` is the equivalent of `#include <pace/pace.hpp>`. A module whose library is disabled still exists
 and exports nothing. The module interfaces in `modules/` are generated from `modules/exports.json` by
 `scripts/generate_modules.py`. They wrap the ordinary headers and libraries, so module and header consumers share
-one ABI and can be mixed in one program.
+one ABI and can be mixed in one program. Modules export no macros: for `PACE_VERSION_*`, include
+`<pace/version.hpp>` before the imports ([version](runtime/version.md)).
 
 Depend on `pace_module` instead of `pace`. As a package, set `modules = true` and enable module scanning for the
 target that imports PACE; the package carries every interface file:

@@ -137,6 +137,7 @@ nav:
           - reference/runtime/cross-context.md
           - reference/runtime/io-backends.md
           - reference/runtime/handles-and-signals.md
+          - reference/runtime/version.md
       - Networking:
           - reference/net/README.md
           - reference/net/tcp.md

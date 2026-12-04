@@ -8,7 +8,7 @@ defaults. Headers under `src/` are internal and not documented here.
 
 | Module | Umbrella header | Package config | Pages |
 |:--|:--|:--|:--|
-| Runtime | `<pace/runtime.hpp>` | always included | [overview](runtime/README.md) · [task](runtime/task.md) · [io_context](runtime/io-context.md) · [runtime](runtime/runtime.md) · [run](runtime/run.md) · [structured concurrency](runtime/structured-concurrency.md) · [I/O backends](runtime/io-backends.md) |
+| Runtime | `<pace/runtime.hpp>` | always included | [overview](runtime/README.md) · [task](runtime/task.md) · [io_context](runtime/io-context.md) · [runtime](runtime/runtime.md) · [run](runtime/run.md) · [structured concurrency](runtime/structured-concurrency.md) · [I/O backends](runtime/io-backends.md) · [version](runtime/version.md) |
 | Networking | `<pace/net.hpp>` | always included | [overview](net/README.md) · [TCP](net/tcp.md) · [UDP](net/udp.md) |
 | TLS | `<pace/tls.hpp>` | `tls = true` | [TLS](tls/README.md) |
 | Crypto | `<pace/crypto.hpp>` | `tls = true`, `quic = true` or `http3 = true` | [Crypto](crypto/README.md) |

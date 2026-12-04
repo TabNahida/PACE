@@ -1,5 +1,10 @@
 // Links one entry point of every enabled module, so a missing or misordered library fails the build.
 #include <pace/pace.hpp>
+// Releases up to 1.0.0-beta.3 install no version header; a package built from this checkout must have it.
+#if defined(PACE_PACKAGE_CURRENT) || __has_include(<pace/version.hpp>)
+#include <pace/version.hpp>
+#define PACE_PACKAGE_HAS_VERSION
+#endif
 
 #include <iostream>
 #include <utility>
@@ -81,6 +86,13 @@ int main()
         pace::http3::limits
     ) = &pace::http3::serve;
     steps += http3_serve != nullptr;
+#endif
+#ifdef PACE_PACKAGE_HAS_VERSION
+    if (pace::version() != pace::header_version)
+    {
+        return 1;
+    }
+    std::cout << "PACE package version: " << pace::version().string << '\n';
 #endif
     std::cout << "PACE package consumer: " << steps << " modules linked\n";
     return steps > 0 ? 0 : 1;

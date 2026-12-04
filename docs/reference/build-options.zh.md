@@ -1,4 +1,4 @@
-<!-- source-hash: 9117ba042aba -->
+<!-- source-hash: 96dcebb8ce63 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -224,7 +224,8 @@ import pace.net;
 
 `import pace;` 相当于 `#include <pace/pace.hpp>`。对应库被禁用的模块仍然存在，只是不导出任何名称。`modules/` 中的
 模块接口由 `scripts/generate_modules.py` 根据 `modules/exports.json` 生成。它们包装普通的头文件和库，因此模块使用者
-和头文件使用者共享同一 ABI，可以在同一程序中混用。
+和头文件使用者共享同一 ABI，可以在同一程序中混用。模块不导出宏：需要 `PACE_VERSION_*` 时，在 import 之前包含
+`<pace/version.hpp>`（见[版本](runtime/version.zh.md)）。
 
 依赖 `pace_module` 而不是 `pace`。以包的形式使用时，设置 `modules = true`，并为导入 PACE 的目标开启模块扫描；
 包里带有全部模块接口文件：

@@ -90,3 +90,15 @@ the README, regenerate its figures with `python3 scripts/render_readme_figures.p
 
 One logical change per commit, with an imperative subject and a body that explains what changed and why.
 Large mechanical changes (formatting, moves) go in commits of their own and into `.git-blame-ignore-revs`.
+
+## Releases
+
+Changes land in `CHANGELOG.md` under `## Unreleased` as they are made. A release is one commit that:
+
+1. sets the new version in `set_version` in `xmake.lua` and in the `PACE_VERSION_MAJOR`, `MINOR`, `PATCH`,
+   `PRERELEASE` and `STRING` macros of `include/pace/version.hpp` (`PACE_VERSION_PRERELEASE` is `""` for a final
+   release). `python3 scripts/check_version.py`, which the style workflow runs, fails when the two disagree;
+2. renames `## Unreleased` to `## <version> — <date>` and adds a paragraph summarizing the release.
+
+The release is tagged `v<version>`, and the `pace` recipe in
+[repo-xmake](https://github.com/TabNahida/repo-xmake) gets the new version with the tag archive's SHA-256.

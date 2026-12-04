@@ -20,7 +20,7 @@ end
 -- Tests live in tests/<module>/<name>_tests.cpp.
 local test_modules = {
     runtime = "runtime", backend = "runtime", structured = "runtime", handles = "runtime", signal = "runtime",
-    cross_context = "runtime", file_watch = "runtime",
+    cross_context = "runtime", file_watch = "runtime", version = "runtime",
     proxy = "proxy", network = "net", udp = "net", direct_client = "net",
     crypto = "crypto", native = "tls", tls = "tls", dns = "dns", quic = "quic",
     unified_client = "http", http_extended = "http1", http_services = "gateway",
@@ -35,14 +35,16 @@ if has_config("tests") then
         target("pace_module_tests")
             set_kind("binary")
             add_files(path.join(pace_root, "tests/modules/module_tests.cpp"), path.join(pace_root, "tests/modules/module_headers.cpp"),
-                      path.join(pace_root, "tests/modules/single_module.cpp"))
+                      path.join(pace_root, "tests/modules/single_module.cpp"),
+                      path.join(pace_root, "tests/modules/module_version.cpp"))
             add_deps("pace_module")
             set_rundir(pace_root)
             add_tests("default")
         target_end()
     end
     local test_names = {
-        "runtime", "backend", "network", "udp", "direct_client", "structured", "handles", "file_watch", "signal", "cross_context"
+        "runtime", "backend", "network", "udp", "direct_client", "structured", "handles", "file_watch", "signal", "cross_context",
+        "version"
     }
     if has_config("proxy") or has_config("socks5_gssapi") then table.insert(test_names, "proxy") end
     if has_config("http1") or has_config("http2") or has_config("http3") then table.insert(test_names, "unified_client") end

@@ -28,6 +28,7 @@ and `import pace;` exports every module.
 | [Cross-context communication](cross-context.md) | `runtime/channel.hpp`, `runtime/snapshot.hpp`, `runtime/on.hpp` | `channel`, `overflow_policy`, `send_status`, `snapshot`, `on` |
 | [I/O backends](io-backends.md) | `runtime/io_backend.hpp` | `io_backend`, `backend_name`, `PACE_IO_BACKEND` |
 | [Handles and signals](handles-and-signals.md) | `runtime/io_context.hpp`, `runtime/file_watch.hpp`, `runtime/signal.hpp` | readiness on pipes, terminals and TUN devices; Windows `wait_handle`; `process_signal`, `signal_set`, `wait_for_signal`, `deliver_signal`, `signal_name` |
+| [Version](version.md) | `version.hpp` | `PACE_VERSION_*`, `version_info`, `header_version`, `version()` |
 | this page | `runtime/ascii.hpp`, `pace.hpp` | `ascii::to_lower`, `ascii::iequals`; the all-modules header |
 
 All headers are under `include/pace/`. `<pace/runtime.hpp>` includes every one of them except `pace.hpp`.

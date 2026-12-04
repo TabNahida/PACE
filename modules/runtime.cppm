@@ -35,6 +35,7 @@ using ::pace::channel;
 using ::pace::deadline;
 using ::pace::deliver_signal;
 using ::pace::file_watch;
+using ::pace::header_version;
 using ::pace::invalid_socket;
 using ::pace::io_backend;
 using ::pace::io_context;
@@ -67,6 +68,8 @@ using ::pace::this_task::cancellation;
 export namespace pace
 {
 using ::pace::unique_function;
+using ::pace::version;
+using ::pace::version_info;
 using ::pace::wait_for_signal;
 using ::pace::with_cancellation;
 using ::pace::with_deadline;

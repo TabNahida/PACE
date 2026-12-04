@@ -10,11 +10,16 @@ import pace;
 
 pace::task<int> module_header_task(pace::io_context&);
 pace::http::response module_header_response(pace::http::request);
+bool module_version_matches();
 
 int main()
 {
     static_assert(!std::is_copy_constructible_v<pace::task<int>>);
     static_assert(std::is_same_v<pace::http1::request, pace::http::request>);
+    if (!module_version_matches() || pace::version() != pace::header_version)
+    {
+        return 1;
+    }
     pace::runtime workers(2);
     workers.stop();
     workers.run();
