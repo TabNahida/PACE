@@ -317,6 +317,16 @@
   aborts the input with the step it is stuck in, where it used to be cancelled silently. The loopback harness also
   drops its side of each connection on close instead of leaving it in TIME_WAIT, which ran macOS out of ephemeral
   ports.
+- Fuzz the remaining peer-facing decoders. New libFuzzer targets cover the shared HTTP field and URL parsers
+  (`http_fields`: Priority, absolute URLs, CONNECT authorities, Host and virtual-host patterns, HTTP/2 and HTTP/3
+  field checks, Cookie joining, Capsule-Protocol, HTTP/3 datagrams), the HTTP/2 client (`http2_client`), both sides
+  of the WebSocket handshake (`websocket_handshake`, `websocket_client`), the static file service with a check that
+  nothing outside its directory is served (`gateway_static`), proxy URLs, CONNECT-UDP templates, CIDR blocks and the
+  proxy environment (`proxy_config`), the TLS server and client handshakes (`tls_server_handshake`,
+  `tls_client_handshake`), compressed certificates (`tls_certificate_compression`), OCSP staples (`tls_ocsp`), key
+  shares, PEM bundles and private keys (`crypto_keys`), and QUIC Initial packets, Retry tags, frames at every
+  encryption level and client transport parameters (`quic_packet`). Each has a seed corpus, and the nightly fuzz
+  workflow runs every target, `header_map` and `http_connect` included, for 30 minutes in its own job.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

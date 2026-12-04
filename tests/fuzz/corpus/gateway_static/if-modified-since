@@ -1,0 +1,2 @@
+GET /files/sub/b.json
+If-Modified-Since: Sun, 06 Nov 2094 08:49:37 GMT

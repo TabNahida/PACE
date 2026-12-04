@@ -272,17 +272,26 @@ void feed_server(std::string_view input, Serve serve)
     watch::end();
 }
 
+// The answer of feed_client's fake server: the input as it is.
+struct verbatim
+{
+    std::string operator()(std::string_view /*request*/, std::string_view input) const
+    {
+        return std::string(input);
+    }
+};
+
 // The input is what a server answers: `talk(endpoint)` is client code that connects to the
-// returned endpoint. The fake server reads the request headers, writes the input and closes.
-template <class Talk>
-void feed_client(std::string_view input, Talk talk)
+// returned endpoint. The fake server reads the request headers, writes `answer(request, input)` and closes.
+template <class Talk, class Answer = verbatim>
+void feed_client(std::string_view input, Talk talk, Answer answer = {})
 {
     pace::run(
         [&](io_context& io) -> task<void>
         {
             auto listener = loopback_listener(io);
             const auto endpoint = listener.local_endpoint();
-            auto server = [](tcp::listener listener, std::string answer) -> task<void>
+            auto server = [](tcp::listener listener, std::string input, Answer answer) -> task<void>
             {
                 try
                 {
@@ -299,14 +308,15 @@ void feed_client(std::string_view input, Talk talk)
                         }
                         request.append(buffer, read);
                     }
-                    co_await peer.write_all(pace::as_bytes(answer));
+                    const auto reply = answer(request, input);
+                    co_await peer.write_all(pace::as_bytes(reply));
                     co_await peer.close_gracefully(std::chrono::milliseconds(200), max_reply_bytes);
                 }
                 catch (const std::exception&)
                 {
                 }
             };
-            io.spawn(server(std::move(listener), std::string(input)));
+            io.spawn(server(std::move(listener), std::string(input), answer));
             try
             {
                 co_await talk(io, endpoint);

@@ -1,0 +1,2 @@
+GET /files/a.txt
+If-None-Match: *

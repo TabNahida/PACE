@@ -10,9 +10,11 @@ local tls_enabled = has_config("tls") or quic
 local pace_root = path.directory(os.scriptdir())
 local mode = get_config("fuzz")
 if mode == "libfuzzer" or mode == "replay" then
-    local fuzzers = {header_map = "pace_http", http_capsule = "pace_http", proxy_protocol = "pace_net"}
+    local fuzzers = {header_map = "pace_http", http_capsule = "pace_http", http_fields = "pace_http",
+                     proxy_protocol = "pace_net"}
     if has_config("proxy") or has_config("socks5_gssapi") then
         fuzzers.http_connect = "pace_proxy"
+        fuzzers.proxy_config = "pace_proxy"
         for _, name in ipairs({"methods","password","request","udp","reassembly","gss"}) do
             fuzzers["socks_" .. name] = "pace_proxy"
         end
@@ -29,11 +31,13 @@ if mode == "libfuzzer" or mode == "replay" then
     if has_config("http1") then
         fuzzers.http1_server = "pace_http1"
         fuzzers.http1_client = "pace_http1"
+        fuzzers.gateway_static = "pace_http1"
     end
     if has_config("http2") then
         fuzzers.http2_frame = "pace_http2"
         fuzzers.http2_hpack = "pace_http2"
         fuzzers.http2_server = "pace_http2"
+        fuzzers.http2_client = "pace_http2"
     end
     if has_config("http3") then
         fuzzers.http3_frame = "pace_http3"
@@ -42,14 +46,24 @@ if mode == "libfuzzer" or mode == "replay" then
     end
     if has_config("websocket") then
         fuzzers.websocket_server = "pace_websocket"
+        fuzzers.websocket_handshake = "pace_websocket"
+        fuzzers.websocket_client = "pace_websocket"
     end
     if tls_enabled then fuzzers.tls_client_hello = "pace_tls" end
     if tls_enabled then
-        if quic then fuzzers.quic_wire = "pace_quic" end
+        if quic then
+            fuzzers.quic_wire = "pace_quic"
+            fuzzers.quic_packet = "pace_quic"
+        end
         fuzzers.tls_record = "pace_tls"
         fuzzers.tls_ech = "pace_tls"
         fuzzers.tls_certificate = "pace_tls"
         fuzzers.tls_certificate_request = "pace_tls"
+        fuzzers.tls_certificate_compression = "pace_tls"
+        fuzzers.tls_server_handshake = "pace_tls"
+        fuzzers.tls_client_handshake = "pace_tls"
+        fuzzers.tls_ocsp = "pace_crypto"
+        fuzzers.crypto_keys = "pace_crypto"
     end
     for name, dependency in pairs(fuzzers) do
         target("pace_fuzz_" .. name)

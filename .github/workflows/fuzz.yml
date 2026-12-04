@@ -1,7 +1,8 @@
 name: Fuzz
 # Short libFuzzer runs on every pull request, long runs nightly. The working corpus is cached between
-# runs so coverage accumulates; crashes are uploaded as artifacts. The seed corpus under
-# tests/fuzz/corpus is replayed on every toolchain as a regression test.
+# runs so coverage accumulates; crashes are uploaded as artifacts. Every target has its own job, so the nightly
+# budget of 1800 seconds per target holds as targets are added. The seed corpus under tests/fuzz/corpus is replayed
+# on every toolchain as a regression test.
 on:
   push:
     branches: [main]
@@ -26,7 +27,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [http1_server, http1_client, http_alt_svc, http2_frame, http2_hpack, http2_server, http3_frame, http3_qpack, http3_server, http_capsule, proxy_protocol, websocket_server, tls_client_hello, tls_record, tls_ech, tls_certificate, tls_certificate_request, dns_hosts, dns_message, dns_encrypted, dns_resolv_conf, quic_wire, socks_methods, socks_password, socks_request, socks_udp, socks_reassembly, socks_gss]
+        target: [http1_server, http1_client, http_alt_svc, http_fields, http_capsule, http_connect, header_map,
+          http2_frame, http2_hpack, http2_server, http2_client, http3_frame, http3_qpack, http3_server,
+          gateway_static, proxy_protocol, proxy_config, websocket_server, websocket_handshake, websocket_client,
+          tls_client_hello, tls_record, tls_ech, tls_certificate, tls_certificate_request,
+          tls_certificate_compression, tls_ocsp, tls_server_handshake, tls_client_handshake, crypto_keys, dns_hosts,
+          dns_message, dns_encrypted, dns_resolv_conf, quic_wire, quic_packet, socks_methods, socks_password,
+          socks_request, socks_udp, socks_reassembly, socks_gss]
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '1800' || inputs.seconds || '60' }}
     steps:
@@ -48,7 +55,11 @@ jobs:
           xmake f -P . -c -m releasedbg --toolchain=clang --cc=clang-21 --cxx=clang++-21 --ld=clang++-21 \
             --http2=${{ startsWith(matrix.target, 'http2_') && 'y' || 'n' }} \
             --http3=${{ (startsWith(matrix.target, 'http3_') || matrix.target == 'http_alt_svc') && 'y' || 'n' }} \
-            --tls=${{ startsWith(matrix.target, 'tls_') && 'y' || 'n' }} --quic=${{ matrix.target == 'quic_wire' && 'y' || 'n' }} --dns=y --proxy=${{ startsWith(matrix.target, 'socks_') && 'y' || 'n' }} --fuzz=libfuzzer --tests=n --examples=n -y
+            --tls=${{ (startsWith(matrix.target, 'tls_') || startsWith(matrix.target, 'crypto_')) && 'y' || 'n' }} \
+            --quic=${{ startsWith(matrix.target, 'quic_') && 'y' || 'n' }} --dns=y \
+            --proxy=${{ (startsWith(matrix.target, 'socks_') || matrix.target == 'proxy_config' || matrix.target == 'http_connect') && 'y' || 'n' }} \
+            --certificate_compression=${{ matrix.target == 'tls_certificate_compression' && 'zlib,brotli,zstd' || 'none' }} \
+            --fuzz=libfuzzer --tests=n --examples=n -y
           xmake build -P . -y pace_fuzz_${{ matrix.target }}
       - name: Restore the working corpus
         uses: actions/cache@v4
@@ -61,7 +72,9 @@ jobs:
           mkdir -p fuzz-corpus/${{ matrix.target }} fuzz-artifacts
           binary=$(find build -type f -name pace_fuzz_${{ matrix.target }} | head -1)
           dictionary=()
-          case ${{ matrix.target }} in http1_*) dictionary=(-dict=tests/fuzz/http.dict) ;; esac
+          case ${{ matrix.target }} in
+            http1_* | http_fields | gateway_static | websocket_handshake) dictionary=(-dict=tests/fuzz/http.dict) ;;
+          esac
           "$binary" -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048 \
             -artifact_prefix=fuzz-artifacts/ "${dictionary[@]}" \
             fuzz-corpus/${{ matrix.target }} tests/fuzz/corpus/${{ matrix.target }}

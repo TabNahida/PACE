@@ -1,0 +1,4 @@
+socks5://user:p%40ss@127.0.0.1:1080
+http://proxy.example:3128
+https://[::1]
+socks5h://a.example

@@ -1,0 +1,3 @@
+GET /files/a.txt
+Range: bytes=0-1
+If-Range: "etag"
