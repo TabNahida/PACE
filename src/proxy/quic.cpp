@@ -147,7 +147,7 @@ static task<Result> with_proxy_transport(
         [output](std::span<const std::byte> data, const udp::endpoint&, const udp::packet_info&) -> task<std::size_t>
         {
             // A full queue simulates UDP loss. The QUIC sender never waits on the outer stream.
-            output->try_send(std::string(reinterpret_cast<const char*>(data.data()), data.size()));
+            (void)output->try_send(std::string(reinterpret_cast<const char*>(data.data()), data.size()));
             co_return data.size();
         }
     };

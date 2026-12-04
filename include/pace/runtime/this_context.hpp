@@ -6,7 +6,7 @@
 namespace pace
 {
 /// The context running on this thread. Throws std::logic_error if none is running; never creates one.
-inline io_context& this_context()
+[[nodiscard]] inline io_context& this_context()
 {
     auto* io = io_context::current();
     if (!io)

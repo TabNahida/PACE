@@ -119,7 +119,7 @@ TEST_CASE("backend selection reports the backend actually in use")
     pace::io_context io;
     if (const auto* requested = std::getenv("PACE_IO_BACKEND"); requested && std::string_view(requested) != "automatic")
     {
-        const auto backend = std::string_view(pace::backend_name(io.backend()));
+        const auto backend = std::string_view(pace::to_string(io.backend()));
         const std::string_view selected(requested);
         require(
             backend == selected || (selected == "io_uring" && backend == "epoll"),
@@ -132,7 +132,7 @@ TEST_CASE("poller survives queue pressure, cancellation and descriptor reuse")
 {
     pace::io_context io;
     pace::poller poller(false);
-    MESSAGE("backend=" << std::string(pace::backend_name(poller.backend())));
+    MESSAGE("backend=" << std::string(pace::to_string(poller.backend())));
     pace::udp::socket sender(io, {"127.0.0.1", 0});
     std::array<pace::poll_event, 256> events{};
     // More subscriptions/cancellations than the 256-entry io_uring SQ.

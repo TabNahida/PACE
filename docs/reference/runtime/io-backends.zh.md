@@ -1,4 +1,4 @@
-<!-- source-hash: 4d983550b0bd -->
+<!-- source-hash: 689291e6967a -->
 # I/O 后端
 
 [English](io-backends.md) · [运行时](README.zh.md)
@@ -36,9 +36,9 @@
 int main()
 {
     pace::io_context io;                         // automatic：PACE_IO_BACKEND，否则使用平台默认值
-    std::cout << pace::backend_name(io.backend()) << '\n';
+    std::cout << to_string(io.backend()) << '\n';
     pace::runtime workers(2, pace::io_backend::automatic);
-    std::cout << pace::backend_name(workers.context(0).backend()) << '\n';
+    std::cout << to_string(workers.context(0).backend()) << '\n';
 }
 ```
 
@@ -87,14 +87,14 @@ enum class io_backend
 
 ## 函数
 
-### `backend_name`
+### `to_string(io_backend)`
 
 ```cpp
-inline const char* backend_name(io_backend value) noexcept;
+[[nodiscard]] constexpr std::string_view to_string(io_backend value) noexcept;
 ```
 
 `value` 的小写名称，与 `PACE_IO_BACKEND` 接受的字符串相同：`"epoll"`、`"kqueue"`、`"wsapoll"`、`"io_uring"`、
-`"iocp"` 或 `"automatic"`。
+`"iocp"` 或 `"automatic"`。通过实参依赖查找找到：`to_string(io.backend())`。
 
 ## 错误
 

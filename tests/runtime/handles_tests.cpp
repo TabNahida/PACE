@@ -135,7 +135,7 @@ pace::task<void> pipe_readiness()
                 co_await io.yield();
             }
             require(::write(pipe.write_end.fd, "p", 1) == 1, "pipe write");
-            require(co_await reader == 'p', "pipe byte");
+            require(co_await std::move(reader) == 'p', "pipe byte");
         }
     );
 
@@ -163,7 +163,7 @@ pace::task<void> pipe_readiness()
             while (::read(pipe.read_end.fd, chunk.data(), chunk.size()) > 0)
             {
             }
-            co_await writer;
+            co_await std::move(writer);
         }
     );
 
@@ -192,7 +192,7 @@ pace::task<void> pipe_readiness()
                 co_await io.yield();
             }
             io.cancel(pipe.read_end.fd);
-            require(co_await reader, "cancel(fd) on a pipe");
+            require(co_await std::move(reader), "cancel(fd) on a pipe");
         }
     );
 
@@ -215,7 +215,7 @@ pace::task<void> pipe_readiness()
                 co_await io.yield();
             }
             pipe.write_end.close();
-            require(co_await reader == 0, "end of stream after the writer closed");
+            require(co_await std::move(reader) == 0, "end of stream after the writer closed");
         }
     );
 }
@@ -260,7 +260,7 @@ pace::task<void> terminal_readiness()
                 }
                 co_await io.wait_writable(from);
                 require(::write(from, &sent, 1) == 1, "terminal write");
-                require(co_await reader == sent, "terminal byte");
+                require(co_await std::move(reader) == sent, "terminal byte");
             }
         );
     };
@@ -418,7 +418,7 @@ pace::task<void> tun_round_trip(int device)
                         ) == static_cast<long>(probe.size()),
                         "send through the TUN route"
                     );
-                    co_await echo;
+                    co_await std::move(echo);
                     co_await io.wait_readable(udp.fd);
                     std::array<char, 64> reply{};
                     sockaddr_in from{};
@@ -752,8 +752,8 @@ pace::task<void> event_waits()
             }
             co_await io.yield();
             std::thread setter([&] { SetEvent(manual.value); });
-            co_await first;
-            co_await second;
+            co_await std::move(first);
+            co_await std::move(second);
             setter.join();
         }
     );
@@ -798,7 +798,7 @@ pace::task<void> event_waits()
                 co_await io.yield();
             }
             source.request_cancellation();
-            require(co_await waiter, "cancelled handle wait");
+            require(co_await std::move(waiter), "cancelled handle wait");
         }
     );
     SetEvent(never.value);

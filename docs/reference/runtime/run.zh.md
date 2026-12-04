@@ -1,4 +1,4 @@
-<!-- source-hash: 2ca2b9a7f38b -->
+<!-- source-hash: ba4fdac5386b -->
 # `pace::run` 与当前 context
 
 [English](run.md) · [运行时](README.zh.md)
@@ -70,24 +70,18 @@ struct blocking_options
 ### 入口支持
 
 ```cpp
-struct entry_access
-{
-    template <class Factory>
-    static auto invoke(Factory& factory, io_context& io);
-    template <class Task>
-    using result = /* T for task<T> */;
-    template <class T>
-    struct state;                  // value (absent for void), failure, completed
-};
+struct entry_access;                // invoke(factory, io), invoke_bound, result<Task>, state<T>
 
+namespace detail
+{
 template <class T, class Factory>
 task<void> run_entry(io_context& io, Factory& factory, entry_access::state<T>& outcome);
+}
 ```
 
-`run`、操作边界和任务组共用的实现支持。`factory(io)` 合法时 `entry_access::invoke` 调用它，否则调用 `factory()`；
-`entry_access::result` 给出工厂所返回 task 的结果类型。`run_entry` 是 `pace::run` spawn 的根任务：它 await 工厂的
-task，把值或异常记录到 `outcome`，结束时停止 `io`；它是命名空间作用域的函数，因为 GCC 16 无法从具名模块接口中读回
-类作用域的协程。不属于 API；应用代码请使用 `pace::run`。
+`run`、操作边界和任务组共用的实现支持，因为模板要用到才在头文件中声明；不属于 API。`factory(io)` 合法时
+`entry_access::invoke` 调用它，否则调用 `factory()`。`detail::run_entry` 是 `pace::run` spawn 的根任务；它是命名空间
+作用域的函数，因为 GCC 16 无法从具名模块接口中读回类作用域的协程。
 
 ## 函数
 
@@ -117,7 +111,7 @@ auto run(task<T> entry);
 ### `this_context`
 
 ```cpp
-inline io_context& this_context();
+[[nodiscard]] inline io_context& this_context();
 ```
 
 调用线程上正在运行的 context（`io_context::current()`）。那里没有正在运行的 PACE context 时抛出 `std::logic_error`；
@@ -134,14 +128,15 @@ inline auto yield();
 ```
 
 即 `this_context().sleep_for(duration)` 和 `this_context().yield()`：在调用时解析 context，没有正在运行的 context
-时抛出 `std::logic_error`，并返回与 [`io_context`](io-context.zh.md) 成员相同的 awaiter，不分配内存。
-请立即在同一个 context 上 await 其结果。
+时抛出 `std::logic_error`，并返回与 [`io_context`](io-context.zh.md) 成员相同的不透明 awaiter，不分配内存。
+请立即在同一个 context 上 await 其结果；awaiter 类型带有 `[[nodiscard]]`，因此漏写 `co_await` 的
+`pace::sleep_for(1s);` 会产生警告，而不是悄无声息地不休眠。
 
 ### `blocking_call`
 
 ```cpp
 template <class Factory>
-auto blocking_call(Factory&& factory, blocking_options options);
+auto blocking_call(Factory&& factory, blocking_options options = {});
 ```
 
 在一个操作边界内用 `pace::run` 运行 `factory` 的 task 并返回其结果；边界的取消令牌是 `options.cancellation`，

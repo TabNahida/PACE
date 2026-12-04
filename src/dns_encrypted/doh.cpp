@@ -339,7 +339,7 @@ task<doh_session> dial(
             {
                 failures[index] = std::current_exception();
             }
-            changed.try_send(true);
+            (void)changed.try_send(true);
         };
         auto start_race = [&](task_group& group)
         {
@@ -430,7 +430,7 @@ struct doh_slot
     explicit doh_slot(io_context& io)
         : connecting(io, 1)
     {
-        connecting.try_send(1);
+        (void)connecting.try_send(1);
     }
 
     doh_slot(const doh_slot&) = delete;

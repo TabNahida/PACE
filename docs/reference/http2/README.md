@@ -47,12 +47,12 @@ int main()
                     two.target = "/two";
                     auto pending = group.spawn(connection.request(std::move(one)));
                     auto second = co_await connection.request(std::move(two));
-                    auto first = co_await pending;
+                    auto first = co_await std::move(pending);
                     std::cout << first.body << '\n' << second.body << '\n';
                     co_await connection.close_gracefully();
 
                     listener.close(); // serve() joins its connections and returns.
-                    co_await server;
+                    co_await std::move(server);
                 }
             );
         }

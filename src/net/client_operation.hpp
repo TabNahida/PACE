@@ -23,9 +23,9 @@ task<T> client_operation(const client_options& options, task<T> work)
         }
         budget.deadline = earlier(budget.deadline, deadline::after(*options.timeout));
     }
-    if (budget.cancellation.stop_possible() || budget.deadline.time() != deadline::clock::time_point::max())
+    if (budget.cancellation.can_be_cancelled() || budget.deadline.time() != deadline::clock::time_point::max())
     {
-        return with_options(std::move(work), std::move(budget));
+        return with_options(std::move(budget), std::move(work));
     }
     return work;
 }

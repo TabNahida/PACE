@@ -1,4 +1,4 @@
-<!-- source-hash: b23067039d69 -->
+<!-- source-hash: 02ecf163787f -->
 # `pace::task`
 
 [English](task.md) · [运行时](README.zh.md)
@@ -65,7 +65,7 @@ task& operator=(task&& other) noexcept;
 task(const task&) = delete;
 task& operator=(const task&) = delete;
 ~task();
-handle_type release() noexcept;
+[[nodiscard]] handle_type release() noexcept;
 awaiter operator co_await() && noexcept;
 ```
 
@@ -83,31 +83,31 @@ awaiter operator co_await() && noexcept;
 ### `task<T>::awaiter`
 
 ```cpp
-struct awaiter
-{
-    handle_type handle;
-    awaiter(handle_type h) noexcept;
-    awaiter(awaiter&& other) noexcept;
-    awaiter(const awaiter&) = delete;
-    awaiter& operator=(const awaiter&) = delete;
-    awaiter& operator=(awaiter&&) = delete;
-    ~awaiter();
-    bool await_ready() const noexcept;
-    template <class P>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<P> parent);
-    T await_resume(); // task<void> 为 void
-};
+struct [[nodiscard]] awaiter;   // 不透明；为一次 co_await 持有协程帧
 ```
 
-awaiter 持有协程帧，并在 `co_await` 表达式结束时销毁它。
+awaiter 持有协程帧，并在 `co_await` 表达式结束时销毁它。它是不透明的：它的成员、构造函数和布局都不属于 API。
+await 一个 task 时：
 
-- 对空的或已经结束的协程帧，`await_ready` 为真。
-- `await_suspend` 把父任务的取消令牌交给子任务（除非操作边界已经给子任务绑定了自己的令牌）；若该令牌已被取消，
-  就抛出 `std::system_error`，子任务的协程体永远不会开始；否则通过对称转移把控制权交给子任务。
-- `await_resume` 对空 task 抛出 `std::logic_error`；重新抛出从子任务协程体逃出的异常；若子任务结束时其令牌已被取消，
+- 对空的或已经结束的协程帧，立即完成；
+- 把父任务的取消令牌交给子任务（除非操作边界已经给子任务绑定了自己的令牌）；若该令牌已被取消，就抛出
+  `std::system_error`，子任务的协程体永远不会开始；否则通过对称转移把控制权交给子任务；
+- 恢复时对空 task 抛出 `std::logic_error`；重新抛出从子任务协程体逃出的异常；若子任务结束时其令牌已被取消，
   抛出 `std::system_error`；否则把结果移出。
 
-最后一条意味着：子任务结束时观察到的取消优先于它返回的值。
+最后一条意味着：子任务结束时观察到的取消优先于它返回的值，但下面的结果 task 例外。
+
+### 结果 task
+
+`task<result<U>>`（见 [`result`](../errors.zh.md#以结果值返回错误)）通过它的值报告失败，而不是抛出异常：
+
+- 从协程体逃出的异常若描述的是这次运行，就保存为 `result<U>::failure(code)`：`std::system_error` 保留其错误码，
+  `std::bad_alloc` 变为 `not_enough_memory`，`std::length_error` 变为 `message_size`，`std::invalid_argument` 变为
+  `invalid_argument`，其他 `std::runtime_error` 变为 `io_error`。其余 `std::logic_error` 和其他类型的异常会在
+  `co_await` 处重新抛出；
+- 被 await 时令牌已被取消，或结束时令牌已被取消，得到 `result<U>::failure(令牌的错误)`，而不是抛出异常。
+
+`co_await pace::as_result(work)` 可以把任何 task 变成这样的 task。
 
 ### `promise_type`
 
@@ -130,7 +130,8 @@ struct promise_type : promise_base
 };
 ```
 
-编译器用它们构造协程。`return_value` 用 `co_return` 的操作数构造 `value`。
+编译器用它们构造协程。`return_value` 用 `co_return` 的操作数构造 `value`；结果 task 的 promise 还会重写
+`unhandled_exception`（见[结果 task](#结果-task)）。promise 类型的成员不属于 API。
 
 ### `promise_base`
 
@@ -154,7 +155,7 @@ struct promise_base
 公共的 promise 基类。`initial_suspend` 让每个 task 都是惰性的；`unhandled_exception` 保存逃出的异常供
 `await_resume` 使用；`final_suspend` 恢复 `continuation`（正在 await 的父任务；根任务则没有）。
 `cancellation` 是协程帧观察的令牌，`this_task::cancellation()` 读取的就是它。其余字段是 `io_context`
-管理根任务用的记录，应用代码不要触碰。
+管理根任务用的记录。这些成员都不属于 API，应用代码不要触碰：请用 `this_task::cancellation()` 读取令牌。
 
 ### `task_access`
 
@@ -187,10 +188,9 @@ cancellation_awaiter cancellation() noexcept;
 ```
 
 `co_await pace::this_task::cancellation()` 返回当前 task 的 `cancellation_token` 副本，不挂起，也不抛出，
-即使令牌已被取消。可以在清理时用它检查 `stop_requested()`，或把令牌交给自定义等待。
-若协程的 promise 没有 PACE 令牌，结果是空令牌。awaiter 类型 `this_task::cancellation_awaiter`
-有一个公开的 `cancellation_token value` 成员和常规的 `await_ready`/`await_suspend`/`await_resume`，
-请把它当作不透明类型。
+即使令牌已被取消。可以在清理时用它检查 `cancelled()`，或把令牌交给自定义等待。
+若协程的 promise 没有 PACE 令牌，结果是空令牌。awaiter 类型 `this_task::cancellation_awaiter` 是不透明的，
+并带有 `[[nodiscard]]`。
 
 ## 错误
 

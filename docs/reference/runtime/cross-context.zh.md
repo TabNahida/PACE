@@ -1,4 +1,4 @@
-<!-- source-hash: dfe03cc33ee9 -->
+<!-- source-hash: 3621b0ef25e4 -->
 # 跨 context 通信
 
 [English](cross-context.md) · [运行时](README.zh.md)
@@ -117,6 +117,8 @@ class channel
 {
 public:
     using value_type = T;
+    using send_awaiter = /* opaque */;     // co_await: send_status
+    using receive_awaiter = /* opaque */;  // co_await: std::optional<T>
 
     channel(io_context& owner, std::size_t capacity, overflow_policy overflow = overflow_policy::reject);
     channel(const channel&) = default;
@@ -125,28 +127,30 @@ public:
     channel& operator=(channel&&) noexcept = default;
     ~channel() = default;
 
-    send_status try_send(T&& value);
-    send_status try_send(const T& value);
-    /* awaitable */ send(T value) noexcept;                     // co_await: send_status
-    send_status blocking_send(T value, const cancellation_token& cancellation = {});
-    /* awaitable */ receive() noexcept;                         // co_await: std::optional<T>
-    std::optional<T> try_receive();
+    [[nodiscard]] send_status try_send(T&& value);
+    [[nodiscard]] send_status try_send(const T& value);
+    send_awaiter send(T value) noexcept;
+    [[nodiscard]] send_status blocking_send(T value, blocking_options options = {});
+    receive_awaiter receive() noexcept;
+    [[nodiscard]] std::optional<T> try_receive();
     void close() noexcept;
-    bool closed() const;
-    std::size_t size() const;
-    std::size_t capacity() const noexcept;
+    [[nodiscard]] bool closed() const;
+    [[nodiscard]] std::size_t size() const;
+    [[nodiscard]] std::size_t capacity() const noexcept;
 };
 ```
 
 有界的多生产者、单消费者队列。它的值由 `owner` 上的协程接收，任何地方都可以发送。`channel` 是句柄：副本共享
-同一个队列，队列一直存活到最后一个副本销毁。`T` 必须能以 nothrow 方式移动构造和析构。
+同一个队列，队列一直存活到最后一个副本销毁。`T` 必须能以 nothrow 方式移动构造和析构。被移走的 channel 只能被销毁、被赋值或被关闭（关闭什么也不做）。awaiter 类型
+是不透明的，并带有 `[[nodiscard]]`，`try_send` 的状态也是如此：在 `overflow_policy::drop_oldest` 下，若不关心状态，
+写 `(void)ch.try_send(v)`。
 
 | 成员 | 行为 |
 |:--|:--|
 | `channel(owner, capacity, overflow)` | 容量为 `capacity` 的队列；所有槽位在此时分配。线程安全；`owner` 不必已在运行。容量为 0 时抛出 `std::invalid_argument`。在 `owner` 关停之后创建的 channel 一开始就是关闭的。 |
 | `try_send(value)` | 可从任意线程调用，从不等待空位。返回 `sent`、`dropped_oldest`、`full` 或 `closed`。右值重载只在 `sent` 或 `dropped_oldest` 时才移走 `value`，因此被拒绝的值可以重试；`const T&` 重载发送一份副本。会在 owner 上恢复挂起的 `receive()`。 |
 | `co_await send(value)` | 在任一正在运行的 context（包括 owner）上的协程里调用。在 `reject` 下，channel 满时发送方挂起，直到接收方腾出空位；等待的发送方按顺序得到服务，每个值被移入接收方腾出的槽位。返回 `sent`、`dropped_oldest` 或 `closed`；为 `closed` 时值被销毁。发送方在自己的 context 上恢复。 |
-| `blocking_send(value, cancellation)` | 在不运行任何 PACE context 的线程上调用。与 `send()` 相同，但等待期间线程阻塞。`cancellation`（请求或截止时间）结束等待。 |
+| `blocking_send(value, options)` | 在不运行任何 PACE context 的线程上调用。与 `send()` 相同，但等待期间线程阻塞，并和所有阻塞调用一样最多等待 [`blocking_options`](run.zh.md#blocking_options) 的预算：默认 30 秒，`options.deadline` 或 `options.cancellation` 可以让它提前结束。`timeout <= 0` 时抛出 `std::invalid_argument`。抛出异常时值不会被发送。 |
 | `co_await receive()` | 只能在 owner 上调用。返回排队最久的值；channel 关闭且为空之后返回 `std::nullopt`。channel 为空时等待。同一时间只能有一个 receive。 |
 | `try_receive()` | 只能在 owner 上调用。返回排队最久的值；channel 为空时返回 `std::nullopt`。owner 在 `stop()` 之后排空期间也能使用。 |
 | `close()` | 可从任意线程调用，幂等。之后的发送返回 `closed`；等待的发送方以 `closed` 恢复；挂起的 receive 以 `std::nullopt` 恢复。已经入队的值仍可接收。 |
@@ -170,8 +174,8 @@ public:
     snapshot& operator=(snapshot&&) noexcept = default;
     ~snapshot() = default;
 
-    const std::shared_ptr<const T>& get() const;
-    std::shared_ptr<const T> load() const;
+    [[nodiscard]] const std::shared_ptr<const T>& get() const;
+    [[nodiscard]] std::shared_ptr<const T> load() const;
     void publish(std::shared_ptr<const T> value);
 };
 ```
@@ -219,10 +223,10 @@ task 借用的东西仍然是借用的。
 
 | 错误 | 时机 |
 |:--|:--|
-| `std::invalid_argument` | 容量为 0 的 `channel`；context 列表为空、含空指针或有重复的 `snapshot` |
+| `std::invalid_argument` | 容量为 0 的 `channel`；context 列表为空、含空指针或有重复的 `snapshot`；`options.timeout <= 0` 的 `blocking_send()` |
 | `std::logic_error` | 在 owner 之外调用 `receive()` 或 `try_receive()`，或同时进行第二个 `receive()`；在不运行 context 的线程上等待 `send()`；在运行 context 的线程上调用 `blocking_send()`；在不运行 snapshot 任何 context 的线程上调用 `snapshot::get()` |
-| `std::system_error`，`operation_canceled` | 正在等待的 `send()` 或 `receive()` 的 task token 被取消或其 context 停止；owner 停止后调用 `receive()`；`blocking_send()` 的 token 被取消；`on()` 的 `target` 已停止（工作从未运行）、`target` 在工作结束前被销毁，或调用方的 token 或 context 取消了工作、工作随之结束 |
-| `std::system_error`，`timed_out` | 上述等待因截止时间而结束 |
+| `std::system_error`，`operation_canceled` | 正在等待的 `send()` 或 `receive()` 的 task token 被取消或其 context 停止；owner 停止后调用 `receive()`；`blocking_send()` 的 `options.cancellation` 被取消；`on()` 的 `target` 已停止（工作从未运行）、`target` 在工作结束前被销毁，或调用方的 token 或 context 取消了工作、工作随之结束 |
+| `std::system_error`，`timed_out` | 上述等待因截止时间而结束；`blocking_send()` 的预算耗尽 |
 | 工作的异常 | `on()` 在调用方的 context 上重新抛出工作抛出的异常 |
 | `send_status::closed` | 不是异常：发往已关闭 channel 的发送，包括因 owner 关停而关闭的 channel |
 
@@ -267,6 +271,7 @@ task 借用的东西仍然是借用的。
 | 默认溢出策略 | `overflow_policy::reject` |
 | 每个 channel 挂起的 receive | 1 |
 | 等待的发送方 | 不限；每个都在自己的协程帧或线程里等待 |
+| `blocking_send` 预算 | 30 秒（`blocking_options::timeout`） |
 | 每个 snapshot context 待处理的刷新 | 最多 1 个；更多的发布合并到其中 |
 | `snapshot::get()` 的开销 | 扫描一遍 snapshot 的 context |
 

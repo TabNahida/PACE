@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <string_view>
 #include <system_error>
 
 namespace pace
@@ -22,8 +23,9 @@ enum class process_signal
     user2      ///< SIGUSR2. Windows: only deliver_signal.
 };
 
-/// The conventional name of `value` ("SIGHUP", "SIGINT", "SIGTERM", "SIGUSR1", "SIGUSR2"), on every platform.
-const char* signal_name(process_signal value) noexcept;
+/// The conventional name of `value` ("SIGHUP", "SIGINT", "SIGTERM", "SIGUSR1", "SIGUSR2"), on every platform. Found
+/// by argument-dependent lookup.
+[[nodiscard]] std::string_view to_string(process_signal value) noexcept;
 
 /// A subscription to process signals for one io_context. While at least one signal_set in the process subscribes to
 /// a signal, PACE owns its disposition (POSIX sigaction, Windows console control handler); the previous disposition
@@ -36,7 +38,8 @@ class signal_set
 public:
     /// The result of wait(): await once, immediately, on the owning context; do not move or modify it while
     /// suspended. Resumes with the signal delivered; throws the task token's error, or operation_canceled on stop.
-    struct awaiter
+    /// Opaque: only co_await on it is supported; its members are not part of the API.
+    struct [[nodiscard]] awaiter
     {
         signal_set& set;
         std::error_code error;
@@ -68,7 +71,7 @@ public:
             {
                 token = handle.promise().cancellation;
             }
-            if (token.stop_possible())
+            if (token.can_be_cancelled())
             {
                 if (auto e = token.error())
                 {

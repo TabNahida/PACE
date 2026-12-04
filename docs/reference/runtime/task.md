@@ -66,7 +66,7 @@ task& operator=(task&& other) noexcept;
 task(const task&) = delete;
 task& operator=(const task&) = delete;
 ~task();
-handle_type release() noexcept;
+[[nodiscard]] handle_type release() noexcept;
 awaiter operator co_await() && noexcept;
 ```
 
@@ -84,33 +84,36 @@ There is no lvalue await, `get()`, `result()`, `done()` or conversion to `bool`.
 ### `task<T>::awaiter`
 
 ```cpp
-struct awaiter
-{
-    handle_type handle;
-    awaiter(handle_type h) noexcept;
-    awaiter(awaiter&& other) noexcept;
-    awaiter(const awaiter&) = delete;
-    awaiter& operator=(const awaiter&) = delete;
-    awaiter& operator=(awaiter&&) = delete;
-    ~awaiter();
-    bool await_ready() const noexcept;
-    template <class P>
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<P> parent);
-    T await_resume(); // void for task<void>
-};
+struct [[nodiscard]] awaiter;   // opaque; owns the frame for one co_await
 ```
 
-The awaiter owns the frame and destroys it when the `co_await` expression ends.
+The awaiter owns the frame and destroys it when the `co_await` expression ends. It is opaque: its members,
+constructors and layout are not part of the API. Awaiting a task:
 
-- `await_ready` is true for an empty or already finished frame.
-- `await_suspend` gives the child the parent's cancellation token (unless the child was bound to its own token by
-  an operation boundary), throws `std::system_error` if that token is already cancelled, so the child body never
-  starts, and otherwise transfers control to the child (symmetric transfer).
-- `await_resume` throws `std::logic_error` for an empty task, rethrows an exception that escaped the child body,
+- completes at once for an empty or already finished frame;
+- gives the child the parent's cancellation token (unless the child was bound to its own token by an operation
+  boundary), throws `std::system_error` if that token is already cancelled, so the child body never starts, and
+  otherwise transfers control to the child (symmetric transfer);
+- on resumption throws `std::logic_error` for an empty task, rethrows an exception that escaped the child body,
   throws `std::system_error` if the child's token was cancelled by the time it finished, and otherwise moves the
   result out.
 
-The last rule means a cancellation observed when a child finishes wins over the value it returned.
+The last rule means a cancellation observed when a child finishes wins over the value it returned, except for result
+tasks, below.
+
+### Result tasks
+
+A `task<result<U>>` (see [`result`](../errors.md#result-returning-io)) reports failures through its value instead of
+throwing:
+
+- an exception that escapes its body is stored as `result<U>::failure(code)` when it describes the run: a
+  `std::system_error` keeps its code, `std::bad_alloc` becomes `not_enough_memory`, `std::length_error`
+  `message_size`, `std::invalid_argument` `invalid_argument` and another `std::runtime_error` `io_error`. Any other
+  `std::logic_error` and exceptions of other types are rethrown from `co_await`;
+- a token already cancelled when it is awaited, or cancelled by the time it finishes, gives
+  `result<U>::failure(token error)` instead of throwing.
+
+`co_await pace::as_result(work)` turns any task into such a task.
 
 ### `promise_type`
 
@@ -134,7 +137,8 @@ struct promise_type : promise_base
 ```
 
 The compiler uses these to build the coroutine. `return_value` constructs `value` from the operand of
-`co_return`.
+`co_return`; a result task's promise also overrides `unhandled_exception` (see [Result tasks](#result-tasks)). The
+members of promise types are not part of the API.
 
 ### `promise_base`
 
@@ -158,7 +162,8 @@ struct promise_base
 The shared promise base. `initial_suspend` makes every task lazy; `unhandled_exception` stores the escaping
 exception for `await_resume`; `final_suspend` resumes `continuation` (the awaiting parent, or nothing for a root).
 `cancellation` is the token the frame observes; `this_task::cancellation()` reads it. The other fields are
-bookkeeping for `io_context` roots. Application code does not touch them.
+bookkeeping for `io_context` roots. None of these members is part of the API, and application code does not touch
+them: read the token with `this_task::cancellation()`.
 
 ### `task_access`
 
@@ -192,11 +197,9 @@ cancellation_awaiter cancellation() noexcept;
 ```
 
 `co_await pace::this_task::cancellation()` returns a copy of the current task's `cancellation_token` without
-suspending and without throwing, even if the token is cancelled. Use it to check `stop_requested()` during cleanup
+suspending and without throwing, even if the token is cancelled. Use it to check `cancelled()` during cleanup
 or to pass the token to a custom wait. In a coroutine whose promise has no PACE token the result is an empty token.
-The awaiter type
-`this_task::cancellation_awaiter` has a public `cancellation_token value` member and the usual
-`await_ready`/`await_suspend`/`await_resume`; treat it as opaque.
+The awaiter type `this_task::cancellation_awaiter` is opaque and `[[nodiscard]]`.
 
 ## Errors
 

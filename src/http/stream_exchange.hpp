@@ -89,7 +89,7 @@ struct stream_exchange
             return;
         }
         input.append(reinterpret_cast<const char*>(data), size);
-        readable.try_send(true);
+        (void)readable.try_send(true);
     }
 
     void end_input()
@@ -368,7 +368,7 @@ struct stream_exchange
     {
         output.clear();
         offset = 0;
-        writable.try_send(true);
+        (void)writable.try_send(true);
     }
 };
 } // namespace pace::http

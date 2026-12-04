@@ -33,7 +33,7 @@ for (;;)
 
 Writes, creation, removal and replacement can wake the waiter. Multiple changes can produce one notification, and one write can produce several. Re-read the current file after each wake. Linux uses inotify, macOS and FreeBSD use vnode notifications, and Windows uses directory change notifications.
 
-Use the watcher on its owning context with one outstanding wait. Canceling or timing out that wait leaves the subscription active. Closing or destroying the watcher ends the subscription and wakes a pending wait with `operation_canceled`. Unsupported filesystems and OS errors surface as `std::system_error`.
+Use the watcher on its owning context with one outstanding wait. Cancelling or timing out that wait leaves the subscription active. Closing or destroying the watcher ends the subscription and wakes a pending wait with `operation_canceled`. Unsupported filesystems and OS errors surface as `std::system_error`.
 
 ## Synopsis
 
@@ -160,59 +160,24 @@ system's grace period to shut down and return from `main`. A service does not re
 ### `signal_set::awaiter`
 
 ```cpp
-struct awaiter
-{
-    signal_set& set;
-    std::error_code error;
-    process_signal value{};
-    std::coroutine_handle<> continuation;
-    cancellation_token token{};
-    io_context::cancellation_handle registration{};
-    awaiter* previous = nullptr;
-    awaiter* next = nullptr;
-    bool linked = false;
-
-    explicit awaiter(signal_set& owner) noexcept;
-    awaiter(const awaiter&) = delete;
-    awaiter& operator=(const awaiter&) = delete;
-    ~awaiter();
-    bool await_ready();
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> handle);
-    process_signal await_resume();
-};
+struct [[nodiscard]] awaiter;   // opaque
 ```
 
-The result of `wait()`: `co_await` it once, immediately, on the context's thread, and never move or modify it while
-it is suspended. `await_ready` consumes a delivery that is already counted. `await_suspend` copies the awaiting
-task's cancellation token, registers an `on_cancel` callback for it, and registers the wait with the context.
-`await_resume` returns the signal or throws. The destructor unlinks a wait whose coroutine is destroyed while
-suspended.
+The result of `wait()`: `co_await` it once, immediately, on the context's thread, and never move it while it is
+suspended. It is opaque: its members, constructors and layout are not part of the API. A delivery that is already
+counted completes the wait without suspending; otherwise the wait takes the awaiting task's cancellation token and
+returns the next signal, or throws. Destroying a coroutine suspended in the wait unlinks it.
 
 ### `io_context::handle_awaiter` (Windows)
 
 ```cpp
 #ifdef _WIN32
-struct handle_awaiter
-{
-    io_context& context;
-    HANDLE object;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    cancellation_token token{};
-    cancellation_handle registration{};
-    void* wait = nullptr;
-    std::uint64_t id = 0;
-    bool await_ready() noexcept;
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> waiting);
-    void await_resume();
-};
+struct [[nodiscard]] handle_awaiter;   // opaque
 #endif
 ```
 
-The result of `wait_handle`, with the same rules as `io_awaiter`. `wait` is the thread-pool wait object while the
-coroutine is suspended, and `id` its key in the context.
+The result of `wait_handle`, with the same rules as `io_awaiter`: await it once, immediately, on the owning
+context; its members are not part of the API.
 
 ## Functions
 
@@ -304,13 +269,14 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID)
 }
 ```
 
-### `signal_name`
+### `to_string(process_signal)`
 
 ```cpp
-const char* signal_name(process_signal value) noexcept;
+[[nodiscard]] std::string_view to_string(process_signal value) noexcept;
 ```
 
-`"SIGHUP"`, `"SIGINT"`, `"SIGTERM"`, `"SIGUSR1"` or `"SIGUSR2"`, on every platform; `"unknown"` otherwise.
+`"SIGHUP"`, `"SIGINT"`, `"SIGTERM"`, `"SIGUSR1"` or `"SIGUSR2"`, on every platform; `"unknown"` otherwise. Found by
+argument-dependent lookup: `to_string(signal)`.
 
 ## Errors
 

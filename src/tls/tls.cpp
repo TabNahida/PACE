@@ -202,7 +202,7 @@ struct stream::implementation
         }
         if (output_ready)
         {
-            output_ready->try_send(true);
+            (void)output_ready->try_send(true);
         }
         else
         {
@@ -369,7 +369,7 @@ struct stream::implementation
     task<void> exchange_flights(crypto::buffer&& first)
     {
         channel<crypto::buffer> output(context(), 1);
-        output.try_send(std::move(first));
+        (void)output.try_send(std::move(first));
         std::exception_ptr read_error;
         co_await with_task_group(
             [&](task_group& group) -> task<void>

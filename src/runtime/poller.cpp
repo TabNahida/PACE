@@ -28,7 +28,7 @@ poller::poller(bool persistent, io_backend selected)
                   io_backend::io_uring,
                   io_backend::iocp})
             {
-                if (name == backend_name(candidate))
+                if (name == to_string(candidate))
                 {
                     selected = candidate;
                     found = true;

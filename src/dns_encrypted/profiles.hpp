@@ -20,7 +20,7 @@ struct connection_gate
     {
         if (auto* slot = std::exchange(slot_, nullptr))
         {
-            slot->try_send(1);
+            (void)slot->try_send(1);
         }
     }
 

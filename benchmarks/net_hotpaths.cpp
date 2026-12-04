@@ -188,7 +188,7 @@ int main(int argc, char** argv)
         const double result = pace::run(
             [&](pace::io_context& io) -> pace::task<double>
             {
-                backend = pace::backend_name(io.backend());
+                backend = pace::to_string(io.backend());
                 if (workload == "udp")
                 {
                     co_return co_await pace::with_deadline(pace::deadline::after(20s), udp_time(io, iterations));

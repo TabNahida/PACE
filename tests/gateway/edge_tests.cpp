@@ -603,7 +603,7 @@ TEST_CASE("HTTP/2 duplex RPC returns trailers and bounds buffering with flow con
                         [&](const h::response& head, h::body_reader& in) -> task<void>
                         {
                             require(head.content_type == "application/grpc", "response started while upload idle");
-                            started.try_send(true);
+                            (void)started.try_send(true);
                             for (auto chunk = co_await in.read(); !chunk.empty(); chunk = co_await in.read())
                             {
                                 require(chunk.size() <= window, "client buffered above receive window");
@@ -689,7 +689,7 @@ TEST_CASE("HTTP/2 SSE and long polling respond while the request stream stays id
                                     require(!part.empty(), "idle request ended its response early");
                                     bytes += part;
                                 }
-                                release_upload.try_send(true);
+                                (void)release_upload.try_send(true);
                             },
                             {}
                         };

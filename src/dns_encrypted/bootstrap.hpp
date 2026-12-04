@@ -65,7 +65,7 @@ private:
                 {
                     if (auto queue = listener.lock())
                     {
-                        queue->try_send(value);
+                        (void)queue->try_send(value);
                     }
                 }
             }

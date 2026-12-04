@@ -41,8 +41,8 @@ task<void> relay_exchange(Left& left, Right& right, Client& client, Server& serv
             require((co_await read_exact(client, reply.size())) == reply, "relay binary reply after FIN");
             std::array<std::byte, 1> byte{};
             require((co_await client.read_some(byte)) == 0, "relay reply EOF");
-            co_await responder;
-            const auto result = co_await pumping;
+            co_await std::move(responder);
+            const auto result = co_await std::move(pumping);
             require(result.a_to_b == request.size() + 4 && result.b_to_a == 2 * reply.size(), "relay byte counts");
         }
     );

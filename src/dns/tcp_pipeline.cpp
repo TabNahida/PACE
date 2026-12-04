@@ -109,7 +109,7 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
                     self->consecutive_timeouts = 0;
                     request.answer = std::move(reply);
                 }
-                request.ready.try_send(true);
+                (void)request.ready.try_send(true);
                 self->pending.erase(it);
             }
         }
@@ -133,7 +133,7 @@ struct tcp_pipeline::session : std::enable_shared_from_this<session>
             {
                 auto request = std::move(self->writes.front());
                 self->writes.pop_front();
-                if (request->token.stop_requested())
+                if (request->token.cancelled())
                 {
                     continue;
                 }

@@ -30,13 +30,13 @@ public:
     runtime& operator=(const runtime&) = delete;
 
     /// The number of contexts.
-    std::size_t size() const noexcept
+    [[nodiscard]] std::size_t size() const noexcept
     {
         return contexts_.size();
     }
 
     /// The context at `index`, stable for the runtime's lifetime. Throws std::out_of_range for index >= size().
-    io_context& context(std::size_t index)
+    [[nodiscard]] io_context& context(std::size_t index)
     {
         return *contexts_.at(index);
     }
@@ -45,7 +45,7 @@ public:
     /// key always maps to the same index for this runtime's lifetime; the mapping is not stable across processes
     /// or builds when std::hash is not. Thread-safe.
     template <class Key>
-    std::size_t shard_index(const Key& key) const
+    [[nodiscard]] std::size_t shard_index(const Key& key) const
     {
         auto mixed = static_cast<std::uint64_t>(std::hash<Key>{}(key));
         // splitmix64's finalizer: std::hash is the identity for integers on common standard libraries, and keys
@@ -60,16 +60,18 @@ public:
 
     /// context(shard_index(key)): the fixed owner of the state behind `key`. Thread-safe.
     template <class Key>
-    io_context& shard_for(const Key& key)
+    [[nodiscard]] io_context& shard_for(const Key& key)
     {
         return *contexts_[shard_index(key)];
     }
 
-    /// Thread-safe, runtime-wide counterpart to io_context::local_state. The factory runs once under the
-    /// service lock and must not recursively access this registry.
-    std::shared_ptr<void> shared_state(
+    /// Thread-safe, runtime-wide counterpart to io_context::local_state: returns the service stored under `key`,
+    /// creating it with `create` the first time; it lives until the runtime is destroyed. The factory runs once under
+    /// the service lock and must not recursively access this registry. Throws std::invalid_argument for a null key,
+    /// an empty `create` or a null result.
+    [[nodiscard]] std::shared_ptr<void> shared_state(
         std::shared_ptr<const void> key,
-        const std::function<std::shared_ptr<void>()>& create
+        unique_function<std::shared_ptr<void>()> create
     );
 
     /// Runs every context on its own new thread; blocks until all have stopped and been joined, then rethrows the

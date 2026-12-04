@@ -2109,7 +2109,7 @@ task<response> exchange_upload(
 {
     decltype(auto) stream = relay_access::endpoint(transport);
     std::exception_ptr upload_failure;
-    co_return co_await task_group::run(
+    co_return co_await with_task_group(
         [&](task_group& group) -> task<response>
         {
             const auto cancellation = co_await this_task::cancellation();

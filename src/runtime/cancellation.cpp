@@ -151,6 +151,11 @@ deadline cancellation_token::expires() const noexcept
     return state_ ? state_->expires : deadline{};
 }
 
+cancellation_source::cancellation_source()
+    : cancellation_source(pace::deadline{})
+{
+}
+
 cancellation_source::cancellation_source(pace::deadline expires)
     : state_(std::make_shared<cancellation_state>(expires))
 {
@@ -169,7 +174,7 @@ bool cancellation_source::request_timeout() const noexcept
 // NOLINTNEXTLINE(performance-unnecessary-value-param): public API; the by-value signature is kept for ABI stability
 void cancellation_source::link(cancellation_token parent)
 {
-    if (!parent.stop_possible())
+    if (!parent.can_be_cancelled())
     {
         return;
     }

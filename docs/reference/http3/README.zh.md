@@ -1,4 +1,4 @@
-<!-- source-hash: ddaa998ee30b -->
+<!-- source-hash: 049b66245aaa -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -65,7 +65,7 @@ int main()
                     }
 
                     listener.close(); // serve() joins its connections and returns.
-                    co_await server;
+                    co_await std::move(server);
                 }
             );
         }

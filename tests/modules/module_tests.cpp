@@ -34,7 +34,7 @@ int main()
             {
                 throw std::runtime_error("task ABI");
             }
-            (void)pace::backend_name(io.backend());
+            (void)pace::to_string(io.backend());
             (void)co_await pace::this_task::cancellation();
             co_await pace::sleep_for(std::chrono::milliseconds(0));
             co_await pace::yield();

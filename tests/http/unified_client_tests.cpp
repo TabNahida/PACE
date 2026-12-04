@@ -182,6 +182,7 @@ pace::task<void> listener_scope(Serve serve, Get get)
         co_return pace::http::text("late");
     };
     co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)},
         [&](pace::task_group& group) -> pace::task<void>
         {
             auto server = group.spawn(serve(listener, handler));
@@ -202,11 +203,10 @@ pace::task<void> listener_scope(Serve serve, Get get)
                 co_await pace::yield();
             }
             listener.close();
-            co_await server;
+            co_await std::move(server);
             require(finished, "serve returned before canceled handler finished");
             require(!pace::this_context().stopped(), "listener close stopped unrelated context");
-        },
-        {.deadline = pace::deadline::after(2s)}
+        }
     );
 }
 #endif
@@ -369,7 +369,7 @@ pace::task<void> check_pool(Listener& listener, std::string url, pace::http::poo
         "/hold",
         [&]() -> pace::task<pace::http::response>
         {
-            entered.try_send(true);
+            (void)entered.try_send(true);
             (void)co_await release.receive();
             co_return pace::http::text("first");
         }
@@ -377,6 +377,7 @@ pace::task<void> check_pool(Listener& listener, std::string url, pace::http::poo
     routes.get("/next", [] { return pace::http::text("next"); });
     const bool multiplex = options.version != pace::http::protocol::http1;
     co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(3s)},
         [&](pace::task_group& group) -> pace::task<void>
         {
             // Accept exactly once. A second handshake or connection cannot serve the next request.
@@ -408,12 +409,11 @@ pace::task<void> check_pool(Listener& listener, std::string url, pace::http::poo
                 const auto concurrent = co_await pool.get(url + "/next");
                 require(concurrent.body == "next", "later stream blocked behind held request");
             }
-            release.try_send(true);
-            co_await first;
+            (void)release.try_send(true);
+            co_await std::move(first);
             const auto reused = co_await pool.get(url + "/next");
             require(reused.body == "next", "pooled idle connection reuse");
-        },
-        {.deadline = pace::deadline::after(3s)}
+        }
     );
 }
 } // namespace
@@ -595,6 +595,7 @@ pace::task<void> check_unsolicited(unsigned mode)
     pace::channel<bool> response_read(io, 1);
     pace::http::client pool(io, {.idle_timeout = 0ms});
     co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)},
         [&](pace::task_group& group) -> pace::task<void>
         {
             auto closed = group.spawn(
@@ -644,10 +645,10 @@ pace::task<void> check_unsolicited(unsigned mode)
             }
             else
             {
-                response_read.try_send(true);
+                (void)response_read.try_send(true);
             }
             // Wait for retirement before issuing another request. A completed peer write only queues data in TCP.
-            co_await closed;
+            co_await std::move(closed);
             (void)group.spawn(
                 [&]() -> pace::task<void>
                 {
@@ -658,8 +659,7 @@ pace::task<void> check_unsolicited(unsigned mode)
             );
             const auto fresh = co_await pool.get(url);
             require(fresh.body == "fresh", "pooled HTTP/1 call used a contaminated or closed connection");
-        },
-        {.deadline = pace::deadline::after(2s)}
+        }
     );
 }
 
@@ -704,6 +704,7 @@ TEST_CASE("pooled HTTPS/1 reuses its connection for a duplex streaming upload")
             const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port);
             pace::http::client pool(pace::this_context(), std::move(options));
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -722,8 +723,7 @@ TEST_CASE("pooled HTTPS/1 reuses its connection for a duplex streaming upload")
                     const auto reused = co_await pool.get(url + "/");
                     require(reused.body == "ok", "duplex TLS exchange lost reuse");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -750,6 +750,7 @@ TEST_CASE("HTTP pool caps idle connections at completion and expires them withou
                      .max_idle_connections = 1}
                 );
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(2s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         auto oldest = group.spawn(expect_idle_fin(first));
@@ -761,10 +762,9 @@ TEST_CASE("HTTP pool caps idle connections at completion and expires them withou
                             const auto two = co_await pool.get(url(second));
                             require(two.body == "first", "second origin response");
                         }
-                        co_await oldest;
+                        co_await std::move(oldest);
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(2s)}
+                    }
                 );
             }
         );
@@ -790,7 +790,7 @@ pace::task<void> test_stream_isolation(
         "/hold",
         [&]() -> pace::task<pace::http::response>
         {
-            holding.try_send(true);
+            (void)holding.try_send(true);
             (void)co_await release.receive();
             co_return pace::http::text("held");
         }
@@ -799,7 +799,7 @@ pace::task<void> test_stream_isolation(
         "/cancel",
         [&](pace::http::request, pace::http::body_reader&, pace::http::body_writer&) -> pace::task<void>
         {
-            cancellable.try_send(true);
+            (void)cancellable.try_send(true);
             try
             {
                 co_await pace::sleep_for(1h);
@@ -808,7 +808,7 @@ pace::task<void> test_stream_isolation(
             {
                 if (error.code() == std::errc::operation_canceled)
                 {
-                    reset.try_send(true);
+                    (void)reset.try_send(true);
                 }
                 throw;
             }
@@ -845,6 +845,7 @@ pace::task<void> test_stream_isolation(
     );
     pace::http::client pool(io, std::move(options));
     co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(3s)},
         [&](pace::task_group& group) -> pace::task<void>
         {
             (void)group.spawn([&]() -> pace::task<void> { co_await serve(co_await listener.accept(), router); });
@@ -882,7 +883,7 @@ pace::task<void> test_stream_isolation(
             );
             (void)co_await cancellable.receive();
             cancellation.request_cancellation();
-            const bool cancelled = co_await wait;
+            const bool cancelled = co_await std::move(wait);
             require(cancelled, "pooled caller was not cancelled");
             (void)co_await reset.receive();
 
@@ -901,12 +902,11 @@ pace::task<void> test_stream_isolation(
                 second.body == equivalent.substr(equivalent.find("://") + 3),
                 "pool reused the first URL's authority"
             );
-            release.try_send(true);
-            const auto alive = co_await held;
+            (void)release.try_send(true);
+            const auto alive = co_await std::move(held);
             require(alive.body == "held", "a failed or cancelled stream interrupted an unrelated call");
             group.cancel();
-        },
-        {.deadline = pace::deadline::after(3s)}
+        }
     );
 }
 } // namespace
@@ -1006,6 +1006,7 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                     }
                 };
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(5s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         auto first = group.spawn(accept());
@@ -1017,7 +1018,7 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                                 auto pending = group.spawn(client.get(url));
                                 const auto second = co_await client.get(url);
                                 require(second.version == expected, "multiplexed HTTPS ALPN");
-                                const auto first_reply = co_await pending;
+                                const auto first_reply = co_await std::move(pending);
                                 require(first_reply.version == expected, "first multiplexed HTTPS response");
                             }
                             else
@@ -1030,16 +1031,15 @@ TEST_CASE("HTTPS pools and one-shot requests offer HTTP/2 and can keep HTTP/1")
                             }
                         }
                         // Graceful HTTP/1 teardown can observe the peer's transport close.
-                        co_await first;
+                        co_await std::move(first);
                         auto second = group.spawn(accept());
                         pace::http::client_options http1_options;
                         http1_options.auto_upgrade_http2 = mode != 2;
                         const auto result =
                             co_await pace::http::async_get(pace::this_context(), trust, url, {}, http1_options);
                         require(result.version == (mode < 2 ? "HTTP/2" : "HTTP/1.1"), "one-shot ALPN");
-                        co_await second;
-                    },
-                    {.deadline = pace::deadline::after(5s)}
+                        co_await std::move(second);
+                    }
                 );
             }
         );
@@ -1079,6 +1079,7 @@ TEST_CASE("HTTPS pool redistributes a burst when ALPN selects HTTP/1.1")
                 co_await pace::http::serve_connection(std::move(secure), pace::http::make_handler(handle));
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -1101,14 +1102,13 @@ TEST_CASE("HTTPS pool redistributes a burst when ALPN selects HTTP/1.1")
                     }
                     for (auto& request : requests)
                     {
-                        const auto response = co_await request;
+                        const auto response = co_await std::move(request);
                         require(response.version == "HTTP/1.1" && response.body == "ok", "fallback response");
                     }
                     require(accepted == burst, "queued HTTP/1.1 requests reused the negotiating connection serially");
                     require(std::chrono::steady_clock::now() - start < 550ms, "HTTPS burst ran serially");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -1211,6 +1211,7 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(4s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(pace::http::serve(tcp, server, tcp_handler));
@@ -1256,8 +1257,7 @@ TEST_CASE("HTTP/3 upgrade uses runtime Alt-Svc state, reuses QUIC and respects c
                     co_await check_protocol(upgraded, url + "/", "HTTP/1.1");
                     require(h3_requests == 3, "requests ignored Alt-Svc age, clear or persist");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(4s)}
+                }
             );
         }
     );
@@ -1308,6 +1308,7 @@ TEST_CASE("HTTP/3 upgrade falls back after UDP drops and retries only after orig
 #endif
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(4s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -1354,8 +1355,7 @@ TEST_CASE("HTTP/3 upgrade falls back after UDP drops and retries only after orig
                         "backoff did not expire or fallback opened a duplicate TCP connection"
                     );
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(4s)}
+                }
             );
         }
     );
@@ -1393,6 +1393,7 @@ TEST_CASE("HTTP/3 upgrade inherits the TCP application's root store")
                 pace::tls::load_verify_file(*options.tls_config, (pace::test::certificates() / "ca.pem").string());
                 pace::http::client client(io, std::move(options));
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(pace::http::serve(tcp, security, h1));
@@ -1417,8 +1418,7 @@ TEST_CASE("HTTP/3 upgrade inherits the TCP application's root store")
                         co_await check_protocol(client, url, "HTTP/1.1");
                         co_await check_protocol(client, url, matching_root ? "HTTP/3" : "HTTP/1.1");
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                    }
                 );
             }
         );
@@ -1477,6 +1477,7 @@ TEST_CASE("HTTP/3 upgrade distinguishes refused requests and stream errors from 
                     }
                 );
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(pace::http::serve(tcp, server, handler));
@@ -1595,8 +1596,7 @@ TEST_CASE("HTTP/3 upgrade distinguishes refused requests and stream errors from 
                             );
                         }
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                    }
                 );
             }
         );
@@ -1730,6 +1730,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
             pace::http::client client(io, std::move(options));
             unsigned queries = 0;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto handler = pace::http::make_handler(
@@ -1756,8 +1757,7 @@ TEST_CASE("HTTPS AliasMode and hinted ServiceMode use HTTP/3 before the first re
                     co_await check_protocol(client, url, "HTTP/3");
                     require(queries == 2, "HTTPS AliasMode was not followed once");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -1796,6 +1796,7 @@ TEST_CASE("HTTPS ServiceMode and an AliasMode address-only target route TCP with
                     }
                 );
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(pace::http::serve(tcp, security, handler));
@@ -1811,8 +1812,7 @@ TEST_CASE("HTTPS ServiceMode and an AliasMode address-only target route TCP with
                         const auto response = co_await client.get(url);
                         require(response.body == "bound", "did not connect to the HTTPS binding's TCP target");
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                    }
                 );
             }
         );
@@ -1836,6 +1836,7 @@ TEST_CASE("An ECH-only HTTPS RRset prevents the origin TCP handshake")
             unsigned queries = 0;
             bool dialed_tcp = false;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(1s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     // The list framing is valid. The opaque QUIC context cannot apply the ECHConfigList.
@@ -1868,8 +1869,7 @@ TEST_CASE("An ECH-only HTTPS RRset prevents the origin TCP handshake")
                     }
                     require(rejected && queries == 2 && !dialed_tcp, "ECH binding allowed an origin TCP handshake");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(1s)}
+                }
             );
         }
     );
@@ -1919,6 +1919,7 @@ TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresse
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(pace::http::serve(tcp, security, h1));
@@ -1950,8 +1951,7 @@ TEST_CASE("A warm TCP pool probes a DNS HTTP/3 route after backoff and suppresse
                     co_await check_protocol(client, url + "/misdirected", "HTTP/1.1");
                     require(misdirected == 1, "DNS route was reused after 421");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );

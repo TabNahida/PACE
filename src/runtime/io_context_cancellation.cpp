@@ -99,7 +99,7 @@ io_context::cancellation_handle io_context::on_cancel(
     unique_function<void(std::error_code)> callback
 )
 {
-    if (!token.stop_possible())
+    if (!token.can_be_cancelled())
     {
         return {};
     }

@@ -8,6 +8,7 @@ using namespace std::chrono_literals;
 pace::task<std::string> main_task()
 {
     co_return co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)},
         [](pace::task_group& group) -> pace::task<std::string>
         {
             auto first = group.spawn(
@@ -24,11 +25,10 @@ pace::task<std::string> main_task()
                     co_return "structured PACE";
                 }
             );
-            auto a = co_await first;
-            auto b = co_await second;
+            auto a = co_await std::move(first);
+            auto b = co_await std::move(second);
             co_return a + ", " + b + "!";
-        },
-        {.deadline = pace::deadline::after(2s)}
+        }
     );
 }
 

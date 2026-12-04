@@ -1,4 +1,4 @@
-<!-- source-hash: fb2bb8ad4472 -->
+<!-- source-hash: 80570e313be3 -->
 # 句柄与信号
 
 [English](handles-and-signals.md) · [运行时](README.zh.md)
@@ -155,56 +155,22 @@ public:
 ### `signal_set::awaiter`
 
 ```cpp
-struct awaiter
-{
-    signal_set& set;
-    std::error_code error;
-    process_signal value{};
-    std::coroutine_handle<> continuation;
-    cancellation_token token{};
-    io_context::cancellation_handle registration{};
-    awaiter* previous = nullptr;
-    awaiter* next = nullptr;
-    bool linked = false;
-
-    explicit awaiter(signal_set& owner) noexcept;
-    awaiter(const awaiter&) = delete;
-    awaiter& operator=(const awaiter&) = delete;
-    ~awaiter();
-    bool await_ready();
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> handle);
-    process_signal await_resume();
-};
+struct [[nodiscard]] awaiter;   // opaque
 ```
 
-`wait()` 的结果：在上下文的线程上立即 `co_await` 一次，挂起期间不要移动或修改它。`await_ready` 消费一次已经计数的递送。
-`await_suspend` 复制等待方任务的取消令牌，为它注册 `on_cancel` 回调，并把等待登记到上下文。`await_resume` 返回信号或
-抛出异常。若协程在挂起时被销毁，析构函数会把这次等待摘除。
+`wait()` 的结果：在上下文的线程上立即 `co_await` 一次，挂起期间不要移动它。它是不透明的：它的成员、构造函数和布局都
+不属于 API。已经计数的递送会让等待不挂起就完成；否则等待会取用等待方任务的取消令牌，并返回下一个信号或抛出异常。
+销毁挂起在这次等待中的协程会把等待摘除。
 
 ### `io_context::handle_awaiter`（Windows）
 
 ```cpp
 #ifdef _WIN32
-struct handle_awaiter
-{
-    io_context& context;
-    HANDLE object;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    cancellation_token token{};
-    cancellation_handle registration{};
-    void* wait = nullptr;
-    std::uint64_t id = 0;
-    bool await_ready() noexcept;
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> waiting);
-    void await_resume();
-};
+struct [[nodiscard]] handle_awaiter;   // opaque
 #endif
 ```
 
-`wait_handle` 的结果，规则与 `io_awaiter` 相同。协程挂起期间，`wait` 是线程池等待对象，`id` 是它在上下文中的键。
+`wait_handle` 的结果，规则与 `io_awaiter` 相同：在所属上下文上立即 await 一次；它的成员不属于 API。
 
 ## 函数
 
@@ -290,13 +256,14 @@ DWORD WINAPI service_control(DWORD control, DWORD, LPVOID, LPVOID)
 }
 ```
 
-### `signal_name`
+### `to_string(process_signal)`
 
 ```cpp
-const char* signal_name(process_signal value) noexcept;
+[[nodiscard]] std::string_view to_string(process_signal value) noexcept;
 ```
 
-在所有平台上返回 `"SIGHUP"`、`"SIGINT"`、`"SIGTERM"`、`"SIGUSR1"` 或 `"SIGUSR2"`；其他值返回 `"unknown"`。
+在所有平台上返回 `"SIGHUP"`、`"SIGINT"`、`"SIGTERM"`、`"SIGUSR1"` 或 `"SIGUSR2"`；其他值返回 `"unknown"`。通过实参依赖
+查找找到：`to_string(signal)`。
 
 ## 错误
 

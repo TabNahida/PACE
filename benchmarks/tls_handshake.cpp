@@ -195,12 +195,12 @@ void measure(const std::filesystem::path& directory, const parameters& test)
         {
             tcp::listener listener(io, {"127.0.0.1", 0});
             co_return co_await with_task_group(
+                {.deadline = deadline::after(std::chrono::seconds(30))},
                 [&](task_group& group) -> task<double>
                 {
                     (void)group.spawn(server(listener, config, test.mode));
                     co_return co_await client(io, listener.local_endpoint(), config, test.mode);
-                },
-                {.deadline = deadline::after(std::chrono::seconds(30))}
+                }
             );
         }
     );

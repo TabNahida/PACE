@@ -8,7 +8,9 @@ template <class Factory>
 using operation_result =
     entry_access::result<decltype(entry_access::invoke(std::declval<Factory&>(), std::declval<io_context&>()))>;
 
-/// Implementation support: the coroutine behind with_options. Not part of the API.
+namespace detail
+{
+/// The coroutine behind with_options.
 template <class Factory>
 task<operation_result<Factory>> scoped_operation(Factory factory, operation_options options)
 {
@@ -55,37 +57,39 @@ task<operation_result<Factory>> scoped_operation(Factory factory, operation_opti
         co_return result;
     }
 }
+} // namespace detail
 
 /// An operation boundary: runs the factory's task under a new token linked to the inherited one and to
 /// `options.cancellation`, with the earliest of the inherited deadline and the options' deadlines; a nested boundary
 /// never extends the budget. Throws std::system_error(timed_out) when the deadline passes, even after the work
 /// returned, and the token's error when cancelled. The factory is owned until completion; call on a running context.
+/// Like every boundary helper, it takes what the boundary adds first and the work last.
 template <class Factory>
-auto with_options(Factory factory, operation_options options)
+auto with_options(operation_options options, Factory factory)
 {
-    return scoped_operation(std::move(factory), std::move(options));
+    return detail::scoped_operation(std::move(factory), std::move(options));
 }
 
 /// with_options for an already-created task; what the task borrowed stays borrowed.
 template <class T>
-auto with_options(task<T> work, operation_options options)
+auto with_options(operation_options options, task<T> work)
 {
-    return with_options([work = std::move(work)]() mutable { return std::move(work); }, std::move(options));
+    return with_options(std::move(options), [work = std::move(work)]() mutable { return std::move(work); });
 }
 
-/// with_options(work, {.deadline = when}).
+/// with_options({.deadline = when}, work).
 template <class Work>
 auto with_deadline(pace::deadline when, Work work)
 {
-    return with_options(std::move(work), {.deadline = when});
+    return with_options({.deadline = when}, std::move(work));
 }
 
-/// with_options(work, {.cancellation = token}).
+/// with_options({.cancellation = token}, work).
 template <class Work>
 // NOLINTNEXTLINE(performance-unnecessary-value-param): token is moved; tidy misses the designated-initializer move
 auto with_cancellation(cancellation_token token, Work work)
 {
-    return with_options(std::move(work), {.cancellation = std::move(token)});
+    return with_options({.cancellation = std::move(token)}, std::move(work));
 }
 
 /// Runs `work` without the inherited token or deadline, for cleanup during cancellation. io_context::stop() still
@@ -93,6 +97,6 @@ auto with_cancellation(cancellation_token token, Work work)
 template <class Work>
 auto shield(Work work)
 {
-    return task_access::bind(with_options(std::move(work), {}), {});
+    return task_access::bind(with_options({}, std::move(work)), {});
 }
 } // namespace pace

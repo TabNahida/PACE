@@ -2014,6 +2014,7 @@ TEST_CASE("HTTP/3 URL calls and client pools share v2 transport settings and a R
             auto url = "https://127.0.0.1:" + std::to_string(server.local_endpoint().port) + "/";
             unsigned accepted = 0;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -2057,8 +2058,7 @@ TEST_CASE("HTTP/3 URL calls and client pools share v2 transport settings and a R
                     CHECK(accepted == 3);
                     CHECK(network_log::retries == retries);
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(5s)}
+                }
             );
         }
     );

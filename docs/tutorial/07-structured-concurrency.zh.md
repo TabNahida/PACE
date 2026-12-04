@@ -1,4 +1,4 @@
-<!-- source-hash: 7191dceb3f94 -->
+<!-- source-hash: 95b7ab0d39e1 -->
 # 7. 结构化并发
 
 [English](07-structured-concurrency.md) · [学习路线](README.zh.md) · [上一章：UDP](06-udp.zh.md)
@@ -20,6 +20,7 @@ using namespace std::chrono_literals;
 pace::task<std::string> main_task()
 {
     co_return co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)},
         [](pace::task_group& group) -> pace::task<std::string>
         {
             auto first = group.spawn(
@@ -36,11 +37,10 @@ pace::task<std::string> main_task()
                     co_return "structured PACE";
                 }
             );
-            auto a = co_await first;
-            auto b = co_await second;
+            auto a = co_await std::move(first);
+            auto b = co_await std::move(second);
             co_return a + ", " + b + "!";
-        },
-        {.deadline = pace::deadline::after(2s)}
+        }
     );
 }
 
@@ -58,7 +58,7 @@ int main()
 }
 ```
 
-构建并运行 `structured`，或者在 PACE 源码目录中运行 `xmake run tutorial_structured`。预期输出 `Hello, structured PACE!` 并正常退出。第二个任务先完成，但每个句柄给出的都是它自己那个任务的结果。`group.spawn` 在当前上下文上启动一个子任务，`co_await first` 取走该子任务的结果，且只能取一次。即使丢弃了句柄，子任务仍属于任务组，任务组会等待它。
+构建并运行 `structured`，或者在 PACE 源码目录中运行 `xmake run tutorial_structured`。预期输出 `Hello, structured PACE!` 并正常退出。第二个任务先完成，但每个句柄给出的都是它自己那个任务的结果。`group.spawn` 在当前上下文上启动一个子任务，`co_await std::move(first)` 取走该子任务的结果，且只能取一次。即使丢弃了句柄，子任务仍属于任务组，任务组会等待它。
 
 `with_task_group` 只有在函数体和所有子任务都结束后才返回。某个子任务失败时，它的兄弟任务会先被取消并汇合，异常才传给调用者。函数体抛出异常时，子任务同样会被取消并汇合。函数体正常返回时，任务组会等待剩余的子任务，而不会取消它们。
 
@@ -73,8 +73,8 @@ int main()
 {
     auto first = group.spawn(pace::http::async_get("http://127.0.0.1:8080/health"));
     auto second = group.spawn(pace::http::async_get("http://127.0.0.1:8080/health"));
-    auto a = co_await first;
-    auto b = co_await second;
+    auto a = co_await std::move(first);
+    auto b = co_await std::move(second);
     co_return a.body + b.body;
 }
 ```

@@ -22,6 +22,7 @@ using namespace std::chrono_literals;
 pace::task<std::string> main_task()
 {
     co_return co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)},
         [](pace::task_group& group) -> pace::task<std::string>
         {
             auto first = group.spawn(
@@ -38,11 +39,10 @@ pace::task<std::string> main_task()
                     co_return "structured PACE";
                 }
             );
-            auto a = co_await first;
-            auto b = co_await second;
+            auto a = co_await std::move(first);
+            auto b = co_await std::move(second);
             co_return a + ", " + b + "!";
-        },
-        {.deadline = pace::deadline::after(2s)}
+        }
     );
 }
 
@@ -62,7 +62,7 @@ int main()
 
 Build and run `structured`, or run `xmake run tutorial_structured` in the PACE checkout. Expect
 `Hello, structured PACE!` and a normal exit. The second task finishes first, but each handle gives the result of its
-own task. `group.spawn` starts a child on this context, and `co_await first` takes that child's result once. A child
+own task. `group.spawn` starts a child on this context, and `co_await std::move(first)` takes that child's result once. A child
 whose handle you discard still belongs to the group, which waits for it.
 
 `with_task_group` returns only when its body and all its children have finished. If a child fails, its siblings are
@@ -83,8 +83,8 @@ Include `<pace/http1.hpp>`; the target stays the same, since HTTP/1 is on by def
 {
     auto first = group.spawn(pace::http::async_get("http://127.0.0.1:8080/health"));
     auto second = group.spawn(pace::http::async_get("http://127.0.0.1:8080/health"));
-    auto a = co_await first;
-    auto b = co_await second;
+    auto a = co_await std::move(first);
+    auto b = co_await std::move(second);
     co_return a.body + b.body;
 }
 ```

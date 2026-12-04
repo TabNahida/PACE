@@ -26,16 +26,28 @@ using ::pace::ascii::to_lower;
 
 export namespace pace
 {
-using ::pace::backend_name;
 using ::pace::blocking_call;
 using ::pace::blocking_options;
+using ::pace::cancellation_registration;
 using ::pace::cancellation_source;
 using ::pace::cancellation_token;
 using ::pace::channel;
+} // namespace pace
+
+#if defined(_WIN32)
+export namespace pace
+{
+using ::pace::create_windows_socket;
+} // namespace pace
+#endif
+
+export namespace pace
+{
 using ::pace::deadline;
 using ::pace::deliver_signal;
 using ::pace::file_watch;
 using ::pace::header_version;
+using ::pace::initialize_sockets;
 using ::pace::invalid_socket;
 using ::pace::io_backend;
 using ::pace::io_context;
@@ -51,7 +63,6 @@ using ::pace::run;
 using ::pace::runtime;
 using ::pace::send_status;
 using ::pace::shield;
-using ::pace::signal_name;
 using ::pace::signal_set;
 using ::pace::sleep_for;
 using ::pace::snapshot;
@@ -67,6 +78,7 @@ using ::pace::this_task::cancellation;
 
 export namespace pace
 {
+using ::pace::to_string;
 using ::pace::unique_function;
 using ::pace::version;
 using ::pace::version_info;

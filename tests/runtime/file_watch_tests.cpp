@@ -111,7 +111,7 @@ TEST_CASE("file watch filters sibling writes and can wait again after timeout")
                     }
                     require(rejected, "concurrent wait rejected");
                     write_file(file, "updated");
-                    co_await waiter;
+                    co_await std::move(waiter);
                 }
             );
         }
@@ -145,7 +145,7 @@ TEST_CASE("closing and destroying a watch cancels pending and unstarted waits")
                     watch->close();
                     watch->close();
                     watch.reset();
-                    co_await waiter;
+                    co_await std::move(waiter);
                 }
             );
             auto result = co_await pace::as_result(std::move(delayed));

@@ -22,7 +22,7 @@ runtime::~runtime() = default;
 
 std::shared_ptr<void> runtime::shared_state(
     std::shared_ptr<const void> key,
-    const std::function<std::shared_ptr<void>()>& create
+    unique_function<std::shared_ptr<void>()> create
 )
 {
     if (!key || !create)

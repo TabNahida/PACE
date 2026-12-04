@@ -183,7 +183,7 @@ task<double> socks_throughput(io_context& io, bool splice, std::size_t iteration
             const auto start = std::chrono::steady_clock::now();
             auto writing = group.spawn(write_payload(source, iterations));
             const auto received = co_await receive_payload(sink, iterations);
-            co_await writing;
+            co_await std::move(writing);
             const auto totals = co_await report.receive();
             elapsed = std::chrono::steady_clock::now() - start;
             require(totals && totals->a_to_b == received && totals->b_to_a == 0, "invalid SOCKS relay accounting");
@@ -234,7 +234,7 @@ int main(int argc, char** argv)
         auto rate = pace::run(
             [&](pace::io_context& io) -> pace::task<double>
             {
-                backend = pace::backend_name(io.backend());
+                backend = pace::to_string(io.backend());
                 if (mode == "accept-burst")
                 {
                     co_return co_await pace::with_deadline(pace::deadline::after(45s), accept_burst(io, iterations));

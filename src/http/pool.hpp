@@ -88,7 +88,7 @@ struct pool_request
     {
         done = true;
         finish_informational();
-        reply.try_send(std::move(message));
+        (void)reply.try_send(std::move(message));
     }
 
     void fail(std::exception_ptr error)

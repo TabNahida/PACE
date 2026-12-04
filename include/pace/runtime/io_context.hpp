@@ -33,7 +33,7 @@ public:
     explicit io_context(io_backend selected = io_backend::automatic);
 
     /// Owning worker runtime, or nullptr for a standalone context.
-    runtime* worker_runtime() const noexcept
+    [[nodiscard]] runtime* worker_runtime() const noexcept
     {
         return runtime_;
     }
@@ -48,13 +48,13 @@ public:
     /// Returns the service stored under `key.get()`, creating it with `create` the first time. Keys and values live
     /// until the context is destroyed. Call on the running context's thread (std::logic_error otherwise); throws
     /// std::invalid_argument for a null key, empty `create` or null result, operation_canceled once stopped.
-    std::shared_ptr<void> local_state(
+    [[nodiscard]] std::shared_ptr<void> local_state(
         std::shared_ptr<const void> key,
-        const std::function<std::shared_ptr<void>()>& create
+        unique_function<std::shared_ptr<void>()> create
     );
     /// Borrows the service stored under `key`, or nullptr. Valid until the context is destroyed. Call on the running
     /// context's thread; throws operation_canceled once stopped.
-    void* find_local_state(const void* key);
+    [[nodiscard]] void* find_local_state(const void* key);
     /// Takes ownership of a root task and schedules it; never runs it inline. Empty tasks are ignored. Thread-safe.
     /// Throws std::system_error(operation_canceled) once stopped.
     void spawn(task<void> work);
@@ -67,15 +67,17 @@ public:
     /// Requests a permanent stop: pending waits resume with operation_canceled. Thread-safe, idempotent, no wait.
     void stop() noexcept;
     /// Whether stop was requested. Thread-safe.
-    bool stopped() const noexcept;
+    [[nodiscard]] bool stopped() const noexcept;
     /// The context running on the calling thread, or nullptr.
-    static io_context* current() noexcept;
+    [[nodiscard]] static io_context* current() noexcept;
     /// cancel(fd), then drops the backend registration. Call immediately before closing a raw socket or any other
     /// awaited descriptor yourself.
-    /// Must run on the owning thread, or while no thread runs the context.
+    /// Must run on the owning thread, or while no thread runs the context. Like cancel(), terminates if memory for
+    /// queuing the resumed waits cannot be allocated.
     void release_socket(native_socket_type fd) noexcept;
     /// Resumes the descriptor's pending waits with operation_canceled; the descriptor stays open and usable.
-    /// Must run on the owning thread, or while no thread runs the context.
+    /// Must run on the owning thread, or while no thread runs the context. Meant for close and destructor paths, so
+    /// it does not throw: if memory for queuing the resumed waits cannot be allocated, std::terminate is called.
     void cancel(native_socket_type fd) noexcept;
 
     /// Owns one callback timer: it stays armed while the handle exists. cancel(), destruction and move assignment
@@ -90,7 +92,7 @@ public:
         timer_handle& operator=(timer_handle&&) noexcept;
         timer_handle(const timer_handle&) = delete;
         timer_handle& operator=(const timer_handle&) = delete;
-        /// Disarms the timer or registration and destroys its callback now; does nothing if already released.
+        /// Disarms the timer and destroys its callback now; does nothing if it already ran or was released.
         void cancel() noexcept;
 
     private:
@@ -126,7 +128,7 @@ public:
         cancellation_handle& operator=(cancellation_handle&&) noexcept;
         cancellation_handle(const cancellation_handle&) = delete;
         cancellation_handle& operator=(const cancellation_handle&) = delete;
-        /// Disarms the timer or registration and destroys its callback now; does nothing if already released.
+        /// Unregisters the callback and destroys it now; does nothing if it already ran or was released.
         void cancel() noexcept;
 
     private:
@@ -143,8 +145,9 @@ public:
 
     /// A readiness wait: create with wait_*, await once, immediately, on the owning context; do not move or modify
     /// it while suspended. Fails with the task token's error, operation_canceled on stop or cancel(fd), or
-    /// bad_file_descriptor for invalid_socket.
-    struct io_awaiter
+    /// bad_file_descriptor for invalid_socket. Opaque: only co_await on it is supported; its members are not part
+    /// of the API.
+    struct [[nodiscard]] io_awaiter
     {
         io_context& context;
         native_socket_type fd;
@@ -163,7 +166,7 @@ public:
             {
                 token = handle.promise().cancellation;
             }
-            if (token.stop_possible())
+            if (token.can_be_cancelled())
             {
                 if (auto e = token.error())
                 {
@@ -203,8 +206,8 @@ public:
 #ifdef _WIN32
     /// A wait for a Windows kernel object, from wait_handle: await once, immediately, on the owning context; do not
     /// move or modify it while suspended. Fails with the task token's error, operation_canceled on stop, or
-    /// bad_file_descriptor for a null or INVALID_HANDLE_VALUE handle.
-    struct handle_awaiter
+    /// bad_file_descriptor for a null or INVALID_HANDLE_VALUE handle. Opaque: only co_await on it is supported.
+    struct [[nodiscard]] handle_awaiter
     {
         io_context& context;
         HANDLE object;
@@ -224,7 +227,7 @@ public:
             {
                 token = waiting.promise().cancellation;
             }
-            if (token.stop_possible())
+            if (token.can_be_cancelled())
             {
                 if (auto e = token.error())
                 {
@@ -250,8 +253,8 @@ public:
 #endif
 
     /// A timer wait from sleep_for: await once, immediately, on the owning context. Fails with the task token's
-    /// error or operation_canceled on stop.
-    struct timer_awaiter
+    /// error or operation_canceled on stop. Opaque: only co_await on it is supported.
+    struct [[nodiscard]] timer_awaiter
     {
         io_context& context;
         std::chrono::steady_clock::time_point deadline;
@@ -270,7 +273,7 @@ public:
             {
                 token = handle.promise().cancellation;
             }
-            if (token.stop_possible())
+            if (token.can_be_cancelled())
             {
                 if (auto e = token.error())
                 {
@@ -306,8 +309,8 @@ public:
     }
 
     /// Requeues the coroutine behind other ready work. Throws on resume if the token is cancelled or the context
-    /// stopped.
-    struct yield_awaiter
+    /// stopped. Opaque: only co_await on it is supported.
+    struct [[nodiscard]] yield_awaiter
     {
         io_context& context;
 

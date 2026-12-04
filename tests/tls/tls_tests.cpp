@@ -412,7 +412,7 @@ pace::task<void> waiting_tls_server(
     pace::tls::stream socket(co_await listener.accept(), config);
     co_await socket.handshake();
     // The client can finish its handshake before the server processes its Finished record.
-    server_ready.try_send(true);
+    (void)server_ready.try_send(true);
     try
     {
         char byte;

@@ -190,7 +190,7 @@ void cache::implementation::finish(flight& work)
     lock.unlock();
     for (auto& [identity, waiter] : subscribers)
     {
-        waiter.try_send(true);
+        (void)waiter.try_send(true);
     }
 }
 } // namespace pace::dns

@@ -1174,6 +1174,7 @@ TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled conn
         pace::http::client pool(test.io, {.version = pace::http::protocol::http3, .http3_tls = test.client});
         pace::channel<bool> first_pending(test.io, 1), release(test.io, 1);
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(3s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
@@ -1193,7 +1194,7 @@ TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled conn
                             {
                                 require(!(co_await read_all(stream)).empty(), "request missing on GOAWAY peer");
                                 requests.push_back(std::move(stream));
-                                first_pending.try_send(true);
+                                (void)first_pending.try_send(true);
                             }
                         }
                         require(requests[0].id() == 0 && requests[1].id() == 4, "unexpected client stream IDs");
@@ -1209,7 +1210,7 @@ TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled conn
                         auto response = bytes({1, 3, 0, 0, 0xd9, 0, 8}) + "accepted";
                         co_await requests.front().write_all(pace::as_bytes(response));
                         requests.front().finish_write();
-                        co_await answer;
+                        co_await std::move(answer);
                     }
                 );
                 auto first = group.spawn([&] { return pool.get(url); });
@@ -1226,12 +1227,11 @@ TEST_CASE("HTTP/3 GOAWAY refuses only higher streams and retires the pooled conn
                 require(refused, "GOAWAY did not refuse the higher stream");
                 const auto fresh = co_await pool.get(url);
                 require(fresh.body == "fresh", "GOAWAY session admitted new work");
-                release.try_send(true);
-                const auto accepted = co_await first;
+                (void)release.try_send(true);
+                const auto accepted = co_await std::move(first);
                 require(accepted.body == "accepted", "GOAWAY killed an accepted request");
                 group.cancel();
-            },
-            {.deadline = pace::deadline::after(3s)}
+            }
         );
         complete = true;
         test.io.stop();
@@ -1294,22 +1294,22 @@ TEST_CASE("HTTP/3 response starts before upload completes on a shared connection
             {
                 require(head.status == 200, "streamed response head");
                 require((co_await input.read()) == "start", "did not get DATA while waiting to upload");
-                got_head.try_send(true);
+                (void)got_head.try_send(true);
             };
             pace::http::request post{.method = "POST", .target = "/duplex"};
             co_return co_await client.request(std::move(post), std::move(streaming));
         };
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(8s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 auto streamed = group.spawn(run());
                 auto request = one_request().front();
                 const auto other = co_await client.request(std::move(request));
                 require(other.body == "other", "stream delayed a concurrent request");
-                const auto result = co_await streamed;
+                const auto result = co_await std::move(streamed);
                 require(result.trailers.size() == 1 && result.trailers[0].value == "yes", "missing streamed trailer");
-            },
-            {.deadline = pace::deadline::after(8s)}
+            }
         );
         co_await client.close_gracefully();
         test.io.stop();
@@ -1554,7 +1554,7 @@ TEST_CASE("HTTP/3 graceful drain delivers a FIN after the last DATA was acknowle
         }
         // Let the transport ACK the DATA while the handler is still suspended.
         co_await test.io.sleep_for(100ms);
-        finish.try_send(true);
+        (void)finish.try_send(true);
         require((co_await stream.read_some(pace::as_writable_bytes(buffer))) == 0, "response did not end with FIN");
         complete = true;
         test.io.stop();
@@ -1597,6 +1597,7 @@ TEST_CASE("HTTP/3 batch waits for a flow-controlled upload after an early respon
     auto exchange = [&]() -> pace::task<void>
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(5s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 auto peer = group.spawn(server());
@@ -1608,10 +1609,9 @@ TEST_CASE("HTTP/3 batch waits for a flow-controlled upload after an early respon
                 auto replies =
                     co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(batch));
                 require(replies.front().body == "ok", "early response not delivered");
-                finished.try_send(true);
-                co_await peer;
-            },
-            {.deadline = pace::deadline::after(5s)}
+                (void)finished.try_send(true);
+                co_await std::move(peer);
+            }
         );
         test.io.stop();
     };
@@ -1653,6 +1653,7 @@ TEST_CASE("HTTP/3 accepts peer critical streams behind a full request queue")
         }
         const auto handler = http::make_handler([] { return http::response{.body = "ok"}; });
         co_await with_task_group(
+            {.deadline = deadline::after(5s)},
             [&](task_group& group) -> task<void>
             {
                 (void)group.spawn(http3::serve_connection(std::move(peer), handler));
@@ -1662,8 +1663,7 @@ TEST_CASE("HTTP/3 accepts peer critical streams behind a full request queue")
                 CHECK_FALSE(refused);
                 CHECK(quic::quic_driver::peer_reset(requests.back()) == http3::wire::request_rejected);
                 group.cancel();
-            },
-            {.deadline = deadline::after(5s)}
+            }
         );
         test.io.stop();
     };
@@ -1697,6 +1697,7 @@ TEST_CASE("HTTP/3 exposes peer refusal as a replayable request error")
     auto exchange = [&]() -> pace::task<void>
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(5s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(server());
@@ -1711,8 +1712,7 @@ TEST_CASE("HTTP/3 exposes peer refusal as a replayable request error")
                     refused = true;
                 }
                 group.cancel();
-            },
-            {.deadline = pace::deadline::after(5s)}
+            }
         );
         test.io.stop();
     };
@@ -1758,6 +1758,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
     auto exchange = [&]() -> pace::task<void>
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(5s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(server());
@@ -1767,7 +1768,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
                 pace::http3::request_stream body;
                 body.upload = [&]() -> pace::task<std::string>
                 {
-                    waiting.try_send(true);
+                    (void)waiting.try_send(true);
                     try
                     {
                         (void)co_await response_head.receive();
@@ -1784,7 +1785,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
                     require(head.status == 413, "early response status");
                     if (!stopped)
                     {
-                        response_head.try_send(true);
+                        (void)response_head.try_send(true);
                     }
                     received = (co_await input.read()) == "stop" && (co_await input.read()).empty();
                 };
@@ -1792,8 +1793,7 @@ TEST_CASE("HTTP/3 preserves an early 413 after the peer stops the upload")
                 const auto reply = co_await client.request(std::move(request), std::move(body));
                 require(reply.status == 413, "early response was discarded");
                 group.cancel();
-            },
-            {.deadline = pace::deadline::after(5s)}
+            }
         );
         test.io.stop();
     };
@@ -1813,7 +1813,7 @@ TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
     {
         if (request.target == "/cancel")
         {
-            started.try_send(true);
+            (void)started.try_send(true);
             try
             {
                 co_await test.io.sleep_for(20s);
@@ -1832,6 +1832,7 @@ TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
         pace::http3::connection client(std::move(transport), "localhost");
         pace::cancellation_source stop;
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(4s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
@@ -1854,8 +1855,7 @@ TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
                 pace::http::request request{.method = "GET", .target = "/"};
                 const auto reply = co_await client.request(std::move(request));
                 completed = reply.body == "next";
-            },
-            {.deadline = pace::deadline::after(4s)}
+            }
         );
         test.io.stop();
     };
@@ -2355,7 +2355,7 @@ TEST_CASE("HTTP/3 client cancels the upload of a stream refused by GOAWAY")
             {
                 co_await pace::quic::quic_driver::wait_events(stream);
             }
-            reset_seen.try_send(true);
+            (void)reset_seen.try_send(true);
             (void)co_await upload.receive();
             break;
         }
@@ -2363,6 +2363,7 @@ TEST_CASE("HTTP/3 client cancels the upload of a stream refused by GOAWAY")
     auto run = [&]() -> pace::task<void>
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(5s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(server());
@@ -2388,8 +2389,7 @@ TEST_CASE("HTTP/3 client cancels the upload of a stream refused by GOAWAY")
                 }
                 (void)co_await reset_seen.receive();
                 group.cancel();
-            },
-            {.deadline = pace::deadline::after(5s)}
+            }
         );
         test.io.stop();
     };
@@ -2428,6 +2428,7 @@ TEST_CASE("HTTP/3 pooled client retries an explicitly refused buffered request")
     auto run = [&]() -> pace::task<void>
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(6s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(server());
@@ -2437,8 +2438,7 @@ TEST_CASE("HTTP/3 pooled client retries an explicitly refused buffered request")
                 const auto response = co_await client.post(url, "replayed", "text/plain");
                 CHECK(response.body == "replayed");
                 group.cancel();
-            },
-            {.deadline = pace::deadline::after(6s)}
+            }
         );
         test.io.stop();
     };

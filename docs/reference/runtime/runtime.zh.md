@@ -1,4 +1,4 @@
-<!-- source-hash: 12522606645e -->
+<!-- source-hash: c0564a4afb07 -->
 # `pace::runtime`
 
 [English](runtime.md) · [运行时](README.zh.md)
@@ -61,12 +61,16 @@ public:
     runtime(const runtime&) = delete;
     runtime& operator=(const runtime&) = delete;
 
-    std::size_t size() const noexcept;
-    io_context& context(std::size_t index);
+    [[nodiscard]] std::size_t size() const noexcept;
+    [[nodiscard]] io_context& context(std::size_t index);
     template <class Key>
-    std::size_t shard_index(const Key& key) const;
+    [[nodiscard]] std::size_t shard_index(const Key& key) const;
     template <class Key>
-    io_context& shard_for(const Key& key);
+    [[nodiscard]] io_context& shard_for(const Key& key);
+    [[nodiscard]] std::shared_ptr<void> shared_state(
+        std::shared_ptr<const void> key,
+        pace::unique_function<std::shared_ptr<void>()> create
+    );
     void run();
     void run_on_current_thread();
     void stop() noexcept;
@@ -81,6 +85,7 @@ public:
 | `context(index)` | 位于 `index` 的 context；`index >= size()` 时抛出 `std::out_of_range`。其地址在 runtime 生命周期内保持不变。用 `context(i).spawn(…)` 或 `context(i).post(…)` 提交工作。 |
 | `shard_index(key)` | 拥有 `key` 的 context 的下标：对键做 `std::hash<Key>`，再混合并对 `size()` 取模。同一个键在 runtime 生命周期内总是得到同一个下标；跨进程或跨构建时，它的稳定性与 `std::hash` 相同。线程安全。 |
 | `shard_for(key)` | `context(shard_index(key))`：`key` 背后状态的固定属主，例如为该键持有 [`channel`](cross-context.zh.md#channel) 的 context。线程安全。 |
+| `shared_state(key, create)` | [`io_context::local_state`](io-context.zh.md) 在整个 runtime 范围的对应物：返回存放在 `key` 下的服务，首次调用时用 `create` 创建，并持有两者直到 runtime 销毁。线程安全；`create` 只运行一次，在服务锁内运行，不得自己调用 `shared_state`。服务由所有工作线程共享，因此需要自行同步。key 为空、`create` 为空或其结果为空时抛出 `std::invalid_argument`。context 的 `worker_runtime()` 可以找到它所属的 runtime。 |
 | `run()` | 为每个 context 启动一个线程，阻塞到它们全部停止并被 join。 |
 | `run_on_current_thread()` | 在调用线程上运行 context 0，其余 context 运行在 `size() - 1` 个新线程上；阻塞方式相同。只有一个 context 时不创建线程。 |
 | `stop()` | 请求所有 context 停止。线程安全、幂等、不等待。 |

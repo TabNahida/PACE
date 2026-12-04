@@ -32,6 +32,7 @@ using namespace std::chrono_literals;
 pace::task<std::string> fetch_both()
 {
     co_return co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)}, // one budget for the whole group
         [](pace::task_group& group) -> pace::task<std::string>
         {
             auto first = group.spawn(
@@ -48,11 +49,10 @@ pace::task<std::string> fetch_both()
                     co_return "structured PACE";
                 }
             );
-            auto a = co_await first; // rethrows the child's exception, if any
-            auto b = co_await second;
+            auto a = co_await std::move(first); // rethrows the child's exception, if any
+            auto b = co_await std::move(second);
             co_return a + ", " + b + "!";
-        },
-        {.deadline = pace::deadline::after(2s)} // one budget for the whole group
+        }
     );
 }
 
@@ -74,10 +74,10 @@ public:
     deadline() noexcept = default;
     explicit deadline(clock::time_point when) noexcept;
     template <class Rep, class Period>
-    static deadline after(std::chrono::duration<Rep, Period> delay) noexcept;
-    clock::time_point time() const noexcept;
-    bool expired() const noexcept;
-    friend deadline earlier(deadline a, deadline b) noexcept;
+    [[nodiscard]] static deadline after(std::chrono::duration<Rep, Period> delay) noexcept;
+    [[nodiscard]] clock::time_point time() const noexcept;
+    [[nodiscard]] bool expired() const noexcept;
+    [[nodiscard]] friend deadline earlier(deadline a, deadline b) noexcept;
 };
 ```
 
@@ -99,11 +99,11 @@ class cancellation_token
 {
 public:
     cancellation_token() noexcept = default;
-    bool stop_possible() const noexcept;
-    std::error_code error() const noexcept;
-    bool stop_requested() const noexcept;
+    [[nodiscard]] bool can_be_cancelled() const noexcept;
+    [[nodiscard]] std::error_code error() const noexcept;
+    [[nodiscard]] bool cancelled() const noexcept;
     void throw_if_cancelled() const;
-    pace::deadline expires() const noexcept;
+    [[nodiscard]] pace::deadline expires() const noexcept;
 };
 ```
 
@@ -112,10 +112,10 @@ cancelled.
 
 | Member | Behaviour |
 |:--|:--|
-| `stop_possible()` | Whether the token belongs to a source. |
+| `can_be_cancelled()` | Whether the token belongs to a source, so that it can ever be cancelled. |
 | `error()` | The source's reason (`operation_canceled` or `timed_out`), else `timed_out` if the source's deadline has passed, else an empty code. |
-| `stop_requested()` | `error()` is non-empty. |
-| `throw_if_cancelled()` | Throws `std::system_error(error())` if `stop_requested()`. |
+| `cancelled()` | `error()` is non-empty: cancellation or a timeout was requested, or the deadline has passed. |
+| `throw_if_cancelled()` | Throws `std::system_error(error())` if `cancelled()`. |
 | `expires()` | The source's deadline (none for an empty token). |
 
 A passed deadline is seen whenever the token is checked, but nothing wakes a suspended wait at that moment: the
@@ -127,18 +127,24 @@ timer that does is armed by an operation boundary.
 class cancellation_source
 {
 public:
-    explicit cancellation_source(pace::deadline expires = {});
-    cancellation_token token() const noexcept;
+    cancellation_source();
+    explicit cancellation_source(pace::deadline expires);
+    cancellation_source(const cancellation_source& other) = default;
+    cancellation_source& operator=(const cancellation_source& other) = default;
+    ~cancellation_source() = default;
+    [[nodiscard]] cancellation_token token() const noexcept;
     bool request_cancellation() const noexcept;
     bool request_timeout() const noexcept;
     void link(cancellation_token parent);
 };
 ```
 
-The owner of a cancellation state. Copies share the same state.
+The owner of a cancellation state. Copies share the same state, and so does a move, which copies: a source is never
+empty, so a moved-from source keeps working.
 
 | Member | Behaviour |
 |:--|:--|
+| `cancellation_source()` | A new state without a deadline. |
 | `cancellation_source(expires)` | A new state with deadline `expires`. |
 | `token()` | A token observing this source. |
 | `request_cancellation()` | Cancels with `operation_canceled`. Returns `true` if this call was the first request; later requests change nothing (the first reason wins). Thread-safe. |
@@ -196,15 +202,13 @@ public:
     template <class T>
     T& own(T value);
     void cancel();
-    cancellation_token token() const noexcept;
+    [[nodiscard]] cancellation_token token() const noexcept;
     task<void> join();
-    template <class Factory>
-    static auto run(Factory factory) -> task<entry_access::result<std::invoke_result_t<Factory&, task_group&>>>;
 };
 ```
 
-A scope of child tasks on one context. Only `task_group::run` and `with_task_group` create one, and they hand it
-to the body by reference; it cannot be copied or moved, so it cannot outlive the scope that joins its children.
+A scope of child tasks on one context. Only `with_task_group` creates one, and it hands the group to the body by
+reference; it cannot be copied or moved, so it cannot outlive the scope that joins its children.
 
 | Member | Behaviour |
 |:--|:--|
@@ -214,7 +218,6 @@ to the body by reference; it cannot be copied or moved, so it cannot outlive the
 | `cancel()` | Cancels the group's token: the body and every child see `operation_canceled` at their next wait. The scope still joins them, then ends normally: the `operation_canceled` this causes is the requested outcome, not a failure. Use it to stop the remaining children once one has the answer. |
 | `token()` | The group's token. |
 | `join()` | Closes the group (no more `spawn` or `own`) as soon as it is called and waits until every child has finished. The wait observes the group's token, so a cancelled group makes `join()` throw instead of waiting; the group is closed either way. It does not rethrow children's exceptions. |
-| `run(factory)` | The scope itself, a lazy task; see `with_task_group`. |
 
 ### `join_handle<T>`
 
@@ -228,45 +231,28 @@ public:
     join_handle(const join_handle&) = delete;
     join_handle& operator=(const join_handle&) = delete;
     ~join_handle() = default;
-    struct awaiter;
-    awaiter operator co_await() &;
-    awaiter operator co_await() &&;
+    struct awaiter;                                // opaque
+    awaiter operator co_await() & = delete;
+    awaiter operator co_await() && noexcept;
 };
 ```
 
-The result of one child. `co_await handle` waits for the child and returns its value or rethrows its exception.
-A handle can be awaited once, on the group's context; awaiting moves the result out and empties the handle.
-Dropping a handle neither detaches nor cancels the child: the group still joins it, and its failure still fails
-the group. The nested `awaiter` (`await_ready`, `await_suspend`, `await_resume` over the child's shared state)
-is opaque.
+The result of one child. `co_await std::move(handle)` waits for the child and returns its value or rethrows its
+exception. A handle can be awaited once, on the group's context; awaiting moves the result out and empties the
+handle, which is why only an rvalue can be awaited, as for a `task`. Dropping a handle neither detaches nor cancels
+the child: the group still joins it, and its failure still fails the group. Write `(void)group.spawn(…)` to drop one
+on purpose. The nested `awaiter` is opaque: only `co_await` on it is supported.
 
-### Implementation support
+### `operation_result`
 
 ```cpp
 template <class Factory>
 using operation_result = /* T of the task<T> that Factory returns */;
-
-struct group_access
-{
-    struct state;                                  // the group's shared state
-    template <class T> struct child;               // one child's shared state
-    template <class Factory> struct owned_child;   // child state plus its owned factory
-    struct wait;                                   // waits until no child is running
-};
-
-template <class Factory>
-task<void> run_group_child(std::shared_ptr<group_access::state> group,
-                           std::shared_ptr<group_access::owned_child<Factory>> owned);
-task<void> drain_group(std::shared_ptr<group_access::state> group, bool boundary = false);
-template <class Factory>
-task<operation_result<Factory>> scoped_operation(Factory factory, operation_options options);  // with_options
 ```
 
-Declared in the public headers because the templates above use them: the shared state of a group and of each child
-(gathered in `group_access`), the root task that runs a child, the task that waits for a group to drain, and the
-coroutine behind `with_options`. The coroutines are namespace-scope functions rather than members of
-`group_access` because GCC 16 cannot read class-scope coroutines back from a named-module interface. None of this is
-part of the API. `operation_result<Factory>` is the result type a boundary or `spawn` returns for `Factory`.
+The result type a boundary or `spawn` returns for `Factory`. The headers also declare `group_access` and, in
+`pace::detail`, the coroutines behind boundaries and groups (`scoped_operation`, `run_task_group`,
+`run_group_child`, `drain_group`); they are implementation support, not part of the API.
 
 ## Functions
 
@@ -274,9 +260,9 @@ part of the API. `operation_result<Factory>` is the result type a boundary or `s
 
 ```cpp
 template <class Factory>
-auto with_options(Factory factory, operation_options options);
+auto with_options(operation_options options, Factory factory);
 template <class T>
-auto with_options(task<T> work, operation_options options);
+auto with_options(operation_options options, task<T> work);
 template <class Work>
 auto with_deadline(pace::deadline when, Work work);
 template <class Work>
@@ -285,7 +271,7 @@ auto with_cancellation(cancellation_token token, Work work);
 
 An operation boundary: a lazy `task<T>` that runs `work` (a factory callable with `io_context&` or nothing, or a
 `task<T>`) under a new cancellation source and returns its result. `with_deadline` and `with_cancellation` are
-`with_options` with one field set.
+`with_options` with one field set. Every boundary takes what it adds first and the work last.
 
 When the boundary starts it
 
@@ -323,12 +309,14 @@ cancellation point afterwards. Prefer synchronous RAII cleanup when it is enough
 
 ```cpp
 template <class Factory>
-auto with_task_group(Factory factory, operation_options options = {});
+auto with_task_group(Factory factory);
+template <class Factory>
+auto with_task_group(operation_options options, Factory factory);
 ```
 
 A lazy `task<T>` that creates a `task_group` on the current context, runs `factory(group)` (which returns
 `task<T>`) as the body, joins every child, and returns the body's result. With non-empty `options` the scope runs
-inside `with_options`. `task_group::run(factory)` is the same scope without options.
+inside `with_options(options, …)`.
 
 How the scope ends:
 
@@ -347,7 +335,7 @@ the value the body produced. If the body ended without a value (it was itself ca
 "first to finish wins" a group that the winning child cancels:
 
 ```cpp
-auto winner = co_await pace::task_group::run(
+auto winner = co_await pace::with_task_group(
     [&](pace::task_group& group) -> pace::task<std::string>
     {
         auto& answer = group.own(std::string{});
@@ -384,7 +372,7 @@ catch errors inside a child to contain them.
 | `std::system_error(operation_canceled)` | A wait whose token was cancelled by a source, a linked parent, `task_group::cancel()` or a sibling's failure; `spawn` on a cancelled group |
 | `std::system_error(timed_out)` | A boundary's deadline passed, during the work or before its result was returned |
 | The first exception of the body or a child | Rethrown by `with_task_group` after all children have finished |
-| `std::logic_error` | `spawn`, `own`, `cancel`, `join` or awaiting a `join_handle` off the group's context; `spawn` or `own` after `join` started; a second concurrent `join`; the body returning while a `join` (for example from a child) is still pending; awaiting an empty or already-awaited `join_handle` |
+| `std::logic_error` | `spawn`, `own`, `cancel`, `join` or awaiting a `join_handle` off the group's context; `spawn` or `own` after `join` started; a second concurrent `join`; the body returning while a `join` (for example from a child) is still pending; awaiting an empty (moved-from or already-awaited) `join_handle` |
 | `std::invalid_argument` | `cancellation_source::link` with the source's own token |
 
 Cancellation is not rollback. A cancelled read does not cancel a write on the same descriptor, sockets stay open,

@@ -38,9 +38,9 @@ bounded and falls back to single completions if buffer rings are unavailable.
 int main()
 {
     pace::io_context io;                         // automatic: PACE_IO_BACKEND, else the platform default
-    std::cout << pace::backend_name(io.backend()) << '\n';
+    std::cout << to_string(io.backend()) << '\n';
     pace::runtime workers(2, pace::io_backend::automatic);
-    std::cout << pace::backend_name(workers.context(0).backend()) << '\n';
+    std::cout << to_string(workers.context(0).backend()) << '\n';
 }
 ```
 
@@ -92,14 +92,14 @@ actually in use, never `automatic`.
 
 ## Functions
 
-### `backend_name`
+### `to_string(io_backend)`
 
 ```cpp
-inline const char* backend_name(io_backend value) noexcept;
+[[nodiscard]] constexpr std::string_view to_string(io_backend value) noexcept;
 ```
 
 The lower-case name of `value`, the same string `PACE_IO_BACKEND` accepts: `"epoll"`, `"kqueue"`, `"wsapoll"`,
-`"io_uring"`, `"iocp"` or `"automatic"`.
+`"io_uring"`, `"iocp"` or `"automatic"`. Found by argument-dependent lookup: `to_string(io.backend())`.
 
 ## Errors
 

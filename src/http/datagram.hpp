@@ -28,7 +28,7 @@ struct datagram_inbox
     {
         try
         {
-            parser.feed(bytes, [this](std::uint64_t, std::string value) { incoming.try_send(std::move(value)); });
+            parser.feed(bytes, [this](std::uint64_t, std::string value) { (void)incoming.try_send(std::move(value)); });
         }
         catch (const capsule_error&)
         {

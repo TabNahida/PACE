@@ -1,4 +1,4 @@
-<!-- source-hash: e343255d98ba -->
+<!-- source-hash: c67afe7bee2f -->
 # 运行时
 
 [English](README.md) · [参考](../README.zh.md)
@@ -26,8 +26,8 @@
 | [`run`](run.zh.md) | `runtime/run.hpp`、`runtime/this_context.hpp`、`runtime/blocking.hpp` | `pace::run`、`this_context`、`sleep_for`、`yield`、`blocking_options`、`blocking_call` |
 | [结构化并发](structured-concurrency.zh.md) | `runtime/task_group.hpp`、`runtime/operation.hpp`、`runtime/cancellation.hpp` | `task_group`、`join_handle`、`with_task_group`、`with_options`、`with_deadline`、`with_cancellation`、`shield`、`deadline`、`cancellation_source`、`cancellation_token` |
 | [跨 context 通信](cross-context.zh.md) | `runtime/channel.hpp`、`runtime/snapshot.hpp`、`runtime/on.hpp` | `channel`、`overflow_policy`、`send_status`、`snapshot`、`on` |
-| [I/O 后端](io-backends.zh.md) | `runtime/io_backend.hpp` | `io_backend`、`backend_name`、`PACE_IO_BACKEND` |
-| [句柄与信号](handles-and-signals.zh.md) | `runtime/io_context.hpp`、`runtime/file_watch.hpp`、`runtime/signal.hpp` | 管道、终端与 TUN 设备上的就绪等待；Windows `wait_handle`；`process_signal`、`signal_set`、`wait_for_signal`、`deliver_signal`、`signal_name` |
+| [I/O 后端](io-backends.zh.md) | `runtime/io_backend.hpp` | `io_backend`、`to_string(io_backend)`、`PACE_IO_BACKEND` |
+| [句柄与信号](handles-and-signals.zh.md) | `runtime/io_context.hpp`、`runtime/file_watch.hpp`、`runtime/signal.hpp` | 管道、终端与 TUN 设备上的就绪等待；Windows `wait_handle`；`process_signal`、`signal_set`、`wait_for_signal`、`deliver_signal`、`to_string(process_signal)` |
 | [版本](version.zh.md) | `version.hpp` | `PACE_VERSION_*`、`version_info`、`header_version`、`version()` |
 | 本页 | `runtime/ascii.hpp`、`pace.hpp` | `ascii::to_lower`、`ascii::iequals`；包含所有模块的头文件 |
 
@@ -107,7 +107,10 @@ context 停止期间从根任务逃出的 `operation_canceled` 是预期结果�
 
 ## 生命周期与所有权
 
-- **task 是惰性的，只能消费一次。** 创建 task 不运行任何东西；await 或 spawn 它就消费了它。
+- **task 是惰性的，只能消费一次。** 创建 task 不运行任何东西；await 或 spawn 它就消费了它。task 和 join handle
+  以右值形式 await：`co_await std::move(work)`。
+- **awaiter 要立即 await。** `sleep_for`、`yield`、就绪等待和 `channel::send` 返回不透明的 `[[nodiscard]]`
+  awaiter：在它所属的 context 上立即 `co_await` 返回的对象。
 - **按值参数由协程帧持有，引用则不然。** 按值传入的参数成为协程帧的一部分。引用、指针、span 和 string view
   不会延长其对象的生命周期。请优先使用按值传参的具名协程函数，并把捕获 lambda 交给会持有它们的 API
   （`pace::run`、`with_options`、`task_group::spawn`），而不是自己调用。

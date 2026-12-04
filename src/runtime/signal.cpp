@@ -485,7 +485,7 @@ bool signal_set::awaiter::await_ready()
 
 process_signal signal_set::awaiter::await_resume()
 {
-    if (token.stop_possible())
+    if (token.can_be_cancelled())
     {
         registration.cancel();
         token.throw_if_cancelled();
@@ -630,7 +630,7 @@ void signal_set::cancel_wait(awaiter& operation, std::error_code error) noexcept
     static_cast<signal_access::service*>(service_.get())->resume(operation, error);
 }
 
-const char* signal_name(process_signal value) noexcept
+std::string_view to_string(process_signal value) noexcept
 {
     switch (value)
     {

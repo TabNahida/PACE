@@ -39,7 +39,7 @@ public:
     {
     }
 
-    static result failure(std::error_code error) noexcept
+    [[nodiscard]] static result failure(std::error_code error) noexcept
     {
         return result(std::in_place_index<1>, error ? error : std::make_error_code(std::errc::io_error));
     }
@@ -49,7 +49,7 @@ public:
         return storage_.index() == 0;
     }
 
-    std::error_code error() const noexcept
+    [[nodiscard]] std::error_code error() const noexcept
     {
         if (const auto* error = std::get_if<1>(&storage_))
         {
@@ -65,7 +65,7 @@ public:
         return std::get<0>(storage_);
     }
 
-    const T& value() const&
+    [[nodiscard]] const T& value() const&
     {
         check();
         return std::get<0>(storage_);
@@ -100,7 +100,7 @@ class [[nodiscard]] result<void>
 public:
     result() = default;
 
-    static result failure(std::error_code error) noexcept
+    [[nodiscard]] static result failure(std::error_code error) noexcept
     {
         return result(error ? error : std::make_error_code(std::errc::io_error));
     }
@@ -110,7 +110,7 @@ public:
         return !error_;
     }
 
-    std::error_code error() const noexcept
+    [[nodiscard]] std::error_code error() const noexcept
     {
         return error_;
     }

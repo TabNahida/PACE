@@ -83,7 +83,7 @@ struct socket_io
         if constexpr (requires { waiting.promise().cancellation; })
         {
             const auto& token = waiting.promise().cancellation;
-            if (token.stop_possible())
+            if (token.can_be_cancelled())
             {
                 if (auto error = token.error())
                 {

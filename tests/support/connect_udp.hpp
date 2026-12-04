@@ -90,6 +90,7 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
     auto dns = udp::bind(io, {"127.0.0.1", 0});
     const proxy::address target{"127.0.0.1", echo.local_endpoint().port};
     co_await with_task_group(
+        {.deadline = deadline::after(5s)},
         [&](task_group& group) -> task<void>
         {
             // Create child tasks inside the factories for MSVC x86 coroutine unwinding.
@@ -148,8 +149,7 @@ inline task<void> exercise_udp(proxy::chain& route, bool native)
             const auto answer = co_await dns::resolve("masque.test.", dns::family::ipv4, std::move(settings));
             test::require(answer.addresses.size() == 1 && answer.addresses.front().text == "192.0.2.21", "proxied DNS");
             group.cancel();
-        },
-        {.deadline = deadline::after(5s)}
+        }
     );
 }
 

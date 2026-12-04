@@ -218,7 +218,7 @@ struct udp_session
         , writable(conn.context(), 1)
         , interface_index(interface_index)
     {
-        writable.try_send(1);
+        (void)writable.try_send(1);
     }
 
     task<void> reverse(unsigned family, udp::socket& socket)
@@ -252,7 +252,7 @@ struct udp_session
             {
                 co_await incoming.send(control.protect_packet(part), *peer);
             }
-            writable.try_send(1);
+            (void)writable.try_send(1);
             stats.b_to_a += packet.data.size();
             last = std::chrono::steady_clock::now();
         }

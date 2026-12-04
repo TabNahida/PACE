@@ -65,7 +65,7 @@ int main()
                     }
 
                     listener.close(); // serve() joins its connections and returns.
-                    co_await server;
+                    co_await std::move(server);
                 }
             );
         }

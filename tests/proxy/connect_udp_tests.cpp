@@ -211,6 +211,7 @@ TEST_CASE("HTTP/1.1 routes absolute targets by URI authority and path")
             router.host("proxy.example:443", std::move(service));
             router.host("other.example", std::move(other));
             co_await with_task_group(
+                {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&] { return http::serve(listener, router); });
@@ -228,8 +229,7 @@ TEST_CASE("HTTP/1.1 routes absolute targets by URI authority and path")
                     }
                     test::require(reply.starts_with("HTTP/1.1 200") && reply.ends_with("/health?check=1"), reply);
                     group.cancel();
-                },
-                {.deadline = deadline::after(3s)}
+                }
             );
         }
     );
@@ -244,6 +244,7 @@ TEST_CASE("HTTP/2 idle CONNECT-UDP releases the only stream slot")
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             co_await with_task_group(
+                {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
@@ -253,8 +254,7 @@ TEST_CASE("HTTP/2 idle CONNECT-UDP releases the only stream slot")
                     http2::connection connection(std::move(transport), "localhost");
                     co_await check_idle_stream_slot(connection);
                     group.cancel();
-                },
-                {.deadline = deadline::after(3s)}
+                }
             );
         }
     );
@@ -267,6 +267,7 @@ TEST_CASE("HTTP/2 datagram receive reports truncated capsules")
         {
             auto listener = tcp::listen(io, {"127.0.0.1", 0});
             co_await with_task_group(
+                {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
@@ -277,8 +278,7 @@ TEST_CASE("HTTP/2 datagram receive reports truncated capsules")
                     http2::connection connection(std::move(transport), "localhost");
                     co_await check_malformed_capsule(connection, "truncated HTTP capsule");
                     group.cancel();
-                },
-                {.deadline = deadline::after(3s)}
+                }
             );
         }
     );
@@ -377,6 +377,7 @@ TEST_CASE("HTTP/3 idle CONNECT-UDP releases the only stream slot")
             quic_configs config;
             auto listener = quic::listen(io, {"127.0.0.1", 0}, config.server);
             co_await with_task_group(
+                {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(
@@ -386,8 +387,7 @@ TEST_CASE("HTTP/3 idle CONNECT-UDP releases the only stream slot")
                     http3::connection connection(std::move(transport), "localhost");
                     co_await check_idle_stream_slot(connection);
                     group.cancel();
-                },
-                {.deadline = deadline::after(3s)}
+                }
             );
         }
     );
@@ -411,6 +411,7 @@ TEST_CASE("HTTP/3 datagram receive reports malformed capsules")
             std::string capsule(1, '\0');
             http::append_varint(capsule, truncated ? 4 : http::capsule_payload_limit + 1);
             co_await with_task_group(
+                {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&] { return http3::serve(listener, malformed_capsule_response(capsule)); });
@@ -421,8 +422,7 @@ TEST_CASE("HTTP/3 datagram receive reports malformed capsules")
                         truncated ? "truncated HTTP capsule" : "HTTP capsule exceeds the payload limit"
                     );
                     group.cancel();
-                },
-                {.deadline = deadline::after(3s)}
+                }
             );
         }
     );
@@ -608,6 +608,7 @@ TEST_CASE("HTTP/3 through IPv4 and IPv6 MASQUE waits for a lost first MTU probe"
             { return proxy::access_decision{.allow = req.target.host == "127.0.0.1"}; };
             bool dropped_probe = false, dropped_oversize = false;
             co_await with_task_group(
+                {.deadline = deadline::after(5s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&]
@@ -651,8 +652,7 @@ TEST_CASE("HTTP/3 through IPv4 and IPv6 MASQUE waits for a lost first MTU probe"
                     CHECK(pooled.body == "tunneled QUIC");
 #endif
                     group.cancel();
-                },
-                {.deadline = deadline::after(5s)}
+                }
             );
         }
     );

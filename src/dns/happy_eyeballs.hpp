@@ -94,7 +94,7 @@ struct address_race
             }
         }
         resolved[index] = true;
-        changed.try_send(1);
+        (void)changed.try_send(1);
     }
 
     task<void> attempt(std::string address)
@@ -116,12 +116,12 @@ struct address_race
             connect_error = std::current_exception();
         }
         --connecting;
-        changed.try_send(1);
+        (void)changed.try_send(1);
     }
 
     io_context::timer_handle notify_at(clock_type::time_point when)
     {
-        return io.call_at(when, [this] { changed.try_send(1); });
+        return io.call_at(when, [this] { (void)changed.try_send(1); });
     }
 
     task<Stream> run(task_group& group, const result* local = nullptr)

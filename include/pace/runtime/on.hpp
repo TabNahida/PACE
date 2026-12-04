@@ -115,10 +115,11 @@ struct on_access
 };
 
 // Coroutines in public headers stay namespace-scope functions: GCC 16 cannot read a class-scope coroutine back
-// from a named-module interface, so these are not members of on_access.
-
-/// Implementation support for on(), not part of the API: the root task on the target, runs the factory's task under the
-/// operation's token.
+// from a named-module interface, so these are not members of on_access. They live in pace::detail, which is not part
+// of the API.
+namespace detail
+{
+/// The root task of on() on the target: runs the factory's task under the operation's token.
 template <class T, class Factory>
 task<void> run_on_target(on_access::owned<T, Factory> work)
 {
@@ -143,7 +144,7 @@ task<void> run_on_target(on_access::owned<T, Factory> work)
     }
 }
 
-/// Implementation support for on(), not part of the API: the caller's side.
+/// The caller's side of on().
 template <class Factory>
 task<operation_result<Factory>> call_on(io_context& target, Factory factory)
 {
@@ -195,6 +196,7 @@ task<operation_result<Factory>> call_on(io_context& target, Factory factory)
         co_return std::move(*op->outcome.value);
     }
 }
+} // namespace detail
 
 /// Runs the factory's task on `target` and resumes the caller on its own context with the result or exception.
 /// The factory (taking io_context& or nothing) is moved to and invoked on `target`, owned until the work finishes,
@@ -207,7 +209,7 @@ template <class Factory>
 requires(std::is_invocable_v<Factory&, io_context&> || std::is_invocable_v<Factory&>)
 auto on(io_context& target, Factory factory)
 {
-    return call_on(target, std::move(factory));
+    return detail::call_on(target, std::move(factory));
 }
 
 /// on() for an already-created task: the task's frame moves to `target`; what it borrowed stays borrowed and must

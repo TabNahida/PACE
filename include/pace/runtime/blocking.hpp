@@ -16,7 +16,7 @@ struct blocking_options
 /// std::system_error(timed_out) when the budget runs out and std::system_error(operation_canceled) on cancellation.
 template <class Factory>
 // NOLINTNEXTLINE(performance-unnecessary-value-param): sink; tidy misses the move of options.cancellation
-auto blocking_call(Factory&& factory, blocking_options options)
+auto blocking_call(Factory&& factory, blocking_options options = {})
 {
     if (io_context::current())
     {
@@ -27,9 +27,9 @@ auto blocking_call(Factory&& factory, blocking_options options)
         throw std::invalid_argument("blocking timeout must be positive");
     }
     return pace::run(with_options(
-        std::forward<Factory>(factory),
         {.cancellation = std::move(options.cancellation),
-         .deadline = earlier(options.deadline, pace::deadline::after(options.timeout))}
+         .deadline = earlier(options.deadline, pace::deadline::after(options.timeout))},
+        std::forward<Factory>(factory)
     ));
 }
 } // namespace pace

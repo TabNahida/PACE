@@ -89,7 +89,7 @@ co_await pace::with_task_group(
         two.target = "/two";
         auto pending = group.spawn(connection.request(std::move(one)));
         const auto second = co_await connection.request(std::move(two));
-        const auto first = co_await pending;
+        const auto first = co_await std::move(pending);
         std::cout << first.body << '\n' << second.body << '\n';
     }
 );

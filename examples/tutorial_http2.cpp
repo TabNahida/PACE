@@ -25,7 +25,7 @@ pace::task<void> client(pace::io_context& io, pace::tcp::endpoint endpoint)
             two.target = "/two";
             auto pending = group.spawn(connection.request(std::move(one)));
             const auto second = co_await connection.request(std::move(two));
-            const auto first_reply = co_await pending;
+            const auto first_reply = co_await std::move(pending);
             std::cout << first_reply.body << '\n' << second.body << '\n';
         }
     );

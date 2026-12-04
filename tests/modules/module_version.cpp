@@ -5,5 +5,5 @@ import pace.runtime;
 bool module_version_matches()
 {
     return pace::version() == pace::header_version && pace::header_version.string == PACE_VERSION_STRING
-        && pace::header_version.number() == PACE_VERSION_NUMBER;
+           && pace::header_version.number() == PACE_VERSION_NUMBER;
 }

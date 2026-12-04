@@ -313,7 +313,7 @@ task<unsigned> relay_target(
     }
     catch (const std::system_error&)
     {
-        if (token.stop_requested())
+        if (token.cancelled())
         {
             throw;
         }

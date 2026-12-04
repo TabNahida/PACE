@@ -129,7 +129,7 @@ TEST_CASE("HTTP/1 closes when a handler catches a buffered response write timeou
                     {
                         expired = error.code() == std::errc::timed_out;
                     }
-                    timed_out.try_send(expired);
+                    (void)timed_out.try_send(expired);
                 }
             );
             co_await pace::with_task_group(
@@ -615,7 +615,7 @@ pace::task<void> proxy_test(
             co_await pace::sleep_for(10ms);
             auto quick = co_await balanced(request("/fast"));
             require(quick.body == "b /fast ", "least-connections bypasses busy upstream");
-            require((co_await long_request).status == 200, "active request lifecycle");
+            require((co_await std::move(long_request)).status == 200, "active request lifecycle");
         }
     );
     h::reverse_proxy bound("/", {url(a)}, least);
@@ -625,7 +625,7 @@ pace::task<void> proxy_test(
             auto long_request = group.spawn(bound(request("/slow")));
             co_await pace::sleep_for(10ms);
             require((co_await bound(request("/fast"))).status == 503, "per-upstream admission limit");
-            (void)co_await long_request;
+            (void)co_await std::move(long_request);
         }
     );
     {

@@ -1793,7 +1793,7 @@ struct blocked_tls_writer
     pace::task<std::size_t> read_some(std::span<std::byte> data)
     {
         const auto n = co_await socket.read_some(data);
-        consumed.try_send(true);
+        (void)consumed.try_send(true);
         co_return n;
     }
 
@@ -1801,7 +1801,7 @@ struct blocked_tls_writer
     {
         if (std::exchange(stall, false))
         {
-            started.try_send(true);
+            (void)started.try_send(true);
             (void)co_await release.receive();
         }
         co_await socket.write_all(data);
@@ -1839,6 +1839,7 @@ TEST_CASE("TLS drains a large rejected early flight while sending a large certif
             native_tcp client(std::move(socket), cc, role::client);
             native_tcp server(std::move(accepted), sc);
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(std::chrono::seconds(5))},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn([&] { return server.handshake(); });
@@ -1847,8 +1848,7 @@ TEST_CASE("TLS drains a large rejected early flight while sending a large certif
                     co_await group.join();
                     CHECK(server.take_early_data().empty());
                     CHECK(server.peer_certificates().empty());
-                },
-                {.deadline = pace::deadline::after(std::chrono::seconds(5))}
+                }
             );
         }
     );
@@ -1917,6 +1917,7 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
             );
             auto client = session::client(client_config(), "localhost");
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(std::chrono::seconds(5))},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn([&] { return server.handshake(); });
@@ -1931,13 +1932,13 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
                         co_await raw.write_all(std::as_bytes(std::span(result.outbound)));
                     }
                     co_await group.join();
-                },
-                {.deadline = pace::deadline::after(std::chrono::seconds(5))}
+                }
             );
-            consumed.try_receive();
+            (void)consumed.try_receive();
             stall = true;
             bool write_failed = false, read_failed = false;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(std::chrono::seconds(5))},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -1972,7 +1973,7 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
                     altered.back() ^= 1;
                     co_await raw.write_all(std::as_bytes(std::span(altered)));
                     (void)co_await consumed.receive();
-                    release.try_send(true);
+                    (void)release.try_send(true);
 
                     // Read complete records separately so the application record is observable before the alert.
                     auto read_record = [&]() -> pace::task<buffer>
@@ -1992,8 +1993,7 @@ TEST_CASE("a fatal alert follows the pending record of a stalled multi-record TL
                     co_await group.join();
                     CHECK(write_failed);
                     CHECK(read_failed);
-                },
-                {.deadline = pace::deadline::after(std::chrono::seconds(5))}
+                }
             );
         }
     );

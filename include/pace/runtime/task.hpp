@@ -17,7 +17,8 @@ namespace pace
 struct task_access;
 
 /// The promise base of every task: lazy start, stored exception, continuation and the frame's cancellation token.
-/// Fields other than `cancellation` are io_context bookkeeping.
+/// Used by the compiler and the runtime. Its members, and those of the promise types derived from it, are not part of
+/// the API; read the current token with this_task::cancellation().
 struct promise_base
 {
     static void* operator new(std::size_t size);
@@ -151,17 +152,17 @@ public:
     }
 
     /// Empties the task and returns its raw handle. The caller must resume, complete and destroy it exactly once.
-    handle_type release() noexcept
+    [[nodiscard]] handle_type release() noexcept
     {
         return std::exchange(handle_, {});
     }
 
-    /// Owns the frame for one co_await and destroys it afterwards.
-    struct awaiter
+    /// Owns the frame for one co_await and destroys it afterwards. Opaque: only co_await on it is supported.
+    struct [[nodiscard]] awaiter
     {
         handle_type handle;
 
-        awaiter(handle_type h) noexcept
+        explicit awaiter(handle_type h) noexcept
             : handle(h)
         {
         }
@@ -324,17 +325,17 @@ public:
     }
 
     /// Empties the task and returns its raw handle. The caller must resume, complete and destroy it exactly once.
-    handle_type release() noexcept
+    [[nodiscard]] handle_type release() noexcept
     {
         return std::exchange(handle_, {});
     }
 
-    /// Owns the frame for one co_await and destroys it afterwards.
-    struct awaiter
+    /// Owns the frame for one co_await and destroys it afterwards. Opaque: only co_await on it is supported.
+    struct [[nodiscard]] awaiter
     {
         handle_type handle;
 
-        awaiter(handle_type h) noexcept
+        explicit awaiter(handle_type h) noexcept
             : handle(h)
         {
         }
@@ -431,7 +432,7 @@ struct task_access
     /// Awaits like co_await, but keeps a result the task produced even if its token was cancelled by then: only
     /// the task's own exception is rethrown. For a scope whose own cancellation must not discard its body's value.
     template <class T>
-    struct settled : task<T>::awaiter
+    struct [[nodiscard]] settled : task<T>::awaiter
     {
         using task<T>::awaiter::awaiter;
 
@@ -476,8 +477,8 @@ task<result<T>> as_result_t::operator()(task<T> operation) const
 
 namespace this_task
 {
-/// Awaiter of this_task::cancellation(); never suspends.
-struct cancellation_awaiter
+/// Awaiter of this_task::cancellation(); never suspends. Opaque: only co_await on it is supported.
+struct [[nodiscard]] cancellation_awaiter
 {
     pace::cancellation_token value;
 

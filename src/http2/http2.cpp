@@ -202,7 +202,7 @@ public:
 
     void notify()
     {
-        ready_.try_send(true);
+        (void)ready_.try_send(true);
     }
 
     task<void> wait()
@@ -2402,7 +2402,7 @@ struct connection::impl : http::pool_connection
                 co_return co_await reply(job);
             }
             auto& flow = *job->flow;
-            co_return co_await task_group::run(
+            co_return co_await with_task_group(
                 [&](task_group& group) -> task<http::response>
                 {
                     flow.cancellation.link(group.token());

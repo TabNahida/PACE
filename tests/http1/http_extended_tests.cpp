@@ -1980,6 +1980,7 @@ TEST_CASE("HTTP/1 streaming sends a body chunk before the request finishes and p
             );
             routes.get("/", [] { return pace::http::text("second"); });
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -2013,8 +2014,7 @@ TEST_CASE("HTTP/1 streaming sends a body chunk before the request finishes and p
                         wire.find("3\r\nend\r\n0\r\n\r\nHTTP/1.1 200") != wire.npos && wire.ends_with("second"),
                         "trailers and pipeline"
                     );
-                },
-                {.deadline = pace::deadline::after(2s)}
+                }
             );
         }
     );
@@ -2224,7 +2224,7 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                     }
                     catch (const std::system_error& error)
                     {
-                        write_timed_out.try_send(error.code() == std::errc::timed_out);
+                        (void)write_timed_out.try_send(error.code() == std::errc::timed_out);
                         throw;
                     }
                 }
@@ -2250,6 +2250,7 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                 .write_timeout = 400ms
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(pace::http::serve(listener, routes, options));
@@ -2281,8 +2282,7 @@ TEST_CASE("HTTP/1 route deadlines apply to the request reads and response writes
                     require(oversized.starts_with("HTTP/1.1 413"), "streaming route skipped the admission body limit");
                     require(admitted == 4, "streaming listener skipped admission");
                     listener.close();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -2304,6 +2304,7 @@ TEST_CASE("HTTP/1 early streaming rejection closes gracefully with an unfinished
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(pace::http::serve(listener, routes));
@@ -2329,8 +2330,7 @@ TEST_CASE("HTTP/1 early streaming rejection closes gracefully with an unfinished
                     }
                     require(wire.ends_with("stop"), "peer did not receive a complete rejection followed by EOF");
                     listener.close();
-                },
-                {.deadline = pace::deadline::after(2s)}
+                }
             );
         }
     );
@@ -2370,6 +2370,7 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
             );
             const pace::http::limits limits{.max_body_bytes = size};
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(pace::http::serve(listener, routes, pace::http::limits{.max_body_bytes = 8}));
@@ -2390,8 +2391,7 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
                         "early final response lost"
                     );
                     listener.close();
-                },
-                {.deadline = pace::deadline::after(5s)}
+                }
             );
         }
     );

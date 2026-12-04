@@ -842,6 +842,7 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
             );
             routes.get("/", [] { return pace::http::text("ok"); });
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -875,11 +876,10 @@ TEST_CASE("WebSocket extended CONNECT shares one HTTP/2 connection with ordinary
                     request.target = "/";
                     const auto reply = co_await connection.request(std::move(request));
                     require(reply.body == "ok", "WebSocket affected a concurrent request");
-                    co_await chat;
+                    co_await std::move(chat);
                     co_await connection.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(5s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -907,20 +907,21 @@ TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its c
                         {
                             if ((co_await reader.read()).empty())
                             {
-                                reset.try_send(false);
+                                (void)reset.try_send(false);
                                 co_return;
                             }
                         }
                     }
                     catch (const std::system_error& error)
                     {
-                        reset.try_send(error.code() == std::errc::operation_canceled);
+                        (void)reset.try_send(error.code() == std::errc::operation_canceled);
                         throw;
                     }
                 }
             );
             routes.get("/", [] { return pace::http::text("ok"); });
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -942,9 +943,8 @@ TEST_CASE("an HTTP/2 WebSocket close timeout cancels the tunnel and leaves its c
                         co_await connection.request(pace::http::request{.method = "GET", .target = "/"});
                     require(response.body == "ok", "WebSocket timeout closed the HTTP/2 session");
                     co_await connection.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );

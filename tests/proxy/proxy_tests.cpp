@@ -570,7 +570,7 @@ TEST_CASE("BIND control EOF releases the accept socket and connection slot")
             {
                 if (req.cmd == command::bind)
                 {
-                    released.try_send(1);
+                    (void)released.try_send(1);
                 }
             };
             co_await with_task_group(
@@ -610,11 +610,11 @@ TEST_CASE("cancelled UDP writes return their rate limit reservations")
             {
                 if (req.target.port == unused.local_endpoint().port)
                 {
-                    started.try_send(1);
+                    (void)started.try_send(1);
                 }
                 return true;
             };
-            options.report = [&](const access_request&, relay_result, std::error_code) { released.try_send(1); };
+            options.report = [&](const access_request&, relay_result, std::error_code) { (void)released.try_send(1); };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -976,7 +976,7 @@ TEST_CASE("proxied WebSocket Upgrade inherits the tunnel deadline and cancellati
                             )
                         ));
                         CHECK(result.error() == (cancel ? std::errc::operation_canceled : std::errc::timed_out));
-                        co_await peer;
+                        co_await std::move(peer);
                     }
                 );
             }
@@ -1137,7 +1137,7 @@ TEST_CASE("Kerberos authentication sends no frame larger than auth_bytes")
                         {.auth_bytes = 4}
                     ));
                     CHECK(result.error() == std::errc::message_size);
-                    co_await server;
+                    co_await std::move(server);
                 }
             );
         }

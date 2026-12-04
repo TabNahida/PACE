@@ -540,7 +540,7 @@ pace::task<void> relay_exchange(pace::io_context& io)
             co_await server.shutdown_write();
             require((co_await client.read_exact(5)) == "reply", "relay kept reverse direction");
             require((co_await client.read_some(byte)) == 0, "relay reverse FIN");
-            const auto result = co_await pumping;
+            const auto result = co_await std::move(pumping);
             require(result.a_to_b == 7 && result.b_to_a == 5 && seen == 12, "relay observer and counters");
         }
     );
@@ -573,8 +573,8 @@ pace::task<void> relay_payloads(pace::io_context& io)
                 );
                 co_await server.shutdown_write();
                 require(co_await server.read_exact(payload.size()) == payload, "relay payload mismatch");
-                co_await writer;
-                const auto result = co_await pump;
+                co_await std::move(writer);
+                const auto result = co_await std::move(pump);
                 require(result.a_to_b == payload.size() && !result.b_to_a, "relay payload counters");
             }
         );
@@ -629,8 +629,8 @@ pace::task<void> relay_pacing(pace::io_context& io)
             CAPTURE(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
             require(elapsed >= target, "relay wrote before the observer released its budget");
             require(elapsed <= target + tolerance, "relay missed the cumulative rate target");
-            require((co_await pump).a_to_b == payload.size(), "paced relay byte count");
-            co_await writer;
+            require((co_await std::move(pump)).a_to_b == payload.size(), "paced relay byte count");
+            co_await std::move(writer);
         }
     );
 }
@@ -727,7 +727,7 @@ pace::task<void> large_write(pace::io_context& io)
         {
             auto written = group.spawn(client.write_all(pace::as_bytes(bytes)));
             require((co_await peer.read_exact(bytes.size(), bytes.size())) == bytes, "large TCP write lost bytes");
-            co_await written;
+            co_await std::move(written);
         }
     );
 }
@@ -1628,7 +1628,7 @@ pace::task<void> tcp_results(pace::io_context& io)
             auto duplicate = co_await client.read_some(as_result, byte);
             require(!duplicate && duplicate.error() == std::errc::operation_in_progress, "overlapping read result");
             auto wake = co_await peer.write_all(as_result, pace::as_bytes("w"));
-            auto received = co_await waiting;
+            auto received = co_await std::move(waiting);
             require(
                 wake && received && received.value() == 1 && byte[0] == std::byte{'w'},
                 "original read survived overlap"
@@ -1973,7 +1973,7 @@ TEST_CASE("splice relay switches to copying at a TCP urgent mark")
                 CHECK(co_await read_exact(sink, 12) == "before!after");
                 std::array<std::byte, 1> byte{};
                 CHECK(co_await sink.read_some(byte) == 0);
-                CHECK((co_await forwarding).a_to_b == 12);
+                CHECK((co_await std::move(forwarding)).a_to_b == 12);
             }
         );
     };

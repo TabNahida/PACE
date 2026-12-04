@@ -91,7 +91,7 @@ task<void> call_rpc(io_context& io, std::uint16_t port)
                 {
                     ++received;
                     pending = 0;
-                    next.try_send(true);
+                    (void)next.try_send(true);
                 }
                 if (pending > empty_message.size())
                 {

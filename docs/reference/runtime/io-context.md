@@ -51,22 +51,23 @@ class io_context
 {
 public:
     explicit io_context(io_backend selected = io_backend::automatic);
+    [[nodiscard]] runtime* worker_runtime() const noexcept;
     [[nodiscard]] io_backend backend() const noexcept;
     ~io_context();
     io_context(const io_context&) = delete;
     io_context& operator=(const io_context&) = delete;
 
-    std::shared_ptr<void> local_state(
+    [[nodiscard]] std::shared_ptr<void> local_state(
         std::shared_ptr<const void> key,
-        const std::function<std::shared_ptr<void>()>& create
+        pace::unique_function<std::shared_ptr<void>()> create
     );
-    void* find_local_state(const void* key);
+    [[nodiscard]] void* find_local_state(const void* key);
     void spawn(task<void> work);
     void post(pace::unique_function<void()> work);
     void run();
     void stop() noexcept;
-    bool stopped() const noexcept;
-    static io_context* current() noexcept;
+    [[nodiscard]] bool stopped() const noexcept;
+    [[nodiscard]] static io_context* current() noexcept;
     void release_socket(native_socket_type fd) noexcept;
     void cancel(native_socket_type fd) noexcept;
 
@@ -103,6 +104,7 @@ The context is neither copyable nor movable.
 | Member | Behaviour |
 |:--|:--|
 | `io_context(selected)` | Creates the poller for `selected`; `automatic` consults `PACE_IO_BACKEND` first (see [I/O backends](io-backends.md)). Throws `std::system_error` when the native poller cannot be created or the backend is unavailable (`std::errc::not_supported`), `std::invalid_argument` for an unknown `PACE_IO_BACKEND`. |
+| `worker_runtime()` | The [`runtime`](runtime.md) that owns this context as one of its workers, or `nullptr` for a standalone context. |
 | `backend()` | The backend actually in use: never `automatic`. |
 | `~io_context()` | Requests stop, cancels registered waits, then destroys queued tasks and callbacks, the root frames it still owns and its `local_state` services, in that order. Unstarted bodies are not run. It does not join a thread: `run()` must have returned first. |
 
@@ -130,7 +132,8 @@ observe the stop and should finish; `spawn` and `post` already refuse new work. 
 | `find_local_state(key)` | Returns the stored value for `key`, or `nullptr`, without touching reference counts. The pointer stays valid until the context is destroyed. Throws `std::system_error(operation_canceled)` once stopped. |
 
 Both must be called from the thread running this context (otherwise `std::logic_error`). They exist for bounded
-per-context services such as connection pools, not per-request data.
+per-context services such as connection pools, not per-request data. The runtime-wide counterpart is
+[`runtime::shared_state`](runtime.md).
 
 #### Raw descriptors
 
@@ -139,8 +142,10 @@ per-context services such as connection pools, not per-request data.
 | `cancel(fd)` | Unregisters the descriptor's pending waits and resumes them with `operation_canceled`. Does nothing for an unknown descriptor. It does not close the descriptor or stop the context, and the descriptor can be awaited again. |
 | `release_socket(fd)` | `cancel(fd)` and then drops the backend's registration for it. Call it immediately before closing a raw socket yourself, so a recycled descriptor number never matches an old registration. |
 
-Both are `noexcept` and must run on the context's thread, or while no thread is running it (before `run()` or after
-it returns). From another thread, `post` a callback that calls them. PACE's own socket types do this for you.
+Both are `noexcept`, because they are meant for close and destructor paths, and must run on the context's thread, or
+while no thread is running it (before `run()` or after it returns). From another thread, `post` a callback that
+calls them. PACE's own socket types do this for you. Resuming the waits may need memory for the ready queue; if
+that allocation fails, `std::terminate` is called.
 
 ### `io_context::timer_handle`
 
@@ -184,60 +189,21 @@ unregister the callback; a callback that has not run by then never runs. A handl
 ### `io_context::io_awaiter`, `timer_awaiter`, `yield_awaiter`
 
 ```cpp
-struct io_awaiter
-{
-    io_context& context;
-    native_socket_type fd;
-    bool writable;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    bool either = false;
-    cancellation_token token{};
-    cancellation_handle registration{};
-    bool await_ready() noexcept;
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> handle);
-    void await_resume();
-};
-
-struct timer_awaiter
-{
-    io_context& context;
-    std::chrono::steady_clock::time_point deadline;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    cancellation_token token{};
-    cancellation_handle registration{};
-    std::size_t heap_index = static_cast<std::size_t>(-1);
-    bool await_ready() noexcept;
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> handle);
-    void await_resume();
-};
-
-struct yield_awaiter
-{
-    io_context& context;
-    cancellation_token token{};
-    bool await_ready() const noexcept;
-    template <class P>
-    void await_suspend(std::coroutine_handle<P> handle);
-    void await_resume();
-};
+struct [[nodiscard]] io_awaiter;      // opaque
+struct [[nodiscard]] timer_awaiter;   // opaque
+struct [[nodiscard]] yield_awaiter;   // opaque
 ```
 
-The results of `wait_*`, `sleep_for` and `yield`. Their fields are the state of one pending wait: create them
-through those functions, `co_await` each one once, immediately, on the owning context, and never move or modify
-one while it is suspended.
+The results of `wait_*`, `sleep_for` and `yield`. They are opaque: the only supported use is to `co_await` the
+returned object once, immediately, on the owning context, and never to move it while it is suspended. Their
+members, constructors and layout are not part of the API. They are `[[nodiscard]]`, so a call whose `co_await` was
+forgotten warns.
 
-- `io_awaiter` and `timer_awaiter`: `await_ready` is true only when the context is already stopped (the await then
-  fails with `operation_canceled`). `await_suspend` copies the awaiting task's token, fails at once if it is
-  already cancelled, registers an `on_cancel` callback for it, and registers the wait with the reactor.
-  `await_resume` throws the token's error, a stored error, or `operation_canceled` if the context stopped.
-- `yield_awaiter`: never ready; `await_suspend` puts the coroutine at the back of the ready queue; `await_resume`
-  throws if the task's token is cancelled or the context is stopped.
-
-`heap_index` is the timer's position in the reactor's deadline heap while it is suspended.
+- `wait_*` and `sleep_for`: if the context is already stopped, the await fails with `operation_canceled` without
+  suspending. Otherwise the wait takes the awaiting task's token, fails at once if it is already cancelled, and
+  fails with the token's error if it is cancelled while suspended, or with `operation_canceled` if the context stops.
+- `yield`: always suspends and puts the coroutine at the back of the ready queue; resuming throws if the task's
+  token is cancelled or the context is stopped.
 
 ### `scheduler_access`
 
@@ -328,7 +294,7 @@ code (`operation_canceled` or `timed_out`), and should finish or unlink the wait
 may come from any thread; only the callback's execution is moved to the context. When the context stops, every
 remaining registration runs with the token's code, or `operation_canceled` if the token has none.
 
-- An empty token (`stop_possible()` is false) returns an empty handle and registers nothing.
+- An empty token (`can_be_cancelled()` is false) returns an empty handle and registers nothing.
 - Otherwise it must run on the context's thread (`std::logic_error` if not) and throws
   `std::system_error(operation_canceled)` once the context is stopped, `std::invalid_argument` for an empty callback,
   and the token's error if it is already cancelled.
@@ -342,15 +308,14 @@ remaining registration runs with the token's code, or `operation_canceled` if th
 ```cpp
 // <pace/runtime/platform.hpp>
 inline void initialize_sockets();
-inline void initialize_winsock();
 #ifdef _WIN32
-inline SOCKET create_windows_socket(int family, int type, int protocol) noexcept;
+[[nodiscard]] inline SOCKET create_windows_socket(int family, int type, int protocol) noexcept;
 #endif
 ```
 
 `initialize_sockets()` starts Winsock 2.2 once per process on Windows (thread-safe; `WSACleanup` runs at exit) and
 throws `std::system_error` if `WSAStartup` fails. Elsewhere it does nothing. PACE calls it before creating any
-socket; call it yourself only before using raw Winsock functions. `initialize_winsock()` is another name for it.
+socket; call it yourself only before using raw Winsock functions.
 `create_windows_socket` creates an overlapped, non-inheritable socket with `WSASocketW`, as every PACE socket on
 Windows is; it returns `INVALID_SOCKET` on failure.
 

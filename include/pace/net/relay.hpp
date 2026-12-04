@@ -289,6 +289,7 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
             state.arm_idle();
         }
         co_await with_task_group(
+            {.cancellation = state.timeout.token()},
             [&](task_group& group) -> task<void>
             {
                 // Stream close also releases custom streams whose waits do not subscribe to the group's token.
@@ -307,8 +308,7 @@ task<relay_result> relay(A& a, B& b, relay_options options = {}, Observer observ
                     relay_direction_copy(right, left, relay_direction::b_to_a, result.b_to_a, state, observer)
                 );
                 co_await group.join();
-            },
-            {.cancellation = state.timeout.token()}
+            }
         );
     }
     catch (...)

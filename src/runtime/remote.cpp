@@ -90,7 +90,7 @@ io_context::cancellation_handle remote_access::on_cancel_or_stop(
     unique_function<void(std::error_code)> callback
 )
 {
-    if (token.stop_possible())
+    if (token.can_be_cancelled())
     {
         return io.on_cancel(token, std::move(callback));
     }

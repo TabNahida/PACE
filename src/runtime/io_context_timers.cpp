@@ -88,7 +88,7 @@ bool io_context::timer_awaiter::await_ready() noexcept
 
 void io_context::timer_awaiter::await_resume()
 {
-    if (token.stop_possible())
+    if (token.can_be_cancelled())
     {
         registration.cancel();
         token.throw_if_cancelled();

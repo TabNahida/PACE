@@ -28,8 +28,9 @@ using native_socket_type = int;
 inline constexpr native_socket_type invalid_socket = static_cast<native_socket_type>(-1);
 
 #ifdef _WIN32
-/// Creates an overlapped, non-inheritable socket with WSASocketW; returns INVALID_SOCKET on failure.
-inline SOCKET create_windows_socket(int family, int type, int protocol) noexcept
+/// Creates an overlapped, non-inheritable socket with WSASocketW, as PACE does for its own sockets; returns
+/// INVALID_SOCKET on failure. Windows only.
+[[nodiscard]] inline SOCKET create_windows_socket(int family, int type, int protocol) noexcept
 {
     return ::WSASocketW(family, type, protocol, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
 }
@@ -61,11 +62,5 @@ inline void initialize_sockets()
     static socket_runtime runtime;
     (void)runtime;
 #endif
-}
-
-/// Another name for initialize_sockets().
-inline void initialize_winsock()
-{
-    initialize_sockets();
 }
 } // namespace pace

@@ -71,7 +71,7 @@ task<void> tls_duplex_echo(Stream& client, Stream& server)
                 require(rejected, "TLS accepted two concurrent reads");
                 co_await write(client, payload);
                 co_await client.shutdown_write();
-                co_await reader;
+                co_await std::move(reader);
                 co_await group.join();
             }
         );

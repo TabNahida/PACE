@@ -729,7 +729,7 @@ TEST_CASE("Concurrent identical questions share a datagram and NXDOMAIN spans re
                 auto first = group.spawn(query());
                 auto second = co_await query();
                 require(
-                    second.records.size() == 1 && (co_await first).records.size() == 1,
+                    second.records.size() == 1 && (co_await std::move(first)).records.size() == 1,
                     "both subscribers get an answer"
                 );
             }
@@ -792,7 +792,10 @@ TEST_CASE("Pipelined TCP fallbacks accept replies in reverse order")
                 auto first = group.spawn(resolver.query("tcp.pace.test", pace::dns::record_type::a));
                 auto second = co_await resolver.query("tcp2.pace.test", pace::dns::record_type::aaaa);
                 require(second.canonical_name == "tcp2.pace.test", "AAAA reply delivered to wrong waiter");
-                require((co_await first).canonical_name == "tcp.pace.test", "A reply delivered to wrong waiter");
+                require(
+                    (co_await std::move(first)).canonical_name == "tcp.pace.test",
+                    "A reply delivered to wrong waiter"
+                );
             }
         );
         auto end = pace::deadline::after(1s);
@@ -875,7 +878,7 @@ TEST_CASE("A canceled TCP transaction reserves its ID until the late reply")
                 }
                 auto reply = co_await pool.exchange(endpoint, question, false, 1s);
                 require(
-                    reply.records.size() == 1 && (co_await second).records.size() == 1,
+                    reply.records.size() == 1 && (co_await std::move(second)).records.size() == 1,
                     "late reply disturbed the pipeline"
                 );
             }
@@ -942,7 +945,7 @@ TEST_CASE("A stalled TCP pipeline is replaced while another query is waiting")
                     lookup.query("fresh.test", record_type::a)
                 );
                 CHECK(reply.records.size() == 1);
-                co_await waiting;
+                co_await std::move(waiting);
             }
         );
         io.stop();
@@ -971,7 +974,7 @@ TEST_CASE("TCP bounds sent IDs abandoned by cancellation while a waiter remains"
     {
         auto stalled = co_await listener.accept();
         (void)co_await read_frame(stalled);
-        first_sent.try_send(true);
+        (void)first_sent.try_send(true);
         for (int i = 0; i < 64; ++i)
         {
             (void)co_await read_frame(stalled);
@@ -1019,7 +1022,7 @@ TEST_CASE("TCP bounds sent IDs abandoned by cancellation while a waiter remains"
                     pool.exchange(endpoint, question, false, 1s)
                 );
                 CHECK(reply.records.size() == 1);
-                auto retired = co_await waiting;
+                auto retired = co_await std::move(waiting);
                 CHECK(retired == std::errc::timed_out);
             }
         );
@@ -1408,7 +1411,7 @@ TEST_CASE("Canceling the first resolver leaves a joined lookup alive")
                 auto timer = io.call_after(15ms, [&] { first.cancel(); });
                 auto answer = co_await second.query("shared.pace.test.", pace::dns::record_type::a);
                 require(canceled && queries == 1 && answer.records.size() == 1, "leader canceled another subscriber");
-                co_await leader;
+                co_await std::move(leader);
             }
         );
         (void)co_await second.query("shared.pace.test.", pace::dns::record_type::a);
@@ -1472,7 +1475,7 @@ TEST_CASE("A subscriber deadline leaves a shared runtime query alive")
                     expired = e.code() == std::errc::timed_out;
                 }
                 require(expired, "subscriber ignored its caller's deadline");
-                co_await first;
+                co_await std::move(first);
             }
         );
         (void)co_await resolver.query("worker.pace.test.", pace::dns::record_type::a);
@@ -1550,7 +1553,7 @@ TEST_CASE("Happy Eyeballs interleaves families, staggers attempts and joins canc
             {
                 auto a = group.spawn(resolver.query("race.pace.test.", pace::dns::record_type::a));
                 (void)co_await resolver.query("race.pace.test.", pace::dns::record_type::aaaa);
-                (void)co_await a;
+                (void)co_await std::move(a);
             }
         );
         auto winner = co_await pace::dns::detail::connect_hostname<std::string>(resolver, "race.pace.test.", dial);
@@ -2345,7 +2348,7 @@ TEST_CASE("A usable address survives a stalled family while another subscriber k
                 auto sibling = group.spawn(long_lookup.resolve("family.test", family::ipv6));
                 auto ready = co_await short_lookup.resolve("family.test");
                 CHECK(contains(ready, family::ipv4, "192.0.2.42"));
-                CHECK(contains(co_await sibling, family::ipv6, "2001:db8::2a"));
+                CHECK(contains(co_await std::move(sibling), family::ipv6, "2001:db8::2a"));
             }
         );
         CHECK(questions == 2);
@@ -2390,7 +2393,7 @@ TEST_CASE("A cached IPv6 answer leaves a slow IPv4 cache refresh running after t
         auto first = co_await lookup.resolve("refresh.test.");
         CHECK(std::chrono::steady_clock::now() - start < 350ms);
         CHECK(first.addresses.size() == 1);
-        release.try_send(true);
+        (void)release.try_send(true);
         co_await io.sleep_for(100ms);
         // Different retry settings preclude joining the first flight. Only a published cache entry can answer.
         options.tries = 2;
@@ -2653,8 +2656,8 @@ TEST_CASE("A queued TCP cancellation skips the frame and releases its transactio
                 // Both exchanges have queued their frames before the writer gets its turn.
                 co_await io.yield();
                 cancel.request_cancellation();
-                co_await drop;
-                (void)co_await keep;
+                co_await std::move(drop);
+                (void)co_await std::move(keep);
                 (void)co_await pool.exchange(endpoint, replacement, false, 1s);
             }
         );
@@ -2974,7 +2977,7 @@ TEST_CASE("DoT authenticates when configured and only the opportunistic profile 
             {
                 require(e.code() == std::errc::protocol_error, "expected TLS certificate rejection");
                 ++failed;
-                rejected.try_send(true);
+                (void)rejected.try_send(true);
             }
         }
         if (opportunistic)
@@ -3301,6 +3304,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                     co_await pace::http2::serve_connection(std::move(secure), handler);
                 };
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn([&] { return serve(ipv4); });
@@ -3331,8 +3335,7 @@ TEST_CASE("DoH GET and POST reuse HTTP/2 and cap DNS TTLs by HTTP freshness")
                         require(uncached == 2 && negative == 2, "DoH cached no-store or stale negative answers");
                         require(connections == 1, "DoH opened multiple HTTP/2 connections");
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                    }
                 );
             }
         );
@@ -3399,6 +3402,7 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                     }
                 );
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(2s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(nameserver(plaintext, plain));
@@ -3415,8 +3419,7 @@ TEST_CASE("DoH uses authenticated HTTP/2 with UDP dropped and presents the confi
                         require(encrypted == 1 && plain == 0, "DoH fell back despite available HTTP/2");
                         require(!mutual_tls || tls12, "DoH ignored the TLS version limit");
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(2s)}
+                    }
                 );
             }
         );
@@ -3447,6 +3450,7 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
             pace::dns::resolver resolver(io, settings);
             std::optional<pace::quic::connection> accepted;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto first =
@@ -3463,7 +3467,7 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
                     {
                         timed_out = error.code() == std::errc::timed_out;
                     }
-                    co_await first;
+                    co_await std::move(first);
                     require(timed_out && accepted, "did not cancel during HTTP/3 setup");
                     pace::quic::quic_driver::limit_initial_streams(listener, 64, 64);
                     const auto handler = pace::http::make_handler(
@@ -3485,8 +3489,7 @@ TEST_CASE("A cancelled DoH HTTP/3 lookup leaves no initializing pool")
                     );
                     co_await check_encrypted_answer(resolver, "second.pace.test.");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(2s)}
+                }
             );
         }
     );
@@ -3525,6 +3528,7 @@ TEST_CASE("DoH over HTTP/3 retries a refused POST with its original query")
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -3548,8 +3552,7 @@ TEST_CASE("DoH over HTTP/3 retries a refused POST with its original query")
                     );
                     co_await check_encrypted_answer(resolver, "retry.pace.test.");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -3607,6 +3610,7 @@ TEST_CASE("DoQ multiplexes queries, renews idle connections and distinguishes ma
             pace::dns::resolver resolver(io, settings);
             unsigned early = 0;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(4s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -3618,7 +3622,7 @@ TEST_CASE("DoQ multiplexes queries, renews idle connections and distinguishes ma
                             auto second = co_await connection.accept_stream();
                             auto sending = group.spawn(serve_doq(second, false, early));
                             co_await serve_doq(first, false, early);
-                            co_await sending;
+                            co_await std::move(sending);
                             auto next = co_await listener.accept();
                             auto invalid = co_await next.accept_stream();
                             co_await serve_doq(invalid, true, early);
@@ -3636,7 +3640,7 @@ TEST_CASE("DoQ multiplexes queries, renews idle connections and distinguishes ma
                     );
                     auto first = group.spawn(check_encrypted_answer(resolver, "first.pace.test."));
                     co_await check_encrypted_answer(resolver, "second.pace.test.");
-                    co_await first;
+                    co_await std::move(first);
                     co_await pace::sleep_for(100ms);
                     const auto rejected = [&](std::string name, std::error_code expected) -> pace::task<void>
                     {
@@ -3657,8 +3661,7 @@ TEST_CASE("DoQ multiplexes queries, renews idle connections and distinguishes ma
                     co_await rejected("reset.pace.test.", std::make_error_code(std::errc::connection_reset));
                     require(early == 0, "DoQ sent unconfigured early data");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(4s)}
+                }
             );
         }
     );
@@ -3681,6 +3684,7 @@ TEST_CASE("DoQ accepts a complete reply without FIN and replaces the connection"
             pace::dns::resolver resolver(io, settings);
             unsigned early = 0;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -3697,8 +3701,7 @@ TEST_CASE("DoQ accepts a complete reply without FIN and replaces the connection"
                     co_await check_encrypted_answer(resolver, "without-fin.pace.test.");
                     co_await check_encrypted_answer(resolver, "new-peer.pace.test.");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(2s)}
+                }
             );
         }
     );
@@ -3724,6 +3727,7 @@ TEST_CASE("DoQ retries another server after the first peer closes while stream c
             bool closed = false;
             unsigned early = 0;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -3746,8 +3750,7 @@ TEST_CASE("DoQ retries another server after the first peer closes while stream c
                     co_await check_encrypted_answer(resolver, "second-server.pace.test.");
                     require(closed, "did not exercise the peer close");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(2s)}
+                }
             );
         }
     );
@@ -3776,6 +3779,7 @@ TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
                 settings.upstream = pace::dns::dns_over_quic("localhost", trust, {.allow_early_data = allow});
                 pace::dns::resolver resolver(io, settings);
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(4s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(
@@ -3806,8 +3810,7 @@ TEST_CASE("DoQ sends 0-RTT only for an explicitly enabled replay-safe query")
                             );
                         }
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(4s)}
+                    }
                 );
             }
         );
@@ -3871,14 +3874,14 @@ TEST_CASE("Opportunistic encrypted DNS reserves time for plaintext fallback")
                 pace::dns::resolver resolver(pace::this_context(), settings);
                 unsigned queries = 0;
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(2s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(nameserver(udp, queries));
                         co_await check_encrypted_answer(resolver, "address.pace.test.");
                         require(queries == 1, "opportunistic DNS did not fall back to plaintext once");
                         group.cancel();
-                    },
-                    {.deadline = pace::deadline::after(2s)}
+                    }
                 );
             }
         );

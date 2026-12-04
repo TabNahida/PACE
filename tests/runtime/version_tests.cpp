@@ -47,8 +47,10 @@ TEST_CASE("the library reports the version of the headers it was built with")
 
 TEST_CASE("the version string is formatted from its components")
 {
-    CHECK(compose(PACE_VERSION_MAJOR, PACE_VERSION_MINOR, PACE_VERSION_PATCH, PACE_VERSION_PRERELEASE) ==
-          PACE_VERSION_STRING);
+    CHECK(
+        compose(PACE_VERSION_MAJOR, PACE_VERSION_MINOR, PACE_VERSION_PATCH, PACE_VERSION_PRERELEASE)
+        == PACE_VERSION_STRING
+    );
     const pace::version_info library = pace::version();
     CHECK(compose(library.major, library.minor, library.patch, library.prerelease) == library.string);
     CHECK(!library.prerelease.starts_with('-'));
@@ -57,9 +59,7 @@ TEST_CASE("the version string is formatted from its components")
 TEST_CASE("version numbers order releases by major, then minor, then patch")
 {
     const auto number = [](int major, int minor, int patch)
-    {
-        return pace::version_info{.major = major, .minor = minor, .patch = patch}.number();
-    };
+    { return pace::version_info{.major = major, .minor = minor, .patch = patch}.number(); };
     CHECK(number(1, 0, 0) == 1000000);
     CHECK(number(1, 2, 3) == 1002003);
     CHECK(number(0, 6, 1) < number(1, 0, 0));

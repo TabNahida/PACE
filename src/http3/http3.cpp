@@ -368,7 +368,7 @@ struct session
                 auto& inbox = *stream.flow->datagrams;
                 if (inbox.active && !inbox.ended && (server || stream.tunnel))
                 {
-                    inbox.incoming.try_send(std::string(header->payload));
+                    (void)inbox.incoming.try_send(std::string(header->payload));
                 }
             }
         }
@@ -2364,7 +2364,7 @@ struct connection::impl : http::pool_connection
                 co_return co_await reply(job);
             }
             auto& flow = *job->flow;
-            co_return co_await task_group::run(
+            co_return co_await with_task_group(
                 [&](task_group& group) -> task<http::response>
                 {
                     flow.cancellation.link(group.token());

@@ -183,7 +183,7 @@ void io_context::stop() noexcept
 
 std::shared_ptr<void> io_context::local_state(
     std::shared_ptr<const void> key,
-    const std::function<std::shared_ptr<void>()>& create
+    unique_function<std::shared_ptr<void>()> create
 )
 {
     check_affinity(this);

@@ -492,7 +492,7 @@ TEST_CASE("channel stress: N workers and threads, cancellation, no lost wake-ups
     }
 }
 
-TEST_CASE("blocking_send waits for room and honours its token")
+TEST_CASE("blocking_send waits for room and honours its blocking options")
 {
     pace::io_context io;
     pace::channel<int> ch(io, 1);
@@ -501,7 +501,12 @@ TEST_CASE("blocking_send waits for room and honours its token")
     std::atomic<bool> cancelled{false};
     std::thread blocked(
         [&]
-        { cancelled = throws_code([&] { (void)ch.blocking_send(2, source.token()); }, std::errc::operation_canceled); }
+        {
+            cancelled = throws_code(
+                [&] { (void)ch.blocking_send(2, {.cancellation = source.token()}); },
+                std::errc::operation_canceled
+            );
+        }
     );
     // The value is either waiting or about to; cancellation ends it either way.
     source.request_cancellation();
@@ -509,10 +514,28 @@ TEST_CASE("blocking_send waits for room and honours its token")
     require(cancelled, "cancellation ends a blocked send");
     require(
         throws_code(
-            [&] { (void)ch.blocking_send(3, pace::cancellation_source(pace::deadline::after(1ms)).token()); },
+            [&]
+            {
+                (void)ch.blocking_send(
+                    3,
+                    {.cancellation = pace::cancellation_source(pace::deadline::after(1ms)).token()}
+                );
+            },
             std::errc::timed_out
         ),
-        "a deadline ends a blocked send"
+        "a token's deadline ends a blocked send"
+    );
+    require(
+        throws_code([&] { (void)ch.blocking_send(3, {.timeout = 1ms}); }, std::errc::timed_out),
+        "the timeout ends a blocked send"
+    );
+    require(
+        throws_code([&] { (void)ch.blocking_send(3, {.deadline = pace::deadline::after(1ms)}); }, std::errc::timed_out),
+        "the deadline ends a blocked send"
+    );
+    require(
+        throws_type<std::invalid_argument>([&] { (void)ch.blocking_send(3, {.timeout = 0ms}); }),
+        "a timeout <= 0 is rejected"
     );
 
     std::atomic<bool> sent{false};

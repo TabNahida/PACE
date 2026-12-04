@@ -1,4 +1,4 @@
-<!-- source-hash: e4ff7b4e2cec -->
+<!-- source-hash: 2adc41243427 -->
 # 结构化并发、取消与截止时间
 
 [English](structured-concurrency.md) · [运行时](README.zh.md)
@@ -33,6 +33,7 @@ using namespace std::chrono_literals;
 pace::task<std::string> fetch_both()
 {
     co_return co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(2s)}, // 整个任务组共用一个预算
         [](pace::task_group& group) -> pace::task<std::string>
         {
             auto first = group.spawn(
@@ -49,11 +50,10 @@ pace::task<std::string> fetch_both()
                     co_return "structured PACE";
                 }
             );
-            auto a = co_await first; // 若子任务抛出异常，在这里重新抛出
-            auto b = co_await second;
+            auto a = co_await std::move(first); // 若子任务抛出异常，在这里重新抛出
+            auto b = co_await std::move(second);
             co_return a + ", " + b + "!";
-        },
-        {.deadline = pace::deadline::after(2s)} // 整个任务组共用一个预算
+        }
     );
 }
 
@@ -75,10 +75,10 @@ public:
     deadline() noexcept = default;
     explicit deadline(clock::time_point when) noexcept;
     template <class Rep, class Period>
-    static deadline after(std::chrono::duration<Rep, Period> delay) noexcept;
-    clock::time_point time() const noexcept;
-    bool expired() const noexcept;
-    friend deadline earlier(deadline a, deadline b) noexcept;
+    [[nodiscard]] static deadline after(std::chrono::duration<Rep, Period> delay) noexcept;
+    [[nodiscard]] clock::time_point time() const noexcept;
+    [[nodiscard]] bool expired() const noexcept;
+    [[nodiscard]] friend deadline earlier(deadline a, deadline b) noexcept;
 };
 ```
 
@@ -100,11 +100,11 @@ class cancellation_token
 {
 public:
     cancellation_token() noexcept = default;
-    bool stop_possible() const noexcept;
-    std::error_code error() const noexcept;
-    bool stop_requested() const noexcept;
+    [[nodiscard]] bool can_be_cancelled() const noexcept;
+    [[nodiscard]] std::error_code error() const noexcept;
+    [[nodiscard]] bool cancelled() const noexcept;
     void throw_if_cancelled() const;
-    pace::deadline expires() const noexcept;
+    [[nodiscard]] pace::deadline expires() const noexcept;
 };
 ```
 
@@ -112,10 +112,10 @@ public:
 
 | 成员 | 行为 |
 |:--|:--|
-| `stop_possible()` | 令牌是否属于某个来源。 |
+| `can_be_cancelled()` | 令牌是否属于某个来源，从而有可能被取消。 |
 | `error()` | 来源的取消原因（`operation_canceled` 或 `timed_out`）；否则若来源的截止时间已过则为 `timed_out`；否则为空错误码。 |
-| `stop_requested()` | `error()` 非空。 |
-| `throw_if_cancelled()` | 若 `stop_requested()`，抛出 `std::system_error(error())`。 |
+| `cancelled()` | `error()` 非空：已请求取消或超时，或截止时间已过。 |
+| `throw_if_cancelled()` | 若 `cancelled()`，抛出 `std::system_error(error())`。 |
 | `expires()` | 来源的截止时间（空令牌没有截止时间）。 |
 
 每次检查令牌都能看到已经过去的截止时间，但在那一刻不会有任何东西唤醒挂起的等待：负责唤醒的定时器由操作边界设置。
@@ -126,18 +126,23 @@ public:
 class cancellation_source
 {
 public:
-    explicit cancellation_source(pace::deadline expires = {});
-    cancellation_token token() const noexcept;
+    cancellation_source();
+    explicit cancellation_source(pace::deadline expires);
+    cancellation_source(const cancellation_source& other) = default;
+    cancellation_source& operator=(const cancellation_source& other) = default;
+    ~cancellation_source() = default;
+    [[nodiscard]] cancellation_token token() const noexcept;
     bool request_cancellation() const noexcept;
     bool request_timeout() const noexcept;
     void link(cancellation_token parent);
 };
 ```
 
-一个取消状态的所有者。副本共享同一状态。
+一个取消状态的所有者。副本共享同一状态，移动也是如此，因为移动就是复制：来源永远不会为空，所以被移走的来源仍然可用。
 
 | 成员 | 行为 |
 |:--|:--|
+| `cancellation_source()` | 没有截止时间的新状态。 |
 | `cancellation_source(expires)` | 截止时间为 `expires` 的新状态。 |
 | `token()` | 观察本来源的令牌。 |
 | `request_cancellation()` | 以 `operation_canceled` 取消。若本次调用是第一个请求则返回 `true`；之后的请求不改变任何东西（第一个原因生效）。线程安全。 |
@@ -193,14 +198,12 @@ public:
     template <class T>
     T& own(T value);
     void cancel();
-    cancellation_token token() const noexcept;
+    [[nodiscard]] cancellation_token token() const noexcept;
     task<void> join();
-    template <class Factory>
-    static auto run(Factory factory) -> task<entry_access::result<std::invoke_result_t<Factory&, task_group&>>>;
 };
 ```
 
-一个 context 上的子任务作用域。只有 `task_group::run` 和 `with_task_group` 能创建它，并以引用形式交给主体；
+一个 context 上的子任务作用域。只有 `with_task_group` 能创建它，并以引用形式把任务组交给主体；
 它不能复制或移动，因此不会比 join 其子任务的作用域活得更久。
 
 | 成员 | 行为 |
@@ -211,7 +214,6 @@ public:
 | `cancel()` | 取消任务组的令牌：主体和每个子任务在下一次等待时看到 `operation_canceled`。作用域仍会 join 它们，然后正常结束：由此产生的 `operation_canceled` 是所请求的结果，不算失败。某个子任务拿到答案后，用它停止其余子任务。 |
 | `token()` | 任务组的令牌。 |
 | `join()` | 一经调用就封闭任务组（不再允许 `spawn` 或 `own`），然后等待所有子任务结束。等待会观察任务组的令牌，因此任务组被取消时 `join()` 抛出异常而不是继续等待；无论哪种情况任务组都已封闭。它不会重新抛出子任务的异常。 |
-| `run(factory)` | 作用域本身，一个惰性 task；见 `with_task_group`。 |
 
 ### `join_handle<T>`
 
@@ -225,42 +227,26 @@ public:
     join_handle(const join_handle&) = delete;
     join_handle& operator=(const join_handle&) = delete;
     ~join_handle() = default;
-    struct awaiter;
-    awaiter operator co_await() &;
-    awaiter operator co_await() &&;
+    struct awaiter;                                // opaque
+    awaiter operator co_await() & = delete;
+    awaiter operator co_await() && noexcept;
 };
 ```
 
-一个子任务的结果。`co_await handle` 等待子任务，返回其值或重新抛出其异常。句柄只能 await 一次，且必须在任务组的 context 上；
-await 会移出结果并清空句柄。丢弃句柄既不会 detach 也不会取消子任务：任务组仍会 join 它，它的失败仍会让任务组失败。
-嵌套的 `awaiter`（基于子任务共享状态的 `await_ready`、`await_suspend`、`await_resume`）是不透明的。
+一个子任务的结果。`co_await std::move(handle)` 等待子任务，返回其值或重新抛出其异常。句柄只能 await 一次，且必须在
+任务组的 context 上；await 会移出结果并清空句柄，所以与 `task` 一样只能 await 右值。丢弃句柄既不会 detach 也不会取消
+子任务：任务组仍会 join 它，它的失败仍会让任务组失败。有意丢弃时写 `(void)group.spawn(…)`。嵌套的 `awaiter` 是不透明的：
+只支持对它 `co_await`。
 
-### 实现支持
+### `operation_result`
 
 ```cpp
 template <class Factory>
 using operation_result = /* T of the task<T> that Factory returns */;
-
-struct group_access
-{
-    struct state;                                  // the group's shared state
-    template <class T> struct child;               // one child's shared state
-    template <class Factory> struct owned_child;   // child state plus its owned factory
-    struct wait;                                   // waits until no child is running
-};
-
-template <class Factory>
-task<void> run_group_child(std::shared_ptr<group_access::state> group,
-                           std::shared_ptr<group_access::owned_child<Factory>> owned);
-task<void> drain_group(std::shared_ptr<group_access::state> group, bool boundary = false);
-template <class Factory>
-task<operation_result<Factory>> scoped_operation(Factory factory, operation_options options);  // with_options
 ```
 
-因为上面的模板要用到它们，所以声明在公开头文件中：任务组和每个子任务的共享状态（集中在 `group_access` 中）、
-运行子任务的根任务、等待任务组排空的 task，以及 `with_options` 背后的协程。这些协程是命名空间作用域的函数，而不是
-`group_access` 的成员，因为 GCC 16 无法从具名模块接口中读回类作用域的协程。它们都不属于 API。`operation_result<Factory>` 是边界或 `spawn` 针对
-`Factory` 返回的结果类型。
+边界或 `spawn` 针对 `Factory` 返回的结果类型。头文件中还声明了 `group_access`，以及在 `pace::detail` 中的、边界和任务组
+背后的协程（`scoped_operation`、`run_task_group`、`run_group_child`、`drain_group`）；它们是实现支持，不属于 API。
 
 ## 函数
 
@@ -268,9 +254,9 @@ task<operation_result<Factory>> scoped_operation(Factory factory, operation_opti
 
 ```cpp
 template <class Factory>
-auto with_options(Factory factory, operation_options options);
+auto with_options(operation_options options, Factory factory);
 template <class T>
-auto with_options(task<T> work, operation_options options);
+auto with_options(operation_options options, task<T> work);
 template <class Work>
 auto with_deadline(pace::deadline when, Work work);
 template <class Work>
@@ -278,7 +264,8 @@ auto with_cancellation(cancellation_token token, Work work);
 ```
 
 操作边界：一个惰性 `task<T>`，在新的取消来源下运行 `work`（接受 `io_context&` 或无参数的工厂，或一个 `task<T>`）
-并返回其结果。`with_deadline` 和 `with_cancellation` 就是只设置一个字段的 `with_options`。
+并返回其结果。`with_deadline` 和 `with_cancellation` 就是只设置一个字段的 `with_options`。每个边界都先接受它附加的东西，
+最后接受工作本身。
 
 边界开始时：
 
@@ -313,12 +300,13 @@ co_await pace::shield(pace::with_deadline(pace::deadline::after(100ms), send_goo
 
 ```cpp
 template <class Factory>
-auto with_task_group(Factory factory, operation_options options = {});
+auto with_task_group(Factory factory);
+template <class Factory>
+auto with_task_group(operation_options options, Factory factory);
 ```
 
 一个惰性 `task<T>`：在当前 context 上创建 `task_group`，把 `factory(group)`（返回 `task<T>`）作为主体运行，
-join 所有子任务，并返回主体的结果。`options` 非空时，作用域运行在 `with_options` 之内。`task_group::run(factory)`
-是没有选项的同一作用域。
+join 所有子任务，并返回主体的结果。`options` 非空时，作用域运行在 `with_options(options, …)` 之内。
 
 作用域如何结束：
 
@@ -336,7 +324,7 @@ join 所有子任务，并返回主体的结果。`options` 非空时，作用�
 胜出的子任务取消的任务组：
 
 ```cpp
-auto winner = co_await pace::task_group::run(
+auto winner = co_await pace::with_task_group(
     [&](pace::task_group& group) -> pace::task<std::string>
     {
         auto& answer = group.own(std::string{});
@@ -372,7 +360,7 @@ auto winner = co_await pace::task_group::run(
 | `std::system_error(operation_canceled)` | 令牌被来源、关联的父级、`task_group::cancel()` 或兄弟任务的失败取消时的等待；在已取消的任务组上 `spawn` |
 | `std::system_error(timed_out)` | 边界的截止时间已过，无论发生在工作期间还是返回结果之前 |
 | 主体或子任务的第一个异常 | 所有子任务结束后由 `with_task_group` 重新抛出 |
-| `std::logic_error` | 在任务组的 context 之外调用 `spawn`、`own`、`cancel`、`join` 或 await `join_handle`；`join` 开始后调用 `spawn` 或 `own`；并发的第二个 `join`；主体返回时仍有 `join`（例如来自子任务）挂起；await 空的或已被 await 过的 `join_handle` |
+| `std::logic_error` | 在任务组的 context 之外调用 `spawn`、`own`、`cancel`、`join` 或 await `join_handle`；`join` 开始后调用 `spawn` 或 `own`；并发的第二个 `join`；主体返回时仍有 `join`（例如来自子任务）挂起；await 空的（被移走或已被 await 过的）`join_handle` |
 | `std::invalid_argument` | 用来源自己的令牌调用 `cancellation_source::link` |
 
 取消不是回滚。取消读操作不会取消同一描述符上的写操作，socket 保持打开，字节可能已经发送或接收。

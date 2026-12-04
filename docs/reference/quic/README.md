@@ -392,7 +392,7 @@ pace::task<void> ask(pace::quic::listener& listener, const pace::tls::config& cl
             co_await stream.write_all(pace::as_bytes("hello"));
             stream.finish_write(); // FIN on our direction; the reply still arrives.
             std::cout << co_await read_to_fin(stream) << '\n';
-            co_await server; // Keep the connection open until the server has its acknowledgement.
+            co_await std::move(server); // Keep the connection open until the server has its acknowledgement.
         }
     );
 }

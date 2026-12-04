@@ -118,6 +118,8 @@ class channel
 {
 public:
     using value_type = T;
+    using send_awaiter = /* opaque */;     // co_await: send_status
+    using receive_awaiter = /* opaque */;  // co_await: std::optional<T>
 
     channel(io_context& owner, std::size_t capacity, overflow_policy overflow = overflow_policy::reject);
     channel(const channel&) = default;
@@ -126,29 +128,31 @@ public:
     channel& operator=(channel&&) noexcept = default;
     ~channel() = default;
 
-    send_status try_send(T&& value);
-    send_status try_send(const T& value);
-    /* awaitable */ send(T value) noexcept;                     // co_await: send_status
-    send_status blocking_send(T value, const cancellation_token& cancellation = {});
-    /* awaitable */ receive() noexcept;                         // co_await: std::optional<T>
-    std::optional<T> try_receive();
+    [[nodiscard]] send_status try_send(T&& value);
+    [[nodiscard]] send_status try_send(const T& value);
+    send_awaiter send(T value) noexcept;
+    [[nodiscard]] send_status blocking_send(T value, blocking_options options = {});
+    receive_awaiter receive() noexcept;
+    [[nodiscard]] std::optional<T> try_receive();
     void close() noexcept;
-    bool closed() const;
-    std::size_t size() const;
-    std::size_t capacity() const noexcept;
+    [[nodiscard]] bool closed() const;
+    [[nodiscard]] std::size_t size() const;
+    [[nodiscard]] std::size_t capacity() const noexcept;
 };
 ```
 
 A bounded multi-producer, single-consumer queue. Its values are received by coroutines on `owner`; anything may
 send. A `channel` is a handle: copies share one queue, which lives until the last copy is destroyed. `T` must be
-nothrow move constructible and nothrow destructible.
+nothrow move constructible and nothrow destructible. A moved-from channel may only be destroyed, assigned to or
+closed, which does nothing. The awaiter types are opaque and `[[nodiscard]]`, as is the status of `try_send`: under
+`overflow_policy::drop_oldest`, write `(void)ch.try_send(v)` when the status does not matter.
 
 | Member | Behaviour |
 |:--|:--|
 | `channel(owner, capacity, overflow)` | A queue of `capacity` values; all slots are allocated here. Thread-safe; `owner` need not be running yet. Throws `std::invalid_argument` for a capacity of 0. A channel created after `owner` shut down starts closed. |
 | `try_send(value)` | From any thread, never waits for room. Returns `sent`, `dropped_oldest`, `full` or `closed`. The rvalue overload moves from `value` only on `sent` or `dropped_oldest`, so a refused value can be retried; the `const T&` overload sends a copy. Resumes a pending `receive()` on the owner. |
 | `co_await send(value)` | From a coroutine on any running context, the owner included. Under `reject`, a full channel suspends the sender until the receiver makes room; waiting senders are served in order, each value moved into the slot the receiver freed. Returns `sent`, `dropped_oldest` or `closed`; on `closed` the value is destroyed. The sender resumes on its own context. |
-| `blocking_send(value, cancellation)` | From a thread that runs no PACE context. Like `send()`, but the thread blocks while it waits. `cancellation` ends the wait (request or deadline). |
+| `blocking_send(value, options)` | From a thread that runs no PACE context. Like `send()`, but the thread blocks while it waits, like every blocking call for at most the budget of [`blocking_options`](run.md#blocking_options): 30 seconds by default, ended earlier by `options.deadline` or `options.cancellation`. Throws `std::invalid_argument` for `timeout <= 0`. The value is not sent when it throws. |
 | `co_await receive()` | On the owner only. The oldest value, or `std::nullopt` once the channel is closed and empty. Waits while the channel is empty. One receive at a time. |
 | `try_receive()` | On the owner only. The oldest value, or `std::nullopt` when the channel is empty. Also works while the owner drains after `stop()`. |
 | `close()` | From any thread; idempotent. Later sends return `closed`; waiting senders resume with `closed`; a pending receive resumes with `std::nullopt`. Values already queued stay receivable. |
@@ -173,8 +177,8 @@ public:
     snapshot& operator=(snapshot&&) noexcept = default;
     ~snapshot() = default;
 
-    const std::shared_ptr<const T>& get() const;
-    std::shared_ptr<const T> load() const;
+    [[nodiscard]] const std::shared_ptr<const T>& get() const;
+    [[nodiscard]] std::shared_ptr<const T> load() const;
     void publish(std::shared_ptr<const T> value);
 };
 ```
@@ -224,10 +228,10 @@ deadline and its context's `stop()` all cancel the work, and the caller always w
 
 | Error | When |
 |:--|:--|
-| `std::invalid_argument` | `channel` with capacity 0; `snapshot` with an empty, null or repeated context list |
+| `std::invalid_argument` | `channel` with capacity 0; `snapshot` with an empty, null or repeated context list; `blocking_send()` with `options.timeout <= 0` |
 | `std::logic_error` | `receive()` or `try_receive()` off the owner, a second concurrent `receive()`; `send()` awaited on a thread that runs no context; `blocking_send()` on a thread that runs a context; `snapshot::get()` on a thread that runs none of its contexts |
-| `std::system_error`, `operation_canceled` | A waiting `send()` or `receive()` whose task token is cancelled or whose context stops; `receive()` once the owner is stopped; `blocking_send()` whose token is cancelled; `on()` when `target` is stopped (the work never runs), when `target` is destroyed before the work finished, or when the caller's token or context cancels the work and the work ends with it |
-| `std::system_error`, `timed_out` | The same waits ended by a deadline |
+| `std::system_error`, `operation_canceled` | A waiting `send()` or `receive()` whose task token is cancelled or whose context stops; `receive()` once the owner is stopped; `blocking_send()` whose `options.cancellation` is cancelled; `on()` when `target` is stopped (the work never runs), when `target` is destroyed before the work finished, or when the caller's token or context cancels the work and the work ends with it |
+| `std::system_error`, `timed_out` | The same waits ended by a deadline; `blocking_send()` whose budget ran out |
 | The work's exception | `on()` rethrows whatever the work threw, on the caller's context |
 | `send_status::closed` | Not an exception: sends to a closed channel, including one closed by its owner's shutdown |
 
@@ -277,6 +281,7 @@ suspend only themselves.
 | Default overflow policy | `overflow_policy::reject` |
 | Pending receives per channel | 1 |
 | Waiting senders | unbounded; each waits in its own coroutine frame or thread |
+| `blocking_send` budget | 30 s (`blocking_options::timeout`) |
 | Pending refreshes per snapshot context | at most 1; more publishes merge into it |
 | `snapshot::get()` cost | a scan of the snapshot's contexts |
 

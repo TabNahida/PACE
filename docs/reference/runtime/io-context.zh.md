@@ -1,4 +1,4 @@
-<!-- source-hash: afa245b44d15 -->
+<!-- source-hash: 12cfec663e1f -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -52,22 +52,23 @@ class io_context
 {
 public:
     explicit io_context(io_backend selected = io_backend::automatic);
+    [[nodiscard]] runtime* worker_runtime() const noexcept;
     [[nodiscard]] io_backend backend() const noexcept;
     ~io_context();
     io_context(const io_context&) = delete;
     io_context& operator=(const io_context&) = delete;
 
-    std::shared_ptr<void> local_state(
+    [[nodiscard]] std::shared_ptr<void> local_state(
         std::shared_ptr<const void> key,
-        const std::function<std::shared_ptr<void>()>& create
+        pace::unique_function<std::shared_ptr<void>()> create
     );
-    void* find_local_state(const void* key);
+    [[nodiscard]] void* find_local_state(const void* key);
     void spawn(task<void> work);
     void post(pace::unique_function<void()> work);
     void run();
     void stop() noexcept;
-    bool stopped() const noexcept;
-    static io_context* current() noexcept;
+    [[nodiscard]] bool stopped() const noexcept;
+    [[nodiscard]] static io_context* current() noexcept;
     void release_socket(native_socket_type fd) noexcept;
     void cancel(native_socket_type fd) noexcept;
 
@@ -104,6 +105,7 @@ context 既不能复制，也不能移动。
 | 成员 | 行为 |
 |:--|:--|
 | `io_context(selected)` | 为 `selected` 创建轮询器；`automatic` 会先查看 `PACE_IO_BACKEND`（见 [I/O 后端](io-backends.zh.md)）。无法创建原生轮询器或后端不可用（`std::errc::not_supported`）时抛出 `std::system_error`，`PACE_IO_BACKEND` 取值未知时抛出 `std::invalid_argument`。 |
+| `worker_runtime()` | 把本 context 作为其工作线程之一持有的 [`runtime`](runtime.zh.md)；独立的 context 返回 `nullptr`。 |
 | `backend()` | 实际使用的后端，不会是 `automatic`。 |
 | `~io_context()` | 请求停止，取消已注册的等待，然后依次销毁排队的 task 和回调、仍持有的根任务协程帧以及 `local_state` 服务。不会运行尚未开始的协程体。它不会 join 线程：`run()` 必须已经返回。 |
 
@@ -130,7 +132,7 @@ context 既不能复制，也不能移动。
 | `find_local_state(key)` | 返回 `key` 对应的值或 `nullptr`，不改变引用计数。指针在 context 销毁前一直有效。停止后抛出 `std::system_error(operation_canceled)`。 |
 
 两者都必须在运行本 context 的线程上调用（否则抛出 `std::logic_error`）。它们用于有界的、按 context 划分的服务，
-例如连接池，而不是每个请求的数据。
+例如连接池，而不是每个请求的数据。整个 runtime 范围的对应物是 [`runtime::shared_state`](runtime.zh.md)。
 
 #### 原始描述符
 
@@ -139,8 +141,9 @@ context 既不能复制，也不能移动。
 | `cancel(fd)` | 注销该描述符上挂起的等待，并以 `operation_canceled` 恢复它们。未知描述符不做任何事。它不关闭描述符，也不停止 context，之后仍可再次等待该描述符。 |
 | `release_socket(fd)` | 先 `cancel(fd)`，再丢弃后端对它的注册。自行关闭原始 socket 前立即调用它，这样复用同一编号的新描述符永远不会匹配旧注册。 |
 
-两者都是 `noexcept`，必须在 context 的线程上运行，或在没有线程运行它时（`run()` 之前或返回之后）调用。
-在其他线程上，用 `post` 投递一个调用它们的回调。PACE 自己的 socket 类型会自动完成这些操作。
+两者都是 `noexcept`，因为它们用于关闭和析构路径；它们必须在 context 的线程上运行，或在没有线程运行它时
+（`run()` 之前或返回之后）调用。在其他线程上，用 `post` 投递一个调用它们的回调。PACE 自己的 socket 类型会自动完成
+这些操作。恢复等待可能需要为就绪队列分配内存；如果分配失败，会调用 `std::terminate`。
 
 ### `io_context::timer_handle`
 
@@ -184,59 +187,19 @@ public:
 ### `io_context::io_awaiter`、`timer_awaiter`、`yield_awaiter`
 
 ```cpp
-struct io_awaiter
-{
-    io_context& context;
-    native_socket_type fd;
-    bool writable;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    bool either = false;
-    cancellation_token token{};
-    cancellation_handle registration{};
-    bool await_ready() noexcept;
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> handle);
-    void await_resume();
-};
-
-struct timer_awaiter
-{
-    io_context& context;
-    std::chrono::steady_clock::time_point deadline;
-    std::error_code error;
-    std::coroutine_handle<> continuation;
-    cancellation_token token{};
-    cancellation_handle registration{};
-    std::size_t heap_index = static_cast<std::size_t>(-1);
-    bool await_ready() noexcept;
-    template <class P>
-    bool await_suspend(std::coroutine_handle<P> handle);
-    void await_resume();
-};
-
-struct yield_awaiter
-{
-    io_context& context;
-    cancellation_token token{};
-    bool await_ready() const noexcept;
-    template <class P>
-    void await_suspend(std::coroutine_handle<P> handle);
-    void await_resume();
-};
+struct [[nodiscard]] io_awaiter;      // opaque
+struct [[nodiscard]] timer_awaiter;   // opaque
+struct [[nodiscard]] yield_awaiter;   // opaque
 ```
 
-它们是 `wait_*`、`sleep_for` 和 `yield` 的返回值，字段就是一次挂起等待的状态：只通过这些函数创建，
-在所属 context 上立即 `co_await` 一次，挂起期间不要移动或修改它们。
+它们是 `wait_*`、`sleep_for` 和 `yield` 的返回值，并且是不透明的：唯一受支持的用法是在所属 context 上立即
+`co_await` 返回的对象一次，挂起期间不要移动它。它们的成员、构造函数和布局不属于 API。它们带有 `[[nodiscard]]`，
+因此漏写 `co_await` 的调用会产生警告。
 
-- `io_awaiter` 与 `timer_awaiter`：只有 context 已经停止时 `await_ready` 才为真（这次 await 随后以
-  `operation_canceled` 失败）。`await_suspend` 复制正在 await 的 task 的令牌；令牌已被取消则立即失败，
-  否则为它注册 `on_cancel` 回调，并向反应器注册等待。`await_resume` 抛出令牌的错误、保存的错误，
-  或在 context 已停止时抛出 `operation_canceled`。
-- `yield_awaiter`：从不就绪；`await_suspend` 把协程放到就绪队列末尾；若 task 的令牌已被取消或 context 已停止，
-  `await_resume` 抛出异常。
-
-`heap_index` 是定时器挂起期间在反应器截止时间堆中的位置。
+- `wait_*` 与 `sleep_for`：如果 context 已经停止，这次 await 不挂起，直接以 `operation_canceled` 失败。否则等待会
+  取用正在 await 的 task 的令牌；令牌已被取消则立即失败，挂起期间令牌被取消则以令牌的错误失败，context 停止则以
+  `operation_canceled` 失败。
+- `yield`：总是挂起，并把协程放到就绪队列末尾；若 task 的令牌已被取消或 context 已停止，恢复时抛出异常。
 
 ### `scheduler_access`
 
@@ -321,7 +284,7 @@ template <class Rep, class Period>
 只有回调的执行被转移到 context 上。context 停止时，剩余的每个注册都会运行，错误码为令牌自身的错误码，
 令牌没有错误时为 `operation_canceled`。
 
-- 空令牌（`stop_possible()` 为假）返回空句柄，不注册任何东西。
+- 空令牌（`can_be_cancelled()` 为假）返回空句柄，不注册任何东西。
 - 否则必须在 context 的线程上调用（否则抛出 `std::logic_error`）；context 停止后抛出
   `std::system_error(operation_canceled)`，回调为空时抛出 `std::invalid_argument`，令牌已被取消时抛出令牌的错误。
 - 回调只在收到取消请求时触发。令牌的截止时间仅仅到期并不会触发它：这需要[操作边界](structured-concurrency.zh.md)
@@ -333,15 +296,14 @@ template <class Rep, class Period>
 ```cpp
 // <pace/runtime/platform.hpp>
 inline void initialize_sockets();
-inline void initialize_winsock();
 #ifdef _WIN32
-inline SOCKET create_windows_socket(int family, int type, int protocol) noexcept;
+[[nodiscard]] inline SOCKET create_windows_socket(int family, int type, int protocol) noexcept;
 #endif
 ```
 
 在 Windows 上，`initialize_sockets()` 在每个进程中启动一次 Winsock 2.2（线程安全；退出时运行 `WSACleanup`），
 `WSAStartup` 失败时抛出 `std::system_error`。在其他平台上它什么都不做。PACE 在创建任何 socket 前都会调用它；
-只有直接使用原始 Winsock 函数之前才需要自己调用。`initialize_winsock()` 是它的另一个名字。
+只有直接使用原始 Winsock 函数之前才需要自己调用。
 `create_windows_socket` 用 `WSASocketW` 创建可重叠、不可继承的 socket，与 PACE 在 Windows 上创建的所有 socket
 一样；失败时返回 `INVALID_SOCKET`。
 

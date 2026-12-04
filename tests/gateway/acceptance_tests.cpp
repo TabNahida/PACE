@@ -385,7 +385,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                         [&](const h::response& head, h::body_reader& in) -> task<void>
                         {
                             require(head.status == 200 && head.content_type == "application/grpc", "RPC response head");
-                            started.try_send(true);
+                            (void)started.try_send(true);
                             for (auto chunk = co_await in.read(); !chunk.empty(); chunk = co_await in.read())
                             {
                                 require(chunk.size() <= window, "downstream client exceeded its flow-control window");
@@ -393,7 +393,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                                 if (echoed.size() / frame.size() > delivered)
                                 {
                                     ++delivered;
-                                    echo_ready.try_send(true);
+                                    (void)echo_ready.try_send(true);
                                 }
                             }
                         },
@@ -1459,7 +1459,7 @@ TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
                     co_await io.sleep_for(60ms);
                     co_await exchange_tunnel(tunnel);
                     require(
-                        (co_await request).body == "reused",
+                        (co_await std::move(request)).body == "reused",
                         "gateway did not wait for a reusable session's credit"
                     );
                     group.cancel();

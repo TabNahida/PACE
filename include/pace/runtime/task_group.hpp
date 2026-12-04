@@ -11,6 +11,14 @@ namespace pace
 struct group_access
 {
     struct wait;
+    struct state;
+
+    /// A task group over `owner`, for the scope coroutine; Group is task_group, complete where this is used.
+    template <class Group>
+    static Group open(std::shared_ptr<state> owner)
+    {
+        return Group(std::move(owner));
+    }
 
     /// The shared state of a task group.
     struct state
@@ -195,9 +203,10 @@ struct group_access::child<void>
 
 // Coroutines in public headers stay namespace-scope functions: GCC 16 cannot read a class-scope coroutine back
 // from a named-module interface ("failed to read compiled module cluster"), so these are not members of the
-// *_access struct above.
-
-/// Implementation support: the root task that runs one child and records its outcome. Not part of the API.
+// *_access struct above. They live in pace::detail, which is not part of the API.
+namespace detail
+{
+/// The root task that runs one child and records its outcome.
 template <class Factory>
 task<void> run_group_child(
     std::shared_ptr<group_access::state> group,
@@ -232,8 +241,7 @@ task<void> run_group_child(
     group->child_finished();
 }
 
-/// Implementation support: waits for a closed group's children (uncancellable at the scope boundary). Not part of
-/// the API.
+/// Waits for a closed group's children (uncancellable at the scope boundary).
 inline task<void> drain_group(std::shared_ptr<group_access::state> group, bool boundary = false)
 {
     struct reset
@@ -265,6 +273,7 @@ inline task<void> drain_group(std::shared_ptr<group_access::state> group, bool b
     }
     co_await group_access::wait(*group, !boundary);
 }
+} // namespace detail
 
 /// The move-only result of one child. co_await returns its value or rethrows its exception. Await at most once, on
 /// the group's context (std::logic_error otherwise). Destroying it neither detaches nor cancels the child.
@@ -286,8 +295,8 @@ public:
     join_handle& operator=(const join_handle&) = delete;
     ~join_handle() = default;
 
-    /// Awaits the child's completion; opaque.
-    struct awaiter
+    /// Awaits the child's completion. Opaque: only co_await on it is supported.
+    struct [[nodiscard]] awaiter
     {
         std::shared_ptr<group_access::child<T>> state;
 
@@ -327,19 +336,18 @@ public:
         }
     };
 
-    awaiter operator co_await() &
-    {
-        return {std::move(state_)};
-    }
+    /// Awaiting consumes the handle, so only an rvalue can be awaited: write `co_await std::move(handle)`.
+    awaiter operator co_await() & = delete;
 
-    awaiter operator co_await() &&
+    /// Moves the result out and empties the handle.
+    awaiter operator co_await() && noexcept
     {
         return {std::move(state_)};
     }
 };
 
-/// A scope of children on one context, created only by task_group::run and with_task_group. Not copyable or movable.
-/// Every member must be used on the group's context (std::logic_error otherwise).
+/// A scope of children on one context, created only by with_task_group. Not copyable or movable. Every member must
+/// be used on the group's context (std::logic_error otherwise).
 class task_group
 {
     std::shared_ptr<group_access::state> state_;
@@ -348,7 +356,7 @@ class task_group
         : state_(std::move(state))
     {
     }
-    friend struct task_access;
+    friend struct group_access;
 
 public:
     task_group(const task_group&) = delete;
@@ -372,7 +380,7 @@ public:
         ++state_->pending;
         try
         {
-            state_->io.spawn(run_group_child(state_, child));
+            state_->io.spawn(detail::run_group_child(state_, child));
         }
         catch (...)
         {
@@ -417,7 +425,7 @@ public:
     }
 
     /// The group's token.
-    cancellation_token token() const noexcept
+    [[nodiscard]] cancellation_token token() const noexcept
     {
         return state_->source.token();
     }
@@ -435,78 +443,87 @@ public:
         // Close the group here, not in the task: awaiting a task bound to an already-cancelled token throws before
         // its body runs, and the group must be closed either way.
         state_->accepting = false;
-        return task_access::bind(drain_group(state_), state_->source.token());
-    }
-
-    /// The scope: runs factory(group) as the body, joins every child, destroys own() storage, then rethrows the
-    /// first exception of the body or a child, throws if the group was cancelled, or returns the body's value.
-    template <class Factory>
-    static auto run(Factory factory) -> task<entry_access::result<std::invoke_result_t<Factory&, task_group&>>>
-    {
-        using result = entry_access::result<std::invoke_result_t<Factory&, task_group&>>;
-        auto parent = co_await this_task::cancellation();
-        task_group group(std::make_shared<group_access::state>(this_context(), parent));
-        const auto& state = group.state_;
-        entry_access::state<result> value;
-        try
-        {
-            auto body = task_access::bind(std::invoke(factory, group), state->source.token());
-            // settle: a value the body returned after the group's own cancel() is still the scope's result.
-            if constexpr (std::is_void_v<result>)
-            {
-                co_await task_access::settle(std::move(body));
-            }
-            else
-            {
-                value.value.emplace(co_await task_access::settle(std::move(body)));
-            }
-        }
-        catch (...)
-        {
-            state->failed(std::current_exception());
-        }
-        if (state->joining)
-        {
-            state->failed(
-                std::make_exception_ptr(std::logic_error("task group body exited with another join pending"))
-            );
-        }
-        state->accepting = false;
-        co_await task_access::bind(drain_group(state, true), {});
-        state->resources.clear();
-        if (state->failure)
-        {
-            std::rethrow_exception(state->failure);
-        }
-        // Cancellation of the enclosing operation propagates. The group's own cancel() does not: it ends the scope
-        // early with whatever the body produced.
-        parent.throw_if_cancelled();
-        if (!state->cancelled_locally)
-        {
-            state->source.token().throw_if_cancelled();
-        }
-        if constexpr (!std::is_void_v<result>)
-        {
-            if (!value.value)
-            {
-                throw std::system_error(std::make_error_code(std::errc::operation_canceled));
-            }
-            co_return std::move(*value.value);
-        }
+        return task_access::bind(detail::drain_group(state_), state_->source.token());
     }
 };
 
-/// task_group::run(factory), inside with_options(…, options) when `options` is not empty.
-template <class Factory>
-auto with_task_group(Factory factory, operation_options options = {})
+namespace detail
 {
-    if (!options.cancellation.stop_possible() && options.deadline.time() == deadline::clock::time_point::max())
+/// The scope coroutine of with_task_group.
+template <class Factory>
+auto run_task_group(Factory factory) -> task<entry_access::result<std::invoke_result_t<Factory&, task_group&>>>
+{
+    using result = entry_access::result<std::invoke_result_t<Factory&, task_group&>>;
+    auto parent = co_await this_task::cancellation();
+    const auto state = std::make_shared<group_access::state>(this_context(), parent);
+    task_group group = group_access::open<task_group>(state);
+    entry_access::state<result> value;
+    try
     {
-        return task_group::run(std::move(factory));
+        auto body = task_access::bind(std::invoke(factory, group), state->source.token());
+        // settle: a value the body returned after the group's own cancel() is still the scope's result.
+        if constexpr (std::is_void_v<result>)
+        {
+            co_await task_access::settle(std::move(body));
+        }
+        else
+        {
+            value.value.emplace(co_await task_access::settle(std::move(body)));
+        }
+    }
+    catch (...)
+    {
+        state->failed(std::current_exception());
+    }
+    if (state->joining)
+    {
+        state->failed(std::make_exception_ptr(std::logic_error("task group body exited with another join pending")));
+    }
+    state->accepting = false;
+    co_await task_access::bind(drain_group(state, true), {});
+    state->resources.clear();
+    if (state->failure)
+    {
+        std::rethrow_exception(state->failure);
+    }
+    // Cancellation of the enclosing operation propagates. The group's own cancel() does not: it ends the scope
+    // early with whatever the body produced.
+    parent.throw_if_cancelled();
+    if (!state->cancelled_locally)
+    {
+        state->source.token().throw_if_cancelled();
+    }
+    if constexpr (!std::is_void_v<result>)
+    {
+        if (!value.value)
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        co_return std::move(*value.value);
+    }
+}
+} // namespace detail
+
+/// The scope: runs factory(group) as the body (factory takes task_group& and returns task<T>), joins every child,
+/// destroys own() storage, then rethrows the first exception of the body or a child, throws if the group was
+/// cancelled from outside, or returns the body's value. Call on a running context.
+template <class Factory>
+auto with_task_group(Factory factory)
+{
+    return detail::run_task_group(std::move(factory));
+}
+
+/// with_task_group(factory) inside with_options(options, …) when `options` is not empty.
+template <class Factory>
+auto with_task_group(operation_options options, Factory factory)
+{
+    if (!options.cancellation.can_be_cancelled() && options.deadline.time() == deadline::clock::time_point::max())
+    {
+        return detail::run_task_group(std::move(factory));
     }
     return with_options(
-        [factory = std::move(factory)]() mutable { return task_group::run(std::move(factory)); },
-        std::move(options)
+        std::move(options),
+        [factory = std::move(factory)]() mutable { return detail::run_task_group(std::move(factory)); }
     );
 }
 } // namespace pace

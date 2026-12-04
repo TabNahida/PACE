@@ -71,10 +71,10 @@ struct entry_access::state<void>
 
 // Coroutines in public headers stay namespace-scope functions: GCC 16 cannot read a class-scope coroutine back
 // from a named-module interface ("failed to read compiled module cluster"), so these are not members of the
-// *_access struct above.
-
-/// Implementation support: the root task of pace::run. Awaits the factory's task, records the outcome in `outcome`
-/// and stops `io`. Not part of the API.
+// *_access struct above. They live in pace::detail, which is not part of the API.
+namespace detail
+{
+/// The root task of pace::run. Awaits the factory's task, records the outcome in `outcome` and stops `io`.
 template <class T, class Factory>
 task<void> run_entry(io_context& io, Factory& factory, entry_access::state<T>& outcome)
 {
@@ -116,6 +116,7 @@ task<void> run_entry(io_context& io, Factory& factory, entry_access::state<T>& o
         throw;
     }
 }
+} // namespace detail
 
 /// Runs the factory's task on a fresh io_context on this thread and returns its result. The factory (taking
 /// io_context& or nothing) is owned until shutdown finishes, so a capturing coroutine lambda may be passed directly.
@@ -136,7 +137,7 @@ auto run(Factory&& factory)
     function owned(std::forward<Factory>(factory));
     entry_access::state<result> state;
     io_context io; // Destroy roots before their borrowed factory/state on error.
-    io.spawn(run_entry<result>(io, owned, state));
+    io.spawn(detail::run_entry<result>(io, owned, state));
     io.run();
     if (state.failure)
     {

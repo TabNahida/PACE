@@ -1492,6 +1492,7 @@ TEST_CASE("HTTP/2 streaming writer wakes when TCP EOF leaves it without response
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(2s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -1514,8 +1515,7 @@ TEST_CASE("HTTP/2 streaming writer wakes when TCP EOF leaves it without response
                         reply.find(frame(3, 0, 1, std::string("\0\0\0\x02", 4))) != reply.npos,
                         "response without credit was not reset"
                     );
-                },
-                {.deadline = pace::deadline::after(2s)}
+                }
             );
         }
     );
@@ -1535,6 +1535,7 @@ TEST_CASE("HTTP/2 GOAWAY refuses only higher streams and retires the pooled conn
             pace::channel<bool> first_pending(io, 1);
             pace::channel<bool> release(io, 1);
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -1554,7 +1555,7 @@ TEST_CASE("HTTP/2 GOAWAY refuses only higher streams and retires the pooled conn
                                 {
                                     if (++requests == 1)
                                     {
-                                        first_pending.try_send(true);
+                                        (void)first_pending.try_send(true);
                                     }
                                 }
                             }
@@ -1566,7 +1567,7 @@ TEST_CASE("HTTP/2 GOAWAY refuses only higher streams and retires the pooled conn
                             (void)co_await release.receive();
                             const auto response = frame(1, 4, 1, std::string("\x88", 1)) + frame(0, 1, 1, "accepted");
                             co_await peer.write_all(pace::as_bytes(response));
-                            co_await answer;
+                            co_await std::move(answer);
                         }
                     );
                     auto first = group.spawn([&] { return pool.get(url); });
@@ -1583,12 +1584,11 @@ TEST_CASE("HTTP/2 GOAWAY refuses only higher streams and retires the pooled conn
                     require(refused, "GOAWAY did not refuse the higher stream");
                     const auto fresh = co_await pool.get(url);
                     require(fresh.body == "ok", "GOAWAY session admitted new work");
-                    release.try_send(true);
-                    const auto accepted = co_await first;
+                    (void)release.try_send(true);
+                    const auto accepted = co_await std::move(first);
                     require(accepted.body == "accepted", "GOAWAY killed an accepted request");
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -1620,6 +1620,7 @@ TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto serving = group.spawn(
@@ -1653,7 +1654,7 @@ TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests
                         require(head.version == "HTTP/2" && head.status == 200, "streaming response head");
                         auto first = co_await reader.read();
                         require(first == "ready", "response arrived before the request body");
-                        permit_upload.try_send(true);
+                        (void)permit_upload.try_send(true);
                         for (auto chunk = co_await reader.read(); !chunk.empty(); chunk = co_await reader.read())
                         {
                             received += chunk;
@@ -1664,13 +1665,12 @@ TEST_CASE("HTTP/2 connection multiplexes streaming uploads and buffered requests
                     independent.target = "/";
                     const auto reply = co_await connection.request(std::move(independent));
                     require(reply.body == "independent", "independent request on the same connection");
-                    const auto streamed = co_await streaming;
+                    const auto streamed = co_await std::move(streaming);
                     require(streamed.body.empty() && received == std::string(200000, 'd'), "streamed response body");
                     co_await connection.close_gracefully();
-                    co_await serving;
+                    co_await std::move(serving);
                     require(!connection.is_open(), "session reported open after GOAWAY");
-                },
-                {.deadline = pace::deadline::after(5s)}
+                }
             );
         }
     );
@@ -1690,6 +1690,7 @@ TEST_CASE("HTTP/2 sends GOAWAY on configured SETTINGS and PING limits")
                 bounds.settings_ack_timeout = 50ms;
                 bounds.max_pings_per_window = 1;
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         auto server = group.spawn(
@@ -1733,9 +1734,8 @@ TEST_CASE("HTTP/2 sends GOAWAY on configured SETTINGS and PING limits")
                             }
                         }
                         co_await peer.close_gracefully();
-                        co_await server;
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                        co_await std::move(server);
+                    }
                 );
             }
         );
@@ -1752,6 +1752,7 @@ TEST_CASE("a peer reset after HTTP/2 GOAWAY preserves the completed one-shot res
             completion done{io};
             const auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(raw_server(listener, done, 9));
@@ -1760,9 +1761,8 @@ TEST_CASE("a peer reset after HTTP/2 GOAWAY preserves the completed one-shot res
                         response.status == 200 && response.body == "ok",
                         "one-shot response survives peer teardown"
                     );
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -1861,6 +1861,7 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
             bounds.max_body_bytes = 8;
             bounds.max_buffered_body_bytes = 10;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -1900,9 +1901,8 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
                     co_await expect_body(peer, 13, "ok");
                     require(calls == 3, "invalid requests reached the handler");
                     co_await peer.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -1984,6 +1984,7 @@ TEST_CASE("HTTP/2 completes ten concurrent full-size buffered downloads on one c
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2016,14 +2017,13 @@ TEST_CASE("HTTP/2 completes ten concurrent full-size buffered downloads on one c
                         }
                         for (auto& call : calls)
                         {
-                            const auto reply = co_await call;
+                            const auto reply = co_await std::move(call);
                             require(reply.status == 200 && reply.body == expected, "incomplete concurrent response");
                         }
                         co_await connection.close_gracefully();
                     }
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(10s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2048,6 +2048,7 @@ TEST_CASE("HTTP/2 opens a full batch of buffered requests before receiving respo
                 co_return pace::http::response{.body = "ok"};
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2063,9 +2064,8 @@ TEST_CASE("HTTP/2 opens a full batch of buffered requests before receiving respo
                     {
                         require(reply.status == 200 && reply.body == "ok", "incomplete batch response");
                     }
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2093,6 +2093,7 @@ TEST_CASE("HTTP/2 publishes a 204 before reading the rest of a duplex upload")
                 }
             );
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2106,10 +2107,9 @@ TEST_CASE("HTTP/2 publishes a 204 before reading the rest of a duplex upload")
                     co_await expect_body(peer, 1, {});
                     co_await peer.write_all(pace::as_bytes(frame(0, 1, 1, "upload after head")));
                     co_await peer.close_gracefully();
-                    co_await server;
+                    co_await std::move(server);
                     require(read == "upload after head", "bodyless reply closed the handler's input reader");
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -2126,6 +2126,7 @@ TEST_CASE("HTTP/2 streaming finishes with empty uploads or trailers at zero send
                 auto listener = pace::tcp::listen({"127.0.0.1", 0});
                 pace::channel<bool> send_upload(pace::this_context(), 1);
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         auto server = group.spawn(
@@ -2150,7 +2151,7 @@ TEST_CASE("HTTP/2 streaming finishes with empty uploads or trailers at zero send
                                     }
                                     if (incoming.type == 1 && (incoming.flags & 1U) == 0)
                                     {
-                                        send_upload.try_send(true);
+                                        (void)send_upload.try_send(true);
                                     }
                                     if ((incoming.flags & 1U) != 0)
                                     {
@@ -2194,9 +2195,8 @@ TEST_CASE("HTTP/2 streaming finishes with empty uploads or trailers at zero send
                         { co_return; };
                         const auto response = co_await connection.request(std::move(request), std::move(body));
                         require(response.status == 200, "zero-credit stream did not finish");
-                        co_await server;
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                        co_await std::move(server);
+                    }
                 );
             }
         );
@@ -2233,6 +2233,7 @@ TEST_CASE("HTTP/2 returns streaming credit when the reader consumes data")
             bounds.initial_stream_receive_window = 40000;
             bounds.connection_receive_window = 65536;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2273,7 +2274,7 @@ TEST_CASE("HTTP/2 returns streaming credit when the reader consumes data")
                             break;
                         }
                     }
-                    read.try_send(true);
+                    (void)read.try_send(true);
                     bool connection_credit = false;
                     bool stream_credit = false;
                     while (!connection_credit || !stream_credit)
@@ -2288,9 +2289,8 @@ TEST_CASE("HTTP/2 returns streaming credit when the reader consumes data")
                     co_await peer.write_all(pace::as_bytes(frame(0, 1, 1)));
                     co_await expect_body(peer, 1, {});
                     co_await peer.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2305,6 +2305,7 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
             pace::http2::limits bounds;
             bounds.max_resets_per_window = 1;
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -2336,8 +2337,7 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
                         }
                     }
                     co_await peer.close_gracefully();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -2352,6 +2352,7 @@ TEST_CASE("HTTP/2 GOAWAY prevents unsent streams from opening and close cancels 
             auto& io = pace::this_context();
             pace::channel<bool> first_sent(io, 1), send_goaway(io, 1);
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2370,7 +2371,7 @@ TEST_CASE("HTTP/2 GOAWAY prevents unsent streams from opening and close cancels 
                                     break;
                                 }
                             }
-                            first_sent.try_send(true);
+                            (void)first_sent.try_send(true);
                             (void)co_await send_goaway.receive();
                             const auto goaway = frame(7, 0, 0, std::string("\x7f\xff\xff\xff\0\0\0\0", 8));
                             co_await peer.write_all(pace::as_bytes(goaway));
@@ -2406,14 +2407,13 @@ TEST_CASE("HTTP/2 GOAWAY prevents unsent streams from opening and close cancels 
                     auto second = group.spawn(cancelled());
                     // Let the second call enqueue behind the advertised concurrency limit.
                     co_await io.sleep_for(10ms);
-                    send_goaway.try_send(true);
-                    require(co_await second, "unopened request survived GOAWAY");
+                    (void)send_goaway.try_send(true);
+                    require(co_await std::move(second), "unopened request survived GOAWAY");
                     require(!connection.is_open(), "GOAWAY did not retire the connection");
                     connection.close();
-                    require(co_await first, "close after GOAWAY did not cancel the accepted stream");
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    require(co_await std::move(first), "close after GOAWAY did not cancel the accepted stream");
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2435,6 +2435,7 @@ TEST_CASE("HTTP/2 combines Cookie fields and preserves never-indexed fields on b
                 return response;
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2460,9 +2461,8 @@ TEST_CASE("HTTP/2 combines Cookie fields and preserves never-indexed fields on b
                         "response lost never-indexed flag"
                     );
                     co_await connection.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2488,6 +2488,7 @@ TEST_CASE("HTTP/2 streams event bodies larger than the buffered-body limit")
             );
             const pace::http2::limits bounds{.max_body_bytes = 64};
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2517,9 +2518,8 @@ TEST_CASE("HTTP/2 streams event bodies larger than the buffered-body limit")
                         "event stream exceeded the buffered-body limit"
                     );
                     co_await connection.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2532,6 +2532,7 @@ TEST_CASE("HTTP/2 graceful close drains a streaming response that ends with DATA
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2574,9 +2575,8 @@ TEST_CASE("HTTP/2 graceful close drains a streaming response that ends with DATA
                     const auto reply = co_await connection.request(std::move(request), std::move(stream));
                     require(reply.status == 200 && body == "last chunk", "lost the final DATA");
                     co_await connection.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2600,6 +2600,7 @@ TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful
             trust.alpn = {"h2"};
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2642,9 +2643,8 @@ TEST_CASE("HTTP/2 server finishes after a TLS peer resets TCP following graceful
                     require(co_await secure.read_some(bytes) == 0, "server did not send close_notify after GOAWAY");
                     reset_on_close(handle);
                     secure.close();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2672,6 +2672,7 @@ TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
             const auto url = "https://127.0.0.1:" + std::to_string(listener.local_endpoint().port) + "/";
             const std::string expected(10 * mib, 'x');
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2715,9 +2716,8 @@ TEST_CASE("HTTPS HTTP/2 upgrades honor a raised buffered body limit")
                             co_await pace::http::async_get(pace::this_context(), tls.client_config, url, bounds);
                         require(reply.status == 200 && reply.body == expected, "incomplete one-shot HTTPS body");
                     }
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(10s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2745,6 +2745,7 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                 pace::channel<bool> finished(pace::this_context(), 1);
                 std::chrono::steady_clock::time_point goaway_received;
                 co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         auto server = group.spawn(
@@ -2809,8 +2810,8 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                             rejected = true;
                         }
                         const auto client_finished = std::chrono::steady_clock::now();
-                        finished.try_send(true);
-                        co_await server;
+                        (void)finished.try_send(true);
+                        co_await std::move(server);
                         require(rejected == (mode == 0), "upgrade lost caller trailer limit");
                         if (mode == 2)
                         {
@@ -2820,8 +2821,7 @@ TEST_CASE("one-shot HTTPS HTTP/2 upgrade carries over trailer limits and close o
                         {
                             require(client_finished < goaway_received + 100ms, "no-wait upgrade waited for peer close");
                         }
-                    },
-                    {.deadline = pace::deadline::after(3s)}
+                    }
                 );
             }
         );
@@ -2837,6 +2837,7 @@ TEST_CASE("HTTP/2 keeps the active stream and idle priority count within the adv
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             const pace::http2::limits bounds{.max_concurrent_streams = 2};
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -2873,8 +2874,7 @@ TEST_CASE("HTTP/2 keeps the active stream and idle priority count within the adv
                         }
                     }
                     co_await peer.close_gracefully();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -2894,6 +2894,7 @@ TEST_CASE("HTTP/2 drains accepted requests and refuses a burst beyond its quota"
                 return pace::http::text(request.trailers.get("x-end") == "yes" ? "trailer" : "ok");
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -2955,9 +2956,8 @@ TEST_CASE("HTTP/2 drains accepted requests and refuses a burst beyond its quota"
                         "accepted requests did not finish or refused requests reached the handler"
                     );
                     co_await peer.close_gracefully();
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -2971,6 +2971,7 @@ TEST_CASE("HTTP/2 bounds continued requests after the connection request quota")
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             const pace::http2::limits bounds{.max_requests_per_connection = 1, .max_resets_per_window = 2};
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -3024,8 +3025,7 @@ TEST_CASE("HTTP/2 bounds continued requests after the connection request quota")
                         }
                     }
                     co_await peer.close_gracefully();
-                },
-                {.deadline = pace::deadline::after(3s)}
+                }
             );
         }
     );
@@ -3038,6 +3038,7 @@ TEST_CASE("HTTP/2 rejects TE in a response and continues to serve other streams"
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto server = group.spawn(
@@ -3089,9 +3090,8 @@ TEST_CASE("HTTP/2 rejects TE in a response and continues to serve other streams"
                     require(rejected, "response with TE was accepted");
                     const auto response = co_await connection.request(request);
                     require(response.status == 200, "invalid response closed other streams");
-                    co_await server;
-                },
-                {.deadline = pace::deadline::after(3s)}
+                    co_await std::move(server);
+                }
             );
         }
     );
@@ -3122,7 +3122,7 @@ TEST_CASE("HTTP/2 CONNECT requires a destination port and signals tunnel transpo
                         }
                         catch (const std::system_error& error)
                         {
-                            reset_seen.try_send(error.code() == std::errc::connection_reset);
+                            (void)reset_seen.try_send(error.code() == std::errc::connection_reset);
                         }
                         co_return;
                     }
@@ -3181,6 +3181,7 @@ TEST_CASE("HTTP/2 resets a malformed request capsule with PROTOCOL_ERROR")
                 }
             );
             co_await with_task_group(
+                {.deadline = deadline::after(3s)},
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn([&] { return http2::serve(listener, routes); });
@@ -3196,8 +3197,7 @@ TEST_CASE("HTTP/2 resets a malformed request capsule with PROTOCOL_ERROR")
                     co_await write(peer, frame(0, 1, 1, std::string("\0\x02x", 3)));
                     co_await read_reset(peer, 1);
                     group.cancel();
-                },
-                {.deadline = deadline::after(3s)}
+                }
             );
         }
     );
@@ -3232,7 +3232,7 @@ TEST_CASE("HTTP/2 client tunnel reads and writes report a peer reset")
                     (void)group.spawn(serve());
                     http2::connection client(co_await tcp::connect(listener.local_endpoint()), "host.example:80");
                     auto tunnel = co_await client.open_tunnel({.method = "CONNECT", .target = {}, .body = {}});
-                    tunnel_opened.try_send(true);
+                    (void)tunnel_opened.try_send(true);
                     std::array<std::byte, 1> byte{};
                     bool reset = false;
                     try
@@ -3316,7 +3316,7 @@ TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
             {
                 if (request.target == "/cancel")
                 {
-                    started.try_send(true);
+                    (void)started.try_send(true);
                     try
                     {
                         co_await io.sleep_for(20s);
@@ -3330,6 +3330,7 @@ TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
                 co_return pace::http::text("next");
             };
             co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(4s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     pace::http2::limits bounds;
@@ -3354,14 +3355,13 @@ TEST_CASE("HTTP/2 request reset frees a buffered handler slot")
                     );
                     (void)co_await started.receive();
                     stop.request_cancellation();
-                    co_await abandoned;
+                    co_await std::move(abandoned);
                     pace::http::request request{.method = "GET", .target = "/"};
                     const auto reply = co_await client.request(std::move(request));
                     CHECK(reply.body == "next");
                     CHECK(cancelled);
                     group.cancel();
-                },
-                {.deadline = pace::deadline::after(4s)}
+                }
             );
         }
     );

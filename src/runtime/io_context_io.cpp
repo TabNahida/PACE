@@ -145,7 +145,7 @@ bool io_context::io_awaiter::await_ready() noexcept
 
 std::error_code io_context::io_awaiter::resume_error() noexcept
 {
-    if (token.stop_possible())
+    if (token.can_be_cancelled())
     {
         registration.cancel();
         if (auto reason = token.error())
@@ -285,7 +285,7 @@ bool io_context::handle_awaiter::await_ready() noexcept
 
 void io_context::handle_awaiter::await_resume()
 {
-    if (token.stop_possible())
+    if (token.can_be_cancelled())
     {
         registration.cancel();
         token.throw_if_cancelled();

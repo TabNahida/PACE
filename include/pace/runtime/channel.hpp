@@ -1,4 +1,5 @@
 #pragma once
+#include <pace/runtime/blocking.hpp>
 #include <pace/runtime/io_context.hpp>
 
 #include <condition_variable>
@@ -229,7 +230,7 @@ struct channel_access
 
     /// The awaiter of channel::receive().
     template <class T>
-    struct receiver : waiter
+    struct [[nodiscard]] receiver : waiter
     {
         state<T>& channel;
         std::optional<T> value;
@@ -351,7 +352,7 @@ struct channel_access
 
     /// The awaiter of channel::send(), and the waiting thread of blocking_send().
     template <class T>
-    struct sender : waiter
+    struct [[nodiscard]] sender : waiter
     {
         state<T>& channel;
         std::optional<T> value;
@@ -476,6 +477,10 @@ class channel
 
 public:
     using value_type = T;
+    /// The result of send(). Opaque: only co_await on it is supported.
+    using send_awaiter = channel_access::sender<T>;
+    /// The result of receive(). Opaque: only co_await on it is supported.
+    using receive_awaiter = channel_access::receiver<T>;
 
     /// A channel of `capacity` values received on `owner`; all slots are allocated now. Thread-safe; `owner` need
     /// not be running yet. A channel created after the owner shut down starts closed. Throws std::invalid_argument
@@ -489,9 +494,9 @@ public:
     channel(const channel&) = default;
     /// Shares `other`'s queue.
     channel& operator=(const channel&) = default;
-    /// Takes the handle; a moved-from channel may only be assigned or destroyed.
+    /// Takes the handle; a moved-from channel may only be destroyed, assigned to or closed (which does nothing).
     channel(channel&&) noexcept = default;
-    /// Takes the handle; a moved-from channel may only be assigned or destroyed.
+    /// Takes the handle; a moved-from channel may only be destroyed, assigned to or closed (which does nothing).
     channel& operator=(channel&&) noexcept = default;
     /// Releases this handle; the queue and any values in it go with the last one.
     ~channel() = default;
@@ -499,7 +504,7 @@ public:
     /// Sends without waiting, from any thread. Moves from `value` only on sent or dropped_oldest. Resumes a
     /// pending receive on the owner. May throw std::bad_alloc while waking it, after the value was queued.
     // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved): offer() moves only when it queues
-    send_status try_send(T&& value)
+    [[nodiscard]] send_status try_send(T&& value)
     {
         channel_access::wake receiver;
         std::optional<T> dropped;
@@ -513,7 +518,7 @@ public:
     }
 
     /// try_send of a copy of `value`.
-    send_status try_send(const T& value)
+    [[nodiscard]] send_status try_send(const T& value)
     {
         T copy(value);
         return try_send(std::move(copy));
@@ -524,21 +529,31 @@ public:
     /// context. Returns sent, dropped_oldest or closed (the value is then destroyed). Throws the task token's error
     /// on cancellation and operation_canceled when the sender's context stops while waiting, with the value not
     /// sent; std::logic_error on a thread that runs no context. This handle must outlive the co_await.
-    channel_access::sender<T> send(T value) noexcept
+    send_awaiter send(T value) noexcept
     {
         return {*state_, std::move(value)};
     }
 
     /// Sends from a thread that runs no PACE context, waiting for room when the channel is full under
-    /// overflow_policy::reject. Returns sent, dropped_oldest or closed. Throws std::logic_error on a thread running a
-    /// context (a context must never block; use send()), and the token's error when `cancellation` is cancelled or
-    /// its deadline passes while waiting. Waits until then if the owner never receives, closes or shuts down.
-    send_status blocking_send(T value, const cancellation_token& cancellation = {})
+    /// overflow_policy::reject, like every blocking call for at most the budget of `options` (30 s by default).
+    /// Returns sent, dropped_oldest or closed. Throws std::logic_error on a thread running a context (a context must
+    /// never block; use send()), std::invalid_argument for a timeout <= 0, std::system_error(timed_out) when the
+    /// budget or the token's deadline runs out first and the token's error when `options.cancellation` is cancelled.
+    /// The value is not sent when it throws.
+    // NOLINTNEXTLINE(performance-unnecessary-value-param): options is a sink, as for every blocking call
+    [[nodiscard]] send_status blocking_send(T value, blocking_options options = {})
     {
         if (io_context::current())
         {
             throw std::logic_error("blocking_send called on a PACE context; use co_await send()");
         }
+        if (options.timeout.count() <= 0)
+        {
+            throw std::invalid_argument("blocking timeout must be positive");
+        }
+        const auto& cancellation = options.cancellation;
+        const auto until =
+            earlier(earlier(options.deadline, pace::deadline::after(options.timeout)), cancellation.expires()).time();
         cancellation.throw_if_cancelled();
         auto& s = *state_;
         channel_access::sender<T> node(s, std::move(value));
@@ -571,7 +586,6 @@ public:
         }
         s.append(node);
         node.waited = true;
-        const auto until = cancellation.expires().time();
         while (node.linked)
         {
             if (until == deadline::clock::time_point::max())
@@ -596,14 +610,14 @@ public:
     /// One receive at a time. Throws std::logic_error on another thread or for a second pending receive, the task
     /// token's error on cancellation, and operation_canceled once the owner is stopped. This handle must outlive
     /// the co_await.
-    channel_access::receiver<T> receive() noexcept
+    receive_awaiter receive() noexcept
     {
-        return channel_access::receiver<T>(*state_);
+        return receive_awaiter(*state_);
     }
 
     /// The oldest value without waiting, or std::nullopt when the channel is empty. Owner only (std::logic_error
     /// otherwise); usable while the owner drains after stop().
-    std::optional<T> try_receive()
+    [[nodiscard]] std::optional<T> try_receive()
     {
         if (remote_access::current() != state_->owner_anchor.get())
         {
@@ -623,25 +637,28 @@ public:
     /// pending receive resumes with std::nullopt once no values are queued. Idempotent.
     void close() noexcept
     {
-        state_->close(false);
+        if (state_)
+        {
+            state_->close(false);
+        }
     }
 
     /// Whether the channel is closed. Thread-safe.
-    bool closed() const
+    [[nodiscard]] bool closed() const
     {
         std::scoped_lock lock(state_->mutex);
         return state_->closed;
     }
 
     /// The number of queued values. Thread-safe; may change at once.
-    std::size_t size() const
+    [[nodiscard]] std::size_t size() const
     {
         std::scoped_lock lock(state_->mutex);
         return state_->count;
     }
 
     /// The capacity given at construction.
-    std::size_t capacity() const noexcept
+    [[nodiscard]] std::size_t capacity() const noexcept
     {
         return state_->slots.size();
     }

@@ -1,4 +1,4 @@
-<!-- source-hash: db437ab4f3c5 -->
+<!-- source-hash: 734a15dd0251 -->
 # 12. HTTP/2
 
 [English](12-http2.md) · [学习路线](README.zh.md) · [上一章：WebSocket](11-websocket.zh.md)
@@ -85,7 +85,7 @@ co_await pace::with_task_group(
         two.target = "/two";
         auto pending = group.spawn(connection.request(std::move(one)));
         const auto second = co_await connection.request(std::move(two));
-        const auto first = co_await pending;
+        const auto first = co_await std::move(pending);
         std::cout << first.body << '\n' << second.body << '\n';
     }
 );

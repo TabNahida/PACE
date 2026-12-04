@@ -17,6 +17,25 @@
   namespaces, `*_access` structs and awaiter members are not public; naming, argument order, options, duration,
   `[[nodiscard]]` and `async_` rules; the moved-from and `close()` rules; and the error taxonomy (peer input is always
   a `std::system_error`, misuse a `std::logic_error`). The errors page no longer mentions OpenSSL.
+- Settle the runtime's cancellation vocabulary: `cancellation_token::stop_possible()` and `stop_requested()` are now
+  `can_be_cancelled()` and `cancelled()`. `cancellation_source` gains a non-explicit default constructor and copies
+  when moved, so a moved-from source keeps working.
+- Make operation boundaries take what they add first and the work last: `with_options(options, work)` and
+  `with_task_group(options, factory)`, like `with_deadline` and `with_cancellation`. Remove `task_group::run`; use
+  `with_task_group(factory)`.
+- Require `co_await std::move(handle)` for a `join_handle`, as for a `task`: awaiting consumes it.
+- `channel::blocking_send` takes `blocking_options` and, like every blocking call, gives up after 30 seconds by
+  default with `std::system_error(timed_out)`. `blocking_call` defaults its options. `channel` gains the
+  `send_awaiter` and `receive_awaiter` aliases, and closing a moved-from channel does nothing.
+- Mark awaiter types, `channel::try_send`, `blocking_send` and `try_receive`, and the runtime's accessors
+  `[[nodiscard]]`, so a forgotten `co_await` such as `pace::sleep_for(1s);` warns.
+- Replace `backend_name()` and `signal_name()` with `std::string_view to_string()` overloads found by
+  argument-dependent lookup. Remove `initialize_winsock()`; use `initialize_sockets()`.
+- Move the runtime's implementation coroutines (`run_entry`, `scoped_operation`, `call_on`, `run_on_target`,
+  `run_group_child`, `drain_group`) into `pace::detail`. `import pace.runtime;` now also exports
+  `cancellation_registration`, `initialize_sockets` and, on Windows, `create_windows_socket`.
+- `io_context::local_state` and `runtime::shared_state` take a `unique_function` factory. `task<T>::awaiter`'s
+  constructor is explicit.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

@@ -79,7 +79,7 @@ struct doq_slot
     explicit doq_slot(io_context& io)
         : opener(io, 1)
     {
-        opener.try_send(1);
+        (void)opener.try_send(1);
     }
 
     ~doq_slot()

@@ -60,12 +60,16 @@ public:
     runtime(const runtime&) = delete;
     runtime& operator=(const runtime&) = delete;
 
-    std::size_t size() const noexcept;
-    io_context& context(std::size_t index);
+    [[nodiscard]] std::size_t size() const noexcept;
+    [[nodiscard]] io_context& context(std::size_t index);
     template <class Key>
-    std::size_t shard_index(const Key& key) const;
+    [[nodiscard]] std::size_t shard_index(const Key& key) const;
     template <class Key>
-    io_context& shard_for(const Key& key);
+    [[nodiscard]] io_context& shard_for(const Key& key);
+    [[nodiscard]] std::shared_ptr<void> shared_state(
+        std::shared_ptr<const void> key,
+        pace::unique_function<std::shared_ptr<void>()> create
+    );
     void run();
     void run_on_current_thread();
     void stop() noexcept;
@@ -80,6 +84,7 @@ public:
 | `context(index)` | The context at `index`; throws `std::out_of_range` for `index >= size()`. Addresses are stable for the runtime's lifetime. Submit work with `context(i).spawn(…)` or `context(i).post(…)`. |
 | `shard_index(key)` | The index of the context that owns `key`: `std::hash<Key>` of the key, mixed and reduced modulo `size()`. The same key always gives the same index for the runtime's lifetime; across processes or builds it is only as stable as `std::hash`. Thread-safe. |
 | `shard_for(key)` | `context(shard_index(key))`: the fixed owner of the state behind `key`, for example the context that owns a [`channel`](cross-context.md#channel) for that key. Thread-safe. |
+| `shared_state(key, create)` | The runtime-wide counterpart of [`io_context::local_state`](io-context.md): returns the service stored under `key`, creating it with `create` the first time, and keeps both until the runtime is destroyed. Thread-safe; `create` runs once, under the service lock, and must not call `shared_state` itself. The service is shared by every worker, so it synchronizes itself. Throws `std::invalid_argument` for a null key, an empty `create` or a null result. A context's `worker_runtime()` finds its runtime. |
 | `run()` | Starts one thread per context and blocks until all of them have stopped and been joined. |
 | `run_on_current_thread()` | Runs context 0 on the calling thread and the others on `size() - 1` new threads; blocks the same way. With one context no thread is created. |
 | `stop()` | Requests stop on every context. Thread-safe, idempotent, does not wait. |

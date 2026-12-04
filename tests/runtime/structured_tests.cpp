@@ -45,7 +45,7 @@ pace::task<void> tests()
                     co_return 4;
                 }
             );
-            co_return (co_await a) + (co_await b);
+            co_return (co_await std::move(a)) + (co_await std::move(b));
         }
     );
     require(value == 7 && finished == 1, "owned group results and joining");
@@ -254,6 +254,7 @@ pace::task<void> tests()
     try
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(10ms)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
@@ -276,8 +277,7 @@ pace::task<void> tests()
                     }
                 );
                 co_return;
-            },
-            {.deadline = pace::deadline::after(10ms)}
+            }
         );
     }
     catch (const std::system_error& e)
@@ -375,7 +375,7 @@ bool canceled(const std::system_error& error)
 pace::task<void> local_cancel_tests()
 {
     // First child to finish cancels the rest: the scope returns the body's value instead of throwing.
-    auto winner = co_await pace::task_group::run(
+    auto winner = co_await pace::with_task_group(
         [](pace::task_group& group) -> pace::task<int>
         {
             auto& result = group.own(0);
@@ -402,7 +402,7 @@ pace::task<void> local_cancel_tests()
 
     // A void body that left its children running: they are cancelled and the scope returns normally.
     bool slow_canceled = false;
-    co_await pace::task_group::run(
+    co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
             (void)group.spawn(
@@ -435,7 +435,7 @@ pace::task<void> local_cancel_tests()
     bool no_value = false;
     try
     {
-        (void)co_await pace::task_group::run(
+        (void)co_await pace::with_task_group(
             [](pace::task_group& group) -> pace::task<int>
             {
                 group.cancel();
@@ -454,7 +454,7 @@ pace::task<void> local_cancel_tests()
     bool real_failure = false;
     try
     {
-        co_await pace::task_group::run(
+        co_await pace::with_task_group(
             [](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
@@ -488,7 +488,7 @@ pace::task<void> local_cancel_tests()
     {
         co_await pace::with_cancellation(
             outer.token(),
-            pace::task_group::run(
+            pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     group.cancel();
@@ -505,7 +505,7 @@ pace::task<void> local_cancel_tests()
     require(outer_propagated, "enclosing cancellation was swallowed by the group");
 
     // join() on an already-cancelled group throws but still closes the group.
-    co_await pace::task_group::run(
+    co_await pace::with_task_group(
         [](pace::task_group& group) -> pace::task<void>
         {
             group.cancel();
@@ -667,6 +667,7 @@ void directional_cancel_tests()
     auto root = [&]() -> pace::task<void>
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(2s)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
@@ -701,8 +702,7 @@ void directional_cancel_tests()
                 }
                 co_await group.join();
                 require(write_finished, "opposite direction lost readiness after local cancellation");
-            },
-            {.deadline = pace::deadline::after(2s)}
+            }
         );
         io.stop();
     };
@@ -733,7 +733,7 @@ void subscription_races()
     a.link(b.token());
     b.link(a.token());
     a.request_cancellation();
-    require(b.token().stop_requested(), "cyclic link propagation failed");
+    require(b.token().cancelled(), "cyclic link propagation failed");
 }
 
 TEST_CASE("cancellation subscriptions handle concurrent removal, self-unregistration and cyclic links")
@@ -772,7 +772,7 @@ pace::task<void> synchronous_factory_tests()
         bool caught = false;
         try
         {
-            (void)co_await pace::with_options(throw_before_starting, {.deadline = pace::deadline::after(1h)});
+            (void)co_await pace::with_options({.deadline = pace::deadline::after(1h)}, throw_before_starting);
         }
         catch (const std::runtime_error& error)
         {

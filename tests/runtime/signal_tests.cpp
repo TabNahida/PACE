@@ -80,7 +80,7 @@ pace::task<void> suspended_wait_wakes()
                 co_await io.yield();
             }
             raise_signal(process_signal::user1);
-            require(co_await result == process_signal::user1, "suspended wait resumed with SIGUSR1");
+            require(co_await std::move(result) == process_signal::user1, "suspended wait resumed with SIGUSR1");
         }
     );
 }
@@ -111,7 +111,7 @@ pace::task<void> deliveries_are_counted()
                 co_await io.yield();
             }
             raise_signal(process_signal::hangup);
-            require(co_await result == process_signal::hangup, "later set saw only the later SIGHUP");
+            require(co_await std::move(result) == process_signal::hangup, "later set saw only the later SIGHUP");
         }
     );
 }
@@ -133,8 +133,8 @@ pace::task<void> sets_in_one_context_each_see_a_delivery()
                 co_await io.yield();
             }
             raise_signal(process_signal::user2);
-            require(co_await ra == process_signal::user2, "first set");
-            require(co_await rb == process_signal::user2, "second set");
+            require(co_await std::move(ra) == process_signal::user2, "first set");
+            require(co_await std::move(rb) == process_signal::user2, "second set");
         }
     );
     bool duplicate = false;
@@ -156,7 +156,7 @@ pace::task<void> sets_in_one_context_each_see_a_delivery()
                 duplicate = true;
             }
             raise_signal(process_signal::user2);
-            co_await pending;
+            co_await std::move(pending);
         }
     );
     require(duplicate, "a second pending wait on one set is rejected");
@@ -190,7 +190,7 @@ pace::task<void> cancellation_and_stop()
                 co_await io.yield();
             }
             source.request_cancellation();
-            require(co_await result, "cancelled signal wait");
+            require(co_await std::move(result), "cancelled signal wait");
         }
     );
     // The cancelled wait consumed nothing: a delivery afterwards is reported to the next wait.
@@ -449,5 +449,5 @@ TEST_CASE("signal sets reject empty lists and unknown values")
         unknown = true;
     }
     require(unknown, "unknown value rejected");
-    require(std::string_view(pace::signal_name(process_signal::terminate)) == "SIGTERM", "signal_name");
+    require(std::string_view(pace::to_string(process_signal::terminate)) == "SIGTERM", "to_string(process_signal)");
 }

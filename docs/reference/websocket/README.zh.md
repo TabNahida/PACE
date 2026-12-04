@@ -1,4 +1,4 @@
-<!-- source-hash: 96392a6bce79 -->
+<!-- source-hash: 9484f398e2e3 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -64,7 +64,7 @@ int main()
                         std::cout << reply->data << " (" << socket.selected_protocol() << ")\n";
                     }
                     co_await socket.close_gracefully();
-                    co_await server;
+                    co_await std::move(server);
                 }
             );
         }

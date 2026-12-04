@@ -66,7 +66,7 @@ int main()
                         std::cout << reply->data << " (" << socket.selected_protocol() << ")\n";
                     }
                     co_await socket.close_gracefully();
-                    co_await server;
+                    co_await std::move(server);
                 }
             );
         }

@@ -120,7 +120,7 @@ public:
     /// a publish from another thread by one turn of this context. The reference stays valid until the calling
     /// coroutine next suspends; copy the shared_ptr to keep the value longer. Linear in the number of contexts.
     /// Throws std::logic_error on a thread that runs none of the snapshot's contexts.
-    const std::shared_ptr<const T>& get() const
+    [[nodiscard]] const std::shared_ptr<const T>& get() const
     {
         const auto* here = remote_access::current();
         const auto& s = *state_;
@@ -135,7 +135,7 @@ public:
     }
 
     /// The value published last, from any thread. Takes the publisher lock; prefer get() on a context.
-    std::shared_ptr<const T> load() const
+    [[nodiscard]] std::shared_ptr<const T> load() const
     {
         std::scoped_lock lock(state_->mutex);
         return state_->latest;

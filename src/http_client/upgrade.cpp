@@ -619,7 +619,7 @@ io_context::timer_handle start_tcp_after(
         [&]
         {
             start = true;
-            changed.try_send(1);
+            (void)changed.try_send(1);
         }
     );
 }
@@ -706,7 +706,7 @@ task<connection_choice> race_transports(
                     }
                     quic_finished = true;
                     start_tcp = true;
-                    changed.try_send(1);
+                    (void)changed.try_send(1);
                 }
             );
             if (allow_tcp)
@@ -742,7 +742,7 @@ task<connection_choice> race_transports(
                         {
                             tcp_failure = std::current_exception();
                         }
-                        changed.try_send(1);
+                        (void)changed.try_send(1);
                     }
                 );
             }

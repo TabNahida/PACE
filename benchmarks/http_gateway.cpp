@@ -86,7 +86,7 @@ int main(int argc, char** argv)
         std::cout << "workers";
         for (std::size_t i = 0; i < workers; ++i)
         {
-            std::cout << ' ' << pace::backend_name(pool.context(i).backend());
+            std::cout << ' ' << pace::to_string(pool.context(i).backend());
         }
         std::cout << std::endl;
         pool.run_on_current_thread();

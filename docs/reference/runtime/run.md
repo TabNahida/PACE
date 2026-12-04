@@ -70,25 +70,19 @@ inherit the caller's token and deadline, and [`with_options`](structured-concurr
 ### Entry support
 
 ```cpp
-struct entry_access
-{
-    template <class Factory>
-    static auto invoke(Factory& factory, io_context& io);
-    template <class Task>
-    using result = /* T for task<T> */;
-    template <class T>
-    struct state;                  // value (absent for void), failure, completed
-};
+struct entry_access;                // invoke(factory, io), invoke_bound, result<Task>, state<T>
 
+namespace detail
+{
 template <class T, class Factory>
 task<void> run_entry(io_context& io, Factory& factory, entry_access::state<T>& outcome);
+}
 ```
 
-Implementation support shared by `run`, operation boundaries and task groups. `entry_access::invoke` calls
-`factory(io)` if that is well-formed and `factory()` otherwise, and `entry_access::result` names the result type of a
-factory's task. `run_entry` is the root task `pace::run` spawns: it awaits the factory's task, records the value or
-exception in `outcome`, and stops `io` when it finishes; it is a namespace-scope function because GCC 16 cannot read
-class-scope coroutines back from a named-module interface. Not part of the API; applications use `pace::run`.
+Implementation support shared by `run`, operation boundaries and task groups, declared in the header because the
+templates use it; not part of the API. `entry_access::invoke` calls `factory(io)` if that is well-formed and
+`factory()` otherwise. `detail::run_entry` is the root task `pace::run` spawns; it is a namespace-scope function
+because GCC 16 cannot read class-scope coroutines back from a named-module interface.
 
 ## Functions
 
@@ -120,7 +114,7 @@ a join of background work and not a graceful connection drain.
 ### `this_context`
 
 ```cpp
-inline io_context& this_context();
+[[nodiscard]] inline io_context& this_context();
 ```
 
 The context running on the calling thread (`io_context::current()`). Throws `std::logic_error` when no PACE
@@ -138,14 +132,15 @@ inline auto yield();
 ```
 
 `this_context().sleep_for(duration)` and `this_context().yield()`: they resolve the context when called, throw
-`std::logic_error` if none is running, and return the same awaiters as the [`io_context`](io-context.md)
-members, without allocating. Await the result at once, on the same context.
+`std::logic_error` if none is running, and return the same opaque awaiters as the [`io_context`](io-context.md)
+members, without allocating. Await the result at once, on the same context; the awaiter types are `[[nodiscard]]`,
+so `pace::sleep_for(1s);` without `co_await` warns instead of silently not sleeping.
 
 ### `blocking_call`
 
 ```cpp
 template <class Factory>
-auto blocking_call(Factory&& factory, blocking_options options);
+auto blocking_call(Factory&& factory, blocking_options options = {});
 ```
 
 Runs `factory`'s task with `pace::run` inside an operation boundary whose cancellation is `options.cancellation`

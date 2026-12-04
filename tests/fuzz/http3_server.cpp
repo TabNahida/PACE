@@ -32,6 +32,7 @@ pace::task<void> exercise(pace::quic::listener& listener, const configuration& c
     try
     {
         co_await pace::with_task_group(
+            {.deadline = pace::deadline::after(500ms)},
             [&](pace::task_group& group) -> pace::task<void>
             {
                 (void)group.spawn(
@@ -84,8 +85,7 @@ pace::task<void> exercise(pace::quic::listener& listener, const configuration& c
                 co_await listener.context().yield();
                 peer.close();
                 group.cancel();
-            },
-            {.deadline = pace::deadline::after(500ms)}
+            }
         );
     }
     catch (const pace::http::protocol_error&)

@@ -210,7 +210,7 @@ task<void> run_lookup(std::shared_ptr<completion<T>> op, Factory factory, operat
 {
     try
     {
-        op->value.emplace(co_await with_options(std::move(factory), std::move(budget)));
+        op->value.emplace(co_await with_options(std::move(budget), std::move(factory)));
     }
     catch (...)
     {
@@ -806,7 +806,7 @@ struct resolver::implementation : std::enable_shared_from_this<implementation>
                 auto run_family = [&](record_type type) -> task<void>
                 {
                     co_await one(type);
-                    finished.try_send(true);
+                    (void)finished.try_send(true);
                 };
                 co_await with_task_group(
                     [&](task_group& group) -> task<void>

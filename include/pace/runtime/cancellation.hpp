@@ -26,7 +26,7 @@ public:
     /// Now + `delay`, computed when called. A delay <= 0 has already expired; a delay too large for the clock
     /// gives no deadline.
     template <class Rep, class Period>
-    static deadline after(std::chrono::duration<Rep, Period> delay) noexcept
+    [[nodiscard]] static deadline after(std::chrono::duration<Rep, Period> delay) noexcept
     {
         const auto now = clock::now();
         using ticks = std::chrono::duration<long double, clock::period>;
@@ -44,19 +44,19 @@ public:
     }
 
     /// The time point; clock::time_point::max() for no deadline.
-    clock::time_point time() const noexcept
+    [[nodiscard]] clock::time_point time() const noexcept
     {
         return when_;
     }
 
     /// Whether the deadline exists and has passed.
-    bool expired() const noexcept
+    [[nodiscard]] bool expired() const noexcept
     {
         return when_ != clock::time_point::max() && clock::now() >= when_;
     }
 
     /// The earlier of two deadlines.
-    friend deadline earlier(deadline a, deadline b) noexcept
+    [[nodiscard]] friend deadline earlier(deadline a, deadline b) noexcept
     {
         return a.when_ < b.when_ ? a : b;
     }
@@ -75,23 +75,23 @@ public:
     /// An empty token.
     cancellation_token() noexcept = default;
 
-    /// Whether the token belongs to a source.
-    bool stop_possible() const noexcept
+    /// Whether the token belongs to a source, so that it can ever be cancelled.
+    [[nodiscard]] bool can_be_cancelled() const noexcept
     {
         return static_cast<bool>(state_);
     }
 
     /// The source's reason (operation_canceled or timed_out), else timed_out once its deadline has passed, else
     /// an empty code. A passed deadline is seen here but wakes no pending wait by itself.
-    std::error_code error() const noexcept;
+    [[nodiscard]] std::error_code error() const noexcept;
 
-    /// Whether error() is non-empty.
-    bool stop_requested() const noexcept
+    /// Whether error() is non-empty: cancellation or a timeout was requested, or the deadline has passed.
+    [[nodiscard]] bool cancelled() const noexcept
     {
         return static_cast<bool>(error());
     }
 
-    /// Throws std::system_error(error()) if stop_requested().
+    /// Throws std::system_error(error()) if cancelled().
     void throw_if_cancelled() const
     {
         if (state_)
@@ -104,7 +104,7 @@ public:
     }
 
     /// The source's deadline; none for an empty token.
-    pace::deadline expires() const noexcept;
+    [[nodiscard]] pace::deadline expires() const noexcept;
 
 private:
     friend class cancellation_source;
@@ -138,15 +138,24 @@ private:
     friend struct cancellation_state;
 };
 
-/// The owner of a cancellation state; copies share it. Requests may come from any thread; the first reason wins.
+/// The owner of a cancellation state; copies share it, and moving copies (a source is never empty). Requests may
+/// come from any thread; the first reason wins.
+// NOLINTNEXTLINE(cppcoreguidelines-special-member-functions): no move on purpose, so that moving copies
 class cancellation_source
 {
 public:
+    /// A new state without a deadline.
+    cancellation_source();
     /// A new state whose tokens expire at `expires`.
-    explicit cancellation_source(pace::deadline expires = {});
+    explicit cancellation_source(pace::deadline expires);
+    /// Shares `other`'s state. There is no move: a moved-from source would have no state.
+    cancellation_source(const cancellation_source& other) = default;
+    /// Shares `other`'s state.
+    cancellation_source& operator=(const cancellation_source& other) = default;
+    ~cancellation_source() = default;
 
     /// A token observing this source.
-    cancellation_token token() const noexcept
+    [[nodiscard]] cancellation_token token() const noexcept
     {
         return cancellation_token(state_);
     }
