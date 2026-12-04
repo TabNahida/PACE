@@ -109,14 +109,9 @@ endpoint stream::original_destination() const
 #if defined(__linux__)
     net::socket_address address;
     const bool v4 = family_ == address_family::ipv4;
-    if (::getsockopt(
-            fd_,
-            v4 ? IPPROTO_IP : IPPROTO_IPV6,
-            v4 ? SO_ORIGINAL_DST : IP6T_SO_ORIGINAL_DST,
-            address.data(),
-            &address.length
-        )
-        != 0)
+    // IPv6 uses the same option number at its own level.
+    static_assert(SO_ORIGINAL_DST == IP6T_SO_ORIGINAL_DST);
+    if (::getsockopt(fd_, v4 ? IPPROTO_IP : IPPROTO_IPV6, SO_ORIGINAL_DST, address.data(), &address.length) != 0)
     {
         const auto error = net::socket_error_code(net::last_socket_error());
         // A dual-stack listener may have accepted an IPv4 connection.

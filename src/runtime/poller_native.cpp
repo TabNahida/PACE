@@ -106,6 +106,9 @@ struct native_poller::implementation
         }
     }
 
+    implementation(const implementation&) = delete;
+    implementation& operator=(const implementation&) = delete;
+
     ~implementation()
     {
         ::close(notification);
@@ -162,6 +165,7 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
         return 0;
     }
     // epoll_wait initializes every returned entry; only [0, count) is read.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): epoll_wait fills the entries it returns
     std::array<epoll_event, max_batch> events;
     const int count =
         ::epoll_wait(impl_->queue, events.data(), static_cast<int>(std::min(output.size(), events.size())), timeout_ms);
@@ -187,9 +191,9 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
         }
         output[size++] = {
             event.data.u64,
-            bool(event.events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP)),
-            bool(event.events & EPOLLOUT),
-            bool(event.events & (EPOLLERR | EPOLLHUP))
+            (event.events & (EPOLLIN | EPOLLRDHUP | EPOLLHUP)) != 0,
+            (event.events & EPOLLOUT) != 0,
+            (event.events & (EPOLLERR | EPOLLHUP)) != 0
         };
     }
     return size;
@@ -628,9 +632,9 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
     {
         output[size++] = {
             impl_->tokens[index],
-            bool(events & (POLLRDNORM | POLLRDBAND | POLLHUP)),
-            bool(events & POLLWRNORM),
-            bool(events & (POLLERR | POLLHUP | POLLNVAL))
+            (events & (POLLRDNORM | POLLRDBAND | POLLHUP)) != 0,
+            (events & POLLWRNORM) != 0,
+            (events & (POLLERR | POLLHUP | POLLNVAL)) != 0
         };
         impl_->erase(index);
     };

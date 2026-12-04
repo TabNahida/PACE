@@ -303,7 +303,7 @@ inline void encode_control(control_buffer& control, const packet_info& info, add
 #else
             value.ipi_spec_dst = source;
 #endif
-            value.ipi_ifindex = info.interface_index;
+            value.ipi_ifindex = static_cast<decltype(value.ipi_ifindex)>(info.interface_index);
             control.append(IPPROTO_IP, IP_PKTINFO, value);
 #else
             if (info.interface_index)

@@ -4,10 +4,10 @@
 #include "net/socket_ops.hpp"
 
 #include <cerrno>
+#include <csignal>
 
 #include <fcntl.h>
 #include <pthread.h>
-#include <signal.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -45,6 +45,12 @@ struct splice_pipe
 {
     int ends[2] = {-1, -1};
 
+    splice_pipe() = default;
+    splice_pipe(const splice_pipe&) = delete;
+    splice_pipe& operator=(const splice_pipe&) = delete;
+    splice_pipe(splice_pipe&&) = delete;
+    splice_pipe& operator=(splice_pipe&&) = delete;
+
     ~splice_pipe()
     {
         if (ends[0] >= 0)
@@ -58,7 +64,9 @@ struct splice_pipe
 // splice has no MSG_NOSIGNAL flag. Block SIGPIPE only around the syscall and consume the signal we generated.
 ssize_t splice_to_socket(int pipe, int socket, std::size_t size)
 {
-    sigset_t set, old_mask, pending;
+    sigset_t set;
+    sigset_t old_mask;
+    sigset_t pending;
     sigemptyset(&set);
     sigaddset(&set, SIGPIPE);
     const int mask_error = pthread_sigmask(SIG_BLOCK, &set, &old_mask);
@@ -187,7 +195,7 @@ task<bool> detail::relay_splice(
                 break;
             }
             quantum += static_cast<std::size_t>(count);
-            if (quantum >= 256 * 1024)
+            if (quantum >= std::size_t{256} * 1024)
             {
                 quantum = 0;
                 co_await state.io.yield();

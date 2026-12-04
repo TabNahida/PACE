@@ -201,7 +201,8 @@ struct file_watch::implementation
             watch_error("read inotify events");
         }
         bool changed = false;
-        for (std::size_t offset = 0; offset < static_cast<std::size_t>(bytes);)
+        const auto size = static_cast<std::size_t>(bytes);
+        for (std::size_t offset = 0; offset < size;)
         {
             const auto* event = reinterpret_cast<const inotify_event*>(buffer.data() + offset);
             if (event->mask & (IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT))
