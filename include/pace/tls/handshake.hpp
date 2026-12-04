@@ -232,9 +232,9 @@ private:
     friend class session;
     friend struct quic::detail::driver;
     void continue_tls12(detail::handshake12& fallback, std::span<const std::byte> client_hello);
-    std::string_view server_name() const noexcept;
-    bool peer_verified() const noexcept;
-    std::uint16_t peer_record_limit() const noexcept;
+    [[nodiscard]] std::string_view server_name() const noexcept;
+    [[nodiscard]] bool peer_verified() const noexcept;
+    [[nodiscard]] std::uint16_t peer_record_limit() const noexcept;
     void offer_tls12_fallback();
     struct implementation;
     explicit handshake13(std::unique_ptr<implementation> state);

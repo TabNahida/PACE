@@ -83,7 +83,7 @@ public:
     /// Owns one callback timer: it stays armed while the handle exists. cancel(), destruction and move assignment
     /// release the callback at once. Use on the owning thread, or while no thread runs the context. A handle may
     /// outlive its io_context.
-    class timer_handle
+    class [[nodiscard]] timer_handle
     {
     public:
         timer_handle() noexcept = default;
@@ -119,7 +119,7 @@ public:
 
     /// Owns one on_cancel registration; cancel(), destruction and move assignment unregister it. Use on the owning
     /// thread, or while no thread runs the context. A handle may outlive its io_context.
-    class cancellation_handle
+    class [[nodiscard]] cancellation_handle
     {
     public:
         cancellation_handle() noexcept = default;

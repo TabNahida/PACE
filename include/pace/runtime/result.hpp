@@ -59,7 +59,7 @@ public:
                                                  : std::error_code{};
     }
 
-    T& value() &
+    [[nodiscard]] T& value() &
     {
         check();
         return std::get<0>(storage_);
@@ -71,7 +71,7 @@ public:
         return std::get<0>(storage_);
     }
 
-    T&& value() &&
+    [[nodiscard]] T&& value() &&
     {
         check();
         return std::move(std::get<0>(storage_));

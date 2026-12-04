@@ -193,7 +193,7 @@ private:
     template <bool Report>
     task<result_access::value<Report, void>> write_impl(std::span<const std::byte> bytes);
     // The TCP peer from getpeername, ignoring any PROXY header.
-    endpoint socket_peer() const;
+    [[nodiscard]] endpoint socket_peer() const;
     friend class listener;
     friend class pace::tls::stream;
     friend class pace::proxy::stream;

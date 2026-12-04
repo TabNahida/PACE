@@ -67,7 +67,7 @@ public:
 private:
     friend struct detail::ticket_keys_access;
     std::vector<std::byte> seal(std::span<const std::byte> contents);
-    std::optional<std::vector<std::byte>> open(std::span<const std::byte> ticket) const;
+    [[nodiscard]] std::optional<std::vector<std::byte>> open(std::span<const std::byte> ticket) const;
     bool use_once(std::span<const std::byte> ticket, std::chrono::steady_clock::time_point expires);
     struct implementation;
     std::unique_ptr<implementation> impl_;

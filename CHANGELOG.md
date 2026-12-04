@@ -261,6 +261,10 @@
   (`import pace.crypto;` exports it). The runtime's `promise_base`, `cancellation_state` and the awaiter type of
   `this_task::cancellation()`, `http::datagram_inbox`, `tls::handshake12` and `reactor_signal` moved into `detail`
   namespaces.
+- Finish the `[[nodiscard]]` sweep: `io_context::timer_handle`, `io_context::cancellation_handle` and
+  `cancellation_registration` are `[[nodiscard]]` types (discarding one cancels the timer or the registration at
+  once), the non-const `result::value()` overloads are marked, and so are the remaining `const` queries of the QUIC
+  congestion controllers, path policies and datagram transforms and `crypto::key_exchange::private_key`.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

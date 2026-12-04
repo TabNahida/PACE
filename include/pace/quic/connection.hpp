@@ -198,10 +198,10 @@ private:
     /// Queues as many bytes as the flow-control windows allow without suspending; 0 means would-block.
     std::size_t try_write(std::span<const std::byte> bytes);
     /// Bytes written but not yet acknowledged by the peer. Does not cover the FIN itself.
-    std::uint64_t pending_write_bytes() const;
-    std::optional<std::uint64_t> peer_reset() const noexcept;
-    std::optional<std::uint64_t> peer_stop() const noexcept;
-    bool send_complete() const noexcept;
+    [[nodiscard]] std::uint64_t pending_write_bytes() const;
+    [[nodiscard]] std::optional<std::uint64_t> peer_reset() const noexcept;
+    [[nodiscard]] std::optional<std::uint64_t> peer_stop() const noexcept;
+    [[nodiscard]] bool send_complete() const noexcept;
     bool stop_read(std::uint64_t application_error);
     explicit stream(std::shared_ptr<detail::stream_state> state);
     std::shared_ptr<detail::stream_state> state_;
@@ -321,14 +321,14 @@ private:
     connection_base(io_context&, const tls::config&, const transport_options&, detail::policy_factory);
     explicit connection_base(std::shared_ptr<detail::connection_state> state);
     void receive_external(std::span<const std::byte>, udp::endpoint, const udp::packet_info&);
-    void* congestion_state(std::uint32_t path_id) const;
-    std::string server_name() const;
-    bool datagrams_negotiated() const noexcept;
-    std::size_t max_send_datagram_size() const noexcept;
-    std::size_t max_receive_datagram_size() const noexcept;
+    [[nodiscard]] void* congestion_state(std::uint32_t path_id) const;
+    [[nodiscard]] std::string server_name() const;
+    [[nodiscard]] bool datagrams_negotiated() const noexcept;
+    [[nodiscard]] std::size_t max_send_datagram_size() const noexcept;
+    [[nodiscard]] std::size_t max_receive_datagram_size() const noexcept;
     std::optional<std::vector<std::byte>> try_receive_datagram();
-    std::uint64_t peer_bidi_limit() const;
-    std::uint64_t outgoing_bidi_credit() const;
+    [[nodiscard]] std::uint64_t peer_bidi_limit() const;
+    [[nodiscard]] std::uint64_t outgoing_bidi_credit() const;
     /// Opens a stream without suspending; nullopt while the peer's stream limit is reached.
     std::optional<stream> try_open_stream(stream_type type = stream_type::bidirectional);
     /// Takes the next peer-opened stream without suspending; nullopt if none is waiting.

@@ -63,12 +63,12 @@ public:
         close();
     }
 
-    io_context& context() const noexcept override
+    [[nodiscard]] io_context& context() const noexcept override
     {
         return transport_.context();
     }
 
-    bool is_open() const noexcept override
+    [[nodiscard]] bool is_open() const noexcept override
     {
         if constexpr (requires {
                           { transport_.is_open() } noexcept -> std::same_as<bool>;
@@ -79,7 +79,7 @@ public:
         return open_;
     }
 
-    bool supports_concurrent_io() const noexcept override
+    [[nodiscard]] bool supports_concurrent_io() const noexcept override
     {
         if constexpr (requires {
                           { transport_.supports_concurrent_io() } noexcept -> std::same_as<bool>;
@@ -403,7 +403,7 @@ private:
         task<void> write_all(std::span<const std::byte> bytes);
         task<void> shutdown_write();
         void close() noexcept;
-        io_context& context() const noexcept;
+        [[nodiscard]] io_context& context() const noexcept;
 
     private:
         stream& owner_;
@@ -427,10 +427,10 @@ private:
     task<std::size_t> read_impl(std::span<std::byte> buffer, bool relayed);
     task<void> write_impl(std::span<const std::byte> data, bool relayed);
     task<void> shutdown_write_impl(bool relayed);
-    implementation& state() const;
-    bool handoff_requested() const noexcept;
+    [[nodiscard]] implementation& state() const;
+    [[nodiscard]] bool handoff_requested() const noexcept;
     void require_tcp_handoff() const;
-    detail::transport* generic_transport() const noexcept;
+    [[nodiscard]] detail::transport* generic_transport() const noexcept;
     client_hello_handoff<std::unique_ptr<detail::transport>> release_generic();
     // Release the original TCP socket and prefix before a handshake or after a ClientHello handoff.
     client_hello_handoff<tcp::stream> release_tcp();

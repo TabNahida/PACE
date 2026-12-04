@@ -70,12 +70,12 @@ public:
     {
     }
 
-    std::uint64_t congestion_window() const
+    [[nodiscard]] std::uint64_t congestion_window() const
     {
         return static_cast<std::uint64_t>(window_);
     }
 
-    std::string_view state_name(clock::time_point sent) const
+    [[nodiscard]] std::string_view state_name(clock::time_point sent) const
     {
         if (recovery_ != clock::time_point{} && sent <= recovery_)
         {
@@ -85,7 +85,7 @@ public:
     }
 
     // Bytes per second.
-    std::uint64_t pacing_rate() const;
+    [[nodiscard]] std::uint64_t pacing_rate() const;
 
 protected:
     void collapse_window();
@@ -131,14 +131,14 @@ public:
     void on_loss(const sample&);
     void on_persistent_congestion(const sample&);
 
-    std::uint64_t congestion_window() const
+    [[nodiscard]] std::uint64_t congestion_window() const
     {
         return window_;
     }
 
-    std::uint64_t pacing_rate() const;
+    [[nodiscard]] std::uint64_t pacing_rate() const;
 
-    std::string_view state_name(clock::time_point) const
+    [[nodiscard]] std::string_view state_name(clock::time_point) const
     {
         constexpr std::array names{"startup", "drain", "probe_bw", "probe_rtt"};
         return names[static_cast<unsigned>(mode_)];
@@ -160,7 +160,7 @@ private:
     std::chrono::microseconds min_rtt_{333000};
     clock::time_point min_stamp_{}, phase_start_{}, probe_end_{}, recovery_end_{}, last_sent_{};
     bool probe_round_{}, conservation_{}, cycle_loss_{};
-    double gain() const;
+    [[nodiscard]] double gain() const;
 };
 
 /// Holds one of `Algorithms`, the first by default; use<>() switches. Forwards every hook to the current algorithm.
@@ -169,7 +169,7 @@ class select
 {
 public:
     /// The current algorithm's state name, or empty if it has none.
-    std::string_view state_name(clock::time_point sent) const
+    [[nodiscard]] std::string_view state_name(clock::time_point sent) const
     {
         return std::visit(
             [&](const auto& cc) -> std::string_view
@@ -248,12 +248,12 @@ public:
         std::visit([&](auto& a) { a.on_persistent_congestion(e); }, algorithm_);
     }
 
-    std::uint64_t congestion_window() const
+    [[nodiscard]] std::uint64_t congestion_window() const
     {
         return std::visit([](const auto& a) -> std::uint64_t { return a.congestion_window(); }, algorithm_);
     }
 
-    std::uint64_t pacing_rate() const
+    [[nodiscard]] std::uint64_t pacing_rate() const
     {
         return std::visit([](const auto& a) -> std::uint64_t { return a.pacing_rate(); }, algorithm_);
     }

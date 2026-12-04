@@ -125,7 +125,7 @@ private:
 /// The callback runs once on the thread that requests cancellation (inside the constructor if the token is already
 /// cancelled) and must not throw. Prefer io_context::on_cancel, which runs callbacks on the context.
 // No libc++ experimental stop-token dependency is needed on older Apple/Android toolchains.
-class cancellation_registration
+class [[nodiscard]] cancellation_registration
 {
 public:
     /// Registers `callback` with `token`; registers nothing for an empty token.

@@ -85,7 +85,7 @@ private:
         std::function<std::size_t(std::size_t)> capacity
     );
     // RFC 1961 protection for datagrams attached to this control stream.
-    std::size_t packet_capacity(std::size_t mtu) const;
+    [[nodiscard]] std::size_t packet_capacity(std::size_t mtu) const;
     std::vector<std::byte> protect_packet(std::span<const std::byte> plain);
     std::vector<std::byte> unprotect_packet(std::span<const std::byte> wire);
 };

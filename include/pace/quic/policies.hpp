@@ -43,12 +43,12 @@ namespace transform
 /// Sends and receives datagrams unchanged.
 struct identity
 {
-    bool encode(std::vector<std::byte>&) const
+    [[nodiscard]] bool encode(std::vector<std::byte>&) const
     {
         return true;
     }
 
-    bool decode(std::vector<std::byte>&) const
+    [[nodiscard]] bool decode(std::vector<std::byte>&) const
     {
         return true;
     }
@@ -113,7 +113,7 @@ private:
         }
     };
 
-    udp::socket* shared_socket() const
+    [[nodiscard]] udp::socket* shared_socket() const
     {
         const auto* shared = send.target<shared_sender>();
         return shared ? shared->socket : nullptr;
@@ -131,7 +131,7 @@ namespace path
 struct standard
 {
     /// Whether to use a path from local address `local` to peer address `remote`. The transport still validates it.
-    bool accept(const udp::endpoint& local, const udp::endpoint& remote) const
+    [[nodiscard]] bool accept(const udp::endpoint& local, const udp::endpoint& remote) const
     {
         (void)local;
         (void)remote;
@@ -139,7 +139,11 @@ struct standard
     }
 
     /// Whether a new multipath path starts as a standby (backup) path.
-    bool initially_backup(std::uint32_t path_id, const udp::endpoint& local, const udp::endpoint& remote) const
+    [[nodiscard]] bool initially_backup(
+        std::uint32_t path_id,
+        const udp::endpoint& local,
+        const udp::endpoint& remote
+    ) const
     {
         (void)path_id;
         (void)local;
@@ -148,7 +152,7 @@ struct standard
     }
 
     /// Whether to abandon a multipath path after `consecutive` probe timeouts without an acknowledgment.
-    bool abandon_after_pto(std::uint32_t path_id, unsigned consecutive) const
+    [[nodiscard]] bool abandon_after_pto(std::uint32_t path_id, unsigned consecutive) const
     {
         (void)path_id;
         return consecutive >= 3;

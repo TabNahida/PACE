@@ -384,7 +384,7 @@ class router
     };
 
     std::shared_ptr<std::vector<virtual_host>> hosts_;
-    const virtual_host* find_host(std::string_view name, std::uint16_t port) const noexcept;
+    [[nodiscard]] const virtual_host* find_host(std::string_view name, std::uint16_t port) const noexcept;
     unsigned select_host(const request& incoming, const router*& selected) const;
     task<response> route_virtual_host(request&& incoming) const;
     friend class detail::routing_handler;
@@ -534,7 +534,7 @@ public:
     }
 
 private:
-    const detail::streaming_function* stream_in_host(const request& incoming) const
+    [[nodiscard]] const detail::streaming_function* stream_in_host(const request& incoming) const
     {
         if (streaming_)
         {
@@ -604,7 +604,7 @@ private:
     }
 
     // The streaming route, if any, selected before reading a request body.
-    const detail::streaming_function* stream_for(const request& incoming) const
+    [[nodiscard]] const detail::streaming_function* stream_for(const request& incoming) const
     {
         if (hosts_)
         {

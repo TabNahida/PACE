@@ -42,7 +42,7 @@ private:
     // The classical private key: the X25519 scalar (for x25519_mlkem768, its X25519 component) or the
     // big-endian P-256 or P-384 scalar, padded to the field size. TLS clients expose it through
     // tls::client_hello_builder::ephemeral_private_key.
-    secret_buffer private_key() const;
+    [[nodiscard]] secret_buffer private_key() const;
 
     struct implementation;
     std::unique_ptr<implementation> impl_;

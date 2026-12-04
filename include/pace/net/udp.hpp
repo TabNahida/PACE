@@ -120,7 +120,7 @@ struct send_access
         const void* state = nullptr;
         void (*defer)(const void*) = nullptr;
 
-        bool allowed() const
+        [[nodiscard]] bool allowed() const
         {
             return !valid || valid(state);
         }

@@ -74,7 +74,7 @@ public:
 
 private:
     friend class stream;
-    bool early_data_offered() const noexcept;
+    [[nodiscard]] bool early_data_offered() const noexcept;
     session_output receive_input(std::span<const std::byte> ciphertext, bool single_record);
     struct implementation;
     explicit session(std::unique_ptr<implementation> state);
