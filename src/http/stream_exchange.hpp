@@ -76,7 +76,7 @@ struct stream_exchange
     {
         if (!accepts(size))
         {
-            throw std::length_error("HTTP streamed request body limit");
+            throw protocol_error(std::errc::message_size, "HTTP streamed body limit");
         }
         if (limit)
         {

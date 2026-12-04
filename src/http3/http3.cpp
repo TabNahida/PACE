@@ -33,19 +33,19 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
     {
         if (bounds.max_header_bytes - total < 32)
         {
-            throw std::length_error("HTTP/3 outbound header limit");
+            throw std::invalid_argument("HTTP/3 outbound header limit");
         }
         total += 32; // RFC 9114 SETTINGS_MAX_FIELD_SECTION_SIZE accounting.
         if (!validation::valid_field_value(item.value) || item.name.size() > bounds.max_header_bytes - total
             || item.value.size() > bounds.max_header_bytes - total - item.name.size())
         {
-            throw std::length_error("HTTP/3 outbound header limit");
+            throw std::invalid_argument("HTTP/3 outbound header limit");
         }
         total += item.name.size() + item.value.size();
     }
     if (target.size() > bounds.max_header_fields)
     {
-        throw std::length_error("HTTP/3 outbound header limit");
+        throw std::invalid_argument("HTTP/3 outbound header limit");
     }
     for (const auto& item : source)
     {
@@ -61,14 +61,14 @@ void add_headers(fields& target, const fields& source, limits bounds, bool trail
         }
         if (bounds.max_header_bytes - total < 32)
         {
-            throw std::length_error("HTTP/3 outbound header limit");
+            throw std::invalid_argument("HTTP/3 outbound header limit");
         }
         total += 32;
         if (name.size() > bounds.max_header_bytes - total
             || item.value.size() > bounds.max_header_bytes - total - name.size()
             || target.size() >= bounds.max_header_fields)
         {
-            throw std::length_error("HTTP/3 outbound header limit");
+            throw std::invalid_argument("HTTP/3 outbound header limit");
         }
         total += name.size() + item.value.size();
         target.push_back({std::move(name), item.value, item.never_index});
@@ -85,13 +85,13 @@ void check_combined_headers(const fields& headers, const fields& trailers, limit
         {
             if (bounds.max_header_bytes - bytes < 32)
             {
-                throw std::length_error("HTTP/3 combined header/trailer limit");
+                throw std::invalid_argument("HTTP/3 combined header/trailer limit");
             }
             bytes += 32;
             if (++count > bounds.max_header_fields || field.name.size() > bounds.max_header_bytes - bytes
                 || field.value.size() > bounds.max_header_bytes - bytes - field.name.size())
             {
-                throw std::length_error("HTTP/3 combined header/trailer limit");
+                throw std::invalid_argument("HTTP/3 combined header/trailer limit");
             }
             bytes += field.name.size() + field.value.size();
         }
@@ -863,7 +863,7 @@ struct session
             }
             else if (code == wire::excessive_load)
             {
-                failure = std::make_exception_ptr(std::length_error(message));
+                failure = std::make_exception_ptr(http::protocol_error(std::errc::message_size, message));
             }
             else
             {
@@ -2138,7 +2138,7 @@ struct connection::impl : http::pool_connection
         }
         if (flow.declared && flow.remaining.value_or(0))
         {
-            throw std::length_error("HTTP/3 upload shorter than its declared length");
+            throw std::invalid_argument("HTTP/3 upload shorter than its declared length");
         }
         if (body.trailers)
         {
@@ -2185,7 +2185,7 @@ struct connection::impl : http::pool_connection
         }
         if (self->issued >= self->request_limit)
         {
-            throw std::length_error("HTTP/3 connection request limit");
+            throw std::logic_error("HTTP/3 connection request limit");
         }
     }
 

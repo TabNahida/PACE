@@ -4,14 +4,20 @@
 #endif
 
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/this_context.hpp>
 #ifdef PACE_HAS_TLS
 #include <pace/tls/stream.hpp>
 #endif
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <stdexcept>
+#include <span>
+#include <string>
+#include <system_error>
 #include <vector>
 
 namespace pace::websocket
@@ -68,20 +74,25 @@ struct upgrade_request
 };
 
 /// A WebSocket protocol violation, by the peer or in the upgrade exchange. After the upgrade the stream sends the
-/// matching close frame (best effort); in every case it closes its transport.
-class protocol_error : public std::runtime_error
+/// matching close frame (best effort); in every case it closes its transport. Its code compares equal to
+/// std::errc::message_size for close code 1009 (a message or frame over the limits) and to std::errc::protocol_error
+/// otherwise.
+class protocol_error : public std::system_error
 {
 public:
     /// Creates an error carrying close status `code`.
     protocol_error(std::uint16_t code, const std::string& message)
-        : std::runtime_error(message)
+        : std::system_error(
+              std::make_error_code(code == 1009 ? std::errc::message_size : std::errc::protocol_error),
+              message
+          )
         , code_(code)
     {
     }
 
     /// The RFC 6455 close status: 1002 protocol, 1007 invalid UTF-8, 1008 policy (control flood or a rejected
     /// upgrade), 1009 too big.
-    std::uint16_t close_code() const noexcept
+    [[nodiscard]] std::uint16_t close_code() const noexcept
     {
         return code_;
     }

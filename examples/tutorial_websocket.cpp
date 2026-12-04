@@ -38,11 +38,8 @@ pace::task<void> echo(pace::tcp::stream transport)
     }
     catch (const std::system_error&)
     {
-        // Transport errors and cancellation belong to this connection.
-    }
-    catch (const pace::websocket::protocol_error&)
-    {
-        // Malformed upgrades/frames are rejected and this transport is closed.
+        // Transport errors, cancellation and protocol errors (malformed upgrades or frames, which close the
+        // transport) belong to this connection.
     }
 }
 

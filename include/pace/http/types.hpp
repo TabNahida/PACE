@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -111,14 +112,22 @@ inline response json(std::string body, unsigned status = 200)
     return {.status = status, .body = std::move(body), .content_type = "application/json"};
 }
 
-/// Thrown by a client when the peer's response is malformed, truncated or over its limits.
-/// A stream failure may leave its multiplexed connection usable. Transport errors are std::system_error.
-class protocol_error : public std::runtime_error
+/// A peer violated HTTP or failed a request: a malformed, truncated or refused message, or one over a configured
+/// limit. Thrown by clients and by the body readers of streaming handlers. A stream failure may leave its multiplexed
+/// connection usable. Its code compares equal to std::errc::protocol_error, or to std::errc::message_size when the
+/// peer exceeded a size or count limit. Transport errors are plain std::system_error.
+class protocol_error : public std::system_error
 {
 public:
-    /// Constructs the error with an explanatory message.
+    /// A protocol violation described by `message`, with code std::errc::protocol_error.
     explicit protocol_error(const std::string& message)
-        : std::runtime_error(message)
+        : std::system_error(std::make_error_code(std::errc::protocol_error), message)
+    {
+    }
+
+    /// A peer failure with a more specific code, such as std::errc::message_size for a peer over a limit.
+    protocol_error(std::errc code, const std::string& message)
+        : std::system_error(std::make_error_code(code), message)
     {
     }
 };

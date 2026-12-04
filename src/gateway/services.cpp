@@ -2124,16 +2124,16 @@ struct reverse_proxy::implementation
                     {
                         initial = co_await self->acquire(*worker, chosen, req, allow_wait, expires);
                     }
+                    catch (const protocol_error&)
+                    {
+                        self->fail(state);
+                        co_return text("Invalid upstream response\n", 502);
+                    }
                     catch (const std::system_error& error)
                     {
                         parent.throw_if_cancelled();
                         self->fail(state);
                         co_return transport_failure(error);
-                    }
-                    catch (const protocol_error&)
-                    {
-                        self->fail(state);
-                        co_return text("Invalid upstream response\n", 502);
                     }
                     if (!initial)
                     {
@@ -2380,19 +2380,6 @@ struct reverse_proxy::implementation
                 result = co_await with_deadline(expires, self->exchange(*worker, chosen, req, informational));
             }
         }
-        catch (const std::system_error& error)
-        {
-            parent.throw_if_cancelled();
-            if ((committed && *committed) || error.code() == std::errc::operation_canceled)
-            {
-                throw;
-            }
-            if (!multiplex || error.code() != std::errc::timed_out)
-            {
-                self->fail(state);
-            }
-            co_return transport_failure(error);
-        }
         catch (const request_refused&)
         {
             co_return text("Upstream refused the request\n", 502);
@@ -2415,6 +2402,19 @@ struct reverse_proxy::implementation
             }
             self->fail(state);
             co_return text("Invalid upstream response\n", 502);
+        }
+        catch (const std::system_error& error)
+        {
+            parent.throw_if_cancelled();
+            if ((committed && *committed) || error.code() == std::errc::operation_canceled)
+            {
+                throw;
+            }
+            if (!multiplex || error.code() != std::errc::timed_out)
+            {
+                self->fail(state);
+            }
+            co_return transport_failure(error);
         }
         if ((head && result.status != 204 && result.status != 205) || result.status == 304)
         {

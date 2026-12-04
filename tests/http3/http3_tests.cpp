@@ -294,9 +294,9 @@ pace::task<void> bounded_client(fixture& test, bool& complete)
     {
         (void)co_await pace::http3::async_exchange(std::move(connection), "localhost", one_request(), limits);
     }
-    catch (const std::length_error&)
+    catch (const pace::http::protocol_error& error)
     {
-        rejected = true;
+        rejected = error.code() == std::errc::message_size;
     }
     require(rejected, "incoming response body limit");
     complete = true;
@@ -684,10 +684,6 @@ pace::task<void> validation(fixture& test, bool& complete)
             );
         }
         catch (const std::invalid_argument&)
-        {
-            rejected = true;
-        }
-        catch (const std::length_error&)
         {
             rejected = true;
         }
@@ -2067,7 +2063,10 @@ TEST_CASE("HTTP/3 GOAWAY closes two datagram tunnels without charging the peer r
             }
             catch (const http::protocol_error& error)
             {
-                require(std::string_view(error.what()) == "HTTP/3 request stream rejected or malformed", error.what());
+                require(
+                    std::string_view(error.what()).starts_with("HTTP/3 request stream rejected or malformed"),
+                    error.what()
+                );
             }
         }
         complete = true;

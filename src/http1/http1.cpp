@@ -43,9 +43,20 @@ namespace http_url = http::http_url;
 
 namespace
 {
-struct parse_failure
+// A malformed or over-limit message from the peer. A server answers it with `status`; a streaming handler reading
+// the request body sees it as the http::protocol_error it derives from.
+struct parse_failure : http::protocol_error
 {
     unsigned status;
+
+    explicit parse_failure(unsigned value)
+        : http::protocol_error(
+              value == 413 || value == 431 ? std::errc::message_size : std::errc::protocol_error,
+              "invalid or oversized HTTP/1 message (" + std::to_string(value) + ")"
+          )
+        , status(value)
+    {
+    }
 };
 
 using ascii::iequals;
@@ -2280,7 +2291,10 @@ task<response> basic_client<Transport>::send_impl(
     catch (const parse_failure& error)
     {
         close();
-        throw protocol_error("invalid or oversized HTTP response (" + std::to_string(error.status) + ")");
+        throw protocol_error(
+            error.status == 413 || error.status == 431 ? std::errc::message_size : std::errc::protocol_error,
+            "invalid or oversized HTTP response (" + std::to_string(error.status) + ")"
+        );
     }
     catch (...)
     {
@@ -2380,7 +2394,10 @@ task<response> fetch_early(
         }
         catch (const parse_failure& error)
         {
-            throw protocol_error("invalid HTTP response (" + std::to_string(error.status) + ")");
+            throw protocol_error(
+                error.status == 413 || error.status == 431 ? std::errc::message_size : std::errc::protocol_error,
+                "invalid HTTP response (" + std::to_string(error.status) + ")"
+            );
         }
         try
         {

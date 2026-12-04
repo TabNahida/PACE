@@ -193,7 +193,7 @@ task<void> check_malformed_capsule(Connection& connection, std::string_view expe
     }
     catch (const http::protocol_error& error)
     {
-        test::require(std::string_view(error.what()) == expected, error.what());
+        test::require(std::string_view(error.what()).starts_with(expected), error.what());
     }
 }
 #endif

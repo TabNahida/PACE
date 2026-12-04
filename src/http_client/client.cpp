@@ -441,11 +441,7 @@ task<tls::stream> connect_discovered_tcp(
                 {
                     co_return co_await connect_tcp_service(io, url, options, proxy, service);
                 }
-                catch (const std::system_error&)
-                {
-                    token.throw_if_cancelled();
-                }
-                catch (const protocol_error&)
+                catch (const std::system_error&) // includes protocol_error
                 {
                     token.throw_if_cancelled();
                 }

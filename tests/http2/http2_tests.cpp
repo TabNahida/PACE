@@ -455,10 +455,6 @@ void validation()
         {
             rejected = true;
         }
-        catch (const std::length_error&)
-        {
-            rejected = true;
-        }
         require(rejected, "invalid HTTP2 request reached transport");
     }
 }

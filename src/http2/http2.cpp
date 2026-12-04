@@ -356,7 +356,7 @@ void check(int result)
 {
     if (result < 0)
     {
-        throw std::runtime_error(std::string("HTTP/2: ") + wire::strerror(result));
+        throw http::protocol_error(std::string("HTTP/2: ") + wire::strerror(result));
     }
 }
 
@@ -402,19 +402,19 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
     {
         if (bounds.max_header_bytes - total < 32)
         {
-            throw std::length_error("HTTP/2 outbound header limit");
+            throw std::invalid_argument("HTTP/2 outbound header limit");
         }
         total += 32; // RFC 9113 SETTINGS_MAX_HEADER_LIST_SIZE accounting.
         if (!valid_value(item.value) || item.name.size() > bounds.max_header_bytes - total
             || item.value.size() > bounds.max_header_bytes - total - item.name.size())
         {
-            throw std::length_error("HTTP/2 outbound header limit");
+            throw std::invalid_argument("HTTP/2 outbound header limit");
         }
         total += item.name.size() + item.value.size();
     }
     if (target.size() > bounds.max_header_fields)
     {
-        throw std::length_error("HTTP/2 outbound header limit");
+        throw std::invalid_argument("HTTP/2 outbound header limit");
     }
     for (const auto& item : source)
     {
@@ -431,14 +431,14 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
         }
         if (bounds.max_header_bytes - total < 32)
         {
-            throw std::length_error("HTTP/2 outbound header limit");
+            throw std::invalid_argument("HTTP/2 outbound header limit");
         }
         total += 32;
         if (name.size() > bounds.max_header_bytes - total
             || item.value.size() > bounds.max_header_bytes - total - name.size()
             || target.size() >= bounds.max_header_fields)
         {
-            throw std::length_error("HTTP/2 outbound header limit");
+            throw std::invalid_argument("HTTP/2 outbound header limit");
         }
         total += name.size() + item.value.size();
         target.push_back({std::move(name), item.value, item.never_index});
@@ -455,13 +455,13 @@ void check_combined_headers(const fields& headers, const fields& trailers, const
         {
             if (bounds.max_header_bytes - bytes < 32)
             {
-                throw std::length_error("HTTP/2 combined header/trailer limit");
+                throw std::invalid_argument("HTTP/2 combined header/trailer limit");
             }
             bytes += 32;
             if (++count > bounds.max_header_fields || field.name.size() > bounds.max_header_bytes - bytes
                 || field.value.size() > bounds.max_header_bytes - bytes - field.name.size())
             {
-                throw std::length_error("HTTP/2 combined header/trailer limit");
+                throw std::invalid_argument("HTTP/2 combined header/trailer limit");
             }
             bytes += field.name.size() + field.value.size();
         }
@@ -611,7 +611,7 @@ struct session
                 auto found = self.streams.find(frame->hd.stream_id);
                 if (found == self.streams.end())
                 {
-                    throw std::runtime_error("unexpected HTTP/2 stream");
+                    throw http::protocol_error("unexpected HTTP/2 stream");
                 }
                 auto& state = found->second;
                 state.decoded_bytes = 0;
@@ -676,7 +676,7 @@ struct session
             if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || text.size() != 3 || status < 100
                 || status > 599)
             {
-                throw std::runtime_error("invalid HTTP/2 response status");
+                throw http::protocol_error("invalid HTTP/2 response status");
             }
             state.response.status = status;
             state.final_status = status >= 200;
@@ -1246,7 +1246,7 @@ struct session
         }
         if (id != predicted)
         {
-            throw std::runtime_error("HTTP/2 stream allocation mismatch");
+            throw std::logic_error("HTTP/2 stream allocation mismatch");
         }
     }
 
@@ -1342,7 +1342,7 @@ struct session
         }
         if (static_cast<std::size_t>(count) != input.size())
         {
-            throw std::runtime_error("incomplete HTTP/2 input consumption");
+            throw http::protocol_error("incomplete HTTP/2 input consumption");
         }
     }
 };
@@ -1580,11 +1580,11 @@ task<std::vector<http::response>> exchange_impl(
                     }
                     if (pending.eof)
                     {
-                        throw std::runtime_error("HTTP/2 truncated response");
+                        throw http::protocol_error("HTTP/2 truncated response");
                     }
                     if (!terminating && !wire::want_read(state.native) && pending.drained())
                     {
-                        throw std::runtime_error("HTTP/2 peer ended session before responses completed");
+                        throw http::protocol_error("HTTP/2 peer ended session before responses completed");
                     }
                     if (progress || (terminating && pending.drained()))
                     {
@@ -2178,7 +2178,7 @@ struct connection::impl : http::pool_connection
         }
         if (flow.declared && flow.remaining.value_or(0))
         {
-            throw std::length_error("HTTP/2 upload shorter than its declared length");
+            throw std::invalid_argument("HTTP/2 upload shorter than its declared length");
         }
         if (body.trailers)
         {
@@ -2225,7 +2225,7 @@ struct connection::impl : http::pool_connection
         }
         if (self->issued >= self->request_limit)
         {
-            throw std::length_error("HTTP/2 connection request limit");
+            throw std::logic_error("HTTP/2 connection request limit");
         }
     }
 
@@ -2679,7 +2679,7 @@ task<std::vector<http::response>> async_exchange(
 {
     if (transport.selected_protocol() != "h2")
     {
-        throw std::runtime_error("HTTP/2 requires negotiated ALPN h2");
+        throw std::invalid_argument("HTTP/2 requires negotiated ALPN h2");
     }
     return exchange_impl(std::move(transport), std::move(authority), std::move(requests), bounds, "https");
 }
@@ -2693,7 +2693,7 @@ task<void> serve_connection(tls::stream transport, http::handler handle, limits 
 {
     if (transport.selected_protocol() != "h2")
     {
-        throw std::runtime_error("HTTP/2 requires negotiated ALPN h2");
+        throw std::invalid_argument("HTTP/2 requires negotiated ALPN h2");
     }
     return serve_impl(std::move(transport), std::move(handle), bounds);
 }

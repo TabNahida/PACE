@@ -1347,7 +1347,7 @@ TEST_CASE("an ordinary HTTP 200 refusing extended CONNECT does not cool down the
                     }
                     catch (const websocket::protocol_error& error)
                     {
-                        refused = std::string_view(error.what()).ends_with("(status 502)");
+                        refused = std::string_view(error.what()).find("(status 502)") != std::string_view::npos;
                     }
                     require(refused, "a fallback page accepted the tunnel");
                     require((co_await client.request(get())).body == "normal", "refusal triggered upstream cooldown");
