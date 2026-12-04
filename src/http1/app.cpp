@@ -58,7 +58,7 @@ void app::run(tcp::endpoint endpoint, server_options options) const
     pace::run([&](io_context& io) { return serve(io, std::move(endpoint), std::move(options)); });
 }
 
-void app::run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options) const
+void app::run_workers(std::size_t workers, tcp::endpoint endpoint, const server_options& options) const
 {
     runtime pool(workers);
     std::vector<tcp::listener> listeners;

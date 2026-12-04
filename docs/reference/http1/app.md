@@ -57,7 +57,7 @@ public:
     app& proxy(std::string prefix, std::string upstream);
     app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
-    void run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options = {}) const;
+    void run_workers(std::size_t workers, tcp::endpoint endpoint, const server_options& options = {}) const;
     [[nodiscard]] task<void> serve(io_context& io, tcp::endpoint endpoint, server_options options = {}) const;
     [[nodiscard]] task<void> serve(tcp::listener& listener, server_options options = {}) const;
     void run(tcp::endpoint endpoint, server_options options = {}) const;

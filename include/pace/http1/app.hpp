@@ -75,7 +75,7 @@ public:
     /// Serves on `workers` contexts, one listener each (SO_REUSEPORT when workers > 1), context 0 on this thread and
     /// the others on new threads; returns when the runtime stops. Throws std::invalid_argument for zero workers and
     /// std::system_error on bind failure or where SO_REUSEPORT is missing.
-    void run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options = {}) const;
+    void run_workers(std::size_t workers, tcp::endpoint endpoint, const server_options& options = {}) const;
 
     /// A task that binds `endpoint` when it starts and serves a snapshot of the routes; it does not borrow *this.
     [[nodiscard]] task<void> serve(io_context& io, tcp::endpoint endpoint, server_options options = {}) const

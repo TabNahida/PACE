@@ -1550,7 +1550,7 @@ task<void> isolated(transport_connection connection, http::handler handle, serve
 {
     try
     {
-        co_await serve_connection(std::move(connection), std::move(handle), std::move(options));
+        co_await serve_connection(std::move(connection), std::move(handle), options);
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed peer only ends its connection
     {
@@ -1700,7 +1700,8 @@ task<bool> run_server(session& state, transport_connection& transport, http::han
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     auto armed = std::chrono::steady_clock::time_point::max();
     io_context::timer_handle timeout_timer;
-    bool timeouts_due = true, was_idle = false;
+    bool timeouts_due = true;
+    bool was_idle = false;
     auto scanned = state.accepted;
     try
     {

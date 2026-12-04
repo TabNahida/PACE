@@ -1819,7 +1819,8 @@ task<void> drive_server(session& state, http::http_dispatch& dispatch, Driver& d
     std::optional<std::chrono::steady_clock::time_point> idle_since;
     auto armed = std::chrono::steady_clock::time_point::max();
     io_context::timer_handle timeout_timer;
-    bool timeouts_due = true, was_idle = false;
+    bool timeouts_due = true;
+    bool was_idle = false;
     auto scanned = state.accepted;
     dispatch.wake = [&]
     {
@@ -2734,7 +2735,7 @@ task<void> drive_pool(http::pool_connection& pool, tls::stream transport, limits
 
 task<void> serve_connection(tcp::stream transport, http::handler handle, server_options options)
 {
-    return serve_impl(std::move(transport), std::move(handle), std::move(options));
+    return serve_impl(std::move(transport), std::move(handle), options);
 }
 
 task<void> serve_prefixed_http2(
@@ -2745,7 +2746,7 @@ task<void> serve_prefixed_http2(
     deadline first_head
 )
 {
-    return serve_impl(std::move(stream), std::move(handle), std::move(options), std::move(pre_read), first_head);
+    return serve_impl(std::move(stream), std::move(handle), options, std::move(pre_read), first_head);
 }
 
 task<void> serve(tcp::listener& listener, http::handler handle, server_options options)
@@ -2788,7 +2789,7 @@ task<std::vector<http::response>> async_exchange(
 
 task<void> serve_gateway_http2(tls::stream stream, http::handler handle, server_options options, deadline first_head)
 {
-    return serve_impl(std::move(stream), std::move(handle), std::move(options), {}, first_head);
+    return serve_impl(std::move(stream), std::move(handle), options, {}, first_head);
 }
 
 task<void> serve_connection(tls::stream transport, http::handler handle, server_options options)
@@ -2797,7 +2798,7 @@ task<void> serve_connection(tls::stream transport, http::handler handle, server_
     {
         throw std::invalid_argument("HTTP/2 requires negotiated ALPN h2");
     }
-    return serve_impl(std::move(transport), std::move(handle), std::move(options));
+    return serve_impl(std::move(transport), std::move(handle), options);
 }
 
 namespace
@@ -2807,7 +2808,7 @@ task<void> secure_connection(tls::stream transport, http::handler handle, server
     try
     {
         co_await transport.handshake();
-        co_await serve_connection(std::move(transport), std::move(handle), std::move(options));
+        co_await serve_connection(std::move(transport), std::move(handle), options);
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed peer only ends its connection
     {
