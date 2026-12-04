@@ -169,7 +169,7 @@ struct handshake12::implementation
 
     void record(bytes message)
     {
-        if (message.size() > std::size_t{2} * 1024 * 1024 - transcript.size())
+        if (message.size() > handshake_size_limit - transcript.size())
         {
             reject("TLS handshake exceeds local size limit");
         }

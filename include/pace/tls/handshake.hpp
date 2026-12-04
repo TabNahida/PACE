@@ -237,6 +237,9 @@ private:
     [[nodiscard]] bool peer_verified() const noexcept;
     [[nodiscard]] std::uint16_t peer_record_limit() const noexcept;
     void offer_tls12_fallback();
+    // A server takes the ECH frontend that already processed its first ClientHello, and the inner hello it opened,
+    // so that ClientHello is decrypted once.
+    void adopt_ech_frontend(ech_frontend frontend, std::optional<std::vector<std::byte>> inner);
     struct implementation;
     explicit handshake13(std::unique_ptr<implementation> state);
     std::unique_ptr<implementation> impl_;

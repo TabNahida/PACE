@@ -303,9 +303,15 @@ struct session::implementation
     {
         bool offers_ech = false;
         const bool offers_tls13 = negotiates_tls13(false, hello, offers_ech);
-        const bool inner = settings.ech_backend
-                           || (offers_ech && !settings.decryption_keys.empty()
-                               && ech_frontend(settings.decryption_keys).open(hello).has_value());
+        // The engine keeps this frontend: it decrypts the ClientHello once and holds the HPKE context for HRR.
+        std::optional<ech_frontend> frontend;
+        std::optional<buffer> opened;
+        if (!settings.ech_backend && offers_ech && !settings.decryption_keys.empty())
+        {
+            frontend.emplace(settings.decryption_keys);
+            opened = frontend->open(hello);
+        }
+        const bool inner = settings.ech_backend || opened.has_value();
         // The TLS 1.3 engine routes the authenticated inner hello and retains the HPKE context for HRR.
         if (!inner)
         {
@@ -327,6 +333,10 @@ struct session::implementation
         else
         {
             engine.emplace(handshake13::server(std::move(settings)));
+            if (frontend)
+            {
+                engine->adopt_ech_frontend(std::move(*frontend), std::move(opened));
+            }
         }
     }
 
@@ -338,7 +348,7 @@ struct session::implementation
         {
             const std::size_t size = 4 + (std::size_t{as_uint(pending[1])} << 16)
                                      + (std::size_t{as_uint(pending[2])} << 8) + as_uint(pending[3]);
-            if (size > std::size_t{2} * 1024 * 1024)
+            if (size > wire::handshake_message_limit(as_uint(pending[0])))
             {
                 reject("TLS handshake message too large");
             }

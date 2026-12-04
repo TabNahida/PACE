@@ -31,7 +31,7 @@ inline constexpr std::span<const std::uint16_t> certificate_codecs = certificate
 inline constexpr std::span<const std::uint16_t> certificate_codecs{};
 #endif
 
-inline constexpr std::size_t certificate_compression_limit = std::size_t{2} * 1024 * 1024;
+inline constexpr std::size_t certificate_compression_limit = handshake_size_limit;
 
 inline const char* certificate_codec_name(std::uint16_t codec) noexcept
 {

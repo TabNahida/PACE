@@ -51,6 +51,17 @@ struct protocol_error : std::system_error
     alert_description description;
 };
 
+// Handshake buffering limits, counting the four-byte message header. A certificate chain may fill the whole
+// handshake limit. ClientHello and ServerHello, which arrive before any authentication, are capped near 128 KiB as
+// other stacks do (BoringSSL, OpenSSL's CLIENT_HELLO_MAX_LENGTH); inspect_client_hello applies the same cap.
+inline constexpr std::size_t handshake_size_limit = std::size_t{2} * 1024 * 1024;
+inline constexpr std::size_t hello_size_limit = std::size_t{128} * 1024;
+
+constexpr std::size_t handshake_message_limit(unsigned type) noexcept
+{
+    return type == 1 || type == 2 ? hello_size_limit : handshake_size_limit;
+}
+
 [[noreturn]] inline void reject(const char* reason, alert_description alert = alert_description::decode_error)
 {
     throw protocol_error(reason, alert);

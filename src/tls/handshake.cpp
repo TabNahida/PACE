@@ -269,6 +269,9 @@ struct handshake13::implementation
     bool rejected_early_before_retry = false;
     std::optional<ech_client> ech;
     std::optional<ech_frontend> frontend;
+    // Set when the session already ran the frontend over the first ClientHello: what it opened, if anything.
+    bool opened_hello = false;
+    std::optional<buffer> opened_inner;
     bool ech_inner = false, ech_rejected = false, saw_ech = false;
     buffer outer_hello, grease, retry_configs;
     buffer session_id;
@@ -559,7 +562,7 @@ struct handshake13::implementation
     void record(bytes message)
     {
         // Bound unauthenticated certificate and handshake buffering per connection.
-        if (message.size() > std::size_t{2} * 1024 * 1024 - (running_hash ? hashed_bytes : transcript.size()))
+        if (message.size() > handshake_size_limit - (running_hash ? hashed_bytes : transcript.size()))
         {
             reject("TLS handshake exceeds local size limit");
         }
@@ -2323,7 +2326,7 @@ struct handshake13::implementation
         }
         const bool initial = state == phase::client_hello || state == phase::server_hello;
         if (level != (initial ? encryption_level::initial : encryption_level::handshake)
-            || message.size() > std::size_t{2} * 1024 * 1024)
+            || message.size() > handshake_message_limit(type))
         {
             reject("invalid TLS handshake level or message size");
         }
@@ -2331,7 +2334,10 @@ struct handshake13::implementation
         {
             if (frontend)
             {
-                if (auto inner = frontend->open(message))
+                auto inner = opened_hello ? std::move(opened_inner) : frontend->open(message);
+                opened_hello = false;
+                opened_inner.reset();
+                if (inner)
                 {
                     ech_inner = true;
                     reader body(bytes(*inner).subspan(4));
@@ -2524,6 +2530,17 @@ void handshake13::continue_tls12(detail::handshake12& fallback, bytes client_hel
 void handshake13::offer_tls12_fallback()
 {
     impl_->offer_tls12 = true;
+}
+
+void handshake13::adopt_ech_frontend(ech_frontend frontend, std::optional<buffer> inner)
+{
+    if (impl_->client_side || impl_->state != phase::client_hello)
+    {
+        throw std::logic_error("TLS ECH frontend adopted after the first ClientHello");
+    }
+    impl_->frontend.emplace(std::move(frontend));
+    impl_->opened_hello = true;
+    impl_->opened_inner = std::move(inner);
 }
 
 handshake_message handshake13::start()
