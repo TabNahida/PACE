@@ -460,7 +460,7 @@ void connection_state::extra_challenge(path_view route, const wire::frame& f)
     {
         auto response = buffer_of(0x1b);
         wire::append(response, f.data);
-        send_probe(route, response);
+        send_probe(route, response, true);
         probe_path(v, route.path_id);
         return;
     }

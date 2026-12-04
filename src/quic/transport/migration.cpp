@@ -121,7 +121,7 @@ bool connection_state::observe(path_view route, std::size_t size, const wire::pl
     return true;
 }
 
-std::size_t connection_state::send_probe(path_view route, bytes frame)
+std::size_t connection_state::send_probe(path_view route, bytes frame, bool response)
 {
     path_validation* validation = nullptr;
     bytes cid = destination;
@@ -169,8 +169,18 @@ std::size_t connection_state::send_probe(path_view route, bytes frame)
     }
     buffer payload(frame.begin(), frame.end());
     payload.resize(size - overhead);
-    const bool sent = log ? send_packet<true>(kind::application, payload, {}, &route, cid, packet_probe::validation)
-                          : send_packet<false>(kind::application, payload, {}, &route, cid, packet_probe::validation);
+    // A PATH_RESPONSE on a validated path goes out as unreliable congestion-controlled data, so it waits for
+    // congestion window, is paced and counts in flight (RFC 9000, Section 8.2.2 lets congestion control delay it;
+    // RFC 9002, Section 7). A dropped one costs nothing: the peer repeats its challenge. Responses on a path under
+    // validation stay bounded by its anti-amplification credit instead, and belong to no congestion controller yet.
+    item charged;
+    if (response && (!validation || (route.path_id && validation->validated)))
+    {
+        charged = std::make_shared<transmission>(transmission{.queued = false, .unreliable = true});
+    }
+    const bool sent =
+        log ? send_packet<true>(kind::application, payload, charged, &route, cid, packet_probe::validation)
+            : send_packet<false>(kind::application, payload, charged, &route, cid, packet_probe::validation);
     if (!sent)
     {
         return 0;
@@ -215,7 +225,7 @@ void connection_state::path_frame(path_view route, const wire::frame& frame)
         {
             return;
         }
-        send_probe(route, response);
+        send_probe(route, response, true);
         return;
     }
     if (!candidate || candidate->validated)

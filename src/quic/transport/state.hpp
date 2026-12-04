@@ -627,7 +627,7 @@ struct connection_state
     void abandon_path();
     void activate_path();
     void clear_output_waiter(std::uint32_t id = 0);
-    std::size_t send_probe(path_view, bytes);
+    std::size_t send_probe(path_view, bytes, bool response = false);
     void path_event(const path_validation&, std::string_view) const;
     void restart_recovery();
 

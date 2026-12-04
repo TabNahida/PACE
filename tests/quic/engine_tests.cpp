@@ -4704,4 +4704,56 @@ TEST_CASE("native multipath endpoint retires a stale path CID once")
         std::ranges::count_if(c.spaces[2].pending, [&](const auto& content) { return content->data == retire; }) == 1
     );
 }
+
+buffer path_challenges(unsigned count)
+{
+    buffer payload;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        quic::wire::append(payload, quic::wire::buffer_of(0x1a));
+        quic::wire::append(payload, buffer(8, static_cast<std::byte>(i)));
+    }
+    return payload;
+}
+
+TEST_CASE("native endpoint answers one PATH_CHALLENGE per packet on the active path")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    const auto packets = c.traffic.packets_sent;
+    const auto flight = c.flight;
+    // Each of 130 challenges in one packet drew its own padded 1200-byte datagram.
+    peer.deliver(path_challenges(130));
+    REQUIRE(c.open);
+    CHECK(c.traffic.packets_sent - packets == 1);
+    CHECK(c.sent_bytes >= base_mtu);
+    // The response to the last challenge is charged to congestion control.
+    CHECK(c.flight - flight >= base_mtu);
+    const auto& [number, sent] = *c.spaces[2].sent.rbegin();
+    REQUIRE(sent.content);
+    CHECK(sent.content->unreliable);
+}
+
+TEST_CASE("native endpoint holds PATH_RESPONSE on a validated path without congestion window")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    short_header_peer peer(test);
+    auto& c = *test.state;
+    test.controller().window = base_mtu - 1;
+    const auto packets = c.traffic.packets_sent;
+    for (unsigned i = 0; i < 10; ++i)
+    {
+        peer.deliver(path_challenges(1));
+        REQUIRE(c.open);
+    }
+    CHECK(c.traffic.packets_sent == packets);
+    test.controller().window = 65536;
+    peer.deliver(path_challenges(1));
+    CHECK(c.traffic.packets_sent - packets == 1);
+}
 } // namespace

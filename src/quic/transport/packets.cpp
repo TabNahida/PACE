@@ -970,6 +970,9 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
     bool eliciting = false;
     bool nonprobing = false;
     bool initial_probe = false;
+    // Answer only the last PATH_CHALLENGE of a packet. Each answer is a padded datagram, so answering every frame
+    // let one packet of 130 challenges draw 130 full-size datagrams. A peer repeats a challenge left unanswered.
+    std::optional<wire::frame> challenge;
     while (!reader.rest.empty() && open)
     {
         auto frame = wire::read_frame(reader, level);
@@ -1020,7 +1023,11 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
         }
         eliciting |= frame.type != 0 && frame.type != 2 && frame.type != 3 && frame.type != 0x1c && frame.type != 0x1d;
         nonprobing |= !probing_frame(frame.type);
-        if (frame.type == 0x1a || frame.type == 0x1b)
+        if (frame.type == 0x1a)
+        {
+            challenge = frame;
+        }
+        else if (frame.type == 0x1b)
         {
             if (route.path_id)
             {
@@ -1048,6 +1055,17 @@ void connection_state::frames(kind level, const wire::plaintext& plain, std::siz
             {
                 handle<tracing>(level, frame);
             }
+        }
+    }
+    if (challenge && open)
+    {
+        if (route.path_id)
+        {
+            extra_challenge(route, *challenge);
+        }
+        else
+        {
+            path_frame(route, *challenge);
         }
     }
     // After its ClientHello is acknowledged a client can only probe with PING.
