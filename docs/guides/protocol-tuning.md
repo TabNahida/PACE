@@ -51,8 +51,8 @@ name mismatches. [TLS reference](../reference/tls/README.md).
 ## WebSocket
 
 `websocket::limits` bounds upgrade headers, frame bytes, message bytes, fragment count and
-control frames consumed by one receive. `send_text` and `send_binary` own their payload;
-`fragment_bytes = 0` uses `max_frame_bytes`. Set a smaller fragment size only for a
+control frames consumed by one receive. `send_text` owns its string and `send_binary` copies
+its byte span before returning; `fragment_bytes = 0` uses `max_frame_bytes`. Set a smaller fragment size only for a
 workload or peer that needs it: many fragments add framing work.
 `receive` reassembles a complete message and handles ping/pong within its bounds.
 
@@ -66,12 +66,13 @@ callback for upgrade policy; the simple helper does not install one for you.
 
 ## HTTP/1
 
-A one-shot URL GET is a good starting point. Use `http1::connection_client` or
-`secure_client` for sequential keep-alive reuse; only one send may be active.
-Handlers returning `server_response` can admit or reject a request after its headers
-are validated, choose per-route body limits, apply receive and write deadlines and
-stream a bounded response producer. These are not global connection or memory limits,
-nor a preemptive timeout for synchronous application code. The default final-response
+A one-shot URL GET is a good starting point. Use `http1::connection` or
+`secure_connection` for sequential keep-alive reuse; only one request may be active.
+`server_options` can admit or reject a request after its headers are validated, choose
+per-route body limits and apply receive and write deadlines; a streaming handler writes a
+large response piece by piece. Servers bound the wait for a request head (60 s, also the
+keep-alive idle limit) and the receipt of a request (5 min) by default. These are not global
+connection or memory limits, nor a preemptive timeout for synchronous application code. The default final-response
 close policy does not wait for the peer's FIN after complete framing; opt into bounded
 graceful closing only when you need that trade-off. [HTTP recipes](http-recipes.md).
 

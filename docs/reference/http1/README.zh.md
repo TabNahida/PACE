@@ -1,4 +1,4 @@
-<!-- source-hash: 0cb1ebb510d8 -->
+<!-- source-hash: 4aef0d85d31e -->
 # HTTP/1
 
 [English](README.md) · [参考](../README.zh.md)
@@ -16,11 +16,11 @@
 | 页面 | 内容 |
 |:--|:--|
 | 本页 | HTTP/1 如何写出和读取消息、`limits`，以及服务器和客户端共用的分帧规则与错误 |
-| [服务器](server.zh.md) | `serve`、`serve_connection`、`server_options`、准入、流式响应、截止时间 |
-| [客户端](client.zh.md) | `connection_client`、`secure_client`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
+| [服务器](server.zh.md) | `serve`、`serve_connection`、`server_options`、准入、流式响应、超时 |
+| [客户端](client.zh.md) | `connection`、`secure_connection`、`client_options`、一次性调用、URL 调用、HTTPS 重载 |
 | [应用](app.zh.md) | `http1::app`：用几行代码完成路由、挂载、代理并运行服务器 |
 
-这里的 HTTP/1 指完整消息的交换。它不实现 `Expect: 100-continue`、`Upgrade`、`CONNECT` 隧道、服务器发送的信息性（1xx）响应、流式请求正文和内容编码（压缩）。[WebSocket](../websocket/README.zh.md)、[HTTP/2](../http2/README.zh.md) 和 [HTTP/3](../http3/README.zh.md) 各有自己的模块；本模块既不协商也不升级到这些协议。
+客户端和缓冲式处理器交换的是完整消息。流式正文、服务器发送的信息性（1xx）响应、`CONNECT` 隧道和 `Upgrade` 只对服务器上的[流式处理器](server.zh.md#流式响应)开放。双方都不实现 `Expect: 100-continue` 和内容编码（压缩）。[WebSocket](../websocket/README.zh.md)、[HTTP/2](../http2/README.zh.md) 和 [HTTP/3](../http3/README.zh.md) 各有自己的模块；除了可能改用 HTTP/2 应答的 HTTPS URL 调用（见[客户端页面](client.zh.md)），本模块既不协商也不升级到这些协议。
 
 ## 概要
 
@@ -95,9 +95,9 @@ struct limits
 
 消息类型见 [HTTP 页面](../http/README.zh.md#类型)。HTTP/1 对它们应用以下规则。
 
-**收到的消息。** `method` 和 `target` 保持线路上的拼写。`version` 为 `HTTP/1.0` 或 `HTTP/1.1`。`body` 保存去除分帧后的载荷，不保留分块边界和分块扩展。trailer 存放在 `trailers` 中，从不并入 `headers`。重复字段保持独立。收到的响应中，`content_type` 是第一个 `Content-Type` 的值（或为空），`chunked` 表示它是否以分块方式到达，`version` 是服务器的版本，`close` 表示连接是否在它之后结束。收到的响应可能包含 `Content-Length` 等受管字段；若要把这个值作为服务器响应转发出去，需先删除这些字段。
+**收到的消息。** `method` 和 `target` 保持线路上的拼写。`version` 为 `HTTP/1.0` 或 `HTTP/1.1`。`body` 保存去除分帧后的载荷，不保留分块边界和分块扩展。trailer 存放在 `trailers` 中，从不并入 `headers`。重复字段保持独立。收到的响应中，`content_type` 是第一个 `Content-Type` 的值（或为空），`headers` 中不含 `Content-Type` 字段，`chunked` 表示它是否以分块方式到达，`version` 是服务器的版本，`close` 表示连接是否在它之后结束。收到的响应可能包含 `Content-Length` 等受管字段；若要把这个值作为服务器响应转发出去，需先删除这些字段。
 
-**写出的消息。** 字段名必须是 HTTP token，字段值不得包含 CR、LF、NUL 或除制表符以外的其他控制字符。`Content-Length`、`Transfer-Encoding`、`Connection` 和 `Trailer` 由 PACE 生成，不得出现在 `headers` 中；服务器响应还不得在 `headers` 中携带 `Content-Type`（请使用 `content_type`）。请求不得携带 `Expect` 或 `Upgrade`，也不会发送 `CONNECT`：这套 API 无法完成这些握手。HTTP/1.1 请求需要恰好一个合法的 `Host` 字段；一次性调用和 URL 客户端会自动添加。
+**写出的消息。** 字段名必须是 HTTP token，字段值不得包含 CR、LF、NUL 或除制表符以外的其他控制字符。`Content-Length`、`Transfer-Encoding`、`Connection` 和 `Trailer` 由 PACE 生成，不得出现在 `headers` 中。`response::content_type` 是响应 `Content-Type` 的唯一来源：`headers` 中含有 `Content-Type` 的响应会被服务器替换为 500；`content_type` 为空或状态码为 204 时不发送 `Content-Type`。请求不得携带 `Expect` 或 `Upgrade`，也不会发送 `CONNECT`：这套 API 无法完成这些握手。HTTP/1.1 请求需要恰好一个合法的 `Host` 字段；一次性调用和 URL 客户端会自动添加。
 
 - 请求的 `keep_alive` 生成 `Connection: keep-alive` 或 `Connection: close`。响应的 `close` 在该响应之后结束连接。
 - `chunked = false` 时以 Content-Length 发送正文。`chunked = true` 时正文作为一个数据块发送（空正文则没有数据块），随后是结尾分块和 `trailers`。分块只改变分帧方式，正文仍是一整块缓冲区。
@@ -107,7 +107,7 @@ struct limits
 
 **HEAD 与无正文的状态码。** 对 `HEAD` 的应答携带正文本应具有的分帧字段（正文的 Content-Length，或设置了的 `representation_length`），但不带正文、分块和 trailer。204 和 304 没有正文或 Transfer-Encoding。304 可以用 Content-Length 携带所选表示的长度；205 带 `Content-Length: 0`，没有正文。客户端对 `HEAD`、204 和 304 不读取正文，它们声明的较大长度也不计入 `max_body_bytes`。客户端拒绝带有 Content-Length 或 Transfer-Encoding 的 204，以及正文非空的 205。
 
-**信息性响应。** 持久连接客户端可将 `response_head_handler` 传给 `send(request, callback)`。在最终响应之前，
+**信息性响应。** 持久连接客户端可将 `response_head_handler` 传给 `request(outgoing, callback)`。在最终响应之前，
 每个 1xx 响应头都会调用该回调，总数受 `max_informational_responses` 限制。流式处理器可以通过
 `body_writer::inform()` 发送最多八个信息性响应头。101 由 Upgrade 路径处理。服务器对携带 `Expect` 的请求应答 417。
 
@@ -117,7 +117,9 @@ struct limits
 
 ## 错误
 
-双方都严格校验分帧。服务器以下表中的状态码应答错误输入并关闭连接；客户端抛出 `http::protocol_error` 并关闭连接。
+双方都严格校验分帧。服务器以下表中的状态码应答错误输入并关闭连接；客户端抛出 `http::protocol_error` 并关闭连接。流式处理器通过 `body_reader::read()` 读取错误或超限的请求正文时，得到同样的异常。
+
+`http::protocol_error` 派生自 `std::system_error`。对端超出大小或数量限制时（下表中 413 和 431 对应的情形），其错误码等于 `std::errc::message_size`，其余情况等于 `std::errc::protocol_error`。请先于 `std::system_error` 捕获它，后者同时涵盖传输错误。
 
 | 输入 | 服务器应答 |
 |:--|:--|
@@ -129,7 +131,7 @@ struct limits
 | 带 Transfer-Encoding 的 HTTP/1.0 请求 | 400 |
 | 输入结束时消息不完整 | 仍能应答时为 400 |
 | 单个 `chunked` 以外的传输编码 | 501 |
-| `CONNECT` 请求或 `Upgrade` 字段 | 501 |
+| 缓冲式处理器收到 `CONNECT` 请求或 `Upgrade` 字段 | 501 |
 | `Expect` 字段，包括 `100-continue` | 417 |
 | 正文或分块个数超限 | 413 |
 | 头部、trailer 或分块行的字节数或字段数超限 | 431 |

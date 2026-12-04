@@ -1,4 +1,4 @@
-<!-- source-hash: fb6b340f9d63 -->
+<!-- source-hash: 9f79cc666a69 -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -13,7 +13,7 @@
 
 `<pace/http1.hpp>` 只声明 `mount` 和 `proxy` 的选项类型而不定义它们：要传入选项，请包含 `<pace/gateway.hpp>`。
 
-`app` 只是 [`router`](../http/router.zh.md)、[`static_files`、`reverse_proxy`](../gateway/README.zh.md) 和缓冲式 [`serve`](server.zh.md) 之上的薄层。它不安装信号处理器，不会自行启动后台线程，也没有中间件、路径参数或 URL 解码。
+`app` 只是 [`router`](../http/router.zh.md)、[`static_files`、`reverse_proxy`](../gateway/README.zh.md) 和 HTTP/1 [`serve`](server.zh.md) 之上的薄层。它不安装信号处理器，不会自行启动后台线程，也没有中间件、路径参数或 URL 解码。
 
 ## 概要
 
@@ -55,13 +55,13 @@ public:
     app& proxy(std::string prefix, std::string upstream);
     app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
-    void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
-    task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const;
-    task<void> serve(tcp::listener& listener, limits bounds = {}) const;
-    void run(tcp::endpoint endpoint, limits bounds = {}) const;
-    void run(std::uint16_t port = 8080, limits bounds = {}) const;
+    void run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options = {}) const;
+    [[nodiscard]] task<void> serve(io_context& io, tcp::endpoint endpoint, server_options options = {}) const;
+    [[nodiscard]] task<void> serve(tcp::listener& listener, server_options options = {}) const;
+    void run(tcp::endpoint endpoint, server_options options = {}) const;
+    void run(std::uint16_t port = 8080, server_options options = {}) const;
 
-    [[nodiscard]] http::router handler() const;
+    [[nodiscard]] http::router routes() const;
 };
 ```
 
@@ -69,7 +69,7 @@ public:
 
 | 成员 | 作用 |
 |:--|:--|
-| `route(method, path, function)` | 即 `router::add`：一条精确路由。`function` 接收 `request` 或不接收参数，返回 `response` 或 `task<response>` |
+| `route(method, path, function)` | 即 `router::add`：一条精确路由。`function` 可以是 [`make_handler`](../http/router.zh.md#make_handler) 接受的任何对象：接收 `request` 或不接收参数、返回 `response` 或 `task<response>` 的可调用对象，或流式可调用对象 `task<void>(request, body_reader&, body_writer&)` |
 | `get(path, function)`、`post(path, function)` | `route("GET", …)`、`route("POST", …)` |
 | `mount(prefix, directory, options)` | 用挂载到路由器上的 [`static_files`](../gateway/README.zh.md#static_files)，为 `prefix` 之下的路径提供 `directory` 中的文件 |
 | `proxy(prefix, upstreams, options)` | 用挂载到路由器上的 [`reverse_proxy`](../gateway/README.zh.md#reverse_proxy)，把 `prefix` 之下的请求转发到一个或多个上游基础 URL |
@@ -80,14 +80,16 @@ public:
 
 | 成员 | 作用 |
 |:--|:--|
-| `serve(io, endpoint, bounds)` | 返回一个 task，开始运行时绑定 `endpoint` 后提供服务；见[服务器页面](server.zh.md#serve)中的 `serve(io_context&, tcp::endpoint, …)` |
-| `serve(listener, bounds)` | 返回一个在你拥有的监听器上提供服务的 task；它借用该监听器 |
-| `run(endpoint, bounds)` | 在调用线程上创建一个 context，在其上服务 `endpoint`，直到该 context 停止或服务失败才返回 |
-| `run(port, bounds)` | 即 `run({"127.0.0.1", port}, bounds)`：仅回环地址。要监听其他网卡，请传入 `{"0.0.0.0", 8080}` 这样的端点 |
-| `run_workers(workers, endpoint, bounds)` | 创建含 `workers` 个 context 的 `runtime`，每个 context 绑定一个监听 `endpoint` 的监听器并运行：context 0 在调用线程上，其余在 `workers - 1` 个新线程上。runtime 停止时返回 |
-| `handler()` | 以 `router` 形式返回路由的副本，供 HTTP/2、HTTP/3、TLS、`server_options` 或自定义适配使用 |
+| `serve(io, endpoint, options)` | 返回一个 task，开始运行时绑定 `endpoint` 后提供服务；见[服务器页面](server.zh.md#serve)中的 `serve(io_context&, tcp::endpoint, …)` |
+| `serve(listener, options)` | 返回一个在你拥有的监听器上提供服务的 task；它借用该监听器 |
+| `run(endpoint, options)` | 在调用线程上创建一个 context，在其上服务 `endpoint`，直到该 context 停止或服务失败才返回 |
+| `run(port, options)` | 即 `run({"127.0.0.1", port}, options)`：仅回环地址。要监听其他网卡，请传入 `{"0.0.0.0", 8080}` 这样的端点 |
+| `run_workers(workers, endpoint, options)` | 创建含 `workers` 个 context 的 `runtime`，每个 context 绑定一个监听 `endpoint` 的监听器并运行：context 0 在调用线程上，其余在 `workers - 1` 个新线程上。runtime 停止时返回 |
+| `routes()` | 以 `router` 形式返回路由的副本，供 HTTP/2、HTTP/3、TLS 服务器或自定义适配使用 |
 
-`serve` 和 `handler` 在被调用时对路由做快照：之后添加的路由不会进入已经启动的服务器，task 也不引用 `app`。`run` 和 `run_workers` 使用调用时的路由。
+所有提供服务的成员都接受 [`server_options`](server.zh.md#server_options)：接收限制、准入，以及请求头、请求和写出超时，默认值与 `serve` 相同。
+
+`serve` 和 `routes` 在被调用时对路由做快照：之后添加的路由不会进入已经启动的服务器，task 也不引用 `app`。`run` 和 `run_workers` 使用调用时的路由。
 
 多于一个 worker 时，`run_workers` 以 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPORT_LB`）绑定每个监听器，由内核把连接分摊给它们；这在 Linux、macOS 和 FreeBSD 上可用。Windows 上只能用一个 worker。端口为 0 时，第一个监听器选取一个空闲端口，其余监听器绑定同一端口。
 
@@ -102,6 +104,7 @@ public:
 | 在已经运行 PACE context 的线程上调用 `run` 或 `run_workers` | `std::logic_error` |
 | `run_workers(0, …)` | `std::invalid_argument` |
 | 在没有 `SO_REUSEPORT` 的平台上以多个 worker 调用 `run_workers` | `std::system_error`，错误码 `std::errc::operation_not_supported` |
+| `server_options` 中有不为正的超时 | `run` 或 `serve` task 抛出 `std::invalid_argument` |
 
 单个请求和连接的错误由服务器处理，不会离开 `run`；见[服务器页面](server.zh.md#错误)。
 
@@ -113,7 +116,7 @@ public:
 
 ## 生命周期与所有权
 
-app 拥有它的路由器。`serve`、`run` 和 `handler` 持有它的副本而不借用 app，因此在 `serve` task 仍在运行时可以销毁 app。`serve(listener, …)` 借用监听器，监听器必须比 task 活得更久。处理器的捕获与持有它们的路由同生命周期。
+app 拥有它的路由器。`serve`、`run` 和 `routes` 持有它的副本而不借用 app，因此在 `serve` task 仍在运行时可以销毁 app。`serve(listener, …)` 借用监听器，监听器必须比 task 活得更久。处理器的捕获与持有它们的路由同生命周期。
 
 ## 限制与默认值
 
@@ -121,7 +124,7 @@ app 拥有它的路由器。`serve`、`run` 和 `handler` 持有它的副本而�
 |:--|:--|
 | `run` 的端口 | 8080 |
 | `run(port)` 的地址 | `127.0.0.1` |
-| `limits` | 见 [HTTP/1 页面](README.zh.md#限制与默认值) |
+| `server_options` | 见[服务器页面](server.zh.md#限制与默认值) |
 | 监听队列（backlog） | 1024 |
 | worker 监听器 | 每个 context 一个，`workers > 1` 时使用 `SO_REUSEPORT` |
 | `gateway::static_files_options`、`gateway::reverse_proxy_options` | 见[网关默认值](../gateway/README.zh.md#限制与默认值) |

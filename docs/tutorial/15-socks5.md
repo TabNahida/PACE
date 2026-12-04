@@ -63,6 +63,7 @@ in the chain would select another proxy reached through the first.
 
 ```cpp
 #include <pace/http1.hpp>
+#include <pace/proxy.hpp>
 
 int main()
 {

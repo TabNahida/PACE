@@ -177,5 +177,6 @@ an HTTPS record that offers `h3` can select QUIC on the first request as well.
 
 QUIC gets a head start of 250 ms by default. If UDP packets are dropped, the client starts TCP/TLS
 and uses the first completed handshake. Inspect `response.version` to see which protocol served the request.
-Use `pool_options::http3_race_delay` to change the head start or `auto_upgrade_http3 = false` to disable discovery.
+Use `pool_options::http3_race_delay` to change the head start, or set `pool_options::upgrades` to
+`http::upgrade_policy::http2` (or `none`) to disable discovery.
 [Client reference](../reference/http/clients.md#http3-discovery-and-fallback)

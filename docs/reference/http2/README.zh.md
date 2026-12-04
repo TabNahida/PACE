@@ -1,4 +1,4 @@
-<!-- source-hash: d00df9756067 -->
+<!-- source-hash: 31da8f210d72 -->
 # HTTP/2
 
 [English](README.md) · [参考](../README.zh.md)
@@ -65,11 +65,15 @@ int main()
 
 ### `connection` 和 `request_stream`
 
-把已连接的 TCP 流或已经协商出 `h2` 的 TLS 流交给 `http2::connection(transport, authority, bounds)`。
-authority 包含主机和可选端口。所有操作都在传输层所属的 `io_context` 上运行。
+把已连接的 TCP 流或已经协商出 `h2` 的 TLS 流交给 `http2::connection(transport, authority, bounds)`；
+未协商出 `h2` 的 TLS 流会抛出 `std::invalid_argument`。要在 CONNECT 隧道等其他字节流上运行 HTTP/2，
+把独立持有的 `http::tunnel` 交给 `http2::connection(tunnel, authority, scheme, bounds)`。隧道承载已协商出 `h2`
+的 TLS 会话时传入 `http::scheme::https`，否则传入 `http::scheme::http`；该值即请求的 `:scheme`。
+authority 包含主机和可选端口。所有操作都在传输层所属的 `io_context` 上运行，连接只能在空闲时移动。
 
 用 `co_await connection.request(request)` 取回完整响应。多个协程可以在同一连接上发起独立的流。
-请求等待可用的流名额，取消请求时只重置该流。连接不会重发请求。`close_gracefully()` 停止接受新请求，
+请求等待可用的流名额，取消请求时只重置该流。连接不会重发请求。超出 `max_requests_per_connection` 的请求
+抛出 `std::logic_error`。`close_gracefully()` 停止接受新请求，
 等待现有流结束、缓冲的响应 DATA 被读完后发送 GOAWAY。可传入超时时长，控制发出本地关闭后等待传输层对端的时间，
 默认 100 ms，零表示仅发出本地关闭。`close()` 会取消未完成的请求并关闭连接，收到对端 GOAWAY 后仍可调用。
 GOAWAY 使尚未发送 HEADERS 的请求失败，已接受的流可以完成。
@@ -77,59 +81,90 @@ GOAWAY 使尚未发送 HEADERS 的请求失败，已接受的流可以完成。
 收到对端的正常 GOAWAY 且所有流都已结束后，
 传输层关闭期间的 TCP 复位视为关闭完成。
 
-需要流式交换时，将 `request_stream` 作为第二个参数传入。
+需要流式交换时，将 `http::request_stream` 作为第二个参数传入。该类型与 HTTP/3 共用：
 
 ```cpp
-struct request_stream
+struct request_stream // in namespace pace::http
 {
     std::function<task<std::string>()> upload;
-    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    streamed_response_handler receive; // task<void>(const response&, body_reader&)
     std::optional<std::size_t> content_length;
-    std::function<http::header_map()> trailers{};
+    std::function<header_map()> trailers{};
+    response_head_handler informational{}; // task<void>(const response&)
 };
 ```
 
 将请求头放入 `http::request`，并将 `request.body` 留空。可选的上传回调返回独立持有的正文分块，
-并用空字符串表示结束。可通过 `content_length` 设置上传长度。接收回调拿到最终响应头，通过
+并用空字符串表示结束。可通过 `content_length` 设置上传长度；上传在达到该长度前结束时抛出 `std::invalid_argument`。接收回调拿到最终响应头，通过
 `http::body_reader` 读取正文分块。回调可在上传完成前运行。返回结果持有最终响应头和尾部字段，
 正文为空。接收回调返回后，库会读完剩余的响应正文。
 
 可设置 `request_stream::trailers` 回调，在上传结束后返回要发送的尾字段。
 用 `request_stream::informational` 在最终响应头之前按顺序接收信息性响应头。缓冲式交换也可以单独设置这个回调。
-服务端流式处理器可用 `body_writer::inform()` 发送最多八个信息性响应头。用 `limits::max_request_body_bytes`
-单独覆盖客户端的缓冲上传上限。
-字段规则及大小限制与缓冲模式相同。
+服务端流式处理器可用 `body_writer::inform()` 发送最多八个信息性响应头。尾字段回调的字段规则及大小限制与缓冲模式
+相同。`max_body_bytes` 只限制接收的正文，因此不限制客户端上传。
+
+### `client_options` 和 `server_options`
+
+```cpp
+struct client_options
+{
+    const proxy::chain* proxy = nullptr;
+};
+
+struct server_options
+{
+    limits bounds{};
+    std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
+    std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+};
+```
+
+`client_options` 是每个 URL 调用的最后一个参数。`proxy` 让连接经由代理链建立，为空时直接连接。代理链是借用的，
+必须比调用活得更久。构建未包含代理模块时，设置 `proxy` 会抛出 `std::errc::not_supported` 的 `std::system_error`。
+见[代理连接](#代理连接)。
+
+每个 `serve` 和 `serve_connection` 的最后一个参数都是 `server_options`：
+
+- `bounds`：每条连接的接收上限。
+- `idle_timeout`：连接持续这么久没有打开的流后，发送 GOAWAY 平稳关闭。
+- `request_timeout`：流打开这么久后请求仍未完整到达时，重置该请求流。CONNECT 请求收到请求头即算完整。
+  流式处理器的 `body_reader` 随后以 `http::protocol_error` 失败。
+
+超时为空表示不限制。设置的超时必须大于零，否则调用抛出 `std::invalid_argument`。
 
 ### 上限
 
 | 设置 | 默认值 | 作用范围 |
 |:--|--:|:--|
-| `max_header_bytes` | 16 KiB | 单流的初始头部、信息性头部和尾部字段，按名称和值的长度之和加每字段 32 字节计算 |
-| `max_header_fields` | 100 | 单流字段数 |
-| `max_body_bytes` | 1 MiB | 单流单方向的缓冲正文。0 只允许空正文。 |
-| `max_streamed_body_bytes` | 未设置 | 流式正文在每个方向的可选总上限 |
-| `initial_stream_receive_window` | 1 MiB | 每条流的初始 DATA 接收额度，通过 SETTINGS 通告 |
-| `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
+| `max_header_bytes` | 16 KiB | 单流收到的请求头或最终响应头、信息性头部和尾部字段，按名称和值的长度之和加每字段 32 字节计算 |
+| `max_header_fields` | 100 | 单流收到的字段数，计数方式相同 |
+| `max_trailer_bytes` | 8 KiB | 单流收到的尾字段字节数，计算方式同 `max_header_bytes`，并同时计入该上限 |
+| `max_trailer_fields` | 32 | 单流收到的尾字段数，同时计入 `max_header_fields` |
+| `max_body_bytes` | 1 MiB | 单流接收的缓冲正文字节数。0 只允许空正文。 |
+| `max_streamed_body_bytes` | 未设置 | 每个流式正文可选的接收总字节上限 |
 | `max_buffered_body_bytes` | 8 MiB | 单条服务端连接接收缓冲请求正文的总预算，实际值至少为 `max_body_bytes` |
-| `max_trailer_bytes`、`max_trailer_fields` | 无单独限制 | 在总体字段预算内对接收尾字段的额外限制 |
-| `max_informational_responses` | 无单独限制 | 一条流在最终响应之前收到的信息性响应数 |
-| `max_queued_control_frames` | 1,024 | 待发的控制帧 |
-| `max_queued_output_bytes` | 256 KiB | 原生引擎在传输层批量写出之前的排队字节数 |
-| `max_concurrent_streams` | 100 | 同时打开的流数 |
-| `max_requests_per_connection` | 1,000 | 连接生命周期内接受的请求数 |
+| `max_concurrent_streams` | 100 | 同时打开的流数，也是客户端批量请求的最大数量 |
+| `max_requests_per_connection` | 1,000 | 连接生命周期内的请求数 |
 | `max_concurrent_handlers` | 100 | 每条服务端连接的 handler 任务数，同时受 `max_concurrent_streams` 限制 |
+| `max_informational_responses` | 8 | 一条流在最终响应之前收到的信息性（1xx）响应数 |
 | `max_header_block_bytes` | 64 KiB | 一段入站字段块的压缩字节数 |
 | `max_header_block_frames` | 16 | 一段入站字段块中的 HEADERS 和 CONTINUATION 帧数 |
 | `max_decoded_header_bytes` | 16 KiB | 一段字段块解码后的名称和值的总字节数 |
-| `max_dynamic_table_bytes` | 4 KiB | HPACK 动态表容量。0 禁用动态表。 |
+| `max_dynamic_table_bytes` | 4 KiB | 对端可使用的 HPACK 动态表存储。0 禁用动态表。 |
+| `initial_stream_receive_window` | 1 MiB | 每条流的初始 DATA 接收额度，通过 SETTINGS 通告 |
+| `connection_receive_window` | 8 MiB | 所有流共享的 DATA 接收额度，启动时通过 WINDOW_UPDATE 提高 |
 | `max_resets_per_window` | 100 | 收到的 RST_STREAM，以及因对端错误或请求被拒而发送的重置帧 |
 | `max_settings_per_window` | 32 | 接收的 SETTINGS 帧数，包括确认帧 |
 | `max_pings_per_window` | 32 | 接收的 PING 帧数，包括确认帧 |
 | `max_empty_frames_per_window` | 100 | 空的非终止 DATA 帧和未知类型的空帧 |
-| `abuse_window` | 1 秒 | 帧计数的时间窗口 |
+| `abuse_window` | 1 秒 | 以上四项频率上限的时间窗口 |
 | `settings_ack_timeout` | 10 秒 | 等待对端确认本端 SETTINGS 的时限 |
+| `max_queued_control_frames` | 1,024 | 对端可让连接排队的控制应答（PING 和 SETTINGS 确认）数 |
+| `max_queued_output_bytes` | 256 KiB | 对端不读取时可让连接排队的序列化输出字节数 |
 
-流和 handler 的并发上限必须在 1–10,000 之间。头部、请求、字段块上限以及时间间隔必须大于零。
+所有上限都约束连接接收的内容。流和 handler 的并发上限必须在 1–10,000 之间。头部、请求、字段块上限以及时间间隔
+必须大于零，否则接收这些上限的调用抛出 `std::invalid_argument`。
 帧频率上限为零时不允许接收该类帧。连接检测到滥用时发送带 `ENHANCE_YOUR_CALM` 的 GOAWAY，
 未收到 SETTINGS 确认时发送 `SETTINGS_TIMEOUT`。动态表和解码大小的上限共同限制 HPACK 内存占用。
 两个后端都以禁止索引的字面量形式编码 Authorization、Proxy-Authorization、Cookie、Set-Cookie 和
@@ -138,7 +173,7 @@ struct request_stream
 接收窗口必须能用 31 位表示。连接窗口最小为 65,535 字节。应用读取或流丢弃 DATA 后才返还流式正文的
 接收额度。
 
-客户端在每条连接上最多可打开 `max_concurrent_streams` 条流，同时受对端的流数限制。每个缓冲响应的正文上限为
+客户端在每条连接上最多可打开 `max_concurrent_streams` 条流，同时受对端的流数限制。收到的每个缓冲响应的正文上限为
 `max_body_bytes`。HTTP/1 的一次性 URL 调用协商为 HTTP/2 时会沿用配置的 `max_body_bytes`。
 
 服务端连接接收缓冲请求正文的实际总预算取 `max_body_bytes` 和 `max_buffered_body_bytes` 中的较大值。
@@ -156,10 +191,12 @@ struct request_stream
 `http::request` 和 `http::response` 由 HTTP/1.1、HTTP/2 和 HTTP/3 共用。在 HTTP/2 上：
 
 - 收到的消息 `version` 为 `"HTTP/2"`。头部名称以小写发送。
+- `request.early_data` 始终为 false：HTTP/2 服务端不接受 TLS 早期数据。
 - `authority` 参数（或 URL）提供 `:authority`；请求的 `target` 提供 `:path`。target 以 `/` 开头；只有
   `OPTIONS` 可以使用 `*`。扩展 CONNECT 通过 `request.connect_protocol` 提供 `:protocol`。
-- `headers` 中的 `Content-Length` 和 `Host` 字段会被生成的帧信息和 authority 取代。请求的 `Content-Type` 头部
-  会保留；响应的 Content-Type 取自 `response.content_type`。
+- `headers` 中的 `Content-Length` 和 `Host` 字段会被生成的帧信息和 authority 取代。请求的 `Content-Type` 放在
+  `headers` 中。响应的 Content-Type 只来自 `response.content_type`：收到的响应把它放在这里而不是 `headers` 中；
+  服务端拒绝 `headers` 含 Content-Type 的响应（该流得到 500）。服务端不为 204 响应发送 Content-Type。
 - 连接级字段（`Connection`、`Keep-Alive`、`Proxy-Connection`、`Transfer-Encoding`、`Upgrade`）以及值不是
   `trailers` 的 `TE` 会被拒绝。
 - `request.keep_alive`、`request.chunked`、`response.close`、`response.chunked` 以及发出消息的 `version` 都被忽略：
@@ -197,54 +234,64 @@ task<http::response> async_get(Transport transport, std::string authority, std::
 ### 服务端
 
 ```cpp
-task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds = {});
-task<void> serve_connection(tls::stream transport, http::handler handle, limits bounds = {});
+task<void> serve_connection(tcp::stream transport, http::handler handle, server_options options = {});
+task<void> serve_connection(tls::stream transport, http::handler handle, server_options options = {});
 ```
 
-服务一条连接，直到对端结束或连接失败。调用接管 `transport`。TLS 形式要求握手已完成并协商出 `h2`。错误和取消
-传播给调用方。
+服务一条连接。调用接管 `transport`。TLS 形式要求握手已完成并协商出 `h2`，否则抛出 `std::invalid_argument`。
+handler 抛出的异常在其所在流上变为 500 响应。对端结束连接时，或空闲超过 `idle_timeout` 的连接在 GOAWAY 后关闭时，
+调用返回。传输错误、对端协议错误和取消会传播给调用方。
 
 ```cpp
-task<void> serve(tcp::listener& listener, http::handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, http::handler handle, server_options options = {});
 task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle,
-                 limits bounds = {});
+                 server_options options = {});
 ```
 
 接受连接并逐一服务，直到 `listener` 被关闭或调用被取消；随后取消并等待所有已接受的连接结束，再正常返回。失败的
 连接（TLS 形式中还包括失败的握手）只结束它自己。TLS 形式用 `configuration` 完成每次握手，该配置必须带有证书和
 ALPN `{"h2"}`。
 
-`http::handler` 是 `std::function<task<http::response>(http::request)>`；用路由器构造 handler 见
-[路由](../http/router.zh.md)。
+`http::handler` 持有缓冲式可调用对象、流式可调用对象或路由器；见[路由](../http/router.zh.md)。
 
 ### URL 客户端
 
 ```cpp
-task<http::response> async_fetch(io_context&, std::string url, http::request, limits bounds = {});
-task<http::response> async_get(io_context& io, std::string url, limits bounds = {});
+task<http::response> async_fetch(io_context& io, std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(io_context& io, std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(io_context& io, std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-task<http::response> async_fetch(std::string url, http::request request, limits bounds = {});
-task<http::response> async_get(std::string url, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+task<http::response> async_fetch(std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
-http::response get(std::string url, blocking_options wait = {}, limits bounds = {});
-http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
-                    blocking_options wait = {}, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+[[nodiscard]] http::response fetch(std::string url, http::request outgoing, blocking_options wait = {},
+                                   limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(std::string url, blocking_options wait = {}, limits bounds = {},
+                                 client_options options = {});
+[[nodiscard]] http::response post(std::string url, std::string body,
+                                  std::string content_type = "application/octet-stream", blocking_options wait = {},
+                                  limits bounds = {}, client_options options = {});
 
 // With tls = true: the caller's TLS configuration, for https:// only.
-task<http::response> async_fetch(io_context&, const tls::config&, std::string url, http::request,
-                                 limits bounds = {});
-task<http::response> async_get(io_context& io, const tls::config& trust, std::string url, limits bounds = {});
-http::response fetch(const tls::config& trust, std::string url, http::request request,
-                     blocking_options wait = {}, limits bounds = {});
-http::response get(const tls::config& trust, std::string url, blocking_options wait = {}, limits bounds = {});
+task<http::response> async_fetch(io_context& io, const tls::config& configuration, std::string url,
+                                 http::request outgoing, limits bounds = {}, client_options options = {});
+task<http::response> async_get(io_context& io, const tls::config& configuration, std::string url,
+                               limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response fetch(const tls::config& configuration, std::string url, http::request outgoing,
+                                   blocking_options wait = {}, limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(const tls::config& configuration, std::string url, blocking_options wait = {},
+                                 limits bounds = {}, client_options options = {});
 ```
 
 每次调用打开一条连接，发送一个请求并返回其响应。`http://` URL 使用 prior knowledge；`https://` URL 使用系统信任库
 和 ALPN `h2` 的 TLS（未启用 `tls = true` 时，`https://` URL 会抛出 `std::errc::not_supported` 的
-`std::system_error`）。调用方提供的 `tls::config` 必须自行设置 ALPN `{"h2"}`，并比调用活得更久。这些调用与
+`std::system_error`）。调用方提供的 `configuration` 必须自行设置 ALPN `{"h2"}`，并比调用活得更久。`io` 必须比返回的
+task 活得更久。这些调用与
 HTTP/1、HTTP/3 的 URL 客户端共用 URL、请求和截止时间规则，见 [URL 客户端](../http/clients.zh.md)。阻塞形式在私有
 context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
 
@@ -252,15 +299,19 @@ context 上运行，在 PACE context 内调用会抛出 `std::logic_error`。
 
 | 情况 | 异常 |
 |:--|:--|
-| 无效的 `limits`、空 authority、批量为空或过大、无效请求或发出的头部、`CONNECT` | `std::invalid_argument` |
-| 发出的头部超出上限 | `std::length_error` |
-| TLS 传输未协商 ALPN `h2`、对端协议错误、流被重置或不完整、GOAWAY 拒绝了某个请求 | `std::runtime_error` |
-| 对端使用 `REFUSED_STREAM` 拒绝了尚未处理的请求 | `http::request_refused`，派生自 `http::protocol_error` |
-| 收到的头部或消息体超出上限 | `std::length_error`；连接失败 |
+| 无效的 `limits` 或 `server_options`、空 authority、批量为空或过大、无效请求或发出的头部、批量中的 `CONNECT` | `std::invalid_argument` |
+| 发出的头部超出 `max_header_bytes` 或 `max_header_fields`、上传短于其 `content_length`、`headers` 含 Content-Type 的响应 | `std::invalid_argument` |
+| TLS 传输未协商 ALPN `h2` | `std::invalid_argument` |
+| 对端使用 `REFUSED_STREAM` 拒绝了尚未处理的请求，或 GOAWAY 使连接在请求发出前退役 | `http::request_refused`，派生自 `http::protocol_error` |
+| 对端协议错误、流被重置或不完整、收到的头部、尾字段或缓冲正文超出上限 | `http::protocol_error` |
+| 收到的流式正文超出 `max_streamed_body_bytes` | `http::protocol_error`，`std::errc::message_size` |
 | 服务端：请求在输入结束时被截断，或之后响应输出被阻塞 | `http::protocol_error` |
-| 从其他 context 调用 | `std::logic_error` |
+| 在 `connection` 上超出 `max_requests_per_connection` 的请求、从其他 context 调用 | `std::logic_error` |
 | 取消，或 context 已停止 | `std::system_error`，`std::errc::operation_canceled` |
 | 套接字和 TLS 错误 | 传输层抛出的 `std::system_error` |
+
+`http::protocol_error` 派生自 `std::system_error`。其错误码等于 `std::errc::protocol_error`，对端超出上限时等于
+`std::errc::message_size`。应先于 `std::system_error` 捕获它。
 
 handler 抛出异常时，该流得到 `500 Internal Server Error` 响应，连接继续工作。handler 被取消不会转换成响应。
 `serve()` 隔离各个已接受的连接，因此这些错误不会到达其调用方；`serve_connection()` 和 `async_exchange()` 会传播它们。
@@ -338,7 +389,7 @@ HTTP/2 流式应答可以在交换末尾发送确定的 trailer。例如，写�
 
 ## 代理连接
 
-在 URL 客户端的 limits 中设置 `.proxy = &chain` 即可通过 TCP 隧道使用 HTTP/2。HTTPS 请求在隧道内验证源站。 [代理选项](../proxy/README.zh.md)
+在 URL 调用中把 `client_options::proxy` 设为 `&chain`，即可通过 TCP 隧道使用 HTTP/2。HTTPS 请求在隧道内验证源站。 [代理选项](../proxy/README.zh.md)
 
 ## 数据报隧道
 

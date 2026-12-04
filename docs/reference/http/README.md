@@ -4,8 +4,9 @@
 
 ## Overview
 
-The protocol-independent part of HTTP: the request and response types, the handler type and the router that
-HTTP/1, HTTP/2 and HTTP/3 all use, so one handler serves every protocol version.
+The protocol-independent part of HTTP: the request and response types, the handler type, the streaming body
+endpoints, tunnels and the router that HTTP/1, HTTP/2 and HTTP/3 all use, so one handler serves every protocol
+version.
 
 | Header | Package config |
 |:--|:--|
@@ -26,8 +27,8 @@ Pages of this module:
 
 | Page | Contents |
 |:--|:--|
-| This page | `header_field`, `request`, `response`, `text`/`html`/`json`, `protocol_error`, `handler` |
-| [Routing](router.md) | `make_handler`, `router`: handler adapters and exact routing |
+| This page | Messages (`request`, `response`, `header_map`, `connection_info`, `scheme`), `text`/`html`/`json`, `protocol_error`, `handler`, `body_reader`/`body_writer`, `request_stream`, `tunnel`, `datagram_tunnel` |
+| [Routing](router.md) | `make_handler`, `router`: handler adaptation and exact routing |
 | [URL clients](clients.md) | The unified client: `client`, `pool_options` and the URL calls `http::get`/`post`/`fetch` and `async_get`/`async_post`/`async_fetch` (`<pace/http_client.hpp>`) |
 
 ## Synopsis
@@ -68,10 +69,69 @@ and honor it when sending. Copy the entire field to retain the flag when forward
 
 ### `header_map`
 
-Headers and trailers preserve insertion order and store the first field inline. Append fields with
-`push_back({name, value})`. Use `find(name)` for a case-insensitive pointer to the first field, or `end()` on
-a miss. Common names such as `header_names::set_cookie` are available as constants. Iterate the map to read
-every occurrence of a repeated field.
+```cpp
+class header_map
+{
+public:
+    header_map() = default;
+    header_map(std::initializer_list<header_field> fields);
+
+    std::size_t size() const noexcept;
+    bool empty() const noexcept;
+    header_field* begin() noexcept;              // and const overloads
+    header_field* end() noexcept;
+    header_field& operator[](std::size_t index) noexcept;
+    header_field& front() noexcept;
+    header_field& back() noexcept;
+
+    void clear() noexcept;
+    void reserve(std::size_t capacity);
+    void push_back(header_field field);
+    template <class Predicate>
+    void erase_if(Predicate predicate);
+
+    const header_field* find(std::string_view name) const noexcept;
+    const header_field* find(header_names::folded_name name) const noexcept;
+    std::string_view get(std::string_view name) const noexcept;
+};
+```
+
+Headers and trailers preserve insertion order in one contiguous range and store the first field inline. Append
+fields with `push_back({name, value})` and remove them with `erase_if(predicate)`. `find(name)` returns a pointer
+to the first field whose name equals `name` ignoring ASCII case, or `end()` on a miss; the `header_names`
+constants, such as `header_names::set_cookie`, are already folded to lowercase and compare faster. `get(name)`
+borrows the first value, or returns an empty view for a missing field. Iterate the map to read every occurrence of
+a repeated field. `operator[]`, `front()` and `back()` do not check their bounds.
+
+### `connection_info`
+
+```cpp
+struct connection_info
+{
+    bool secure = false;
+    std::uint16_t authority_default_port = 0;
+    std::string server_name{};
+    std::optional<tcp::endpoint> peer{}, local{};
+    std::shared_ptr<const proxy_protocol::header> proxy_header{};
+};
+```
+
+Transport metadata that a server shares between the requests of one connection, through
+`request::connection`. `secure` is true over TLS and QUIC. `server_name` is the TLS SNI name, or empty.
+`peer` and `local` are the socket endpoints when the transport has them. `proxy_header` is the
+[PROXY protocol](../net/tcp.md#proxy-protocol) header received from a trusted load balancer, or null.
+`authority_default_port` is nonzero only when the request names an explicit scheme (an HTTP/1 absolute-form
+target, or the HTTP/2 and HTTP/3 `:scheme`) that differs from the transport's; it is that scheme's default port,
+which virtual-host routing uses for an authority without a port.
+
+### `scheme`
+
+```cpp
+enum class scheme { http, https };
+```
+
+The URI scheme a connection serves: `http`, or `https` over TLS. `http2::connection` takes one when it runs over
+an `http::tunnel`, to set the `:scheme` of its requests.
 
 ### `request`
 
@@ -86,9 +146,11 @@ struct request
     bool keep_alive = true;
     header_map trailers{};
     bool chunked = false;
+    bool early_data = false;
+    std::string connect_protocol{};
+    std::shared_ptr<const connection_info> connection{};
 
     [[nodiscard]] std::string_view header(std::string_view name) const noexcept;
-    std::string connect_protocol{};
 };
 ```
 
@@ -97,12 +159,14 @@ struct request
 | `method` | Method token as sent, case-sensitive (`GET`, `POST`, …) |
 | `target` | Request target in origin form, path plus optional query (`/a/b?x=1`). Never URL-decoded |
 | `version` | `HTTP/1.0` or `HTTP/1.1` on HTTP/1, `HTTP/2` or `HTTP/3` on received HTTP/2 and HTTP/3 requests. An HTTP/1 client treats an empty version as `HTTP/1.1` |
-| `headers` | Header fields other than the ones the protocol manages. On a received HTTP/2 or HTTP/3 request the `:authority` pseudo-header appears as a `host` field |
+| `headers` | Header fields other than the ones the protocol manages. On a received HTTP/2 or HTTP/3 request the `:authority` pseudo-header appears as a `host` field. A request's `Content-Type` is an ordinary field here |
 | `body` | The complete body, already de-framed (no chunk boundaries); may hold binary bytes |
 | `keep_alive` | HTTP/1 only: whether the connection stays open after this exchange |
 | `trailers` | Trailer fields, kept separate from `headers` |
 | `chunked` | HTTP/1 only: the body was, or is to be, sent with chunked transfer coding |
-| `connect_protocol` | Protocol token for HTTP/2 extended CONNECT. Ordinary requests leave it empty. |
+| `early_data` | Some bytes of this received request arrived as TLS early data (0-RTT), which an attacker can replay; servers answer 425 to unsafe methods. Set by the HTTP/1 and HTTP/3 servers. Always `false` on HTTP/2, whose servers do not accept early data |
+| `connect_protocol` | Protocol token of an HTTP/2 or HTTP/3 extended CONNECT (`websocket`, `connect-udp`, …). Ordinary requests leave it empty |
+| `connection` | The [`connection_info`](#connection_info) of the connection the request arrived on, when the server supplies it; null on requests a client builds |
 
 `header(name)` returns the value of the first field in `headers` whose name equals `name` ignoring ASCII case,
 or an empty view when there is none, so a missing field and an empty one look the same. The view points into
@@ -118,7 +182,7 @@ struct response
     std::string content_type = "text/plain; charset=utf-8";
     header_map headers{};
     bool close = false;
-    std::string version = "HTTP/1.1";
+    std::string version{};
     header_map trailers{};
     bool chunked = false;
     std::optional<std::uint64_t> representation_length{};
@@ -131,45 +195,302 @@ struct response
 |:--|:--|
 | `status` | Status code. A server response must be in `[200, 599]` |
 | `body` | The complete body |
-| `content_type` | Sent as the `Content-Type` field; an empty string sends none. On a received response it holds the peer's `Content-Type` value, or is empty. Set the content type here, never through `headers` |
-| `headers` | Other header fields. Framing fields (`Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer`) are generated by the protocol and must not be added |
+| `content_type` | The only source of a response's `Content-Type`; see below |
+| `headers` | Other header fields. Framing fields (`Content-Length`, `Transfer-Encoding`, `Connection`, `Trailer`) and `Content-Type` are managed by the protocol and must not be added |
 | `close` | HTTP/1 only. On a server response, `true` closes the connection after it. On a received response, `true` means the connection cannot be reused |
-| `version` | On a received response, the peer's version (`HTTP/1.0`, `HTTP/1.1`, `HTTP/2`, `HTTP/3`). Ignored on a server response: the HTTP/1 server always writes an `HTTP/1.1` status line |
+| `version` | On a received response, the peer's version (`HTTP/1.0`, `HTTP/1.1`, `HTTP/2`, `HTTP/3`). Empty by default, meaning "not received". Ignored on a server response: the HTTP/1 server always writes an `HTTP/1.1` status line |
 | `trailers` | Trailer fields. HTTP/1 sends them only with `chunked = true` |
 | `chunked` | HTTP/1 only: send the body with chunked transfer coding; on a received response, whether it arrived chunked |
-| `representation_length` | HTTP/1 only, for a reply to `HEAD`: the `Content-Length` to announce when `body` is empty. Used by the reverse proxy; ignored for responses that carry a body |
+| `representation_length` | For a reply to `HEAD` or a 304 response: the `Content-Length` of the selected representation to announce while `body` is empty. Used by the reverse proxy; ignored for responses that carry a body |
 
 `header(name)` behaves as on `request`.
+
+**Content-Type.** `content_type` is sent as the `Content-Type` field; an empty string sends none, and no server
+sends one on a 204 response. Every client delivers a received `Content-Type` in `content_type` (empty when the
+peer sent none) and never in `headers`. Every server rejects a response whose `headers` contain `Content-Type`:
+the handler's response fails with `std::invalid_argument` and the client gets a 500. The default suits `text`;
+`html` and `json` set their own.
 
 Fields marked "HTTP/1 only" are ignored by HTTP/2 and HTTP/3, which have no connection-level framing per message.
 The rules each protocol applies when it writes and reads these fields are on its own page.
 
-### `protocol_error`
+### `response_head_handler` and `streamed_response_handler`
 
 ```cpp
-class protocol_error : public std::runtime_error
+using response_head_handler = std::function<task<void>(const response&)>;
+using streamed_response_handler = std::function<task<void>(const response&, body_reader&)>;
+```
+
+Client callbacks. A `response_head_handler` receives one informational (1xx) response head before the final
+response. A `streamed_response_handler` receives the final response head, whose `body` is empty, and reads the
+body from the `body_reader` before it returns.
+
+### `protocol_error` and `request_refused`
+
+```cpp
+class protocol_error : public std::system_error
 {
 public:
     explicit protocol_error(const std::string& message);
+    protocol_error(std::errc code, const std::string& message);
+};
+
+class request_refused : public protocol_error
+{
+public:
+    using protocol_error::protocol_error;
 };
 ```
 
-Thrown by a client when the peer's response is malformed, truncated or larger than the configured limits. The
-connection is closed when it is thrown. Transport failures, including cancellation, are `std::system_error`
-instead.
+`protocol_error` reports a peer that violated HTTP or failed a request: a malformed, truncated or refused message,
+or one over a configured limit. Clients throw it, and so do the body readers of streaming handlers. Its code
+compares equal to `std::errc::protocol_error`, or to `std::errc::message_size` when the peer exceeded a size or
+count limit. A stream failure may leave its multiplexed connection usable: on HTTP/2 and HTTP/3 it usually ends
+only that request. Transport failures, including cancellation, are plain `std::system_error`, so catch
+`protocol_error` before `std::system_error`. `what()` carries the `std::system_error` suffix (such as
+`": Protocol error"`), so compare messages with `starts_with` or `find`, not equality.
+
+`request_refused` means the peer refused a request it did not process (an HTTP/2 `REFUSED_STREAM`, an HTTP/3
+`H3_REQUEST_REJECTED`, or a stream beyond a GOAWAY), or that the connection was retired before the request was
+submitted. The caller may replay the request.
 
 ### `handler`
 
 ```cpp
-using handler = std::function<task<response>(request)>;
+class handler
+{
+public:
+    handler() noexcept = default;
+    template <class Function>
+    handler(Function&& function);
+
+    task<response> operator()(request incoming) const;
+    explicit operator bool() const noexcept;
+};
 ```
 
-The server-side handler of HTTP/1, HTTP/2 and HTTP/3. It receives the complete request by value and returns a
-task that produces the complete response. Write one directly as a coroutine taking `request`, or let
-[`make_handler` or `router`](router.md) adapt a lambda that returns `response` or `task<response>`. The HTTP/1
-server also accepts a `server_handler` that can stream its response; see [HTTP/1 server](../http1/server.md).
+The server handler of HTTP/1, HTTP/2 and HTTP/3. The converting constructor accepts:
 
-The shared router also accepts a streaming handler that receives a request head, a `body_reader` and a `body_writer`. [Streaming routes](router.md)
+- a callable taking `request` (or nothing) and returning `response` or `task<response>`, a buffered handler that
+  receives the complete request and returns the complete response;
+- a streaming callable `task<void>(request, body_reader&, body_writer&)`, which a server runs right after decoding
+  the request head; the head's `body` is empty;
+- a [`router`](router.md), whose streaming routes stay streaming;
+- a service with a `const` member `as_handler()` returning `handler`, such as
+  [`gateway::reverse_proxy`](../gateway/README.md#reverse_proxy); that member is called.
+
+Any other type fails to compile. [`make_handler(f)`](router.md#make_handler) is the same as `handler(f)`.
+
+`operator()` runs the handler on a complete request; exceptions are stored in the returned task. Calling a
+streaming handler this way runs it on the buffered body and collects its response. A default-constructed handler
+is empty: `operator bool` is false and calling it fails the returned task with `std::logic_error`.
+
+Copies of a handler share one callable, and with it any state the callable holds. Servers copy their handler into
+every connection; a started invocation keeps the callable alive even if every handler copy is destroyed. A server
+finds streaming routes through the handler itself, so a router passed directly, or inside a handler, keeps its
+streaming routes. A lambda that wraps another handler (for logging, say) is a buffered handler: requests and
+responses through it are buffered, even when the wrapped handler streams.
+
+### `body_reader`
+
+```cpp
+class body_reader
+{
+public:
+    body_reader(const body_reader&) = delete;
+    body_reader& operator=(const body_reader&) = delete;
+
+    task<std::string> read();
+    const header_map& trailers() const noexcept;
+    void abandon();
+    std::optional<std::size_t> buffered_limit() const noexcept;
+};
+```
+
+The request body of a streaming handler, or the response body of a `request_stream`. Only the library constructs
+one; the handler receives it by reference, and it is valid until the handler (or the receive callback) returns.
+One `read()` may be pending at a time.
+
+- `read()` returns the next owned, nonempty chunk, or an empty string at the end of the body. A peer failure or a
+  body over a limit throws `http::protocol_error` (`message_size` for a limit); transport failures throw
+  `std::system_error`.
+- `trailers()` holds the trailer fields; it is complete once `read()` has returned the end of the body.
+- `abandon()`: after cancelling and joining a `read()`, lets the server finish the response and discard the unread
+  request body. HTTP/1 then closes the connection if input remains; other transports may ignore it.
+- `buffered_limit()` is the server's limit for a handler that collects the whole body, or empty when none applies.
+
+### `body_writer`
+
+```cpp
+class body_writer
+{
+public:
+    body_writer(const body_writer&) = delete;
+    body_writer& operator=(const body_writer&) = delete;
+
+    task<void> inform(response head) const;
+    task<void> start(response head, std::optional<std::size_t> length = {}) const;
+    task<void> write(std::string_view bytes) const;
+    task<tunnel> accept_tunnel(response head = {}) const;
+    task<datagram_tunnel> accept_datagrams(response head = {}) const;
+    task<tunnel> takeover() const;
+    task<void> finish(header_map trailers = {}) const;
+};
+```
+
+The response of a streaming handler. Only the library constructs one; it is valid until the handler returns.
+The server completes the message when the handler returns. A call the server cannot honour fails the returned
+task with `std::logic_error`; in particular, a streaming handler called through `handler::operator()` cannot
+`inform`, `accept_tunnel`, `accept_datagrams`, `takeover` or `finish`.
+
+- `inform(head)` sends a bodyless 1xx head, such as 103 Early Hints, before the final response. Each exchange
+  permits up to eight. Use `accept_tunnel` for 101.
+- `start(head, length)` sends the final response head once. The head's `body` and `trailers` must be empty.
+  `length` declares the body size; empty streams it (chunked on HTTP/1.1, close-delimited on HTTP/1.0).
+- `write(bytes)` sends the next piece of the body; `bytes` must stay valid until the task completes.
+- `accept_tunnel(head)` accepts a CONNECT with a 2xx response, or an HTTP/1 Upgrade with a 101 response, and
+  returns the [`tunnel`](#tunnel). Call it before starting a response; on HTTP/1, finish reading any framed
+  request body first.
+- `accept_datagrams(head)` accepts an extended CONNECT or Upgrade that carries HTTP Datagrams, advertises the
+  Capsule Protocol and returns a [`datagram_tunnel`](#datagram_tunnel).
+- `takeover()` claims an HTTP/1 connection right after its request head; bytes the server already buffered become
+  the tunnel's first input.
+- `finish(trailers)` ends a streamed response with trailers after its last data. HTTP/1 sends trailers only on a
+  chunked response that has a body.
+
+Each endpoint supports one outstanding operation; the handler may alternate reads and writes. The
+[routing page](router.md#reading-and-writing-a-body-incrementally) describes the framing and backpressure of each
+protocol.
+
+```cpp
+#include <pace/http.hpp>
+#include <pace/runtime.hpp>
+
+#include <cctype>
+
+// Echoes the request body in upper case, one chunk at a time.
+pace::task<void> shout(pace::http::request, pace::http::body_reader& reader, pace::http::body_writer& writer)
+{
+    co_await writer.start({.status = 200, .content_type = "text/plain"});
+    for (;;)
+    {
+        auto chunk = co_await reader.read();
+        if (chunk.empty()) // The end of the body.
+        {
+            break;
+        }
+        for (auto& c : chunk)
+        {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        }
+        co_await writer.write(chunk);
+    }
+}
+
+int main()
+{
+    pace::http::handler handle = shout; // Pass it to any serve() function; here it is called directly.
+    auto reply = pace::run(handle(pace::http::request{.method = "POST", .target = "/", .body = "hello"}));
+    return reply.body == "HELLO" ? 0 : 1;
+}
+```
+
+### `request_stream`
+
+```cpp
+struct request_stream
+{
+    std::function<task<std::string>()> upload;
+    streamed_response_handler receive;
+    std::optional<std::size_t> content_length;
+    std::function<header_map()> trailers{};
+    response_head_handler informational{};
+};
+```
+
+A request whose body is uploaded and whose response is read in pieces, passed to `request()` on an
+[HTTP/2](../http2/README.md) or [HTTP/3](../http3/README.md) connection. The callbacks run on the connection's
+context, and `upload` and `receive` can run concurrently.
+
+| Member | Meaning |
+|:--|:--|
+| `upload` | Returns the next chunk of the request body; an empty chunk ends it |
+| `receive` | Receives the final response head and reads its body |
+| `content_length` | Declared length of the upload, sent as `Content-Length`; empty sends none. An upload shorter than it fails with `std::invalid_argument` |
+| `trailers` | Called once after the upload ends to obtain the request trailers |
+| `informational` | Receives informational heads in wire order, before `receive` |
+
+### `tunnel`
+
+```cpp
+class tunnel
+{
+public:
+    template <byte_stream Stream>
+    static tunnel borrow(Stream& stream);
+    template <byte_stream Stream>
+    static tunnel own(Stream stream);
+
+    tunnel(tunnel&& other) noexcept;
+    tunnel& operator=(tunnel&& other) noexcept;
+
+    io_context& context() const noexcept;
+    task<std::size_t> read_some(std::span<std::byte> bytes);
+    task<void> write_all(std::span<const std::byte> bytes);
+    task<void> shutdown_write();
+    bool is_open() const noexcept;
+    void close() noexcept;
+};
+```
+
+A full-duplex byte stream that satisfies [`pace::byte_stream`](../net/README.md#byte_stream): an accepted or
+opened CONNECT, an HTTP/1 Upgrade or a taken-over connection. One read and one write may be pending at once.
+
+- A tunnel from `accept_tunnel`, `takeover` or a connection's `open_tunnel` owns or shares what it needs.
+  `tunnel::own(stream)` takes ownership of an idle byte stream, which must support a concurrent read and write.
+- `tunnel::borrow(stream)` only refers to `stream`, which must outlive the tunnel.
+- `shutdown_write()` ends the sending direction; the other direction stays readable.
+- `close()` is abortive and idempotent: it closes the underlying stream without a graceful shutdown.
+- Move a tunnel only while it is idle. A moved-from tunnel is closed: `is_open()` is false.
+
+### `datagram_tunnel`
+
+```cpp
+class datagram_tunnel
+{
+public:
+    explicit datagram_tunnel(tunnel stream);
+    datagram_tunnel(datagram_tunnel&&) noexcept;
+    datagram_tunnel& operator=(datagram_tunnel&&) noexcept;
+
+    task<bool> send(std::span<const std::byte> bytes);
+    task<std::optional<std::vector<std::byte>>> receive();
+    std::size_t max_payload_size() const;
+    bool uses_quic_datagrams() const;
+    std::uint64_t dropped_incoming() const noexcept;
+    io_context& context() const noexcept;
+    void close() noexcept;
+};
+```
+
+An extended CONNECT or Upgrade that carries [RFC 9297](https://www.rfc-editor.org/rfc/rfc9297) HTTP Datagrams,
+over QUIC DATAGRAM frames or the Capsule Protocol. It comes from `body_writer::accept_datagrams()` or a
+connection's `open_datagrams()`; the constructor runs the Capsule Protocol over an already negotiated byte tunnel.
+One `receive()` and one `send()` may be pending at a time.
+
+HTTP Datagrams are unreliable: like UDP, a datagram can be lost on the way, and PACE drops one locally rather
+than queue it without bound.
+
+- `send(bytes)` sends one datagram; `bytes` must stay valid until the task completes. It returns `false` when the
+  datagram was dropped locally: the QUIC send queue was full or, over the Capsule Protocol, another send was still
+  writing. `true` does not mean the peer received it. A payload over `max_payload_size()` throws
+  `std::system_error` with `std::errc::message_size`, and a send after the tunnel has ended throws
+  `std::system_error` with `std::errc::connection_aborted`.
+- `receive()` returns the next datagram; an engaged empty vector is an empty datagram, and `std::nullopt` marks the
+  end of the tunnel. Up to 16 received datagrams wait for `receive()`; later ones are dropped.
+- `dropped_incoming()` counts the received datagrams dropped because 16 were already waiting.
+- `max_payload_size()` is the largest payload `send()` accepts now; it can change with the QUIC path.
+- `uses_quic_datagrams()` tells whether datagrams travel in QUIC DATAGRAM frames rather than capsules.
 
 ## Functions
 
@@ -189,20 +510,39 @@ The routing functions `make_handler` and `router` are on the [routing page](rout
 
 ## Errors
 
-The types and helpers on this page throw nothing beyond `std::bad_alloc`. `protocol_error` is the exception the
-clients use for a malformed peer response. What each server does with an exception thrown by a handler is on its
-protocol page; the HTTP/1 server answers with a 500 and closes the connection.
+The message types and helpers on this page throw nothing beyond `std::bad_alloc`. The other failures:
+
+| Situation | Exception |
+|:--|:--|
+| Malformed, truncated or refused peer message, or one over a limit | `http::protocol_error` (`request_refused` for an unprocessed request); code `protocol_error` or `message_size` |
+| Transport failure, cancellation | `std::system_error` |
+| Calling an empty `handler` | `std::logic_error`, from the returned task |
+| A `body_writer` call the server cannot honour | `std::logic_error`, from the returned task |
+| A server response with `Content-Type` in `headers`, or an invalid `content_type` | `std::invalid_argument` inside the server, which answers 500 |
+| `datagram_tunnel::send` over `max_payload_size()` | `std::system_error` with `std::errc::message_size` |
+| `datagram_tunnel::send` after the tunnel ended | `std::system_error` with `std::errc::connection_aborted` |
+
+What each server does with an exception thrown by a handler is on its protocol page; every server answers 500 if
+no response head has been sent yet.
 
 ## Threads and concurrency
 
 `request` and `response` are plain values with no thread affinity. A server copies its `handler` into every
-connection, and the copies can run at the same time on different worker threads, so state that the handler's
-captures share must be synchronized by the application.
+connection, and the copies can run at the same time on different worker threads. They share one callable, so
+state that the callable holds or captures must be synchronized by the application.
+
+`body_reader`, `body_writer`, `tunnel` and `datagram_tunnel` belong to the context of the connection they come
+from. Use them from that context only.
 
 ## Lifetime and ownership
 
 Every message member owns its data. Views returned by `header()` borrow from the message. A handler receives its
-request by value and owns it for the whole coroutine; it may move from it freely.
+request by value and owns it for the whole coroutine; it may move from it freely. `request::connection` shares
+the connection's metadata and stays valid as long as the request holds it.
+
+A `body_reader` and a `body_writer` are valid until the handler that received them returns; do not keep them
+beyond it. A `tunnel` from `borrow()` must not outlive its stream; any other tunnel owns or shares what it needs.
+A connection's `open_tunnel()` requires the connection to stay open until the tunnel closes.
 
 ## Limits and defaults
 
@@ -210,9 +550,11 @@ request by value and owns it for the whole coroutine; it may move from it freely
 |:--|:--|
 | `response::status` | 200 |
 | `response::content_type` | `text/plain; charset=utf-8` |
-| `response::version` | `HTTP/1.1` |
+| `response::version` | empty (not received) |
 | `request::keep_alive` | `true` |
-| `request::chunked`, `response::chunked`, `response::close` | `false` |
+| `request::chunked`, `request::early_data`, `response::chunked`, `response::close` | `false` |
+| Informational heads per exchange (`body_writer::inform`) | 8 |
+| Received datagrams waiting for `datagram_tunnel::receive()` | 16 |
 
 Size limits on received messages belong to each protocol: `http1::limits` for HTTP/1, `http2::limits` and
 `http3::limits`.
@@ -223,4 +565,4 @@ Size limits on received messages belong to each protocol: `http1::limits` for HT
 - [HTTP/1](../http1/README.md), [HTTP/2](../http2/README.md), [HTTP/3](../http3/README.md)
 - [Gateway services](../gateway/README.md)
 - Tutorial: [HTTP client](../../tutorial/02-http-client.md), [HTTP server](../../tutorial/03-http-server.md)
-- [HTTP recipes](../../guides/http-recipes.md)
+- [HTTP recipes](../../guides/http-recipes.md), [CONNECT-UDP](../../guides/connect-udp.md)

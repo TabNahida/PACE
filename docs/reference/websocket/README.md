@@ -6,13 +6,18 @@
 
 `pace::websocket` provides RFC 6455 WebSocket clients and servers over TCP (`ws`) and, with TLS enabled, over
 verified TLS (`wss`): the HTTP/1.1 Upgrade handshake, text and binary messages, fragmentation, subprotocol
-selection, ping/pong and the closing handshake.
+selection, ping/pong and the closing handshake. With HTTP/2 or HTTP/3 enabled, the same streams also run over an
+extended CONNECT stream ([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441),
+[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)); see [HTTP/2](#http2) and [HTTP/3](#http3).
 
 | Header | Package config |
 |:--|:--|
-| `<pace/websocket.hpp>` | `websocket` (on by default); `secure_stream` also needs `tls = true` |
+| `<pace/websocket.hpp>` | `websocket` (on by default); `secure_stream` also needs `tls = true`; the extended CONNECT API needs `http2 = true` or `http3 = true` |
 
-The module defines `PACE_HAS_WEBSOCKET`. Plain `ws` has no OpenSSL dependency and does not use the HTTP/1 module:
+The module defines `PACE_HAS_WEBSOCKET`. `<pace/websocket.hpp>` includes the parts the build supports: the
+extended CONNECT API (`<pace/websocket/tunneled.hpp>`) with either HTTP/2 or HTTP/3, and the `connect()` overload
+of each built version (`<pace/websocket/http2.hpp>`, `<pace/websocket/http3.hpp>`), so an HTTP/3 build without
+HTTP/2 has the whole HTTP/3 WebSocket API. Plain `ws` has no OpenSSL dependency and does not use the HTTP/1 module:
 a WebSocket stream parses its own Upgrade request or response. Nonces and masking keys come from the operating
 system's cryptographic random generator. The C++ named module is `pace.websocket`.
 
@@ -63,7 +68,8 @@ int main()
                     co_await socket.send_text("Hello from PACE");
                     if (auto reply = co_await socket.receive())
                     {
-                        std::cout << reply->data << " (" << socket.selected_protocol() << ")\n";
+                        std::cout << std::get<std::string>(reply->payload) << " (" << socket.selected_protocol()
+                                  << ")\n";
                     }
                     co_await socket.close_gracefully();
                     co_await std::move(server);
@@ -84,13 +90,18 @@ enum class message_type { text, binary };
 
 struct message
 {
-    message_type type = message_type::text;
-    std::string data;
+    std::variant<std::string, std::vector<std::byte>> payload{};
+
+    [[nodiscard]] message_type type() const noexcept;
 };
 ```
 
 `role` selects which side of the Upgrade handshake a stream performs. A `message` is one complete application
-message, reassembled from its fragments; `data` may hold any bytes, including NUL. Text must be valid UTF-8.
+message, reassembled from its fragments. Its `payload` holds a `std::string` for a text message, which must be
+valid UTF-8, or a `std::vector<std::byte>` for a binary message, which may hold any bytes. `type()` derives
+`message_type::text` or `message_type::binary` from the payload; a default-constructed message is an empty text
+message. Build one with `message{std::string("hi")}` or `message{bytes}`, or read one with
+`std::get_if<std::string>(&value.payload)`.
 
 ### `limits`
 
@@ -136,17 +147,19 @@ Other request headers are not exposed.
 ### `protocol_error`
 
 ```cpp
-class protocol_error : public std::runtime_error
+class protocol_error : public std::system_error
 {
 public:
     protocol_error(std::uint16_t code, const std::string& message);
-    std::uint16_t close_code() const noexcept;
+    [[nodiscard]] std::uint16_t close_code() const noexcept;
 };
 ```
 
 A WebSocket protocol violation, by the peer or in the upgrade exchange. `close_code()` is the RFC 6455 status that
 describes it: 1002 (protocol error), 1007 (invalid UTF-8), 1008 (policy: control-frame flood, or an upgrade the
-application rejected) or 1009 (message, frame or fragment limit).
+application rejected) or 1009 (message, frame or fragment limit). Its `code()` compares equal to
+`std::errc::message_size` for close code 1009 and to `std::errc::protocol_error` otherwise. Because it is a
+`std::system_error`, catch it before `std::system_error`.
 
 ### `basic_stream`, `stream` and `secure_stream`
 
@@ -160,6 +173,7 @@ public:
     basic_stream(basic_stream&&) noexcept;
     basic_stream& operator=(basic_stream&&) noexcept;
 
+    // Not on tunneled_stream:
     task<void> handshake(std::string host, std::string target = "/", std::vector<std::string> protocols = {});
     task<upgrade_request> accept(std::vector<std::string> supported_protocols = {},
                                  std::function<bool(const upgrade_request&)> authorize = {});
@@ -167,9 +181,9 @@ public:
     task<std::optional<message>> receive();
     task<void> send(message value, std::size_t fragment_bytes = 0);
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0);
-    task<void> send_binary(std::string bytes, std::size_t fragment_bytes = 0);
-    task<void> ping(std::string payload = {});
-    task<void> pong(std::string payload = {});
+    task<void> send_binary(std::span<const std::byte> bytes, std::size_t fragment_bytes = 0);
+    task<void> ping(std::span<const std::byte> payload = {});
+    task<void> pong(std::span<const std::byte> payload = {});
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
     task<bool> close_gracefully(std::uint16_t code = 1000, std::string reason = {},
                                 std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
@@ -186,8 +200,10 @@ using stream = basic_stream<tcp::stream>;
 using secure_stream = basic_stream<tls::stream>; // with tls = true
 ```
 
-A WebSocket over an owned transport: a connected `tcp::stream`, or a `tls::stream` whose handshake has completed
-and negotiated no ALPN or `http/1.1`. Give the
+A WebSocket over an owned transport: a connected `tcp::stream`, a `tls::stream` whose handshake has completed
+and negotiated no ALPN or `http/1.1`, or a proxy stream; or over an extended CONNECT stream
+([`tunneled_stream`](#tunneled_stream-tunnel_transport-and-tunneled_handler)), which has no `handshake()` or
+`accept()` because the HTTP exchange is its opening handshake. Give the
 transport to the WebSocket before reading any HTTP bytes from it: the stream parses the Upgrade itself, including
 frame bytes that arrive with the headers. There is no conversion from a request already parsed by an HTTP server.
 
@@ -207,8 +223,9 @@ frame bytes that arrive with the headers. There is no conversion from a request 
   reply, closes the transport and returns an empty optional.
 - `send(value, fragment_bytes)` sends one message in frames of `fragment_bytes`; 0, or a value larger than
   `max_frame_bytes`, means `max_frame_bytes`. Text is checked for UTF-8. The data is owned across suspension.
-  `send_text` and `send_binary` are shorthands.
-- `ping(payload)` and `pong(payload)` send control frames of at most 125 bytes. Incoming pings are answered by
+  `send_text` and `send_binary` are shorthands; `send_binary` copies `bytes` before it returns.
+- `ping(payload)` and `pong(payload)` send control frames of at most 125 bytes, copying `payload` before they
+  return. Incoming pings are answered by
   `receive()`; there is no pong callback or heartbeat timer.
 - `send_close(code, reason)` starts the closing handshake; then call `receive()` to process the peer's reply. The
   reason must be valid UTF-8 of at most 123 bytes. No data may be sent afterwards.
@@ -219,6 +236,21 @@ frame bytes that arrive with the headers. There is no conversion from a request 
 - `close()` and the destructor close the transport at once, without a closing handshake.
 - `selected_protocol()` is the negotiated subprotocol or an empty string. `peer_close_code()` and
   `peer_close_reason()` report the peer's close frame; the code is empty if none arrived or it carried no status.
+
+### `tunneled_stream`, `tunnel_transport` and `tunneled_handler`
+
+```cpp
+class tunnel_transport; // opaque
+
+using tunneled_stream = basic_stream<tunnel_transport>;
+using tunneled_handler = std::function<task<void>(tunneled_stream&)>;
+```
+
+With `http2 = true` or `http3 = true`. A `tunneled_stream` is a WebSocket carried by one HTTP/2 or HTTP/3 extended
+CONNECT stream; it is the same type for both versions. Its `tunnel_transport` is opaque: only
+[`accept_handler`](#extended-connect) and the [`connect`](#extended-connect) overloads for HTTP connections create
+one. The stream has every member of `basic_stream` except `handshake()` and `accept()`, which do not compile for
+it. A `tunneled_handler` runs one WebSocket session; its stream is valid until the returned task completes.
 
 ## Functions
 
@@ -251,19 +283,54 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 
 Client: connect TCP to the numeric `peer`, then `upgrade()`. The second form uses the current context.
 
+```cpp
+task<basic_stream<proxy::stream>> connect(tcp::endpoint peer, std::string authority, proxy::connect_options options,
+                                          std::string target = "/", std::vector<std::string> protocols = {},
+                                          limits bounds = {});
+```
+
+With `proxy = true`. Client: open a connection to `peer` through the proxy chain in `options`, then `upgrade()`;
+see [proxy connections](#proxy-connections).
+
 The helpers own their transport and every argument; references captured by the `authorize` callback stay
 borrowed. They do not parse `ws://` URLs or resolve names; use [DNS](../dns/README.md) for that.
+
+### Extended CONNECT
+
+```cpp
+http::handler accept_handler(tunneled_handler handle, std::vector<std::string> protocols = {},
+                             std::function<bool(const upgrade_request&)> authorize = {}, limits bounds = {});
+
+task<void> connect(http2::connection& connection, std::string target, tunneled_handler handle,
+                   std::vector<std::string> protocols = {}, limits bounds = {}); // with http2 = true
+task<void> connect(http3::connection& connection, std::string target, tunneled_handler handle,
+                   std::vector<std::string> protocols = {}, limits bounds = {}); // with http3 = true
+```
+
+`accept_handler` returns an [`http::handler`](../http/README.md#handler) for an extended CONNECT route on an
+HTTP/2 or HTTP/3 server; register it with `router::add("CONNECT", path, …)`. It selects the first of `protocols`
+that the client offered, asks `authorize` (if set; it runs synchronously and must not block), answers 200 and runs
+`handle` with the stream. It answers 400 to a request that is not a valid WebSocket extended CONNECT and 403 when
+`authorize` returns false. It throws `std::invalid_argument` for an empty `handle` or an invalid protocol list.
+
+`connect` opens an extended CONNECT stream for the origin-form `target` on an established connection, offers
+`protocols`, validates the answer and runs `handle` with the stream. Other requests can run on the connection
+meanwhile. It returns when `handle` has finished and the session has ended; the stream lives in the connection's
+request stream, so it cannot outlive the call. It throws `std::invalid_argument` for an invalid target or protocol
+list and `websocket::protocol_error` for a rejected or invalid answer.
 
 ## Errors
 
 | Condition | Exception |
 |:--|:--|
 | Invalid role or limits, invalid host, target or subprotocol list, Upgrade request over `max_header_bytes`, invalid outgoing message (UTF-8, size, fragment count), control payload over 125 bytes, invalid close code or reason | `std::invalid_argument` |
-| Peer protocol violation, invalid or rejected Upgrade, end of input without a close frame | `websocket::protocol_error` |
+| Peer protocol violation, invalid or rejected Upgrade or extended CONNECT, end of input without a close frame | `websocket::protocol_error` (code `message_size` for close code 1009, else `protocol_error`) |
 | Overlapping operation, call from another context, operation before the Upgrade, handshake in the wrong role or twice, send after close, use of a moved-from stream, TLS transport with ALPN other than `http/1.1` | `std::logic_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
 | Transport already closed | `std::system_error` with `std::errc::bad_file_descriptor` |
 | Socket and TLS errors | `std::system_error` from the transport |
+
+Because `websocket::protocol_error` derives from `std::system_error`, catch it before `std::system_error`.
 
 The stream rejects wrong masking direction, reserved bits and opcodes, extensions, non-minimal length encodings,
 unexpected continuations, fragmented or oversized control frames, invalid UTF-8, invalid close codes and
@@ -287,7 +354,9 @@ rejection, which leaves the running operation alone.
 - Move a stream only while it is idle. A moved-from stream supports only destruction, assignment, `close()` and
   `is_open()`.
 - Outgoing data is owned by the operation; received messages are owned by the caller.
-- The `authorize` callback is stored for the duration of `accept()`; what it captures by reference must outlive it.
+- The `authorize` callback is stored for the duration of `accept()`, or by the handler that `accept_handler`
+  returns; what it captures by reference must outlive it.
+- A `tunneled_stream&` is valid only while its `tunneled_handler` runs.
 
 ## Limits and defaults
 
@@ -311,10 +380,12 @@ reconnection, streaming delivery of partial messages, and simultaneous reading a
 ## See also
 
 - [TLS](../tls/README.md) for `secure_stream`
-- [TCP](../net/tcp.md), [HTTP/1](../http1/README.md)
+- [TCP](../net/tcp.md), [HTTP/1](../http1/README.md), [HTTP/2](../http2/README.md), [HTTP/3](../http3/README.md)
+- [HTTP handlers and routing](../http/router.md) for `accept_handler`
 - Tutorial: [WebSocket](../../tutorial/11-websocket.md)
 - [Runnable example](../../../examples/tutorial_websocket.cpp)
-- [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)
+- [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455), [RFC 8441](https://www.rfc-editor.org/rfc/rfc8441),
+  [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)
 
 ## Proxy connections
 
@@ -325,14 +396,14 @@ options to give tunnel setup and the HTTP Upgrade one operation budget. [Proxy o
 ## HTTP/2
 
 Enable the `websocket = true` and `http2 = true` package configs for RFC 8441 extended CONNECT.
-On the server, register `websocket::accept_http2(handler, protocols, authorize, bounds)` on a CONNECT
+On the server, register `websocket::accept_handler(handle, protocols, authorize, bounds)` on a CONNECT
 route. On the client, open an [HTTP/2 connection](../http2/README.md) and await
-`websocket::connect_http2(connection, target, handler, protocols, bounds)`.
+`websocket::connect(connection, target, handle, protocols, bounds)`.
 
 ```cpp
 pace::http::router routes;
-routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
-    [](pace::websocket::http2_stream& socket) -> pace::task<void>
+routes.add("CONNECT", "/chat", pace::websocket::accept_handler(
+    [](pace::websocket::tunneled_stream& socket) -> pace::task<void>
     {
         while (auto message = co_await socket.receive())
         {
@@ -340,20 +411,33 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
         }
     }
 ));
+
+// Client, on an established pace::http2::connection named connection:
+co_await pace::websocket::connect(
+    connection,
+    "/chat",
+    [](pace::websocket::tunneled_stream& socket) -> pace::task<void>
+    {
+        co_await socket.send_text("hello");
+        auto reply = co_await socket.receive();
+        co_await socket.close_gracefully();
+    }
+);
 ```
 
-Both callbacks receive an established `websocket::http2_stream&` and can send, receive and close
+Both callbacks receive an established `websocket::tunneled_stream&` and can send, receive and close
 messages while the callback is running. Other HTTP/2 requests can use the same connection concurrently.
 HTTP/2 flow control bounds data in flight. Set `http2::limits::max_streamed_body_bytes` to limit total
-tunnel bytes in each direction. The total is unlimited by default. A completed WebSocket Close handshake
+received tunnel bytes. The total is unlimited by default. A completed WebSocket Close handshake
 ends the HTTP/2 stream with END_STREAM. A close timeout or abrupt closure resets the tunnel with
 `RST_STREAM(CANCEL)` and releases the tunnel without waiting for more data from the peer.
 
 ## HTTP/3
 
-Use `websocket::accept_http3()` on a streaming CONNECT route. On the client, establish QUIC with ALPN
-`h3`, construct an `http3::connection` and await `websocket::connect_http3()`. The callback API,
-subprotocol list and authorization callback match the HTTP/2 versions. Each WebSocket uses one request
-stream while other requests can use the same connection. An orderly WebSocket close sends a stream FIN.
+Enable `websocket = true` and `http3 = true` for RFC 9220; HTTP/2 is not needed. Register the same
+`websocket::accept_handler()` on a CONNECT route of an HTTP/3 server. On the client, establish QUIC with ALPN
+`h3`, construct an `http3::connection` and await `websocket::connect(connection, target, handle, …)`. The stream
+type, callbacks, subprotocol list and authorization callback are the same as on HTTP/2. Each WebSocket uses one
+request stream while other requests can use the same connection. An orderly WebSocket close sends a stream FIN.
 An abrupt server close resets the stream with `H3_REQUEST_CANCELLED`.
 [HTTP/3 connection](../http3/README.md#connection-and-request_stream)

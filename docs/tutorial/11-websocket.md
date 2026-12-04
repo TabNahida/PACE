@@ -65,11 +65,12 @@ pace::task<void> exchange()
         co_await pace::websocket::connect({"127.0.0.1", 9092}, "localhost:9092", "/echo", std::move(protocols));
     co_await socket.send_text("Hello from PACE");
     const auto reply = co_await socket.receive();
-    if (!reply || reply->data != "Hello from PACE")
+    const auto* text = reply ? std::get_if<std::string>(&reply->payload) : nullptr;
+    if (text == nullptr || *text != "Hello from PACE")
     {
         throw std::runtime_error("WebSocket echo mismatch");
     }
-    std::cout << reply->data << '\n';
+    std::cout << *text << '\n';
     if (!co_await socket.close_gracefully())
     {
         throw std::runtime_error("WebSocket close timed out");
@@ -92,7 +93,9 @@ int main()
 
 `connect` opens the TCP connection and performs the WebSocket handshake. The numeric endpoint says where to
 connect; `localhost:9092` is the HTTP `Host` authority. Both peers offer the `echo` subprotocol. Await the send, then
-the receive, then the close: a WebSocket stream allows only **one asynchronous operation at a time**.
+the receive, then the close: a WebSocket stream allows only **one asynchronous operation at a time**. A message
+keeps its payload in a `std::variant`: a `std::string` for a text message, a `std::vector<std::byte>` for a binary
+one; `type()` says which.
 `close_gracefully` returns `false` if the peer does not answer the close within its budget (100 ms by default).
 
 ## Run and change one behavior

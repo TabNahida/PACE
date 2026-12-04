@@ -20,8 +20,8 @@ Who caused a failure decides how it is reported. A failure caused by the peer or
 | Exception | Means | Typical causes |
 |:--|:--|:--|
 | `std::system_error` | The operation failed at run time, because of the network, the peer or the environment | A socket error from the OS (`connection_reset`, `broken_pipe`, …); cancellation; a deadline; a malformed message, a protocol violation or a peer exceeding a limit; a TLS handshake or verification failure; a DNS lookup failure |
-| `pace::http::protocol_error`, `pace::websocket::protocol_error`, `pace::tls::ech_retry_error`, … | A peer violated a protocol or refused what was offered; derived from `std::system_error`, so it is caught and mapped like one | A malformed or truncated HTTP response; an invalid WebSocket frame (`close_code()` returns the close code sent to the peer); a TLS server that rejects ECH and sends authenticated retry configurations (`ech_retry_error`, code `protocol_error`; `retry_configs()` returns them, and `tls::connect` retries once with them) |
-| `std::invalid_argument` | An argument is malformed | An unparsable address, endpoint or URL; an invalid header name or value; a limit or option out of range |
+| `pace::http::protocol_error`, `pace::websocket::protocol_error`, `pace::tls::ech_retry_error`, … | A peer violated a protocol or refused what was offered; derived from `std::system_error`, so it is caught and mapped like one. Its code is `protocol_error`, or `message_size` when the peer exceeded a limit | A malformed, truncated, reset or over-limit HTTP message, on any HTTP version (`http::request_refused`, a subclass, says the request may be replayed); an invalid WebSocket frame (`close_code()` returns the close code sent to the peer; 1009 is `message_size`); a TLS server that rejects ECH and sends authenticated retry configurations (`ech_retry_error`, code `protocol_error`; `retry_configs()` returns them, and `tls::connect` retries once with them) |
+| `std::invalid_argument` | An argument is malformed | An unparsable address, endpoint or URL; an invalid header name or value; a limit or option out of range; headers the caller built over an HTTP/2 or HTTP/3 limit; a Content-Type in `response::headers` (it belongs in `content_type`; a server answers 500); a TLS stream given to an HTTP connection that negotiated another ALPN protocol |
 | `std::out_of_range` | An index is out of range | `runtime::context(index)` with `index >= size()` |
 | `std::logic_error` | The call is not allowed in the object's current state, or comes in the wrong order | An operation from a thread other than its context's; a second concurrent operation where one is allowed; using a stream before its handshake; a blocking client called inside a running context; a nested `pace::run` |
 | `std::overflow_error` | A counter that must not wrap is exhausted | An HPKE context's sequence number; internal 64-bit identities (practically never) |
@@ -32,7 +32,8 @@ anything a peer sent with it. Input from the peer, whatever its fault, is a `std
 equal to `std::errc::protocol_error`, or to a more specific `std::errc` value such as `message_size` when a peer
 exceeds a size limit. PACE does not throw `std::length_error`, `std::runtime_error` or an undocumented type for
 peer input. `std::system_error` and the protocol errors describe the network and the peer, and are expected in
-correct programs.
+correct programs. Because the protocol errors are `std::system_error`s, a handler for one of them goes before a
+`catch (const std::system_error&)` that would otherwise take it.
 
 ## Result-returning I/O
 

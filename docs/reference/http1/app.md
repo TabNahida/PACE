@@ -14,7 +14,7 @@ thread with `run`, on several worker threads with `run_workers`, or as a task on
 
 `<pace/http1.hpp>` declares the option types of `mount` and `proxy` but does not define them: include
 `<pace/gateway.hpp>` to pass options. An `app` is a thin layer over [`router`](../http/router.md), [`static_files`, `reverse_proxy`](../gateway/README.md)
-and the buffered [`serve`](server.md). It installs no signal handler, starts no background thread on its own and
+and the HTTP/1 [`serve`](server.md). It installs no signal handler, starts no background thread on its own and
 has no middleware, path parameters or URL decoding.
 
 ## Synopsis
@@ -57,13 +57,13 @@ public:
     app& proxy(std::string prefix, std::string upstream);
     app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
-    void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
-    task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const;
-    task<void> serve(tcp::listener& listener, limits bounds = {}) const;
-    void run(tcp::endpoint endpoint, limits bounds = {}) const;
-    void run(std::uint16_t port = 8080, limits bounds = {}) const;
+    void run_workers(std::size_t workers, tcp::endpoint endpoint, server_options options = {}) const;
+    [[nodiscard]] task<void> serve(io_context& io, tcp::endpoint endpoint, server_options options = {}) const;
+    [[nodiscard]] task<void> serve(tcp::listener& listener, server_options options = {}) const;
+    void run(tcp::endpoint endpoint, server_options options = {}) const;
+    void run(std::uint16_t port = 8080, server_options options = {}) const;
 
-    [[nodiscard]] http::router handler() const;
+    [[nodiscard]] http::router routes() const;
 };
 ```
 
@@ -71,7 +71,7 @@ public:
 
 | Member | Effect |
 |:--|:--|
-| `route(method, path, function)` | `router::add`: an exact route. `function` takes a `request` or nothing and returns `response` or `task<response>` |
+| `route(method, path, function)` | `router::add`: an exact route. `function` is anything [`make_handler`](../http/router.md#make_handler) accepts: a callable that takes a `request` or nothing and returns `response` or `task<response>`, or a streaming callable `task<void>(request, body_reader&, body_writer&)` |
 | `get(path, function)`, `post(path, function)` | `route("GET", …)`, `route("POST", …)` |
 | `mount(prefix, directory, options)` | Serves files under `directory` for paths under `prefix`, with a [`static_files`](../gateway/README.md#static_files) mounted on the router |
 | `proxy(prefix, upstreams, options)` | Forwards requests under `prefix` to one or more upstream base URLs, with a [`reverse_proxy`](../gateway/README.md#reverse_proxy) mounted on the router |
@@ -84,14 +84,17 @@ static or proxy service, construct the service yourself and mount it on a `route
 
 | Member | Effect |
 |:--|:--|
-| `serve(io, endpoint, bounds)` | A task that binds `endpoint` when it starts, then serves; see `serve(io_context&, tcp::endpoint, …)` on the [server page](server.md#serve) |
-| `serve(listener, bounds)` | A task that serves on a listener you own; it borrows the listener |
-| `run(endpoint, bounds)` | Creates a context on the calling thread, serves `endpoint` on it and returns only when that context stops or serving fails |
-| `run(port, bounds)` | `run({"127.0.0.1", port}, bounds)`: loopback only. Pass an endpoint such as `{"0.0.0.0", 8080}` to listen on other interfaces |
-| `run_workers(workers, endpoint, bounds)` | Creates a `runtime` of `workers` contexts, binds one listener per context to `endpoint` and runs them: context 0 on the calling thread, the others on `workers - 1` new threads. Returns when the runtime stops |
-| `handler()` | A copy of the routes as a `router`, for HTTP/2, HTTP/3, TLS, `server_options` or your own adapters |
+| `serve(io, endpoint, options)` | A task that binds `endpoint` when it starts, then serves; see `serve(io_context&, tcp::endpoint, …)` on the [server page](server.md#serve) |
+| `serve(listener, options)` | A task that serves on a listener you own; it borrows the listener |
+| `run(endpoint, options)` | Creates a context on the calling thread, serves `endpoint` on it and returns only when that context stops or serving fails |
+| `run(port, options)` | `run({"127.0.0.1", port}, options)`: loopback only. Pass an endpoint such as `{"0.0.0.0", 8080}` to listen on other interfaces |
+| `run_workers(workers, endpoint, options)` | Creates a `runtime` of `workers` contexts, binds one listener per context to `endpoint` and runs them: context 0 on the calling thread, the others on `workers - 1` new threads. Returns when the runtime stops |
+| `routes()` | A copy of the routes as a `router`, for HTTP/2, HTTP/3, TLS servers or your own adapters |
 
-`serve` and `handler` take a snapshot of the routes when they are called: routes added afterwards do not reach a
+Every serving member takes [`server_options`](server.md#server_options): receive limits, admission and the
+header, request and write timeouts, with the same defaults as `serve`.
+
+`serve` and `routes` take a snapshot of the routes when they are called: routes added afterwards do not reach a
 server that has already started, and the task does not refer to the `app`. `run` and `run_workers` serve the
 routes as they are when called.
 
@@ -110,6 +113,7 @@ is possible. With port 0, the first listener picks a free port and the others bi
 | `run` or `run_workers` called on a thread that already runs a PACE context | `std::logic_error` |
 | `run_workers(0, …)` | `std::invalid_argument` |
 | `run_workers` with several workers where `SO_REUSEPORT` does not exist | `std::system_error` with `std::errc::operation_not_supported` |
+| `server_options` with a timeout that is not positive | `std::invalid_argument` from `run` or the `serve` task |
 
 Errors of individual requests and connections are handled by the server and never leave `run`; see the
 [server page](server.md#errors).
@@ -126,7 +130,7 @@ To stop `run` or `run_workers` from code, for example on a signal, use `serve` w
 
 ## Lifetime and ownership
 
-The app owns its router. `serve`, `run` and `handler` hold copies of it and do not borrow the app, so the app may be
+The app owns its router. `serve`, `run` and `routes` hold copies of it and do not borrow the app, so the app may be
 destroyed while a `serve` task is still running. `serve(listener, …)` borrows the listener, which must outlive
 the task. Captures of handlers live as long as the routes that hold them.
 
@@ -136,7 +140,7 @@ the task. Captures of handlers live as long as the routes that hold them.
 |:--|:--|
 | `run` port | 8080 |
 | `run(port)` address | `127.0.0.1` |
-| `limits` | See the [HTTP/1 page](README.md#limits-and-defaults) |
+| `server_options` | See the [server page](server.md#limits-and-defaults) |
 | Listener backlog | 1024 |
 | Worker listeners | One per context, `SO_REUSEPORT` when `workers > 1` |
 | `gateway::static_files_options`, `gateway::reverse_proxy_options` | See [gateway defaults](../gateway/README.md#limits-and-defaults) |

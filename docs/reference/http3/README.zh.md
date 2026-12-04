@@ -1,4 +1,4 @@
-<!-- source-hash: e915d5243112 -->
+<!-- source-hash: eb5d7e00f960 -->
 # HTTP/3
 
 [English](README.md) · [参考](../README.zh.md)
@@ -83,20 +83,29 @@ struct limits
     std::size_t max_header_bytes = std::size_t{16} * 1024;
     std::size_t max_header_fields = 100;
     std::size_t max_body_bytes = std::size_t{1024} * 1024;
+    std::optional<std::size_t> max_streamed_body_bytes{};
+    std::size_t max_buffered_body_bytes = std::size_t{32} * 1024 * 1024;
     std::size_t max_concurrent_streams = 32;
     std::size_t max_requests_per_connection = 1000;
     std::size_t max_concurrent_handlers = 32;
-    std::optional<std::size_t> max_streamed_body_bytes{};
+    std::size_t max_informational_responses = 8;
+    std::size_t max_dynamic_table_bytes = 4096;
+    std::size_t max_qpack_blocked_streams = 16;
+    std::size_t max_qpack_blocked_bytes = std::size_t{256} * 1024;
+    std::size_t max_resets_per_window = 100;
+    std::chrono::milliseconds abuse_window{1000};
+    std::size_t max_control_bytes = std::size_t{64} * 1024;
 };
 ```
 
-每条连接的上限，客户端和服务端对收发的消息都适用。每个函数的最后一个参数都是 `limits`。
+每条连接上客户端和服务端接收内容的上限。客户端调用直接接受 `limits`，服务端通过 `server_options::bounds` 接受。
+对端超出上限时，其所在的流或连接以 `http::protocol_error` 失败。[限制与默认值](#限制与默认值)列出了所有字段。
 
-- `max_header_bytes`：每个流解码后的头部字节数（名称与值的长度之和，每个字段另加 32 字节）。初始头部和 trailers
-  共用这一额度。
-- `max_header_fields`：每个流的头部字段数。
-- `max_body_bytes`：每个流每个方向缓冲的消息体。0 只允许空消息体。
-- `max_streamed_body_bytes`：流式路由上每个方向的可选总字节上限。默认未设置。QUIC 流控限制传输中尚未消费的数据量。
+- `max_header_bytes`：每个流收到的解码后头部字节数（名称与值的长度之和，每个字段另加 32 字节）。请求头或最终
+  响应头、信息性头部和 trailers 共用这一额度。
+- `max_header_fields`：每个流收到的头部字段数，计数方式相同。
+- `max_body_bytes`：每个流接收的缓冲正文字节数。0 只允许空消息体。发出的正文不受它限制。
+- `max_streamed_body_bytes`：每个流式正文可选的接收总字节上限。默认未设置。QUIC 流控限制传输中尚未消费的数据量。
   服务端将已到达的请求数据合并成最多 16 KiB 的块，再交给流式 handler。
 - `max_concurrent_streams` 限制每条连接上同时处理的请求流数，也决定客户端批量请求的最大数量。对端允许的数量可能更少，
   此时客户端随额度到达再打开更多的流。服务端额外容纳最多 10 条请求流，用于等待完整头部或等待 QUIC 确认响应；
@@ -105,29 +114,64 @@ struct limits
 - `max_concurrent_handlers`：一条连接上同时运行的服务端 handler 任务数；实际上限为
   `min(max_concurrent_handlers, max_concurrent_streams)`。设为 1 时 handler 串行执行。
 
-`max_header_bytes`、`max_header_fields` 和 `max_requests_per_connection` 必须大于零；`max_concurrent_streams` 和
-`max_concurrent_handlers` 必须在 1–10,000 之间。
+`max_header_bytes`、`max_header_fields` 和 `max_requests_per_connection` 必须大于零，`max_concurrent_streams` 和
+`max_concurrent_handlers` 必须在 1–10,000 之间，`abuse_window` 必须大于零；否则接收这些上限的调用抛出
+`std::invalid_argument`。
+
+### `client_options` 与 `server_options`
+
+```cpp
+struct client_options
+{
+    const quic::transport_options* transport = nullptr;
+    const proxy::chain* proxy = nullptr;
+};
+
+struct server_options
+{
+    limits bounds{};
+    std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
+    std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+};
+```
+
+`client_options` 是每个 URL 调用的最后一个参数。`transport` 设置源站连接的 QUIC 选项，为空时使用
+`quic::transport_options{}`。`proxy` 让连接经由代理链建立，为空时直接连接。两者都是借用的，必须比调用活得更久。
+构建未包含代理模块时，设置 `proxy` 会抛出 `std::errc::not_supported` 的 `std::system_error`。
+
+`serve`、`serve_connection` 和 `serve_for_handoff` 的最后一个参数都是 `server_options`：
+
+- `bounds`：每条连接的接收上限。
+- `idle_timeout`：连接持续这么久没有打开的请求流后，发送 GOAWAY 平稳关闭。监听器的 QUIC 空闲超时仍然适用。
+- `request_timeout`：流打开这么久后请求仍未完整到达时，重置该请求流。CONNECT 请求收到请求头即算完整。
+  流式处理器的 `body_reader` 随后以 `http::protocol_error` 失败。
+
+超时为空表示不限制。设置的超时必须大于零，否则调用抛出 `std::invalid_argument`。
 
 ### HTTP/3 上的消息字段
 
 共用消息类型到 HTTP/3 的映射与 [HTTP/2](../http2/README.zh.md#类型) 相同：收到的消息 version 为 `"HTTP/3"`，
 `authority` 和 `target` 提供 `:authority` 和 `:path`，生成的帧信息取代 `Content-Length` 和 `Host`，连接专用
-字段会被拒绝，支持 trailers，HEAD 以及 204、205、304 不带消息体。CONNECT 隧道使用流式路由和 `connection::open_tunnel()`。
+字段会被拒绝，支持 trailers，HEAD 以及 204、205、304 不带消息体。Content-Type 规则也相同：
+响应的 Content-Type 只来自 `response.content_type`，服务端拒绝 `headers` 含 Content-Type 的响应。与 HTTP/2 不同，
+请求的部分内容以 QUIC 0-RTT 数据到达时，服务端会设置 `request.early_data`，并对不安全的方法返回 425。CONNECT 隧道使用流式路由和 `connection::open_tunnel()`。
 
 服务端在分派请求前用 `; ` 拼接 Cookie 字段。QPACK 接收时保留 `header_field::never_index`，发送时遵循该标记。
 
 ### `connection` 与 `request_stream`
 
-用已建立的 QUIC 连接、请求的 authority 和可选限额构造 `http3::connection`。独立的
-`request(request)` 调用可在连接所属的 context 上并发运行。QUIC 确认释放流槽位后，驱动会立即检查排队的请求。
-传入 `request_stream` 后，
+用已建立且协商出 ALPN `h3` 的 QUIC 连接、请求的 authority 和可选限额构造 `http3::connection`。连接参数的类型是
+`http3::transport_connection`，即 `quic::connection_base` 的别名，`quic::connection` 可转换为该类型。连接只能在
+空闲时移动。独立的 `request(request)` 调用可在连接所属的 context 上并发运行。超出 `max_requests_per_connection`
+的请求抛出 `std::logic_error`。QUIC 确认释放流槽位后，驱动会立即检查排队的请求。
+传入 [`http::request_stream`](../http2/README.zh.md#connection-和-request_stream)（HTTP/2 也使用该类型）后，
 `upload` 和 `receive` 回调可同时运行。上传回调返回空字符串表示输入结束。接收回调获得响应头和
-`body_reader`，调用结果包含响应元数据和尾字段。上传长度已知时设置 `content_length`。
+`body_reader`，调用结果包含响应元数据和尾字段。上传长度已知时设置 `content_length`；上传在达到该长度前结束时抛出 `std::invalid_argument`。
 
 可设置 `request_stream::trailers` 回调，在上传结束后返回要发送的尾字段。
 用 `request_stream::informational` 在最终响应头之前按顺序接收信息性响应头。缓冲式交换也可以单独设置这个回调。
-服务端流式处理器可用 `body_writer::inform()` 发送最多八个信息性响应头。用 `limits::max_request_body_bytes`
-单独覆盖客户端的缓冲上传上限。
+服务端流式处理器可用 `body_writer::inform()` 发送最多八个信息性响应头。`max_body_bytes` 只限制接收的正文，
+不限制客户端上传。
 
 ```cpp
 pace::http3::connection client(std::move(transport), "localhost");
@@ -146,7 +190,7 @@ CONNECT handler 用 `co_await writer.accept_tunnel()` 接受请求。扩展 CONN
 ### 批量客户端
 
 ```cpp
-task<std::vector<http::response>> async_exchange(quic::connection transport, std::string authority,
+task<std::vector<http::response>> async_exchange(transport_connection transport, std::string authority,
                                                  std::vector<http::request> requests, limits bounds = {});
 ```
 
@@ -156,7 +200,7 @@ task<std::vector<http::response>> async_exchange(quic::connection transport, std
 没有部分结果，也不会重试。
 
 ```cpp
-task<http::response> async_get(quic::connection transport, std::string authority, std::string target = "/",
+task<http::response> async_get(transport_connection transport, std::string authority, std::string target = "/",
                                limits bounds = {});
 ```
 
@@ -165,14 +209,18 @@ task<http::response> async_get(quic::connection transport, std::string authority
 ### 服务端
 
 ```cpp
-task<void> serve_connection(quic::connection transport, http::handler handle, limits bounds = {});
+task<void> serve_connection(transport_connection transport, http::handler handle, server_options options = {});
 ```
 
-服务一条已建立且协商出 `h3` 的连接，直到对端结束或连接失败。错误和取消会传播。
+服务一条已建立且协商出 `h3` 的连接；其他 ALPN 会抛出 `std::invalid_argument`。handler 抛出的异常在其所在流上变为
+500 响应。对端结束连接时，或空闲超过 `idle_timeout` 的连接在 GOAWAY 后关闭时，调用返回。传输错误、对端协议错误和
+取消会传播。
 
 ```cpp
-task<void> serve(quic::listener& listener, http::handler handle, limits bounds = {});
+task<void> serve(transport_listener& listener, http::handler handle, server_options options = {});
 ```
+
+`transport_listener` 是 `quic::listener_base` 的别名。
 
 在 `listener` 上接受连接并逐一服务，直到监听器被关闭或调用被取消；随后取消并等待所有已接受的连接结束，再正常
 返回。监听器的服务端 context 需要证书和 ALPN `{"h3"}`。失败的握手或连接只结束它自己；引擎失败会传播。调用自身的
@@ -183,36 +231,45 @@ task<void> serve(quic::listener& listener, http::handler handle, limits bounds =
 
 ### 一次请求后的应用裸流
 
-双方约定完成一次 HTTP/3 请求后切换协议时，客户端使用 `exchange_for_handoff`，服务端使用
-`serve_for_handoff`。客户端得到 HTTP 响应和可选的 `handed_off_connection`。服务端在对端确认响应后取得交接对象。
+双方约定完成一次 HTTP/3 请求后切换协议时，客户端使用 `exchange_for_handoff`（接受 `limits`），服务端使用
+`serve_for_handoff`（接受 `server_options`）。客户端得到 HTTP 响应和可选的 `handed_off_connection`。服务端在对端确认响应后取得交接对象。
 只有 2xx 响应允许交接。其他状态（含不安全早期请求的 425）会结束交换。
 
 在后续应用交换期间保留交接对象，它持有已经接收的 HTTP/3 流和原 QUIC 连接。收到响应后，客户端使用
-`handoff->transport.open_stream()`，服务端接受新的双向流。应用负责该流的帧格式，以及切换后才到达的对端单向流。
+`handoff->transport().open_stream()`，服务端接受新的双向流。应用负责该流的帧格式，以及切换后才到达的对端单向流。
 
 ### URL 客户端
 
 ```cpp
-task<http::response> async_fetch(io_context&, std::string url, http::request, limits bounds = {});
-task<http::response> async_get(io_context& io, std::string url, limits bounds = {});
+task<http::response> async_fetch(io_context& io, std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(io_context& io, std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(io_context& io, std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-task<http::response> async_fetch(std::string url, http::request request, limits bounds = {});
-task<http::response> async_get(std::string url, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+task<http::response> async_fetch(std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
-http::response get(std::string url, blocking_options wait = {}, limits bounds = {});
-http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
-                    blocking_options wait = {}, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+[[nodiscard]] http::response fetch(std::string url, http::request outgoing, blocking_options wait = {},
+                                   limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(std::string url, blocking_options wait = {}, limits bounds = {},
+                                 client_options options = {});
+[[nodiscard]] http::response post(std::string url, std::string body,
+                                  std::string content_type = "application/octet-stream", blocking_options wait = {},
+                                  limits bounds = {}, client_options options = {});
 
 // The client copies the TLS configuration and sets ALPN to {"h3"}.
-task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
-                                 limits bounds = {});
-task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});
-http::response fetch(const tls::config& settings, std::string url, http::request request,
-                     blocking_options wait = {}, limits bounds = {});
-http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {});
+task<http::response> async_fetch(io_context& io, const tls::config& configuration, std::string url,
+                                 http::request outgoing, limits bounds = {}, client_options options = {});
+task<http::response> async_get(io_context& io, const tls::config& configuration, std::string url,
+                               limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response fetch(const tls::config& configuration, std::string url, http::request outgoing,
+                                   blocking_options wait = {}, limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(const tls::config& configuration, std::string url, blocking_options wait = {},
+                                 limits bounds = {}, client_options options = {});
 ```
 
 每次调用通过首条成功建立的 QUIC 连接发送一个请求并返回响应。只接受 `https://` URL。默认使用系统信任库，ALPN 为
@@ -221,8 +278,8 @@ http::response get(const tls::config& settings, std::string url, blocking_option
 启用双向 TLS。
 [客户端证书](../tls/README.zh.md#客户端证书)
 
-通过 `limits::quic_transport` 配置源站 QUIC 版本等传输参数。调用完成前，这些借用的选项必须保持有效。
-多次调用可复用选项，共享地址验证令牌缓存。域名 URL 会以 250 毫秒的间隔竞速 IPv6 和 IPv4。
+通过 `client_options::transport` 配置源站 QUIC 版本等传输参数。调用完成前，这些借用的选项必须保持有效。
+多次调用可复用选项，共享地址验证令牌缓存。`configuration` 必须比调用活得更久，`io` 必须比返回的 task 活得更久。域名 URL 会以 250 毫秒的间隔竞速 IPv6 和 IPv4。
 [URL 客户端](../http/clients.zh.md)说明了 URL、请求和截止时间的通用规则。阻塞形式使用私有 context，在 PACE
 context 中调用时会抛出 `std::logic_error`。
 
@@ -241,12 +298,17 @@ context 中调用时会抛出 `std::logic_error`。
 
 | 情况 | 异常 |
 |:--|:--|
-| 无效的 `limits`、连接未协商 ALPN `h3`、空 authority、批量为空或过大、无效请求或发出的头部、`CONNECT`、非 `https` URL | `std::invalid_argument` |
-| 头部或消息体超出上限 | 受影响的客户端请求抛出 `std::length_error` |
+| 无效的 `limits` 或 `server_options`、连接未协商 ALPN `h3`、空 authority、批量为空或过大、无效请求或发出的头部、批量中的 `CONNECT`、非 `https` URL | `std::invalid_argument` |
+| 发出的头部超出 `max_header_bytes` 或 `max_header_fields`、上传短于其 `content_length`、`headers` 含 Content-Type 的响应 | `std::invalid_argument` |
 | 对端通过 `H3_REQUEST_REJECTED` 或 GOAWAY 拒绝了尚未处理的请求 | `http::request_refused`，派生自 `http::protocol_error` |
 | 对端协议错误、格式错误的消息、流被重置或不完整、对端打开过多的流 | `http::protocol_error` |
+| 收到的数据超出上限 | `http::protocol_error`，`std::errc::message_size` |
+| 在 `connection` 上超出 `max_requests_per_connection` 的请求 | `std::logic_error` |
 | 取消，或 context 已停止 | `std::system_error`，`std::errc::operation_canceled` |
 | QUIC 失败 | 同 [QUIC](../quic/README.zh.md#错误) 所列 |
+
+`http::protocol_error` 派生自 `std::system_error`。其错误码等于 `std::errc::protocol_error`，对端超出上限时等于
+`std::errc::message_size`。应先于 `std::system_error` 捕获它。
 
 处理器在发送响应头前失败时，该流得到 `500 Internal Server Error` 响应。`serve()` 隔离各个已接受的连接；
 `serve_connection()` 和 `async_exchange()` 会传播错误。
@@ -274,17 +336,19 @@ context 中调用时会抛出 `std::logic_error`。
 |:--|--:|:--|
 | `max_header_bytes` | 每流 16 KiB，头部与尾字段合计 | 1 字节–16 MiB |
 | `max_header_fields` | 每流 100 | 非零 |
-| `max_body_bytes` | 每流每方向 1 MiB | 0 = 只允许空消息体 |
-| `max_informational_responses` | 8 | 每个请求的信息性响应头数量 |
+| `max_body_bytes` | 每流接收 1 MiB | 0 = 只允许空消息体 |
+| `max_streamed_body_bytes` | 未设置 | 每个流式正文的接收总量 |
+| `max_buffered_body_bytes` | 每条连接接收正文共 32 MiB | 0 = 只允许空的缓冲正文 |
 | `max_concurrent_streams` | 32 | 1–10,000 |
 | `max_requests_per_connection` | 1,000 | 非零 |
 | `max_concurrent_handlers` | 32 | 1–10,000 |
-| `max_buffered_body_bytes` | 每条连接接收正文共 32 MiB | 0 = 只允许空的缓冲正文 |
-| `max_qpack_table_bytes` | 每个方向 4 KiB | 0–1 MiB |
+| `max_informational_responses` | 8 | 每个请求的信息性响应头数量 |
+| `max_dynamic_table_bytes` | 每个方向 4 KiB | 0–1 MiB；0 禁用 QPACK 动态压缩 |
 | `max_qpack_blocked_streams` | 16 | 受并发流上限约束 |
 | `max_qpack_blocked_bytes` | 每条连接 256 KiB | 0 = 不暂存字段段 |
+| `max_resets_per_window` | 100 | 每个 `abuse_window` 内对端诱发的流重置与拒绝 |
+| `abuse_window` | 1 秒 | 大于零 |
 | `max_control_bytes` | 64 KiB | 256 字节–16 MiB |
-| `max_peer_resets_per_second` | 100 | 对端诱发的重置与拒绝 |
 | URL 客户端信任 | 系统信任库，ALPN `h3` | |
 
 原生引擎收发 QPACK 动态表指令。达到本地阻塞字节预算时，引擎仅用 `H3_EXCESSIVE_LOAD` 重置受影响的流。
@@ -320,14 +384,14 @@ CONNECT 成功后由 DATA 帧承载隧道数据，后续 HEADERS 帧属于协议
 
 ## 代理连接
 
-在 URL 客户端的 limits 中设置 `.proxy = &chain`，可通过 SOCKS5 UDP ASSOCIATE 或 CONNECT-UDP 承载 QUIC 数据包。
+在 URL 调用中把 `client_options::proxy` 设为 `&chain`，可通过 SOCKS5 UDP ASSOCIATE 或 CONNECT-UDP 承载 QUIC 数据包。
 隧道两个方向的 UDP 载荷上限都须达到 1200 字节。[代理选项](../proxy/README.zh.md)
 
 `connection::open_datagrams(request)` 打开承载 RFC 9297 HTTP 数据报的扩展 CONNECT。
 在流式处理器中用 `body_writer::accept_datagrams()` 接受隧道。 `datagram_tunnel::send(bytes)` 接受 `std::span<const std::byte>`；`receive()` 以自有的 `std::vector<std::byte>`
-返回下一个数据报，隧道结束时返回 `std::nullopt`。在 QUIC 传输支持 DATAGRAM 时，
-两套 HTTP/3 引擎都与对端协商 `SETTINGS_H3_DATAGRAM`。将 `limits::enable_datagrams` 设为 `false`
-可使用 Capsule。双方都可以在请求流上接收 DATAGRAM Capsule。`max_payload_size()` 已扣除 QUIC DATAGRAM 中
+返回下一个数据报，隧道结束时返回 `std::nullopt`。当且仅当 QUIC 连接协商了 DATAGRAM 帧时启用 HTTP 数据报，
+此时连接向对端提供 `SETTINGS_H3_DATAGRAM`。要禁用它，把 `quic::transport_options::max_datagram_frame_size`
+设为 0，数据报随后以 DATAGRAM Capsule 在请求流上传输。双方都可以在请求流上接收 DATAGRAM Capsule。`max_payload_size()` 已扣除 QUIC DATAGRAM 中
 四分之一流 ID 的长度。CONNECT 响应成功后才开始解析 Capsule。如果扩展要求通告 `Capsule-Protocol`，
 该字段必须是有效的结构化字段布尔真值。解析器忽略格式正确的参数，并分段跳过未知类型的 Capsule。Capsule 格式有误时，
 `datagram_tunnel::receive()` 抛出 `http::protocol_error`，并用 `H3_MESSAGE_ERROR` 重置受影响的流。

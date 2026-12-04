@@ -1,4 +1,4 @@
-<!-- source-hash: 9d86b22ee3ca -->
+<!-- source-hash: d13c8dc3e46f -->
 # 错误
 
 [English](errors.md) · [参考](README.zh.md)
@@ -20,8 +20,8 @@ PACE 默认用异常报告失败。等待一个任务时，会重新抛出该任
 | 异常 | 含义 | 常见原因 |
 |:--|:--|:--|
 | `std::system_error` | 操作在运行时失败，原因在于网络、对端或运行环境 | 操作系统报告的套接字错误（`connection_reset`、`broken_pipe` 等）；取消；截止时间到期；格式错误的消息、违反协议或对端超出限制；TLS 握手或证书验证失败；DNS 查询失败 |
-| `pace::http::protocol_error`、`pace::websocket::protocol_error`、`pace::tls::ech_retry_error` 等 | 对端违反了协议或拒绝了所提供的内容；派生自 `std::system_error`，因此像它一样被捕获和映射 | 格式错误或被截断的 HTTP 响应；非法的 WebSocket 帧（`close_code()` 返回发给对端的关闭码）；TLS 服务端拒绝 ECH 并发送经过认证的重试配置（`ech_retry_error`，错误码为 `protocol_error`；`retry_configs()` 返回这些配置，`tls::connect` 会用它们重试一次） |
-| `std::invalid_argument` | 参数格式不正确 | 无法解析的地址、端点或 URL；非法的头部名称或值；超出范围的限制值或选项 |
+| `pace::http::protocol_error`、`pace::websocket::protocol_error`、`pace::tls::ech_retry_error` 等 | 对端违反了协议或拒绝了所提供的内容；派生自 `std::system_error`，因此像它一样被捕获和映射。错误码为 `protocol_error`，对端超出限制时为 `message_size` | 任一 HTTP 版本上格式错误、被截断、被重置或超出限制的 HTTP 消息（其子类 `http::request_refused` 表示请求可以重放）；非法的 WebSocket 帧（`close_code()` 返回发给对端的关闭码，1009 对应 `message_size`）；TLS 服务端拒绝 ECH 并发送经过认证的重试配置（`ech_retry_error`，错误码为 `protocol_error`；`retry_configs()` 返回这些配置，`tls::connect` 会用它们重试一次） |
+| `std::invalid_argument` | 参数格式不正确 | 无法解析的地址、端点或 URL；非法的头部名称或值；超出范围的限制值或选项；调用方构造的头部超出 HTTP/2 或 HTTP/3 的限制；`response::headers` 中的 Content-Type（它属于 `content_type`，服务端会回答 500）；交给 HTTP 连接、却协商出其他 ALPN 协议的 TLS 流 |
 | `std::out_of_range` | 下标越界 | `index >= size()` 时调用 `runtime::context(index)` |
 | `std::logic_error` | 对象当前的状态不允许这次调用，或调用顺序不对 | 从上下文以外的线程发起操作；在只允许一个操作的地方发起第二个并发操作；握手之前就使用流；在正在运行的上下文中调用阻塞式客户端；嵌套调用 `pace::run` |
 | `std::overflow_error` | 一个不得回绕的计数器已经耗尽 | HPKE 上下文的序列号；内部的 64 位标识（实际上不会发生） |
@@ -31,7 +31,8 @@ PACE 默认用异常报告失败。等待一个任务时，会重新抛出该任
 来自对端的输入，无论错在哪里，都报告为 `std::system_error`，其错误码与 `std::errc::protocol_error` 相等，或与
 更具体的 `std::errc` 值相等，例如对端超出大小限制时的 `message_size`。对于对端输入，PACE 不会抛出
 `std::length_error`、`std::runtime_error` 或文档未列出的类型。`std::system_error` 和协议错误描述的是网络和对端的
-情况，在正确的程序里也会出现。
+情况，在正确的程序里也会出现。协议错误也是 `std::system_error`，所以捕获其中某一种的 handler 要写在
+`catch (const std::system_error&)` 之前，否则会被后者接走。
 
 ## 以结果值返回错误
 

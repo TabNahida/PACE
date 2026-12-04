@@ -96,7 +96,9 @@ or that blocks in a synchronous call, can keep shutdown from finishing: stopping
 For a service that should finish the responses it has started, follow these steps in order:
 
 1. On the owning context, mark the application as draining and close its listener.
-2. Let accepted connections finish; where appropriate, make handlers return responses with `close = true`.
+2. Let accepted connections finish; where appropriate, make handlers return responses with `close = true`. An idle
+   keep-alive HTTP/1 connection closes by itself once `server_options::header_timeout` (60 s by default) passes
+   without a new request.
 3. Wait until a tracked count of active connections reaches zero, up to a grace period your application chooses.
 4. Call `io.stop()` or `runtime.stop()` to cancel whatever remains.
 5. Wait for `run` to return and join any threads that run it, destroy sockets and listeners, then destroy the

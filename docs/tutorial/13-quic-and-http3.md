@@ -221,7 +221,9 @@ int main()
 }
 ```
 
-The listener binds on the running context and stays alive through the connection. Now the client; it keeps
+The listener binds on the running context and stays alive through the connection. By default
+(`http3::server_options`), a connection with no open request for 60 seconds is closed with GOAWAY, and a request
+that has not fully arrived within 5 minutes is reset. Now the client; it keeps
 `localhost` as the certificate identity although the address is numeric:
 
 ```cpp
@@ -267,7 +269,7 @@ Next: [14. Static files and a reverse proxy](14-gateway.md)
 ## Reuse one connection for independent requests
 
 To upload while reading the response or keep the connection open across requests, construct an `http3::connection`
-from the verified QUIC connection. Run several `request()` calls in a task group or pass an `http3::request_stream`
+from the verified QUIC connection. Run several `request()` calls in a task group or pass an `http::request_stream`
 with upload and receive callbacks. If the server rejects an upload early and asks the client to stop sending,
 PACE cancels the upload callback and keeps the response reader open through FIN. Await `close_gracefully()`
 after the requests complete.

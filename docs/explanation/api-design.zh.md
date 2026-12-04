@@ -1,4 +1,4 @@
-<!-- source-hash: cd5d2068a14c -->
+<!-- source-hash: b4209e64465d -->
 # API 设计：简短的调用，明确的所有权
 
 [English](api-design.md) · [原理阐释](README.zh.md)
@@ -65,8 +65,11 @@ runtime worker 上运行的代码完全相同。factory 在关闭完成之前一
 
 不需要等待的 handler 应当是普通函数。`http::make_handler` 和 `http::router`（`<pace/http/router.hpp>`）
 都能把 `response(request)` 和 `task<response>(request)` 形式的可调用对象（带或不带 `request` 参数）适配成
-HTTP/1、HTTP/2 和 HTTP/3 共用的同一个 handler 类型。函数指针和可平凡复制的空可调用对象按值保存，因此最常见的
-无状态 lambda 除了 `std::function` 本身外没有额外开销。有状态的可调用对象通过共享存储持有：挂起中的调用在
+`http::handler`，即 HTTP/1、HTTP/2 和 HTTP/3 共用的同一个 handler 类。流式可调用对象
+`task<void>(request, body_reader&, body_writer&)`、router 以及带 `as_handler()` 的服务也转换成这个类。`handler`
+是 PACE 自己的类而不是 `std::function`：它随身携带 router 的流式路由，因此无论 router 以何种方式传入，服务端都能
+找到它们；这个类也能在 1.x 中扩展，而不改变哪些东西可以转换成它。函数指针和可平凡复制的空可调用对象在每次调用时
+复制，因此最常见的无状态 lambda 对整个 handler 只需一次分配。有状态的可调用对象通过共享存储持有：挂起中的调用在
 router 销毁后依然存活（包括只能移动的捕获），handler 的各个副本看到的是同一份状态。这份状态会在多个 worker
 上下文之间共享，需要由应用同步。router 的副本共享只读的路由表，注册时才分离出自己的一份，因此服务端可以为
 每个接受的连接复制 handler，而不必复制路由。
@@ -83,11 +86,21 @@ router 有意只做精确、区分大小写的方法与路径匹配，自己回�
 `run(port)` 在调用线程上提供服务，只给端口时绑定回环地址。它在开始服务时快照路由，不安装信号处理器，也不创建
 worker 线程；`run_workers` 是显式启用“每个 worker 一个 listener”的入口。
 
-需要立即得到绑定结果、查询端口 0 分配到的端口、使用 TLS，或单独停止接收新连接时，请使用 `serve(listener, …)` 重载。HTTP/1 的共享路由器可搭配 `server_options` 执行准入并设置读写截止时间。更短的入口不提供信号处理，也不提供连接的优雅排空；
+需要立即得到绑定结果、查询端口 0 分配到的端口、使用 TLS，或单独停止接收新连接时，请使用 `serve(listener, …)` 重载。
+每个 `serve` 和 `serve_connection` 都把所属版本的 `server_options` 作为最后一个参数，默认值是有限的：HTTP/1 会关闭
+60 秒内没有收到下一个请求头的连接，并把每个请求限制在 5 分钟内；HTTP/2 和 HTTP/3 会关闭 60 秒没有打开流的连接，
+并重置 5 分钟内没有完整到达的请求。更短的入口不提供信号处理，也不提供连接的优雅排空；
 [优雅关闭](../tutorial/09-graceful-shutdown.zh.md)演示了如何用显式 API 实现这两者。教程循序渐进地讲解两种
 形式及其生命周期限制：[学习路线](../tutorial/README.zh.md)。
 
-处理流式请求时，路由器会在解出请求头后选择处理器。应用通过 `body_reader` 按需读取，在请求正文仍在到达时即可用 `body_writer` 开始响应。同一 context 上的客户端调用可按源复用连接。[路由器](../reference/http/router.zh.md) · [客户端](../reference/http/clients.zh.md)
+处理流式请求时，路由器会在解出请求头后选择处理器。应用通过 `body_reader` 按需读取，在请求正文仍在到达时即可用
+`body_writer` 开始响应；二者都是不透明的类，只在一次调用期间有效。同一 context 上的客户端调用可按源复用连接。
+[路由器](../reference/http/router.zh.md) · [客户端](../reference/http/clients.zh.md)
+
+HTTP 正文是 `std::string`：一段不透明的八位字节串，可以容纳任意字节，而不只是文本。文本正文无需转换，
+`pace::as_bytes(response.body)` 可以不经复制地把二进制正文视为 `std::span<const std::byte>`。不属于 HTTP 正文的
+二进制数据使用 `std::byte`：二进制 WebSocket 消息是 `std::vector<std::byte>`（文本消息是 `std::string`），HTTP
+Datagram 的载荷也是字节。
 
 ## 命名空间
 
@@ -114,8 +127,9 @@ PACE 的命名方式与标准库一致：处处使用 `lower_case`，模板参�
 
 - **端点与角色。** 已连接的对象提供 `local_endpoint()` 和 `remote_endpoint()`。对象在协议中扮演哪一端是它的
   `role`（`role::client`、`role::server`）。
-- **配置。** 配置行为的结构体叫 `*_options`。`limits` 只用于纯粹的接收上限，即对端可以施压的大小与数量。
-  `tls::config` 保留原名。
+- **配置。** 配置行为的结构体叫 `*_options`。`limits` 只用于纯粹的接收上限，即对端可以施压的大小、数量与速率。
+  `tls::config` 保留原名。每个 HTTP 版本都有自己的 `limits`、由其一次性调用作为最后一个参数接受的
+  `client_options`，以及由其服务端作为最后一个参数接受的 `server_options`（其中以 `bounds` 持有 `limits`）。
 - **取消。** 无论在标识符还是行文中，拼写都是 "cancel"、"cancelled"、"cancellation"；只有标准库的
   `std::errc::operation_canceled` 例外。`cancellation_source` 用 `request_cancellation()`（或
   `request_timeout()`）取消，并用 `token()` 发放令牌；`cancellation_token` 提供 `can_be_cancelled()`、
@@ -131,7 +145,9 @@ PACE 的命名方式与标准库一致：处处使用 `lower_case`，模板参�
 ## 选项、时长与大小
 
 选项是带公开字段的聚合体，用指派初始化器设置（`{.timeout = 5s}`）；没有 setter 类。字段按用途分组并保持相对
-顺序，因此指派初始化器可以继续编译；不支持按位置初始化，因为后续的 1.x 版本可能在任意位置增加字段。
+顺序，因此指派初始化器可以继续编译；不支持按位置初始化，因为后续的 1.x 版本可能在任意位置增加字段。只在某个可选
+模块存在时才有的字段（例如 `http::pool_options` 的 HTTP/3 成员）在不含该模块的构建中不存在：在那里写出它会编译失败，
+而绝不会悄悄变成别的含义。
 
 选项结构体从不持有引用。操作只借用的大型配置（`tls::config`、`proxy::chain`、`quic::transport_options`）是
 `const T*` 字段：空指针选择文档规定的默认值，对象必须比操作活得更久。连接池、listener、服务端这类长期存在的

@@ -15,7 +15,7 @@ Enable the gateway with the `http1` package config. The named module is `pace.ga
 `pace::gateway`; the messages, handlers and router they work with are in `pace::http`. Enable `dns = true` for
 upstream hostnames.
 
-Both services are ordinary `http::handler` values. Mount them with [`http1::app::mount` and
+Both services convert implicitly to `http::handler`. Mount them with [`http1::app::mount` and
 `http1::app::proxy`](../http1/app.md) or with [`router::mount`](../http/router.md), which adapts a
 `reverse_proxy` through its `as_handler()` and so keeps its streaming and tunnel paths. Tunnels relay bytes in both
 directions.
@@ -434,7 +434,7 @@ struct gateway_options
 {
     std::chrono::milliseconds accept_timeout{5000};
     http1::server_options http1{};
-    http2::limits http2{};                     // with PACE_HAS_HTTP2
+    http2::server_options http2{};             // with PACE_HAS_HTTP2
     const tls::config* tls = nullptr;          // with PACE_HAS_TLS
     std::optional<ech_frontend_options> ech{}; // with PACE_HAS_TLS
 };
@@ -455,8 +455,11 @@ Pass a bound `tcp::listener`, an HTTP handler or router, and `gateway_options` t
 Configure `gateway_options::tls` with a borrowed server context offering `h2` and `http/1.1` to serve TLS.
 Cleartext HTTP/2 uses the prior-knowledge preface. The gateway passes all classified bytes to the protocol
 engine. The absolute `accept_timeout` covers PROXY parsing, classification, the TLS handshake and the first
-HTTP request head. A shorter PROXY deadline takes precedence. Later HTTP/1 requests use the configured
-HTTP/1 timeouts. The TLS configuration and listener must outlive the serve task.
+HTTP request head. A shorter PROXY deadline takes precedence. Later HTTP/1 requests use the timeouts of
+`gateway_options::http1` (by default `header_timeout` 60 s, which also closes idle keep-alive connections, and
+`request_timeout` 5 min). HTTP/2 connections use `gateway_options::http2`: its `bounds`, an `idle_timeout` (60 s)
+after which a connection with no open stream is closed with GOAWAY, and a `request_timeout` (5 min) that resets a
+stream whose request has not fully arrived. The TLS configuration and listener must outlive the serve task.
 TLS early data can be enabled for connections that negotiate `http/1.1`. The TLS handshake rejects
 early data on `h2` resumptions, and HTTP/2 starts on the established connection.
 The selected SNI virtual host supplies its TLS version policy, credentials and OCSP staple.

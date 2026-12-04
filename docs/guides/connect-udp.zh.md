@@ -1,4 +1,4 @@
-<!-- source-hash: 4b96c7c43348 -->
+<!-- source-hash: a1107672a149 -->
 # 用 CONNECT-UDP 代理 UDP
 
 [English](connect-udp.md) · [指南](README.zh.md)
@@ -37,9 +37,9 @@ HTTP/3 在双方都启用时使用 QUIC DATAGRAM，否则使用 Capsule。`uses_
 `tls::config`。两种借用的配置都必须在代理链使用期间保持有效。用 `route.quic_transport` 调整外层 MASQUE 连接。
 
 如需经代理查询 DNS，把 `dns::resolver_options::servers` 设为明确的数字地址，并设置
-`dns::resolver_options::upstream = proxy::udp_dns_transport(route)`。访问 HTTP/3 源站时，在 HTTP/3 URL 选项中传入
-`.proxy = &route`。传入源站的 TLS 配置，并按需通过 `limits::quic_transport` 或 `pool_options::http3_transport`
-指定源站的 QUIC 传输选项。外层 MASQUE 支持 IPv4 和 IPv6。
+`dns::resolver_options::upstream = proxy::udp_dns_transport(route)`。访问 HTTP/3 源站时，在 URL 调用的
+`http3::client_options` 中传入 `.proxy = &route`。传入源站的 TLS 配置，并按需通过
+`http3::client_options::transport` 或 `pool_options::http3_transport` 指定源站的 QUIC 传输选项。外层 MASQUE 支持 IPv4 和 IPv6。
 
 隧道两个方向都必须能传输 1200 字节的内层 UDP 载荷。如果外层 QUIC DATAGRAM 的容量取决于路径 MTU 探测，
 PACE 会在代理请求预算内等待传输事件（`route.handshake.request_timeout`，默认 10 秒）。对端通告的上限不足时返回

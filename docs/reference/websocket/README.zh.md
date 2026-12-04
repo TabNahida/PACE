@@ -1,4 +1,4 @@
-<!-- source-hash: 9484f398e2e3 -->
+<!-- source-hash: 5e98c62db0dc -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)
@@ -6,13 +6,18 @@
 ## 概述
 
 `pace::websocket` 提供 RFC 6455 WebSocket 客户端和服务端，运行在 TCP（`ws`）之上，启用 TLS 后也可运行在已验证的
-TLS（`wss`）之上：HTTP/1.1 Upgrade 握手、文本与二进制消息、分片、子协议选择、ping/pong 以及关闭握手。
+TLS（`wss`）之上：HTTP/1.1 Upgrade 握手、文本与二进制消息、分片、子协议选择、ping/pong 以及关闭握手。启用 HTTP/2
+或 HTTP/3 后，同样的流也可以运行在扩展 CONNECT 流之上（[RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)、
+[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)）；见 [HTTP/2](#http2) 和 [HTTP/3](#http3)。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/websocket.hpp>` | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true` |
+| `<pace/websocket.hpp>` | `websocket`（默认开启）；`secure_stream` 还需要 `tls = true`；扩展 CONNECT 接口需要 `http2 = true` 或 `http3 = true` |
 
-本模块定义 `PACE_HAS_WEBSOCKET`。普通 `ws` 不依赖 OpenSSL，也不使用 HTTP/1 模块：WebSocket 流自行解析 Upgrade 请求
+本模块定义 `PACE_HAS_WEBSOCKET`。`<pace/websocket.hpp>` 包含构建所支持的部分：只要有 HTTP/2 或 HTTP/3，就包含扩展
+CONNECT 接口（`<pace/websocket/tunneled.hpp>`），并为每个已构建的版本包含对应的 `connect()` 重载
+（`<pace/websocket/http2.hpp>`、`<pace/websocket/http3.hpp>`），因此没有 HTTP/2 的 HTTP/3 构建也拥有完整的
+HTTP/3 WebSocket 接口。普通 `ws` 不依赖 OpenSSL，也不使用 HTTP/1 模块：WebSocket 流自行解析 Upgrade 请求
 或响应。nonce 和掩码密钥来自操作系统的密码学安全随机数生成器。对应的 C++ 命名模块是 `pace.websocket`。
 
 Upgrade 完成后，在所属 context 上构造 `websocket::message_stream adapter(std::move(ws))`，即可让
@@ -61,7 +66,8 @@ int main()
                     co_await socket.send_text("Hello from PACE");
                     if (auto reply = co_await socket.receive())
                     {
-                        std::cout << reply->data << " (" << socket.selected_protocol() << ")\n";
+                        std::cout << std::get<std::string>(reply->payload) << " (" << socket.selected_protocol()
+                                  << ")\n";
                     }
                     co_await socket.close_gracefully();
                     co_await std::move(server);
@@ -82,13 +88,16 @@ enum class message_type { text, binary };
 
 struct message
 {
-    message_type type = message_type::text;
-    std::string data;
+    std::variant<std::string, std::vector<std::byte>> payload{};
+
+    [[nodiscard]] message_type type() const noexcept;
 };
 ```
 
-`role` 决定流执行 Upgrade 握手的哪一方。`message` 是由分片重组而成的一条完整应用消息；`data` 可以包含任意字节，
-包括 NUL。文本必须是有效的 UTF-8。
+`role` 决定流执行 Upgrade 握手的哪一方。`message` 是由分片重组而成的一条完整应用消息。它的 `payload`
+对文本消息保存 `std::string`（必须是有效的 UTF-8），对二进制消息保存 `std::vector<std::byte>`（可以包含任意字节）。
+`type()` 根据载荷得出 `message_type::text` 或 `message_type::binary`；默认构造的消息是空文本消息。可以用
+`message{std::string("hi")}` 或 `message{bytes}` 构造消息，用 `std::get_if<std::string>(&value.payload)` 读取。
 
 ### `limits`
 
@@ -132,16 +141,18 @@ struct upgrade_request
 ### `protocol_error`
 
 ```cpp
-class protocol_error : public std::runtime_error
+class protocol_error : public std::system_error
 {
 public:
     protocol_error(std::uint16_t code, const std::string& message);
-    std::uint16_t close_code() const noexcept;
+    [[nodiscard]] std::uint16_t close_code() const noexcept;
 };
 ```
 
 WebSocket 协议违规，来自对端或 Upgrade 交换。`close_code()` 是描述它的 RFC 6455 状态码：1002（协议错误）、
-1007（无效 UTF-8）、1008（策略：控制帧洪泛，或应用拒绝了 Upgrade）或 1009（消息、帧或分片超限）。
+1007（无效 UTF-8）、1008（策略：控制帧洪泛，或应用拒绝了 Upgrade）或 1009（消息、帧或分片超限）。它的 `code()`
+在关闭码为 1009 时与 `std::errc::message_size` 比较相等，否则与 `std::errc::protocol_error` 比较相等。由于它是
+`std::system_error`，应先于 `std::system_error` 捕获。
 
 ### `basic_stream`、`stream` 与 `secure_stream`
 
@@ -155,6 +166,7 @@ public:
     basic_stream(basic_stream&&) noexcept;
     basic_stream& operator=(basic_stream&&) noexcept;
 
+    // Not on tunneled_stream:
     task<void> handshake(std::string host, std::string target = "/", std::vector<std::string> protocols = {});
     task<upgrade_request> accept(std::vector<std::string> supported_protocols = {},
                                  std::function<bool(const upgrade_request&)> authorize = {});
@@ -162,9 +174,9 @@ public:
     task<std::optional<message>> receive();
     task<void> send(message value, std::size_t fragment_bytes = 0);
     task<void> send_text(std::string text, std::size_t fragment_bytes = 0);
-    task<void> send_binary(std::string bytes, std::size_t fragment_bytes = 0);
-    task<void> ping(std::string payload = {});
-    task<void> pong(std::string payload = {});
+    task<void> send_binary(std::span<const std::byte> bytes, std::size_t fragment_bytes = 0);
+    task<void> ping(std::span<const std::byte> payload = {});
+    task<void> pong(std::span<const std::byte> payload = {});
     task<void> send_close(std::uint16_t code = 1000, std::string reason = {});
     task<bool> close_gracefully(std::uint16_t code = 1000, std::string reason = {},
                                 std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
@@ -181,8 +193,10 @@ using stream = basic_stream<tcp::stream>;
 using secure_stream = basic_stream<tls::stream>; // with tls = true
 ```
 
-运行在自有传输层之上的 WebSocket：传输层是已连接的 `tcp::stream`，或已完成握手且未协商 ALPN 或协商为
-`http/1.1` 的 `tls::stream`。在从传输层读取任何 HTTP 字节之前
+运行在自有传输层之上的 WebSocket：传输层是已连接的 `tcp::stream`、已完成握手且未协商 ALPN 或协商为
+`http/1.1` 的 `tls::stream`，或代理流；也可以运行在扩展 CONNECT 流之上
+（[`tunneled_stream`](#tunneled_streamtunnel_transport-与-tunneled_handler)），它没有 `handshake()` 和 `accept()`，
+因为 HTTP 交换本身就是它的开启握手。在从传输层读取任何 HTTP 字节之前
 就把它交给 WebSocket：流自行解析 Upgrade，包括与头部一起到达的帧字节。不支持从 HTTP 服务端已解析的请求转换。
 
 - `basic_stream(transport, mode, bounds)` 接管 `transport` 并校验 `bounds`。
@@ -196,9 +210,10 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 - `receive()` 返回下一条完整消息。它重组分片，在重组后校验 UTF-8，回应 ping 并消耗 pong，在一条消息的分片之间
   也是如此。对端关闭后，它发送关闭回复、关闭传输层并返回空 optional。
 - `send(value, fragment_bytes)` 以 `fragment_bytes` 大小的帧发送一条消息；0 或大于 `max_frame_bytes` 的值表示
-  `max_frame_bytes`。文本会检查 UTF-8。数据在挂起期间由操作持有。`send_text` 和 `send_binary` 是简写。
-- `ping(payload)` 和 `pong(payload)` 发送最多 125 字节的控制帧。收到的 ping 由 `receive()` 回应；没有 pong 回调或
-  心跳定时器。
+  `max_frame_bytes`。文本会检查 UTF-8。数据在挂起期间由操作持有。`send_text` 和 `send_binary` 是简写；
+  `send_binary` 在返回前复制 `bytes`。
+- `ping(payload)` 和 `pong(payload)` 发送最多 125 字节的控制帧，并在返回前复制 `payload`。收到的 ping 由
+  `receive()` 回应；没有 pong 回调或心跳定时器。
 - `send_close(code, reason)` 发起关闭握手；之后调用 `receive()` 处理对端的回复。reason 必须是有效 UTF-8，最多
   123 字节。之后不能再发送数据。
 - `close_gracefully(code, reason, timeout)` 发送 close（若尚未发送），丢弃收到的消息直到对端的 close 帧到达，并在
@@ -207,6 +222,21 @@ using secure_stream = basic_stream<tls::stream>; // with tls = true
 - `close()` 和析构函数立即关闭传输层，不进行关闭握手。
 - `selected_protocol()` 是协商出的子协议或空字符串。`peer_close_code()` 和 `peer_close_reason()` 报告对端的 close
   帧；没有收到 close 帧或其中不含状态码时，状态码为空。
+
+### `tunneled_stream`、`tunnel_transport` 与 `tunneled_handler`
+
+```cpp
+class tunnel_transport; // opaque
+
+using tunneled_stream = basic_stream<tunnel_transport>;
+using tunneled_handler = std::function<task<void>(tunneled_stream&)>;
+```
+
+需要 `http2 = true` 或 `http3 = true`。`tunneled_stream` 是由一个 HTTP/2 或 HTTP/3 扩展 CONNECT 流承载的
+WebSocket；两个版本使用同一个类型。它的 `tunnel_transport` 是不透明的：只有 [`accept_handler`](#扩展-connect)
+和面向 HTTP 连接的 [`connect`](#扩展-connect) 重载能创建它。该流具备 `basic_stream` 除 `handshake()` 和
+`accept()` 以外的所有成员，对它调用这两个成员无法通过编译。`tunneled_handler` 运行一个 WebSocket 会话；其中的流
+在返回的 task 完成前有效。
 
 ## 函数
 
@@ -238,19 +268,51 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 
 客户端：以 TCP 连接到数字地址 `peer`，然后执行 `upgrade()`。第二种形式使用当前 context。
 
+```cpp
+task<basic_stream<proxy::stream>> connect(tcp::endpoint peer, std::string authority, proxy::connect_options options,
+                                          std::string target = "/", std::vector<std::string> protocols = {},
+                                          limits bounds = {});
+```
+
+需要 `proxy = true`。客户端：经 `options` 中的代理链连接到 `peer`，然后执行 `upgrade()`；见[代理连接](#代理连接)。
+
 这些辅助函数持有自己的传输层和全部参数；`authorize` 回调按引用捕获的内容仍是借用的。它们不解析 `ws://` URL，
 也不解析主机名；需要时请使用 [DNS](../dns/README.zh.md)。
+
+### 扩展 CONNECT
+
+```cpp
+http::handler accept_handler(tunneled_handler handle, std::vector<std::string> protocols = {},
+                             std::function<bool(const upgrade_request&)> authorize = {}, limits bounds = {});
+
+task<void> connect(http2::connection& connection, std::string target, tunneled_handler handle,
+                   std::vector<std::string> protocols = {}, limits bounds = {}); // with http2 = true
+task<void> connect(http3::connection& connection, std::string target, tunneled_handler handle,
+                   std::vector<std::string> protocols = {}, limits bounds = {}); // with http3 = true
+```
+
+`accept_handler` 返回一个 [`http::handler`](../http/README.zh.md#handler)，用于 HTTP/2 或 HTTP/3 服务器上的扩展
+CONNECT 路由；用 `router::add("CONNECT", path, …)` 注册。它在 `protocols` 中选出第一个客户端也提供的子协议，
+询问 `authorize`（若已设置；同步执行且不得阻塞），应答 200 并以该流运行 `handle`。对不是有效 WebSocket 扩展
+CONNECT 的请求应答 400，`authorize` 返回 false 时应答 403。`handle` 为空或子协议列表无效时抛出
+`std::invalid_argument`。
+
+`connect` 在已建立的连接上为 origin 形式的 `target` 打开扩展 CONNECT 流，提供 `protocols`，校验应答，并以该流运行
+`handle`。其间连接上可以运行其他请求。`handle` 结束且会话终止后它才返回；流位于连接的请求流中，因此不能比这次调用
+活得更久。target 或子协议列表无效时抛出 `std::invalid_argument`，应答被拒绝或无效时抛出 `websocket::protocol_error`。
 
 ## 错误
 
 | 情况 | 异常 |
 |:--|:--|
 | 无效的 role 或 limits，无效的 host、target 或子协议列表，Upgrade 请求超过 `max_header_bytes`，无效的发出消息（UTF-8、大小、分片数），控制帧载荷超过 125 字节，无效的关闭码或 reason | `std::invalid_argument` |
-| 对端协议违规、无效或被拒绝的 Upgrade、未收到 close 帧就遇到输入结束 | `websocket::protocol_error` |
+| 对端协议违规、无效或被拒绝的 Upgrade 或扩展 CONNECT、未收到 close 帧就遇到输入结束 | `websocket::protocol_error`（关闭码 1009 时错误码为 `message_size`，否则为 `protocol_error`） |
 | 操作重叠、从其他 context 调用、Upgrade 之前的操作、角色不符或重复握手、关闭后发送、使用已被移出的流、TLS 传输层的 ALPN 不是 `http/1.1` | `std::logic_error` |
 | 取消，或 context 已停止 | `std::system_error`，`std::errc::operation_canceled` |
 | 传输层已关闭 | `std::system_error`，`std::errc::bad_file_descriptor` |
 | 套接字和 TLS 错误 | 传输层抛出的 `std::system_error` |
+
+由于 `websocket::protocol_error` 派生自 `std::system_error`，应先于 `std::system_error` 捕获它。
 
 流会拒绝错误的掩码方向、保留位和保留操作码、扩展、非最短长度编码、意外的续帧、分片或超长的控制帧、无效 UTF-8、
 无效关闭码以及超限消息。会话打开期间发生协议错误时，它会（尽力）发送相应的 close 帧并关闭传输层。活动操作中的
@@ -268,7 +330,8 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 - 流拥有其传输层，并在销毁时关闭它。在所有操作完成前，保持流及其 context 存活。
 - 只在流空闲时移动它。被移出的流只支持析构、赋值、`close()` 和 `is_open()`。
 - 发出的数据由操作持有；收到的消息归调用方所有。
-- `authorize` 回调在 `accept()` 期间被保存；它按引用捕获的内容必须比 `accept()` 活得更久。
+- `authorize` 回调在 `accept()` 期间被保存，或由 `accept_handler` 返回的处理器保存；它按引用捕获的内容必须比它活得更久。
+- `tunneled_stream&` 只在其 `tunneled_handler` 运行期间有效。
 
 ## 限制与默认值
 
@@ -292,10 +355,12 @@ task<stream> connect(tcp::endpoint peer, std::string authority, std::string targ
 ## 参见
 
 - `secure_stream` 见 [TLS](../tls/README.zh.md)
-- [TCP](../net/tcp.zh.md)、[HTTP/1](../http1/README.zh.md)
+- [TCP](../net/tcp.zh.md)、[HTTP/1](../http1/README.zh.md)、[HTTP/2](../http2/README.zh.md)、[HTTP/3](../http3/README.zh.md)
+- `accept_handler` 见 [HTTP 处理器与路由](../http/router.zh.md)
 - 教程：[WebSocket](../../tutorial/11-websocket.zh.md)
 - [可运行示例](../../../examples/tutorial_websocket.cpp)
-- [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)
+- [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)、[RFC 8441](https://www.rfc-editor.org/rfc/rfc8441)、
+  [RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)
 
 ## 代理连接
 
@@ -306,14 +371,14 @@ authority。可在嵌套的 `client` 选项中设置超时、截止时间或取�
 ## HTTP/2
 
 同时启用包配置 `websocket = true` 和 `http2 = true`，即可使用 RFC 8441 扩展 CONNECT。
-服务端把 `websocket::accept_http2(handler, protocols, authorize, bounds)` 注册到路由器的
+服务端把 `websocket::accept_handler(handle, protocols, authorize, bounds)` 注册到路由器的
 CONNECT 路径。客户端建立 [HTTP/2 连接](../http2/README.zh.md)，调用
-`co_await websocket::connect_http2(connection, target, handler, protocols, bounds)`。
+`co_await websocket::connect(connection, target, handle, protocols, bounds)`。
 
 ```cpp
 pace::http::router routes;
-routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
-    [](pace::websocket::http2_stream& socket) -> pace::task<void>
+routes.add("CONNECT", "/chat", pace::websocket::accept_handler(
+    [](pace::websocket::tunneled_stream& socket) -> pace::task<void>
     {
         while (auto message = co_await socket.receive())
         {
@@ -321,18 +386,31 @@ routes.add("CONNECT", "/chat", pace::websocket::accept_http2(
         }
     }
 ));
+
+// Client, on an established pace::http2::connection named connection:
+co_await pace::websocket::connect(
+    connection,
+    "/chat",
+    [](pace::websocket::tunneled_stream& socket) -> pace::task<void>
+    {
+        co_await socket.send_text("hello");
+        auto reply = co_await socket.receive();
+        co_await socket.close_gracefully();
+    }
+);
 ```
 
-客户端和服务端回调都接收一个已建立的 `websocket::http2_stream&`。回调期间可以收发消息，
+客户端和服务端回调都接收一个已建立的 `websocket::tunneled_stream&`。回调期间可以收发消息，
 也可以完成 WebSocket 关闭握手。其他 HTTP/2 请求可同时使用同一连接。HTTP/2 流控限制传输中尚未消费的数据量。
-可通过 `http2::limits::max_streamed_body_bytes` 限制隧道每个方向的总字节数，默认不设总上限。
+可通过 `http2::limits::max_streamed_body_bytes` 限制隧道接收的总字节数，默认不设总上限。
 完成 WebSocket 关闭握手后通过 END_STREAM 结束 HTTP/2 流。关闭超时或直接中断时，
 使用 `RST_STREAM(CANCEL)` 重置并释放隧道，无需等待对端继续发送数据。
 
 ## HTTP/3
 
-在流式 CONNECT 路由中使用 `websocket::accept_http3()`。在客户端建立协商了 `h3` 的 QUIC
-连接，用它构造 `http3::connection`，再等待 `websocket::connect_http3()`。回调接口、子协议列表
-和授权回调与 HTTP/2 版本相同。每个 WebSocket 占用一个请求流，同一连接仍可处理其他请求。
+同时启用 `websocket = true` 和 `http3 = true` 即可使用 RFC 9220，不需要 HTTP/2。把同一个
+`websocket::accept_handler()` 注册到 HTTP/3 服务器的 CONNECT 路由上。在客户端建立协商了 `h3` 的 QUIC
+连接，用它构造 `http3::connection`，再等待 `websocket::connect(connection, target, handle, …)`。流类型、回调、
+子协议列表和授权回调都与 HTTP/2 相同。每个 WebSocket 占用一个请求流，同一连接仍可处理其他请求。
 正常完成 WebSocket 关闭握手会发送流 FIN。服务端异常关闭会以 `H3_REQUEST_CANCELLED` 重置该流。
 [HTTP/3 连接](../http3/README.zh.md#connection-与-request_stream)

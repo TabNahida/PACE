@@ -1,17 +1,17 @@
-<!-- source-hash: 96082c7c36e5 -->
+<!-- source-hash: 784ca33c3a9e -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
 
 ## 概述
 
-`make_handler` 把普通的可调用对象转换为 `http::handler`，`router` 按精确的方法和路径把请求分派给这类处理器。两者都可用于 HTTP/1、HTTP/2 和 HTTP/3 服务器。
+`make_handler` 把普通的可调用对象转换为 [`http::handler`](README.zh.md#handler)，`router` 按精确的方法和路径（也可以按虚拟主机）把请求分派给这类处理器。两者都可用于 HTTP/1、HTTP/2 和 HTTP/3 服务器。
 
 | 头文件 | 包 config |
 |:--|:--|
 | `<pace/http.hpp>`（内容在 `<pace/http/router.hpp>`） | 始终包含（仅头文件） |
 
-`<pace/http1.hpp>` 也包含它。这个路由器只是一个精确匹配的分派器：没有路径参数、通配符、正则表达式、URL 解码、中间件，也不会自动应答 `OPTIONS`。
+`<pace/http1.hpp>` 也包含它。这个路由器只是一个精确匹配的分派器：没有路径参数、通配符、正则表达式、URL 解码、中间件，也不会自动应答 `OPTIONS`。该头文件还在 `pace::http::detail` 中声明了 `handler`、`make_handler`、`router` 和各服务器所需的实现辅助，这些名字不属于 API。
 
 ## 概要
 
@@ -46,6 +46,7 @@ pace::task<void> serve(pace::tcp::listener& listener)
 class router
 {
 public:
+    router& host(std::string_view pattern, router routes);
     template <class Function>
     router& add(std::string method, std::string path, Function&& function);
     template <class Function>
@@ -59,19 +60,20 @@ public:
 };
 ```
 
-`router` 本身就是处理器：它可以转换为 `http::handler`，因此能传给任何 `serve` 函数，也能被其他处理器包装。默认构造的路由器对所有请求应答 404。
+`router` 本身就是处理器：它可以转换为 `http::handler`，因此能传给任何 `serve` 函数。无论直接传入还是装在 `http::handler` 中，它的流式路由都保持流式；而调用路由器的 lambda 则是缓冲式处理器。默认构造的路由器对所有请求应答 404。
 
 | 成员 | 作用 |
 |:--|:--|
+| `host(pattern, routes)` | 为精确的 authority 或 `*.example.com` 这样的通配模式（可带端口）注册路由表 `routes`，见[虚拟主机](#虚拟主机)。返回 `*this` |
 | `add(method, path, function)` | 为精确的方法和路径注册 `function`，返回 `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | 为 `prefix` 之下的所有路径、所有方法注册 `function` |
 | `operator()(request)` | 分派一个请求，返回所选处理器的 task |
 
-`function` 经由 [`make_handler`](#make_handler) 适配，要求相同。
+`function` 经由 [`make_handler`](#make_handler) 适配，要求相同：缓冲式或流式可调用对象、路由器、带 `as_handler()` 的服务，或 `http::handler`。
 
-**注册规则。** `method` 必须是非空的 HTTP token；`path` 必须以 `/` 开头，且不含空格、控制字符、`?` 或 `#`。同一方法和路径重复注册会抛出异常。挂载前缀必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`；末尾的斜杠会被去掉，所以 `/static/` 与 `/static` 是同一个前缀，重复挂载同一前缀会抛出异常。
+**注册规则。** `method` 必须是非空的 HTTP token；`path` 必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`。同一方法和路径重复注册会抛出异常。挂载前缀必须以 `/` 开头，且不含空格、控制字符、`?`、`#` 或 `\`；末尾的斜杠会被去掉，所以 `/static/` 与 `/static` 是同一个前缀，重复挂载同一前缀会抛出异常。
 
 **匹配。** 匹配时忽略请求目标中的查询串（从第一个 `?` 开始），但处理器收到的目标保持原样。方法和路径逐字节、区分大小写地比较；百分号转义不会被解码，因此 `/%68ello` 不匹配 `/hello`。对于一个请求：
 
@@ -91,16 +93,23 @@ public:
 
 ```cpp
 template <class Function>
-handler make_handler(Function&& function);
+[[nodiscard]] handler make_handler(Function&& function);
 ```
 
-把 `function` 适配为 `http::handler`。调用 `function` 时要么传入 `request`，要么不传参数（两者都可行时使用传入请求的形式），返回类型必须恰好是 `response` 或 `task<response>`，否则由 `static_assert` 报编译错误。适配器接管可调用对象的所有权，包括带有只能移动的捕获对象的函数和已有的 `http::handler`。即使适配器或路由器被销毁，调用的 task 也会从创建起一直持有可调用对象，直至调用完成。通过引用捕获的对象必须比服务器活得更久。
+把 `function` 适配为 `http::handler`；`make_handler(f)` 与 `http::handler(f)` 相同，后者也可以隐式转换。`function` 是以下之一：
+
+- 缓冲式可调用对象，调用时要么传入 `request`，要么不传参数（两者都可行时使用传入请求的形式）。返回类型必须恰好是 `response` 或 `task<response>`，否则由 `static_assert` 报编译错误。
+- 流式可调用对象 `task<void>(request, body_reader&, body_writer&)`，见[边读请求边写响应](#边读请求边写响应)。
+- `router`，其中的流式路由保持流式。
+- 已有的 `http::handler`，原样返回。
+
+适配器接管可调用对象的所有权，包括带有只能移动的捕获对象的可调用对象。所得处理器的各个副本共享这一个可调用对象。即使处理器或路由器被销毁，调用的 task 也会从创建起一直持有可调用对象，直至调用完成。通过引用捕获的对象必须比服务器活得更久。
 
 调用是惰性的：`function` 在返回的 task 第一次恢复时才运行，它抛出的异常保存在 task 中，并在 `co_await` 时重新抛出。返回 `response` 的函数在服务器的事件循环上同步运行，不得阻塞。
 
 带有 `const` 成员 `as_handler()` 且该成员返回 `http::handler` 的服务（例如 [`gateway::reverse_proxy`](../gateway/README.zh.md#reverse_proxy)）通过调用该成员完成适配，因此挂载后仍保留它的流式与隧道路径。
 
-适配器的辅助函数位于 `pace::http::detail`，不属于 API。
+包装另一个处理器的可调用对象（例如用于日志或认证）本身是缓冲式可调用对象：即使被包装的处理器是流式的，经过它的请求和响应也会被缓冲。要保持流式，请把流式处理器直接注册到路由器上。
 
 ## 错误
 
@@ -108,7 +117,7 @@ handler make_handler(Function&& function);
 |:--|:--|
 | 方法、路径或前缀无效，路由或挂载重复 | `add`/`get`/`post`/`mount` 抛出 `std::invalid_argument`；路由器保持不变 |
 | 可调用对象的返回类型不对 | 编译错误 |
-| 所选处理器抛出异常 | 从返回的 task 中传播出去。服务器将其转换为自己的错误应答（HTTP/1 为 500） |
+| 所选处理器抛出异常 | 从返回的 task 中传播出去。尚未发送响应头时，服务器应答 500 |
 | 没有匹配 | 404 或 405 响应，而不是异常 |
 
 ## 线程与并发
@@ -145,8 +154,8 @@ HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。�
 用路径匹配路由，并将路径和查询串传给处理器。
 
 在 TCP TLS 监听器上，用 `tls::add_server_name` 按相同的域名模式配置证书配置。SNI 只包含域名，
-不携带端口。请求 authority 与 TLS 名称选中不同虚拟主机时，路由器返回 421。HTTP/1 和 HTTP/2 的请求头通过
-`request.connection` 提供连接信息。[TLS SNI 路由](../tls/README.zh.md)
+不携带端口。请求 authority 与 TLS 名称选中不同虚拟主机时，路由器返回 421。各协议的请求头都通过
+[`request.connection`](README.zh.md#connection_info) 提供连接信息。[TLS SNI 路由](../tls/README.zh.md)
 
 普通 CONNECT 的 authority 指定隧道目标。存在 TLS SNI 时，路由器用 SNI 和监听协议的默认端口选择虚拟主机。
 没有 SNI 时使用默认路由表。扩展 CONNECT 按普通请求的 authority 路由，也会检查 SNI 是否匹配。
@@ -154,21 +163,24 @@ HTTP/1 使用 `Host`，多路复用服务端使用请求头中的 authority。�
 ## 边读请求边写响应
 
 把签名为 `task<void>(request, body_reader&, body_writer&)` 的函数注册到同样的 `add`、`get`、`post` 或
-`mount` 方法，再把路由器或 `make_handler(callable)` 交给服务器。收到请求头后即可运行处理器。适配器会让处理器及请求头一直存活到调用完成，处理器也可接收 `const request&` 或
+`mount` 方法，或者直接把该函数（或路由器）交给服务器。收到请求头后即可运行处理器。适配器会让处理器及请求头一直存活到调用完成，处理器也可接收 `const request&` 或
 `request&&`。请求头中的正文为空。
 
-等待 `reader.read()` 得到一段由调用方持有的数据。空字符串表示读完，此时可读取 `reader.trailers`。
-处理器需要缓冲整个请求时，可用 `reader.buffered_limit` 作为上限。对于 HTTP/1，主动取消上传读取并等待它结束后，
-可调用 `reader.abandon()` 发完响应。若仍有未读请求字节，连接随即关闭。其他传输可以留空这个回调。
+等待 `reader.read()` 得到一段由调用方持有的数据。空字符串表示读完，此时 `reader.trailers()` 已完整。
+处理器需要缓冲整个请求时，可用 `reader.buffered_limit()` 作为上限。主动取消上传读取并等待它结束后，
+可调用 `reader.abandon()` 让服务器发完响应；若仍有未读请求字节，HTTP/1 随即关闭连接。对端失败或正文超出限制时，
+`read()` 以 `http::protocol_error` 失败。
 
 在 `start()` 前调用 `co_await writer.inform(head)` 可发送 103 Early Hints 等信息性响应。
 信息性响应只携带响应头，每次交换最多发送八个。
 调用一次 `co_await writer.start(response_head)`，可用第二个参数给出准确的正文长度。响应头中的正文和尾字段留空。
 每次都要等待 `writer.write(bytes)` 完成，并在此之前保持数据有效。处理器可以交替读写，返回即结束响应。
-每个读端或写端同时只允许一个操作，且仅在本次调用中有效。
+每个读端或写端同时只允许一个操作，且仅在处理器返回前有效。服务器无法执行的调用会从其 task 中以 `std::logic_error`
+失败。[`body_reader` 与 `body_writer` 参考](README.zh.md#body_reader)列出了全部成员，包括 `accept_tunnel`、
+`accept_datagrams`、`takeover` 和 `finish`。
 
-未给出长度时，HTTP/1.1 使用分块编码，HTTP/1.0 通过关闭连接结束正文。HTTP/2 和 HTTP/3 使用 DATA 帧，所有数据块
-合计仍受每流正文上限约束。传输层对两个方向都施加背压。响应已完成而请求正文尚未读完时，HTTP/1 会在有限范围内排空输入。
+未给出长度时，HTTP/1.1 使用分块编码，HTTP/1.0 通过关闭连接结束正文。HTTP/2 和 HTTP/3 使用 DATA 帧。设置了协议的
+`max_streamed_body_bytes` 时，接收的流式正文受其约束；超出后 `read()` 以 `http::protocol_error`（`message_size`）失败。传输层对两个方向都施加背压。响应已完成而请求正文尚未读完时，HTTP/1 会在有限范围内排空输入。
 在 HTTP/2 和 HTTP/3 中，处理器在发送响应头前失败时会返回 500，发送响应头后失败时只重置该流。
 截止时间见 [HTTP/1 服务器选项](../http1/server.zh.md#server_options)。
 

@@ -1,4 +1,4 @@
-<!-- source-hash: d003f865ff9b -->
+<!-- source-hash: 25e8dba4317b -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -21,8 +21,8 @@ CONNECT 校验状态行与全部头字段，临时应答与最终应答的头部
 `tcp::connect(host, port, {.proxy = chain})` 返回相同类型。TLS 重载接受目标、预期证书名称和 `{.proxy = chain}`，
 并用 `client.tls` 验证源站。`proxy::connect_options` 以 `std::reference_wrapper<const chain>` 持有链：它只能绑定具名的链，
 因此 `{.proxy = proxy::chain{urls}}` 无法编译；它没有默认值，因此 `tcp::connect(endpoint, {})` 仍选择直连重载。链必须比操作长寿。
-嵌套的 `client` 字段可设置上下文、TLS 信任和首跳套接字选项；截止时间和取消来自外层操作。HTTP/1 客户端选项和 HTTP/2、
-HTTP/3 的 URL limits 均接受 `.proxy = &chain`。WebSocket 可调用 `websocket::connect(peer, authority, {.proxy = chain})`，
+嵌套的 `client` 字段可设置上下文、TLS 信任和首跳套接字选项；截止时间和取消来自外层操作。`http1::client_options`、
+`http2::client_options` 和 `http3::client_options` 均接受 `.proxy = &chain`。WebSocket 可调用 `websocket::connect(peer, authority, {.proxy = chain})`，
 外层截止时间同时覆盖建隧道和 Upgrade 握手。
 
 `proxy::stream` 提供 `remote_endpoint()`（首跳：隧道的代理，或已接受连接的客户端）、`local_endpoint()`、

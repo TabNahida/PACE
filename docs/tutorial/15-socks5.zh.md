@@ -1,4 +1,4 @@
-<!-- source-hash: 194bfeb708e3 -->
+<!-- source-hash: 6c92b59abd03 -->
 # 使用和运行 SOCKS5 代理
 
 [English](15-socks5.md) · [教程](README.zh.md)
@@ -61,6 +61,7 @@ TCP 中继会排队等待，积压量受 `options.max_connections` 限制。
 
 ```cpp
 #include <pace/http1.hpp>
+#include <pace/proxy.hpp>
 
 int main()
 {

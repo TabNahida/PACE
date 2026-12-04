@@ -1,4 +1,4 @@
-<!-- source-hash: 0504a15e705d -->
+<!-- source-hash: 4335f0804db1 -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -13,7 +13,7 @@
 
 通过包的 `http1` 配置启用网关；具名模块为 `pace.gateway`，名字位于 `pace::gateway`，它们使用的消息、处理器和路由器位于 `pace::http`。以上游主机名建连需要 `dns = true`。
 
-两个服务都是普通的 `http::handler` 值。可以用 [`http1::app::mount` 和 `http1::app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)；后者通过 `reverse_proxy` 的 `as_handler()` 适配，因此保留流式与隧道路径。隧道建立后双向中继字节。
+两个服务都可以隐式转换为 `http::handler`。可以用 [`http1::app::mount` 和 `http1::app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)；后者通过 `reverse_proxy` 的 `as_handler()` 适配，因此保留流式与隧道路径。隧道建立后双向中继字节。
 
 ## 概要
 
@@ -376,7 +376,7 @@ struct gateway_options
 {
     std::chrono::milliseconds accept_timeout{5000};
     http1::server_options http1{};
-    http2::limits http2{};                     // with PACE_HAS_HTTP2
+    http2::server_options http2{};             // with PACE_HAS_HTTP2
     const tls::config* tls = nullptr;          // with PACE_HAS_TLS
     std::optional<ech_frontend_options> ech{}; // with PACE_HAS_TLS
 };
@@ -396,7 +396,10 @@ task<void> serve_gateway(
 把已绑定的 `tcp::listener`、HTTP 处理器或路由器及 `gateway_options` 交给 `gateway::serve_gateway()`。
 配置 `gateway_options::tls` 后可用 ALPN 提供 `h2` 和 `http/1.1`；明文 HTTP/2 使用先验知识前言。
 探测阶段读到的字节全部交给协议引擎。`accept_timeout` 约束 PROXY 头部、协议识别、TLS 握手和首个 HTTP 请求头。
-若 PROXY 截止时间更早，则以它为准。后续 HTTP/1 请求沿用配置的 HTTP/1 超时。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
+若 PROXY 截止时间更早，则以它为准。后续 HTTP/1 请求使用 `gateway_options::http1` 的超时（默认 `header_timeout` 为 60 秒，
+它也会关闭空闲的 keep-alive 连接；`request_timeout` 为 5 分钟）。HTTP/2 连接使用 `gateway_options::http2`：其中的
+`bounds`；`idle_timeout`（60 秒），没有打开的流超过这段时间后以 GOAWAY 关闭连接；以及 `request_timeout`（5 分钟），
+重置请求未能完整到达的流。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
 可为协商出 `http/1.1` 的连接启用 TLS 早期数据。`h2` 会话恢复时，TLS 握手拒绝早期数据，HTTP/2 在连接建立后开始。
 TLS 版本策略、凭据和 OCSP 响应由选中的 SNI 虚拟主机提供。
 

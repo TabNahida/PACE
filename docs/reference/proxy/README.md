@@ -26,7 +26,7 @@ destination, expected certificate name and `{.proxy = chain}`, and verifies the 
 `{.proxy = proxy::chain{urls}}` does not compile, and it has no default, so `tcp::connect(endpoint, {})` still
 selects the direct overload. The chain must outlive the operation. The nested `client` field carries the usual
 context, TLS trust and first-hop socket options; deadlines and cancellation come from the enclosing operation.
-HTTP/1 client options, HTTP/2 and HTTP/3 URL limits accept `.proxy = &chain`. WebSocket accepts
+`http1::client_options`, `http2::client_options` and `http3::client_options` accept `.proxy = &chain`. WebSocket accepts
 `websocket::connect(peer, authority, {.proxy = chain})`; the enclosing deadline covers both the tunnel setup and
 the Upgrade.
 

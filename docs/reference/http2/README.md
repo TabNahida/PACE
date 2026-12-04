@@ -65,12 +65,17 @@ int main()
 ### `connection` and `request_stream`
 
 Construct `http2::connection(transport, authority, bounds)` with an owned, connected TCP stream or a
-TLS stream that has negotiated `h2`. The authority contains the host and optional port. Use the connection on
-the transport's `io_context`.
+TLS stream that has negotiated `h2`; another TLS stream throws `std::invalid_argument`. To run HTTP/2 over
+another byte stream, such as a CONNECT tunnel, construct `http2::connection(tunnel, authority, scheme, bounds)`
+with an owned `http::tunnel`. Pass `http::scheme::https` when the tunnel carries a TLS session that already
+negotiated `h2`, and `http::scheme::http` otherwise; the value becomes the `:scheme` of the requests. The
+authority contains the host and optional port. Use the connection on the transport's `io_context`, and move it
+only while it is idle.
 
 Call `co_await connection.request(request)` for an owned response. Concurrent callers get independent
 streams on the same connection. Requests wait for an available stream slot, and cancelling one request
-resets its stream. The connection does not replay requests. `close_gracefully()` declines new work, waits
+resets its stream. The connection does not replay requests. A request beyond `max_requests_per_connection`
+throws `std::logic_error`. `close_gracefully()` declines new work, waits
 for outstanding streams and for their buffered response DATA to be consumed, and sends GOAWAY. Pass a
 timeout to control how long it waits for the transport peer after sending the local close. The default is
 100 ms. Zero sends only the local close.
@@ -79,21 +84,23 @@ An idle HTTP/2 pool waits for its current TLS write before closing the transport
 fails requests whose HEADERS have yet to be sent and allows accepted streams to finish.
 After a graceful peer GOAWAY and completion of all streams, a TCP reset during transport shutdown is treated as completion.
 
-For a streaming exchange, pass `request_stream` as the second argument:
+For a streaming exchange, pass an `http::request_stream` as the second argument. The type is shared with
+HTTP/3:
 
 ```cpp
-struct request_stream
+struct request_stream // in namespace pace::http
 {
     std::function<task<std::string>()> upload;
-    std::function<task<void>(const http::response&, http::body_reader&)> receive;
+    streamed_response_handler receive; // task<void>(const response&, body_reader&)
     std::optional<std::size_t> content_length;
-    std::function<http::header_map()> trailers{};
+    std::function<header_map()> trailers{};
+    response_head_handler informational{}; // task<void>(const response&)
 };
 ```
 
 Supply request metadata in `http::request` and leave `request.body` empty. The optional upload callback
 returns owned chunks and signals EOF with an empty string. An optional `content_length` sets the length
-of the upload. The receive callback gets the final response head and reads body chunks through
+of the upload; an upload that ends before that length throws `std::invalid_argument`. The receive callback gets the final response head and reads body chunks through
 `http::body_reader`. It can run while the upload is still pending. The result owns the final response
 metadata and trailers and its body is empty. The library drains any unread response chunks after the
 callback returns.
@@ -101,41 +108,73 @@ callback returns.
 Set `request_stream::trailers` to a callback that returns the outgoing trailer fields after upload EOF.
 Set `request_stream::informational` to receive interim response heads in order before the final head.
 An informational-only callback can be used with a buffered request and response. Server streaming handlers
-can send up to eight such heads with `body_writer::inform()`. Set `limits::max_request_body_bytes` to
-override the buffered client upload limit independently of `max_body_bytes`.
-The callback uses the same field and size limits as buffered trailers.
+can send up to eight such heads with `body_writer::inform()`. The trailers callback uses the same field and size
+limits as buffered trailers. `max_body_bytes` bounds only received bodies, so a client upload is not limited by
+it.
+
+### `client_options` and `server_options`
+
+```cpp
+struct client_options
+{
+    const proxy::chain* proxy = nullptr;
+};
+
+struct server_options
+{
+    limits bounds{};
+    std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
+    std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+};
+```
+
+`client_options` is the last parameter of every URL call. `proxy` routes the connection through a proxy chain;
+null connects directly. The chain is borrowed and must outlive the call. A build without the proxy module throws
+`std::system_error` with `std::errc::not_supported` when `proxy` is set. See [Proxy connections](#proxy-connections).
+
+Every `serve` and `serve_connection` takes a `server_options` as its last argument:
+
+- `bounds`: the receive limits of each connection.
+- `idle_timeout`: close a connection gracefully with GOAWAY once it has had no open stream for this long.
+- `request_timeout`: reset a request stream whose request has not completely arrived this long after the stream
+  opened. A CONNECT request is complete with its head. A streaming handler's `body_reader` then fails with
+  `http::protocol_error`.
+
+An empty timeout sets no limit. A set timeout must be positive; otherwise the call throws `std::invalid_argument`.
 
 ### Limits
 
 | Setting | Default | Scope |
 |:--|--:|:--|
-| `max_header_bytes` | 16 KiB | Name and value lengths plus 32 bytes per field, across initial fields, informational fields and trailers on a stream |
-| `max_header_fields` | 100 | Fields per stream |
-| `max_body_bytes` | 1 MiB | Buffered body bytes on one stream in one direction. Zero allows empty bodies. |
-| `max_streamed_body_bytes` | Unset | Optional total per direction for streamed bodies |
-| `initial_stream_receive_window` | 1 MiB | Initial DATA receive credit per stream, sent in SETTINGS |
-| `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
+| `max_header_bytes` | 16 KiB | Name and value lengths plus 32 bytes per field, across the request or final head, informational heads and trailers received on a stream |
+| `max_header_fields` | 100 | Fields received per stream, counted the same way |
+| `max_trailer_bytes` | 8 KiB | Trailer bytes received per stream, counted like `max_header_bytes` and also charged to it |
+| `max_trailer_fields` | 32 | Trailer fields received per stream, also charged to `max_header_fields` |
+| `max_body_bytes` | 1 MiB | Buffered body bytes received per stream. Zero allows only empty bodies. |
+| `max_streamed_body_bytes` | Unset | Optional total bytes received per streamed body |
 | `max_buffered_body_bytes` | 8 MiB | Aggregate budget for buffered request bodies on a server connection, raised to at least `max_body_bytes` |
-| `max_trailer_bytes`, `max_trailer_fields` | Unbounded individually | Additional inbound trailer bounds within the overall header budget |
-| `max_informational_responses` | Unbounded individually | Informational responses received before the final response on a stream |
-| `max_queued_control_frames` | 1,024 | Outstanding control frames |
-| `max_queued_output_bytes` | 256 KiB | Bytes queued by the native engine before transport batching |
-| `max_concurrent_streams` | 100 | Simultaneously open streams |
-| `max_requests_per_connection` | 1,000 | Requests accepted over a connection's lifetime |
+| `max_concurrent_streams` | 100 | Simultaneously open streams; also the largest client batch |
+| `max_requests_per_connection` | 1,000 | Requests over a connection's lifetime |
 | `max_concurrent_handlers` | 100 | Handler tasks per server connection, also limited by `max_concurrent_streams` |
+| `max_informational_responses` | 8 | Informational (1xx) responses received before the final response on a stream |
 | `max_header_block_bytes` | 64 KiB | Compressed bytes in one incoming field section |
 | `max_header_block_frames` | 16 | HEADERS and CONTINUATION frames in one incoming field section |
 | `max_decoded_header_bytes` | 16 KiB | Decoded names and values in one field section |
-| `max_dynamic_table_bytes` | 4 KiB | HPACK dynamic table capacity. Zero disables it. |
+| `max_dynamic_table_bytes` | 4 KiB | HPACK dynamic table storage the peer may use. Zero disables it. |
+| `initial_stream_receive_window` | 1 MiB | Initial DATA receive credit per stream, sent in SETTINGS |
+| `connection_receive_window` | 8 MiB | DATA receive credit shared across streams, raised with WINDOW_UPDATE at startup |
 | `max_resets_per_window` | 100 | Received RST_STREAM frames and resets sent for peer errors and request refusals |
 | `max_settings_per_window` | 32 | Received SETTINGS frames, including acknowledgments |
 | `max_pings_per_window` | 32 | Received PING frames, including acknowledgments |
 | `max_empty_frames_per_window` | 100 | Empty nonfinal DATA frames and unknown empty frames |
-| `abuse_window` | 1 second | Interval used by the frame counters |
+| `abuse_window` | 1 second | The window of the four rate limits above |
 | `settings_ack_timeout` | 10 seconds | Time allowed for the peer to acknowledge local SETTINGS |
+| `max_queued_control_frames` | 1,024 | Control replies (PING and SETTINGS acknowledgments) the peer may make the connection queue |
+| `max_queued_output_bytes` | 256 KiB | Serialized output bytes the peer may make the connection queue by not reading |
 
-Stream and handler concurrency must be 1–10,000. Header, request, and field-section limits and time
-intervals must be positive. A zero frame-rate limit forbids that kind of received frame. The connection
+All limits bound what the connection receives. Stream and handler concurrency must be 1–10,000. Header,
+request, and field-section limits and time intervals must be positive; otherwise the call that receives the
+limits throws `std::invalid_argument`. A zero frame-rate limit forbids that kind of received frame. The connection
 sends GOAWAY with `ENHANCE_YOUR_CALM` for abuse and `SETTINGS_TIMEOUT` for a missing SETTINGS
 acknowledgment. Dynamic table and decoded-header limits bound HPACK memory use. Both backends
 encode Authorization, Proxy-Authorization, Cookie, Set-Cookie and fields marked `header_field::never_index`
@@ -145,7 +184,7 @@ A receive window must fit in 31 bits. The connection window starts at 65,535 byt
 DATA earns receive credit when the application consumes it or when the stream discards it.
 
 Clients can open up to `max_concurrent_streams` streams per connection, subject to the peer's stream limit.
-Each buffered response is capped by `max_body_bytes`. One-shot HTTP/1 URL calls that negotiate HTTP/2
+Each buffered response received is capped by `max_body_bytes`. One-shot HTTP/1 URL calls that negotiate HTTP/2
 carry over the configured `max_body_bytes`.
 
 On a server connection, the effective buffered request receive budget is the larger of `max_body_bytes` and
@@ -167,11 +206,14 @@ reader remains usable until the upload ends.
 `http::request` and `http::response` are shared with HTTP/1.1 and HTTP/3. On HTTP/2:
 
 - Received messages have `version` `"HTTP/2"`. Header names are sent in lowercase.
+- `request.early_data` is always false: HTTP/2 servers do not accept TLS early data.
 - The `authority` argument (or the URL) supplies `:authority`; the request's `target` supplies `:path`. Targets
   start with `/`. Only `OPTIONS` may use `*`. Extended CONNECT supplies `:protocol` through
   `request.connect_protocol`.
 - `Content-Length` and `Host` fields in `headers` are replaced by generated framing and the authority. A request's
-  `Content-Type` header is kept; a response's comes from `response.content_type`.
+  `Content-Type` travels in `headers`. A response's Content-Type comes only from `response.content_type`: a
+  received response carries it there and not in `headers`, and a server rejects a response whose `headers`
+  contain Content-Type (the stream gets a 500). Servers send no Content-Type on a 204 response.
 - Connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`) and a
   `TE` other than `trailers` are rejected. `TE: trailers` is permitted only in request headers.
 - The server joins received Cookie fields with `; ` before dispatch.
@@ -213,17 +255,19 @@ A batch of one `GET` of `target`. Returns that response; the connection is close
 ### Server
 
 ```cpp
-task<void> serve_connection(tcp::stream transport, http::handler handle, limits bounds = {});
-task<void> serve_connection(tls::stream transport, http::handler handle, limits bounds = {});
+task<void> serve_connection(tcp::stream transport, http::handler handle, server_options options = {});
+task<void> serve_connection(tls::stream transport, http::handler handle, server_options options = {});
 ```
 
-Serve one connection until the peer finishes or the connection fails. The call owns `transport`. The TLS form
-needs a completed handshake that negotiated `h2`. Errors and cancellation propagate to the caller.
+Serve one connection. The call owns `transport`. The TLS form needs a completed handshake that negotiated `h2`;
+otherwise it throws `std::invalid_argument`. A handler exception becomes a 500 response on its stream. The call
+returns when the peer ends the connection, or once a connection idle past `idle_timeout` has closed after
+GOAWAY. Transport errors, peer protocol errors and cancellation propagate to the caller.
 
 ```cpp
-task<void> serve(tcp::listener& listener, http::handler handle, limits bounds = {});
+task<void> serve(tcp::listener& listener, http::handler handle, server_options options = {});
 task<void> serve(tcp::listener& listener, const tls::config& configuration, http::handler handle,
-                 limits bounds = {});
+                 server_options options = {});
 ```
 
 Accept connections and serve each one until `listener` is closed or the call is canceled; then cancel and join
@@ -231,38 +275,46 @@ every accepted connection and return normally. A failing connection (or, in the 
 only itself. The TLS form performs each handshake with `configuration`, which must have a certificate and ALPN
 `{"h2"}`.
 
-`http::handler` is `std::function<task<http::response>(http::request)>`; see [routing](../http/router.md) for
-building one from a router.
+`http::handler` holds a buffered callable, a streaming callable or a router; see [routing](../http/router.md).
 
 ### URL client
 
 ```cpp
-task<http::response> async_fetch(io_context&, std::string url, http::request, limits bounds = {});
-task<http::response> async_get(io_context& io, std::string url, limits bounds = {});
+task<http::response> async_fetch(io_context& io, std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(io_context& io, std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(io_context& io, std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-task<http::response> async_fetch(std::string url, http::request request, limits bounds = {});
-task<http::response> async_get(std::string url, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+task<http::response> async_fetch(std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
-http::response get(std::string url, blocking_options wait = {}, limits bounds = {});
-http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
-                    blocking_options wait = {}, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+[[nodiscard]] http::response fetch(std::string url, http::request outgoing, blocking_options wait = {},
+                                   limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(std::string url, blocking_options wait = {}, limits bounds = {},
+                                 client_options options = {});
+[[nodiscard]] http::response post(std::string url, std::string body,
+                                  std::string content_type = "application/octet-stream", blocking_options wait = {},
+                                  limits bounds = {}, client_options options = {});
 
 // With tls = true: the caller's TLS configuration, for https:// only.
-task<http::response> async_fetch(io_context&, const tls::config&, std::string url, http::request,
-                                 limits bounds = {});
-task<http::response> async_get(io_context& io, const tls::config& trust, std::string url, limits bounds = {});
-http::response fetch(const tls::config& trust, std::string url, http::request request,
-                     blocking_options wait = {}, limits bounds = {});
-http::response get(const tls::config& trust, std::string url, blocking_options wait = {}, limits bounds = {});
+task<http::response> async_fetch(io_context& io, const tls::config& configuration, std::string url,
+                                 http::request outgoing, limits bounds = {}, client_options options = {});
+task<http::response> async_get(io_context& io, const tls::config& configuration, std::string url,
+                               limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response fetch(const tls::config& configuration, std::string url, http::request outgoing,
+                                   blocking_options wait = {}, limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(const tls::config& configuration, std::string url, blocking_options wait = {},
+                                 limits bounds = {}, client_options options = {});
 ```
 
 Each call opens one connection, sends one request and returns its response. `http://` URLs use prior knowledge;
 `https://` URLs use TLS with the system trust store and ALPN `h2` (an `https://` URL without `tls = true` throws
-`std::system_error` with `std::errc::not_supported`). A caller-supplied `tls::config` must set ALPN `{"h2"}`
-itself and outlive the call. These calls share their URL, request and deadline rules with the HTTP/1 and HTTP/3
+`std::system_error` with `std::errc::not_supported`). A caller-supplied `configuration` must set ALPN `{"h2"}`
+itself and outlive the call. `io` must outlive the returned task. These calls share their URL, request and deadline rules with the HTTP/1 and HTTP/3
 URL clients; see [URL clients](../http/clients.md). The blocking forms run on a private context and throw
 `std::logic_error` when called inside a PACE context.
 
@@ -270,15 +322,19 @@ URL clients; see [URL clients](../http/clients.md). The blocking forms run on a 
 
 | Condition | Exception |
 |:--|:--|
-| Invalid `limits`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` | `std::invalid_argument` |
-| Outgoing headers over the limits | `std::length_error` |
-| TLS transport without ALPN `h2`, peer protocol error, reset or incomplete stream, GOAWAY that refuses a request | `std::runtime_error` |
-| Peer refused an unprocessed request with `REFUSED_STREAM` | `http::request_refused`, derived from `http::protocol_error` |
-| Incoming headers or body over the limits | `std::length_error` or a protocol error |
+| Invalid `limits` or `server_options`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` in a batch | `std::invalid_argument` |
+| Outgoing headers over `max_header_bytes` or `max_header_fields`, an upload shorter than its `content_length`, a response with Content-Type in `headers` | `std::invalid_argument` |
+| TLS transport without ALPN `h2` | `std::invalid_argument` |
+| Peer refused an unprocessed request with `REFUSED_STREAM`, or GOAWAY retired the connection before the request was sent | `http::request_refused`, derived from `http::protocol_error` |
+| Peer protocol error, reset or incomplete stream, received headers, trailers or buffered body over the limits | `http::protocol_error` |
+| Streamed body received over `max_streamed_body_bytes` | `http::protocol_error` with `std::errc::message_size` |
 | Server: request truncated by end of input, or response output blocked after it | `http::protocol_error` |
-| Call from another context | `std::logic_error` |
+| Request beyond `max_requests_per_connection` on a `connection`, call from another context | `std::logic_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
 | Socket and TLS errors | `std::system_error` from the transport |
+
+`http::protocol_error` derives from `std::system_error`. Its code compares equal to `std::errc::protocol_error`,
+or to `std::errc::message_size` when the peer exceeded a limit. Catch it before `std::system_error`.
 
 A handler that throws produces a `500 Internal Server Error` response for its stream; the connection continues.
 Cancellation of a handler is not turned into a response. `serve()` isolates accepted connections, so these
@@ -373,7 +429,7 @@ connection windows.
 
 ## Proxy connections
 
-Set `.proxy = &chain` in the URL client limits to use HTTP/2 over a tunneled TCP connection. HTTPS requests verify the origin inside the tunnel. [Proxy options](../proxy/README.md)
+Set `client_options::proxy` to `&chain` in a URL call to use HTTP/2 over a tunneled TCP connection. HTTPS requests verify the origin inside the tunnel. [Proxy options](../proxy/README.md)
 
 ## Datagram tunnels
 

@@ -83,21 +83,31 @@ struct limits
     std::size_t max_header_bytes = std::size_t{16} * 1024;
     std::size_t max_header_fields = 100;
     std::size_t max_body_bytes = std::size_t{1024} * 1024;
+    std::optional<std::size_t> max_streamed_body_bytes{};
+    std::size_t max_buffered_body_bytes = std::size_t{32} * 1024 * 1024;
     std::size_t max_concurrent_streams = 32;
     std::size_t max_requests_per_connection = 1000;
     std::size_t max_concurrent_handlers = 32;
-    std::optional<std::size_t> max_streamed_body_bytes{};
+    std::size_t max_informational_responses = 8;
+    std::size_t max_dynamic_table_bytes = 4096;
+    std::size_t max_qpack_blocked_streams = 16;
+    std::size_t max_qpack_blocked_bytes = std::size_t{256} * 1024;
+    std::size_t max_resets_per_window = 100;
+    std::chrono::milliseconds abuse_window{1000};
+    std::size_t max_control_bytes = std::size_t{64} * 1024;
 };
 ```
 
-Per-connection bounds, applied to incoming and outgoing messages by clients and servers. Every function takes a
-`limits` as its last argument.
+Per-connection bounds on what clients and servers receive. Client calls take a `limits` directly; servers take
+it as `server_options::bounds`. A peer over a limit fails its stream or connection with `http::protocol_error`.
+[Limits and defaults](#limits-and-defaults) lists every field.
 
-- `max_header_bytes`: decoded header bytes per stream (name and value lengths plus 32 bytes per field). Initial
-  headers and trailers share this allowance.
-- `max_header_fields`: header fields per stream.
-- `max_body_bytes`: buffered body per stream, in each direction. 0 allows only empty bodies.
-- `max_streamed_body_bytes`: optional total streamed bytes per direction on a streaming route. Unset by default.
+- `max_header_bytes`: decoded header bytes received per stream (name and value lengths plus 32 bytes per field).
+  The request or final head, informational heads and trailers share this allowance.
+- `max_header_fields`: header fields received per stream, counted the same way.
+- `max_body_bytes`: buffered body bytes received per stream. 0 allows only empty bodies. An outgoing body is not
+  limited by it.
+- `max_streamed_body_bytes`: optional total bytes received per streamed body. Unset by default.
   The server batches available request data in chunks of up to 16 KiB before handing it to the streaming handler.
   QUIC flow control bounds the amount in flight.
 - `max_concurrent_streams` limits active request streams per connection and sets the largest client batch.
@@ -109,31 +119,72 @@ Per-connection bounds, applied to incoming and outgoing messages by clients and 
 - `max_concurrent_handlers`: server handler tasks running at once on one connection; the effective cap is
   `min(max_concurrent_handlers, max_concurrent_streams)`. 1 serializes handlers.
 
-`max_header_bytes`, `max_header_fields` and `max_requests_per_connection` must be nonzero;
-`max_concurrent_streams` and `max_concurrent_handlers` must be 1–10,000.
+`max_header_bytes`, `max_header_fields` and `max_requests_per_connection` must be nonzero,
+`max_concurrent_streams` and `max_concurrent_handlers` must be 1–10,000, and `abuse_window` must be positive;
+otherwise the call that receives the limits throws `std::invalid_argument`.
+
+### `client_options` and `server_options`
+
+```cpp
+struct client_options
+{
+    const quic::transport_options* transport = nullptr;
+    const proxy::chain* proxy = nullptr;
+};
+
+struct server_options
+{
+    limits bounds{};
+    std::optional<std::chrono::milliseconds> idle_timeout = std::chrono::seconds(60);
+    std::optional<std::chrono::milliseconds> request_timeout = std::chrono::minutes(5);
+};
+```
+
+`client_options` is the last parameter of every URL call. `transport` sets the QUIC options of the origin
+connection; null uses `quic::transport_options{}`. `proxy` routes the connection through a proxy chain; null
+connects directly. Both are borrowed and must outlive the call. A build without the proxy module throws
+`std::system_error` with `std::errc::not_supported` when `proxy` is set.
+
+`serve`, `serve_connection` and `serve_for_handoff` take a `server_options` as their last argument:
+
+- `bounds`: the receive limits of each connection.
+- `idle_timeout`: close a connection gracefully with GOAWAY once it has had no open request stream for this
+  long. The listener's QUIC idle timeout still applies.
+- `request_timeout`: reset a request stream whose request has not completely arrived this long after the stream
+  opened. A CONNECT request is complete with its head. A streaming handler's `body_reader` then fails with
+  `http::protocol_error`.
+
+An empty timeout sets no limit. A set timeout must be positive; otherwise the call throws `std::invalid_argument`.
 
 ### Message fields on HTTP/3
 
 The shared message types map to HTTP/3 as they do to [HTTP/2](../http2/README.md#types): received messages have
 version `"HTTP/3"`, `authority` and `target` supply `:authority` and `:path`, generated framing replaces
 `Content-Length` and `Host`, connection-specific fields are rejected, trailers are supported, and HEAD, 204, 205 and 304
-carry no message body. The server joins Cookie fields with `; ` before dispatch. QPACK preserves
+carry no message body. The Content-Type rule is the same: a response's Content-Type comes only from
+`response.content_type`, and a server rejects a response whose `headers` contain it. Unlike HTTP/2, the server
+sets `request.early_data` when part of a request arrived as QUIC 0-RTT data, and answers 425 to an unsafe
+method. The server joins Cookie fields with `; ` before dispatch. QPACK preserves
 `header_field::never_index` on receive and honors it when sending. Use a streaming CONNECT route and `connection::open_tunnel()` to carry a tunnel.
 
 ### `connection` and `request_stream`
 
-Construct `http3::connection` with an established QUIC connection, the request authority and optional limits.
-Independent `request(request)` calls can run concurrently on the connection's context. The driver checks for queued
-requests as soon as QUIC acknowledgments free a stream slot. Supplying a
-`request_stream` starts its `upload` and `receive` callbacks concurrently. The upload callback returns
+Construct `http3::connection` with an established QUIC connection that negotiated ALPN `h3`, the request
+authority and optional limits. The connection parameter is `http3::transport_connection`, an alias of
+`quic::connection_base`, to which a `quic::connection` converts. Move a connection only while it is idle.
+Independent `request(request)` calls can run concurrently on the connection's context. A request beyond
+`max_requests_per_connection` throws `std::logic_error`. The driver checks for queued
+requests as soon as QUIC acknowledgments free a stream slot. Supplying an
+[`http::request_stream`](../http2/README.md#connection-and-request_stream), the type HTTP/2 also uses, starts its `upload` and `receive` callbacks concurrently. The upload callback returns
 an empty string at end of input. The receive callback gets the response head and a `body_reader`.
-The result contains the response metadata and trailers. If the upload length is known, set `content_length`.
+The result contains the response metadata and trailers. If the upload length is known, set `content_length`;
+an upload that ends before that length throws `std::invalid_argument`.
 
 Set `request_stream::trailers` to a callback that returns the outgoing trailer fields after upload EOF.
 Set `request_stream::informational` to receive interim response heads in order before the final head.
 An informational-only callback can be used with a buffered request and response. Server streaming handlers
-can send up to eight such heads with `body_writer::inform()`. Set `limits::max_request_body_bytes` to
-override the buffered client upload limit independently of `max_body_bytes`.
+can send up to eight such heads with `body_writer::inform()`. A client upload is not limited by
+`max_body_bytes`, which bounds only received bodies.
 
 ```cpp
 pace::http3::connection client(std::move(transport), "localhost");
@@ -153,7 +204,7 @@ its tunnels are open. See [WebSocket over HTTP/3](../websocket/README.md#http3).
 ### Batch client
 
 ```cpp
-task<std::vector<http::response>> async_exchange(quic::connection transport, std::string authority,
+task<std::vector<http::response>> async_exchange(transport_connection transport, std::string authority,
                                                  std::vector<http::request> requests, limits bounds = {});
 ```
 
@@ -164,7 +215,7 @@ requests and fit `max_requests_per_connection`. A refused, reset, truncated or m
 call: there is no partial result and no retry.
 
 ```cpp
-task<http::response> async_get(quic::connection transport, std::string authority, std::string target = "/",
+task<http::response> async_get(transport_connection transport, std::string authority, std::string target = "/",
                                limits bounds = {});
 ```
 
@@ -173,15 +224,19 @@ A batch of one `GET` of `target`. For other methods, custom headers or several r
 ### Server
 
 ```cpp
-task<void> serve_connection(quic::connection transport, http::handler handle, limits bounds = {});
+task<void> serve_connection(transport_connection transport, http::handler handle, server_options options = {});
 ```
 
-Serve one established connection that negotiated `h3` until the peer finishes or the connection fails. Errors and
+Serve one established connection that negotiated `h3`; another ALPN throws `std::invalid_argument`. A handler
+exception becomes a 500 response on its stream. The call returns when the peer ends the connection, or once a
+connection idle past `idle_timeout` has closed after GOAWAY. Transport errors, peer protocol errors and
 cancellation propagate.
 
 ```cpp
-task<void> serve(quic::listener& listener, http::handler handle, limits bounds = {});
+task<void> serve(transport_listener& listener, http::handler handle, server_options options = {});
 ```
+
+`transport_listener` is an alias of `quic::listener_base`.
 
 Accept connections on `listener` and serve each one until the listener is closed or the call is canceled; then
 cancel and join every accepted connection and return normally. The listener's server context needs a certificate
@@ -195,39 +250,49 @@ blocking only while at least one field section is blocked.
 ### Application streams after one request
 
 When both peers agree to switch protocols after one successful HTTP/3 request, use
-`exchange_for_handoff` on the client and `serve_for_handoff` on the server. The client receives
+`exchange_for_handoff` (which takes `limits`) on the client and `serve_for_handoff` (which takes
+`server_options`) on the server. The client receives
 the HTTP response and an optional `handed_off_connection`. The server receives an optional handoff
 after the response has been acknowledged. A 2xx status enables the handoff. Other statuses,
 including 425 for an unsafe early request, end the exchange without opening application streams.
 
 Keep the handoff object alive throughout the application exchange. It owns the HTTP/3 streams
 already accepted and the original QUIC transport. After the response the client uses
-`handoff->transport.open_stream()` and the server accepts the new bidirectional stream. The
+`handoff->transport().open_stream()` and the server accepts the new bidirectional stream. The
 application owns subsequent framing and any peer unidirectional streams arriving after the switch.
 
 ### URL client
 
 ```cpp
-task<http::response> async_fetch(io_context&, std::string url, http::request, limits bounds = {});
-task<http::response> async_get(io_context& io, std::string url, limits bounds = {});
+task<http::response> async_fetch(io_context& io, std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(io_context& io, std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(io_context& io, std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-task<http::response> async_fetch(std::string url, http::request request, limits bounds = {});
-task<http::response> async_get(std::string url, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+task<http::response> async_fetch(std::string url, http::request outgoing, limits bounds = {},
+                                 client_options options = {});
+task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {});
 task<http::response> async_post(std::string url, std::string body,
-                                std::string content_type = "application/octet-stream", limits bounds = {});
-http::response fetch(std::string url, http::request request, blocking_options wait = {}, limits bounds = {});
-http::response get(std::string url, blocking_options wait = {}, limits bounds = {});
-http::response post(std::string url, std::string body, std::string content_type = "application/octet-stream",
-                    blocking_options wait = {}, limits bounds = {});
+                                std::string content_type = "application/octet-stream", limits bounds = {},
+                                client_options options = {});
+[[nodiscard]] http::response fetch(std::string url, http::request outgoing, blocking_options wait = {},
+                                   limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(std::string url, blocking_options wait = {}, limits bounds = {},
+                                 client_options options = {});
+[[nodiscard]] http::response post(std::string url, std::string body,
+                                  std::string content_type = "application/octet-stream", blocking_options wait = {},
+                                  limits bounds = {}, client_options options = {});
 
 // The client copies the TLS configuration and sets ALPN to {"h3"}.
-task<http::response> async_fetch(io_context&, const tls::config& settings, std::string url, http::request,
-                                 limits bounds = {});
-task<http::response> async_get(io_context& io, const tls::config& settings, std::string url, limits bounds = {});
-http::response fetch(const tls::config& settings, std::string url, http::request request,
-                     blocking_options wait = {}, limits bounds = {});
-http::response get(const tls::config& settings, std::string url, blocking_options wait = {}, limits bounds = {});
+task<http::response> async_fetch(io_context& io, const tls::config& configuration, std::string url,
+                                 http::request outgoing, limits bounds = {}, client_options options = {});
+task<http::response> async_get(io_context& io, const tls::config& configuration, std::string url,
+                               limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response fetch(const tls::config& configuration, std::string url, http::request outgoing,
+                                   blocking_options wait = {}, limits bounds = {}, client_options options = {});
+[[nodiscard]] http::response get(const tls::config& configuration, std::string url, blocking_options wait = {},
+                                 limits bounds = {}, client_options options = {});
 ```
 
 Each call sends one request on the winning QUIC connection and returns its response. Only `https://` URLs are
@@ -236,8 +301,9 @@ client credentials and key logging. The URL client sets ALPN to `h3`. On the ser
 ALPN `{"h3"}` to `quic::listen`. Set `client_auth = pace::tls::client_authentication::require` there for mutual
 TLS. [Client certificates](../tls/README.md#client-certificates)
 
-Set `limits::quic_transport` for origin QUIC settings such as a version restriction. The options are borrowed
-until the call completes. Reuse the options to share the address-validation token cache across calls.
+Set `client_options::transport` for origin QUIC settings such as a version restriction. The options are
+borrowed until the call completes. Reuse the options to share the address-validation token cache across calls.
+`configuration` must outlive the call, and `io` the returned task.
 Hostname URLs race IPv6 and IPv4 QUIC handshakes with a 250 ms connection attempt delay. These
 calls share their URL, request and deadline rules with the other URL clients; see
 [URL clients](../http/clients.md). The blocking forms run on a private context and throw `std::logic_error` when
@@ -259,12 +325,17 @@ the time spent waiting for initial stream credit.
 
 | Condition | Exception |
 |:--|:--|
-| Invalid `limits`, connection without ALPN `h3`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT`, non-`https` URL | `std::invalid_argument` |
-| Headers or body over the limits | `std::length_error` for the affected client request |
+| Invalid `limits` or `server_options`, connection without ALPN `h3`, empty authority, empty or oversized batch, invalid request or outgoing header, `CONNECT` in a batch, non-`https` URL | `std::invalid_argument` |
+| Outgoing headers over `max_header_bytes` or `max_header_fields`, an upload shorter than its `content_length`, a response with Content-Type in `headers` | `std::invalid_argument` |
 | Peer refused an unprocessed request with `H3_REQUEST_REJECTED` or GOAWAY | `http::request_refused`, derived from `http::protocol_error` |
 | Peer protocol error, malformed message, reset or incomplete stream, excess peer streams | `http::protocol_error` |
+| Received data over a limit | `http::protocol_error` with `std::errc::message_size` |
+| Request beyond `max_requests_per_connection` on a `connection` | `std::logic_error` |
 | Cancellation, or the context stopped | `std::system_error` with `std::errc::operation_canceled` |
 | QUIC failures | as listed for [QUIC](../quic/README.md#errors) |
+
+`http::protocol_error` derives from `std::system_error`. Its code compares equal to `std::errc::protocol_error`,
+or to `std::errc::message_size` when the peer exceeded a limit. Catch it before `std::system_error`.
 
 A handler failure before sending headers produces a `500 Internal Server Error` response for its stream. `serve()` isolates accepted
 connections; `serve_connection()` and `async_exchange()` propagate their errors.
@@ -297,17 +368,19 @@ connections; `serve_connection()` and `async_exchange()` propagate their errors.
 |:--|--:|:--|
 | `max_header_bytes` | 16 KiB per stream, headers and trailers together | 1 byte–16 MiB |
 | `max_header_fields` | 100 per stream | nonzero |
-| `max_body_bytes` | 1 MiB per stream and direction | 0 = empty bodies only |
-| `max_informational_responses` | 8 | Informational heads per request |
+| `max_body_bytes` | 1 MiB received per stream | 0 = empty bodies only |
+| `max_streamed_body_bytes` | Unset | total received per streamed body |
+| `max_buffered_body_bytes` | 32 MiB of incoming body data per connection | 0 = empty buffered bodies only |
 | `max_concurrent_streams` | 32 | 1–10,000 |
 | `max_requests_per_connection` | 1,000 | nonzero |
 | `max_concurrent_handlers` | 32 | 1–10,000 |
-| `max_buffered_body_bytes` | 32 MiB of incoming body data per connection | 0 = empty buffered bodies only |
-| `max_qpack_table_bytes` | 4 KiB per direction | 0–1 MiB |
+| `max_informational_responses` | 8 | Informational heads per request |
+| `max_dynamic_table_bytes` | 4 KiB per direction | 0–1 MiB; 0 disables dynamic QPACK compression |
 | `max_qpack_blocked_streams` | 16 | capped by the concurrent stream limit |
 | `max_qpack_blocked_bytes` | 256 KiB per connection | 0 = no retained field sections |
+| `max_resets_per_window` | 100 | peer-induced stream resets and refusals in each `abuse_window` |
+| `abuse_window` | 1 second | positive |
 | `max_control_bytes` | 64 KiB | 256 bytes–16 MiB |
-| `max_peer_resets_per_second` | 100 | peer resets and refusals |
 | URL client trust | System store, ALPN `h3` | |
 
 The native engine sends and receives dynamic QPACK instructions. It resets only the affected stream with
@@ -350,14 +423,15 @@ The server accepts MAX_PUSH_ID. Server push and WebTransport are unsupported.
 
 ## Proxy connections
 
-Set `.proxy = &chain` in the URL client limits to carry QUIC packets through SOCKS5 UDP ASSOCIATE or
+Set `client_options::proxy` to `&chain` in a URL call to carry QUIC packets through SOCKS5 UDP ASSOCIATE or
 CONNECT-UDP. The tunnel must carry at least 1,200 bytes of UDP payload in each direction. [Proxy options](../proxy/README.md)
 
 `connection::open_datagrams(request)` opens an extended CONNECT that carries RFC 9297 HTTP Datagrams.
 Use `body_writer::accept_datagrams()` in the streaming handler. `datagram_tunnel::send(bytes)` takes a `std::span<const std::byte>`; `receive()` returns the next datagram as an
-owned `std::vector<std::byte>`, or `std::nullopt` at the end of the tunnel. Both HTTP/3 engines negotiate
-`SETTINGS_H3_DATAGRAM` with the peer when the QUIC transport supports DATAGRAM. Set
-`limits::enable_datagrams = false` to use capsules. Both sides can receive DATAGRAM capsules on the stream.
+owned `std::vector<std::byte>`, or `std::nullopt` at the end of the tunnel. HTTP Datagrams are enabled exactly
+when the QUIC connection negotiated DATAGRAM frames: the connection then offers `SETTINGS_H3_DATAGRAM` to the
+peer. To disable them, set `quic::transport_options::max_datagram_frame_size` to 0; datagrams then travel as
+DATAGRAM capsules on the request stream. Both sides can receive DATAGRAM capsules on the stream.
 `max_payload_size()` accounts for the Quarter Stream ID on QUIC DATAGRAM. Capsule parsing starts after
 a successful CONNECT response. When the extension requires a `Capsule-Protocol` advertisement, the header must
 be a valid Structured Field Boolean true. The parser ignores well-formed parameters and skips unknown capsule

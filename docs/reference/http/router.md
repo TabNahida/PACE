@@ -4,15 +4,18 @@
 
 ## Overview
 
-`make_handler` turns an ordinary callable into an `http::handler`, and `router` dispatches requests to such
-handlers by exact method and path. Both work with the HTTP/1, HTTP/2 and HTTP/3 servers.
+`make_handler` turns an ordinary callable into an [`http::handler`](README.md#handler), and `router` dispatches
+requests to such handlers by exact method and path, optionally per virtual host. Both work with the HTTP/1, HTTP/2
+and HTTP/3 servers.
 
 | Header | Package config |
 |:--|:--|
 | `<pace/http.hpp>` (content in `<pace/http/router.hpp>`) | always included (header-only) |
 
 `<pace/http1.hpp>` includes it too. The router is a small exact-match dispatcher: there are no path parameters,
-wildcards, regular expressions, URL decoding, middleware or automatic `OPTIONS` replies.
+wildcards, regular expressions, URL decoding, middleware or automatic `OPTIONS` replies. The header also declares
+implementation support for `handler`, `make_handler`, `router` and the servers in `pace::http::detail`; those
+names are not part of the API.
 
 ## Synopsis
 
@@ -47,6 +50,7 @@ pace::task<void> serve(pace::tcp::listener& listener)
 class router
 {
 public:
+    router& host(std::string_view pattern, router routes);
     template <class Function>
     router& add(std::string method, std::string path, Function&& function);
     template <class Function>
@@ -60,21 +64,24 @@ public:
 };
 ```
 
-A `router` is itself a handler: it converts to `http::handler`, so it can be passed to any `serve` function or
-wrapped by another handler. A default-constructed router answers every request with 404.
+A `router` is itself a handler: it converts to `http::handler`, so it can be passed to any `serve` function.
+Its streaming routes stay streaming when the router is passed directly or inside an `http::handler`; a lambda
+that calls the router is a buffered handler instead. A default-constructed router answers every request with 404.
 
 | Member | Effect |
 |:--|:--|
+| `host(pattern, routes)` | Registers the route table `routes` for an exact authority or a wildcard such as `*.example.com`, with an optional port; see [virtual hosts](#virtual-hosts). Returns `*this` |
 | `add(method, path, function)` | Registers `function` for an exact method and path. Returns `*this` |
 | `get(path, function)` | `add("GET", path, function)` |
 | `post(path, function)` | `add("POST", path, function)` |
 | `mount(prefix, function)` | Registers `function` for every method and for every path under `prefix` |
 | `operator()(request)` | Dispatches one request and returns the selected handler's task |
 
-`function` is adapted with [`make_handler`](#make_handler), so it has the same requirements.
+`function` is adapted with [`make_handler`](#make_handler), so it has the same requirements: a buffered or
+streaming callable, a router, a service with `as_handler()`, or an `http::handler`.
 
 **Registration rules.** `method` must be a non-empty HTTP token; `path` must start with `/` and contain no space,
-control character, `?` or `#`. Registering the same method and path twice throws. A mount prefix must start
+control character, `?`, `#` or `\`. Registering the same method and path twice throws. A mount prefix must start
 with `/` and contain no space, control character, `?`, `#` or `\`; trailing slashes are removed, so `/static/` and
 `/static` are the same prefix, and mounting the same prefix twice throws.
 
@@ -106,15 +113,23 @@ allocation.
 
 ```cpp
 template <class Function>
-handler make_handler(Function&& function);
+[[nodiscard]] handler make_handler(Function&& function);
 ```
 
-Adapts `function` to `http::handler`. `function` is called either with the `request` or with no arguments (the
-request form is used when both are possible), and must return exactly `response` or `task<response>`; anything
-else fails to compile with a `static_assert`. The adapter takes ownership of the callable, including one with
-move-only captures or an existing `http::handler`. An invocation's task keeps its callable alive from creation
-through completion, even if the adapter or router is destroyed. Objects captured by reference must outlive
-the server.
+Adapts `function` to `http::handler`; `make_handler(f)` is the same as `http::handler(f)`, which also converts
+implicitly. `function` is one of:
+
+- A buffered callable, called either with the `request` or with no arguments (the request form is used when both
+  are possible). It must return exactly `response` or `task<response>`; anything else fails to compile with a
+  `static_assert`.
+- A streaming callable `task<void>(request, body_reader&, body_writer&)`; see
+  [reading and writing a body incrementally](#reading-and-writing-a-body-incrementally).
+- A `router`, whose streaming routes stay streaming.
+- An existing `http::handler`, which is returned as is.
+
+The adapter takes ownership of the callable, including one with move-only captures. Copies of the resulting
+handler share that one callable. An invocation's task keeps its callable alive from creation through completion,
+even if the handler or router is destroyed. Objects captured by reference must outlive the server.
 
 The call is lazy: `function` runs when the returned task is first resumed, and an exception it throws is stored
 in the task and rethrown at `co_await`. A function that returns `response` runs synchronously on the server's
@@ -124,7 +139,9 @@ A service with a `const` member `as_handler()` that returns `http::handler`, suc
 [`gateway::reverse_proxy`](../gateway/README.md#reverse_proxy), is adapted by calling that member, so mounting it
 keeps its streaming and tunnel paths.
 
-The adapter's implementation helpers are in `pace::http::detail` and are not part of the API.
+A callable that wraps another handler, for logging or authentication say, is itself a buffered callable: the
+requests and responses through it are buffered even if the wrapped handler streams. Register the streaming handler
+on the router directly to keep it streaming.
 
 ## Errors
 
@@ -132,7 +149,7 @@ The adapter's implementation helpers are in `pace::http::detail` and are not par
 |:--|:--|
 | Invalid method, path or prefix, duplicate route or duplicate mount | `add`/`get`/`post`/`mount` throw `std::invalid_argument`; the router is unchanged |
 | Callable with the wrong return type | Compile error |
-| Exception from the selected handler | Propagates out of the returned task. A server converts it to its error reply (500 on HTTP/1) |
+| Exception from the selected handler | Propagates out of the returned task. A server answers 500 if no response head has been sent |
 | No match | 404 or 405 response, not an exception |
 
 ## Threads and concurrency
@@ -177,8 +194,8 @@ virtual-host selection. It matches routes using the path and passes the path and
 
 On a TCP TLS listener, configure the certificate contexts with the same DNS suffixes in
 `tls::add_server_name`. SNI contains a DNS name without a port. When the request authority and the
-TLS name identify different virtual hosts, the router answers 421. HTTP/1 and HTTP/2 request heads expose their
-connection metadata through `request.connection`. [TLS SNI routing](../tls/README.md#server-name-routing-sni)
+TLS name identify different virtual hosts, the router answers 421. Request heads on every protocol expose their
+connection metadata through [`request.connection`](README.md#connection_info). [TLS SNI routing](../tls/README.md#server-name-routing-sni)
 
 For classic CONNECT, the authority identifies the tunnel destination. The router uses TLS SNI and the
 listener's scheme default port to select the virtual host when SNI is available. Without SNI it uses the
@@ -187,24 +204,28 @@ default table. Extended CONNECT follows ordinary authority routing, including th
 ## Reading and writing a body incrementally
 
 Register a callable with signature `task<void>(request, body_reader&, body_writer&)` through the same
-`add`, `get`, `post` and `mount` methods. Pass the router or `make_handler(callable)` to the server. The
+`add`, `get`, `post` and `mount` methods, or pass the callable itself (or the router) to the server. The
 handler starts after the request head arrives. The adapter keeps the callable and request head alive through
 completion, including when the callable takes `const request&` or `request&&`. The head has an empty body.
 
-Await `reader.read()` for an owned chunk. An empty string marks the end and makes `reader.trailers` available.
-Use `reader.buffered_limit` if your handler needs to collect the whole request. On HTTP/1, after intentionally
-cancelling and joining an upload read, call `reader.abandon()` to finish the response and close if input remains.
-Other transports can leave this callback empty.
+Await `reader.read()` for an owned chunk. An empty string marks the end and makes `reader.trailers()` complete.
+Use `reader.buffered_limit()` if your handler needs to collect the whole request. After intentionally
+cancelling and joining an upload read, call `reader.abandon()` to let the server finish the response; HTTP/1 then
+closes the connection if input remains. A peer failure or a body over a limit fails `read()` with
+`http::protocol_error`.
 
 Call `co_await writer.inform(head)` before `start()` to send an informational response such as 103 Early Hints.
 The head carries fields only. Each exchange permits up to eight informational heads.
 Call `co_await writer.start(response_head)` once, optionally passing the exact body length as a second argument.
 Supply an empty body and trailer map in the head. Await each `writer.write(bytes)` while its bytes are valid.
 The handler may alternate reads and writes. Returning completes the response. Each endpoint supports one
-outstanding operation and lives only for this invocation.
+outstanding operation and is valid only until the handler returns. A call the server cannot honour fails with
+`std::logic_error` from its task. The [`body_reader` and `body_writer` reference](README.md#body_reader) lists
+every member, including `accept_tunnel`, `accept_datagrams`, `takeover` and `finish`.
 
 Without a declared length, HTTP/1.1 uses chunked framing and HTTP/1.0 closes the connection. HTTP/2 and HTTP/3
-use DATA frames and enforce the configured per-stream body limit across all chunks. The transports apply
+use DATA frames. A received streamed body is bounded by the protocol's `max_streamed_body_bytes` when it is set;
+past it, `read()` fails with `http::protocol_error` (`message_size`). The transports apply
 backpressure to both directions. HTTP/1 uses a bounded drain when the handler completes a response with unread
 request bytes. HTTP/2 and HTTP/3 send 500 if a handler fails before the response head and reset just that stream
 after the head has been sent. See the [HTTP/1 server options](../http1/server.md#server_options) for deadlines.

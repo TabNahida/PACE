@@ -38,8 +38,8 @@ while the route is in use. Set `route.quic_transport` to tune the outer MASQUE c
 
 To use your DNS resolver through the route, set `dns::resolver_options::servers` to an explicit numeric DNS endpoint
 and `dns::resolver_options::upstream = proxy::udp_dns_transport(route)`. For an HTTP/3 origin, pass `.proxy = &route`
-in the HTTP/3 URL options. Pass the origin's TLS configuration and, if needed, set `limits::quic_transport`
-or `pool_options::http3_transport` for its QUIC settings. The outer MASQUE hop supports IPv4 and IPv6.
+in the `http3::client_options` of the URL call. Pass the origin's TLS configuration and, if needed, set
+`http3::client_options::transport` or `pool_options::http3_transport` for its QUIC settings. The outer MASQUE hop supports IPv4 and IPv6.
 
 The tunnel must carry a 1,200-byte inner UDP payload in each direction. When outer QUIC DATAGRAM capacity
 depends on path MTU discovery, PACE waits for transport events within the proxy request budget

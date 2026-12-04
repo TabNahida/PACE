@@ -1,4 +1,4 @@
-<!-- source-hash: e53aa4e137a7 -->
+<!-- source-hash: a6b5c3f3c232 -->
 # 3. 构建 HTTP 服务器
 
 [English](03-http-server.md) · [学习路线](README.zh.md) · [上一章：HTTP 请求](02-http-client.zh.md)
@@ -73,7 +73,7 @@ app.get(
 );
 ```
 
-`curl http://127.0.0.1:8080/proxy` 输出 `upstream said: ok`：处理函数向同一个服务器请求 `/health`，再用得到的回复构造自己的响应。请构造新的响应，不要把客户端的 `reply` 原样返回：`reply.headers` 保存着收到的全部头部，其中包括 `Content-Length` 和 `Content-Type`，这些头部由服务器自己写出，出现在处理函数的响应中会被拒绝。[第 2 章](02-http-client.zh.md)的阻塞式 `http::get` 在这里会抛出异常，因为它拒绝在正在运行的 PACE 上下文中执行。异步调用没有默认截止时间；[第 7 章](07-structured-concurrency.zh.md)会加上它。
+`curl http://127.0.0.1:8080/proxy` 输出 `upstream said: ok`：处理函数向同一个服务器请求 `/health`，再用得到的回复构造自己的响应。请构造新的响应，不要把客户端的 `reply` 原样返回：`reply.headers` 保存着收到的全部头部，其中包括 `Content-Length`，它由服务器自己写出，出现在处理函数的响应中会被拒绝。[第 2 章](02-http-client.zh.md)的阻塞式 `http::get` 在这里会抛出异常，因为它拒绝在正在运行的 PACE 上下文中执行。异步调用没有默认截止时间；[第 7 章](07-structured-concurrency.zh.md)会加上它。
 
 ## 用配套程序检查
 
@@ -82,8 +82,10 @@ app.get(
 ## 给流式路由设置截止时间
 
 调用 `http1::serve(listener, routes, options)`，直接传入路由器和 `http1::server_options` 类型的选项。
-`request_timeout` 限制读取请求头及路由通过 `body_reader` 读取正文的时间。对于服务器发送事件等长时间响应，
-可按整个响应所需的时间设置 `write_timeout`，也可以保留默认值零以禁用写出计时器。
+默认期限都是有限的：`header_timeout`（60 秒）限制等待每个请求头的时间，因此也会关闭空闲的 keep-alive 连接；
+`request_timeout`（5 分钟）限制接收一个请求的时间，包括路由通过 `body_reader` 读取正文。`write_timeout`
+默认为空，因此服务器发送事件等长时间响应不会被截断；需要限制整个响应的时长时再设置它。把某个期限设为
+`std::nullopt` 即可禁用。
 [HTTP/1 服务器选项](../reference/http1/server.zh.md#server_options)
 
 ## 添加 HTTPS

@@ -1,18 +1,17 @@
-<!-- source-hash: fb3780303008 -->
+<!-- source-hash: 51e5ada90199 -->
 # HTTP/1 客户端
 
 [English](client.md) · [HTTP/1](README.zh.md)
 
 ## 概述
 
-发送 HTTP/1 请求有三种方式：持久连接的 `connection_client`（TLS 上为 `secure_client`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
+发送 HTTP/1 请求有三种方式：持久连接 `connection`（TLS 上为 `secure_connection`），在你打开的连接上依次发送请求；向数字端点发起的一次性调用；以及 URL 调用，可以在协程中使用（`async_get`、`async_post`、`async_fetch`），也可以作为直接阻塞调用（`get`、`post`、`fetch`）。
 
 | 头文件 | 包 config |
 |:--|:--|
-| `<pace/http1.hpp>` | `http1`（默认开启）；`secure_client`、`https://` 和 `tls::config` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true` |
+| `<pace/http1.hpp>` | `http1`（默认开启）；`secure_connection`、`https://` 和 `tls::config` 重载需要 `tls = true`；URL 中的主机名需要 `dns = true`；`client_options::proxy` 需要 `proxy = true` |
 
-响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不走代理、不保存 Cookie、不解压。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。 同时启用 HTTP/1、HTTP/2 和 TLS 时，HTTPS URL 便捷函数会提供两种 ALPN。
-将 `client_options::auto_upgrade_http2` 设为 false 可选择 HTTP/1。基于已连接传输的 HTTP/1 客户端始终使用 HTTP/1。本页所有名字都在 `pace::http1` 中；`pace::http` 里不带版本前缀的 `http::get` 等 URL 调用属于[统一客户端](../http/clients.zh.md)，不接受限制参数。
+响应在[限制](README.zh.md#limits)范围内完整缓冲；4xx 或 5xx 状态是正常响应。任何调用都不跟随重定向、不重试、不保存 Cookie、不解压；只有一次性调用和 URL 调用会在设置了 `client_options::proxy` 时走代理。URL 调用遵循 [HTTP/1、HTTP/2 和 HTTP/3 共同的规则](../http/clients.zh.md)。构建包含 HTTP/2 时，直连的 `https://` URL 调用会在 ALPN 中同时提供 `h2` 和 `http/1.1`，服务器选择 `h2` 时改用 HTTP/2 应答；将 `client_options::allow_http2` 设为 false 可让它们保持 HTTP/1。持久连接始终使用 HTTP/1。本页所有名字都在 `pace::http1` 中；`pace::http` 里不带版本前缀的 `http::get` 等 URL 调用属于[统一客户端](../http/clients.zh.md)，不接受限制参数。
 
 ## 概要
 
@@ -24,10 +23,10 @@
 pace::task<void> two_requests(pace::io_context& io, pace::tcp::endpoint server)
 {
     // A persistent connection: requests are sent one after another.
-    pace::http1::connection_client client(co_await pace::tcp::connect(server, {.context = &io}));
+    pace::http1::connection client(co_await pace::tcp::connect(server, {.context = &io}));
     for (const char* target : {"/a", "/b"})
     {
-        auto reply = co_await client.send({.method = "GET", .target = target, .headers = {{"Host", "localhost"}}});
+        auto reply = co_await client.request({.method = "GET", .target = target, .headers = {{"Host", "localhost"}}});
         std::cout << target << ": " << reply.status << '\n';
     }
 
@@ -47,40 +46,45 @@ int main()
 
 ## 类型
 
-### `basic_client`, `connection_client`, `secure_client`
+### `basic_connection`, `connection`, `secure_connection`
 
 ```cpp
 template <class Transport>
-class basic_client
+class basic_connection
 {
 public:
-    explicit basic_client(Transport stream, limits bounds = {}, client_options options = {});
-    basic_client(const basic_client&) = delete;
-    basic_client& operator=(const basic_client&) = delete;
-    ~basic_client() = default;
-    task<response> send(request outgoing);
+    explicit basic_connection(Transport stream, limits bounds = {}, client_options options = {});
+    basic_connection(basic_connection&&) noexcept = default;
+    basic_connection& operator=(basic_connection&&) noexcept = default;
+    basic_connection(const basic_connection&) = delete;
+    basic_connection& operator=(const basic_connection&) = delete;
+    ~basic_connection() = default;
+
+    task<http::response> request(http::request outgoing);
+    task<http::response> request(http::request outgoing, http::response_head_handler informational);
 
     [[nodiscard]] Transport& transport() noexcept;
     [[nodiscard]] bool is_open() const noexcept;
     void close() noexcept;
 };
 
-using connection_client = basic_client<tcp::stream>;
-using secure_client = basic_client<tls::stream>;  // with PACE_HAS_TLS
+using connection = basic_connection<tcp::stream>;
+using secure_connection = basic_connection<tls::stream>;  // with PACE_HAS_TLS
 ```
 
-一条持久的 HTTP/1 连接。只提供这两种实例化。客户端既不可复制也不可移动。
+一条持久的 HTTP/1 连接：同一时刻一次交换，运行在流所属的 context 上。只提供这两种实例化。连接不可复制；只能在没有交换进行时移动，被移动后的连接只能销毁、被赋值，或调用 `is_open()` 和 `close()`。
 
 | 成员 | 作用 |
 |:--|:--|
-| 构造函数 | 接管一个已连接的 `tcp::stream`，或一个已完成握手的 `tls::stream`。`options` 无效时抛出 `std::invalid_argument` |
-| `send(outgoing)` | 校验 `outgoing` 并返回一个完整的最终响应 |
+| 构造函数 | 接管一个已连接的 `tcp::stream`，或一个已完成握手的 `tls::stream`。使用 `options` 中的关闭字段。`options` 无效时抛出 `std::invalid_argument` |
+| `request(outgoing)` | 校验并写出 `outgoing`，返回一个完整的最终响应 |
+| `request(outgoing, informational)` | 同上，并在最终响应之前为每个 1xx 响应头调用 `informational` |
 | `transport()` | 所拥有的流，供没有交换进行时做配置。不要直接读写它 |
 | `is_open()` | 流是否打开、连接是否可以复用。不会探测对端 |
 | `close()` | 立即关闭流；可重复调用。请在所属 context 上调用 |
 
-`send` 按 [HTTP/1 页面](README.zh.md)描述的规则发送请求。HTTP/1.1 请求必须带有自己的 `Host`。使用支持 ALPN 的
-`tls::stream` 时，协商结果必须是 `http/1.1` 或为空。基于 TCP 和 `tls::stream` 的已连接客户端在上传请求正文的
+`request` 按 [HTTP/1 页面](README.zh.md)描述的规则发送请求。HTTP/1.1 请求必须带有自己的 `Host`。使用支持 ALPN 的
+`tls::stream` 时，协商结果必须是 `http/1.1` 或为空。基于 TCP 和 `tls::stream` 的持久连接在上传请求正文的
 同时读取响应。如果最终响应先收齐，就停止上传、返回该响应并停用连接。每条连接同时处理一次交换。
 
 以 Content-Length 或分块编码界定的响应在请求已发完、双方都允许保持连接且解析器未读到多余字节时可以复用。
@@ -100,10 +104,21 @@ struct client_options
 {
     client_close_policy close_policy = client_close_policy::no_wait;
     std::chrono::milliseconds close_timeout{100};
+    bool allow_http2 = true;
+    const proxy::chain* proxy = nullptr;
 };
 ```
 
-客户端在一条连接的最后一个响应之后如何关闭连接。
+客户端的行为。持久连接只使用其中的关闭字段；一次性调用和 URL 调用使用全部字段。值无效时抛出 `std::invalid_argument`。
+
+| 成员 | 含义 |
+|:--|:--|
+| `close_policy` | 完整响应结束连接后如何关闭 |
+| `close_timeout` | `graceful` 策略的等待时间，不得为负 |
+| `allow_http2` | 构建包含 HTTP/2 时，允许 `https://` URL 调用通过 ALPN 提供 HTTP/2 并以它应答 |
+| `proxy` | 一次性调用和 URL 调用经过的[代理链](../proxy/README.zh.md)；为空时直连。只是借用：必须比调用活得更久。所有构建中都有声明；构建不含代理模块时，非空值会抛出错误码为 `std::errc::not_supported` 的 `std::system_error` |
+
+关闭策略决定客户端在一条连接的最后一个响应之后如何关闭连接。
 
 - `no_wait` 发送本端的 TCP FIN 或 TLS `close_notify`，不等待对端，然后释放流。这一步中的传输错误不会取代已经收到的响应；取消仍会传播。不使用 `close_timeout`。
 - `graceful` 等待对端关闭，最多 `close_timeout`；为零时只发送一次关闭通知而不等待。关闭期间的错误和取消会传播。
@@ -111,7 +126,7 @@ struct client_options
 两种策略都不会缩短以连接结束来界定的响应：它仍需要 TCP EOF，在 TLS 上则需要经过认证的 `close_notify`；没有它就结束的 TLS 连接属于截断错误。策略只作用于关闭阶段，从不作用于请求或响应读取，也不作用于保持连接的交换。
 
 ```cpp
-pace::http1::connection_client client(
+pace::http1::connection client(
     std::move(connected_socket),
     {},
     {.close_policy = pace::http1::client_close_policy::graceful, .close_timeout = std::chrono::milliseconds(25)}
@@ -123,32 +138,32 @@ pace::http1::connection_client client(
 ### 向端点发起的一次性调用
 
 ```cpp
-task<response> async_fetch(
-    io_context& context,
+task<http::response> async_fetch(
+    io_context& io,
     tcp::endpoint endpoint,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
-task<response> async_get(
-    io_context& context,
+task<http::response> async_get(
+    io_context& io,
     tcp::endpoint endpoint,
     std::string target = "/",
     limits bounds = {},
     client_options options = {}
 );
 // With PACE_HAS_TLS:
-task<response> async_fetch(
-    io_context& context,
+task<http::response> async_fetch(
+    io_context& io,
     const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
-task<response> async_get(
-    io_context& context,
+task<http::response> async_get(
+    io_context& io,
     const tls::config& configuration,
     tcp::endpoint endpoint,
     std::string peer_name,
@@ -173,25 +188,30 @@ auto reply = co_await pace::http1::async_get(io, trust, {"127.0.0.1", 8443}, "lo
 ### 协程中的 URL 调用
 
 ```cpp
-task<response> async_fetch(
-    io_context& context,
+task<http::response> async_fetch(
+    io_context& io,
     std::string url,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
-task<response> async_get(io_context& context, std::string url, limits bounds = {}, client_options options = {});
-task<response> async_post(
-    io_context& context,
+task<http::response> async_get(io_context& io, std::string url, limits bounds = {}, client_options options = {});
+task<http::response> async_post(
+    io_context& io,
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
     limits bounds = {},
     client_options options = {}
 );
-task<response> async_fetch(std::string url, request outgoing, limits bounds = {}, client_options options = {});
-task<response> async_get(std::string url, limits bounds = {}, client_options options = {});
-task<response> async_post(
+task<http::response> async_fetch(
+    std::string url,
+    http::request outgoing,
+    limits bounds = {},
+    client_options options = {}
+);
+task<http::response> async_get(std::string url, limits bounds = {}, client_options options = {});
+task<http::response> async_post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
@@ -199,16 +219,16 @@ task<response> async_post(
     client_options options = {}
 );
 // With PACE_HAS_TLS:
-task<response> async_fetch(
-    io_context& context,
+task<http::response> async_fetch(
+    io_context& io,
     const tls::config& configuration,
     std::string url,
-    request outgoing,
+    http::request outgoing,
     limits bounds = {},
     client_options options = {}
 );
-task<response> async_get(
-    io_context& context,
+task<http::response> async_get(
+    io_context& io,
     const tls::config& configuration,
     std::string url,
     limits bounds = {},
@@ -218,20 +238,25 @@ task<response> async_get(
 
 解析 `url`，主机是名字时进行解析，然后连接、发送一个请求并返回响应。一切都在 task 运行时发生，而不是在创建时。URL 决定目标和 `Host`；请求中不得包含 `Host` 字段。`async_post` 发送 `body`，`Content-Type` 为 `content_type`。不带 `io_context&` 的形式使用运行它们的 context。
 
-`https://` URL 使用默认的 `tls::config`：依据系统根证书验证服务器，并提供 ALPN `http/1.1`。带 `configuration` 的重载改用你的配置；此时 URL 必须是 `https://`，并且 URL 中的主机仍然是证书名和 SNI 名，即使它是数字地址。解析出的地址按顺序尝试，直到某个 TCP 连接成功；此后不再重试任何东西。URL 语法和其余规则见 [URL 客户端页面](../http/clients.zh.md#url-规则)。
+`https://` URL 使用默认的 `tls::config`：依据系统根证书验证服务器，并提供 ALPN `http/1.1`。构建包含 HTTP/2、`allow_http2` 为 true 且没有设置代理时，调用还会提供 `h2`；服务器选择它时，交换改走 HTTP/2，响应的 `version` 为 `HTTP/2`。带 `configuration` 的重载改用你的配置；此时 URL 必须是 `https://`，并且 URL 中的主机仍然是证书名和 SNI 名，即使它是数字地址。解析出的地址按顺序尝试，直到某个 TCP 连接成功；此后不再重试任何东西。URL 语法和其余规则见 [URL 客户端页面](../http/clients.zh.md#url-规则)。
 
 ### 直接调用
 
 ```cpp
-inline response fetch(
+[[nodiscard]] http::response fetch(
     std::string url,
-    request outgoing,
+    http::request outgoing,
     blocking_options wait = {},
     limits bounds = {},
     client_options options = {}
 );
-inline response get(std::string url, blocking_options wait = {}, limits bounds = {}, client_options options = {});
-inline response post(
+[[nodiscard]] http::response get(
+    std::string url,
+    blocking_options wait = {},
+    limits bounds = {},
+    client_options options = {}
+);
+[[nodiscard]] http::response post(
     std::string url,
     std::string body,
     std::string content_type = "application/octet-stream",
@@ -240,15 +265,15 @@ inline response post(
     client_options options = {}
 );
 // With PACE_HAS_TLS:
-inline response fetch(
+[[nodiscard]] http::response fetch(
     const tls::config& configuration,
     std::string url,
-    request outgoing,
+    http::request outgoing,
     blocking_options wait = {},
     limits bounds = {},
     client_options options = {}
 );
-inline response get(
+[[nodiscard]] http::response get(
     const tls::config& configuration,
     std::string url,
     blocking_options wait = {},
@@ -263,24 +288,27 @@ inline response get(
 
 | 情况 | 异常 |
 |:--|:--|
-| 响应格式错误、被截断或超限 | `http::protocol_error`；连接被关闭 |
-| 请求无效（方法、目标、版本、字段名或值、受管字段、`Expect`、`Upgrade`、`CONNECT`、HTTP/1.1 缺少 `Host`、不带 `chunked` 的 trailer） | 在写出任何内容之前抛出 `std::invalid_argument`；持久客户端仍可使用 |
-| 另一个 `send` 正在进行、连接已关闭或在其他 context 上调用 `send` | `std::logic_error` |
+| 响应格式错误、被截断或超限 | `http::protocol_error`；连接被关闭。响应超出大小或数量限制时错误码为 `std::errc::message_size`，否则为 `std::errc::protocol_error` |
+| 请求无效（方法、目标、版本、字段名或值、受管字段、`Expect`、`Upgrade`、`CONNECT`、HTTP/1.1 缺少 `Host`、不带 `chunked` 的 trailer） | 在写出任何内容之前抛出 `std::invalid_argument`；持久连接仍可使用 |
+| 另一个 `request` 正在进行、连接已关闭或在其他 context 上调用 `request` | `std::logic_error` |
 | `client_options` 无效（未知策略、`close_timeout` 为负） | 构造函数或一次性调用抛出 `std::invalid_argument` |
+| 构建不含代理模块却设置了 `client_options::proxy` | `std::system_error`，错误码 `std::errc::not_supported` |
 | 传输或 TLS 错误、取消 | `std::system_error`；连接被关闭 |
-| TLS 对端协商出 `http/1.1` 以外的 ALPN 协议 | `std::system_error`，错误码 `std::errc::protocol_error` |
+| TLS 流协商出 `http/1.1` 以外的 ALPN 协议 | `std::invalid_argument` |
 | URL 调用的错误（URL 错误、提供了 `Host`、缺少 TLS 或 DNS 支持） | 见 [URL 客户端页面](../http/clients.zh.md#错误) |
 | 直接调用在运行中的 context 内进行、超时不为正、到达截止时间 | `std::logic_error`、`std::invalid_argument`、错误码为 `std::errc::timed_out` 的 `std::system_error` |
 
+`http::protocol_error` 派生自 `std::system_error`：两者都要处理时，请先捕获它。
+
 ## 线程与并发
 
-`basic_client` 属于它的流所在的 context：在该 context 上或在它运行之前构造，从该 context 上的 task 调用 `send`，并在那里调用 `close`。同一时刻只能有一次交换；并发的第二个 `send` 会抛出异常，不影响第一个。不同的客户端互相独立。一次性调用和 URL 调用运行在给定的（或正在运行它们的）context 上，可以同时运行任意多个。直接调用会阻塞调用线程，不得在 PACE context 的线程上运行。
+`basic_connection` 属于它的流所在的 context：在该 context 上或在它运行之前构造，从该 context 上的 task 调用 `request`，并在那里调用 `close`。同一时刻只能有一次交换；并发的第二个 `request` 会抛出异常，不影响第一个。不同的连接互相独立。一次性调用和 URL 调用运行在给定的（或正在运行它们的）context 上，可以同时运行任意多个。直接调用会阻塞调用线程，不得在 PACE context 的线程上运行。
 
 ## 生命周期与所有权
 
-- `basic_client` 拥有它的流。在 `send` 完成之前，客户端、流以及流所属的 context 都必须保持存活且不被移动；销毁客户端会关闭连接。
-- `send` 拥有它的请求。返回的 `response` 拥有自己的数据。
-- 一次性调用和 URL 调用拥有自己的参数；`io_context&` 和 `tls::config&` 是借用的，必须比 task 活得更久。`tls::stream` 一旦构造就会保持其配置存活，但在那之前惰性 task 只是借用它。
+- `basic_connection` 拥有它的流。在 `request` 完成之前，连接、流以及流所属的 context 都必须保持存活且不被移动；销毁连接会关闭它。只能在空闲时移动连接。
+- `request` 拥有它的请求。返回的 `response` 拥有自己的数据。
+- 一次性调用和 URL 调用拥有自己的参数；`io_context&`、`tls::config&` 和 `client_options::proxy` 指向的代理链是借用的，必须比 task 活得更久。`tls::stream` 一旦构造就会保持其配置存活，但在那之前惰性 task 只是借用它。
 - 直接调用拥有它用到的一切，返回或抛出异常后不会留下任何仍在运行的东西。
 
 ## 限制与默认值
@@ -290,12 +318,14 @@ inline response get(
 | `limits` | 见 [HTTP/1 页面](README.zh.md#限制与默认值) |
 | `client_options::close_policy` | `no_wait` |
 | `client_options::close_timeout` | 100 ms（仅 `graceful` 使用） |
+| `client_options::allow_http2` | `true`（由包含 HTTP/2 的构建中的 `https://` URL 调用使用） |
+| `client_options::proxy` | 空：直连 |
 | `async_get`（端点形式）的 `target` | `/` |
 | `post` / `async_post` 的 `content_type` | `application/octet-stream` |
 | 直接调用的超时（`blocking_options::timeout`） | 30 秒 |
 | 协程调用的截止时间 | 无，只受调用方约束 |
-| `https://` 的默认信任与 ALPN | 系统根证书，开启验证，ALPN `http/1.1` |
-| 每个客户端同时进行的交换数 | 1 |
+| `https://` 的默认信任与 ALPN | 系统根证书，开启验证，ALPN `http/1.1`（以及 `h2`，见上文） |
+| 每条连接同时进行的交换数 | 1 |
 
 ## 参见
 
@@ -307,5 +337,5 @@ inline response get(
 
 ## 代理连接
 
-通过 `.proxy = &chain` 指定出站代理链。URL 接口访问 `http://` 源站时，最后一跳 HTTP 或 HTTPS 代理接收绝对形式的请求目标，
+通过 `client_options::proxy`（`.proxy = &chain`）让一次性调用或 URL 调用经过出站代理链；持久连接忽略它。URL 接口访问 `http://` 源站时，最后一跳 HTTP 或 HTTPS 代理接收绝对形式的请求目标，
 配置了代理凭据时附带认证字段。HTTPS 源站和最后一跳为 SOCKS 的路径使用隧道。代理链须存活到请求完成。 [代理选项](../proxy/README.zh.md)

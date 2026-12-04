@@ -1,4 +1,4 @@
-<!-- source-hash: 7b951ad456b1 -->
+<!-- source-hash: bce36d4022c8 -->
 # HTTP 配置与进阶用法
 
 [English](http-recipes.md) · [指南](README.zh.md) · [HTTP 服务端教程](../tutorial/03-http-server.zh.md)
@@ -22,7 +22,7 @@ pace::http1::client_options closing{
     .close_timeout = std::chrono::milliseconds(25),
 };
 auto response = co_await pace::http1::async_get(io, endpoint, "/health", {}, closing);
-// 持久客户端：http1::connection_client client(std::move(socket), {}, closing);
+// 持久连接：http1::connection client(std::move(socket), {}, closing);
 ```
 
 `graceful` 等待对端关闭或预算耗尽，并传播清理错误。预算为 0 时只尝试本端通知；负数会以
@@ -83,25 +83,25 @@ HTTP/2 接口。仓库中 `tests/certs` 的密钥是公开的测试材料，不�
 
 ## 复用连接
 
-需要多次交换时，用已连接的传输构造一个持久客户端：
+需要多次交换时，用已连接的传输构造一个持久连接：
 
 ```cpp
 pace::tcp::stream socket(io);
 co_await socket.connect(endpoint);
-pace::http1::connection_client client(std::move(socket));
+pace::http1::connection client(std::move(socket));
 pace::http::request request;
 request.method = "GET";
 request.target = "/health";
 request.headers.push_back({"Host", "localhost"});
-auto first = co_await client.send(request);
-auto second = co_await client.send(std::move(request));
+auto first = co_await client.request(request);
+auto second = co_await client.request(std::move(request));
 client.close();
 ```
 
-客户端持有 socket 和解析缓冲区。交换进行期间，客户端对象的地址必须保持不变。持久客户端上的 HTTP/1.1
-请求必须自带 `Host`。同一时间只能有一个 `send` 未完成；HTTP/1.1 不做多路复用。
-收到要求关闭或以 EOF 界定的响应、收到非法响应或被取消之后，客户端不能再发下一个请求
-（`is_open()` 返回 false），需要重新连接。对已完成握手的 `tls::stream` 使用 `secure_client`，
+连接对象持有 socket 和解析缓冲区。交换进行期间，它的地址必须保持不变；只能在空闲时移动。持久连接上的
+HTTP/1.1 请求必须自带 `Host`。同一时间只能有一个 `request` 未完成；HTTP/1.1 不做多路复用。
+收到要求关闭或以 EOF 界定的响应、收到非法响应或被取消之后，连接不能再发下一个请求
+（`is_open()` 返回 false），需要重新连接。对已完成握手的 `tls::stream` 使用 `secure_connection`，
 即可在 HTTPS 上沿用同样的模式。不要在 HTTP 操作之间穿插对底层传输的直接读取。
 
 ## 设置合理的上限
@@ -112,26 +112,25 @@ bounds.max_header_bytes = 8192;
 bounds.max_body_bytes = 65536;
 bounds.max_requests_per_connection = 100;
 bounds.max_trailer_bytes = 2048;
-io.spawn(pace::http1::serve(listener, route, bounds));
+io.spawn(pace::http1::serve(listener, route, {.bounds = bounds}));
 ```
 
-同一个 `limits` 也可以传给 `async_get`、`async_fetch` 和客户端构造函数。默认值还限制了字段数量、
+服务端通过 `server_options::bounds` 接收这些限额；同一个 `limits` 也可以传给 `async_get`、`async_fetch` 和连接构造函数。默认值还限制了字段数量、
 chunk 行长度、chunk 数量和客户端可接收的 1xx 响应数；body 默认上限为 1 MiB。格式错误或有歧义的
 Content-Length/chunked 分帧会被拒绝并关闭连接。trailer 不能重新定义分帧、Host、连接控制或认证字段。
 
-这些限额约束的是单条消息和解析元数据。下文的可选服务端选项另外提供接收和写入期限；全局内存和连接数
+这些限额约束的是单条消息和解析元数据。下文的服务端选项还设置接收和写入期限；全局内存和连接数
 策略仍由应用负责。endpoint 重载不解析主机名；启用可选的 [DNS 模块](../reference/dns/README.zh.md)后，
 URL 客户端会解析主机名。不支持重定向、重试和解压。HTTP/2、[HTTP/3](../reference/http3/README.zh.md)
 和 [WebSocket](../reference/websocket/README.zh.md) 各有独立接口。
 
 ## 先检查请求头，再决定是否接收 body
 
-返回 `task<http1::server_response>` 的 handler（即 `server_handler` 类型）可以启用准入、逐请求 body 上限、
-期限和流式响应，同时仍能直接返回普通的缓冲 `response`：
+`server_options` 可以为任何 handler 加上准入、逐请求 body 上限和期限：
 
 ```cpp
-pace::task<pace::http1::server_response> admitted_route(pace::http::request request) {
-    co_return pace::http::response{.body = request.body};
+pace::http::response admitted_route(pace::http::request request) {
+    return pace::http::response{.body = request.body};
 }
 
 pace::http1::server_options options;
@@ -148,17 +147,32 @@ io.spawn(pace::http1::serve(listener, admitted_route, options));
 准入回调在请求行、头字段和分帧验证之后、收集 body 之前运行。拒绝时立即发送所给响应，即使对端迟迟不发
 body 也不等待，随后关闭连接。接受时选定的上限同时约束 Content-Length 和 chunked 输入，每个 keep-alive
 请求重新选择一次。借给回调的请求头视图只在这次同步调用内有效；一次有界的 socket 读取可能已经带入少量
-body 字节，但不会等待 body。被接受的请求仍以完整缓冲的 body 交给最终 handler。准入回调抛出异常时返回 500。
+body 字节，但不会等待 body。被接受的请求仍以完整缓冲的 body 交给缓冲 handler。准入回调抛出异常时返回 500。
 
-同一个 handler 也可以返回 `streaming_response`，提供独占的 `body_source` 和已知的 `content_length`。
-PACE 用一个有界缓冲区（`server_options::response_buffer_bytes`，默认 64 KiB）调用 `source->read(span<char>)`，
-等这一块写完再读下一块。断连、取消或写入超时会停止后续读取并释放 source。把已经打开的文件放进 source，
-就能在发送期间始终使用同一份快照，而不必把整个文件读进内存；完整示例见
-[HTTP/1 参考](../reference/http1/README.zh.md)。
+要发送大 body 又不想整个放进内存，使用流式 handler：先带长度开始响应，再逐段写出 body，
+每次写完再生成下一段。
 
-请求超时和写入超时分别是接收阶段和发送阶段的绝对期限：收到少量数据不会重新计时，设为 0 表示不启用。
-两者都不包括最终 handler 和 TLS 握手。超时直接关闭传输，不保证另发 408。提前拒绝时请求期限随之结束，
-拒绝响应改由写入期限约束。准入回调和 producer 都是同步调用，必须及时返回：期限无法抢占一个阻塞的应用回调。
+```cpp
+pace::task<void> backup(pace::http::request, pace::http::body_reader&, pace::http::body_writer& out) {
+    std::ifstream file("backup.tar", std::ios::binary | std::ios::ate);
+    const auto size = static_cast<std::size_t>(file.tellg());
+    file.seekg(0);
+    co_await out.start({.content_type = "application/octet-stream"}, size);
+    std::string chunk(64 * 1024, '\0');
+    while (file.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || file.gcount() > 0)
+        co_await out.write(std::string_view(chunk.data(), static_cast<std::size_t>(file.gcount())));
+}
+```
+
+断连、取消或写入超时时，服务端会停止这个 handler。`body_reader` 和 `body_writer` 见
+[路由参考](../reference/http/router.zh.md)。
+
+服务端默认带有有限期限：`header_timeout`（60 s）约束等待每个请求头的时间，因此也是 keep-alive
+连接的空闲上限；`request_timeout`（5 min）约束接收一个请求的时间。`write_timeout` 默认为空，
+以便长时间的流式响应正常工作。三者都是各自阶段的绝对期限：收到少量数据不会重新计时。设置的值必须为正数，
+空的 `std::optional` 表示不启用。它们不包括响应开始前的 handler 和 TLS 握手。超时直接关闭传输，
+不保证另发 408。在流式路由上，写入期限从 `body_writer::start` 一直覆盖到最后一次写入。准入回调是同步调用，
+必须及时返回：期限无法抢占一个阻塞的应用回调。
 
 参考：[HTTP/1 模块](../reference/http1/README.zh.md) · [共享 HTTP 客户端](../reference/http/clients.zh.md)。
 下一步：[worker 与线程](../tutorial/08-workers-and-threads.zh.md)。

@@ -159,7 +159,10 @@ socks.authorize = [](const proxy::access_request& request)
 
 Pass a configured TLS server context in `gateway::gateway_options::tls` to offer HTTPS and HTTP/2 with ALPN.
 For HTTP/3 ingress, give the same router to `http3::serve()` on a UDP listener. The shared TCP listener's
-`accept_timeout` also bounds the first HTTP request head.
+`accept_timeout` also bounds the first HTTP request head. After it, `gateway_options::http1` and
+`gateway_options::http2` apply their own finite defaults: an HTTP/1 connection waits at most 60 seconds
+(`header_timeout`) for each request head, an idle HTTP/2 connection is closed after 60 seconds (`idle_timeout`), and
+each request must arrive within 5 minutes (`request_timeout`).
 
 ## Route encrypted ClientHello traffic
 

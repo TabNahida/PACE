@@ -209,6 +209,50 @@
 - `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
   service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
   `upstream_ca_file`.
+- HTTP errors follow the error rules on every version: `http::protocol_error` (and `request_refused`) derive from
+  `std::system_error`, with code `protocol_error`, or `message_size` when the peer exceeded a limit. HTTP/2 no longer
+  throws `std::runtime_error`, and HTTP/2 and HTTP/3 no longer throw `std::length_error`, for peer input; caller-built
+  headers over a limit throw `std::invalid_argument`, and so does a TLS stream without the required ALPN. A streaming
+  handler reading a malformed HTTP/1 body sees an `http::protocol_error`. `websocket::protocol_error` is a
+  `std::system_error` too (`message_size` for close code 1009).
+- Split the HTTP options by purpose. Each version has receive `limits`, `client_options` (taken last by its one-shot
+  and URL calls) and `server_options` (taken last by every `serve` and `serve_connection`, replacing the `limits`
+  overloads). `http1::client_options::auto_upgrade_http2` is `allow_http2` and `proxy` is always declared;
+  `http2::client_options` holds the proxy and `http3::client_options` the QUIC transport and proxy that used to sit in
+  `limits`. HTTP/3 Datagrams follow QUIC DATAGRAM negotiation (`enable_datagrams` is gone);
+  `max_qpack_table_bytes` is `max_dynamic_table_bytes` and `max_peer_resets_per_second` is `max_resets_per_window`
+  with `abuse_window`; `max_request_body_bytes` is gone, and `max_body_bytes` bounds only received bodies. HTTP/2
+  limits default to 8 informational responses and 8 KiB / 32 trailer fields instead of unlimited.
+- Servers have finite timeouts by default. HTTP/1 closes a connection whose next request head has not arrived within
+  60 seconds (`header_timeout`) and bounds each request to 5 minutes (`request_timeout`); HTTP/2 and HTTP/3 send
+  GOAWAY after 60 seconds without open streams (`idle_timeout`) and reset a request that has not arrived within
+  5 minutes (`request_timeout`). All are `std::optional` durations. HTTP/1 arms its deadline timers lazily, about once
+  per timeout period instead of once per request.
+- `serve_connection` has one error contract on every version: it returns when the peer ends the connection (or it
+  idles out), and transport and protocol errors in the middle of a request and cancellation propagate. HTTP/1 used to
+  swallow them.
+- Reshape the unified client: `pool_options::upgrades` (`http::upgrade_policy`) replaces the three `auto_upgrade`
+  flags, `h1_close_policy`/`h1_close_timeout` replace the embedded `close`, `tls_config` and `dns_config` are `tls` and
+  `dns`, and `idle_timeout` is an optional duration. `http::client` is movable and has `close()` and `is_open()`.
+- HTTP/1 has one streaming-response mechanism: `server_handler`, `server_response`, `streaming_response` and
+  `body_source` are removed in favour of streaming handlers. The persistent client is `http1::connection` /
+  `secure_connection` / `basic_connection<T>` with `request()`, and `http1::app::handler()` is `routes()`.
+  `http2::connection` takes an `http::scheme` instead of a `bool secure`, and `http3::handed_off_connection` exposes
+  `transport()`.
+- `http::handler` is a class instead of a `std::function`: it converts from buffered and streaming callables, routers
+  and services, and carries a router's streaming routes wherever it is passed. `http::streaming_handler` is gone,
+  `http::request_stream` replaces the identical HTTP/2 and HTTP/3 types, `body_reader` and `body_writer` are opaque
+  (`trailers()`, `buffered_limit()`; misuse fails from the returned task), a borrowing tunnel is made with
+  `tunnel::borrow`, and routes reject a backslash as mounts do.
+- Content-Type has one source, `response::content_type`: received responses no longer repeat it in `headers`, every
+  server rejects a response whose `headers` contain it, and no Content-Type is sent on 204. `response::version`
+  defaults to empty.
+- Freeze the WebSocket API: a message holds a `std::string` (text) or a `std::vector<std::byte>` (binary) in
+  `payload`, and `send_binary`, `ping` and `pong` take bytes. The WebSocket over HTTP/2 and HTTP/3 is one type,
+  `tunneled_stream`, opened with `websocket::connect(connection, …)` and served with `websocket::accept_handler(…)`,
+  replacing the `http2_*`/`http3_*` names.
+- HTTP Datagram tunnels count received datagrams dropped on a full queue (`datagram_tunnel::dropped_incoming()`), and
+  an oversized datagram throws `std::system_error` with `message_size`.
 - Fix `<pace/websocket.hpp>` in builds with HTTP/3 but without HTTP/2: it now declares the HTTP/3 WebSocket API,
   which `import pace.websocket;` already exported.
 

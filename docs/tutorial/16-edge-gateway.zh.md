@@ -1,4 +1,4 @@
-<!-- source-hash: 8d6003e9c7bc -->
+<!-- source-hash: 359c455eaf23 -->
 # 搭建边缘网关
 
 [English](16-edge-gateway.md) · [教程](README.zh.md)
@@ -157,7 +157,9 @@ socks.authorize = [](const proxy::access_request& request)
 
 通过 `gateway::gateway_options::tls` 传入 TLS 服务端 context，可用 ALPN 提供 HTTPS 和 HTTP/2。
 要接收 HTTP/3，把共用的路由器交给 UDP 监听器上的 `http3::serve()`。共用 TCP 监听器的
-`accept_timeout` 也约束首个 HTTP 请求头。
+`accept_timeout` 也约束首个 HTTP 请求头。之后由 `gateway_options::http1` 和 `gateway_options::http2`
+各自的有限默认值接管：HTTP/1 连接等待每个请求头最多 60 秒（`header_timeout`），空闲的 HTTP/2 连接在 60 秒后
+关闭（`idle_timeout`），每个请求都必须在 5 分钟内到达（`request_timeout`）。
 
 ## 路由加密的 ClientHello
 

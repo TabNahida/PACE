@@ -89,8 +89,8 @@ app.get(
 
 `curl http://127.0.0.1:8080/proxy` prints `upstream said: ok`: the handler requested `/health` from this same server
 and built its own response from the reply. Build a new response rather than returning the client's `reply` as it is:
-`reply.headers` holds the headers as received, including `Content-Length` and `Content-Type`, which the server
-writes itself and rejects in a handler's response. The blocking `http::get` from [chapter 2](02-http-client.md) would throw here, because it refuses to
+`reply.headers` holds the headers as received, including `Content-Length`, which the server writes itself and
+rejects in a handler's response. The blocking `http::get` from [chapter 2](02-http-client.md) would throw here, because it refuses to
 run inside a running PACE context. The async calls have no default deadline; [chapter 7](07-structured-concurrency.md)
 adds one.
 
@@ -103,10 +103,11 @@ through the signal handling that [chapter 9](09-graceful-shutdown.md) explains.
 
 ## Set deadlines for streaming routes
 
-Pass the router directly to `http1::serve(listener, routes, options)` with a typed `http1::server_options`.
-Set `request_timeout` to bound the request head and the route's reads from `body_reader`. For a long-lived
-response such as server-sent events, choose `write_timeout` for the full response lifetime or leave it at zero
-to disable the write timer. [HTTP/1 server options](../reference/http1/server.md#server_options)
+Pass the router directly to `http1::serve(listener, routes, options)` with an `http1::server_options`. The
+defaults are finite: `header_timeout` (60 s) bounds the wait for each request head, so it also closes an idle
+keep-alive connection, and `request_timeout` (5 min) bounds receiving a request, including the route's reads from
+`body_reader`. `write_timeout` is empty by default, so a long-lived response such as server-sent events is not cut
+off; set it to bound the full response lifetime. Set a timeout to `std::nullopt` to disable it. [HTTP/1 server options](../reference/http1/server.md#server_options)
 
 ## Add HTTPS
 

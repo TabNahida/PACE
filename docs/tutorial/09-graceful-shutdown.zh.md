@@ -1,4 +1,4 @@
-<!-- source-hash: 11575f8bd5ef -->
+<!-- source-hash: ecbca877ec07 -->
 # 9. 有序关闭
 
 [English](09-graceful-shutdown.md) · [学习路线](README.zh.md) · [上一章：工作线程与线程](08-workers-and-threads.zh.md)
@@ -81,7 +81,8 @@ catch (const std::system_error& error)
 对于需要完成已开始响应的服务，按顺序执行以下步骤：
 
 1. 在所属上下文上把应用标记为排空中，并关闭监听器。
-2. 让已接受的连接完成；在合适的情况下，让处理函数返回 `close = true` 的响应。
+2. 让已接受的连接完成；在合适的情况下，让处理函数返回 `close = true` 的响应。空闲的 keep-alive HTTP/1 连接
+   在 `server_options::header_timeout`（默认 60 秒）内没有新请求时会自行关闭。
 3. 等待活跃连接计数降到零，最长等到应用自己选定的宽限期。
 4. 调用 `io.stop()` 或 `runtime.stop()`，取消剩下的一切。
 5. 等待 `run` 返回并汇合运行它的线程，销毁 socket 和监听器，最后销毁上下文。

@@ -72,12 +72,16 @@ contexts and listeners when application lifetimes require them.
 
 A handler that needs no wait should be an ordinary function. `http::make_handler` and `http::router`
 (`<pace/http/router.hpp>`) adapt both `response(request)` and `task<response>(request)` callables, with or without
-the `request` parameter, to the one handler type shared by HTTP/1, HTTP/2 and HTTP/3. Function pointers and
-trivially copyable empty callables are stored by value, so the common stateless lambda costs nothing beyond the
-`std::function`. Stateful callables are held through shared storage: pending invocations survive destruction of
-the router, including move-only captures, and copies of a handler observe the same state. That state is shared
-across worker contexts, so the application synchronizes it. Router copies share their read-only route table and
-detach it on registration, so a server can copy its handler for each accepted connection without copying routes.
+the `request` parameter, to `http::handler`, the one handler class shared by HTTP/1, HTTP/2 and HTTP/3. A streaming
+callable `task<void>(request, body_reader&, body_writer&)` converts to the same class, and so does a router or a
+service with `as_handler()`. `handler` is a PACE class rather than a `std::function`: it carries the streaming routes
+of a router with it, so a server finds them however the router was passed, and the class can grow in 1.x without
+changing what converts to it. Function pointers and trivially copyable empty callables are copied into each call, so
+the common stateless lambda costs one allocation for the whole handler. Stateful callables are held through shared
+storage: pending invocations survive destruction of the router, including move-only captures, and copies of a
+handler observe the same state. That state is shared across worker contexts, so the application synchronizes it.
+Router copies share their read-only route table and detach it on registration, so a server can copy its handler for
+each accepted connection without copying routes.
 
 The router deliberately matches exact, case-sensitive method and path pairs, answers 404 and 405 (with `Allow`)
 itself and falls back from HEAD to GET; `mount()` adds segment prefixes with longest-prefix selection. Routes are
@@ -94,12 +98,23 @@ loopback when only a port is given. It snapshots its routes when serving starts 
 and no worker threads; `run_workers` is the explicit opt-in to one listener per worker.
 
 Use the `serve(listener, …)` overload for immediate bind results, port-zero lookup, TLS or stopping acceptance
-independently. HTTP/1 accepts `server_options` with the shared router for admission and read and write deadlines. A shorter entry does not provide signal handling or graceful
+independently. Every `serve` and `serve_connection` takes its version's `server_options` last, with finite
+defaults: HTTP/1 closes a connection whose next request head has not arrived within 60 seconds and bounds each
+request to 5 minutes; HTTP/2 and HTTP/3 close a connection without open streams after 60 seconds and reset a
+request that has not arrived within 5 minutes. A shorter entry does not provide signal handling or graceful
 connection draining; [graceful shutdown](../tutorial/09-graceful-shutdown.md) shows how to build both from the
 explicit API. The tutorials teach both forms step by step, including their lifetime limits:
 [learning path](../tutorial/README.md).
 
-For streaming work, the router selects the handler after decoding the head. A `body_reader` exposes transport flow control to the application and a `body_writer` can start the response while input is arriving. Repeated client calls on one context can share connections by origin. [Router](../reference/http/router.md) · [Client](../reference/http/clients.md)
+For streaming work, the router selects the handler after decoding the head. A `body_reader` exposes transport flow
+control to the application and a `body_writer` can start the response while input is arriving; both are opaque
+classes valid for one invocation. Repeated client calls on one context can share connections by origin.
+[Router](../reference/http/router.md) · [Client](../reference/http/clients.md)
+
+HTTP bodies are `std::string`: an opaque octet string that may hold any bytes, not only text. A text body needs no
+conversion, and `pace::as_bytes(response.body)` views a binary one as `std::span<const std::byte>` without a copy.
+Binary data that is not an HTTP body uses `std::byte`: a binary WebSocket message is a `std::vector<std::byte>`
+(a text one a `std::string`), and HTTP Datagram payloads are bytes.
 
 ## Namespaces
 
@@ -131,7 +146,9 @@ the names every module shares. Beyond that:
 - **Endpoints and roles.** A connected object reports `local_endpoint()` and `remote_endpoint()`. Which end of a
   protocol an object plays is its `role` (`role::client`, `role::server`).
 - **Configuration.** A struct that configures behaviour is `*_options`. `limits` is only for pure receive bounds,
-  the sizes and counts a peer can push against. `tls::config` keeps its name.
+  the sizes, counts and rates a peer can push against. `tls::config` keeps its name. Each HTTP version has its
+  `limits`, a `client_options` taken last by its one-shot calls and a `server_options` (holding the `limits` as
+  `bounds`) taken last by its servers.
 - **Cancellation.** The spelling is "cancel", "cancelled", "cancellation", in identifiers and in prose; only the
   standard library's `std::errc::operation_canceled` differs. A `cancellation_source` is cancelled with
   `request_cancellation()` (or `request_timeout()`) and hands out tokens with `token()`; a `cancellation_token`
@@ -149,7 +166,9 @@ the names every module shares. Beyond that:
 
 Options are aggregates with public fields, set with designated initializers (`{.timeout = 5s}`); there are no setter
 classes. Their fields are grouped by purpose and keep their relative order, so designated initializers keep
-compiling; positional initialization is not supported, because later 1.x releases may add fields anywhere.
+compiling; positional initialization is not supported, because later 1.x releases may add fields anywhere. A field
+that only exists with an optional module (the HTTP/3 members of `http::pool_options`, say) is absent from builds
+without it: naming it fails to compile there, and never silently means something else.
 
 An options struct never holds a reference. Large configuration that an operation only borrows (`tls::config`,
 `proxy::chain`, `quic::transport_options`) is a `const T*` field: null selects the documented default, and the

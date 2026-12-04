@@ -1,4 +1,4 @@
-<!-- source-hash: 9c4d524823ac -->
+<!-- source-hash: f3f6a4968b22 -->
 # 13. QUIC 与 HTTP/3
 
 [English](13-quic-and-http3.md) · [学习路线](README.zh.md) · [上一章：HTTP/2](12-http2.zh.md)
@@ -189,7 +189,8 @@ int main()
 }
 ```
 
-监听器在正在运行的上下文上绑定，并在整个连接期间保持存活。然后是客户端；虽然地址是数字形式，它仍以 `localhost` 作为证书身份：
+监听器在正在运行的上下文上绑定，并在整个连接期间保持存活。按默认的 `http3::server_options`，
+连接在 60 秒内没有打开的请求时会以 GOAWAY 关闭，5 分钟内没有完整到达的请求会被重置。然后是客户端；虽然地址是数字形式，它仍以 `localhost` 作为证书身份：
 
 ```cpp
 #include <pace/http3.hpp>
@@ -228,6 +229,6 @@ int main()
 ## 在一条连接上复用请求流
 
 需要同时上传和读取响应，或在请求之间保留连接时，用已验证的 QUIC 连接构造 `http3::connection`。
-用任务组并发运行多个 `request()`，或传入 `http3::request_stream` 来设置上传与接收回调。
+用任务组并发运行多个 `request()`，或传入 `http::request_stream` 来设置上传与接收回调。
 服务端提前拒绝上传并要求客户端停止发送时，PACE 会取消上传回调，响应仍可读取直到 FIN。
 完成所有请求后等待 `close_gracefully()`。参见 [流式连接参考](../reference/http3/README.zh.md#connection-与-request_stream)。
