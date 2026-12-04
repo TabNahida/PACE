@@ -11,8 +11,9 @@
 
 namespace
 {
+#ifdef PACE_HAS_WEBSOCKET
 // The payload of a WebSocket message as text, whether it arrived as text or binary.
-[[maybe_unused]] std::string ws_text(const pace::websocket::message& value)
+std::string ws_text(const pace::websocket::message& value)
 {
     if (const auto* text = std::get_if<std::string>(&value.payload))
     {
@@ -20,6 +21,7 @@ namespace
     }
     return std::string(pace::as_string_view(std::get<std::vector<std::byte>>(value.payload)));
 }
+#endif
 
 using namespace std::chrono_literals;
 using namespace pace;
