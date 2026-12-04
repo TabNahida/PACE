@@ -69,7 +69,8 @@ task<bool> permits_endpoint(const Options& options, const access_request& reques
     {
         co_return true;
     }
-    co_return (co_await options.authorize(request)).allow;
+    const auto decision = co_await options.authorize(request);
+    co_return decision.allow;
 }
 
 inline task<std::vector<std::string>> resolve_addresses(std::string host)
