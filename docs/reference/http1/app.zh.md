@@ -1,4 +1,4 @@
-<!-- source-hash: 413e6eb545fd -->
+<!-- source-hash: fb6b340f9d63 -->
 # HTTP/1 应用
 
 [English](app.md) · [HTTP/1](README.zh.md)
@@ -47,13 +47,13 @@ public:
     app& post(std::string path, Function&& function);
 
     app& mount(std::string prefix, std::filesystem::path directory);
-    app& mount(std::string prefix, std::filesystem::path directory, http::static_options options);
+    app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     app& proxy(std::string prefix, std::vector<std::string> upstreams);
-    app& proxy(std::string prefix, std::vector<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams, gateway::reverse_proxy_options options);
     app& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
-    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, gateway::reverse_proxy_options options);
     app& proxy(std::string prefix, std::string upstream);
-    app& proxy(std::string prefix, std::string upstream, http::proxy_options options);
+    app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
     void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
     task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const;
@@ -124,7 +124,7 @@ app 拥有它的路由器。`serve`、`run` 和 `handler` 持有它的副本而�
 | `limits` | 见 [HTTP/1 页面](README.zh.md#限制与默认值) |
 | 监听队列（backlog） | 1024 |
 | worker 监听器 | 每个 context 一个，`workers > 1` 时使用 `SO_REUSEPORT` |
-| `static_options`、`proxy_options` | 见[网关默认值](../gateway/README.zh.md#限制与默认值) |
+| `gateway::static_files_options`、`gateway::reverse_proxy_options` | 见[网关默认值](../gateway/README.zh.md#限制与默认值) |
 
 ## 参见
 

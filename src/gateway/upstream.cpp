@@ -3,9 +3,19 @@
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 
-namespace pace::http
+namespace pace::gateway
 {
-upstream_destination parse_upstream(std::string_view url, const proxy_options& options)
+using http::body_reader;
+using http::handler;
+using http::header_map;
+using http::request;
+using http::response;
+using http::response_head_handler;
+using http::streaming_handler;
+using http::tunnel;
+namespace http_url = http::http_url;
+
+upstream_destination parse_upstream(std::string_view url, const reverse_proxy_options& options)
 {
     if (url.find_first_of("?#") != std::string::npos)
     {
@@ -191,7 +201,7 @@ task<std::pair<response, std::optional<tunnel>>> upstream_session::open_tunnel(
     );
 }
 
-void upstream_pool::prune(const proxy_options& options)
+void upstream_pool::prune(const reverse_proxy_options& options)
 {
     const auto now = deadline::clock::now();
     std::size_t idle = 0;
@@ -206,7 +216,7 @@ void upstream_pool::prune(const proxy_options& options)
     );
 }
 
-bool upstream_pool::available(const proxy_options& options) const
+bool upstream_pool::available(const reverse_proxy_options& options) const
 {
     return connecting || sessions.size() < options.max_connections
            || std::ranges::any_of(
@@ -229,7 +239,7 @@ void upstream_pool::notify()
 }
 
 task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
-    const proxy_options& options,
+    const reverse_proxy_options& options,
     std::function<task<std::shared_ptr<upstream_session>>()> dial,
     bool wait_for_credit,
     deadline expires
@@ -305,4 +315,4 @@ task<std::shared_ptr<upstream_session>> upstream_pool::acquire(
     co_return nullptr;
 }
 #endif
-} // namespace pace::http
+} // namespace pace::gateway

@@ -1,4 +1,4 @@
-<!-- source-hash: a09d9b8419fb -->
+<!-- source-hash: 96082c7c36e5 -->
 # HTTP 路由
 
 [English](router.md) · [HTTP](README.zh.md)
@@ -98,7 +98,9 @@ handler make_handler(Function&& function);
 
 调用是惰性的：`function` 在返回的 task 第一次恢复时才运行，它抛出的异常保存在 task 中，并在 `co_await` 时重新抛出。返回 `response` 的函数在服务器的事件循环上同步运行，不得阻塞。
 
-适配器的辅助函数属于库的内部实现。
+带有 `const` 成员 `as_handler()` 且该成员返回 `http::handler` 的服务（例如 [`gateway::reverse_proxy`](../gateway/README.zh.md#reverse_proxy)）通过调用该成员完成适配，因此挂载后仍保留它的流式与隧道路径。
+
+适配器的辅助函数位于 `pace::http::detail`，不属于 API。
 
 ## 错误
 

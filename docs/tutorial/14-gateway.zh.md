@@ -1,9 +1,9 @@
-<!-- source-hash: 84d58a1fd052 -->
+<!-- source-hash: da0066af8a3e -->
 # 14. 静态文件与反向代理
 
 [English](14-gateway.md) · [学习路线](README.zh.md) · [上一章：QUIC 与 HTTP/3](13-quic-and-http3.zh.md)
 
-`http1::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启），声明在 `<pace/gateway.hpp>` 中，而 `<pace/http1.hpp>` 已经包含了它。
+`http1::app` 还可以提供一个目录，并把某个路径前缀转发给其他服务器。这些网关服务随 `http1` config 提供（默认开启），由 `<pace/gateway.hpp>` 声明在命名空间 `pace::gateway` 中。不带选项调用 `mount` 和 `proxy` 时只需 `<pace/http1.hpp>`；要配置它们，还需包含 `<pace/gateway.hpp>`。
 
 ## 挂载一个目录
 
@@ -53,11 +53,11 @@ app.proxy("/api", {"http://127.0.0.1:9000", "http://127.0.0.1:9001"});
 
 ## 开启有界缓存
 
-缓存默认关闭。包含 `<chrono>`，把静态挂载换成：
+缓存默认关闭。包含 `<chrono>` 和 `<pace/gateway.hpp>`，把静态挂载换成：
 
 ```cpp
 using namespace std::chrono_literals;
-pace::http::static_options files;
+pace::gateway::static_files_options files;
 files.cache.max_bytes = 16 * 1024 * 1024;
 files.cache.ttl = 10s;
 files.cache_control = "public, max-age=10";
@@ -69,8 +69,8 @@ app.mount("/", "./public", files);
 要改为配置代理：
 
 ```cpp
-pace::http::proxy_options proxy;
-proxy.balance = pace::http::load_balance::least_connections;
+pace::gateway::reverse_proxy_options proxy;
+proxy.balance = pace::gateway::load_balance::least_connections;
 proxy.timeout = 2s;
 proxy.cache.max_bytes = 32 * 1024 * 1024;
 proxy.cache.ttl = 10s;

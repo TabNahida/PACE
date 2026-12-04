@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pace/gateway/services.hpp>
+#include <pace/http/body.hpp>
 #include "http/url.hpp"
 #include "runtime/reactor_signal.hpp"
 
@@ -13,8 +14,17 @@
 #include "http3/pool.hpp"
 #endif
 
-namespace pace::http
+namespace pace::gateway
 {
+using http::body_reader;
+using http::header_map;
+using http::request;
+using http::response;
+using http::response_head_handler;
+using http::streamed_response_handler;
+using http::tunnel;
+namespace http_url = http::http_url;
+
 enum class upstream_protocol
 {
     http1,
@@ -27,7 +37,7 @@ struct upstream_destination : http_url::destination
     upstream_protocol protocol = upstream_protocol::http1;
 };
 
-upstream_destination parse_upstream(std::string_view url, const proxy_options& options);
+upstream_destination parse_upstream(std::string_view url, const reverse_proxy_options& options);
 
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
 using multiplex_transport = std::variant<
@@ -78,16 +88,16 @@ struct upstream_pool
     std::shared_ptr<reactor_signal> capacity_changed;
     bool connecting = false;
 
-    void prune(const proxy_options& options);
-    bool available(const proxy_options& options) const;
+    void prune(const reverse_proxy_options& options);
+    bool available(const reverse_proxy_options& options) const;
     bool can_wait_for_credit() const;
     void notify();
     task<std::shared_ptr<upstream_session>> acquire(
-        const proxy_options& options,
+        const reverse_proxy_options& options,
         std::function<task<std::shared_ptr<upstream_session>>()> dial,
         bool wait_for_credit,
         deadline expires
     );
 };
 #endif
-} // namespace pace::http
+} // namespace pace::gateway

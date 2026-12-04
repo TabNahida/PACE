@@ -45,10 +45,11 @@ networking alone, and includes `<pace/net.hpp>`.
 
 `pace_http` holds what HTTP/1, HTTP/2 and HTTP/3 share: the messages in `<pace/http/types.hpp>` and the router
 and handler adapters in `<pace/http/router.hpp>`. HTTP/2 and HTTP/3 therefore do not depend on the HTTP/1
-parser. The HTTP/1 module (`<pace/http1/protocol.hpp>`) holds the HTTP/1 clients and servers, the URL client
-calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http1::app`. The gateway services
-(`<pace/gateway.hpp>`: static files, reverse proxy, response cache) are compiled into `pace_http1` for now,
-because `http1::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1 client.
+parser. The HTTP/1 module (`<pace/http1.hpp>`, namespace `pace::http1`) holds the HTTP/1 clients and servers, the
+HTTP/1 URL calls `fetch`/`get`/`post` and their `async_*` forms, and the small `http1::app`. The gateway services
+(`<pace/gateway.hpp>`, namespace `pace::gateway`: static files, reverse proxy, response cache) are compiled into
+`pace_http1` for now, because `http1::app`'s `mount()` and `proxy()` call them and the proxy uses the HTTP/1
+client.
 
 HTTP/1 and WebSocket are on by default. PACE implements HTTP/2, HTTP/3, and QUIC in optional modules.
 QUIC uses PACE TLS 1.3. HTTP/3 depends on QUIC and the shared HTTP types. TCP uses the same TLS engine. OpenSSL or AWS-LC supplies cryptography and X.509. See the [platform matrix](../reference/platform-support.md) and [build options](../reference/build-options.md).

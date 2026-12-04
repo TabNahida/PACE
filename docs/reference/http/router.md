@@ -120,7 +120,11 @@ The call is lazy: `function` runs when the returned task is first resumed, and a
 in the task and rethrown at `co_await`. A function that returns `response` runs synchronously on the server's
 event loop and must not block.
 
-The adapter's implementation helpers are private to the library.
+A service with a `const` member `as_handler()` that returns `http::handler`, such as
+[`gateway::reverse_proxy`](../gateway/README.md#reverse_proxy), is adapted by calling that member, so mounting it
+keeps its streaming and tunnel paths.
+
+The adapter's implementation helpers are in `pace::http::detail` and are not part of the API.
 
 ## Errors
 

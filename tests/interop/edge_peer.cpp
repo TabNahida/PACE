@@ -149,7 +149,7 @@ task<void> serve(io_context& io, std::string_view mode, std::uint16_t upstream)
         const auto format = mode == "proxy-send-v1" ? proxy_protocol::version::v1 : proxy_protocol::version::v2;
         routes.mount(
             "/",
-            http::reverse_proxy(
+            gateway::reverse_proxy(
                 "/",
                 {"http://127.0.0.1:" + std::to_string(upstream)},
                 {.upstream_proxy_protocol = format}

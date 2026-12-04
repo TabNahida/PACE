@@ -14,6 +14,7 @@ namespace
 using namespace std::chrono_literals;
 using namespace pace;
 using test::require;
+namespace g = pace::gateway;
 namespace h = pace::http;
 namespace h1 = pace::http1;
 
@@ -128,8 +129,8 @@ TEST_CASE("virtual hosts select different upstreams on one HTTP listener")
                     (void)group.spawn(h1::serve(a, reply_with("one")));
                     (void)group.spawn(h1::serve(b, reply_with("two")));
                     h::router first, second, routes;
-                    first.mount("/", h::reverse_proxy("/", {url(a)}));
-                    second.mount("/", h::reverse_proxy("/", {url(b)}));
+                    first.mount("/", g::reverse_proxy("/", {url(a)}));
+                    second.mount("/", g::reverse_proxy("/", {url(b)}));
                     routes.host("one.example", first).host("two.example", second);
                     (void)group.spawn(h1::serve(edge, routes));
                     {
@@ -308,7 +309,7 @@ TEST_CASE("reverse proxy relays custom Upgrade and an ordinary refusal")
                     co_await writer.write("denied");
                 }
             );
-            routes.mount("/", h::reverse_proxy("/", {url(origin)}));
+            routes.mount("/", g::reverse_proxy("/", {url(origin)}));
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -382,7 +383,7 @@ TEST_CASE("reverse proxy relays WebSockets from HTTP/1 and HTTP/2 to HTTP/1")
                 }
             };
             h::router routes;
-            routes.mount("/", h::reverse_proxy("/", {url(origin)}));
+            routes.mount("/", g::reverse_proxy("/", {url(origin)}));
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -772,7 +773,7 @@ TEST_CASE("trusted PROXY headers carry client addresses and preserve v2 TLVs thr
                 }
             );
             const auto handler = [&](proxy_protocol::version format)
-            { return h::reverse_proxy("/", {url(origin)}, {.upstream_proxy_protocol = format}).as_handler(); };
+            { return g::reverse_proxy("/", {url(origin)}, {.upstream_proxy_protocol = format}).as_handler(); };
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -1195,7 +1196,7 @@ TEST_CASE("SOCKS access and CONNECT forwarding use trusted PROXY metadata")
 }
 #endif
 
-TEST_CASE("reverse proxy releases the request slot and gives upgraded tunnels independent limits")
+TEST_CASE("reverse proxy bounds tunnels, keeps an HTTP/1 tunnel's connection slot and limits tunnel lifetimes")
 {
     pace::run(
         [](io_context& io) -> task<void>
@@ -1221,17 +1222,21 @@ TEST_CASE("reverse proxy releases the request slot and gives upgraded tunnels in
                 }
             );
             h::router routes;
-            h::proxy_options options{
-                .max_connections = 1,
+            g::reverse_proxy_options options{
+                .max_connections = 2,
                 .max_idle_connections = 1,
+                .max_tunnels = 1,
                 .timeout = 150ms,
                 .idle_timeout = 1s,
-                .max_tunnels = 1,
                 .tunnel_idle_timeout = 2s
             };
-            routes.mount("/", h::reverse_proxy("/", {url(origin)}, options));
+            routes.mount("/", g::reverse_proxy("/", {url(origin)}, options));
+            routes.mount(
+                "/single",
+                g::reverse_proxy("/single", {url(origin)}, {.max_connections = 1, .max_idle_connections = 1})
+            );
             options.tunnel_timeout = 250ms;
-            routes.mount("/total", h::reverse_proxy("/total", {url(origin)}, options));
+            routes.mount("/total", g::reverse_proxy("/total", {url(origin)}, options));
             constexpr std::string_view upgrade =
                 "GET /upgrade HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: test-wire\r\n\r\n";
             co_await with_task_group(
@@ -1247,8 +1252,20 @@ TEST_CASE("reverse proxy releases the request slot and gives upgraded tunnels in
                     require((co_await read_head(extra)).starts_with("HTTP/1.1 503"), "tunnel cap ignored");
                     require(
                         (co_await h1::async_get(io, url(edge))).body == "ordinary",
-                        "upgrade kept the request slot"
+                        "a tunnel took a slot it does not hold"
                     );
+                    auto single = co_await tcp::connect(edge.local_endpoint());
+                    co_await pace::write(
+                        single,
+                        "GET /single/upgrade HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\n"
+                        "Upgrade: test-wire\r\n\r\n"
+                    );
+                    require((co_await read_head(single)).starts_with("HTTP/1.1 101"), "single-slot upgrade failed");
+                    require(
+                        (co_await h1::async_get(io, url(edge) + "/single")).status == 503,
+                        "an established HTTP/1 tunnel released its connection slot"
+                    );
+                    single.close();
                     for (int i = 0; i < 4; ++i)
                     {
                         co_await io.sleep_for(55ms);
@@ -1308,7 +1325,7 @@ TEST_CASE("an ordinary HTTP 200 refusing extended CONNECT does not cool down the
                     co_await writer.write("SPA fallback");
                 }
             );
-            auto router = h::reverse_proxy("/", {url(origin)}, {.fail_timeout = 5s}).as_handler();
+            auto router = g::reverse_proxy("/", {url(origin)}, {.fail_timeout = 5s}).as_handler();
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {

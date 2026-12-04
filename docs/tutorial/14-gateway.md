@@ -3,8 +3,9 @@
 [中文](14-gateway.zh.md) · [Learning path](README.md) · [Previous: QUIC and HTTP/3](13-quic-and-http3.md)
 
 `http1::app` can also serve a directory and forward a path prefix to other servers. These gateway services come with
-the `http1` config (on by default) and are declared in `<pace/gateway.hpp>`, which `<pace/http1.hpp>`
-includes.
+the `http1` config (on by default) and are declared in namespace `pace::gateway` by `<pace/gateway.hpp>`.
+`<pace/http1.hpp>` is enough for `mount` and `proxy` without options; include `<pace/gateway.hpp>` as well to
+configure them.
 
 ## Mount a directory
 
@@ -63,11 +64,11 @@ replayed on another upstream.
 
 ## Turn on bounded caching
 
-Caching is off by default. Include `<chrono>` and replace the static mount with:
+Caching is off by default. Include `<chrono>` and `<pace/gateway.hpp>` and replace the static mount with:
 
 ```cpp
 using namespace std::chrono_literals;
-pace::http::static_options files;
+pace::gateway::static_files_options files;
 files.cache.max_bytes = 16 * 1024 * 1024;
 files.cache.ttl = 10s;
 files.cache_control = "public, max-age=10";
@@ -81,8 +82,8 @@ budget and the file-size limit are separate settings.
 To configure the proxy instead:
 
 ```cpp
-pace::http::proxy_options proxy;
-proxy.balance = pace::http::load_balance::least_connections;
+pace::gateway::reverse_proxy_options proxy;
+proxy.balance = pace::gateway::load_balance::least_connections;
 proxy.timeout = 2s;
 proxy.cache.max_bytes = 32 * 1024 * 1024;
 proxy.cache.ttl = 10s;

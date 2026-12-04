@@ -1,4 +1,4 @@
-<!-- source-hash: 8aec2334bc88 -->
+<!-- source-hash: 0504a15e705d -->
 # 网关服务
 
 [English](README.md) · [参考](../README.zh.md)
@@ -11,9 +11,9 @@
 |:--|:--|
 | `<pace/gateway.hpp>` | `http1`（默认开启） |
 
-通过包的 `http1` 配置启用网关；具名模块为 `pace.gateway`，名字位于 `pace::http`。以上游主机名建连需要 `dns = true`。
+通过包的 `http1` 配置启用网关；具名模块为 `pace.gateway`，名字位于 `pace::gateway`，它们使用的消息、处理器和路由器位于 `pace::http`。以上游主机名建连需要 `dns = true`。
 
-两个服务都是普通的 `http::handler` 值。可以用 [`app::mount` 和 `app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)。隧道建立后双向中继字节。
+两个服务都是普通的 `http::handler` 值。可以用 [`http1::app::mount` 和 `http1::app::proxy`](../http1/app.zh.md) 挂载，也可以用 [`router::mount`](../http/router.zh.md)；后者通过 `reverse_proxy` 的 `as_handler()` 适配，因此保留流式与隧道路径。隧道建立后双向中继字节。
 
 ## 概要
 
@@ -25,20 +25,20 @@
 
 int main()
 {
-    pace::http::static_options files;
+    pace::gateway::static_files_options files;
     files.cache.max_bytes = 64 * 1024 * 1024; // enable the local file cache
-    pace::http::static_files assets("/assets", "./public", files);
+    pace::gateway::static_files assets("/assets", "./public", files);
 
-    pace::http::proxy_options proxy;
-    proxy.balance = pace::http::load_balance::least_connections;
-    pace::http::reverse_proxy api("/api", {"http://127.0.0.1:9001", "http://127.0.0.1:9002"}, proxy);
+    pace::gateway::reverse_proxy_options proxy;
+    proxy.balance = pace::gateway::load_balance::least_connections;
+    pace::gateway::reverse_proxy api("/api", {"http://127.0.0.1:9001", "http://127.0.0.1:9002"}, proxy);
 
     pace::http::router routes;
     routes.mount("/assets", assets).mount("/api", api);
     routes.get("/health", [] { return pace::http::text("ok\n"); });
 
     pace::run([&](pace::io_context& io) { return pace::http1::serve(io, {"127.0.0.1", 8080}, routes); });
-    std::cout << assets.cache_stats().hits << " cache hits\n";
+    std::cout << assets.cache_statistics().hits << " cache hits\n";
 }
 ```
 
@@ -50,10 +50,10 @@ int main()
 class static_files
 {
 public:
-    static_files(std::string prefix, std::filesystem::path directory, static_options options = {});
-    task<response> operator()(request incoming) const;
+    static_files(std::string prefix, std::filesystem::path directory, static_files_options options = {});
+    task<http::response> operator()(http::request incoming) const;
     void clear_cache() const;
-    cache_statistics cache_stats() const;
+    [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
 ```
 
@@ -64,7 +64,7 @@ public:
 - 响应带有按扩展名得出的 `Content-Type`、`ETag`、`Last-Modified`、`Accept-Ranges: bytes`、`X-Content-Type-Options: nosniff`，以及设置了的 `Cache-Control`。ETag 由内容哈希（XXH64）加文件大小组成，因此任何修改都会改变它，包括大小和时间戳都不变的修改。它不是密码学校验和。
 - `If-None-Match`（弱或强标签，或 `*`）产生 304；没有它时，`If-Modified-Since` 与 `Last-Modified` 文本完全相等时也产生 304。
 - `GET` 支持一个字节范围：`bytes=a-b`、`bytes=a-` 或 `bytes=-n`，返回 206 和 `Content-Range`；无法满足的范围得到 416。多个范围、其他单位，以及与 ETag 或 `Last-Modified` 不完全相等的 `If-Range` 会被忽略，并发送整个文件。`HEAD` 忽略 `Range`。
-- `clear_cache()` 清空本地缓存；`cache_stats()` 读取它的计数器。
+- `clear_cache()` 清空本地缓存；`cache_statistics()` 读取它的计数器。
 
 **路径安全。** 以下情况以 400 拒绝：无效的百分号转义、`.` 和 `..` 路径段、控制字节、反斜杠、Windows 备用数据流（`:`）、以点或空格结尾的路径段，以及隐藏路径段（以 `.` 开头），除非设置了 `allow_dotfiles`。从不跟随符号链接，无论它是文件本身还是中间目录；Windows 上还拒绝 reparse point，并检查打开的文件的最终路径是否位于根目录之下。不存在的文件以及普通文件以外的任何东西得到 404。根目录本身是可信的：只发布其全部内容都可以对外提供的目录。
 
@@ -72,10 +72,10 @@ public:
 
 **本地缓存。** `options.cache.max_bytes` 非零时，200 响应按解码后的路径（忽略查询串）连同验证器一起缓存，直到 TTL 结束或被淘汰。命中时不再检查文件，因此被修改或删除的文件在此之前仍可能从缓存提供；部署后请调用 `clear_cache()`。带 `Cache-Control` 或 `Pragma` 的请求绕过缓存。
 
-### `static_options`
+### `static_files_options`
 
 ```cpp
-struct static_options
+struct static_files_options
 {
     std::string index = "index.html";
     std::size_t max_file_bytes = std::size_t{8} * 1024 * 1024;
@@ -99,10 +99,11 @@ struct static_options
 class reverse_proxy
 {
 public:
-    reverse_proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
-    task<response> operator()(request incoming) const;
+    reverse_proxy(std::string prefix, std::vector<std::string> upstreams, reverse_proxy_options options = {});
+    task<http::response> operator()(http::request incoming) const;
+    [[nodiscard]] http::handler as_handler() const;
     void clear_cache() const;
-    cache_statistics cache_stats() const;
+    [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
 ```
 
@@ -118,7 +119,7 @@ public:
 | `h3://` | QUIC 上的 HTTP/3 | `http3 = true` |
 
 明文方案的默认端口为 80，加密方案为 443。连接 `h2://` 上游时，网关仅通告 `h2`，支持两种版本的上游会协商
-HTTP/2。加密上游使用系统信任根。可用 `upstream_ca_file` 添加 PEM 格式的信任根。
+HTTP/2。加密上游依据系统根证书验证。需要私有根证书、客户端证书、证书固定或其他验证策略时，把 `upstream_tls` 设为一个 `tls::config`；代理复制它，并按方案设置 ALPN。
 
 **转发。** 启用 `strip_prefix` 时，代理删除挂载前缀，再加上上游的基础路径。保留方法和查询串，并把 `Host`
 或 `:authority` 改为上游地址。代理移除逐跳字段、`Connection` 点名的字段，以及 `Forwarded` 和
@@ -139,14 +140,15 @@ HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当�
 `stream_timeout` 限制余下交换的总时长。如果上游在给出完整响应后停止接收上传，网关会发完响应，然后关闭仍有
 未读请求字节的 HTTP/1 连接。
 
-**隧道。** 用 `router::mount` 挂载代理，或将 `reverse_proxy::as_handler()` 交给服务器。若多路复用上游通告了
+**隧道。** 用 `router::mount`（或调用 `as_handler()` 的 `http::make_handler`）挂载代理，或将 `reverse_proxy::as_handler()` 交给服务器；单独的 `operator()` 只处理缓冲请求。若多路复用上游通告了
 扩展 CONNECT 支持，网关会直接转发 HTTP/2 或 HTTP/3 的扩展 CONNECT，并保留应答状态和协商的 WebSocket
 子协议与扩展。扩展 CONNECT 被拒绝时，代理转发响应正文和尾字段。若上游没有通告，或下游使用 HTTP/1 Upgrade，网关会向同一上游地址和端口建立独立的 HTTP/1.1
 连接。需要回退时，请在该地址提供 HTTP/1.1。对于 WebSocket，代理生成并校验 HTTP/1 的握手挑战，再把
 成功的 101 转成 200 发给扩展 CONNECT 客户端。自定义协议 token 随 Upgrade 转发。
 
-握手占用一个请求名额，并受请求截止时间约束。隧道建立后保留上游流，释放请求名额，改用隧道的空闲和总时长
-限制。隧道上限计入尚未完成的握手。应用路由可调用 `body_writer::accept_tunnel()` 接受普通 CONNECT。
+握手占用一个请求名额，并受请求截止时间约束。隧道建立后改用隧道的空闲和总时长限制。通往 HTTP/1 上游的隧道
+独占一条上游连接，因此在关闭前一直计入 `max_connections`；多路复用的 HTTP/2 或 HTTP/3 会话上的隧道只是其中一条流，
+会释放请求名额。`max_tunnels`（默认 32）同时限制握手和已建立的隧道，已建立的隧道连续 `tunnel_idle_timeout`（默认 5 分钟）没有流量就会关闭。应用路由可调用 `body_writer::accept_tunnel()` 接受普通 CONNECT。
 
 **PROXY 协议。** 用 `upstream_proxy_protocol` 在上游 TCP 连接的 TLS 或 HTTP 字节之前发送 V1 或 V2 头部。
 头部携带客户端地址以及来自可信连接的 V2 TLV；每次交换使用独立的 TCP 连接。使用 HTTP/3 上游时请保留此选项
@@ -167,7 +169,7 @@ HTTP/2 或 HTTP/3 上游支持请求与响应正文的并发流式传输。当�
 
 键由下游的 `Host` 加上带查询串的完整目标组成。生存时间取配置的 TTL 与上游新鲜度中较小者，并按其 `Date` 和 `Age` 扣减；缓存命中时带有更新后的 `Age`。这是有意保持精简的 HTTP 缓存子集，并非完整的 RFC 9111 缓存。
 
-### `proxy_options`, `load_balance`
+### `reverse_proxy_options`, `load_balance`
 
 ```cpp
 enum class load_balance
@@ -176,45 +178,51 @@ enum class load_balance
     least_connections
 };
 
-struct proxy_options
+struct reverse_proxy_options
 {
     load_balance balance = load_balance::round_robin;
     bool strip_prefix = true;
+
     std::size_t max_connections = 64;
     std::size_t max_idle_connections = 16;
+    std::size_t max_tunnels = 32;
     std::size_t max_response_bytes = std::size_t{8} * 1024 * 1024;
+
     std::chrono::milliseconds timeout{30000};
-    std::chrono::seconds idle_timeout{30};
+    std::chrono::milliseconds idle_timeout{30000};
     std::chrono::milliseconds fail_timeout{1000};
-    cache_options cache{};
+    std::optional<std::chrono::milliseconds> stream_idle_timeout{std::chrono::seconds(60)};
+    std::optional<std::chrono::milliseconds> stream_timeout{};
+    std::optional<std::chrono::milliseconds> tunnel_idle_timeout{std::chrono::minutes(5)};
+    std::optional<std::chrono::milliseconds> tunnel_timeout{};
+
+    std::optional<tls::config> upstream_tls{}; // with PACE_HAS_TLS
     std::optional<proxy_protocol::version> upstream_proxy_protocol{};
-    std::optional<std::size_t> max_tunnels{};
-    std::chrono::milliseconds tunnel_idle_timeout{};
-    std::chrono::milliseconds tunnel_timeout{};
-    std::string upstream_ca_file{};
-    std::chrono::milliseconds stream_idle_timeout{};
-    std::chrono::milliseconds stream_timeout{};
+
+    cache_options cache{};
 };
 ```
+
+字段按上游选择、每个上游的上限、超时、上游传输和缓存分组；指定初始化器按这一顺序书写。每项上限都按上游、按 worker context 计。可选时长为空时关闭对应限制；设置的值必须为正。
 
 | 成员 | 含义 |
 |:--|:--|
 | `balance` | 上游选择方式，按 worker context 计 |
 | `strip_prefix` | 转发前去掉挂载前缀 |
-| `max_connections` | 每个上游、每个 worker context 的并发请求数，含正在进行的升级握手。至少为 1 |
-| `max_idle_connections` | 每个上游、每个 worker context 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
+| `max_connections` | 并发请求数和正在进行的升级握手，加上通往 HTTP/1 上游的已建立隧道。至少为 1 |
+| `max_idle_connections` | 保留的空闲 keep-alive 连接数；不超过 `max_connections` |
+| `max_tunnels` | 通往任意上游协议的升级握手与已建立隧道。设为 0 拒绝所有升级 |
 | `max_response_bytes` | 上游正文的最大字节数 |
 | `timeout` | 必须为正，涵盖到收到缓冲响应、流式响应头或完成升级握手为止的阶段。到期得到 504 |
-| `idle_timeout` | 空闲连接超过此时长后丢弃而不复用 |
-| `fail_timeout` | 连接级协议故障或传输故障后的冷却时长 |
-| `cache` | 共享的代理缓存。`cache.max_bytes` 为 0 时禁用 |
+| `idle_timeout` | 空闲连接超过此时长后丢弃而不复用；不能为负 |
+| `fail_timeout` | 连接级协议故障或传输故障后的冷却时长；不能为负 |
+| `stream_idle_timeout` | 流式响应头之后允许连续空闲的最长时间。为空时不限 |
+| `stream_timeout` | 流式响应头之后允许持续的最长时间。为空（默认）时不限 |
+| `tunnel_idle_timeout` | 已建立的隧道允许连续空闲的最长时间。为空时不限 |
+| `tunnel_timeout` | 已建立的隧道允许持续的最长时间。为空（默认）时不限 |
+| `upstream_tls` | 用于 `https`、`h2` 和 `h3` 上游的客户端 TLS 配置，由服务复制保存；ALPN 按方案替换。为空时依据系统根证书验证 |
 | `upstream_proxy_protocol` | 发往上游的 PROXY 头部版本，可不设置 |
-| `max_tunnels` | 每个上游、每个 worker context 的隧道数量上限，含正在进行的升级握手。设为 0 可禁用升级 |
-| `tunnel_idle_timeout` | 已建立的隧道允许连续空闲的最长时间。0 表示不限 |
-| `tunnel_timeout` | 已建立的隧道允许持续的最长时间。0 表示不限 |
-| `stream_idle_timeout` | 流式响应头之后允许连续空闲的最长时间。0 表示不限 |
-| `stream_timeout` | 流式响应头之后允许持续的最长时间。0 表示不限 |
-| `upstream_ca_file` | 额外的上游 PEM 信任根 |
+| `cache` | 共享的代理缓存。`cache.max_bytes` 为 0 时禁用 |
 
 ### `response_cache`
 
@@ -226,9 +234,9 @@ public:
     ~response_cache();
     response_cache(const response_cache&) = delete;
     response_cache& operator=(const response_cache&) = delete;
-    std::shared_ptr<const response> get(std::string_view key, std::chrono::seconds* resident_age = nullptr);
-    std::optional<response> get_copy(std::string_view key, std::chrono::seconds* resident_age = nullptr);
-    void put(std::string key, response value, std::chrono::seconds ttl);
+    [[nodiscard]] std::optional<cache_hit> get(std::string_view key) const;
+    [[nodiscard]] std::optional<cache_copy> get_copy(std::string_view key) const;
+    void put(std::string key, http::response value, std::chrono::seconds ttl);
     void clear();
     [[nodiscard]] cache_statistics statistics() const;
 };
@@ -236,10 +244,26 @@ public:
 
 线程安全的不可变响应缓存，按字符串键存取，分为若干独立加锁的分片，以 CLOCK 算法淘汰。它存储交给它的任何内容；上面的 HTTP 规则属于使用它的服务。
 
+```cpp
+struct cache_hit
+{
+    std::shared_ptr<const http::response> response;
+    std::chrono::seconds age{};
+};
+
+struct cache_copy
+{
+    http::response response;
+    std::chrono::seconds age{};
+};
+```
+
+命中结果携带存储的响应（共享快照，或拥有数据的副本）以及 `age`，即自存入以来的时长。
+
 | 成员 | 作用 |
 |:--|:--|
-| `get(key, resident_age)` | 存储的快照；缺失或过期时为空指针。给出 `resident_age` 时写入自插入以来的时长 |
-| `get_copy(key, resident_age)` | 存储响应的一份拥有数据的副本，或为空。在运行中的 context 上，它会记住为该缓存返回的最后一个快照，因此同一键的重复命中可以跳过分片锁和共享引用计数。在 context 外则复制 `get` 的结果 |
+| `get(key)` | 存储的快照及其存放时长；缺失或过期时为空 |
+| `get_copy(key)` | 存储响应的一份拥有数据的副本及其存放时长，或为空。在运行中的 context 上，它会记住为该缓存返回的最后一个快照，因此同一键的重复命中可以跳过分片锁和共享引用计数。在 context 外则复制 `get` 的结果 |
 | `put(key, value, ttl)` | 以 `min(ttl, options.ttl)` 存储 `value`。缓存禁用、`ttl` 不为正、正文大于 `max_object_bytes` 或条目大于所在分片的预算时忽略。替换同键条目；必要时淘汰 |
 | `clear()` | 删除所有条目，统计保留。已经返回的响应仍然有效 |
 | `statistics()` | 当前计数器 |
@@ -288,7 +312,7 @@ struct cache_statistics
 | 前缀不以 `/` 开头，或含 `?`、`#`、`\`、`%`、空格或控制字符 | 构造函数抛出 `std::invalid_argument` |
 | `index` 或 `cache_control` 无效 | `static_files` 构造函数抛出 `std::invalid_argument` |
 | 静态目录无法打开 | `static_files` 构造函数抛出 `std::system_error` |
-| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout`、`fail_timeout`、`tunnel_idle_timeout`、`tunnel_timeout`、`stream_idle_timeout` 或 `stream_timeout` 为负 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
+| 没有上游、`max_connections` 为 0、`max_idle_connections > max_connections`、`timeout` 不为正、`idle_timeout` 或 `fail_timeout` 为负、已设置的 `stream_idle_timeout`、`stream_timeout`、`tunnel_idle_timeout` 或 `tunnel_timeout` 不为正 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | 上游 URL 无效、带查询串或片段、没有 TLS 支持却是 HTTPS、没有 DNS 支持却是主机名 | `reverse_proxy` 构造函数抛出 `std::invalid_argument` |
 | `cache_options` 的 `shards` 为 0 或超过 256、`max_entries` 为 0 或 `ttl` 为负 | 构造函数抛出 `std::invalid_argument` |
 | 静态请求：方法不对 / 路径不安全 / 文件不存在 / 文件过大 | 405 / 400 / 404 / 413 响应 |
@@ -303,7 +327,7 @@ struct cache_statistics
 
 ## 线程与并发
 
-服务和缓存可以被任意数量的 worker context 共享。缓存内部已经同步；`clear_cache`、`cache_stats` 以及 `response_cache` 的所有成员都可以从任意线程调用。代理的连接池、活动计数和轮询位置位于各个 context 中，从不共享，因此各项上限和负载均衡都按 worker 计。静态文件读取在服务该请求的 context 上同步进行。
+服务和缓存可以被任意数量的 worker context 共享。缓存内部已经同步；`clear_cache`、`cache_statistics` 以及 `response_cache` 的所有成员都可以从任意线程调用。代理的连接池、活动计数和轮询位置位于各个 context 中，从不共享，因此各项上限和负载均衡都按 worker 计。静态文件读取在服务该请求的 context 上同步进行。
 
 ## 生命周期与所有权
 
@@ -313,21 +337,23 @@ struct cache_statistics
 
 | 项目 | 默认值 |
 |:--|:--|
-| `static_options::index` | `index.html` |
-| `static_options::max_file_bytes` | 8 MiB |
-| `static_options::allow_dotfiles` | `false` |
-| `static_options::cache_control` | `no-cache` |
-| `proxy_options::balance` | `round_robin` |
-| `proxy_options::strip_prefix` | `true` |
-| `proxy_options::max_connections` | 每个上游、每个 context 64 |
-| `proxy_options::max_idle_connections` | 每个上游、每个 context 16 |
-| `proxy_options::max_response_bytes` | 8 MiB |
-| `proxy_options::timeout` | 30 秒 |
-| `proxy_options::idle_timeout` | 30 秒 |
-| `proxy_options::fail_timeout` | 1 秒 |
-| `proxy_options::max_tunnels` | 未设置（不限） |
-| `proxy_options::tunnel_idle_timeout`、`proxy_options::tunnel_timeout` | 0（不限） |
-| `proxy_options::stream_idle_timeout`、`proxy_options::stream_timeout` | 0（不限） |
+| `static_files_options::index` | `index.html` |
+| `static_files_options::max_file_bytes` | 8 MiB |
+| `static_files_options::allow_dotfiles` | `false` |
+| `static_files_options::cache_control` | `no-cache` |
+| `reverse_proxy_options::balance` | `round_robin` |
+| `reverse_proxy_options::strip_prefix` | `true` |
+| `reverse_proxy_options::max_connections` | 每个上游、每个 context 64 |
+| `reverse_proxy_options::max_idle_connections` | 每个上游、每个 context 16 |
+| `reverse_proxy_options::max_response_bytes` | 8 MiB |
+| `reverse_proxy_options::timeout` | 30 秒 |
+| `reverse_proxy_options::idle_timeout` | 30 秒 |
+| `reverse_proxy_options::fail_timeout` | 1 秒 |
+| `reverse_proxy_options::max_tunnels` | 每个上游、每个 context 32 |
+| `reverse_proxy_options::stream_idle_timeout` | 60 秒 |
+| `reverse_proxy_options::tunnel_idle_timeout` | 5 分钟 |
+| `reverse_proxy_options::stream_timeout`、`reverse_proxy_options::tunnel_timeout` | 为空（不限） |
+| `reverse_proxy_options::upstream_tls` | 为空（系统根证书，开启验证） |
 | `cache_options::max_bytes` | 0（缓存禁用） |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |
@@ -345,7 +371,29 @@ struct cache_statistics
 
 ## 共用 TCP 监听器
 
-把已绑定的 `tcp::listener`、HTTP 处理器或路由器及 `gateway_options` 交给 `http::serve_gateway()`。
+```cpp
+struct gateway_options
+{
+    std::chrono::milliseconds accept_timeout{5000};
+    http1::server_options http1{};
+    http2::limits http2{};                     // with PACE_HAS_HTTP2
+    const tls::config* tls = nullptr;          // with PACE_HAS_TLS
+    std::optional<ech_frontend_options> ech{}; // with PACE_HAS_TLS
+};
+
+task<void> serve_gateway(tcp::listener& listener, http::handler handle, gateway_options options = {});
+// With PACE_HAS_PROXY:
+template <class Auth = proxy::authentication<proxy::no_auth>>
+task<void> serve_gateway(
+    tcp::listener& listener,
+    http::handler handle,
+    gateway_options options,
+    proxy::server_options socks,
+    Auth auth = Auth(proxy::no_auth{})
+);
+```
+
+把已绑定的 `tcp::listener`、HTTP 处理器或路由器及 `gateway_options` 交给 `gateway::serve_gateway()`。
 配置 `gateway_options::tls` 后可用 ALPN 提供 `h2` 和 `http/1.1`；明文 HTTP/2 使用先验知识前言。
 探测阶段读到的字节全部交给协议引擎。`accept_timeout` 约束 PROXY 头部、协议识别、TLS 握手和首个 HTTP 请求头。
 若 PROXY 截止时间更早，则以它为准。后续 HTTP/1 请求沿用配置的 HTTP/1 超时。监听器和借用的 TLS 配置需在服务任务结束前保持有效。
@@ -360,7 +408,23 @@ TLS，其余按明文 HTTP 解析。SOCKS5 的连接上限适用于整个监听�
 
 ## 分离模式 ECH
 
-启用 `tls = true` 后，用 `gateway_options::ech` 设置 ECH 密钥以及 `ech_backend` 条目。
+```cpp
+struct ech_backend_route
+{
+    std::string host;
+    tcp::endpoint endpoint;
+    std::optional<proxy_protocol::version> proxy_protocol{};
+};
+
+struct ech_frontend_options
+{
+    tls::ech_keys keys;
+    std::vector<ech_backend_route> backends;
+    relay_options relay{.idle_timeout = std::chrono::minutes(5)};
+};
+```
+
+启用 `tls = true` 后，用 `gateway_options::ech` 设置 ECH 密钥以及 `ech_backend_route` 条目。
 前端按解密得到的内层 SNI 路由，解密失败时按外层 SNI 路由，有效端口为 443。独立的后端表沿用 HTTP
 虚拟主机的匹配规则，包括名称规范化、后缀通配、精确匹配优先及可选端口。空模式指定默认后端；找不到后端时关闭连接。
 

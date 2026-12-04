@@ -172,7 +172,7 @@ accept timeout after the first reply. Frame limits apply to reads and writes.
 
 ### Shared HTTP and SOCKS5 port
 
-Use `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)`, with `auth` an
+Use `gateway::serve_gateway(listener, routes, gateway_options, socks_options, auth)`, with `auth` an
 `authentication_policy`, to serve SOCKS5 alongside
 HTTP/1.1, HTTP/2 prior knowledge and HTTPS. It parses any required PROXY header before reading the first
 application byte. SOCKS5 commands, access checks, authentication policies and trusted client metadata use

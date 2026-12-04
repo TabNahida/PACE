@@ -12,11 +12,11 @@
 #include <pace/tls/ech.hpp>
 #endif
 
-namespace pace::http
+namespace pace::gateway
 {
 #ifdef PACE_HAS_TLS
 /// A TLS backend for a split-mode ECH frontend.
-struct ech_backend
+struct ech_backend_route
 {
     /// Virtual-host pattern, matched at port 443. An empty pattern is the default.
     std::string host;
@@ -30,7 +30,7 @@ struct ech_backend
 struct ech_frontend_options
 {
     tls::ech_keys keys;
-    std::vector<ech_backend> backends;
+    std::vector<ech_backend_route> backends;
     /// The established client-backend relay: idle for 5 minutes ends it; an empty idle_timeout disables that.
     relay_options relay{.idle_timeout = std::chrono::minutes(5)};
 };
@@ -57,14 +57,14 @@ struct gateway_options
 
 /// Accepts HTTP/1.1, HTTP/2 prior knowledge and configured TLS on one TCP port.
 /// The listener and any borrowed TLS configuration must outlive the task.
-task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_options options = {});
+task<void> serve_gateway(tcp::listener& listener, http::handler handle, gateway_options options = {});
 
 #ifdef PACE_HAS_PROXY
 namespace detail
 {
 task<void> serve_gateway(
     tcp::listener& listener,
-    handler handle,
+    http::handler handle,
     gateway_options options,
     proxy::server_options socks,
     proxy::detail::server_authenticator auth
@@ -77,7 +77,7 @@ task<void> serve_gateway(
 template <class Auth = proxy::authentication<proxy::no_auth>>
 task<void> serve_gateway(
     tcp::listener& listener,
-    handler handle,
+    http::handler handle,
     gateway_options options,
     proxy::server_options socks,
     Auth auth = Auth(proxy::no_auth{})
@@ -92,4 +92,4 @@ task<void> serve_gateway(
     );
 }
 #endif
-} // namespace pace::http
+} // namespace pace::gateway

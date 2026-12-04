@@ -21,14 +21,14 @@ int main(int argc, char** argv)
         pace::http1::app app;
         if (mode == "static")
         {
-            pace::http::static_options options;
+            pace::gateway::static_files_options options;
             options.cache = {.max_bytes = bytes, .ttl = std::chrono::seconds(60)};
             options.cache_control = "public, max-age=60";
             app.mount("/", argv[4], options);
         }
         else if (mode == "proxy")
         {
-            pace::http::proxy_options options;
+            pace::gateway::reverse_proxy_options options;
             options.cache = {.max_bytes = bytes, .ttl = std::chrono::seconds(60)};
             options.max_connections = 1024;
             options.max_idle_connections = 256;

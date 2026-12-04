@@ -241,7 +241,7 @@ int main(int argc, char** argv)
 #endif
 #ifdef PACE_HAS_HTTP2
 #ifdef PACE_HAS_HTTP1
-        io.spawn(pace::http::serve_gateway(listen("h2c"), respond));
+        io.spawn(pace::gateway::serve_gateway(listen("h2c"), respond));
 #else
         io.spawn(pace::http2::serve(listen("h2c"), respond));
 #endif
@@ -264,7 +264,7 @@ int main(int argc, char** argv)
 #endif
 #ifdef PACE_HAS_HTTP2
 #ifdef PACE_HAS_HTTP1
-        io.spawn(pace::http::serve_gateway(listen("h2"), respond, {.tls = &server_context({"h2"}).get()}));
+        io.spawn(pace::gateway::serve_gateway(listen("h2"), respond, {.tls = &server_context({"h2"}).get()}));
 #else
         io.spawn(pace::http2::serve(listen("h2"), server_context({"h2"}), respond));
 #endif

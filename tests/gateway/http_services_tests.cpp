@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #endif
 using namespace std::chrono_literals;
+namespace g = pace::gateway;
 namespace h = pace::http;
 namespace h1 = pace::http1;
 namespace fs = std::filesystem;
@@ -81,11 +82,14 @@ TEST_CASE("portable content hash matches xxHash XXH64 vectors")
     {
         input[i + 1] = static_cast<char>(i * 37 + 11);
     }
-    require(pace::http::content_hash({}) == vectors[0].second, "null empty hash");
+    require(pace::gateway::content_hash({}) == vectors[0].second, "null empty hash");
     for (auto [size, expected] : vectors)
     {
         CAPTURE(size);
-        require(pace::http::content_hash(std::string_view(input).substr(1, size)) == expected, "portable content hash");
+        require(
+            pace::gateway::content_hash(std::string_view(input).substr(1, size)) == expected,
+            "portable content hash"
+        );
     }
 }
 
@@ -177,10 +181,10 @@ TEST_CASE("HTTP/1 closes when a handler catches a buffered response write timeou
 
 TEST_CASE("shared response cache bounds, eviction, snapshots and TTL")
 {
-    h::response_cache cache({.max_bytes = 16384, .max_entries = 8, .max_object_bytes = 2048, .ttl = 1s, .shards = 2});
+    g::response_cache cache({.max_bytes = 16384, .max_entries = 8, .max_object_bytes = 2048, .ttl = 1s, .shards = 2});
     cache.put("one", h::text("snapshot"), 1s);
     auto pinned = cache.get("one");
-    require(pinned && pinned->body == "snapshot", "cache insertion");
+    require(pinned && pinned->response->body == "snapshot", "cache insertion");
     std::vector<std::thread> threads;
     for (int n = 0; n < 4; ++n)
     {
@@ -203,7 +207,7 @@ TEST_CASE("shared response cache bounds, eviction, snapshots and TTL")
     auto stats = cache.statistics();
     require(stats.bytes <= 16384 && stats.entries <= 8 && stats.evictions > 0, "bounded concurrent CLOCK eviction");
     cache.clear();
-    require(cache.statistics().bytes == 0 && pinned->body == "snapshot", "snapshot survives clear/eviction");
+    require(cache.statistics().bytes == 0 && pinned->response->body == "snapshot", "snapshot survives clear/eviction");
     cache.put("ttl", h::text("short"), 1s);
     std::this_thread::sleep_for(1100ms);
     require(!cache.get("ttl"), "expired entries must not be served");
@@ -213,7 +217,7 @@ TEST_CASE("shared response cache bounds, eviction, snapshots and TTL")
 
 TEST_CASE("reactor-local cache copies follow replacement, clear, TTL and eviction")
 {
-    h::response_cache cache({.max_bytes = 16384, .max_entries = 8, .max_object_bytes = 2048, .ttl = 1s, .shards = 1});
+    g::response_cache cache({.max_bytes = 16384, .max_entries = 8, .max_object_bytes = 2048, .ttl = 1s, .shards = 1});
     cache.put("hot", h::text("old"), 1s);
     std::barrier rendezvous(5);
     std::atomic<unsigned> failures{0};
@@ -229,13 +233,13 @@ TEST_CASE("reactor-local cache copies follow replacement, clear, TTL and evictio
                         for (int i = 0; i < 100; ++i)
                         {
                             auto value = cache.get_copy("hot");
-                            if (!value || value->body != "old")
+                            if (!value || value->response.body != "old")
                             {
                                 ++failures;
                             }
                             if (value)
                             {
-                                value->body = "private mutation";
+                                value->response.body = "private mutation";
                             }
                         }
                         rendezvous.arrive_and_wait(); // All readers have memoized the old value.
@@ -243,7 +247,7 @@ TEST_CASE("reactor-local cache copies follow replacement, clear, TTL and evictio
                         for (int i = 0; i < 100; ++i)
                         {
                             auto value = cache.get_copy("hot");
-                            if (!value || value->body != "new")
+                            if (!value || value->response.body != "new")
                             {
                                 ++failures;
                             }
@@ -288,7 +292,8 @@ TEST_CASE("reactor-local cache copies follow replacement, clear, TTL and evictio
                         for (int i = 0; i < 2000; ++i)
                         {
                             auto value = cache.get_copy("race");
-                            if (value && value->body != std::string(1024, 'a') && value->body != std::string(1024, 'b'))
+                            if (value && value->response.body != std::string(1024, 'a')
+                                && value->response.body != std::string(1024, 'b'))
                             {
                                 ++failures;
                             }
@@ -359,9 +364,9 @@ struct directory
 
 pace::task<void> static_test(directory& dir)
 {
-    h::static_options options;
+    g::static_files_options options;
     options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 30s, .shards = 1};
-    h::static_files files("/assets", dir.path, options);
+    g::static_files files("/assets", dir.path, options);
     auto first = co_await files(request("/assets/hello.txt?x=1"));
     require(
         first.status == 200 && first.body == "hello world" && first.content_type.starts_with("text/plain"),
@@ -419,7 +424,7 @@ pace::task<void> static_test(directory& dir)
     require((co_await files(request("/assets/hello.txt"))).body == "hello world", "explicit static TTL");
     files.clear_cache();
     require((co_await files(request("/assets/hello.txt"))).body == "updated", "explicit cache invalidation");
-    h::static_files uncached("/", dir.path);
+    g::static_files uncached("/", dir.path);
     auto before_edit = co_await uncached(request("/hello.txt"));
     const auto timestamp = fs::last_write_time(dir.path / "hello.txt");
     dir.write("hello.txt", "changed"); // Same size, same timestamp; validator must cover contents.
@@ -427,9 +432,9 @@ pace::task<void> static_test(directory& dir)
     auto after_edit = co_await uncached(request("/hello.txt"));
     require(before_edit.header("ETag") != after_edit.header("ETag"), "content validator sees same-size edits");
     dir.write("hello.txt", "updated");
-    h::static_options tiny;
+    g::static_files_options tiny;
     tiny.max_file_bytes = 2;
-    h::static_files limited("/", dir.path, tiny);
+    g::static_files limited("/", dir.path, tiny);
     require((co_await limited(request("/hello.txt"))).status == 413, "file allocation bound");
     h1::app app;
     app.mount("/assets", dir.path).mount("/", dir.path).get("/assets/hello.txt", [] { return h::text("exact"); });
@@ -438,7 +443,7 @@ pace::task<void> static_test(directory& dir)
     require((co_await snapshot(request("/assets/hello.txt"))).body == "exact", "exact route wins");
     require((co_await snapshot(request("/assets/sub"))).body == "index", "longest segment mount");
     require((co_await snapshot(request("/new"))).status == 404, "route snapshot lifetime");
-    auto temporary = h::static_files("/", dir.path)(request("/hello.txt"));
+    auto temporary = g::static_files("/", dir.path)(request("/hello.txt"));
     require((co_await std::move(temporary)).body == "updated", "lazy task owns service");
 }
 
@@ -542,7 +547,7 @@ pace::task<void> proxy_test(
     upstream& second
 )
 {
-    h::reverse_proxy proxy("/api", {url(a), url(b)});
+    g::reverse_proxy proxy("/api", {url(a), url(b)});
     require((co_await proxy(request("/api/one?q=1"))).body == "a /one?q=1 ", "proxy prefix/query/round robin first");
     require((co_await proxy(request("/api/two"))).body == "b /two ", "round robin second");
     auto post = request("/api/echo", "POST");
@@ -562,9 +567,9 @@ pace::task<void> proxy_test(
     early.headers.push_back({"Connection", "Early-Data"});
     early.headers.push_back({"Early-Data", "1"});
     require((co_await proxy(early)).body == "1", "intermediate proxies preserve Early-Data");
-    h::proxy_options options;
+    g::reverse_proxy_options options;
     options.cache = {.max_bytes = 65536, .max_entries = 16, .ttl = 30s, .shards = 1};
-    h::reverse_proxy cached("/", {url(a)}, options);
+    g::reverse_proxy cached("/", {url(a)}, options);
     const auto before = first.calls;
     auto r = co_await cached(request("/cached"));
     require(
@@ -599,17 +604,17 @@ pace::task<void> proxy_test(
     auto upgrade = request("/");
     upgrade.headers.push_back({"Upgrade", "websocket"});
     require((co_await cached(upgrade)).status == 501, "no accidental websocket upgrade");
-    h::proxy_options slow;
+    g::reverse_proxy_options slow;
     slow.timeout = 10ms;
     slow.fail_timeout = 1s;
-    h::reverse_proxy timeout("/", {url(a)}, slow);
+    g::reverse_proxy timeout("/", {url(a)}, slow);
     require((co_await timeout(request("/slow"))).status == 504, "upstream deadline");
     require((co_await timeout(request("/next"))).status == 503, "passive failure cooldown");
-    h::proxy_options least;
-    least.balance = h::load_balance::least_connections;
+    g::reverse_proxy_options least;
+    least.balance = g::load_balance::least_connections;
     least.max_connections = 1;
     least.max_idle_connections = 1;
-    h::reverse_proxy balanced("/", {url(a), url(b)}, least);
+    g::reverse_proxy balanced("/", {url(a), url(b)}, least);
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
@@ -620,7 +625,7 @@ pace::task<void> proxy_test(
             require((co_await std::move(long_request)).status == 200, "active request lifecycle");
         }
     );
-    h::reverse_proxy bound("/", {url(a)}, least);
+    g::reverse_proxy bound("/", {url(a)}, least);
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
@@ -703,7 +708,7 @@ pace::task<void> proxy_test(
             gateway.close();
         }
     );
-    h::reverse_proxy scoped("/", {url(a)});
+    g::reverse_proxy scoped("/", {url(a)});
     bool expired = false;
     try
     {
@@ -728,9 +733,9 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
         {
             auto origin = pace::tcp::listen({"127.0.0.1", 0});
             auto gateway = pace::tcp::listen({"127.0.0.1", 0});
-            h::proxy_options options;
+            g::reverse_proxy_options options;
             options.cache = {.max_bytes = 65536, .ttl = 30s, .shards = 1};
-            h::reverse_proxy proxy("/", {url(origin)}, options);
+            g::reverse_proxy proxy("/", {url(origin)}, options);
             const auto serve_origin = [&]() -> pace::task<void>
             {
                 auto socket = co_await origin.accept();
@@ -779,6 +784,22 @@ TEST_CASE("reverse proxy strips connection-nominated Content-Type from the respo
     );
 }
 
+TEST_CASE("reverse proxy defaults bound tunnels and idle streams, and reject non-positive limits")
+{
+    using namespace std::chrono_literals;
+    const g::reverse_proxy_options defaults;
+    CHECK(defaults.max_tunnels == 32);
+    CHECK(defaults.tunnel_idle_timeout == std::optional<std::chrono::milliseconds>(5min));
+    CHECK(defaults.stream_idle_timeout == std::optional<std::chrono::milliseconds>(60s));
+    CHECK_FALSE(defaults.tunnel_timeout);
+    CHECK_FALSE(defaults.stream_timeout);
+    CHECK(defaults.idle_timeout == 30s);
+    const std::vector<std::string> upstreams{"http://127.0.0.1:1"};
+    CHECK_THROWS_AS(g::reverse_proxy("/", upstreams, {.tunnel_idle_timeout = 0ms}), std::invalid_argument);
+    CHECK_THROWS_AS(g::reverse_proxy("/", upstreams, {.stream_timeout = -1ms}), std::invalid_argument);
+    CHECK_NOTHROW(g::reverse_proxy("/", upstreams, {.stream_idle_timeout = std::nullopt, .tunnel_idle_timeout = {}}));
+}
+
 TEST_CASE("static files, mounts and service lifetime")
 {
     directory dir;
@@ -794,7 +815,7 @@ TEST_CASE("static files, mounts and service lifetime")
     pace::run(
         [&]() -> pace::task<void>
         {
-            h::static_files temporary("/", dir.path);
+            g::static_files temporary("/", dir.path);
             retained = temporary(request("/hello.txt"));
             co_return;
         }

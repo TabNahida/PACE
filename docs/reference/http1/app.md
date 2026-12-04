@@ -49,13 +49,13 @@ public:
     app& post(std::string path, Function&& function);
 
     app& mount(std::string prefix, std::filesystem::path directory);
-    app& mount(std::string prefix, std::filesystem::path directory, http::static_options options);
+    app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
     app& proxy(std::string prefix, std::vector<std::string> upstreams);
-    app& proxy(std::string prefix, std::vector<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams, gateway::reverse_proxy_options options);
     app& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
-    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, gateway::reverse_proxy_options options);
     app& proxy(std::string prefix, std::string upstream);
-    app& proxy(std::string prefix, std::string upstream, http::proxy_options options);
+    app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
     void run_workers(std::size_t workers, tcp::endpoint endpoint, limits bounds = {}) const;
     task<void> serve(io_context& io, tcp::endpoint endpoint, limits bounds = {}) const;
@@ -139,7 +139,7 @@ the task. Captures of handlers live as long as the routes that hold them.
 | `limits` | See the [HTTP/1 page](README.md#limits-and-defaults) |
 | Listener backlog | 1024 |
 | Worker listeners | One per context, `SO_REUSEPORT` when `workers > 1` |
-| `static_options`, `proxy_options` | See [gateway defaults](../gateway/README.md#limits-and-defaults) |
+| `gateway::static_files_options`, `gateway::reverse_proxy_options` | See [gateway defaults](../gateway/README.md#limits-and-defaults) |
 
 ## See also
 

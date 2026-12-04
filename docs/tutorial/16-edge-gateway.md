@@ -49,8 +49,8 @@ int main()
     run([](io_context& io) -> task<void>
     {
         http::router api, events, edge, forward;
-        api.mount("/", http::reverse_proxy("/", {"http://127.0.0.1:9000"}));
-        events.mount("/socket", http::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
+        api.mount("/", gateway::reverse_proxy("/", {"http://127.0.0.1:9000"}));
+        events.mount("/socket", gateway::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
         edge.host("api.example.test", std::move(api));
         edge.host("*.events.example.test", std::move(events));
         edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
@@ -108,14 +108,15 @@ WebSockets over HTTP/2. [TLS reference](../reference/tls/README.md#server-name-r
 
 ## Set tunnel limits
 
-Set `http::proxy_options::tunnel_idle_timeout` to the longest quiet period for an upgraded connection. For a
+Set `gateway::reverse_proxy_options::tunnel_idle_timeout` to the longest quiet period for an upgraded connection. For a
 WebSocket client that sends a ping every 45 seconds, a two-minute inactivity limit leaves room for missed
-pings. Use `max_tunnels` to bound open tunnels per upstream and worker and `tunnel_timeout` if you need a total
-lifetime limit. The request deadline covers the handshake. [Gateway options](../reference/gateway/README.md)
+pings; the default closes a tunnel after five quiet minutes. `max_tunnels` bounds open tunnels per upstream and
+worker (32 by default), and `tunnel_timeout` adds a total lifetime limit if you need one. A tunnel to an HTTP/1
+upstream also keeps its `max_connections` slot while it is open. The request deadline covers the handshake. [Gateway options](../reference/gateway/README.md)
 
 ## Forward PROXY metadata to an upstream
 
-Set `http::proxy_options::upstream_proxy_protocol` to `proxy_protocol::version::v2` when the upstream
+Set `gateway::reverse_proxy_options::upstream_proxy_protocol` to `proxy_protocol::version::v2` when the upstream
 expects a PROXY header. The gateway sends the header before TLS or HTTP and carries TLVs from the trusted
 incoming connection. Use V1 for a peer that only accepts textual headers.
 [Gateway reference](../reference/gateway/README.md) · [TCP listener reference](../reference/net/tcp.md#proxy-protocol)
@@ -127,16 +128,18 @@ It carries gRPC response trailers back to an HTTP/2 client.
 
 ```cpp
 http::router api;
-api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
+api.mount("/rpc", gateway::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
 ```
 
 Enable `http2 = true` and `tls = true` in the PACE package. Use `h2c://` for prior-knowledge HTTP/2 over
 TCP. To use an `h3://` upstream, enable `http3 = true`. For local certificates signed by a private CA,
-pass its PEM file in `http::proxy_options::upstream_ca_file`.
+load its PEM file into a `tls::config` with `tls::load_verify_file` and pass that configuration as
+`gateway::reverse_proxy_options::upstream_tls`.
 
-Set `proxy_options::timeout` for the upstream setup through the final response head. For an established RPC,
-set `stream_idle_timeout` to the longest expected gap between messages in either direction. Set
-`stream_timeout` when the exchange needs a total limit after the head. Both streaming limits are disabled by default.
+Set `reverse_proxy_options::timeout` for the upstream setup through the final response head. For an established
+RPC, set `stream_idle_timeout` to the longest expected gap between messages in either direction (60 seconds by
+default; an empty optional disables it). Set `stream_timeout` when the exchange needs a total limit after the head;
+it is off by default.
 
 ## Serve SOCKS5 and HTTP on one port
 
@@ -151,10 +154,10 @@ socks.authorize = [](const proxy::access_request& request)
         .allow = request.cmd == proxy::command::connect && request.target.host == "127.0.0.1"
     };
 };
-(void)group.spawn(http::serve_gateway(gateway, edge, {}, socks));
+(void)group.spawn(gateway::serve_gateway(gateway, edge, {}, socks));
 ```
 
-Pass a configured TLS server context in `http::gateway_options::tls` to offer HTTPS and HTTP/2 with ALPN.
+Pass a configured TLS server context in `gateway::gateway_options::tls` to offer HTTPS and HTTP/2 with ALPN.
 For HTTP/3 ingress, give the same router to `http3::serve()` on a UDP listener. The shared TCP listener's
 `accept_timeout` also bounds the first HTTP request head.
 

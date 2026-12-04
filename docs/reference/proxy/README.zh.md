@@ -1,4 +1,4 @@
-<!-- source-hash: 7f266226361f -->
+<!-- source-hash: d003f865ff9b -->
 # SOCKS5 与出站代理链
 
 [English](README.md) · [参考手册](../README.zh.md) · [客户端与服务端教程](../../tutorial/15-socks5.zh.md)
@@ -140,7 +140,7 @@ TLS 或 GSS 保护的流使用复制转发。设置 `relay.splice = false` 可�
 
 ### HTTP 和 SOCKS5 共用端口
 
-调用 `http::serve_gateway(listener, routes, gateway_options, socks_options, auth)`（`auth` 为 `authentication_policy`），可在 SOCKS5 的同一
+调用 `gateway::serve_gateway(listener, routes, gateway_options, socks_options, auth)`（`auth` 为 `authentication_policy`），可在 SOCKS5 的同一
 端口提供 HTTP/1.1、先验知识 HTTP/2 和 HTTPS。网关先解析必需的 PROXY 头部，再读取应用首字节。SOCKS5 的命令、
 访问检查、认证策略和可信客户端信息沿用 `proxy::serve()` 的实现。SOCKS5 连接上限适用于整个监听器。将
 SOCKS5 选项和认证策略直接交给 `serve_gateway()`，由它负责协议移交。[网关参考](../gateway/README.zh.md)

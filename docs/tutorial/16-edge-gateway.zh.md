@@ -1,4 +1,4 @@
-<!-- source-hash: f228ba214957 -->
+<!-- source-hash: 8d6003e9c7bc -->
 # 搭建边缘网关
 
 [English](16-edge-gateway.md) · [教程](README.zh.md)
@@ -50,8 +50,8 @@ int main()
     run([](io_context& io) -> task<void>
     {
         http::router api, events, edge, forward;
-        api.mount("/", http::reverse_proxy("/", {"http://127.0.0.1:9000"}));
-        events.mount("/socket", http::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
+        api.mount("/", gateway::reverse_proxy("/", {"http://127.0.0.1:9000"}));
+        events.mount("/socket", gateway::reverse_proxy("/socket", {"http://127.0.0.1:9092"}));
         edge.host("api.example.test", std::move(api));
         edge.host("*.events.example.test", std::move(events));
         edge.get("/", [] { return http::text("No virtual host matched\n", 404); });
@@ -108,13 +108,14 @@ WebSocket。[TLS 参考](../reference/tls/README.zh.md) · [HTTP/2 参考](../re
 
 ## 设置隧道限制
 
-用 `http::proxy_options::tunnel_idle_timeout` 设置升级后的连接可连续空闲多久。如果 WebSocket 客户端每 45 秒发一次
-ping，可把空闲上限设为 2 分钟，给偶尔丢失的 ping 留出余量。用 `max_tunnels` 限制每个上游、每个 worker 的隧道数，
-需要限制隧道总时长时可用 `tunnel_timeout`。请求的截止时间覆盖升级握手。[网关选项](../reference/gateway/README.zh.md)
+用 `gateway::reverse_proxy_options::tunnel_idle_timeout` 设置升级后的连接可连续空闲多久。如果 WebSocket 客户端每 45 秒发一次
+ping，可把空闲上限设为 2 分钟，给偶尔丢失的 ping 留出余量；默认在 5 分钟没有流量后关闭隧道。`max_tunnels`
+限制每个上游、每个 worker 的隧道数（默认 32），需要限制隧道总时长时可用 `tunnel_timeout`。通往 HTTP/1 上游的隧道在打开期间
+还占用一个 `max_connections` 名额。请求的截止时间覆盖升级握手。[网关选项](../reference/gateway/README.zh.md)
 
 ## 向上游传递 PROXY 信息
 
-上游需要 PROXY 头部时，把 `http::proxy_options::upstream_proxy_protocol` 设为
+上游需要 PROXY 头部时，把 `gateway::reverse_proxy_options::upstream_proxy_protocol` 设为
 `proxy_protocol::version::v2`。网关在 TLS 或 HTTP 字节之前发送头部，并保留来自可信连接的 TLV。
 只接受文本头部的上游可使用 V1。
 [网关参考](../reference/gateway/README.zh.md) · [TCP 监听器参考](../reference/net/tcp.zh.md)
@@ -126,16 +127,17 @@ trailer 字段。
 
 ```cpp
 http::router api;
-api.mount("/rpc", http::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
+api.mount("/rpc", gateway::reverse_proxy("/rpc", {"h2://127.0.0.1:9443"}));
 ```
 
 在 PACE 包中启用 `http2 = true` 和 `tls = true`。使用 TCP 上的先验知识 HTTP/2 时，改用 `h2c://`。
 要连接 `h3://` 上游，启用 `http3 = true`。若本地证书由私有 CA 签发，
-通过 `http::proxy_options::upstream_ca_file` 指定 PEM 文件。
+用 `tls::load_verify_file` 把 PEM 文件加载进一个 `tls::config`，再把它设为
+`gateway::reverse_proxy_options::upstream_tls`。
 
-用 `proxy_options::timeout` 限制从上游建连到收到最终响应头的阶段。RPC 建立后，用
-`stream_idle_timeout` 约束双向消息之间允许的最长间隔。若要限制响应头之后的总时长，可设置
-`stream_timeout`。两项流式限制默认均未启用。
+用 `reverse_proxy_options::timeout` 限制从上游建连到收到最终响应头的阶段。RPC 建立后，用
+`stream_idle_timeout` 约束双向消息之间允许的最长间隔（默认 60 秒；设为空的 optional 即关闭）。若要限制响应头之后的总时长，
+可设置 `stream_timeout`，它默认关闭。
 
 ## 在一个端口提供 SOCKS5 和 HTTP
 
@@ -150,10 +152,10 @@ socks.authorize = [](const proxy::access_request& request)
         .allow = request.cmd == proxy::command::connect && request.target.host == "127.0.0.1"
     };
 };
-(void)group.spawn(http::serve_gateway(gateway, edge, {}, socks));
+(void)group.spawn(gateway::serve_gateway(gateway, edge, {}, socks));
 ```
 
-通过 `http::gateway_options::tls` 传入 TLS 服务端 context，可用 ALPN 提供 HTTPS 和 HTTP/2。
+通过 `gateway::gateway_options::tls` 传入 TLS 服务端 context，可用 ALPN 提供 HTTPS 和 HTTP/2。
 要接收 HTTP/3，把共用的路由器交给 UDP 监听器上的 `http3::serve()`。共用 TCP 监听器的
 `accept_timeout` 也约束首个 HTTP 请求头。
 

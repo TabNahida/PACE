@@ -12,10 +12,13 @@ forwards to fixed upstream servers with load balancing, and `response_cache` sto
 | `<pace/gateway.hpp>` | `http1` (on by default) |
 
 Enable the gateway with the `http1` package config. The named module is `pace.gateway` and the names are in
-`pace::http`. Enable `dns = true` for upstream hostnames.
+`pace::gateway`; the messages, handlers and router they work with are in `pace::http`. Enable `dns = true` for
+upstream hostnames.
 
-Both services are ordinary `http::handler` values. Mount them with [`app::mount` and `app::proxy`](../http1/app.md)
-or with [`router::mount`](../http/router.md). Tunnels relay bytes in both directions.
+Both services are ordinary `http::handler` values. Mount them with [`http1::app::mount` and
+`http1::app::proxy`](../http1/app.md) or with [`router::mount`](../http/router.md), which adapts a
+`reverse_proxy` through its `as_handler()` and so keeps its streaming and tunnel paths. Tunnels relay bytes in both
+directions.
 
 ## Synopsis
 
@@ -27,20 +30,20 @@ or with [`router::mount`](../http/router.md). Tunnels relay bytes in both direct
 
 int main()
 {
-    pace::http::static_options files;
+    pace::gateway::static_files_options files;
     files.cache.max_bytes = 64 * 1024 * 1024; // enable the local file cache
-    pace::http::static_files assets("/assets", "./public", files);
+    pace::gateway::static_files assets("/assets", "./public", files);
 
-    pace::http::proxy_options proxy;
-    proxy.balance = pace::http::load_balance::least_connections;
-    pace::http::reverse_proxy api("/api", {"http://127.0.0.1:9001", "http://127.0.0.1:9002"}, proxy);
+    pace::gateway::reverse_proxy_options proxy;
+    proxy.balance = pace::gateway::load_balance::least_connections;
+    pace::gateway::reverse_proxy api("/api", {"http://127.0.0.1:9001", "http://127.0.0.1:9002"}, proxy);
 
     pace::http::router routes;
     routes.mount("/assets", assets).mount("/api", api);
     routes.get("/health", [] { return pace::http::text("ok\n"); });
 
     pace::run([&](pace::io_context& io) { return pace::http1::serve(io, {"127.0.0.1", 8080}, routes); });
-    std::cout << assets.cache_stats().hits << " cache hits\n";
+    std::cout << assets.cache_statistics().hits << " cache hits\n";
 }
 ```
 
@@ -52,10 +55,10 @@ int main()
 class static_files
 {
 public:
-    static_files(std::string prefix, std::filesystem::path directory, static_options options = {});
-    task<response> operator()(request incoming) const;
+    static_files(std::string prefix, std::filesystem::path directory, static_files_options options = {});
+    task<http::response> operator()(http::request incoming) const;
     void clear_cache() const;
-    cache_statistics cache_stats() const;
+    [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
 ```
 
@@ -75,7 +78,7 @@ must exist. Copies share one service, including its cache.
 - `GET` honours one byte range, `bytes=a-b`, `bytes=a-` or `bytes=-n`, with 206 and `Content-Range`; an
   unsatisfiable range gets 416. Several ranges, other units and an `If-Range` that does not match the ETag or
   `Last-Modified` exactly are ignored, and the full file is sent. `HEAD` ignores `Range`.
-- `clear_cache()` empties the local cache; `cache_stats()` reads its counters.
+- `clear_cache()` empties the local cache; `cache_statistics()` reads its counters.
 
 **Path safety.** Rejected with 400: invalid percent escapes, `.` and `..` segments, control bytes, backslashes,
 Windows alternate data streams (`:`), segments ending in a dot or space, and hidden segments (starting with `.`)
@@ -94,10 +97,10 @@ is ignored), with their validators, until the TTL ends or they are evicted. File
 so a changed or deleted file can be served from the cache until then; call `clear_cache()` after deploying. A
 request with `Cache-Control` or `Pragma` bypasses the cache.
 
-### `static_options`
+### `static_files_options`
 
 ```cpp
-struct static_options
+struct static_files_options
 {
     std::string index = "index.html";
     std::size_t max_file_bytes = std::size_t{8} * 1024 * 1024;
@@ -121,10 +124,11 @@ struct static_options
 class reverse_proxy
 {
 public:
-    reverse_proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
-    task<response> operator()(request incoming) const;
+    reverse_proxy(std::string prefix, std::vector<std::string> upstreams, reverse_proxy_options options = {});
+    task<http::response> operator()(http::request incoming) const;
+    [[nodiscard]] http::handler as_handler() const;
     void clear_cache() const;
-    cache_statistics cache_stats() const;
+    [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 };
 ```
 
@@ -141,7 +145,8 @@ uses the host, optional port and path syntax of [client URLs](../http/clients.md
 
 The TCP cleartext schemes default to port 80, and the encrypted schemes default to 443. The gateway offers
 only `h2` on an `h2://` connection, so an upstream that supports both HTTP versions negotiates HTTP/2.
-Encrypted upstreams use system trust. Set `upstream_ca_file` to add a PEM trust bundle.
+Encrypted upstreams verify against the system roots. Set `upstream_tls` to a `tls::config` for private roots, a
+client certificate, pins or another verification policy; the proxy copies it and sets the ALPN of each scheme.
 
 **Forwarding.** With `strip_prefix`, the proxy removes the mount prefix and prepends the upstream's base path.
 The method and query are preserved. The upstream address replaces `Host` or `:authority`. The proxy
@@ -165,7 +170,8 @@ measures inactivity in both directions and `stream_timeout` bounds the rest of t
 stops accepting an upload after returning a complete response, the gateway finishes sending the response and
 closes an HTTP/1 connection with unread request bytes.
 
-**Tunnels.** Use `router::mount` or pass `reverse_proxy::as_handler()` to a server. An extended CONNECT from
+**Tunnels.** Use `router::mount` (or `http::make_handler`, which calls `as_handler()`), or pass
+`reverse_proxy::as_handler()` to a server. `operator()` alone serves buffered requests only. An extended CONNECT from
 HTTP/2 or HTTP/3 uses extended CONNECT on a multiplexed upstream that advertises support. The proxy returns
 the upstream status and the negotiated WebSocket subprotocol and extensions. An unsuccessful extended CONNECT
 forwards the response body and trailers. Without peer support, or for
@@ -174,9 +180,12 @@ Provide HTTP/1.1 there when you need this fallback. For WebSocket fallback the p
 the HTTP/1 challenge and maps a successful 101 to 200 for extended CONNECT clients. Custom protocol tokens
 pass through the Upgrade exchange.
 
-A handshake uses a request slot and the request deadline. An established tunnel keeps its upstream
-stream, releases that request slot, and uses the tunnel inactivity and lifetime limits. The optional tunnel
-cap includes pending handshakes. Application routes can accept classic CONNECT via `body_writer::accept_tunnel()`.
+A handshake uses a request slot and the request deadline. An established tunnel uses the tunnel inactivity
+and lifetime limits instead. A tunnel to an HTTP/1 upstream holds its own upstream connection, so it keeps
+counting against `max_connections` until it closes; a tunnel on a multiplexed HTTP/2 or HTTP/3 session is one of
+its streams and releases the request slot. `max_tunnels` (32 by default) bounds handshakes and established
+tunnels together, and an established tunnel that stays quiet for `tunnel_idle_timeout` (5 minutes by default) is
+closed. Application routes can accept classic CONNECT via `body_writer::accept_tunnel()`.
 
 **PROXY protocol.** Set `upstream_proxy_protocol` to send a V1 or V2 header before upstream TCP HTTP or TLS.
 The header carries the client address and any trusted V2 TLVs. Each exchange opens a new TCP connection
@@ -202,7 +211,7 @@ The key is the downstream `Host` plus the full target with query. The lifetime i
 TTL and the upstream's freshness, reduced by its `Date` and `Age`; cache hits carry an updated `Age`. This is a
 deliberately small subset of HTTP caching, not a full RFC 9111 cache.
 
-### `proxy_options`, `load_balance`
+### `reverse_proxy_options`, `load_balance`
 
 ```cpp
 enum class load_balance
@@ -211,45 +220,53 @@ enum class load_balance
     least_connections
 };
 
-struct proxy_options
+struct reverse_proxy_options
 {
     load_balance balance = load_balance::round_robin;
     bool strip_prefix = true;
+
     std::size_t max_connections = 64;
     std::size_t max_idle_connections = 16;
+    std::size_t max_tunnels = 32;
     std::size_t max_response_bytes = std::size_t{8} * 1024 * 1024;
+
     std::chrono::milliseconds timeout{30000};
-    std::chrono::seconds idle_timeout{30};
+    std::chrono::milliseconds idle_timeout{30000};
     std::chrono::milliseconds fail_timeout{1000};
-    cache_options cache{};
+    std::optional<std::chrono::milliseconds> stream_idle_timeout{std::chrono::seconds(60)};
+    std::optional<std::chrono::milliseconds> stream_timeout{};
+    std::optional<std::chrono::milliseconds> tunnel_idle_timeout{std::chrono::minutes(5)};
+    std::optional<std::chrono::milliseconds> tunnel_timeout{};
+
+    std::optional<tls::config> upstream_tls{}; // with PACE_HAS_TLS
     std::optional<proxy_protocol::version> upstream_proxy_protocol{};
-    std::optional<std::size_t> max_tunnels{};
-    std::chrono::milliseconds tunnel_idle_timeout{};
-    std::chrono::milliseconds tunnel_timeout{};
-    std::string upstream_ca_file{};
-    std::chrono::milliseconds stream_idle_timeout{};
-    std::chrono::milliseconds stream_timeout{};
+
+    cache_options cache{};
 };
 ```
+
+The fields are grouped as selection, per-upstream bounds, timeouts, upstream transport and cache; designated
+initializers follow that order. Every bound applies per upstream and per worker context. An empty optional
+duration disables that limit; a set one must be positive.
 
 | Member | Meaning |
 |:--|:--|
 | `balance` | Upstream selection, per worker context |
 | `strip_prefix` | Remove the mount prefix before forwarding |
-| `max_connections` | Concurrent requests and upgrade handshakes per upstream per worker context. Must be at least 1 |
-| `max_idle_connections` | Idle keep-alive connections kept per upstream per worker context; at most `max_connections` |
+| `max_connections` | Concurrent requests and upgrade handshakes, plus established tunnels to HTTP/1 upstreams. Must be at least 1 |
+| `max_idle_connections` | Idle keep-alive connections kept; at most `max_connections` |
+| `max_tunnels` | Upgrade handshakes and established tunnels to any upstream protocol. 0 refuses every upgrade |
 | `max_response_bytes` | Largest upstream body |
 | `timeout` | Positive deadline through the buffered response, streamed response head or upgrade handshake. Expiry gives 504 |
-| `idle_timeout` | Age after which an idle connection is discarded instead of reused |
-| `fail_timeout` | Cooldown after a connection-level protocol or transport failure |
-| `cache` | The shared proxy cache. A zero `cache.max_bytes` disables it |
+| `idle_timeout` | Age after which an idle connection is discarded instead of reused; not negative |
+| `fail_timeout` | Cooldown after a connection-level protocol or transport failure; not negative |
+| `stream_idle_timeout` | Maximum inactivity after a streamed response head. Empty disables it |
+| `stream_timeout` | Maximum elapsed time after a streamed response head. Empty (the default) disables it |
+| `tunnel_idle_timeout` | Maximum inactivity on an established tunnel. Empty disables it |
+| `tunnel_timeout` | Maximum lifetime of an established tunnel. Empty (the default) disables it |
+| `upstream_tls` | Client TLS configuration for `https`, `h2` and `h3` upstreams, copied by the service; its ALPN is replaced per scheme. Empty verifies against the system roots |
 | `upstream_proxy_protocol` | Optional PROXY header version sent to the upstream |
-| `max_tunnels` | Optional cap on open tunnels and upgrade handshakes per upstream per worker context. Zero disables upgrades |
-| `tunnel_idle_timeout` | Maximum inactivity on an established tunnel. Zero disables the limit |
-| `tunnel_timeout` | Maximum lifetime of an established tunnel. Zero disables the limit |
-| `stream_idle_timeout` | Maximum inactivity after a streamed response head. Zero disables the limit |
-| `stream_timeout` | Maximum elapsed time after a streamed response head. Zero disables the limit |
-| `upstream_ca_file` | Additional upstream PEM trust roots |
+| `cache` | The shared proxy cache. A zero `cache.max_bytes` disables it |
 
 ### `response_cache`
 
@@ -261,9 +278,9 @@ public:
     ~response_cache();
     response_cache(const response_cache&) = delete;
     response_cache& operator=(const response_cache&) = delete;
-    std::shared_ptr<const response> get(std::string_view key, std::chrono::seconds* resident_age = nullptr);
-    std::optional<response> get_copy(std::string_view key, std::chrono::seconds* resident_age = nullptr);
-    void put(std::string key, response value, std::chrono::seconds ttl);
+    [[nodiscard]] std::optional<cache_hit> get(std::string_view key) const;
+    [[nodiscard]] std::optional<cache_copy> get_copy(std::string_view key) const;
+    void put(std::string key, http::response value, std::chrono::seconds ttl);
     void clear();
     [[nodiscard]] cache_statistics statistics() const;
 };
@@ -272,10 +289,26 @@ public:
 A thread-safe cache of immutable responses by string key, split into independently locked shards and evicting with
 the CLOCK algorithm. It stores whatever it is given; the HTTP rules above belong to the services that use it.
 
+```cpp
+struct cache_hit
+{
+    std::shared_ptr<const http::response> response;
+    std::chrono::seconds age{};
+};
+
+struct cache_copy
+{
+    http::response response;
+    std::chrono::seconds age{};
+};
+```
+
+A hit carries the stored response (a shared snapshot, or an owned copy) and `age`, the time since it was stored.
+
 | Member | Effect |
 |:--|:--|
-| `get(key, resident_age)` | The stored snapshot, or null when missing or expired. Writes the time since insertion to `*resident_age` when given |
-| `get_copy(key, resident_age)` | An owned copy of the stored response, or empty. On a running context it remembers the last snapshot it returned for this cache, so repeated hits on the same key skip the shard lock and the shared reference count. Outside a context it copies the result of `get` |
+| `get(key)` | The stored snapshot and its age, or empty when missing or expired |
+| `get_copy(key)` | An owned copy of the stored response and its age, or empty. On a running context it remembers the last snapshot it returned for this cache, so repeated hits on the same key skip the shard lock and the shared reference count. Outside a context it copies the result of `get` |
 | `put(key, value, ttl)` | Stores `value` for `min(ttl, options.ttl)`. Ignored when the cache is disabled, `ttl` is not positive, the body is larger than `max_object_bytes` or the entry is larger than its shard's budget. Replaces an entry with the same key; evicts as needed |
 | `clear()` | Removes every entry. Statistics are kept. Responses already returned stay valid |
 | `statistics()` | Current counters |
@@ -329,7 +362,7 @@ accounted bytes. Counters are summed shard by shard, so a sample taken during tr
 | Prefix not starting with `/`, or containing `?`, `#`, `\`, `%`, spaces or control characters | Constructor throws `std::invalid_argument` |
 | Invalid `index` or `cache_control` | `static_files` constructor throws `std::invalid_argument` |
 | Static directory cannot be opened | `static_files` constructor throws `std::system_error` |
-| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout`, `fail_timeout`, `tunnel_idle_timeout`, `tunnel_timeout`, `stream_idle_timeout` or `stream_timeout` | `reverse_proxy` constructor throws `std::invalid_argument` |
+| No upstream, `max_connections` 0, `max_idle_connections > max_connections`, `timeout` not positive, negative `idle_timeout` or `fail_timeout`, a set `stream_idle_timeout`, `stream_timeout`, `tunnel_idle_timeout` or `tunnel_timeout` that is not positive | `reverse_proxy` constructor throws `std::invalid_argument` |
 | Upstream URL invalid, with query or fragment, HTTPS without TLS support, host name without DNS support | `reverse_proxy` constructor throws `std::invalid_argument` |
 | `cache_options` with `shards` 0 or above 256, `max_entries` 0 or negative `ttl` | Constructor throws `std::invalid_argument` |
 | Static request: bad method / unsafe path / missing file / too large | 405 / 400 / 404 / 413 response |
@@ -345,7 +378,7 @@ The deadline can interrupt only operations that wait; it cannot stop synchronous
 ## Threads and concurrency
 
 Services and caches may be shared by any number of worker contexts. The caches are internally synchronized;
-`clear_cache`, `cache_stats` and every `response_cache` member may be called from any thread. Proxy connection
+`clear_cache`, `cache_statistics` and every `response_cache` member may be called from any thread. Proxy connection
 pools, active counts and the round-robin position live in each context and are never shared, so the limits and
 the balancing apply per worker. Static file reads run synchronously on the context that serves the request.
 
@@ -361,21 +394,23 @@ while held, independently of the cache.
 
 | Item | Default |
 |:--|:--|
-| `static_options::index` | `index.html` |
-| `static_options::max_file_bytes` | 8 MiB |
-| `static_options::allow_dotfiles` | `false` |
-| `static_options::cache_control` | `no-cache` |
-| `proxy_options::balance` | `round_robin` |
-| `proxy_options::strip_prefix` | `true` |
-| `proxy_options::max_connections` | 64 per upstream per context |
-| `proxy_options::max_idle_connections` | 16 per upstream per context |
-| `proxy_options::max_response_bytes` | 8 MiB |
-| `proxy_options::timeout` | 30 s |
-| `proxy_options::idle_timeout` | 30 s |
-| `proxy_options::fail_timeout` | 1 s |
-| `proxy_options::max_tunnels` | Unset (unlimited) |
-| `proxy_options::tunnel_idle_timeout`, `proxy_options::tunnel_timeout` | 0 (disabled) |
-| `proxy_options::stream_idle_timeout`, `proxy_options::stream_timeout` | 0 (disabled) |
+| `static_files_options::index` | `index.html` |
+| `static_files_options::max_file_bytes` | 8 MiB |
+| `static_files_options::allow_dotfiles` | `false` |
+| `static_files_options::cache_control` | `no-cache` |
+| `reverse_proxy_options::balance` | `round_robin` |
+| `reverse_proxy_options::strip_prefix` | `true` |
+| `reverse_proxy_options::max_connections` | 64 per upstream per context |
+| `reverse_proxy_options::max_idle_connections` | 16 per upstream per context |
+| `reverse_proxy_options::max_response_bytes` | 8 MiB |
+| `reverse_proxy_options::timeout` | 30 s |
+| `reverse_proxy_options::idle_timeout` | 30 s |
+| `reverse_proxy_options::fail_timeout` | 1 s |
+| `reverse_proxy_options::max_tunnels` | 32 per upstream per context |
+| `reverse_proxy_options::stream_idle_timeout` | 60 s |
+| `reverse_proxy_options::tunnel_idle_timeout` | 5 min |
+| `reverse_proxy_options::stream_timeout`, `reverse_proxy_options::tunnel_timeout` | Empty (disabled) |
+| `reverse_proxy_options::upstream_tls` | Empty (system roots, verification on) |
 | `cache_options::max_bytes` | 0 (cache disabled) |
 | `cache_options::max_entries` | 1024 |
 | `cache_options::max_object_bytes` | 1 MiB |
@@ -394,7 +429,29 @@ The static ETag hash is adapted from [xxHash 0.8.3](https://github.com/Cyan4973/
 
 ## Shared TCP listener
 
-Pass a bound `tcp::listener`, an HTTP handler or router, and `gateway_options` to `http::serve_gateway()`.
+```cpp
+struct gateway_options
+{
+    std::chrono::milliseconds accept_timeout{5000};
+    http1::server_options http1{};
+    http2::limits http2{};                     // with PACE_HAS_HTTP2
+    const tls::config* tls = nullptr;          // with PACE_HAS_TLS
+    std::optional<ech_frontend_options> ech{}; // with PACE_HAS_TLS
+};
+
+task<void> serve_gateway(tcp::listener& listener, http::handler handle, gateway_options options = {});
+// With PACE_HAS_PROXY:
+template <class Auth = proxy::authentication<proxy::no_auth>>
+task<void> serve_gateway(
+    tcp::listener& listener,
+    http::handler handle,
+    gateway_options options,
+    proxy::server_options socks,
+    Auth auth = Auth(proxy::no_auth{})
+);
+```
+
+Pass a bound `tcp::listener`, an HTTP handler or router, and `gateway_options` to `gateway::serve_gateway()`.
 Configure `gateway_options::tls` with a borrowed server context offering `h2` and `http/1.1` to serve TLS.
 Cleartext HTTP/2 uses the prior-knowledge preface. The gateway passes all classified bytes to the protocol
 engine. The absolute `accept_timeout` covers PROXY parsing, classification, the TLS handshake and the first
@@ -414,7 +471,23 @@ whole shared listener. Non-loopback listeners require authentication, an access 
 
 ## Split-mode ECH
 
-With `tls = true`, configure `gateway_options::ech` with ECH keys and `ech_backend` entries. The
+```cpp
+struct ech_backend_route
+{
+    std::string host;
+    tcp::endpoint endpoint;
+    std::optional<proxy_protocol::version> proxy_protocol{};
+};
+
+struct ech_frontend_options
+{
+    tls::ech_keys keys;
+    std::vector<ech_backend_route> backends;
+    relay_options relay{.idle_timeout = std::chrono::minutes(5)};
+};
+```
+
+With `tls = true`, configure `gateway_options::ech` with ECH keys and `ech_backend_route` entries. The
 frontend matches the decrypted inner SNI, or the outer SNI if decryption fails, at effective port 443.
 The separate backend table shares HTTP virtual-host matching rules, including case normalization, wildcard
 suffixes, exact-match precedence and optional port matching. An empty pattern supplies a default backend.

@@ -31,14 +31,32 @@
 #include <unistd.h>
 #endif
 
-namespace pace::http
+namespace pace::gateway
 {
+using http::body_reader;
+using http::body_writer;
+using http::handler;
+using http::header_field;
+using http::header_map;
+using http::protocol_error;
+using http::request;
+using http::request_refused;
+using http::response;
+using http::response_head_handler;
+using http::stream_exchange;
+#if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
+using http::stream_failure;
+#endif
+using http::streaming_handler;
+using http::text;
+using http::tunnel;
+namespace http_url = http::http_url;
+
 namespace
 {
-// Gateway options still spell "no limit" as zero; relay_options uses an empty optional.
-std::optional<std::chrono::milliseconds> relay_limit(std::chrono::milliseconds value)
+bool positive_or_empty(const std::optional<std::chrono::milliseconds>& value) noexcept
 {
-    return value.count() > 0 ? std::optional(value) : std::nullopt;
+    return !value || value->count() > 0;
 }
 
 using clock_type = std::chrono::steady_clock;
@@ -316,7 +334,7 @@ response_cache::response_cache(cache_options options)
 
 response_cache::~response_cache() = default;
 
-std::shared_ptr<const response> response_cache::get(std::string_view key, std::chrono::seconds* resident_age)
+std::optional<cache_hit> response_cache::get(std::string_view key) const
 {
     auto& s = impl_->select(key);
     std::scoped_lock lock(s.mutex);
@@ -327,13 +345,9 @@ std::shared_ptr<const response> response_cache::get(std::string_view key, std::c
         const auto now = clock_type::now();
         if (now < value.expiry)
         {
-            if (resident_age)
-            {
-                *resident_age = std::chrono::duration_cast<std::chrono::seconds>(now - value.inserted);
-            }
             ++s.stats.hits;
             value.referenced = true;
-            return value.value;
+            return cache_hit{value.value, std::chrono::duration_cast<std::chrono::seconds>(now - value.inserted)};
         }
         s.erase(it->second);
     }
@@ -341,14 +355,14 @@ std::shared_ptr<const response> response_cache::get(std::string_view key, std::c
     return {};
 }
 
-std::optional<response> response_cache::get_copy(std::string_view key, std::chrono::seconds* resident_age)
+std::optional<cache_copy> response_cache::get_copy(std::string_view key) const
 {
     auto* io = io_context::current();
     if (!io)
     {
-        if (auto snapshot = get(key, resident_age))
+        if (auto hit = get(key))
         {
-            return *snapshot;
+            return cache_copy{*hit->response, hit->age};
         }
         return {};
     }
@@ -364,11 +378,7 @@ std::optional<response> response_cache::get_copy(std::string_view key, std::chro
         && local->source->generation.load(std::memory_order_acquire) == local->generation)
     {
         local->hits.fetch_add(1, std::memory_order_relaxed);
-        if (resident_age)
-        {
-            *resident_age = std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted);
-        }
-        return *local->value;
+        return cache_copy{*local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted)};
     }
     local->value.reset();
     auto& s = impl_->select(key);
@@ -397,11 +407,10 @@ std::optional<response> response_cache::get_copy(std::string_view key, std::chro
         ++s.stats.hits;
         value.referenced = true;
     }
-    if (resident_age)
-    {
-        *resident_age = std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted);
-    }
-    return *local->value;
+    return cache_copy{
+        *local->value,
+        std::chrono::duration_cast<std::chrono::seconds>(clock_type::now() - local->inserted)
+    };
 }
 
 void response_cache::put(std::string key, response value, std::chrono::seconds ttl)
@@ -714,13 +723,13 @@ struct static_files::implementation
 {
     std::string prefix;
     std::filesystem::path root;
-    static_options options;
+    static_files_options options;
     response_cache cache;
     file_handle root_handle;
 #ifdef _WIN32
     std::wstring root_name;
 #endif
-    implementation(std::string p, std::filesystem::path directory, static_options o)
+    implementation(std::string p, std::filesystem::path directory, static_files_options o)
         : prefix(prefix_path(std::move(p)))
         , root(std::move(directory))
         , options(std::move(o))
@@ -969,7 +978,7 @@ struct static_files::implementation
         {
             if (auto cached = self->cache.get_copy(key))
             {
-                co_return condition_file(std::move(*cached), req);
+                co_return condition_file(std::move(cached->response), req);
             }
         }
         auto result = self->load(std::move(parts));
@@ -981,7 +990,7 @@ struct static_files::implementation
     }
 };
 
-static_files::static_files(std::string prefix, std::filesystem::path directory, static_options options)
+static_files::static_files(std::string prefix, std::filesystem::path directory, static_files_options options)
     : impl_(std::make_shared<implementation>(std::move(prefix), std::move(directory), std::move(options)))
 {
 }
@@ -996,7 +1005,7 @@ void static_files::clear_cache() const
     impl_->cache.clear();
 }
 
-cache_statistics static_files::cache_stats() const
+cache_statistics static_files::cache_statistics() const
 {
     return impl_->cache.statistics();
 }
@@ -1284,7 +1293,9 @@ struct reverse_proxy::implementation
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)
         upstream_pool multiplex;
 #endif
-        std::size_t active = 0, tunnels = 0, established = 0;
+        // Exchanges in progress, upgrades (handshakes and established tunnels), established tunnels, and the
+        // established tunnels that hold their own upstream connection (HTTP/1 upgrades).
+        std::size_t active = 0, tunnels = 0, established = 0, connected = 0;
         clock_type::time_point failed_until{};
     };
 
@@ -1293,6 +1304,7 @@ struct reverse_proxy::implementation
         upstream_state& state;
         bool tunnel;
         bool requesting = true;
+        bool connection = false;
 
         reservation(upstream_state& owner, bool upgrade) noexcept
             : state(owner)
@@ -1305,11 +1317,15 @@ struct reverse_proxy::implementation
         reservation(const reservation&) = delete;
         reservation& operator=(const reservation&) = delete;
 
-        void establish() noexcept
+        // An established tunnel leaves the exchange count. One that holds its own upstream connection keeps
+        // counting against max_connections.
+        void establish(bool own_connection) noexcept
         {
             requesting = false;
+            connection = own_connection;
             --state.active;
             ++state.established;
+            state.connected += connection;
         }
 
         ~reservation()
@@ -1321,6 +1337,7 @@ struct reverse_proxy::implementation
             else
             {
                 --state.established;
+                state.connected -= connection;
             }
             state.tunnels -= tunnel;
         }
@@ -1344,7 +1361,7 @@ struct reverse_proxy::implementation
     };
 
     std::string prefix;
-    proxy_options options;
+    reverse_proxy_options options;
     std::vector<upstream_destination> upstreams;
     response_cache cache;
 
@@ -1364,15 +1381,15 @@ struct reverse_proxy::implementation
         }
     }
 
-    implementation(std::string p, const std::vector<std::string>& urls, proxy_options o)
+    implementation(std::string p, const std::vector<std::string>& urls, reverse_proxy_options o)
         : prefix(prefix_path(std::move(p)))
         , options(std::move(o))
         , cache(options.cache)
     {
         if (urls.empty() || !options.max_connections || options.max_idle_connections > options.max_connections
             || options.timeout.count() <= 0 || options.idle_timeout.count() < 0 || options.fail_timeout.count() < 0
-            || options.tunnel_idle_timeout.count() < 0 || options.tunnel_timeout.count() < 0
-            || options.stream_idle_timeout.count() < 0 || options.stream_timeout.count() < 0)
+            || !positive_or_empty(options.tunnel_idle_timeout) || !positive_or_empty(options.tunnel_timeout)
+            || !positive_or_empty(options.stream_idle_timeout) || !positive_or_empty(options.stream_timeout))
         {
             throw std::invalid_argument("invalid proxy limits");
         }
@@ -1393,18 +1410,20 @@ struct reverse_proxy::implementation
     }
 
 #ifdef PACE_HAS_TLS
+    // The caller's upstream configuration (or the verified defaults) with the ALPN of one upstream scheme.
+    tls::config upstream_tls(std::string alpn) const
+    {
+        auto configured = options.upstream_tls.value_or(tls::config{});
+        configured.alpn = {std::move(alpn)};
+        return configured;
+    }
+
     const tls::config& trust(worker_state& worker, bool h2) const
     {
         auto& settings = h2 ? worker.tls_http2 : worker.tls_http1;
         if (!settings)
         {
-            tls::config configured;
-            configured.alpn = {h2 ? "h2" : "http/1.1"};
-            if (!options.upstream_ca_file.empty())
-            {
-                tls::load_verify_file(configured, options.upstream_ca_file);
-            }
-            settings.emplace(std::move(configured));
+            settings.emplace(upstream_tls(h2 ? "h2" : "http/1.1"));
         }
         return *settings;
     }
@@ -1570,11 +1589,11 @@ struct reverse_proxy::implementation
         Stream& transport,
         std::string& pending,
         tunnel& downstream,
-        std::chrono::milliseconds idle_timeout
+        std::optional<std::chrono::milliseconds> idle_timeout
     )
     {
         http1::raw_connection raw(transport, pending);
-        (void)co_await pace::relay(downstream, raw, {.idle_timeout = relay_limit(idle_timeout), .splice = true});
+        (void)co_await pace::relay(downstream, raw, {.idle_timeout = idle_timeout, .splice = true});
     }
 
     task<upgrade_result> exchange_upgrade(
@@ -1622,14 +1641,7 @@ struct reverse_proxy::implementation
         {
             if (!worker.tls_http3)
             {
-                tls::config settings;
-                settings.alpn = {"h3"};
-                if (!options.upstream_ca_file.empty())
-                {
-                    settings.trust =
-                        crypto::trust_store::system_default()->with_roots_from_pem_file(options.upstream_ca_file);
-                }
-                worker.tls_http3.emplace(std::move(settings));
+                worker.tls_http3.emplace(upstream_tls("h3"));
             }
             auto stream = co_await http3::connect_url(io, *worker.tls_http3, dest, worker.quic_transport);
             http3::limits bounds;
@@ -1701,12 +1713,12 @@ struct reverse_proxy::implementation
     {
         std::shared_ptr<upstream_session> session;
         upstream_pool& pool;
-        const proxy_options& options;
+        const reverse_proxy_options& options;
 
         explicit stream_slot(
             const std::shared_ptr<upstream_session>& session,
             upstream_pool& pool,
-            const proxy_options& options
+            const reverse_proxy_options& options
         )
             : session(session)
             , pool(pool)
@@ -1729,12 +1741,12 @@ struct reverse_proxy::implementation
 
     struct stream_budget
     {
-        const proxy_options& options;
+        const reverse_proxy_options& options;
         cancellation_source stop;
         io_context::timer_handle setup, idle, lifetime;
         bool receiving = false;
 
-        stream_budget(const proxy_options& settings, deadline expires, const cancellation_token& parent)
+        stream_budget(const reverse_proxy_options& settings, deadline expires, const cancellation_token& parent)
             : options(settings)
             , stop(parent.expires())
         {
@@ -1753,9 +1765,9 @@ struct reverse_proxy::implementation
 
         void progress()
         {
-            if (receiving && options.stream_idle_timeout.count())
+            if (receiving && options.stream_idle_timeout)
             {
-                idle = arm(deadline::after(options.stream_idle_timeout));
+                idle = arm(deadline::after(*options.stream_idle_timeout));
             }
         }
 
@@ -1763,9 +1775,9 @@ struct reverse_proxy::implementation
         {
             setup.cancel();
             receiving = true;
-            if (options.stream_timeout.count())
+            if (options.stream_timeout)
             {
-                lifetime = arm(deadline::after(options.stream_timeout));
+                lifetime = arm(deadline::after(*options.stream_timeout));
             }
             progress();
         }
@@ -1958,11 +1970,10 @@ struct reverse_proxy::implementation
             {
                 committed = true;
                 auto downstream = co_await writer.accept_tunnel(std::move(head));
-                active.establish();
+                active.establish(false);
                 const auto tunnel_expires =
-                    options.tunnel_timeout.count() ? deadline::after(options.tunnel_timeout) : deadline{};
-                auto relay =
-                    pace::relay(downstream, *upstream, {.idle_timeout = relay_limit(options.tunnel_idle_timeout)});
+                    options.tunnel_timeout ? deadline::after(*options.tunnel_timeout) : deadline{};
+                auto relay = pace::relay(downstream, *upstream, {.idle_timeout = options.tunnel_idle_timeout});
                 (void)co_await with_deadline(tunnel_expires, std::move(relay));
                 co_return response{};
             }
@@ -1985,8 +1996,10 @@ struct reverse_proxy::implementation
         {
             const auto n = (worker.cursor + i) % upstreams.size();
             auto& state = worker.upstreams[n];
-            if ((!tried.empty() && tried[n]) || state.failed_until > now || state.active >= options.max_connections
-                || (upgrade && options.max_tunnels && state.tunnels >= *options.max_tunnels))
+            // An HTTP/1 tunnel keeps its upstream connection, so it keeps counting against max_connections.
+            if ((!tried.empty() && tried[n]) || state.failed_until > now
+                || state.active + state.connected >= options.max_connections
+                || (upgrade && state.tunnels >= options.max_tunnels))
             {
                 continue;
             }
@@ -2052,10 +2065,10 @@ struct reverse_proxy::implementation
         const std::string key = eligible ? std::string(req.header("Host")) + "\n" + req.target : std::string{};
         if (eligible)
         {
-            std::chrono::seconds age;
-            if (auto cached = self->cache.get_copy(key, &age))
+            if (auto cached = self->cache.get_copy(key))
             {
-                auto result = std::move(*cached);
+                auto result = std::move(cached->response);
+                auto age = cached->age;
                 const auto stored_age = result.header("Age");
                 std::uint64_t initial = 0;
                 if (!stored_age.empty())
@@ -2285,7 +2298,7 @@ struct reverse_proxy::implementation
                 {
                     *committed = true;
                     auto downstream = co_await writer->accept_tunnel(std::move(upstream.reply));
-                    active->establish();
+                    active->establish(true);
                     auto relay = std::visit(
                         [&](auto& transport)
                         {
@@ -2298,9 +2311,9 @@ struct reverse_proxy::implementation
                         },
                         upstream.transport
                     );
-                    if (self->options.tunnel_timeout.count())
+                    if (self->options.tunnel_timeout)
                     {
-                        co_await with_deadline(deadline::after(self->options.tunnel_timeout), std::move(relay));
+                        co_await with_deadline(deadline::after(*self->options.tunnel_timeout), std::move(relay));
                     }
                     else
                     {
@@ -2472,7 +2485,7 @@ struct reverse_proxy::implementation
 };
 
 // NOLINTNEXTLINE(performance-unnecessary-value-param): public API; the by-value signature is kept for ABI stability
-reverse_proxy::reverse_proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options)
+reverse_proxy::reverse_proxy(std::string prefix, std::vector<std::string> upstreams, reverse_proxy_options options)
     : impl_(std::make_shared<implementation>(std::move(prefix), upstreams, std::move(options)))
 {
 }
@@ -2484,17 +2497,11 @@ task<response> reverse_proxy::operator()(request incoming) const
 
 handler reverse_proxy::as_handler() const
 {
-    return detail::streaming_route{
+    return http::detail::streaming_route{
         [state = impl_](request req, body_reader& reader, body_writer& writer)
         { return implementation::serve_stream(state, std::move(req), reader, writer); },
         [state = impl_](request req) { return implementation::serve(state, std::move(req)); }
     };
-}
-
-// NOLINTNEXTLINE(performance-unnecessary-value-param): by-value matches the forwarding adapter on rvalues.
-handler make_handler(reverse_proxy service)
-{
-    return service.as_handler();
 }
 
 void reverse_proxy::clear_cache() const
@@ -2502,9 +2509,9 @@ void reverse_proxy::clear_cache() const
     impl_->cache.clear();
 }
 
-cache_statistics reverse_proxy::cache_stats() const
+cache_statistics reverse_proxy::cache_statistics() const
 {
     return impl_->cache.statistics();
 }
 
-} // namespace pace::http
+} // namespace pace::gateway

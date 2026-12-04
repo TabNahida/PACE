@@ -1,15 +1,22 @@
 #pragma once
 #include <pace/http/types.hpp>
 #include <pace/net/proxy_protocol.hpp>
+#ifdef PACE_HAS_TLS
+#include <pace/tls/handshake.hpp>
+#endif
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
-namespace pace::http
+namespace pace::gateway
 {
-
 /// Bounds of a response_cache. Invalid values throw std::invalid_argument from the cache's constructor.
 struct cache_options
 {
@@ -34,6 +41,24 @@ struct cache_statistics
     std::size_t entries = 0, bytes = 0;
 };
 
+/// A response_cache hit: the stored snapshot and the time since it was stored.
+struct cache_hit
+{
+    /// The immutable snapshot; it stays valid after eviction or clear().
+    std::shared_ptr<const http::response> response;
+    /// Time since insertion.
+    std::chrono::seconds age{};
+};
+
+/// A response_cache hit copied out of the cache, with the time since it was stored.
+struct cache_copy
+{
+    /// An owned copy of the stored response.
+    http::response response;
+    /// Time since insertion.
+    std::chrono::seconds age{};
+};
+
 /// Thread-safe, bounded, sharded CLOCK cache of immutable responses by key. Stores whatever it is given; HTTP
 /// caching rules belong to its users. Snapshots already returned stay valid after eviction or clear().
 class response_cache
@@ -45,15 +70,15 @@ public:
     ~response_cache();
     response_cache(const response_cache&) = delete;
     response_cache& operator=(const response_cache&) = delete;
-    /// The stored snapshot, or null when missing or expired. Writes the time since insertion to *resident_age.
-    std::shared_ptr<const response> get(std::string_view key, std::chrono::seconds* resident_age = nullptr);
-    /// An owned copy, or empty. On a running context, remembers the last snapshot per cache and context so repeated
-    /// hits skip the shard lock; that snapshot may outlive its eviction until the next lookup there or the
-    /// context's destruction. Outside a context it copies get().
-    std::optional<response> get_copy(std::string_view key, std::chrono::seconds* resident_age = nullptr);
+    /// The stored snapshot and its age, or empty when missing or expired. Thread-safe.
+    [[nodiscard]] std::optional<cache_hit> get(std::string_view key) const;
+    /// An owned copy and its age, or empty. On a running context, remembers the last snapshot per cache and context
+    /// so repeated hits skip the shard lock; that snapshot may outlive its eviction until the next lookup there or
+    /// the context's destruction. Outside a context it copies get(). Thread-safe.
+    [[nodiscard]] std::optional<cache_copy> get_copy(std::string_view key) const;
     /// Stores `value` for min(ttl, options.ttl), replacing the same key and evicting as needed. Ignored when the
     /// cache is disabled, ttl is not positive, or the body or entry is too large.
-    void put(std::string key, response value, std::chrono::seconds ttl);
+    void put(std::string key, http::response value, std::chrono::seconds ttl);
     /// Removes every entry; statistics are kept. A racing miss may store its result again.
     void clear();
     /// Current counters.
@@ -65,7 +90,7 @@ private:
 };
 
 /// Options of static_files.
-struct static_options
+struct static_files_options
 {
     /// File served for a directory: one file name; empty means directories get 404.
     std::string index = "index.html";
@@ -87,13 +112,13 @@ class static_files
 public:
     /// Serves `directory` for paths under `prefix`. Throws std::invalid_argument for an invalid prefix, index or
     /// cache_control and std::system_error when the directory cannot be opened.
-    static_files(std::string prefix, std::filesystem::path directory, static_options options = {});
+    static_files(std::string prefix, std::filesystem::path directory, static_files_options options = {});
     /// Answers one request: 405 for other methods, 400 for unsafe paths, 404, 413, 304, 206, 416 or 200.
-    task<response> operator()(request incoming) const;
+    task<http::response> operator()(http::request incoming) const;
     /// Empties the local cache; thread-safe.
     void clear_cache() const;
     /// The local cache's counters; thread-safe.
-    cache_statistics cache_stats() const;
+    [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 
 private:
     struct implementation;
@@ -109,42 +134,52 @@ enum class load_balance
     least_connections
 };
 
-/// Options of reverse_proxy. Invalid values throw std::invalid_argument from its constructor.
-struct proxy_options
+/// Options of reverse_proxy. Every bound applies per upstream and per worker context. Invalid values throw
+/// std::invalid_argument from its constructor.
+struct reverse_proxy_options
 {
     /// Upstream selection.
     load_balance balance = load_balance::round_robin;
     /// Remove the mount prefix from the target before forwarding.
     bool strip_prefix = true;
-    /// Concurrent requests and upgrade handshakes per upstream per worker context; at least 1. Beyond it the upstream
-    /// is skipped.
+
+    /// Concurrent requests and upgrade handshakes, plus established tunnels to an HTTP/1 upstream, each of which
+    /// keeps its own upstream connection; at least 1. Beyond it the upstream is skipped.
     std::size_t max_connections = 64;
-    /// Idle keep-alive connections kept per upstream per worker context; at most max_connections.
+    /// Idle keep-alive connections kept; at most max_connections.
     std::size_t max_idle_connections = 16;
+    /// Upgrade handshakes and established tunnels (Upgrade or extended CONNECT) to any upstream protocol; 0 refuses
+    /// every upgrade. Beyond it the upstream is skipped for upgrades.
+    std::size_t max_tunnels = 32;
     /// Largest upstream response body.
     std::size_t max_response_bytes = std::size_t{8} * 1024 * 1024;
+
     /// Positive deadline through a buffered response, a streamed response head or an upgrade handshake.
     std::chrono::milliseconds timeout{30000};
-    /// Idle connections older than this are discarded instead of reused.
-    std::chrono::seconds idle_timeout{30};
-    /// Cooldown of an upstream after a transport failure, timeout or malformed response.
+    /// Idle connections older than this are discarded instead of reused; not negative.
+    std::chrono::milliseconds idle_timeout{30000};
+    /// Cooldown of an upstream after a transport failure, timeout or malformed response; not negative.
     std::chrono::milliseconds fail_timeout{1000};
-    /// Shared cache; only public or s-maxage GET 200 responses without Vary or cookies are stored.
-    cache_options cache{};
+    /// Inactivity limit after a streamed response head; empty disables it, a set value must be positive.
+    std::optional<std::chrono::milliseconds> stream_idle_timeout{std::chrono::seconds(60)};
+    /// Lifetime limit after a streamed response head; empty (the default) disables it, a set value must be positive.
+    std::optional<std::chrono::milliseconds> stream_timeout{};
+    /// Inactivity limit of an established tunnel; empty disables it, a set value must be positive.
+    std::optional<std::chrono::milliseconds> tunnel_idle_timeout{std::chrono::minutes(5)};
+    /// Lifetime limit of an established tunnel; empty (the default) disables it, a set value must be positive.
+    std::optional<std::chrono::milliseconds> tunnel_timeout{};
+
+#ifdef PACE_HAS_TLS
+    /// TLS client configuration for https, h2 and h3 upstreams, copied into the service: trust, client
+    /// certificate, pins, verification. ALPN is replaced per upstream scheme. Empty verifies against the system
+    /// roots.
+    std::optional<tls::config> upstream_tls{};
+#endif
     /// Send a PROXY header before any HTTP or TLS bytes to the upstream.
     std::optional<proxy_protocol::version> upstream_proxy_protocol{};
-    /// Concurrent tunnels per upstream per worker, including upgrade handshakes; unset allows any number.
-    std::optional<std::size_t> max_tunnels{};
-    /// Inactivity limit for established tunnels. Zero disables the limit.
-    std::chrono::milliseconds tunnel_idle_timeout{};
-    /// Total lifetime limit for established tunnels. Zero disables the limit.
-    std::chrono::milliseconds tunnel_timeout{};
-    /// Additional PEM trust roots for HTTPS and HTTP/3 upstreams. Empty uses system roots.
-    std::string upstream_ca_file{};
-    /// Inactivity limit after a streamed response head. Zero disables it.
-    std::chrono::milliseconds stream_idle_timeout{};
-    /// Lifetime limit after a streamed response head. Zero disables it.
-    std::chrono::milliseconds stream_timeout{};
+
+    /// Shared cache; only public or s-maxage GET 200 responses without Vary or cookies are stored.
+    cache_options cache{};
 };
 
 /// Forwards requests under a prefix to fixed HTTP upstreams: keeps method, body and query, replaces authority,
@@ -157,21 +192,20 @@ public:
     /// Throws std::invalid_argument for an invalid prefix or options, no upstream, or an upstream URL that is
     /// invalid, has a query or fragment, or needs a protocol the build lacks. Use http:// or https:// for
     /// HTTP/1.1, h2:// for HTTP/2 over TLS, h2c:// for cleartext prior knowledge, and h3:// for HTTP/3.
-    reverse_proxy(std::string prefix, std::vector<std::string> upstreams, proxy_options options = {});
-    /// Forwards one request. No eligible upstream gives 503, a transport or response failure 502, a timeout 504.
-    task<response> operator()(request incoming) const;
-    /// Adapts the service for an HTTP server, including its upgrade paths.
-    [[nodiscard]] handler as_handler() const;
+    reverse_proxy(std::string prefix, std::vector<std::string> upstreams, reverse_proxy_options options = {});
+    /// Forwards one buffered request. No eligible upstream gives 503, a transport or response failure 502, a
+    /// timeout 504.
+    task<http::response> operator()(http::request incoming) const;
+    /// Adapts the service for an HTTP server, including its streaming and upgrade paths. http::make_handler and
+    /// router::add and mount call it, so mounting the service directly keeps those paths.
+    [[nodiscard]] http::handler as_handler() const;
     /// Empties the proxy cache; thread-safe.
     void clear_cache() const;
     /// The proxy cache's counters; thread-safe.
-    cache_statistics cache_stats() const;
+    [[nodiscard]] gateway::cache_statistics cache_statistics() const;
 
 private:
     struct implementation;
     std::shared_ptr<implementation> impl_;
 };
-
-/// Registers a reverse proxy with streaming and tunnel support.
-handler make_handler(reverse_proxy service);
-} // namespace pace::http
+} // namespace pace::gateway

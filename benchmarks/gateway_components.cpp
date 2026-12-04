@@ -26,7 +26,7 @@ int main(int argc, char** argv)
         {
             throw std::invalid_argument("invalid workload");
         }
-        pace::http::response_cache cache(
+        pace::gateway::response_cache cache(
             {.max_bytes = 65536,
              .max_entries = 8,
              .max_object_bytes = 4096,
@@ -64,11 +64,14 @@ int main(int argc, char** argv)
                                     std::optional<pace::http::response> value;
                                     if (mode == "local")
                                     {
-                                        value = cache.get_copy("hot");
+                                        if (auto copy = cache.get_copy("hot"))
+                                        {
+                                            value = std::move(copy->response);
+                                        }
                                     }
-                                    else if (auto snapshot = cache.get("hot"))
+                                    else if (auto hit = cache.get("hot"))
                                     {
-                                        value = *snapshot;
+                                        value = *hit->response;
                                     }
                                     if (!value || value->body != input)
                                     {
@@ -85,7 +88,7 @@ int main(int argc, char** argv)
                                     std::uint64_t hash = 14695981039346656037ULL;
                                     if (mode == "xxh")
                                     {
-                                        hash = pace::http::content_hash(input);
+                                        hash = pace::gateway::content_hash(input);
                                     }
                                     else
                                     {

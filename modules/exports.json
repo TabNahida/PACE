@@ -583,51 +583,59 @@
       "feature": "PACE_HAS_HTTP1",
       "exports": [
         {
-          "name": "pace::http::cache_options",
+          "name": "pace::gateway::cache_copy",
           "requires": null
         },
         {
-          "name": "pace::http::cache_statistics",
+          "name": "pace::gateway::cache_hit",
           "requires": null
         },
         {
-          "name": "pace::http::ech_backend",
+          "name": "pace::gateway::cache_options",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::cache_statistics",
+          "requires": null
+        },
+        {
+          "name": "pace::gateway::ech_backend_route",
           "requires": "PACE_HAS_TLS"
         },
         {
-          "name": "pace::http::ech_frontend_options",
+          "name": "pace::gateway::ech_frontend_options",
           "requires": "PACE_HAS_TLS"
         },
         {
-          "name": "pace::http::gateway_options",
+          "name": "pace::gateway::gateway_options",
           "requires": null
         },
         {
-          "name": "pace::http::load_balance",
+          "name": "pace::gateway::load_balance",
           "requires": null
         },
         {
-          "name": "pace::http::proxy_options",
+          "name": "pace::gateway::response_cache",
           "requires": null
         },
         {
-          "name": "pace::http::response_cache",
+          "name": "pace::gateway::reverse_proxy",
           "requires": null
         },
         {
-          "name": "pace::http::reverse_proxy",
+          "name": "pace::gateway::reverse_proxy_options",
           "requires": null
         },
         {
-          "name": "pace::http::serve_gateway",
+          "name": "pace::gateway::serve_gateway",
           "requires": null
         },
         {
-          "name": "pace::http::static_files",
+          "name": "pace::gateway::static_files",
           "requires": null
         },
         {
-          "name": "pace::http::static_options",
+          "name": "pace::gateway::static_files_options",
           "requires": null
         }
       ]

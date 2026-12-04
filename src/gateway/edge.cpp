@@ -17,8 +17,17 @@
 #include "http/host_pattern.hpp"
 #endif
 
-namespace pace::http
+namespace pace::gateway
 {
+using http::handler;
+#ifdef PACE_HAS_TLS
+using http::host_pattern;
+using http::parse_authority;
+#endif
+using http::response_head_handler;
+using http::serve_group;
+using http::streaming_handler;
+
 namespace
 {
 #ifdef PACE_HAS_TLS
@@ -27,11 +36,11 @@ struct ech_routes
     struct entry
     {
         host_pattern pattern;
-        const ech_backend* backend;
+        const ech_backend_route* backend;
     };
 
     std::vector<entry> routes;
-    const ech_backend* fallback = nullptr;
+    const ech_backend_route* fallback = nullptr;
 
     explicit ech_routes(const ech_frontend_options& options)
     {
@@ -64,7 +73,7 @@ struct ech_routes
         }
     }
 
-    const ech_backend& select(std::string_view server_name) const
+    const ech_backend_route& select(std::string_view server_name) const
     {
         if (!server_name.empty())
         {
@@ -316,4 +325,4 @@ task<void> detail::serve_gateway(
     }
 }
 #endif
-} // namespace pace::http
+} // namespace pace::gateway

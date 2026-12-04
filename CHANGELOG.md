@@ -193,6 +193,22 @@
   `immediate_response`, `url_calls`, …) into `pace::http::detail`; `router::stream_for` is private.
   `<pace/http1.hpp>` no longer includes the gateway services or the runtime's `run` and `runtime` headers, and
   `http1::app` is declared in `<pace/http1/app.hpp>`.
+- Move the gateway services from `pace::http` to `pace::gateway`, matching `<pace/gateway.hpp>` and
+  `pace.gateway`: `static_files`, `reverse_proxy`, `response_cache`, `serve_gateway` and their options.
+  `static_options` and `proxy_options` are renamed `static_files_options` and `reverse_proxy_options`,
+  `ech_backend` is renamed `ech_backend_route`, and the services' `cache_stats()` is renamed `cache_statistics()`.
+  The `make_handler(reverse_proxy)` overload is removed: `http::make_handler` and `router::mount` adapt any service
+  with an `as_handler()` member through it. `response_cache::get` and `get_copy` are `const` and return
+  `std::optional<cache_hit>` and `std::optional<cache_copy>` with the response and its age instead of writing the
+  age through a pointer. See the [migration guide](docs/migration/0.6-to-1.0.md#gateway).
+- The reverse proxy bounds tunnels and idle streams by default: `max_tunnels` is 32 per upstream and worker (it was
+  unlimited), an established tunnel closes after 5 minutes without traffic and a streamed response after 60 seconds
+  without progress, and a tunnel to an HTTP/1 upstream keeps its `max_connections` slot until it closes. The
+  tunnel and stream timeouts are `std::optional` durations (empty disables, a set value must be positive) instead
+  of 0 meaning off, `idle_timeout` is in milliseconds, and the options are grouped by purpose.
+- `reverse_proxy_options::upstream_tls` takes a `tls::config` for HTTPS, HTTP/2 and HTTP/3 upstreams, copied by the
+  service, so private roots, client certificates, pins and verification policies apply to upstreams. It replaces
+  `upstream_ca_file`.
 
 ## 1.0.0-beta.3 — 2026-12-04
 

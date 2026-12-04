@@ -13,31 +13,33 @@ module;
 export module pace.gateway;
 
 #if defined(PACE_HAS_HTTP1)
-export namespace pace::http
+export namespace pace::gateway
 {
-using ::pace::http::cache_options;
-using ::pace::http::cache_statistics;
-} // namespace pace::http
+using ::pace::gateway::cache_copy;
+using ::pace::gateway::cache_hit;
+using ::pace::gateway::cache_options;
+using ::pace::gateway::cache_statistics;
+} // namespace pace::gateway
 #endif
 
 #if defined(PACE_HAS_HTTP1) && defined(PACE_HAS_TLS)
-export namespace pace::http
+export namespace pace::gateway
 {
-using ::pace::http::ech_backend;
-using ::pace::http::ech_frontend_options;
-} // namespace pace::http
+using ::pace::gateway::ech_backend_route;
+using ::pace::gateway::ech_frontend_options;
+} // namespace pace::gateway
 #endif
 
 #if defined(PACE_HAS_HTTP1)
-export namespace pace::http
+export namespace pace::gateway
 {
-using ::pace::http::gateway_options;
-using ::pace::http::load_balance;
-using ::pace::http::proxy_options;
-using ::pace::http::response_cache;
-using ::pace::http::reverse_proxy;
-using ::pace::http::serve_gateway;
-using ::pace::http::static_files;
-using ::pace::http::static_options;
-} // namespace pace::http
+using ::pace::gateway::gateway_options;
+using ::pace::gateway::load_balance;
+using ::pace::gateway::response_cache;
+using ::pace::gateway::reverse_proxy;
+using ::pace::gateway::reverse_proxy_options;
+using ::pace::gateway::serve_gateway;
+using ::pace::gateway::static_files;
+using ::pace::gateway::static_files_options;
+} // namespace pace::gateway
 #endif

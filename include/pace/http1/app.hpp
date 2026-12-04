@@ -10,11 +10,11 @@
 #include <utility>
 #include <vector>
 
-namespace pace::http
+namespace pace::gateway
 {
-struct static_options;
-struct proxy_options;
-} // namespace pace::http
+struct static_files_options;
+struct reverse_proxy_options;
+} // namespace pace::gateway
 
 namespace pace::http1
 {
@@ -52,21 +52,25 @@ public:
     /// std::invalid_argument for invalid options or prefix and std::system_error when the directory cannot be opened.
     app& mount(std::string prefix, std::filesystem::path directory);
     /// mount with static_files options.
-    app& mount(std::string prefix, std::filesystem::path directory, http::static_options options);
+    app& mount(std::string prefix, std::filesystem::path directory, gateway::static_files_options options);
 
     /// Forwards requests under `prefix` to the upstream base URLs with a reverse_proxy service. Throws
     /// std::invalid_argument for invalid options, prefix or upstream URLs.
     app& proxy(std::string prefix, std::vector<std::string> upstreams);
     /// proxy with reverse_proxy options.
-    app& proxy(std::string prefix, std::vector<std::string> upstreams, http::proxy_options options);
+    app& proxy(std::string prefix, std::vector<std::string> upstreams, gateway::reverse_proxy_options options);
     /// proxy with a list of upstream base URLs.
     app& proxy(std::string prefix, std::initializer_list<std::string> upstreams);
     /// proxy with a list of upstream base URLs and reverse_proxy options.
-    app& proxy(std::string prefix, std::initializer_list<std::string> upstreams, http::proxy_options options);
+    app& proxy(
+        std::string prefix,
+        std::initializer_list<std::string> upstreams,
+        gateway::reverse_proxy_options options
+    );
     /// proxy with one upstream base URL.
     app& proxy(std::string prefix, std::string upstream);
     /// proxy with one upstream base URL and reverse_proxy options.
-    app& proxy(std::string prefix, std::string upstream, http::proxy_options options);
+    app& proxy(std::string prefix, std::string upstream, gateway::reverse_proxy_options options);
 
     /// Serves on `workers` contexts, one listener each (SO_REUSEPORT when workers > 1), context 0 on this thread and
     /// the others on new threads; returns when the runtime stops. Throws std::invalid_argument for zero workers and

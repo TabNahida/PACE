@@ -18,6 +18,7 @@ namespace
 using namespace pace;
 using namespace std::chrono_literals;
 using test::require;
+namespace g = pace::gateway;
 namespace h = pace::http;
 namespace h1 = pace::http1;
 
@@ -50,6 +51,17 @@ std::string origin_url(std::string_view scheme, std::uint16_t port)
 [[maybe_unused]] std::string ca_file()
 {
     return (test::certificates() / "ca.pem").string();
+}
+
+// Reverse proxy options that also trust the test CA for https, h2 and h3 upstreams.
+[[maybe_unused]] g::reverse_proxy_options trusting_ca(g::reverse_proxy_options options = {})
+{
+#ifdef PACE_HAS_TLS
+    tls::config trust;
+    tls::load_verify_file(trust, ca_file());
+    options.upstream_tls = std::move(trust);
+#endif
+    return options;
 }
 
 #ifdef PACE_HAS_TLS
@@ -141,17 +153,17 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
 #else
             tcp::listener edge(io, {"127.0.0.1", 0});
 #endif
-            [[maybe_unused]] const h::proxy_options options{.upstream_ca_file = ca_file()};
+            [[maybe_unused]] const auto options = trusting_ca();
             h::router first, second, gateway;
-            first.mount("/", h::reverse_proxy("/", {origin_url("http", h1.local_endpoint().port)}));
+            first.mount("/", g::reverse_proxy("/", {origin_url("http", h1.local_endpoint().port)}));
 #ifdef PACE_HAS_HTTP2
-            second.mount("/clear", h::reverse_proxy("/clear", {origin_url("h2c", h2.local_endpoint().port)}, options));
+            second.mount("/clear", g::reverse_proxy("/clear", {origin_url("h2c", h2.local_endpoint().port)}, options));
 #ifdef PACE_HAS_TLS
-            second.mount("/tls", h::reverse_proxy("/tls", {origin_url("h2", h2_tls.local_endpoint().port)}, options));
+            second.mount("/tls", g::reverse_proxy("/tls", {origin_url("h2", h2_tls.local_endpoint().port)}, options));
 #endif
 #endif
 #ifdef PACE_HAS_HTTP3
-            second.mount("/quic", h::reverse_proxy("/quic", {origin_url("h3", h3.local_endpoint().port)}, options));
+            second.mount("/quic", g::reverse_proxy("/quic", {origin_url("h3", h3.local_endpoint().port)}, options));
 #endif
             second.get("/", [] { return h::text("second host"); });
             gateway.host("one.example", first).host("two.example", second);
@@ -166,7 +178,7 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                         group,
                         [&]
                         {
-                            return h::serve_gateway(
+                            return g::serve_gateway(
                                 h2_tls,
                                 identify("two", h2_tls.local_endpoint().port),
                                 {.tls = &tls}
@@ -179,7 +191,7 @@ TEST_CASE("Gateway acceptance routes two virtual hosts and crosses HTTP versions
                     start(group, [&] { return http3::serve(h3, identify("two", h3.local_endpoint().port)); });
                     start(group, [&] { return http3::serve(edge_quic, gateway); });
 #endif
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     auto tls_without_config = co_await tcp::connect(edge.local_endpoint());
                     const std::array hello{std::byte{22}};
                     co_await tls_without_config.write_all(hello);
@@ -244,7 +256,7 @@ TEST_CASE("Gateway pools HTTP/2 streams within the peer limit and replaces a GOA
         {
             tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
             h::router gateway;
-            gateway.mount("/", h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}));
+            gateway.mount("/", g::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}));
             std::size_t accepted = 0;
             const h::handler answer = [&](h::request) -> task<h::response>
             {
@@ -271,7 +283,7 @@ TEST_CASE("Gateway pools HTTP/2 streams within the peer limit and replaces a GOA
                             }
                         }
                     );
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway.example");
                     auto wave = [&](std::size_t work) -> task<void>
                     {
@@ -350,7 +362,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
             upstream.get("/", [] { return h::text("y"); });
             gateway.mount(
                 "/",
-                h::reverse_proxy(
+                g::reverse_proxy(
                     "/",
                     {origin_url("h2c", origin.local_endpoint().port)},
                     {.timeout = 250ms, .stream_idle_timeout = 1s}
@@ -361,7 +373,7 @@ TEST_CASE("Gateway streams duplex gRPC with backpressure, trailers and stream re
                 [&](task_group& group) -> task<void>
                 {
                     start(group, [&] { return http2::serve(origin, upstream, downstream); });
-                    start(group, [&] { return h::serve_gateway(edge, gateway, {.http2 = downstream}); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway, {.http2 = downstream}); });
                     http2::connection client(
                         co_await tcp::connect(edge.local_endpoint()),
                         "gateway.example",
@@ -490,7 +502,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
             tcp::listener origin(io, {"127.0.0.1", 0}, trusted);
             tcp::listener http_origin(io, {"127.0.0.1", 0}, trusted);
             udp::socket peer(io, {"127.0.0.1", 0});
-            h::gateway_options gateway{.accept_timeout = 120ms};
+            g::gateway_options gateway{.accept_timeout = 120ms};
 #ifdef PACE_HAS_TLS
             auto secure = edge_tls();
             secure.alpn = {"h2", "http/1.1"};
@@ -527,7 +539,7 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
 #endif
             routes.mount(
                 "/forward",
-                h::reverse_proxy(
+                g::reverse_proxy(
                     "/forward",
                     {origin_url(upstream_scheme, http_origin.local_endpoint().port)},
                     {.upstream_proxy_protocol = proxy_protocol::version::v2}
@@ -539,8 +551,8 @@ TEST_CASE("Gateway acceptance shares SOCKS5 and HTTP on one PROXY v2 listener")
                 co_await with_task_group(
                     [&](task_group& group) -> task<void>
                     {
-                        start(group, [&] { return h::serve_gateway(edge, routes, gateway, socks); });
-                        start(group, [&] { return h::serve_gateway(http_origin, h::make_handler(serve_http)); });
+                        start(group, [&] { return g::serve_gateway(edge, routes, gateway, socks); });
+                        start(group, [&] { return g::serve_gateway(http_origin, h::make_handler(serve_http)); });
                         auto idle = co_await proxy_prefixed(edge);
                         auto partial = co_await proxy_prefixed(edge);
                         co_await write(partial, "G");
@@ -663,19 +675,15 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
                 (void)co_await socket.receive();
             };
             upstream.add("CONNECT", "/", ws::accept_http2(echo, {"chat"}));
-            gateway.mount("/http1", h::reverse_proxy("/http1", {origin_url("http", h1.local_endpoint().port)}));
-            gateway.mount("/http2", h::reverse_proxy("/http2", {origin_url("h2c", h2.local_endpoint().port)}));
+            gateway.mount("/http1", g::reverse_proxy("/http1", {origin_url("http", h1.local_endpoint().port)}));
+            gateway.mount("/http2", g::reverse_proxy("/http2", {origin_url("h2c", h2.local_endpoint().port)}));
 #ifdef PACE_HAS_HTTP3
             const h3_tls settings;
             quic::listener h3(io, {"127.0.0.1", 0}, settings.server);
             quic::listener edge_h3(io, {"127.0.0.1", edge.local_endpoint().port}, settings.server);
             gateway.mount(
                 "/http3",
-                h::reverse_proxy(
-                    "/http3",
-                    {origin_url("h3", h3.local_endpoint().port)},
-                    {.upstream_ca_file = ca_file()}
-                )
+                g::reverse_proxy("/http3", {origin_url("h3", h3.local_endpoint().port)}, trusting_ca())
             );
 #endif
             const auto verify_echo = [](auto& socket) -> task<void>
@@ -707,7 +715,7 @@ TEST_CASE("Gateway acceptance echoes WebSockets through HTTP/1, HTTP/2 and HTTP/
                         }
                     );
                     start(group, [&] { return http2::serve(h2, upstream); });
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
 #ifdef PACE_HAS_HTTP3
                     start(group, [&] { return http3::serve(h3, upstream); });
                     start(group, [&] { return http3::serve(edge_h3, gateway); });
@@ -806,13 +814,13 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
             client.trust = roots;
             client.alpn = {"http/1.1"};
             client.ech_configs = tls::ech_config_list(keys);
-            h::ech_frontend_options ech{
+            g::ech_frontend_options ech{
                 keys,
                 {{"LOCALHOST:443", first.local_endpoint()},
                  {"*.example", second.local_endpoint(), proxy_protocol::version::v2},
                  {"a.example", outer.local_endpoint()}}
             };
-            h::gateway_options front{.ech = std::move(ech)};
+            g::gateway_options front{.ech = std::move(ech)};
             auto local_handler = h::make_handler([] { return h::text("local backend"); });
             auto remote_handler = h::make_handler(
                 [&](const h::request& req)
@@ -828,10 +836,10 @@ TEST_CASE("Gateway acceptance routes split ECH by inner SNI and retries through 
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, local_handler, front); });
-                    start(group, [&] { return h::serve_gateway(first, local_handler, {.tls = &local}); });
-                    start(group, [&] { return h::serve_gateway(second, remote_handler, {.tls = &remote}); });
-                    start(group, [&] { return h::serve_gateway(outer, local_handler, {.tls = &fallback}); });
+                    start(group, [&] { return g::serve_gateway(edge, local_handler, front); });
+                    start(group, [&] { return g::serve_gateway(first, local_handler, {.tls = &local}); });
+                    start(group, [&] { return g::serve_gateway(second, remote_handler, {.tls = &remote}); });
+                    start(group, [&] { return g::serve_gateway(outer, local_handler, {.tls = &fallback}); });
                     const auto endpoint = edge.local_endpoint();
                     co_await ech_request(endpoint, client, "localhost", "local backend");
                     co_await ech_request(endpoint, client, "b.example", "remote backend");
@@ -906,7 +914,7 @@ TEST_CASE("Gateway acceptance exposes classic and extended CONNECT as duplex str
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, routes); });
+                    start(group, [&] { return g::serve_gateway(edge, routes); });
                     auto tcp_h1 = co_await tcp::connect(edge.local_endpoint());
                     co_await pace::write(tcp_h1, "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n");
                     const auto head = co_await head_from(tcp_h1);
@@ -979,7 +987,7 @@ TEST_CASE("Kerberos authenticates SOCKS5 CONNECT on the shared gateway port")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, handler, {}, socks, kerberos); });
+                    start(group, [&] { return g::serve_gateway(edge, handler, {}, socks, kerberos); });
                     const auto endpoint = edge.local_endpoint();
                     const proxy::address edge_address{endpoint.address, endpoint.port};
                     const proxy::address destination{"127.0.0.1", origin.local_endpoint().port};
@@ -1030,7 +1038,7 @@ TEST_CASE("Gateway acceptance carries DNS and inner QUIC through CONNECT-UDP")
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(tcp_edge, routes, {.tls = &tls}); });
+                    start(group, [&] { return g::serve_gateway(tcp_edge, routes, {.tls = &tls}); });
                     start(group, [&] { return http3::serve(quic_edge, routes); });
                     co_await fixture::exercise_udp(capsule, false);
                     co_await fixture::exercise_udp(datagram, true);
@@ -1052,7 +1060,7 @@ TEST_CASE("Gateway falls back to HTTP/1 Upgrade when the upstream omits extended
             namespace ws = pace::websocket;
             tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
             h::router routes;
-            routes.mount("/", h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}));
+            routes.mount("/", g::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}));
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
@@ -1088,7 +1096,7 @@ TEST_CASE("Gateway falls back to HTTP/1 Upgrade when the upstream omits extended
                             (void)co_await legacy.receive();
                         }
                     );
-                    start(group, [&] { return h::serve_gateway(edge, routes); });
+                    start(group, [&] { return g::serve_gateway(edge, routes); });
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "localhost");
                     co_await ws::connect_http2(
                         client,
@@ -1119,10 +1127,7 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
             tcp::listener edge(io, {"127.0.0.1", 0});
             quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
             h::router gateway, upstream;
-            gateway.mount(
-                "/",
-                h::reverse_proxy("/", {origin_url("h3", origin.local_endpoint().port)}, {.upstream_ca_file = ca_file()})
-            );
+            gateway.mount("/", g::reverse_proxy("/", {origin_url("h3", origin.local_endpoint().port)}, trusting_ca()));
             upstream.post(
                 "/",
                 [](h::request, h::body_reader& in, h::body_writer& out) -> task<void>
@@ -1141,7 +1146,7 @@ TEST_CASE("Gateway translates chunked HTTP/1 bodies and trailers to and from HTT
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     start(group, [&] { return http3::serve(origin, upstream); });
                     h1::connection_client client(co_await tcp::connect(edge.local_endpoint()));
                     h::request req{
@@ -1229,18 +1234,18 @@ TEST_CASE("Gateway completes a 413 after HTTP/2 NO_ERROR stops an HTTPS upload")
         [](io_context& io) -> task<void>
         {
             tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
-            h::gateway_options options;
+            g::gateway_options options;
 #ifdef PACE_HAS_TLS
             const auto secure = edge_tls();
             options.tls = &secure;
             tls::config trust;
             pace::tls::load_verify_file(trust, ca_file());
 #endif
-            const auto gateway = h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}).as_handler();
+            const auto gateway = g::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}).as_handler();
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, gateway, options); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway, options); });
                     start(
                         group,
                         [&]() -> task<void>
@@ -1297,12 +1302,12 @@ TEST_CASE("Gateway keeps an HTTP/2 origin after a reset before response headers"
         {
             tcp::listener origin(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
             const auto gateway =
-                h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, {.fail_timeout = 5s})
+                g::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, {.fail_timeout = 5s})
                     .as_handler();
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     start(
                         group,
                         [&]() -> task<void>
@@ -1343,8 +1348,7 @@ TEST_CASE("Gateway completes a 413 after HTTP/3 STOP_SENDING stops an upload")
             quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
             tcp::listener edge(io, {"127.0.0.1", 0});
             auto gateway =
-                h::reverse_proxy("/", {origin_url("h3", origin.local_endpoint().port)}, {.upstream_ca_file = ca_file()})
-                    .as_handler();
+                g::reverse_proxy("/", {origin_url("h3", origin.local_endpoint().port)}, trusting_ca()).as_handler();
             h::router upstream;
             upstream.post(
                 "/",
@@ -1363,7 +1367,7 @@ TEST_CASE("Gateway completes a 413 after HTTP/3 STOP_SENDING stops an upload")
                 [&](task_group& group) -> task<void>
                 {
                     start(group, [&] { return http3::serve(origin, upstream); });
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     auto downstream = co_await tcp::connect(edge.local_endpoint());
                     co_await with_deadline(deadline::after(3s), stopped_upload(downstream));
                     group.cancel();
@@ -1396,11 +1400,11 @@ TEST_CASE("Gateway tries the next origin while a tunnel occupies the first origi
             {
                 tcp::listener first(io, {"127.0.0.1", 0}), second(io, {"127.0.0.1", 0}), edge(io, {"127.0.0.1", 0});
                 const auto gateway =
-                    h::reverse_proxy(
+                    g::reverse_proxy(
                         "/",
                         {origin_url("h2c", first.local_endpoint().port),
                          origin_url("http", second.local_endpoint().port)},
-                        {.balance = h::load_balance::least_connections, .max_connections = 1, .max_idle_connections = 1}
+                        {.balance = g::load_balance::least_connections, .max_connections = 1, .max_idle_connections = 1}
                     )
                         .as_handler();
                 h::router tunnel_origin;
@@ -1415,7 +1419,7 @@ TEST_CASE("Gateway tries the next origin while a tunnel occupies the first origi
                             [&] { return http2::serve(first, tunnel_origin, {.max_concurrent_streams = slots}); }
                         );
                         start(group, [&] { return h1::serve(second, available); });
-                        start(group, [&] { return h::serve_gateway(edge, gateway); });
+                        start(group, [&] { return g::serve_gateway(edge, gateway); });
                         http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
                         auto open = client.open_tunnel(extended_connect());
                         auto tunnel = co_await with_deadline(deadline::after(2s), std::move(open));
@@ -1444,10 +1448,10 @@ TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
             quic::listener origin(io, {"127.0.0.1", 0}, settings.server);
             quic::detail::driver::limit_initial_streams(origin, 1, 3);
             tcp::listener edge(io, {"127.0.0.1", 0});
-            const auto gateway = h::reverse_proxy(
+            const auto gateway = g::reverse_proxy(
                                      "/",
                                      {origin_url("h3", origin.local_endpoint().port)},
-                                     {.max_connections = 1, .max_idle_connections = 1, .upstream_ca_file = ca_file()}
+                                     trusting_ca({.max_connections = 1, .max_idle_connections = 1})
             )
                                      .as_handler();
             h::router upstream;
@@ -1469,7 +1473,7 @@ TEST_CASE("Gateway waits on HTTP/3 MAX_STREAMS when a session has no credit")
                 [&](task_group& group) -> task<void>
                 {
                     start(group, [&] { return http3::serve(origin, upstream); });
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
                     auto open = client.open_tunnel(extended_connect());
                     auto tunnel = co_await with_deadline(deadline::after(2s), std::move(open));
@@ -1526,22 +1530,22 @@ TEST_CASE("Gateway forwards Early Hints and preserves bodyless response metadata
                 [=] { return h::response{.body = {}, .representation_length = representation_size}; }
             );
             upstream.get("/empty", [] { return h::response{.status = 204, .body = {}}; });
-            const h::proxy_options opts{.max_response_bytes = 1, .upstream_ca_file = ca_file()};
+            const auto opts = trusting_ca({.max_response_bytes = 1});
             std::vector<std::string> prefixes{"/h1"};
-            gateway.mount("/h1", h::reverse_proxy("/h1", {origin_url("http", h1.local_endpoint().port)}, opts));
+            gateway.mount("/h1", g::reverse_proxy("/h1", {origin_url("http", h1.local_endpoint().port)}, opts));
 #ifdef PACE_HAS_HTTP2
             prefixes.emplace_back("/h2");
-            gateway.mount("/h2", h::reverse_proxy("/h2", {origin_url("h2c", h2.local_endpoint().port)}, opts));
+            gateway.mount("/h2", g::reverse_proxy("/h2", {origin_url("h2c", h2.local_endpoint().port)}, opts));
 #endif
 #ifdef PACE_HAS_HTTP3
             prefixes.emplace_back("/h3");
-            gateway.mount("/h3", h::reverse_proxy("/h3", {origin_url("h3", h3.local_endpoint().port)}, opts));
+            gateway.mount("/h3", g::reverse_proxy("/h3", {origin_url("h3", h3.local_endpoint().port)}, opts));
 #endif
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
                     start(group, [&] { return h1::serve(h1, upstream); });
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
 #ifdef PACE_HAS_HTTP2
                     start(group, [&] { return http2::serve(h2, upstream); });
                     http2::connection client_h2(co_await tcp::connect(edge.local_endpoint()), "gateway");
@@ -1626,11 +1630,11 @@ TEST_CASE("Gateway forwards extended CONNECT rejection bodies and trailers")
                 }
             );
             std::vector<std::string> paths{"/h2/socket"};
-            const h::proxy_options options{.upstream_ca_file = ca_file()};
-            gateway.mount("/h2", h::reverse_proxy("/h2", {origin_url("h2c", h2.local_endpoint().port)}, options));
+            const auto options = trusting_ca();
+            gateway.mount("/h2", g::reverse_proxy("/h2", {origin_url("h2c", h2.local_endpoint().port)}, options));
 #ifdef PACE_HAS_HTTP3
             paths.emplace_back("/h3/socket");
-            gateway.mount("/h3", h::reverse_proxy("/h3", {origin_url("h3", h3.local_endpoint().port)}, options));
+            gateway.mount("/h3", g::reverse_proxy("/h3", {origin_url("h3", h3.local_endpoint().port)}, options));
 #endif
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
@@ -1639,7 +1643,7 @@ TEST_CASE("Gateway forwards extended CONNECT rejection bodies and trailers")
 #ifdef PACE_HAS_HTTP3
                     start(group, [&] { return http3::serve(h3, upstream); });
 #endif
-                    start(group, [&] { return h::serve_gateway(edge, gateway); });
+                    start(group, [&] { return g::serve_gateway(edge, gateway); });
                     http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
                     for (const auto& path : paths)
                     {
@@ -1693,13 +1697,13 @@ TEST_CASE("Gateway response limit does not cap buffered uploads")
 #endif
             const auto upstream =
                 h::make_handler([](h::request req) { return h::text(std::to_string(req.body.size())); });
-            const h::proxy_options opts{.max_response_bytes = 1024 * 1024, .upstream_ca_file = ca_file()};
+            const auto opts = trusting_ca({.max_response_bytes = 1024 * 1024});
             h::router gateway;
             std::vector<std::string> paths;
             auto mount = [&](std::string prefix, std::string origin)
             {
                 paths.push_back(prefix);
-                auto proxy = h::reverse_proxy(prefix, {std::move(origin)}, opts);
+                auto proxy = g::reverse_proxy(prefix, {std::move(origin)}, opts);
                 gateway.mount(prefix, [proxy = std::move(proxy)](h::request req) { return proxy(std::move(req)); });
             };
 #ifdef PACE_HAS_HTTP2
@@ -1745,16 +1749,16 @@ TEST_CASE("Gateway times out a silent outer-name ECH backend")
             tcp::listener edge(io, {"127.0.0.1", 0}), outer(io, {"127.0.0.1", 0});
             std::array<std::byte, 32> key{};
             crypto::random_bytes(key);
-            h::ech_frontend_options ech{
+            g::ech_frontend_options ech{
                 {std::make_shared<tls::ech_key>(7, "localhost", 64, key)},
                 {{"localhost", outer.local_endpoint()}}
             };
-            const h::gateway_options options{.accept_timeout = 150ms, .ech = std::move(ech)};
+            const g::gateway_options options{.accept_timeout = 150ms, .ech = std::move(ech)};
             const auto answer = h::make_handler([] { return h::text("unused"); });
             co_await with_task_group(
                 [&](task_group& group) -> task<void>
                 {
-                    start(group, [&] { return h::serve_gateway(edge, answer, options); });
+                    start(group, [&] { return g::serve_gateway(edge, answer, options); });
                     start(
                         group,
                         [&]() -> task<void>
@@ -1813,7 +1817,7 @@ TEST_CASE("Gateway bounds idle and continuously active streams after the respons
                         }
                     }
                 );
-                h::proxy_options options;
+                g::reverse_proxy_options options;
                 if (idle)
                 {
                     options.stream_idle_timeout = 80ms;
@@ -1823,12 +1827,12 @@ TEST_CASE("Gateway bounds idle and continuously active streams after the respons
                     options.stream_timeout = 80ms;
                 }
                 const auto gateway =
-                    h::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, options).as_handler();
+                    g::reverse_proxy("/", {origin_url("h2c", origin.local_endpoint().port)}, options).as_handler();
                 co_await with_task_group(
                     [&](task_group& group) -> task<void>
                     {
                         start(group, [&] { return http2::serve(origin, upstream); });
-                        start(group, [&] { return h::serve_gateway(edge, gateway); });
+                        start(group, [&] { return g::serve_gateway(edge, gateway); });
                         http2::connection client(co_await tcp::connect(edge.local_endpoint()), "gateway");
                         std::size_t bytes = 0;
                         http2::request_stream read{
