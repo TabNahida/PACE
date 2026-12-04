@@ -18,6 +18,8 @@
 
 namespace pace::tls::wire
 {
+using crypto::detail::raw;
+
 // RFC 8879 algorithm IDs.
 inline constexpr std::uint16_t zlib_certificate = 1, brotli_certificate = 2, zstd_certificate = 3;
 
@@ -67,7 +69,7 @@ inline buffer compressed_certificate(std::uint16_t codec, bytes body)
         {
             uLongf bound = compressBound(body.size());
             compressed.resize(bound);
-            if (compress2(compressed.data(), &bound, body.data(), body.size(), Z_DEFAULT_COMPRESSION) != Z_OK)
+            if (compress2(raw(compressed.data()), &bound, raw(body.data()), body.size(), Z_DEFAULT_COMPRESSION) != Z_OK)
             {
                 reject("certificate compression failed", alert_description::internal_error);
             }
@@ -85,9 +87,9 @@ inline buffer compressed_certificate(std::uint16_t codec, bytes body)
                     BROTLI_DEFAULT_WINDOW,
                     BROTLI_MODE_GENERIC,
                     body.size(),
-                    body.data(),
+                    raw(body.data()),
                     &size,
-                    compressed.data()
+                    raw(compressed.data())
                 ))
             {
                 reject("certificate compression failed", alert_description::internal_error);
@@ -140,8 +142,8 @@ inline buffer decompress_certificate(reader& message, std::span<const std::uint1
         {
             uLongf output_size = size;
             uLong input_size = compressed.size();
-            if (uncompress2(result.data(), &output_size, compressed.data(), &input_size) != Z_OK || output_size != size
-                || input_size != compressed.size())
+            if (uncompress2(raw(result.data()), &output_size, raw(compressed.data()), &input_size) != Z_OK
+                || output_size != size || input_size != compressed.size())
             {
                 reject("invalid zlib certificate", alert_description::bad_certificate);
             }
@@ -161,8 +163,8 @@ inline buffer decompress_certificate(reader& message, std::span<const std::uint1
             }
             auto input_size = compressed.size();
             auto output_size = result.size();
-            const auto* src = compressed.data();
-            auto* dst = result.data();
+            const auto* src = raw(compressed.data());
+            auto* dst = raw(result.data());
             if (BrotliDecoderDecompressStream(decoder.get(), &input_size, &src, &output_size, &dst, nullptr)
                     != BROTLI_DECODER_RESULT_SUCCESS
                 || input_size || output_size)
